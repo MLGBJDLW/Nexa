@@ -228,6 +228,7 @@
   "userMessage": "User message",
   "steeringLabel": "Steering",
   "steeringMessage": "Steering message",
+  "steeringNotSent": "Sua mensagem continua no rascunho. Envie novamente quando o agente estiver pronto.",
   "assistantResponse": "Assistant response",
   "messageArea": "Chat messages",
   "edit": "Edit",

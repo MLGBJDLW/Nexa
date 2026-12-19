@@ -115,6 +115,19 @@ function makeProviderLabel(config: AgentConfig, preset: ProviderPreset | null): 
   return config.name?.trim() || preset?.name || `${config.provider}/${config.model}`;
 }
 
+function chatCatalogModels(snapshot: ProviderModelCatalogSnapshot, models: ProviderModelPreset[], savedId: string) {
+  if (snapshot.provider !== 'ollama' || !snapshot.liveDiscoverySucceeded) return models;
+  // Settings also shows suggestions for models that can be installed later.
+  // Older snapshots identify installed entries by discovery source or timestamp.
+  return models.filter(model => model.id === savedId || (model.descriptor.availableToCredential
+    ?? (model.source === 'discovered' || model.lastVerifiedAt === snapshot.refreshedAt)));
+}
+
+function savedModelRow(rows: ModelRow[], config: AgentConfig | null) {
+  if (!config) return null;
+  return rows.find(row => row.providerRow.config.id === config.id && row.model.id === config.model) ?? null;
+}
+
 function makeModelRows(
   providerRow: ProviderRow,
 ): ModelRow[] {
@@ -198,27 +211,28 @@ export function AgentModelPicker({
     selection: AgentModelSelection;
   } | null>(null);
   const [query, setQuery] = useState('');
-  const [pendingProvider, setPendingProvider] = useState<{ configId: string; conversationId: string | null | undefined } | null>(null);
+  const [pendingProvider, setPendingProvider] = useState<{
+    configId: string;
+    model: string;
+    conversationId: typeof conversationId;
+  } | null>(null);
   useAppCommand({ id: 'chat.model', label: 'settings.defaultModel', keywords: '/model llm provider 模型 供应商', enabled: agentConfigs.length > 0, run: () => { setPendingProvider(null); setPickerStep('models'); setQuery(''); setOpen(true); } });
   const [budgetDraft, setBudgetDraft] = useState('');
   const subscriptionCatalogs = useSyncExternalStore(subscribeSubscriptionCatalogs, getSubscriptionCatalogs);
-  const acpConnection = open && pickerStep !== 'providers' ? activeConfigId : undefined;
-  const subscriptionProviderKey = JSON.stringify(agentConfigs.filter(config => {
-    const runtime = findPresetForConfig(config)?.runtime;
-    return runtime && (runtime !== 'acp' || config.id === acpConnection);
-  })
-    .map(config => findPresetForConfig(config)?.runtime === 'acp'
-      ? { provider: config.provider, agentConfigId: config.id, model: config.id === selectedConfig?.id ? selectedConfig.model : config.model }
-      : { provider: config.provider }));
+  const catalogConfigId = open && pickerStep !== 'providers' ? activeConfigId : undefined;
+  const searchProviders = open && pickerStep === 'providers' && !!query.trim();
   useEffect(() => {
-    // Warm configured runtimes before opening either picker. Reopening only
-    // revalidates expired data; subscribers share the same in-flight request.
-    for (const { provider, agentConfigId, model } of JSON.parse(subscriptionProviderKey) as { provider: string; agentConfigId?: string; model?: string }[]) {
-      // ACP discovery starts a local process. Defer it until the user opens
-      // the picker; never launch every installed agent on app startup.
-      void loadSubscriptionModels(provider, false, agentConfigId, model).catch(() => {});
+    if (!catalogConfigId && !searchProviders) return;
+    // Runtime discovery launches a process. Only global model searches need
+    // unselected subscriptions, and ACP always needs an explicit profile.
+    for (const config of agentConfigs) {
+      if (config.id !== catalogConfigId && !searchProviders) continue;
+      const runtime = findPresetForConfig(config)?.runtime;
+      if (!runtime || (runtime === 'acp' && searchProviders)) continue;
+      const model = config.id === selectedConfig?.id ? selectedConfig.model : config.model;
+      void loadSubscriptionModels(config.provider, false, runtime === 'acp' ? config.id : undefined, model).catch(() => {});
     }
-  }, [subscriptionProviderKey]);
+  }, [agentConfigs, catalogConfigId, searchProviders, selectedConfig?.id, selectedConfig?.model]);
   const subscriptionModels = useMemo(() => Object.fromEntries(Object.entries(subscriptionCatalogs)
     .filter(([, state]) => state.models !== null)
     .map(([catalogKey, state]) => [catalogKey, state.models!.map(model => {
@@ -306,7 +320,7 @@ export function AgentModelPicker({
             preset = { ...(preset ?? {
               id: `custom-${config.id}`, name: config.name || config.provider, provider: config.provider,
               baseUrl: config.baseUrl ?? '', requiresApiKey: Boolean(config.apiKey), icon: '', description: '',
-            }), models: catalog.models };
+            }), models: chatCatalogModels(cached, catalog.models, config.model) };
           }
         }
         return {
@@ -365,27 +379,23 @@ export function AgentModelPicker({
     providerRows.find((row) => row.config.id === activeConfigId) ??
     providerRows[0] ??
     null;
-  const activeModelRow =
-    visibleModelRows.find(
-      (row) => row.providerRow.config.id === activeConfigId && row.model.id === activeModelId,
-    ) ??
-    allModelRows.find(
-      (row) => row.providerRow.config.id === activeConfigId && row.model.id === activeModelId,
-    ) ??
-      (pickerStep === 'reasoning' ? null : activeProviderModelRows[0] ?? searchModelRows[0]) ??
-      null;
-  const activeCatalog = activeProviderRow?.preset?.runtime ? subscriptionCatalogs[runtimeCatalogKey(activeProviderRow.config.provider, activeProviderRow.preset.runtime === 'acp' ? activeProviderRow.config.id : undefined)] : null;
+  const selectedModelRow = savedModelRow(allModelRows, selectedConfig);
+  // A control edit always belongs to the current conversation selection.
+  // Highlighting a replacement in a model list never selects it for editing.
+  const activeModelRow = pickerStep === 'reasoning' ? selectedModelRow : null;
+  const activeCatalogKey = activeProviderRow?.preset?.runtime
+    ? runtimeCatalogKey(activeProviderRow.config.provider, activeProviderRow.preset.runtime === 'acp' ? activeProviderRow.config.id : undefined)
+    : null;
+  const activeCatalog = activeCatalogKey ? subscriptionCatalogs[activeCatalogKey] : null;
+  const remembered = activeCatalog && savedModelRow(activeProviderModelRows, activeProviderRow?.config ?? null);
+  const unavailableModel = activeCatalog?.models && !activeCatalog.loading && !activeCatalog.error && !remembered
+    ? activeProviderRow?.config.model : undefined;
   const discovery = activeAccount && catalogStatus?.key === providerModelCatalogCacheKey(activeAccount.provider, activeAccount.baseUrl, activeAccount.apiKey ?? '')
     ? catalogStatus : null;
   const reasoningStatus = usesDiscoveredReasoning(activeAccount?.provider)
     ? discovery?.failed ? 'settings.modelCatalogLoadFailed' : discovery ? 'settings.modelCatalogLoading' : 'settings.reasoningServerDefault'
     : 'settings.reasoningUnsupported';
 
-  const selectedModelRow = selectedConfig
-    ? allModelRows.find(
-      (row) => row.providerRow.config.id === selectedConfig.id && row.model.id === selectedConfig.model,
-    ) ?? null
-    : null;
   const selectedRetired = providerRows.find(row => row.config.id === selectedConfig?.id)?.savedModelRetired;
   const selectedTitle = selectedRetired && selectedConfig
     ? t('settings.retiredModelSelection', { model: selectedConfig.model })
@@ -394,8 +404,14 @@ export function AgentModelPicker({
     : t('settings.defaultModel');
   const selectedTiers = modelServiceTiers(selectedModelRow?.model);
   const selectedTier = selectedConfig?.serviceTier && selectedTiers?.includes(selectedConfig.serviceTier) ? selectedConfig.serviceTier : null;
+  const selectedRuntime = selectedConfig && findPresetForConfig(selectedConfig)?.runtime;
+  // A restored ACP conversation can open its controls on demand without first
+  // navigating through the model list. Keep the anchor while discovery runs.
+  const discoverControls = (open && pickerStep === 'reasoning')
+    || (selectedConfig && selectedRuntime === 'acp'
+      && !subscriptionCatalogs[runtimeCatalogKey(selectedConfig.provider, selectedConfig.id)]?.models);
   const canChangeReasoning = Boolean(selectedConfig && !selectedRetired &&
-    (!findPresetForConfig(selectedConfig)?.runtime || selectedModelRow?.reasoning || selectedTiers?.length));
+    (!selectedRuntime || discoverControls || selectedModelRow?.reasoning || selectedTiers?.length));
   useAppCommand({ id: 'chat.reasoning', label: 'settings.reasoningEffort', keywords: 'reasoning thinking 推理 思考', enabled: canChangeReasoning, run: () => {
     if (!selectedConfig) return;
     setPendingProvider(null);
@@ -486,7 +502,7 @@ export function AgentModelPicker({
   }, [closeMenu, open, updatePanelPosition]);
 
   useEffect(() => {
-    if (!open || visibleModelRows.length === 0 || (pickerStep === 'providers' && !normalizedQuery)) return;
+    if (!open || pickerStep === 'reasoning' || visibleModelRows.length === 0 || (pickerStep === 'providers' && !normalizedQuery)) return;
     const hasActive = visibleModelRows.some(
       (row) => row.providerRow.config.id === activeConfigId && row.model.id === activeModelId,
     );
@@ -537,13 +553,13 @@ export function AgentModelPicker({
   useEffect(() => {
     if (!pendingProvider || !open || pickerStep !== 'models'
       || pendingProvider.conversationId !== conversationId || pendingProvider.configId !== activeConfigId
-      || !activeCatalog?.models || activeCatalog.loading || activeCatalog.error) return;
-    // A cold runtime catalog completes the original provider click. A newer
-    // menu action clears this intent before the asynchronous result can apply.
-    const remembered = activeProviderModelRows.find(row => row.model.id === row.providerRow.config.model)
-      ?? activeProviderModelRows.find(row => row.model.recommended) ?? activeProviderModelRows[0];
-    if (remembered) applyModelSelection(remembered);
-  }, [activeCatalog, activeConfigId, activeProviderModelRows, applyModelSelection, conversationId, open, pendingProvider, pickerStep]);
+      || !activeCatalogKey || !activeCatalog?.models || activeCatalog.loading || activeCatalog.error) return;
+    // Discovery may have started a refresh since this render. Only restore
+    // the exact model shown on the clicked profile from the current catalog.
+    if (getSubscriptionCatalogs()[activeCatalogKey] !== activeCatalog) return;
+    if (remembered && remembered.model.id === pendingProvider.model) applyModelSelection(remembered);
+    else setPendingProvider(null);
+  }, [activeCatalog, activeCatalogKey, activeConfigId, remembered, applyModelSelection, conversationId, open, pendingProvider, pickerStep]);
 
   useEffect(() => {
     if (!activeModelRow) return;
@@ -871,10 +887,12 @@ export function AgentModelPicker({
                 <div data-testid="agent-model-catalog-status" role={activeCatalog?.error ? 'alert' : 'status'}
                   className="flex items-center gap-2 border-b border-border/60 px-3 py-2 text-xs text-text-tertiary">
                   {activeCatalog?.loading && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}
-                  <span className="min-w-0 flex-1">{activeCatalog?.loading
+                  <span className="min-w-0 flex-1 break-words">{activeCatalog?.loading
                     ? t(activeCatalog.models ? 'settings.modelCatalogRefreshing' : 'settings.modelCatalogLoading')
                     : activeCatalog?.error ? `${t('settings.modelCatalogLoadFailed')}${activeCatalog.models ? ` ${t('settings.modelCatalogCached')}` : ''}`
-                      : activeCatalog?.models?.length ? t('settings.modelCatalogReady') : t('settings.modelCatalogEmpty')}</span>
+                      : activeCatalog?.models?.length ? t('settings.modelCatalogReady') : t('settings.modelCatalogEmpty')}
+                    {unavailableModel && <span className="block text-warning">{unavailableModel} · {t('settings.modelCredentialUnavailable')}</span>}
+                  </span>
                   <button type="button" data-testid="agent-model-catalog-refresh" disabled={activeCatalog?.loading}
                     title={t('settings.refreshModelCatalog')} aria-label={t('settings.refreshModelCatalog')}
                     className="rounded p-1 hover:bg-surface-2 disabled:opacity-40"
@@ -905,15 +923,15 @@ export function AgentModelPicker({
                             setPendingProvider(null);
                             setActiveConfigId(row.config.id);
                             setActiveModelId(row.config.model);
-                            const models = allModelRows.filter(model => model.providerRow.config.id === row.config.id);
-                            const catalog = row.preset?.runtime ? subscriptionCatalogs[runtimeCatalogKey(row.config.provider, row.preset.runtime === 'acp' ? row.config.id : undefined)] : null;
-                            const remembered = models.find(model => model.model.id === row.config.model)
-                              ?? models.find(model => model.model.recommended) ?? models[0];
-                            if (remembered && !row.savedModelRetired && (!row.preset?.runtime || catalog?.models)) {
-                              applyModelSelection(remembered);
-                              return;
+                            if (row.preset?.runtime) {
+                              setPendingProvider({ configId: row.config.id, model: row.config.model, conversationId });
+                            } else {
+                              const saved = savedModelRow(allModelRows, row.config);
+                              if (saved && !row.savedModelRetired) {
+                                applyModelSelection(saved);
+                                return;
+                              }
                             }
-                            if (row.preset?.runtime) setPendingProvider({ configId: row.config.id, conversationId });
                             setQuery('');
                             setPickerStep('models');
                           }}
@@ -958,6 +976,7 @@ export function AgentModelPicker({
                           <button
                             type="button"
                             data-testid={`agent-model-option-${row.providerRow.config.id}-${row.model.id}`}
+                            disabled={activeCatalog?.loading && pendingProvider?.configId === row.providerRow.config.id}
                             onMouseEnter={() => {
                               setActiveConfigId(row.providerRow.config.id);
                               setActiveModelId(row.model.id);
@@ -1102,7 +1121,10 @@ export function AgentModelPicker({
                             </details>
                           : budgetEditor)}
                       </>
-                    ) : (
+                    ) : unavailableModel ? (
+                      <button type="button" className="rounded-md px-2 py-2 text-xs text-accent hover:bg-surface-2"
+                        onClick={() => setPickerStep('models')}>{t('settings.selectModel')}</button>
+                    ) : !activeCatalog?.loading && !activeCatalog?.error && (
                       <div className="px-2 py-8 text-center text-xs text-text-tertiary">
                         {t('settings.modelSearchNoResults')}
                       </div>

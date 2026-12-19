@@ -176,7 +176,10 @@ pub enum RemoteCommand {
         vision_turn_override: Option<Value>,
     },
     #[serde(rename = "chat.stop")]
-    StopTurn { conversation_id: String },
+    StopTurn {
+        conversation_id: String,
+        run_id: Option<String>,
+    },
     #[serde(rename = "chat.canContinue")]
     CanContinue {
         conversation_id: String,

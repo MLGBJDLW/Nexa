@@ -362,6 +362,7 @@ pub(super) fn fixture_with_database(
         events,
         cancellation: CancellationToken::new(),
         steering,
+        steering_readiness: SteeringReadiness::starting(),
         approval: Arc::new(|_| Box::pin(async { ApprovalDecision::AllowOnce })),
         visual_interpreter: Arc::new(|_| {
             Box::pin(async {

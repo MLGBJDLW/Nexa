@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "../../i18n";
 import { useDeveloperMode } from "../../lib/developerMode";
-import { useConversationFileChanges } from '../../lib/useConversationFileChanges';
+import { useConversationFileChanges, useWorkspaceToolActivity } from '../../lib/useConversationFileChanges';
 import type { TimelineEntry } from '../../lib/conversationTimeline';
 import { observeScrollFollow } from '../../lib/scrollFollow';
 import { hasInlineChatPreview } from '../../lib/markdownCodeProtection';
@@ -738,7 +738,7 @@ export function ChatMessages(props: ChatMessagesProps) {
     compactionTerminalText,
     onCancelCompaction,
   } = props;
-  const completedFileTools = toolCalls.filter(call => call.status === 'done' || call.status === 'error').map(call => `${call.callId}:${call.status}`).join('|');
+  const fileTools = useWorkspaceToolActivity(toolCalls);
   const [expandedDetailAnchors, setExpandedDetailAnchors] = useState<ReadonlySet<string>>(new Set());
   const detailEntries = useMemo(() => new Map((props.timelineEntries ?? []).map(entry => [entry.anchor.messageId, entry])), [props.timelineEntries]);
   useEffect(() => { setExpandedDetailAnchors(new Set()); }, [props.conversationId]);
@@ -1527,7 +1527,9 @@ export function ChatMessages(props: ChatMessagesProps) {
       return anchor ? [anchor.turn.id] : [];
     }),
   ])];
-  const recordedFileChanges = useConversationFileChanges(props.conversationId, isStreaming, `${completedFileTools}:${props.messages.length}:${turns.length}`, visibleFileChangeTurnIds);
+  const recordedFileChanges = useConversationFileChanges(
+    props.conversationId, isStreaming && fileTools.active, `${isStreaming}:${fileTools.revision}`, visibleFileChangeTurnIds,
+  );
   const dockedFileChanges = (taskRun?.turnId ? recordedFileChanges.get(taskRun.turnId) : undefined)
     ?? [...turns].reverse().map(turn => recordedFileChanges.get(turn.id)).find(Boolean)
     ?? [...recordedFileChanges.values()].slice(-1)[0];

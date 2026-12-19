@@ -64,6 +64,192 @@ async fn public_browser_fixture_call(
     Ok((observation, interaction))
 }
 
+async fn tab_process(
+    handle: &tauri::AppHandle,
+    tab: &str,
+) -> Result<std::os::windows::io::OwnedHandle, String> {
+    let label = format!("browser-{}", tab.trim_start_matches("tab_"));
+    let view = handle.get_webview(&label).ok_or("Missing native view")?;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    handle
+        .run_on_main_thread(move || {
+            let _ = sender.send(profile_process(&view));
+        })
+        .map_err(|error| error.to_string())?;
+    receiver
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Missing browser process".to_string())
+}
+
+#[test]
+#[ignore = "requires WebView2 on Windows"]
+fn native_browser_close_releases_the_profile_process_while_nexa_stays_open() {
+    use super::super::{
+        policy::NavigationActor, state::BrowserState, windows_profile::wait_for_exit,
+    };
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::{
+        Foundation::{CloseHandle, WAIT_OBJECT_0},
+        System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profiles");
+    let html = root.path().join("fixture.html");
+    std::fs::write(&html, "<title>Isolated preview</title>").unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut context = tauri::generate_context!();
+    context.config_mut().app.windows.clear();
+    context.config_mut().identifier = "com.nexa.browser-close-fixture".into();
+    let app = tauri::Builder::default()
+        .any_thread()
+        .setup(move |app| {
+            tauri::window::WindowBuilder::new(app, "main")
+                .visible(false)
+                .build()?;
+            let handle = app.handle().clone();
+            let state = BrowserState::new(handle.clone(), profile.clone());
+            tauri::async_runtime::spawn(async move {
+                let result = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                    let bounds = BrowserBounds { x: 0.0, y: 0.0, width: 320.0, height: 240.0 };
+                    let saved = state.create_session(
+                        Some("saved".into()), Some("signed-in".into()), Some("about:blank"),
+                        false, NavigationActor::User, Some(bounds),
+                    ).await?;
+                    let ordinary = saved.active_tab_id.as_deref().ok_or("Missing saved tab")?;
+                    let process = tab_process(&handle, ordinary).await?;
+                    let marker = profile.join(&saved.profile_id).join("keep.txt");
+                    std::fs::write(&marker, "preserve me").map_err(|e| e.to_string())?;
+                    state.set_bounds(&saved.id, bounds, false, 1).await?;
+                    for close_tab_first in [true, false, true, false] {
+                        let session = state
+                            .create_session(
+                                Some("fixture".into()),
+                                None,
+                                Some("about:blank"),
+                                false,
+                                NavigationActor::User,
+                                None,
+                            )
+                            .await?;
+                        let tab = session.active_tab_id.as_deref().ok_or("Expected one tab")?;
+                        let label = format!("browser-{}", tab.trim_start_matches("tab_"));
+                        let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
+                        handle
+                            .get_webview(&label)
+                            .ok_or("Missing native view")?
+                            .with_webview(move |view| {
+                                let mut pid = 0;
+                                let result = unsafe {
+                                    view.controller()
+                                        .CoreWebView2()
+                                        .and_then(|core| core.BrowserProcessId(&mut pid))
+                                };
+                                let _ = pid_tx
+                                    .send(result.map(|_| pid).map_err(|error| error.to_string()));
+                            })
+                            .map_err(|error| error.to_string())?;
+                        let pid = pid_rx.await.map_err(|error| error.to_string())??;
+                        eprintln!(
+                            "Opening fixture profile PID {pid}, close_tab_first={close_tab_first}"
+                        );
+                        let waiter =
+                            tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+                                let process =
+                                    unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
+                                        .map_err(|error| error.to_string())?;
+                                let result = unsafe { WaitForSingleObject(process, 10000) };
+                                let _ = unsafe { CloseHandle(process) };
+                                if result != WAIT_OBJECT_0 {
+                                    return Err(format!(
+                                        "Browser process {pid} outlived its closed profile"
+                                    ));
+                                }
+                                Ok(())
+                            });
+                        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                        let start = std::time::Instant::now();
+                        if close_tab_first {
+                            if state.close_user_tab(&session.id, tab).await?.is_some() {
+                                return Err("The final tab retained its session".into());
+                            }
+                        } else {
+                            state.close_session(&session.id).await?;
+                        }
+                        waiter.await.map_err(|error| error.to_string())??;
+                        eprintln!("WebView2 PID {pid} exited after {:?}", start.elapsed());
+                        if handle.get_webview(&label).is_some()
+                            || state.active_session("fixture")?.is_some()
+                            || profile.join(&session.profile_id).exists()
+                        {
+                            return Err(
+                                "Closed view, profile or session remained registered".into()
+                            );
+                        }
+                    }
+                    if state.session_info(&saved.id)?.workspace_visible || wait_for_exit(&process, 0).is_ok() {
+                        return Err("Closing another session disturbed the collapsed tab".into());
+                    }
+                    state.set_bounds(&saved.id, bounds, true, 2).await?;
+                    let preview = state.prepare_html_preview(
+                        html.to_string_lossy().into_owned(), "saved".into(), vec![],
+                    ).await?;
+                    let tab = state.open_tab(&saved.id, &preview.url, NavigationActor::User, None).await?;
+                    let preview_process = tab_process(&handle, &tab.id).await?;
+                    let dir = state.tab_profile_directory_for_test(&saved.id, &tab.id)?;
+                    if dir == profile.join(&saved.profile_id) {
+                        return Err("HTML preview used the named profile".into());
+                    }
+                    // Hold only the fixture's own file to exercise a real cleanup
+                    // failure without stalling the UI or interfering with WebView2.
+                    let lock = std::fs::OpenOptions::new().create_new(true).write(true)
+                        .share_mode(0).open(dir.join("fixture-lock")).map_err(|e| e.to_string())?;
+                    let error = state.close_user_tab(&saved.id, &tab.id).await
+                        .err().ok_or("Locked preview cleanup was reported as successful")?;
+                    if !error.contains("temporary HTML preview")
+                        || state.session_info(&saved.id)?.active_tab_id.as_deref() != Some(ordinary)
+                        || wait_for_exit(&process, 0).is_ok()
+                    {
+                        return Err(format!("Closing an isolated preview affected the saved tab: {error}"));
+                    }
+                    wait_for_exit(&preview_process, 0)?;
+                    // A cancelled popup releases its opening permit without
+                    // ever registering a tab. The final X must still retire us.
+                    let opening = state.opening_slots(&saved.id)?.ok_or("Missing saved session")?
+                        .try_acquire_owned().map_err(|e| e.to_string())?;
+                    let mut closing = Box::pin(state.close_user_tab(&saved.id, ordinary));
+                    if futures::poll!(closing.as_mut()).is_ready() {
+                        return Err("Last-tab close ignored a concurrent opening".into());
+                    }
+                    drop(opening);
+                    if closing.await.is_ok() || !state.session_info(&saved.id)?.cleanup_pending {
+                        return Err("Failed profile cleanup did not remain available for retry".into());
+                    }
+                    drop(lock);
+                    state.close_session(&saved.id).await?;
+                    wait_for_exit(&process, 0)?;
+                    if dir.exists() || !marker.is_file() || state.active_session("saved")?.is_some() {
+                        return Err("Retry left temporary data or removed persistent profile data".into());
+                    }
+                    eprintln!("Collapsed sibling survived; isolated HTML cleanup retried without deleting sign-in data.");
+                    Ok::<_, String>(())
+                })
+                .await
+                .unwrap_or_else(|_| Err("Browser close timed out".into()));
+                let _ = sender.send(result);
+                handle.exit(0);
+            });
+            Ok(())
+        })
+        .build(context)
+        .unwrap();
+    app.run_return(|_, _| {});
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+}
+
 #[test]
 #[ignore = "requires an interactive Windows desktop and installed WebView2"]
 fn native_html_preview_keeps_agent_observation_and_input_continuous() {
@@ -425,15 +611,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                     serde_json::json!({"action":"observe","target":{"kind":"browser","session_id":session.id,"tab_id":next.id}})).await.err().ok_or("Public control bypassed actual user takeover")?;
                 if !takeover.contains("browser_user_control") { return Err(format!("Public observation failed for a different reason than user takeover: {takeover}")); }
                 eprintln!("Native HTML continuity: exact second tab observed; real user takeover remains authoritative.");
-                let cleanup_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                loop {
-                    match state.close_session(&session.id) {
-                        Ok(()) => break,
-                        Err(error) if state.session_info(&session.id).is_ok_and(|session| session.cleanup_pending && session.tabs.is_empty())
-                            && std::time::Instant::now() < cleanup_deadline => { let _ = error; tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
-                        Err(error) => return Err(error),
-                    }
-                }
+                state.close_session(&session.id).await?;
                 if !state.target_is_absent(&session.id, tab_id, Some(&conversation))? {
                     return Err("Closed fixture session was not host-confirmed absent".into());
                 }

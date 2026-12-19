@@ -18,12 +18,30 @@ pub(crate) struct Model {
     pub reasoning_efforts: Vec<String>,
 }
 
+fn model_catalog(mut models: Vec<Model>, current: Option<&str>, advertised: bool) -> Vec<Model> {
+    // Hermes can identify the current model while withholding every account-
+    // gated choice. An explicit empty catalog must stay empty in that case.
+    // Agents with no selector or model identity still own an implicit default.
+    if models.is_empty() && (!advertised || current.is_none_or(str::is_empty)) {
+        models.push(Model {
+            id: DEFAULT_MODEL.into(),
+            name: "Agent default".into(),
+            reasoning_efforts: vec![],
+        });
+    }
+    if let Some(index) = current.and_then(|id| models.iter().position(|item| item.id == id)) {
+        models[..=index].rotate_right(1);
+    }
+    models
+}
+
 #[derive(Clone)]
 pub(super) struct Initialization {
     pub auth_methods: Vec<super::auth::AuthMethod>,
     images: bool,
     mcp_capabilities: Value,
     steering: bool,
+    append_host_guidance: bool,
 }
 
 pub(super) struct Session {
@@ -38,6 +56,7 @@ pub(super) struct Session {
     current_model: Option<String>,
     pub images: bool,
     pub steering: bool,
+    pub host_guidance_applied: bool,
 }
 
 impl Session {
@@ -90,22 +109,17 @@ impl Session {
                         .map(str::to_owned),
                 )
             };
-        if models.is_empty() {
-            // No invented cloud catalog: allow only the runtime's own default.
-            models.push(Model {
-                id: DEFAULT_MODEL.into(),
-                name: "Agent default".into(),
-                reasoning_efforts: vec![],
-            });
-        }
-        if let Some(current) = current_model.as_ref() {
-            models.sort_by_key(|model| model.id != *current);
-        }
+        let advertised = model_option.is_some()
+            || value
+                .pointer("/models/availableModels")
+                .is_some_and(Value::is_array);
+        let models = model_catalog(models, current_model.as_deref(), advertised);
         Ok(Self {
             usage: Default::default(),
             id,
             cwd: String::new(),
             steering: false,
+            host_guidance_applied: false,
             terminals: std::sync::Arc::new(super::terminals::Terminals::default()),
             models,
             config_options,
@@ -116,6 +130,7 @@ impl Session {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn connect(wire: &mut Wire, cwd: &str) -> Result<Self> {
         Self::connect_with_mcp(wire, cwd, &[], None).await
     }
@@ -126,18 +141,24 @@ impl Session {
         servers: &[nexa_core::mcp::McpServer],
         authentication_method: Option<&str>,
     ) -> Result<Self> {
-        let initialized = Self::initialize_with_services(wire, wire.allows_host_services()).await?;
+        let initialized = Self::initialize_with_services(
+            wire,
+            wire.allows_host_services(),
+            ConfigurationUse::Inference,
+        )
+        .await?;
         Self::create_authenticated(wire, cwd, servers, initialized, authentication_method).await?
             .ok_or_else(|| error("The external agent requires authentication. Open its Settings profile and choose a sign-in method."))
     }
 
     pub(super) async fn initialize(wire: &mut Wire) -> Result<Initialization> {
-        Self::initialize_with_services(wire, false).await
+        Self::initialize_with_services(wire, false, ConfigurationUse::Discovery).await
     }
 
     async fn initialize_with_services(
         wire: &mut Wire,
         native_services: bool,
+        usage: ConfigurationUse,
     ) -> Result<Initialization> {
         let parameterized_models = wire.parameterized_models;
         let initialized = wire.request("initialize", json!({
@@ -157,6 +178,10 @@ impl Session {
         Ok(Initialization {
             auth_methods: super::auth::methods(&initialized)?,
             images,
+            append_host_guidance: usage == ConfigurationUse::Inference
+                && initialized
+                    .pointer("/agentCapabilities/sessionCapabilities/systemPrompt")
+                    .is_some_and(Value::is_object),
             steering: initialized
                 .pointer("/_meta/steering/supported")
                 .and_then(Value::as_bool)
@@ -211,15 +236,21 @@ impl Session {
         } else {
             super::mcp::project_worker(servers, &initialized.mcp_capabilities)?
         };
-        let response = wire
-            .request_response("session/new", json!({"cwd":cwd,"mcpServers":servers}))
-            .await?;
+        let mut params = json!({"cwd":cwd,"mcpServers":servers});
+        if initialized.append_host_guidance {
+            params["systemPrompt"] = json!({
+                "mode":"append",
+                "content":[{"type":"text","text":super::HOST_GUIDANCE}]
+            });
+        }
+        let response = wire.request_response("session/new", params).await?;
         if response["error"]["code"] == -32000 {
             return Ok(None);
         }
         let value = wire.rpc_result(response, "session/new")?;
         let mut session = Self::parse(&value, initialized.images)?;
         session.steering = initialized.steering;
+        session.host_guidance_applied = initialized.append_host_guidance;
         session.cwd = cwd.to_string();
         session.sync(wire)?;
         Ok(Some(session))
@@ -320,18 +351,13 @@ impl Session {
 
     fn replace_options(&mut self, value: &Value) -> Result<()> {
         let options = config::parse(value)?;
-        if let Some((id, current, mut models)) = config::models(&options) {
-            models.sort_by_key(|model| model.id != current);
+        if let Some((id, current, models)) = config::models(&options) {
+            self.models = model_catalog(models, Some(&current), true);
             self.model_option = Some(id);
             self.current_model = Some(current);
-            self.models = models;
         } else if self.model_option.take().is_some() {
             self.current_model = None;
-            self.models = vec![Model {
-                id: DEFAULT_MODEL.into(),
-                name: "Agent default".into(),
-                reasoning_efforts: vec![],
-            }];
+            self.models = model_catalog(Vec::new(), None, false);
         }
         self.config_options = options;
         Ok(())
@@ -476,4 +502,29 @@ impl Session {
         }
         Ok(())
     }
+}
+
+#[test]
+fn an_empty_explicit_account_catalog_does_not_expose_an_implicit_model() {
+    let mut session = Session::parse(
+        &json!({"sessionId":"a","models":{"currentModelId":"openai-codex:gated","availableModels":[]}}),
+        false,
+    )
+    .unwrap();
+    assert!(session.models.is_empty());
+    session
+        .replace_options(&json!({"configOptions":[{"id":"model","type":"select",
+            "currentValue":"gated","options":[]}]}))
+        .unwrap();
+    assert!(session.models.is_empty());
+    session
+        .replace_options(&json!({"configOptions":[]}))
+        .unwrap();
+    assert_eq!(session.models[0].id, DEFAULT_MODEL);
+    let implicit = Session::parse(
+        &json!({"sessionId":"b","models":{"availableModels":[]}}),
+        false,
+    )
+    .unwrap();
+    assert_eq!(implicit.models[0].id, DEFAULT_MODEL);
 }

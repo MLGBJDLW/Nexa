@@ -27,6 +27,7 @@ import {
 } from '../features/companion/runtime';
 import { useTranslation } from '../i18n';
 import * as api from '../lib/api';
+import { connectEventSubscriptions } from '../lib/eventSubscriptions';
 import type { CompanionSettings } from '../types/conversation';
 import './CompanionWindow.css';
 
@@ -80,6 +81,7 @@ export function CompanionWindowPage() {
   const projectionRefreshRequested = useRef(false);
   const explicitlyHidden = useRef<boolean | null>(null);
   const projectionDirty = useRef(false);
+  const projectionRevision = useRef(0);
   const runtimeRequest = useRef(0);
   const runtimeRef = useRef<DecodedCompanionRuntime | null>(null);
   const catalogRef = useRef<{
@@ -88,8 +90,10 @@ export function CompanionWindowPage() {
     packs?: api.NormalizedCompanionPack[];
   } | null>(null);
   const runtimeRetry = useRef<number | undefined>(undefined);
-  const enabled = useRef(settings.enabled);
-  enabled.current = settings.enabled;
+  const projectionEnabled = settings.enabled && (settings.continueWhenMainHidden || mainWindowVisible !== false);
+  const canObserve = useRef(false);
+  const displayMode = useRef(settings.displayMode);
+  displayMode.current = settings.displayMode;
   const pointer = useRef<{
     id: number;
     x: number;
@@ -101,23 +105,42 @@ export function CompanionWindowPage() {
   const clickTimes = useRef<number[]>([]);
   const nextIdleAction = useRef<'gesture' | 'walk'>('walk');
 
+  // In task-only mode the next task must be able to wake a hidden companion.
+  const canReadProjection = useCallback(() => canObserve.current
+    && (!explicitlyHidden.current || displayMode.current === 'during_tasks'), []);
+  const suspendProjection = useCallback(() => {
+    projectionRevision.current++;
+    if (refreshTimer.current !== null || projectionRefreshPending.current) projectionDirty.current = true;
+    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
+    refreshTimer.current = null;
+    projectionRefreshRequested.current = false;
+  }, []);
   const refreshProjection = useCallback(async () => {
-    if (!enabled.current) return;
+    if (!canReadProjection()) { projectionDirty.current = true; return; }
+    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
+    refreshTimer.current = null;
+    projectionDirty.current = false;
     projectionRefreshRequested.current = true;
     if (projectionRefreshPending.current) return;
     projectionRefreshPending.current = true;
     try {
       do {
         projectionRefreshRequested.current = false;
-        const next = await api.getGlobalCompanionProjection().catch(() => null);
+        const revision = projectionRevision.current;
+        const next = await api.getGlobalCompanionProjection().catch(() => undefined);
         // If an event arrived during this read, immediately fetch the latest
         // state once. Never accumulate simultaneous history queries.
-        if (enabled.current) setProjection(next);
-      } while (enabled.current && projectionRefreshRequested.current);
+        if (revision === projectionRevision.current && canReadProjection()) {
+          if (next === undefined) projectionDirty.current = true;
+          else setProjection(previous => previous?.runId === next?.runId
+            && previous?.state === next?.state && previous?.terminal === next?.terminal
+            && previous?.label === next?.label ? previous : next);
+        }
+      } while (canReadProjection() && projectionRefreshRequested.current);
     } finally {
       projectionRefreshPending.current = false;
     }
-  }, []);
+  }, [canReadProjection]);
 
   const scheduleProjectionRefresh = useCallback(() => {
     // A continuous stream of events must not postpone a task change forever.
@@ -223,16 +246,15 @@ export function CompanionWindowPage() {
   }, [loadRuntime]);
 
   useEffect(() => {
-    if (!settings.enabled) {
-      projectionDirty.current = false;
-      projectionRefreshRequested.current = false;
-      setProjection(null);
-      return;
-    }
-    projectionDirty.current = false;
-    void refreshProjection();
-  }, [settings.enabled, settings.displayMode, settings.privacyMode, settings.bubbleTaskTitles, settings.activeRunPolicy,
-    settings.pinnedRunId, settings.pinnedProjectId, refreshProjection]);
+    canObserve.current = projectionEnabled;
+    if (!settings.enabled) setProjection(null);
+    else if (projectionEnabled) void refreshProjection();
+    return () => {
+      canObserve.current = false;
+      suspendProjection();
+    };
+  }, [projectionEnabled, settings.enabled, settings.displayMode, settings.privacyMode, settings.bubbleTaskTitles,
+    settings.activeRunPolicy, settings.pinnedRunId, settings.pinnedProjectId, refreshProjection, suspendProjection]);
 
   useEffect(() => {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -298,34 +320,27 @@ export function CompanionWindowPage() {
     setTerminalAnimationConsumed(false);
   }, [stableProjection?.runId, stableProjection?.state, stableProjection?.terminal]);
 
-  const displayMode = useRef(settings.displayMode);
-  displayMode.current = settings.displayMode;
-
   useEffect(() => {
-    const unlisten = Promise.all([
-      listen('companion://projection-changed', () => {
-        if (!enabled.current) return;
-        if (explicitlyHidden.current && displayMode.current !== 'during_tasks') projectionDirty.current = true;
+    const connection = connectEventSubscriptions([
+      active => listen('companion://projection-changed', () => {
+        if (!active()) return;
+        if (!canReadProjection()) projectionDirty.current = true;
         else scheduleProjectionRefresh();
       }),
-      listen<CompanionSettings | null>('companion://settings-changed', event => { void loadRuntime(event.payload); }),
-      listen('companion://catalog-changed', () => { void loadRuntime(); }),
-      listen<boolean>('companion://visibility', event => {
+      active => listen<CompanionSettings | null>('companion://settings-changed', event => { if (active()) void loadRuntime(event.payload); }),
+      active => listen('companion://catalog-changed', () => { if (active()) void loadRuntime(); }),
+      active => listen<boolean>('companion://visibility', event => {
+        if (!active()) return;
         explicitlyHidden.current = !event.payload;
         setVisible(event.payload);
-        if (event.payload && projectionDirty.current) {
-          projectionDirty.current = false;
-          void refreshProjection();
-        }
+        if (!event.payload && displayMode.current !== 'during_tasks') suspendProjection();
+        if (event.payload && projectionDirty.current) void refreshProjection();
         if (!event.payload) setContextMenuOpen(false);
       }),
-      listen<boolean>('companion://main-visibility', event => setMainWindowVisible(event.payload)),
-    ]);
-    return () => {
-      if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
-      void unlisten.then(callbacks => callbacks.forEach(callback => callback()));
-    };
-  }, [loadRuntime, refreshProjection, scheduleProjectionRefresh]);
+      active => listen<boolean>('companion://main-visibility', event => { if (active()) setMainWindowVisible(event.payload); }),
+    ], state => { if (state.status === 'error') setFailedAction(true); });
+    return connection.stop;
+  }, [loadRuntime, canReadProjection, refreshProjection, scheduleProjectionRefresh, suspendProjection]);
 
   useEffect(() => {
     if (!settings.enabled || !rendererReady) return;
@@ -374,14 +389,10 @@ export function CompanionWindowPage() {
 
   useEffect(() => {
     const companionWindow = getCurrentWindow();
-    const moved = companionWindow.onMoved(() => {
-      geometryRevision.current++;
-    });
-    const resized = companionWindow.onResized(() => { geometryRevision.current++; });
-    return () => {
-      void moved.then(unlisten => unlisten());
-      void resized.then(unlisten => unlisten());
-    };
+    return connectEventSubscriptions([
+      active => companionWindow.onMoved(() => { if (active()) geometryRevision.current++; }),
+      active => companionWindow.onResized(() => { if (active()) geometryRevision.current++; }),
+    ], () => {}).stop;
   }, []);
 
   const stableState = terminalAnimationConsumed ? 'idle' : stableProjection?.state ?? 'idle';
@@ -512,7 +523,8 @@ export function CompanionWindowPage() {
       companionWindow.outerSize(),
       currentMonitor(),
     ]).then(([position, size, monitor]) => {
-      if (cancelled || !monitor) {
+      if (cancelled) return;
+      if (!monitor) {
         dispatchBehavior({ type: 'animationCompleted' });
         return;
       }
@@ -553,7 +565,7 @@ export function CompanionWindowPage() {
         animationFrame = window.requestAnimationFrame(tick);
       };
       animationFrame = window.requestAnimationFrame(tick);
-    }).catch(() => dispatchBehavior({ type: 'animationCompleted' }));
+    }).catch(() => { if (!cancelled) dispatchBehavior({ type: 'animationCompleted' }); });
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(animationFrame);

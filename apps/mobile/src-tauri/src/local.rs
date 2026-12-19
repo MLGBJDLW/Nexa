@@ -487,7 +487,7 @@ impl LocalRuntime {
                 &message,
                 Some(&settings.provider_type),
                 Some(&settings.model),
-                &request_id,
+                &Database::phone_checkpoint_key(checkpoint),
                 checkpoint,
             )
         } else {
@@ -995,10 +995,14 @@ impl LocalRuntime {
             .map_err(|_| "This run is no longer accepting instructions.".into())
     }
 
-    pub async fn stop(&self, conversation_id: &str) {
+    pub async fn stop(&self, conversation_id: &str, run_id: Option<&str>) -> Result<(), String> {
         if let Some(turn) = self.active.lock().await.get(conversation_id) {
+            if run_id.is_some_and(|id| id != turn.run_id) {
+                return Err("The active task has changed. Refresh before stopping it.".into());
+            }
             turn.cancel.cancel();
         }
+        Ok(())
     }
 
     pub fn create(

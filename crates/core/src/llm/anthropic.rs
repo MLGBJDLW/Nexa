@@ -232,16 +232,6 @@ struct AnthropicUsage {
     cache_creation_input_tokens: Option<u32>,
 }
 
-#[derive(Deserialize)]
-struct AnthropicErrorResponse {
-    error: AnthropicErrorBody,
-}
-
-#[derive(Deserialize)]
-struct AnthropicErrorBody {
-    message: String,
-}
-
 // ---------------------------------------------------------------------------
 // Streaming wire types
 // ---------------------------------------------------------------------------
@@ -1157,7 +1147,7 @@ async fn parse_anthropic_stream(
     let mut byte_stream = response.bytes_stream();
     let mut buffer = Vec::new();
     let mut event_name = String::new();
-    let mut data_lines = Vec::new();
+    let mut data_lines = None;
     // Track input_tokens from message_start for final usage assembly.
     let mut input_tokens: u32 = 0;
     let mut cache_read_tokens: Option<u32> = None;
@@ -1195,16 +1185,17 @@ async fn parse_anthropic_stream(
                 if let Some(value) = line.strip_prefix("event:") {
                     event_name = value.trim().to_owned();
                 } else if let Some(value) = line.strip_prefix("data:") {
-                    data_lines.push(value.strip_prefix(' ').unwrap_or(value).to_owned());
+                    super::streaming::append_sse_data(
+                        &mut data_lines,
+                        value.strip_prefix(' ').unwrap_or(value),
+                    )?;
                 }
                 continue;
             }
             let event_type = std::mem::take(&mut event_name);
-            if data_lines.is_empty() {
+            let Some(data) = data_lines.take() else {
                 continue;
-            }
-            let data = data_lines.join("\n");
-            data_lines.clear();
+            };
 
             // Parse the JSON data based on event type.
             let raw_event: serde_json::Value = match serde_json::from_str(&data) {
@@ -1743,36 +1734,7 @@ impl AnthropicProvider {
         &self,
         response: reqwest::Response,
     ) -> Result<reqwest::Response, CoreError> {
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
-        }
-
-        if status.as_u16() == 429 {
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(60);
-            return Err(CoreError::RateLimited {
-                retry_after_secs: retry_after,
-            });
-        }
-
-        let body = response.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<AnthropicErrorResponse>(&body)
-            .map(|e| e.error.message)
-            .unwrap_or_else(|_| format!("HTTP {status}: {body}"));
-
-        if status.is_server_error() {
-            Err(CoreError::ProviderUnavailable {
-                status: status.as_u16(),
-                message,
-            })
-        } else {
-            Err(CoreError::Llm(message))
-        }
+        super::transport::check_chat_response(response, self.config.api_key.as_deref()).await
     }
 }
 

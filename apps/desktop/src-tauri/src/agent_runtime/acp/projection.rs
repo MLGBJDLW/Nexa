@@ -30,6 +30,10 @@ impl ToolReports {
         })
     }
 
+    pub(super) fn has_terminal_bindings(&self) -> bool {
+        !self.terminal_bindings.is_empty()
+    }
+
     pub(super) fn has_pending(&self) -> bool {
         self.calls.values().any(|run| {
             matches!(

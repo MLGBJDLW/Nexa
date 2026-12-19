@@ -37,7 +37,7 @@ export interface TurnFileChangeSummary {
 }
 export const getConversationFileChanges = (conversationId: string, turnIds?: string[]) => invoke<TurnFileChangeSummary[]>('get_conversation_file_changes_cmd', { conversationId, turnIds });
 export const getTurnFileDiff = (conversationId: string, turnId: string, absolutePath: string) => invoke<import('../components/chat/FileDiffPreview').FileDiffArtifact>('get_turn_file_diff_cmd', { conversationId, turnId, absolutePath });
-import { invalidateSubscriptionModels, loadSubscriptionModels, reconcileSubscriptionAccount } from './subscriptionModelCatalog';
+import { invalidateExternalAgentCatalogs, invalidateSubscriptionModels, loadSubscriptionModels, reconcileSubscriptionAccount } from './subscriptionModelCatalog';
 import type {
   Source,
   ScanError,
@@ -465,6 +465,7 @@ export interface TerminalSessionInfo {
   shell: string;
   cwd: string;
   processId?: number | null;
+  workspaceOwner?: string | null;
   conversationId?: string | null;
 }
 
@@ -477,7 +478,7 @@ export interface TerminalSessionSnapshot {
 
 export interface TerminalEvent {
   sessionId: string;
-  kind: 'data' | 'exit' | 'error';
+  kind: 'data' | 'exit' | 'error' | 'detached';
   data?: string | null;
   outputStart?: number | null;
   outputEnd?: number | null;
@@ -497,20 +498,14 @@ export const resizeTerminalSession = (sessionId: string, rows: number, cols: num
 export const closeTerminalSession = (sessionId: string) =>
   invoke<void>('terminal_close_session_cmd', { sessionId });
 
-export const bindTerminalSession = (sessionId: string, conversationId?: string | null) =>
-  invoke<TerminalSessionInfo>('terminal_bind_session_cmd', {
-    sessionId,
-    conversationId: conversationId ?? null,
-  });
+export const selectTerminalSession = (sessionId: string, conversationId: string) =>
+  invoke<TerminalSessionInfo>('terminal_select_session_cmd', { sessionId, conversationId });
 
 export const snapshotTerminalSession = (sessionId: string, maxChars = 24_000) =>
   invoke<TerminalSessionSnapshot>('terminal_snapshot_session_cmd', { sessionId, maxChars });
 
-export const listTerminalSessions = () =>
-  invoke<TerminalSessionInfo[]>('terminal_list_sessions_cmd');
-
-export const activeTerminalSession = (conversationId: string) =>
-  invoke<TerminalSessionInfo | null>('terminal_active_session_cmd', { conversationId });
+export const listTerminalSessions = (conversationId?: string) =>
+  invoke<TerminalSessionInfo[]>('terminal_list_sessions_cmd', { conversationId: conversationId ?? null });
 
 // ── Browser Workspace ─────────────────────────────────────────────────
 
@@ -660,7 +655,7 @@ export const acquireBrowserControl = (sessionId: string, owner: 'user' | 'none')
   invoke<BrowserSessionInfo>('browser_acquire_control_cmd', { sessionId, owner });
 
 export const closeBrowserTab = (sessionId: string, tabId: string) =>
-  invoke<BrowserSessionInfo>('browser_close_tab_cmd', { sessionId, tabId });
+  invoke<BrowserSessionInfo | null>('browser_close_tab_cmd', { sessionId, tabId });
 
 export const closeBrowserSession = (sessionId: string) =>
   invoke<void>('browser_close_session_cmd', { sessionId });
@@ -1015,7 +1010,7 @@ export interface CodexAccountSnapshot {
 
 export const getCodexAccountSnapshot = async () => {
   const snapshot = await accountSnapshotRequest('openai_codex', () => invoke<CodexAccountSnapshot>('get_codex_account_snapshot_cmd'));
-  reconcileSubscriptionAccount('openai_codex', snapshot.account ? `${snapshot.account.accountType}:${snapshot.account.email}` : null);
+  if (snapshot.available) reconcileSubscriptionAccount('openai_codex', snapshot.account ? `${snapshot.account.accountType}:${snapshot.account.email}` : null);
   return snapshot;
 };
 
@@ -1035,7 +1030,7 @@ export const logoutCodexAccount = async () => {
   invalidateAccountSnapshot('openai_codex');
   const snapshot = await invoke<CodexAccountSnapshot>('logout_codex_account_cmd');
   invalidateAccountSnapshot('openai_codex');
-  invalidateSubscriptionModels('openai_codex');
+  reconcileSubscriptionAccount('openai_codex', null);
   return snapshot;
 };
 
@@ -1062,6 +1057,7 @@ export interface CopilotAccountSnapshot {
   errorCode: string | null;
   authenticated: boolean;
   entitlementVerified: boolean;
+  catalogRead?: boolean;
   authType: string | null;
   login: string | null;
   host: string | null;
@@ -1073,7 +1069,9 @@ export interface CopilotAccountSnapshot {
 
 export const getCopilotAccountSnapshot = async () => {
   const snapshot = await accountSnapshotRequest('github_copilot', () => invoke<CopilotAccountSnapshot>('get_copilot_account_snapshot_cmd'));
-  reconcileSubscriptionAccount('github_copilot', snapshot.authenticated ? `${snapshot.host}:${snapshot.login}` : null);
+  if (snapshot.available) reconcileSubscriptionAccount('github_copilot',
+    snapshot.authenticated ? `${snapshot.host}:${snapshot.login}` : null,
+    snapshot.catalogRead || snapshot.entitlementVerified ? snapshot.models : undefined);
   return snapshot;
 };
 
@@ -1100,8 +1098,10 @@ export const onAgentConfigsChanged = (changed: () => void) => connectEventSubscr
 export const saveAgentConfig = (config: SaveAgentConfigInput) =>
   invoke<AgentConfig>('save_agent_config_cmd', { config });
 
-export const deleteAgentConfig = (id: string) =>
-  invoke<void>('delete_agent_config_cmd', { id });
+export const deleteAgentConfig = async (id: string) => {
+  await invoke<void>('delete_agent_config_cmd', { id });
+  invalidateExternalAgentCatalogs({ agentConfigId: id });
+};
 
 export const setDefaultAgentConfig = (id: string) =>
   invoke<void>('set_default_agent_config_cmd', { id });
@@ -1782,8 +1782,8 @@ export const archiveConversation = (id: string) =>
 export const unarchiveConversation = (id: string) =>
   invoke<Conversation>('unarchive_conversation_cmd', { id });
 
-export const deleteConversationsBatch = (ids: string[]) =>
-  invoke<number>('delete_conversations_batch_cmd', { ids });
+export const deleteConversationsBatch = (ids: string[], scope?: 'active' | 'archived') =>
+  invoke<number>('delete_conversations_batch_cmd', { ids, scope });
 
 export const deleteAllConversations = () =>
   invoke<number>('delete_all_conversations_cmd');
@@ -2044,8 +2044,9 @@ export const removeConversationFromProject = (conversationId: string) =>
 
 // ── Agent Chat ──────────────────────────────────────────────────────────
 
-export const agentChat = (input: AgentChatRequestInput) => {
+export const agentChat = (input: AgentChatRequestInput, onLaunch?: (idempotencyKey: string) => void) => {
   const request = buildAgentChatRequest(input);
+  onLaunch?.(request.idempotencyKey);
   return invoke<AgentTurnHandle>('agent_chat_cmd', { request });
 };
 
@@ -2055,8 +2056,10 @@ export const agentSteer = (conversationId: string, message: string) =>
 export const agentLowerReasoningAndRetry = (conversationId: string) =>
   invoke<void>('agent_lower_reasoning_and_retry_cmd', { conversationId });
 
-export const agentStop = (conversationId: string) =>
-  invoke<void>('agent_stop_cmd', { conversationId });
+export type AgentStopTarget = { runId: string } | { interactionId: string } | { idempotencyKey: string };
+
+export const agentStop = (conversationId: string, target: AgentStopTarget) =>
+  invoke<void>('agent_stop_cmd', { conversationId, target });
 
 export type ContextWindowAuthority =
   | 'user_override'

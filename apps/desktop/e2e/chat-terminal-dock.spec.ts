@@ -58,9 +58,10 @@ test.beforeEach(async ({ page }) => {
       writes: [] as string[],
       resizes: [] as Array<Record<string, unknown>>,
       closes: [] as string[],
-      bindings: [] as Array<Record<string, unknown>>,
+      selections: [] as string[],
       writeSessions: [] as string[],
       pending: [] as string[],
+      appearanceReads: 0,
     };
     if (race === 'paste') Object.defineProperty(navigator, 'clipboard', { value: {
       readText: async () => {
@@ -157,7 +158,8 @@ test.beforeEach(async ({ page }) => {
             processId: 4242,
             conversationId: String((args.input as Record<string, unknown> | undefined)?.conversationId ?? ''),
           };
-          if (race === 'start' && session.conversationId === conversation.id) {
+          if (race === 'secondary-start') session.id = 'terminal-session-3';
+          if ((race === 'start' || race === 'secondary-start') && session.conversationId === conversation.id) {
             terminalDiagnostics.pending.push('start');
             await hold('start');
           }
@@ -192,8 +194,11 @@ test.beforeEach(async ({ page }) => {
             await hold('close');
           }
           return null;
-        case 'terminal_bind_session_cmd':
-          terminalDiagnostics.bindings.push(clone(args));
+        case 'terminal_select_session_cmd':
+          if (race === 'secondary-start' && !terminalDiagnostics.closes.includes('terminal-session-3')) {
+            throw new Error('Restored a sibling before retiring the pending process');
+          }
+          terminalDiagnostics.selections.push(String(args.sessionId));
           if (race && args.sessionId === alternateSession.id) return clone(alternateSession);
           return {
             id: String(args.sessionId ?? 'terminal-session-1'),
@@ -203,6 +208,11 @@ test.beforeEach(async ({ page }) => {
             conversationId: String(args.conversationId ?? ''),
           };
         case 'terminal_snapshot_session_cmd':
+          if (race === 'restore-exit' && !terminalDiagnostics.starts.length) {
+            terminalDiagnostics.pending.push('restore-exit');
+            await hold('restore-exit');
+            throw new Error('terminal session is no longer running');
+          }
           if (cursorFixture && args.sessionId === initialSession.id) {
             terminalDiagnostics.pending.push('cursor-snapshot');
             // The snapshot is already taken. A delayed native batch covers
@@ -220,6 +230,9 @@ test.beforeEach(async ({ page }) => {
             await hold('snapshot');
             return { session: clone(alternateSession), output: 'A alternate prompt> ' };
           }
+          if (race === 'switch' && terminalDiagnostics.closes.includes(alternateSession.id)) {
+            return { session: { ...initialSession, workspaceOwner: conversation.id, conversationId: null }, output: 'Detached user shell> ' };
+          }
           return {
             session: {
               id: String(args.sessionId ?? 'terminal-session-1'),
@@ -232,16 +245,16 @@ test.beforeEach(async ({ page }) => {
               : `${race === 'paste-protocol' ? '\x1b[?2004h' : ''}PS D:\\Apps\\ask_myself> `,
           };
         case 'terminal_list_sessions_cmd':
-          if (race === 'restore' && location.pathname.endsWith(otherConversation.id)) {
+          if ((race === 'restore' && location.pathname.endsWith(otherConversation.id)) || race === 'restore-close') {
             terminalDiagnostics.pending.push('list');
             await hold('list');
           }
           return race === 'start' || race === 'cursor-start' ? [clone(otherSession)]
+            : race === 'secondary-start' || race === 'restore-close' ? [clone(initialSession), clone(otherSession)]
+            : race === 'close-fail' ? [clone(initialSession), clone(otherSession)]
             : race ? [clone(initialSession), clone(alternateSession), clone(otherSession)] : [];
-        case 'terminal_active_session_cmd':
-          return args.conversationId === otherConversation.id ? clone(otherSession)
-            : race && race !== 'start' && race !== 'cursor-start' ? clone(initialSession) : null;
         case 'terminal_appearance_cmd':
+          terminalDiagnostics.appearanceReads++;
           return {
             source: 'Windows Terminal', fontFamily: 'Consolas', fontSize: 18,
             theme: { background: '#fdf6e3', foreground: '#657b83', magenta: '#d33682', cyan: '#2aa198' },
@@ -291,6 +304,16 @@ test('terminal inherits the native profile font and palette', async ({ page }, t
   await expect(page.getByTestId('terminal-screen')).toHaveCSS('font-size', '18px');
   await expect(page.getByTestId('terminal-screen')).toHaveCSS('background-color', 'rgb(253, 246, 227)');
   await page.getByTestId('terminal-screen').screenshot({ path: testInfo.outputPath('terminal-native-theme.png') });
+  const extraReads = await page.evaluate(async () => {
+    const diagnostics = (window as unknown as { __terminalDiagnostics__: { appearanceReads: number } }).__terminalDiagnostics__;
+    const before = diagnostics.appearanceReads;
+    for (let frame = 0; frame < 8; frame++) {
+      document.documentElement.style.setProperty('--terminal-test-progress', String(frame));
+      await new Promise(requestAnimationFrame);
+    }
+    return diagnostics.appearanceReads - before;
+  });
+  expect(extraReads).toBe(0);
 });
 
 async function useTerminalDomRenderer(page: Page) {
@@ -365,9 +388,89 @@ test('interactive terminal dock: closing a pending start reaps its eventual proc
   await expect.poll(() => page.evaluate(() => (window as unknown as {
     __terminalDiagnostics__: { closes: string[] };
   }).__terminalDiagnostics__.closes)).toEqual(['terminal-session-1']);
+
+  await page.goto('/chat/conv-terminal-dock?terminalRace=secondary-start');
+  await page.getByRole('button', { name: 'Toggle terminal' }).click();
+  await expect(page.getByText(/^PowerShell #4242 ·/)).toBeVisible();
+  await page.getByRole('button', { name: 'Start terminal', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.pending)).toContain('start');
+  await expect(page.getByRole('combobox', { name: 'Active terminal session' })).toBeDisabled({ timeout: 2000 });
+  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+  await page.evaluate(() => (window as any).__releaseTerminalCommand__('start'));
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.closes)).toEqual(['terminal-session-3']);
+  await expect(page.getByText(/^PowerShell #4242 ·/)).toBeVisible();
+  await expect(page.getByText('Running', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.selections)).toEqual(['terminal-session-1']);
 });
 
-test('interactive terminal dock: a failed close retains the session for retry', async ({ page }) => {
+test('interactive terminal dock: switching PTYs cannot send old output or type into a pending session', async ({ page }) => {
+  await useTerminalDomRenderer(page);
+  await page.goto('/chat/conv-terminal-dock?terminalRace=switch');
+  await page.getByRole('button', { name: 'Toggle terminal' }).click();
+  const rows = page.locator('.xterm-rows');
+  const send = page.getByTestId('terminal-send-selection');
+  const selectPrompt = async (width: number) => {
+    await page.locator('.xterm-screen').hover({ position: { x: 3, y: 10 } });
+    const row = await rows.locator(':scope > div').first().boundingBox();
+    if (!row) throw new Error('Terminal prompt is not rendered');
+    await page.mouse.move(row.x + 2, row.y + row.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(row.x + width, row.y + row.height / 2, { steps: 8 });
+    await page.mouse.up();
+  };
+  await expect(rows).toContainText('ask_myself');
+  await page.getByRole('combobox', { name: 'Active terminal session' }).click();
+  await page.getByRole('option', { name: '2: PowerShell #4244' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.pending)).toContain('snapshot');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  await expect(page.getByText('Starting', { exact: true })).toBeVisible();
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('old input');
+  await selectPrompt(172);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(send).toHaveCount(0, { timeout: 1500 });
+  await expect(rows).not.toContainText('ask_myself', { timeout: 1500 });
+  expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.writes)).toEqual([]);
+  await page.evaluate(() => (window as any).__releaseTerminalCommand__('snapshot'));
+  await expect(rows).toContainText('A alternate prompt');
+  await expect(rows).not.toContainText('ask_myself');
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('new input');
+  const diagnostics = await page.evaluate(() => (window as any).__terminalDiagnostics__);
+  expect(diagnostics.writes.join('')).toBe('new input');
+  expect([...new Set(diagnostics.writeSessions)]).toEqual(['terminal-session-2']);
+  await selectPrompt(280);
+  await send.click({ timeout: 2500 });
+  const draft = page.getByTestId('chat-input-textarea');
+  await expectDraft(draft, /PID 4244/);
+  await expectDraft(draft, /A alternate prompt/);
+});
+
+test('interactive terminal dock: close during a switch reaps the target and preserves the previous PTY', async ({ page }) => {
+  await page.goto('/chat/conv-terminal-dock?terminalRace=switch');
+  await page.getByRole('button', { name: 'Toggle terminal' }).click();
+  await expect(page.getByText(/^PowerShell #4242 ·/)).toBeVisible();
+  await page.getByRole('combobox', { name: 'Active terminal session' }).click();
+  await page.getByRole('option', { name: '2: PowerShell #4244' }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as {
+    __terminalDiagnostics__: { pending: string[] };
+  }).__terminalDiagnostics__.pending)).toContain('snapshot');
+  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+  await page.evaluate(() => (window as unknown as { __releaseTerminalCommand__: (key: string) => void }).__releaseTerminalCommand__('snapshot'));
+  await expect.poll(() => page.evaluate(() => (window as unknown as {
+    __terminalDiagnostics__: { closes: string[] };
+  }).__terminalDiagnostics__.closes), { timeout: 3000 }).toEqual(['terminal-session-2']);
+  await expect(page.getByText(/^PowerShell #4242 ·/)).toBeVisible();
+  await expect(page.getByText(/^PowerShell #4244 ·/)).toHaveCount(0);
+  await expect(page.getByText('Running', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('terminal-agent-link')).toHaveCount(0, { timeout: 2000 });
+  expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.selections))
+    .toEqual(['terminal-session-2', 'terminal-session-1']);
+  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+  await expect(page.getByTestId('terminal-dock')).toHaveCount(0);
+});
+
+test('interactive terminal dock: close failures remain retryable and late exits do not launch a replacement', async ({ page }) => {
   await page.goto('/chat/conv-terminal-dock?terminalRace=close-fail');
   await page.getByRole('button', { name: 'Toggle terminal' }).click();
   await expect(page.getByText('Running', { exact: true })).toBeVisible();
@@ -378,7 +481,35 @@ test('interactive terminal dock: a failed close retains the session for retry', 
   expect(await page.evaluate(() => (window as unknown as {
     __terminalDiagnostics__: { closes: string[] };
   }).__terminalDiagnostics__.closes)).toEqual(['terminal-session-1', 'terminal-session-1']);
+  await page.goto('/chat/conv-terminal-dock?terminalRace=restore-exit');
+  await page.getByRole('button', { name: 'Toggle terminal' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.pending)).toContain('restore-exit');
+  await page.evaluate(() => (window as any).__releaseTerminalCommand__('restore-exit'));
+  await expect(page.getByText('Error', { exact: true })).toBeVisible({ timeout: 2500 });
+  await page.evaluate(() => (window as any).__emitTerminalFixtureEvent__({ sessionId: 'terminal-session-1', kind: 'exit', exitCode: 0 }));
+  await expect(page.getByRole('combobox', { name: 'Active terminal session' })).toHaveText('Exited');
+  await expect(page.getByRole('button', { name: 'Stop terminal' })).toBeDisabled();
+  expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.starts)).toEqual([]);
 });
+
+async function reopenBeforeReplayCompletes(page: Page) {
+  // Hold the xterm completion callback while the new view accepts user keys.
+  await page.evaluate(async () => {
+    const path = '/src/components/chat/terminalEmulator.ts';
+    const { Terminal } = await import(/* @vite-ignore */ path);
+    const write = Terminal.prototype.write;
+    Terminal.prototype.write = function (data: string, callback?: () => void) {
+      if (!callback) return write.call(this, data);
+      Terminal.prototype.write = write;
+      // A saved cursor-position query must not send another reply to the PTY.
+      return write.call(this, data + '\x1b[6n', () => { (window as any).__finishTerminalReplay = callback; });
+    };
+  });
+  await page.keyboard.press('Control+KeyJ');
+  await expect(page.locator('.xterm')).toBeVisible();
+  await page.waitForFunction(() => typeof (window as any).__finishTerminalReplay === 'function');
+  await page.locator('.xterm-helper-textarea').focus();
+}
 
 for (const shortcut of ['Control+V', 'Control+Shift+V', 'Shift+Insert']) {
   test(`interactive terminal dock: ${shortcut} preserves bracketed multiline paste exactly once`, async ({ page }) => {
@@ -386,11 +517,24 @@ for (const shortcut of ['Control+V', 'Control+Shift+V', 'Shift+Insert']) {
     await page.getByRole('button', { name: 'Toggle terminal' }).click();
     await expect(page.getByText('Running', { exact: true })).toBeVisible();
     await expect(page.locator('.xterm-helper-textarea')).toBeVisible();
-    await page.locator('.xterm-helper-textarea').focus();
+    const duringReplay = shortcut === 'Control+V';
+    if (duringReplay) {
+      await page.keyboard.press('Control+KeyJ');
+      await expect(page.locator('.xterm')).toHaveCount(0);
+      await reopenBeforeReplayCompletes(page);
+    } else {
+      await page.locator('.xterm-helper-textarea').focus();
+    }
     await page.keyboard.press(shortcut);
+    if (duringReplay) {
+      await page.keyboard.press('Enter');
+      expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.writes)).toEqual([]);
+      await page.evaluate(() => (window as any).__finishTerminalReplay());
+    }
+    const pasted = '\x1b[200~echo first\recho second\recho 中文\x1b[201~';
     await expect.poll(() => page.evaluate(() => (window as unknown as {
       __terminalDiagnostics__: { writes: string[] };
-    }).__terminalDiagnostics__.writes)).toEqual(['\x1b[200~echo first\recho second\recho 中文\x1b[201~']);
+    }).__terminalDiagnostics__.writes)).toEqual(duringReplay ? [pasted, '\r'] : [pasted]);
   });
 }
 
@@ -459,8 +603,17 @@ test('interactive terminal dock: pending restoration does not offer another conv
   }).__releaseTerminalCommand__('list'));
   await expect(page.getByText('PowerShell #4243')).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as {
-    __terminalDiagnostics__: { bindings: unknown[] };
-  }).__terminalDiagnostics__.bindings)).toEqual([]);
+    __terminalDiagnostics__: { selections: string[] };
+  }).__terminalDiagnostics__.selections)).toEqual([]);
+
+  await page.goto('/chat/conv-terminal-dock?terminalRace=restore-close');
+  await page.getByRole('button', { name: 'Toggle terminal' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.pending)).toContain('list');
+  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+  await page.evaluate(() => (window as any).__releaseTerminalCommand__('list'));
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.closes), { timeout: 3000 })
+    .toEqual(['terminal-session-1']);
+  expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.starts)).toEqual([]);
 });
 
 for (const initialWidth of [900, 1360]) {
@@ -567,10 +720,7 @@ test('opens an interactive terminal dock from the chat screen', async ({ page, c
   await expect(page.locator('.xterm')).toHaveCount(0);
   await expect(composer).toHaveAttribute('data-placement', 'bottom');
 
-  await page.keyboard.press('Control+KeyJ');
-  await expect(page.locator('.xterm')).toBeVisible();
-
-  await page.locator('.xterm-helper-textarea').focus();
+  await reopenBeforeReplayCompletes(page);
   await page.keyboard.press('Control+C');
 
   await expect.poll(async () => page.evaluate(() => {
@@ -578,7 +728,8 @@ test('opens an interactive terminal dock from the chat screen', async ({ page, c
       __terminalDiagnostics__: { writes: string[] };
     }).__terminalDiagnostics__;
     return diagnostics.writes;
-  })).toContain('\u0003');
+  })).toEqual(['\u0003']);
+  await page.evaluate(() => (window as any).__finishTerminalReplay());
 
   const starts = await page.evaluate(() => {
     const diagnostics = (window as unknown as {
@@ -592,17 +743,6 @@ test('opens an interactive terminal dock from the chat screen', async ({ page, c
       shell: 'default',
       conversationId: 'conv-terminal-dock',
     },
-  });
-
-  const bindings = await page.evaluate(() => {
-    const diagnostics = (window as unknown as {
-      __terminalDiagnostics__: { bindings: Array<Record<string, unknown>> };
-    }).__terminalDiagnostics__;
-    return diagnostics.bindings;
-  });
-  expect(bindings).toContainEqual({
-    sessionId: 'terminal-session-1',
-    conversationId: 'conv-terminal-dock',
   });
 
   const screen = page.locator('.xterm-screen');

@@ -215,16 +215,24 @@ pub async fn probe_external_agent_cmd(
     launch: ExternalAgentLaunch,
     model: Option<String>,
 ) -> Result<Vec<super::subscription_accounts::CopilotModelSummary>, String> {
+    let adapter = current_adapter(&provider)?;
     let catalog = crate::agent_runtime::acp::probe(&provider, &launch, &state.db, model.as_deref())
         .await
         .map_err(|error| error.to_string())?;
-    remember_connected(&state.db, &provider, &launch, &catalog)?;
+    remember_connected(&state.db, &provider, &adapter, &launch, &catalog)?;
     connected_models(catalog)
+}
+
+fn current_adapter(provider: &str) -> Result<String, String> {
+    nexa_core::external_agent::preset(provider)
+        .map(|preset| nexa_core::external_agent::registry::launch_identity(&preset))
+        .ok_or_else(|| "Unknown ACP agent.".to_string())
 }
 
 fn remember_connected(
     db: &nexa_core::db::Database,
     provider: &str,
+    adapter: &str,
     launch: &ExternalAgentLaunch,
     catalog: &crate::agent_runtime::acp::Catalog,
 ) -> Result<(), String> {
@@ -234,7 +242,7 @@ fn remember_connected(
             .iter()
             .map(|m| m.id.clone())
             .collect::<Vec<_>>();
-        db.record_acp_discovery(provider, launch, &models)
+        db.record_acp_discovery(provider, launch, &models, adapter)
             .map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -280,6 +288,7 @@ pub async fn inspect_external_agent_cmd(
     request_id: Option<String>,
 ) -> Result<crate::agent_runtime::acp::Catalog, String> {
     let operation = SetupOperation::new(request_id)?;
+    let adapter = current_adapter(&provider)?;
     let catalog = operation
         .run(crate::agent_runtime::acp::probe(
             &provider,
@@ -288,7 +297,8 @@ pub async fn inspect_external_agent_cmd(
             model.as_deref(),
         ))
         .await?;
-    remember_connected(&state.db, &provider, &launch, &catalog)?;
+    let checked = catalog.checked_launch(launch, model.as_deref());
+    remember_connected(&state.db, &provider, &adapter, &checked, &catalog)?;
     Ok(catalog)
 }
 
@@ -311,6 +321,7 @@ pub async fn authenticate_external_agent_cmd(
     request_id: Option<String>,
 ) -> Result<ExternalAgentAuthentication, String> {
     let operation = SetupOperation::new(request_id)?;
+    let adapter = current_adapter(&provider)?;
     match operation
         .run(crate::agent_runtime::acp::authenticate(
             &provider,
@@ -322,6 +333,9 @@ pub async fn authenticate_external_agent_cmd(
         .await?
     {
         crate::agent_runtime::acp::Authentication::Connected(catalog) => {
+            let mut checked = catalog.checked_launch(launch, model.as_deref());
+            checked.authentication_method = Some(method_id);
+            remember_connected(&state.db, &provider, &adapter, &checked, &catalog)?;
             Ok(ExternalAgentAuthentication {
                 catalog: Some(catalog),
                 terminal: None,

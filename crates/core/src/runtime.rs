@@ -5,13 +5,15 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use uuid::Uuid;
 
 use crate::agent::power_mode::AgentPowerMode;
 use crate::agent::{
     AgentExecutionMode, AgentRecoveryControl, AgentSteeringMessage, CancellationToken,
+    ExternalToolSession,
 };
 use crate::agent_run::{AgentRunEvent, AGENT_RUN_EVENT_VERSION};
 use crate::app_settings::ShellAccessMode;
@@ -24,6 +26,137 @@ use crate::quality_profile::{CustomOrchestrationOptions, OrchestrationProfile};
 pub use crate::run_event_outbox::{AgentRunEventOutbox, AgentRunEventSubmitError};
 
 pub const RUNTIME_PROTOCOL_VERSION: u16 = 1;
+
+/// A registered turn can be stopped before its external driver is ready to
+/// retain input. Ordinary executors accept steering from registration.
+#[derive(Clone, Default)]
+pub struct SteeringReadiness(Option<Arc<SteeringInbox>>);
+
+#[derive(Default)]
+struct SteeringInbox {
+    ready: AtomicBool,
+    // Only the last empty check competes with producers. Never hold this
+    // across an await, a database write or a provider request.
+    admission: Mutex<()>,
+    // The driver and its receiver are destroyed at a hard stop. Keep only
+    // accepted text that has not yet reached the ordered transcript.
+    pending: Mutex<VecDeque<(Uuid, String)>>,
+    tools: OnceLock<Weak<ExternalToolSession>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SteeringReceipt {
+    pub(crate) id: Uuid,
+    inbox: Weak<SteeringInbox>,
+}
+
+impl SteeringReceipt {
+    pub(crate) fn release(&self) {
+        if let Some(inbox) = self.inbox.upgrade() {
+            let mut pending = inbox.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(index) = pending.iter().position(|(id, _)| *id == self.id) {
+                pending.remove(index);
+            }
+        }
+    }
+}
+
+impl SteeringReadiness {
+    pub fn starting() -> Self {
+        Self(Some(Arc::default()))
+    }
+
+    pub fn mark_ready(&self) {
+        if let Some(inbox) = &self.0 {
+            inbox.ready.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|inbox| inbox.ready.load(Ordering::Acquire))
+    }
+
+    fn admission(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        self.0
+            .as_ref()
+            .map(|inbox| inbox.admission.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub fn enqueue(
+        &self,
+        sender: &tokio::sync::mpsc::UnboundedSender<AgentSteeringMessage>,
+        message: AgentSteeringMessage,
+    ) -> Result<(), CoreError> {
+        let _admission = self.admission();
+        sender.send(message).map_err(|error| {
+            if let Some(receipt) = error.0.receipt {
+                receipt.release();
+            }
+            CoreError::InvalidInput(
+                "Agent turn is no longer accepting steering messages.".to_string(),
+            )
+        })
+    }
+
+    /// An accepted correction keeps the receiver open for its continuation.
+    /// Otherwise close it before admitting the next sender.
+    pub fn next_or_close(
+        &self,
+        receiver: &mut tokio::sync::mpsc::UnboundedReceiver<AgentSteeringMessage>,
+    ) -> Option<AgentSteeringMessage> {
+        let _admission = self.admission();
+        match receiver.try_recv() {
+            Ok(message) => Some(message),
+            Err(_) => {
+                receiver.close();
+                None
+            }
+        }
+    }
+
+    /// An in-flight host callback may still own the transcript when the driver
+    /// is aborted. Never keep its event sender alive past normal completion.
+    pub fn bind_external_tools(&self, tools: &Arc<ExternalToolSession>) {
+        if let Some(inbox) = &self.0 {
+            let _ = inbox.tools.set(Arc::downgrade(tools));
+        }
+    }
+
+    pub(crate) fn track(&self, message: &mut AgentSteeringMessage) {
+        if let Some(inbox) = &self.0 {
+            let id = Uuid::new_v4();
+            inbox
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back((id, message.content.clone()));
+            message.receipt = Some(SteeringReceipt {
+                id,
+                inbox: Arc::downgrade(inbox),
+            });
+        }
+    }
+
+    /// Called only after removing the turn from admission and joining its driver.
+    pub async fn persist_after_stop(
+        &self,
+        db: &crate::db::Database,
+        handle: &AgentTurnHandle,
+    ) -> Result<(), CoreError> {
+        let Some(inbox) = &self.0 else {
+            return Ok(());
+        };
+        let pending = std::mem::take(&mut *inbox.pending.lock().unwrap_or_else(|e| e.into_inner()));
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let tools = inbox.tools.get().and_then(Weak::upgrade);
+        ExternalToolSession::persist_stopped_steering(db, handle, tools, pending).await
+    }
+}
+
 /// Runtime-owned control plane for one active turn.
 ///
 /// The host owns transport-only concerns; cancellation, steering, task
@@ -33,6 +166,7 @@ pub struct ActiveAgentTurn {
     pub cancel_token: CancellationToken,
     pub task: tokio::task::JoinHandle<()>,
     pub steering_tx: tokio::sync::mpsc::UnboundedSender<AgentSteeringMessage>,
+    pub steering_readiness: SteeringReadiness,
     pub event_outbox: Arc<AgentRunEventOutbox>,
     pub orchestrator_run_id: Option<String>,
     pub frontend_paint_recorded: AtomicBool,
@@ -49,13 +183,16 @@ impl ActiveAgentTurn {
                 "Agent turn is no longer running.".to_string(),
             ));
         }
-        self.steering_tx
-            .send(AgentSteeringMessage::text(message.into()))
-            .map_err(|_| {
-                CoreError::InvalidInput(
-                    "Agent turn is no longer accepting steering messages.".to_string(),
-                )
-            })
+        if !self.steering_readiness.is_ready() {
+            // A startup conflict must keep the draft. A closed-turn error
+            // would instruct the desktop client to launch a second turn.
+            return Err(CoreError::Conflict(
+                "The agent is still starting. Send your correction again once it is ready.".into(),
+            ));
+        }
+        let mut message = AgentSteeringMessage::text(message);
+        self.steering_readiness.track(&mut message);
+        self.steering_readiness.enqueue(&self.steering_tx, message)
     }
 
     pub fn recover(&self, control: AgentRecoveryControl) -> Result<(), CoreError> {
@@ -64,8 +201,8 @@ impl ActiveAgentTurn {
                 "Agent turn is no longer running.".to_string(),
             ));
         }
-        self.steering_tx
-            .send(AgentSteeringMessage::recovery(control))
+        self.steering_readiness
+            .enqueue(&self.steering_tx, AgentSteeringMessage::recovery(control))
             .map_err(|_| {
                 CoreError::InvalidInput(
                     "Agent turn is no longer accepting recovery controls.".to_string(),
@@ -255,7 +392,9 @@ impl AgentSessionManager {
         let active = self.active.lock().await;
         active
             .get(session_id)
-            .filter(|turn| !turn.is_finished())
+            // External drivers own their context and must never expose a
+            // sender that could bypass the coordinated follow-up boundary.
+            .filter(|turn| !turn.is_finished() && turn.steering_readiness.0.is_none())
             .map(|turn| turn.steering_tx.clone())
     }
 
@@ -1063,6 +1202,7 @@ mod tests {
                 cancel_token: first_cancel,
                 task: tokio::spawn(std::future::pending::<()>()),
                 steering_tx: first_tx,
+                steering_readiness: SteeringReadiness::default(),
                 event_outbox: test_outbox("run-1").await,
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),
@@ -1071,12 +1211,14 @@ mod tests {
 
         let second_cancel = CancellationToken::new();
         let (second_tx, mut second_rx) = tokio::sync::mpsc::unbounded_channel();
+        let readiness = SteeringReadiness::starting();
         manager
             .register(ActiveAgentTurn {
                 handle: AgentTurnHandle::running("session-1", "run-2", "turn-2"),
                 cancel_token: second_cancel,
                 task: tokio::spawn(std::future::pending::<()>()),
                 steering_tx: second_tx,
+                steering_readiness: readiness.clone(),
                 event_outbox: test_outbox("run-2").await,
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),
@@ -1084,6 +1226,12 @@ mod tests {
             .await;
 
         assert!(first_cancel_observer.is_cancelled());
+        assert!(matches!(
+            manager.steer("session-1", "keep going").await,
+            Err(CoreError::Conflict(_))
+        ));
+        assert!(second_rx.is_empty());
+        readiness.mark_ready();
         assert!(manager
             .take_for_run("session-1", "run-other")
             .await
@@ -1092,14 +1240,28 @@ mod tests {
             .steer_active_run("session-1", Some("run-1"), "stale")
             .await
             .is_err());
+        assert!(manager.context_fork_target("session-1").await.is_none());
+        assert!(matches!(
+            second_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
         manager
             .steer_active_run("session-1", Some("run-2"), "keep going")
             .await
             .expect("active turn should accept steering");
         assert_eq!(
-            second_rx.recv().await.expect("steering message").content,
+            readiness.next_or_close(&mut second_rx).unwrap().content,
             "keep going"
         );
+        assert!(!second_rx.is_closed());
+        manager.steer("session-1", "one more change").await.unwrap();
+        assert_eq!(
+            readiness.next_or_close(&mut second_rx).unwrap().content,
+            "one more change"
+        );
+        assert!(readiness.next_or_close(&mut second_rx).is_none());
+        assert!(second_rx.is_closed());
+        assert!(manager.steer("session-1", "too late").await.is_err());
         assert!(
             !manager
                 .claim_frontend_paint_metric("session-1", "run-1", "turn-1")
@@ -1133,6 +1295,7 @@ mod tests {
                 cancel_token: CancellationToken::new(),
                 task: tokio::spawn(async {}),
                 steering_tx,
+                steering_readiness: SteeringReadiness::default(),
                 event_outbox: Arc::clone(&outbox),
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),

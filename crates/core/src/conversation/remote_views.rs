@@ -4,6 +4,41 @@ mod continuation;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PhoneRun {
+    id: String,
+    status: String,
+    phase: String,
+    turn_id: String,
+    user_message_id: String,
+    final_message_id: Option<String>,
+    error_message: Option<String>,
+}
+
+// Never load the plan, private tool results or turn trace just to poll status.
+// This also keeps a malformed legacy snapshot from blocking recovery.
+fn current_phone_run(
+    conn: &rusqlite::Connection,
+    conversation_id: &str,
+) -> Result<Option<PhoneRun>, CoreError> {
+    require_conversation_scope(conn, conversation_id, true)?;
+    Ok(conn.prepare_cached(
+        "SELECT r.id,r.status,r.phase,r.turn_id,r.user_message_id,t.assistant_message_id,r.error_message
+         FROM agent_task_runs r
+         LEFT JOIN conversation_turns t ON t.id=r.turn_id AND t.conversation_id=r.conversation_id
+         WHERE r.conversation_id=?1 ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1",
+    )?.query_row([conversation_id], |row| Ok(PhoneRun {
+        id: row.get(0)?,
+        status: row.get(1)?,
+        phase: row.get(2)?,
+        turn_id: row.get(3)?,
+        user_message_id: row.get(4)?,
+        final_message_id: row.get(5)?,
+        error_message: row.get(6)?,
+    })).optional()?)
+}
+
 fn has_duplex_allocations(conn: &rusqlite::Connection) -> Result<bool, CoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='pending_duplex_chats')",
@@ -53,11 +88,30 @@ impl crate::db_executor::DatabaseExecutor {
         &self,
         conversation_id: Option<String>,
     ) -> Result<Vec<crate::interaction::InteractionRequest>, CoreError> {
-        // Listing also expires due requests and records their status transitions.
-        // File-backed readers are query-only, unlike the shared in-memory test DB.
-        self.write(move |db| db.list_interaction_requests(conversation_id.as_deref(), false))
-            .await
-            .map(|result| result.value)
+        // The common path is a read-only snapshot. Only a real expiration
+        // belongs on the writer lane, where eligibility is checked again.
+        let scope = conversation_id.clone();
+        let snapshot = self
+            .read(move |db| {
+                let mut conn = db.conn();
+                let tx = conn.transaction()?;
+                if crate::interaction::expiration_cutoff(&tx)?.is_some() {
+                    return Ok(None);
+                }
+                Database::phone_interaction_queue(&tx, scope.as_deref()).map(Some)
+            })
+            .await?
+            .value;
+        if let Some(requests) = snapshot {
+            return Ok(requests);
+        }
+        self.write(move |db| {
+            let mut conn = db.conn();
+            crate::interaction::expire_due_requests(&mut conn)?;
+            Database::phone_interaction_queue(&conn, conversation_id.as_deref())
+        })
+        .await
+        .map(|result| result.value)
     }
 }
 impl Database {
@@ -405,6 +459,27 @@ impl Database {
         Ok(self.conn().query_row("SELECT substr(COALESCE(thinking,''),?3+1,4000),length(COALESCE(thinking,'')) FROM messages WHERE conversation_id=?1 AND id=?2 AND role='assistant' AND COALESCE(display_artifact_kind,'') NOT IN ('checkpointContinuation','replayableRuntimeContext')",params![conversation_id,message_id,offset],|row|Ok(json!({"content":row.get::<_,String>(0)?,"totalChars":row.get::<_,u64>(1)?,"offset":offset})))?)
     }
 
+    /// Standalone phone continuation needs only an identity. Admission and
+    /// checkpoint consumption are still validated by the launch transaction.
+    pub fn remote_current_run(&self, conversation_id: &str) -> Result<Value, CoreError> {
+        let conn = self.conn();
+        let run = current_phone_run(&conn, conversation_id)?;
+        let checkpoint = if let Some(run) = run.as_ref().filter(|run| run.status == "paused") {
+            conn.query_row(
+                "SELECT checkpoint.id FROM task_resume_checkpoints checkpoint
+                 JOIN conversations c ON c.id=?2 AND c.archived_at IS NULL
+                 WHERE checkpoint.run_id=?1
+                 ORDER BY datetime(checkpoint.created_at) DESC, checkpoint.rowid DESC LIMIT 1",
+                params![run.id, conversation_id],
+                |row| Ok(json!({"id":row.get::<_,String>(0)?})),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        Ok(json!({"run": run, "checkpoint": checkpoint}))
+    }
+
     /// A bounded run projection with a frozen ledger head. Sequence holes are
     /// intentional when live previews were not persisted; the phone must use
     /// this authority rather than wait forever for every integer in the stream.
@@ -415,37 +490,25 @@ impl Database {
         after_sequence: u64,
         durable_high_water: Option<u64>,
     ) -> Result<Value, CoreError> {
-        self.require_remote_conversation(conversation_id)?;
-        let id = self
-            .remote_latest_run(conversation_id)?
-            .or_else(|| known_run_id.map(str::to_owned));
-        let Some(id) = id else {
+        let Some(run) = current_phone_run(&self.conn(), conversation_id)? else {
+            if known_run_id.is_some() {
+                return Err(CoreError::NotFound(
+                    "Run does not belong to this conversation".into(),
+                ));
+            }
             return Ok(
                 json!({"run":null,"events":[],"hasMore":false,"durableHighWater":0,"nextSequence":null}),
             );
         };
-        let run = self.get_agent_task_run(&id)?;
-        if run.conversation_id != conversation_id {
-            return Err(CoreError::NotFound(
-                "Run does not belong to this conversation".into(),
-            ));
-        }
-        let same_run = known_run_id == Some(id.as_str());
+        let same_run = known_run_id == Some(run.id.as_str());
         let page = self.list_agent_run_event_page(
-            &id,
+            &run.id,
             if same_run { after_sequence } else { 0 },
             if same_run { durable_high_water } else { None },
             128,
         )?;
-        // Avoid deserializing the potentially large private turn trace.
-        let final_message_id: Option<String> = self.conn().query_row(
-            "SELECT assistant_message_id FROM conversation_turns WHERE id=?1 AND conversation_id=?2",
-            params![run.turn_id, conversation_id],
-            |row| row.get(0),
-        ).optional()?.flatten();
         Ok(json!({
-            "run":{"id":run.id,"status":run.status,"phase":run.phase,"turnId":run.turn_id,
-                "userMessageId":run.user_message_id,"finalMessageId":final_message_id,"errorMessage":run.error_message},
+            "run":run,
             "events":page.events,"hasMore":page.has_more,"nextSequence":page.next_after_event_seq,
             "durableHighWater":page.durable_high_water,
         }))
@@ -526,12 +589,22 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let db = Database::new(directory.path().join("remote.db")).unwrap();
         let executor = crate::db_executor::DatabaseExecutor::new(db, 8).unwrap();
-        let requests = executor.remote_pending_interactions(None).await;
-        assert!(
-            requests.is_ok(),
-            "remote Chat must load questions: {requests:?}"
-        );
-        assert!(requests.unwrap().is_empty());
+        // A quiet phone must be able to inspect its inbox while the primary
+        // connection is committing unrelated work.
+        let mut writer = rusqlite::Connection::open(directory.path().join("remote.db")).unwrap();
+        let lock = writer
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let requests = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            executor.remote_pending_interactions(None),
+        )
+        .await;
+        lock.rollback().unwrap();
+        assert!(requests
+            .expect("idle question polling waited for the writer")
+            .unwrap()
+            .is_empty());
     }
     #[test]
     fn remote_pages_preserve_unicode_and_skip_large_runtime_payloads() {
@@ -846,7 +919,19 @@ mod tests {
             })
             .collect::<Vec<_>>();
         db.save_agent_run_events(&events).unwrap();
+        // Reconnecting does not need the plan or private tool artifacts.
+        // A malformed legacy plan must not lock out the entire chat.
+        db.conn()
+            .execute(
+                "UPDATE agent_task_runs SET plan_json='{' WHERE id=?1",
+                [&run.id],
+            )
+            .unwrap();
         let first = db.remote_run_page(&chat.id, None, 999, Some(999)).unwrap();
+        assert_eq!(
+            db.remote_current_run(&chat.id).unwrap()["run"],
+            first["run"]
+        );
         assert_eq!(first["events"].as_array().unwrap().len(), 128);
         assert_eq!(first["durableHighWater"], 259);
         assert_eq!(first["nextSequence"], 255);

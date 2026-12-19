@@ -99,6 +99,7 @@ test.beforeEach(async ({ page }) => {
       chatCalls: 0,
       resumeRequests: [] as Array<Record<string, unknown>>,
       stopCalls: 0,
+      stops: [] as Array<Record<string, unknown>>,
       chatMessages: [] as string[],
       retryFromMessageIds: [] as Array<string | null>,
       steerCalls: [] as Array<{ conversationId: string; message: string }>,
@@ -478,6 +479,7 @@ test.beforeEach(async ({ page }) => {
         }
         case 'agent_stop_cmd':
           diagnostics.stopCalls += 1;
+          diagnostics.stops.push(clone(args));
           return null;
         case 'agent_chat_cmd': {
           diagnostics.chatCalls += 1;
@@ -556,6 +558,9 @@ test.beforeEach(async ({ page }) => {
           const conversationId = String(args.conversationId ?? '');
           const message = String(args.message ?? '');
           diagnostics.steerCalls.push({ conversationId, message });
+          if (localStorage.getItem('e2e-external-progress') === '1') {
+            throw 'steering_unavailable';
+          }
           if (staleRunningMode()) {
             throw new Error('No running agent for this conversation.');
           }
@@ -710,6 +715,61 @@ test('retries a persisted user message after reopening a conversation', async ({
   expect(diagnostics.steerCalls).toEqual([]);
 });
 
+for (const launch of ['quick', 'delayed', 'uncommitted', 'rejected'] as const) {
+  test(`Stop while retry is starting stays bound to the ${launch} launch`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('e2e-steering-retry', '1'));
+    await page.goto('/chat/conv-steering');
+    await expect(page.getByText('Persisted answer before retry.')).toBeVisible();
+    await page.evaluate(mode => {
+      const host = (window as any).__TAURI_INTERNALS__;
+      const original = host.invoke;
+      const diagnostics = (window as any).__STEERING_E2E__;
+      host.invoke = async (cmd: string, args: Record<string, any>) => {
+        if (cmd === 'agent_chat_cmd') {
+          diagnostics.key = args.request.idempotencyKey;
+          // A previous run's event can claim the empty projection before
+          // the new launch has returned its authoritative identity.
+          (window as any).__EMIT_AGENT_PROGRESS__('agent://run-event', {
+            conversationId: 'conv-steering', runId: 'previous-run', type: 'thinking', content: 'Old turn',
+          });
+          (window as any).__EMIT_AGENT_PROGRESS__('agent://task-snapshot', {
+            conversationId: 'conv-steering', type: 'taskRunUpdated',
+            taskRun: { id: 'previous-run', conversationId: 'conv-steering', status: 'running', title: 'Old turn' },
+          });
+          await new Promise<void>(resolve => { diagnostics.release = resolve; });
+          if (mode === 'rejected') throw new Error('Launch rejected');
+          return { sessionId: 'conv-steering', runId: 'new-run', turnId: 'new-turn', state: 'starting' };
+        }
+        const result = await original(cmd, args);
+        if (cmd === 'agent_stop_cmd' && mode === 'uncommitted' && args.target?.idempotencyKey) {
+          throw new Error('Launch has not committed yet');
+        }
+        return result;
+      };
+    }, launch);
+
+    await page.getByRole('button', { name: 'Retry' }).first().click();
+    const stop = page.getByTestId('chat-stop');
+    await expect(stop).toBeEnabled();
+    await stop.dblclick();
+    const key = await page.evaluate(() => (window as any).__STEERING_E2E__.key);
+    expect(key).toBeTruthy();
+    const stops = () => page.evaluate(() => (window as any).__STEERING_E2E__.stops);
+    const byKey = { conversationId: 'conv-steering', target: { idempotencyKey: key } };
+    const byRun = { conversationId: 'conv-steering', target: { runId: 'new-run' } };
+    if (launch === 'delayed' || launch === 'uncommitted') {
+      await expect.poll(stops).toEqual([byKey]);
+      if (launch === 'uncommitted') await expect(stop).toBeEnabled();
+      else await expect(stop).toHaveCount(0);
+    } else expect(await stops()).toEqual([]);
+    await page.evaluate(() => (window as any).__STEERING_E2E__.release());
+    await expect(stop).toHaveCount(0);
+    const expected = launch === 'delayed' ? [byKey] : launch === 'uncommitted' ? [byKey, byRun]
+      : launch === 'quick' ? [byRun] : [];
+    await expect.poll(stops).toEqual(expected);
+  });
+}
+
 test('edits a persisted user message through the durable retry boundary', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('e2e-steering-retry', '1');
@@ -740,6 +800,48 @@ test('edits a persisted user message through the durable retry boundary', async 
   expect(diagnostics.chatCalls).toBe(1);
   expect(diagnostics.chatMessages).toEqual(['Edited persisted prompt']);
   expect(diagnostics.retryFromMessageIds).toEqual(['m-retry-user']);
+});
+
+test('a late Stop acknowledgement leaves the replacement task running in the same chat', async ({ page }) => {
+  await page.goto('/chat/conv-steering');
+  const input = page.getByTestId('chat-input-textarea');
+  await expect(input).toBeVisible();
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    let launch = 0;
+    host.invoke = async (cmd: string, args: Record<string, any>) => {
+      if (cmd === 'agent_chat_cmd') {
+        launch++;
+        return { sessionId: 'conv-steering', runId: `run-${launch}`, turnId: `turn-${launch}`, state: 'starting' };
+      }
+      const result = await original(cmd, args);
+      if (cmd === 'agent_stop_cmd' && args.target?.runId === 'run-1') {
+        await new Promise<void>(resolve => { (window as any).__STEERING_E2E__.releaseStop = resolve; });
+      }
+      return result;
+    };
+  });
+  const stops = () => page.evaluate(() => (window as any).__STEERING_E2E__.stops);
+  const stop = page.getByTestId('chat-stop');
+  const first = { conversationId: 'conv-steering', target: { runId: 'run-1' } };
+  const second = { conversationId: 'conv-steering', target: { runId: 'run-2' } };
+  await input.fill('First run');
+  await page.getByTestId('chat-send').click();
+  await stop.dblclick();
+  await expect.poll(stops).toEqual([first]);
+  await page.evaluate(() => (window as any).__EMIT_AGENT_PROGRESS__('agent://task-snapshot', {
+    conversationId: 'conv-steering', type: 'taskRunUpdated',
+    taskRun: { id: 'run-1', conversationId: 'conv-steering', status: 'cancelled', title: 'First run' },
+  }));
+  await expect(stop).toHaveCount(0);
+  await input.fill('Replacement run');
+  await page.getByTestId('chat-send').click();
+  await expect(stop).toBeEnabled();
+  await page.evaluate(() => (window as any).__STEERING_E2E__.releaseStop());
+  await stop.click();
+  await expect.poll(stops).toEqual([first, second]);
+  await expect(stop).toHaveCount(0);
 });
 
 test('restores the persisted reply suffix when a retry launch is rejected', async ({ page }) => {
@@ -935,6 +1037,17 @@ test('ACP external agent progress replaces one compact status and keeps cancella
     await expect(progress).toHaveCount(1);
     await expect(progress).toContainText(label);
     await expect(page.getByTestId('chat-stop')).toBeEnabled();
+    if (stage === 'connecting') {
+      const input = page.getByTestId('chat-input-textarea');
+      const correction = 'Inspect only the build folder';
+      await input.fill(correction);
+      await page.getByTestId('chat-send').click();
+      await expect(page.getByText('Your message is still in the draft. Send it again when the agent is ready.')).toBeVisible();
+      await expectDraft(input, correction);
+      await expect(page.getByRole('log', { name: 'Chat messages' }).getByText(correction)).toHaveCount(0);
+      expect(await page.evaluate(() => (window as any).__STEERING_E2E__.chatCalls)).toBe(1);
+      await input.fill('');
+    }
   }
   await page.setViewportSize({ width: 760, height: 700 });
   await expect.poll(async () => (await page.getByTestId('chat-history-sidebar').boundingBox())?.width ?? 0).toBe(0);
@@ -966,5 +1079,6 @@ test('ACP external agent progress replaces one compact status and keeps cancella
   }));
   await expect(progress).toHaveCount(0);
   await page.getByTestId('chat-stop').click();
-  await expect.poll(() => page.evaluate(() => (window as any).__STEERING_E2E__.stopCalls)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as any).__STEERING_E2E__.stops))
+    .toEqual([{ conversationId: 'conv-steering', target: { runId: 'run-conv-steering' } }]);
 });

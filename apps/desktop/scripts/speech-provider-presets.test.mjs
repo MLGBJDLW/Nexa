@@ -89,6 +89,19 @@ test('TTS model changes replace incompatible system voices and preserve private 
   const router = tts.TTS_PROVIDER_PRESETS.find(p => p.id === 'openrouter');
   const kokoro = tts.defaultTtsItem(router.models).id;
   assert.equal(tts.ttsVoiceForModel(router, kokoro), 'af_heart');
+  const voicesFor = model => router.voices.filter(voice => tts.ttsVoiceSupportsModel(voice, model)).map(voice => voice.id);
+  assert.ok(voicesFor('assemblyai/assemblyai-tts-1-1').includes('aai-hongbin'));
+  assert.ok(!voicesFor('assemblyai/assemblyai-tts-1').includes('aai-hongbin'));
+  assert.ok(voicesFor('deepgram/flux-tts').includes('flux-jiayi-en'));
+  assert.ok(!voicesFor('canopylabs/orpheus-3b-0.1-ft').includes('zoe'));
+  const withdrawn = { provider: 'openrouter', apiStyle: router.apiStyle, baseUrl: router.baseUrl,
+    apiKey: 'test', model: 'canopylabs/orpheus-3b-0.1-ft', voice: 'zoe' };
+  assert.equal(tts.ttsVoiceForModel(router, withdrawn.model, withdrawn.voice), 'zoe');
+  assert.equal(isTextToSpeechConfigured(withdrawn), false);
+  assert.equal(isTextToSpeechConfigured({ ...withdrawn, voice: 'tara' }), true);
+  assert.equal(isTextToSpeechConfigured({ ...withdrawn, voice: 'private-voice' }), true);
+  assert.equal(isTextToSpeechConfigured({ ...withdrawn, model: 'private/model' }), true);
+  assert.equal(isTextToSpeechConfigured({ ...withdrawn, baseUrl: 'https://private.example/v1' }), true);
   const heygen = 'heygen/heygen-voice-1-turbo:free';
   assert.equal(router.voices.filter(v => tts.ttsVoiceSupportsModel(v, heygen)).length, 10);
   assert.deepEqual(tts.ttsOutputFormats(router, heygen), ['wav']);
@@ -143,7 +156,9 @@ test('new models are bound to implemented transports and unknown realtime models
   assert.equal(stt.defaultSttItem(available('https://work.eu-central-1.maas.aliyuncs.com/api-ws/v1/inference')).id, 'qwen-audio-3.0-asr-flash-streaming');
   assert.equal(available('https://dashscope-intl.aliyuncs.com/api-ws/v1/inference').some(m => m.id === 'paraformer-realtime-v2'), false);
   assert.equal(available('https://proxy.example/v1/inference').length, streaming.models.length);
-  assert.equal(stt.sttRuntimeCapabilities(config).transcriptDelivery, 'interimAndFinal');
+  assert.equal(stt.sttRuntimeCapabilities(config).transcriptDelivery, 'finalOnly');
+  assert.equal(stt.sttRuntimeCapabilities({ ...config, baseUrl: 'https://proxy.example/v1' }).transcriptDelivery, 'interimAndFinal');
+  assert.equal(stt.sttRuntimeCapabilities({ ...streaming, model: 'paraformer-realtime-v2', baseUrl: 'https://dashscope-intl.aliyuncs.com/api-ws/v1/inference' }).transcriptDelivery, 'finalOnly');
   assert.equal(stt.sttRuntimeCapabilities({ ...config, model: 'qwen3-asr-flash-realtime-2099-01-01' }).transcriptDelivery, 'finalOnly');
   const flux = stt.STT_PROVIDER_PRESETS.find(p => p.id === 'deepgram-flux');
   assert.equal(stt.sttRuntimeCapabilities({ ...flux, model: 'flux-general-en-v1.5' }).sampleRateHz, 16000);
@@ -151,6 +166,10 @@ test('new models are bound to implemented transports and unknown realtime models
   assert.equal(stt.sttLanguageForModel(stt.defaultSttItem(flux.models), 'zh-CN'), 'zh-CN');
   assert.equal(stt.sttLanguageForModel(flux.models.find(m => m.id === 'flux-general-multi-v1.0'), 'zh-CN'), 'multi');
   const mistral = { provider: 'mistral', apiStyle: 'mistral_realtime_asr' };
+  const fileModels = stt.STT_PROVIDER_PRESETS.find(p => p.id === 'mistral').models;
+  for (const alias of ['voxtral-mini-transcribe-3', 'voxtral-small-transcribe-3']) {
+    assert.equal(fileModels.find(model => model.descriptor.aliases.includes(alias))?.id, `${alias}-0`);
+  }
   for (const model of ['voxtral-mini-realtime-latest', 'voxtral-mini-transcribe-realtime-latest', 'voxtral-mini-transcribe-realtime-3']) {
     assert.equal(stt.sttRuntimeCapabilities({ ...mistral, model }).transcriptDelivery, 'interimAndFinal', model);
     assert.equal(stt.sttHasNativeDiarization({ ...mistral, model }), model.includes('transcribe'));

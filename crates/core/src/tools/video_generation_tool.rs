@@ -583,17 +583,11 @@ fn video_preset(
     model: &str,
     provider: Option<&str>,
 ) -> Result<&'static crate::video_provider_catalog::VideoProviderPreset, CoreError> {
-    settings::presets()?
-        .into_iter()
-        .find(|p| {
-            provider.is_none_or(|id| id == p.provider_id)
-                && p.models.iter().any(|m| m.model_id == model && m.selectable)
-        })
-        .ok_or_else(|| {
-            CoreError::InvalidInput(
-                "Choose a supported provider/model pair from the models action.".into(),
-            )
-        })
+    settings::selectable_preset(model, provider)?.ok_or_else(|| {
+        CoreError::InvalidInput(
+            "Choose a supported provider/model pair from the models action.".into(),
+        )
+    })
 }
 
 fn resolve_adapter(
@@ -719,6 +713,20 @@ mod tests {
             )
             .unwrap();
         assert!(!stored.contains("video-fixture-key"));
+        let retired = "alibaba/wan-2.6";
+        db.conn().execute(
+            "UPDATE app_config SET value=json_set(value,'$.models.openrouter',?1) WHERE key='video_generation_routes'",
+            [retired],
+        ).unwrap();
+        assert_eq!(
+            db.video_generation_settings().unwrap().models["openrouter"],
+            retired
+        );
+        assert_eq!(
+            db.video_generation_defaults().unwrap(),
+            ("openrouter".into(), None)
+        );
+        assert_eq!(db.video_provider_default_model("openrouter").unwrap(), None);
         db.conn().execute("INSERT INTO agent_configs(id,name,provider,api_key,base_url,model,is_default) VALUES ('private','private','openrouter','secret','https://other.example/v1','test',0)",[]).unwrap();
         assert!(db
             .video_generation_key("openrouter", Some("private"))

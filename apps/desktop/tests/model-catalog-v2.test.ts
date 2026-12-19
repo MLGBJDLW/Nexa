@@ -13,10 +13,7 @@ import {
 } from '../src/lib/modelCatalog';
 import { providerModelCatalogCacheKey, type ProviderModelCatalogSnapshot } from '../src/lib/providerModelCatalog';
 import { resolveProviderModelCatalog } from '../src/lib/providerPresets';
-// @ts-expect-error The contract runner intentionally omits Node ambient types.
-import { readFileSync } from 'node:fs';
-// @ts-expect-error The contract runner intentionally omits Node ambient types.
-import { join } from 'node:path';
+import rawPresets from '../../../shared/provider-presets.json';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -236,10 +233,7 @@ function testGlm53AndDeepSeekCurrentModelsExposeOfficialCapabilities(): void {
     baseUrl: string;
     models: Array<Parameters<typeof attachModelDescriptors>[0][number]>;
   };
-  const presets = JSON.parse(readFileSync(
-    join(process.cwd(), '..', '..', 'shared', 'provider-presets.json'),
-    'utf8',
-  )) as RawPreset[];
+  const presets = rawPresets as RawPreset[];
   const findPreset = (provider: string, baseUrl: string) => presets.find(
     preset => preset.provider === provider && normalizeModelEndpointUrl(preset.baseUrl) === normalizeModelEndpointUrl(baseUrl),
   );

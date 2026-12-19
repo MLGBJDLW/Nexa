@@ -13,6 +13,7 @@ use nexa_core::activity::{
 };
 use nexa_core::agent::{AgentSteeringMessage, CancellationToken};
 use nexa_core::error::CoreError;
+use nexa_core::runtime::SteeringReadiness;
 use serde::Serialize;
 use tokio::sync::{mpsc, Notify};
 
@@ -39,7 +40,6 @@ pub enum SubagentLifecycleEventKind {
     Spawned,
     Queued,
     Connected,
-    ThinkingDelta,
     Stream,
     ToolStarted,
     Progress,
@@ -57,9 +57,7 @@ impl SubagentLifecycleEventKind {
             Self::Spawned | Self::Connected | Self::InputQueued | Self::InputApplied => {
                 ActivityEventKind::StateChanged
             }
-            Self::Queued | Self::ThinkingDelta | Self::Stream | Self::Progress => {
-                ActivityEventKind::Progress
-            }
+            Self::Queued | Self::Stream | Self::Progress => ActivityEventKind::Progress,
             Self::ToolStarted => ActivityEventKind::CommandStarted,
             Self::OutputDelta => ActivityEventKind::StdoutChunk,
             Self::Completed => ActivityEventKind::Completed,
@@ -136,6 +134,7 @@ struct SubagentWorkerState {
     updated_at: String,
     cancel_token: CancellationToken,
     steering_tx: mpsc::UnboundedSender<AgentSteeringMessage>,
+    steering_readiness: SteeringReadiness,
     activity_runtime: ActivityRuntime,
     conversation_id: Option<String>,
     turn_id: Option<String>,
@@ -173,6 +172,7 @@ impl SubagentWorkerState {
             turn_id: self.turn_id.clone(),
             task_run_id: self.task_run_id.clone(),
             activity_runtime: self.activity_runtime.clone(),
+            steering_readiness: self.steering_readiness.clone(),
             changed: Arc::clone(&self.changed),
         }
     }
@@ -237,6 +237,7 @@ impl SubagentLifecycleRuntime {
             updated_at: now,
             cancel_token: request.cancel_token.clone(),
             steering_tx,
+            steering_readiness: SteeringReadiness::starting(),
             activity_runtime: request.activity_runtime,
             conversation_id: request.conversation_id,
             turn_id: request.turn_id,
@@ -426,9 +427,14 @@ impl SubagentLifecycleRuntime {
                 "Subagent '{agent_id}' is stopping or already terminal"
             )));
         }
+        if !worker.steering_readiness.is_ready() {
+            return Err(CoreError::Conflict(
+                "Subagent is starting. Wait for its queued event before sending input.".into(),
+            ));
+        }
         worker
-            .steering_tx
-            .send(AgentSteeringMessage::text(input))
+            .steering_readiness
+            .enqueue(&worker.steering_tx, AgentSteeringMessage::text(input))
             .map_err(|_| CoreError::Agent(format!("Subagent '{agent_id}' input channel closed")))?;
         Ok(worker.bridge())
     }
@@ -584,10 +590,15 @@ pub struct SubagentEventBridge {
     turn_id: Option<String>,
     task_run_id: Option<String>,
     activity_runtime: ActivityRuntime,
+    steering_readiness: SteeringReadiness,
     changed: Arc<Notify>,
 }
 
 impl SubagentEventBridge {
+    pub(crate) fn steering_readiness(&self) -> SteeringReadiness {
+        self.steering_readiness.clone()
+    }
+
     pub fn agent_id(&self) -> &str {
         &self.agent_id
     }
@@ -630,6 +641,10 @@ impl SubagentEventBridge {
             serde_json::json!({ "status": "queued" }),
         )
         .await?;
+        // InputQueued is the worker's durable receipt, even while it waits
+        // for a dependency or a provider. Sending before the journal exists
+        // could deliver an instruction whose receipt fails, inviting a retry.
+        self.steering_readiness.mark_ready();
         self.changed.notify_waiters();
         Ok(())
     }
@@ -710,7 +725,7 @@ mod tests {
     async fn lifecycle_handle_is_observable_controllable_and_closes_only_when_terminal() {
         let lifecycle = SubagentLifecycleRuntime::default();
         let activity = ActivityRuntime::new();
-        let registration = lifecycle.register(request(activity)).unwrap();
+        let mut registration = lifecycle.register(request(activity)).unwrap();
         assert_eq!(
             lifecycle.snapshot("agent-1").unwrap().status,
             SubagentLifecycleStatus::Queued
@@ -720,7 +735,19 @@ mod tests {
         assert!(wait.timed_out);
         assert_eq!(wait.worker.status, SubagentLifecycleStatus::Queued);
 
+        assert!(matches!(
+            lifecycle.send_input("agent-1", "correction".into()),
+            Err(CoreError::Conflict(_))
+        ));
         registration.events.start().await.unwrap();
+        lifecycle
+            .send_input("agent-1", "correction".into())
+            .unwrap();
+        assert_eq!(
+            registration.steering_rx.try_recv().unwrap().content,
+            "correction"
+        );
+        assert!(registration.steering_rx.is_empty());
         lifecycle
             .set_status("agent-1", SubagentLifecycleStatus::Running)
             .unwrap();

@@ -127,6 +127,22 @@ test('background approval remains discoverable across routes, and failed submiss
 test('pending host snapshot restores outside chat, expiry disables decisions and host resolution clears the count', async ({ page }) => {
   await page.goto('/settings?restore=1');
   await expect(page.getByTestId('attention-inbox-count')).toHaveText('1');
+  const reads = await page.evaluate(async () => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    let count = 0;
+    host.invoke = async (command: string, args: unknown) => {
+      const result = await invoke(command, args);
+      if (command !== 'list_pending_tool_approvals_cmd' || ++count > 8) return result;
+      return [...result, { ...result[0], runId: 'stale-run' }];
+    };
+    document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise(requestAnimationFrame);
+    host.invoke = invoke;
+    return count;
+  });
+  expect(reads).toBe(1);
+  await expect(page.getByTestId('attention-inbox-count')).toHaveText('1');
   await page.evaluate(() => (window as any).__ATTENTION_TEST__.expire());
   await page.getByTestId('attention-inbox-toggle').click();
   await page.getByTestId('attention-item-approval:approval-alpha').click();

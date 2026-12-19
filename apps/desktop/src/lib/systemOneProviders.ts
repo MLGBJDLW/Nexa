@@ -45,6 +45,9 @@ export function systemOneCredential(config: SystemOneConfig, connections: Provid
 }
 
 export function systemOneConfigured(config: SystemOneConfig, inheritedKey: boolean): boolean {
+  const preset = SYSTEM_ONE_PROVIDERS.find(item => item.id === config.provider);
+  const model = config.model.trim();
   return Boolean(systemOneBaseUrl(config) && (config.apiKey.trim() || inheritedKey)
-    && config.model.trim() && !systemOneModelRemoved(config.provider, config.model));
+    && model && !systemOneModelRemoved(config.provider, model)
+    && (!preset?.requiresListedModel || preset.models.some(row => row.id === model)));
 }

@@ -838,7 +838,7 @@ mod tests {
     async fn cancelled_model_request_keeps_cancelled_terminal_status() {
         for before_start in [false, true] {
             let db = Database::open_memory().unwrap();
-            let (conversation, _, run) = create_started_run(&db, "cancel-stream");
+            let (conversation, turn, run) = create_started_run(&db, "cancel-stream");
             let started = Arc::new(tokio::sync::Notify::new());
             let cancel = crate::agent::CancellationToken::new();
             let mut session = ExecutorAgentSession::new(
@@ -880,6 +880,7 @@ mod tests {
                 AgentTurnState::Terminal(crate::runtime::RuntimeTerminalStatus::Cancelled)
             );
             assert_eq!(db.get_agent_task_run(&run).unwrap().status, "cancelled");
+            assert_eq!(db.get_conversation_turn(&turn).unwrap().status, "cancelled");
             let events = db.list_agent_run_events(&run).unwrap();
             assert_eq!(events.iter().filter(|event| event.closes_run()).count(), 1);
             assert!(!events

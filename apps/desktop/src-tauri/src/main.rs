@@ -292,6 +292,19 @@ fn request_application_exit(app: &tauri::AppHandle) {
             }
         }
         agent_runtime::acp::shutdown();
+        if let Some(terminals) = app.try_state::<commands::TerminalState>() {
+            let terminals = terminals.inner().clone();
+            if let Err(error) =
+                tauri::async_runtime::spawn_blocking(move || terminals.shutdown()).await
+            {
+                log::warn!("Terminal shutdown worker stopped: {error}");
+            }
+        }
+        // Give child webviews their message pump until native shutdown and
+        // temporary-profile cleanup complete. Exit retains a fallback path.
+        if let Some(browser) = app.try_state::<browser::BrowserState>() {
+            browser.close_all_sessions().await;
+        }
         app.exit(0);
     });
 }
@@ -1003,6 +1016,7 @@ fn main() {
             commands::release_html_preview_cmd,
             preview_tool::pending_preview_requests_cmd,
             async preview_tool::open_agent_html_preview_cmd(state, browser, request_id),
+            async preview_tool::present_agent_html_preview_cmd(state, browser, request_id),
             preview_tool::acknowledge_preview_request_cmd,
             async commands::save_text_file_cmd(state, input),
             async commands::field_workbook_cmd(app, state, path, request),
@@ -1136,7 +1150,7 @@ fn main() {
             async commands::delete_conversation_cmd(state, id),
             async commands::archive_conversation_cmd(state, agent_state, id),
             async commands::unarchive_conversation_cmd(state, id),
-            async commands::delete_conversations_batch_cmd(state, ids),
+            async commands::delete_conversations_batch_cmd(state, ids, scope),
             async commands::delete_all_conversations_cmd(state),
             async commands::rename_conversation_cmd(state, id, title),
             async commands::generate_title_cmd(state, conversation_id),
@@ -1250,7 +1264,7 @@ fn main() {
             async commands::record_agent_frontend_paint_cmd(state, agent_state, app_handle, conversation_id, run_id, turn_id, elapsed_ms),
             async commands::agent_steer_cmd(agent_state, conversation_id, message),
             async commands::agent_lower_reasoning_and_retry_cmd(agent_state, conversation_id),
-            async commands::agent_stop_cmd(state, agent_state, approval_state, app_handle, conversation_id),
+            async commands::agent_stop_cmd(state, agent_state, approval_state, app_handle, conversation_id, target),
             // Terminal
             commands::terminal_start_session_cmd,
             commands::terminal_appearance_cmd,
@@ -1258,10 +1272,9 @@ fn main() {
             commands::terminal_write_session_cmd,
             commands::terminal_resize_session_cmd,
             commands::terminal_close_session_cmd,
-            commands::terminal_bind_session_cmd,
+            commands::terminal_select_session_cmd,
             commands::terminal_snapshot_session_cmd,
             commands::terminal_list_sessions_cmd,
-            commands::terminal_active_session_cmd,
             // Browser Workspace
             async browser::browser_create_session_cmd(state, input),
             browser::browser_list_sessions_cmd,
@@ -1280,8 +1293,8 @@ fn main() {
             async browser::browser_take_pick_cmd(state, session_id, tab_id),
             async browser::browser_selected_text_cmd(state, session_id, tab_id),
             browser::browser_acquire_control_cmd,
-            browser::browser_close_tab_cmd,
-            browser::browser_close_session_cmd,
+            async browser::browser_close_tab_cmd(state, session_id, tab_id),
+            async browser::browser_close_session_cmd(state, session_id),
             // Model info
             commands::get_model_context_window_resolution,
             // Image attachment
@@ -1548,6 +1561,9 @@ fn main() {
             if let Some(state) = app_handle.try_state::<commands::AppState>() {
                 state.background_work.shutdown();
             }
+            if let Some(terminals) = app_handle.try_state::<commands::TerminalState>() {
+                terminals.shutdown();
+            }
             for error in nexa_core::shell_environment::wsl_process::shutdown_all_blocking() {
                 log::warn!("WSL shutdown cleanup: {error}");
             }
@@ -1555,7 +1571,7 @@ fn main() {
                 remote.shutdown();
             }
             if let Some(browser_state) = app_handle.try_state::<browser::BrowserState>() {
-                browser_state.close_all_sessions();
+                tauri::async_runtime::block_on(browser_state.close_all_sessions());
             }
             if let Some(scheduler_state) = app_handle.try_state::<TaskOrchestratorSchedulerState>()
             {

@@ -140,6 +140,7 @@ mod snapshot_store;
 pub mod source_tree;
 pub mod sources;
 pub mod speech_credentials;
+mod speech_http;
 pub mod speech_to_text;
 pub mod storage_optimization;
 pub mod storage_usage;

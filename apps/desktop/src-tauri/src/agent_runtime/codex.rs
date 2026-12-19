@@ -544,6 +544,24 @@ fn user_input(text: &str, images: &[(String, String)]) -> Vec<Value> {
     input
 }
 
+fn turn_start_params(
+    thread_id: &str,
+    input: Vec<Value>,
+    effort: Option<&Value>,
+    tier: Option<&str>,
+) -> Value {
+    let mut params = json!({
+        "threadId": thread_id, "effort": effort, "environments": [],
+        "approvalPolicy": "never",
+        "sandboxPolicy": {"type": "readOnly", "networkAccess": false}
+    });
+    params["input"] = Value::Array(input);
+    if let Some(tier) = tier {
+        params["serviceTier"] = tier.into();
+    }
+    params
+}
+
 async fn start_thread(
     wire: &mut Wire,
     model_id: &str,
@@ -801,10 +819,12 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
             .await?;
         // turn/start may already launch tool callbacks when its reply is lost.
         // Keep it outside connection replay and use the durable checkpoint.
-        let mut params = json!({"threadId":thread_id,"input":user_input(&turn.prompt,&turn.images),"effort":effort,"environments":[],"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly","networkAccess":false}});
-        if let Some(tier) = tier {
-            params["serviceTier"] = tier.into();
-        }
+        let params = turn_start_params(
+            &thread_id,
+            user_input(&turn.prompt, &turn.images),
+            effort.as_ref(),
+            tier,
+        );
         let response = wire.request("turn/start", params).await?;
         let turn_id = response
             .pointer("/turn/id")
@@ -820,11 +840,12 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
             aliases,
             grouped,
             effort,
+            tier.map(str::to_owned),
         ))
     };
     // Each RPC already has a deadline. A separate total deadline would consume
     // the recovery policy's backoff budget and interrupt its final attempts.
-    let (mut wire, mut turn, thread_id, mut turn_id, native_vision, aliases, grouped, effort) = tokio::select! {
+    let (mut wire, mut turn, thread_id, mut turn_id, native_vision, aliases, grouped, effort, tier) = tokio::select! {
         _ = cancellation.cancelled() => return Err(CoreError::Cancelled("Stopped during Codex connection".into())),
         result = bootstrap => result?,
     };
@@ -837,15 +858,15 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
     let mut completion_repairs = super::CompletionRepairState::default();
     let mut steering_queue: VecDeque<AgentSteeringMessage> = VecDeque::new();
     let mut async_items = nexa_core::runtime_receipts::RuntimeReceipts::new()?;
+    turn.steering_readiness.mark_ready();
     let result = async {
         loop {
             if turn.cancellation.is_cancelled() { return Err(CoreError::Cancelled("Stopped by user".into())); }
             if pending.is_empty() {
                 projection.flush_async_messages(&turn).await?;
-                if let Some(message) = steering_queue.pop_front() {
-                    let images = message.parts.iter().filter_map(|part| match part { ContentPart::Image {media_type,data}=>Some((media_type.clone(),data.clone())),_=>None }).collect::<Vec<_>>();
-                    projection.persist_completed_answer(&turn).await?;
-                    turn.transcript.persist_steering(&message).await?;
+                if !steering_queue.is_empty() {
+                    let message = turn.persist_queued_steering(&mut steering_queue, Some(&mut projection)).await?;
+                    let images = message.parts.into_iter().filter_map(|part| match part { ContentPart::Image {media_type,data}=>Some((media_type,data)),_=>None }).collect::<Vec<_>>();
                     if turn.cancellation.is_cancelled() { return Err(CoreError::Cancelled("Stopped by user".into())); }
                     let id = wire.send("turn/steer",json!({"threadId":thread_id,"expectedTurnId":turn_id,"input":user_input(&redact_user_text(&message.content,&turn.privacy),&images)})).await?;
                     replies.insert(id,message.content);
@@ -865,12 +886,13 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                     }));
                     wire.write(json!({"id":id,"result":{"contentItems":content,"success":!output.result.is_error}})).await?;
                 }
-                message = turn.steering.recv(), if !steering_closed => match message {
+                // Limit concurrent outstanding acknowledgements, not the
+                // number of corrections a long-running session can accept.
+                message = turn.steering.recv(), if !steering_closed && replies.len() + steering_queue.len() < 64 => match message {
                     Some(message) => {
-                        if replies.len() + steering_queue.len() >= 64 || message.content.len() > 256 * 1024 { return Err(protocol_error("Codex steering input budget exceeded")); }
-                        if message.recovery_control.is_some() { return Err(protocol_error("Codex owns recovery; start a new turn to change its reasoning mode")); }
-                        if !native_vision && message.parts.iter().any(|part| matches!(part,ContentPart::Image {..})) { return Err(protocol_error("this Codex model does not accept images")); }
-                        steering_queue.push_back(message);
+                        if turn.can_deliver_steering(&message, native_vision).await? {
+                            steering_queue.push_back(message);
+                        }
                     }
                     None => steering_closed = true,
                 },
@@ -919,20 +941,33 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                         ) {
                             nexa_core::agent::context::GenerationMetrics::record(&mut projection.generation, tokens, ms, true);
                         }
-                        if !pending.is_empty() || !replies.is_empty() || !steering_queue.is_empty() { return Err(protocol_error("Codex completed with unacknowledged work")); }
-                        if let Some((guidance, milestones)) = turn.transcript.completion_repair_status().await? {
+                        if !pending.is_empty() || !replies.is_empty() { return Err(protocol_error("Codex completed with unacknowledged work")); }
+                        let input = if let Some((guidance, milestones)) = turn.transcript.completion_repair_status().await? {
                             let guidance = match completion_repairs.next(guidance, milestones) {
                                 Ok(guidance) => guidance,
                                 Err(error) => return Err(turn.transcript.completion_recovery_error().await.unwrap_or(error)),
                             };
                             projection.defer_answer_for_verification(&turn).await?;
-                            let response = wire.request("turn/start", json!({"threadId":thread_id,"input":user_input(&format!("Nexa host verification remains pending. {guidance}"),&[]),"effort":effort,"environments":[],"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly","networkAccess":false}})).await?;
-                            turn_start_output_tokens = projection.usage.completion_tokens;
-                            turn_usage_observed = false;
-                            turn_id = response.pointer("/turn/id").and_then(Value::as_str).ok_or_else(|| protocol_error("Codex created no verification turn"))?.to_string();
-                            continue;
-                        }
-                        return Ok(());
+                            user_input(&format!("Nexa host verification remains pending. {guidance}"),&[])
+                        } else {
+                            // Only unsent input can become a follow-up. Never
+                            // replay a turn/steer whose receipt is uncertain.
+                            let Some(message) = turn.persist_next_follow_up(&mut steering_queue, &mut projection, |_| native_vision).await? else {
+                                return Ok(());
+                            };
+                            let images = message.parts.into_iter().filter_map(|part| match part {
+                                ContentPart::Image {media_type,data}=>Some((media_type,data)), _=>None
+                            }).collect::<Vec<_>>();
+                            let input = user_input(&redact_user_text(&message.content, &turn.privacy), &images);
+                            turn.events.send(AgentEvent::Steering { content:message.content }).await.map_err(protocol_error)?;
+                            input
+                        };
+                        if turn.cancellation.is_cancelled() { return Err(CoreError::Cancelled("Stopped by user".into())); }
+                        let response = wire.request("turn/start", turn_start_params(&thread_id, input, effort.as_ref(), tier.as_deref())).await?;
+                        turn_start_output_tokens = projection.usage.completion_tokens;
+                        turn_usage_observed = false;
+                        turn_id = response.pointer("/turn/id").and_then(Value::as_str).ok_or_else(|| protocol_error("Codex created no continuation turn"))?.to_string();
+                        continue;
                     }
                 }
             }
@@ -940,6 +975,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
     }.await;
     // Stop accepting tool effects immediately, but allow successful completion
     // hooks to verify the final answer before the turn is torn down.
+    turn.steering.close();
     turn.transcript.nexa_tools().cancel_tools();
     let _cancel_on_exit = turn.cancellation.clone().drop_guard();
     if result.is_err() {
@@ -955,9 +991,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
     pending.clear();
     if let Err(cause) = &result {
         projection.persist_partial(&turn, cause).await?;
-        for message in steering_queue {
-            turn.transcript.persist_steering(&message).await?;
-        }
+        turn.preserve_pending_steering(steering_queue).await?;
         let _ = tokio::time::timeout(
             Duration::from_secs(1),
             wire.send(

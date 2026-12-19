@@ -35,7 +35,6 @@ export function ExternalAgentConfigForm({ preset: initialPreset, config, onSave,
   const isGlmCodingPlan = preset.provider === 'acp_glm_acp_agent';
   const isCursor = preset.provider === 'acp_cursor';
   const credentialEnvName = isCursor ? 'CURSOR_API_KEY' : isGlmCodingPlan ? 'Z_AI_API_KEY' : '';
-  useEffect(() => { void checkExternalAgentUpdates(false); }, []);
   const [name, setName] = useState(config?.name ?? preset.name);
   const [launch, setLaunch] = useState<ExternalAgentLaunch>({ executable: null, workingDirectory: '' });
   const [initialLaunch, setInitialLaunch] = useState<ExternalAgentLaunch | null>(null);
@@ -107,7 +106,8 @@ export function ExternalAgentConfigForm({ preset: initialPreset, config, onSave,
   const applyCatalog = (found: ExternalAgentCatalog, selected: string, requestedLaunch: ExternalAgentLaunch) => {
     setModels(found.models); setNativeOptions(found.configOptions); setNativeCommands(found.commands);
     setRequiresAuthentication(found.requiresAuthentication === true); setAuthMethods(found.authMethods ?? []);
-    setSetupError(found.setupError ?? null); setError(found.setupError ?? null);
+    setSetupError(found.setupError ?? null);
+    setError(found.setupError ?? (!found.requiresAuthentication && !found.models.length ? t('settings.modelCatalogEmpty') : null));
     setVerified(!found.requiresAuthentication && !found.setupError && found.models.length > 0);
     if (found.requiresAuthentication || found.setupError) return;
     setLaunch({ ...requestedLaunch, configOptions: Object.fromEntries(found.configOptions

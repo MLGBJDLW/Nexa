@@ -108,6 +108,7 @@ host-tools = ["headless-browser", "desktop-control", "document-processing"]
 headless-browser = ["dep:headless_chrome"]
 desktop-control = [
     "dep:windows-capture", "dep:rustix", "dep:x11rb",
+    "windows/Win32_Graphics_Direct3D11", "windows/Win32_Graphics_Dxgi_Common",
     "dep:block2", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-graphics",
     "dep:objc2-foundation", "dep:objc2-screen-capture-kit",
 ]

@@ -156,6 +156,16 @@ export class InteractionStore {
     this.notify();
   }
 
+  confirmPresentation(request: InteractionRequest): void {
+    const current = this.state.requestsById[request.interactionId];
+    // A presentation or draft receipt may arrive after submission, cancellation
+    // or another request taking ownership of the question card.
+    if (!current || current.conversationId !== request.conversationId
+      || current.resumeToken !== request.resumeToken || !EDITABLE_STATUSES.has(current.status)
+      || (current.status === 'partially_answered' && request.status === 'presented')) return;
+    this.upsertRequest(request);
+  }
+
   upsertRequest(request: InteractionRequest): void {
     this.state = {
       ...this.state,

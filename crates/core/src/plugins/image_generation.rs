@@ -148,7 +148,7 @@ pub(crate) fn resolve_runtime(
         normalize_output_format(request.output_format.or(config.output_format.as_deref()));
     let openrouter = config.api_style.as_deref() == Some("openrouter_images");
     let svg_only = openrouter
-        && crate::openrouter_images::catalog_fallback()
+        && crate::openrouter_images::bundled_models()
             .iter()
             .any(|candidate| {
                 candidate.id == model && candidate.metadata["outputFormats"] == json!(["svg"])

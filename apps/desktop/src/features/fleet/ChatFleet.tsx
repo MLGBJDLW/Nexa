@@ -67,19 +67,20 @@ export function ChatFleet({ context, conversationId, liveWorkers, streaming, iso
   const projectChats = useMemo(() => new Map(conversations.filter(chat =>
     chat.id === conversationId || (projectId && chat.projectId === projectId)).map(chat => [chat.id, chat])), [projectId, conversationId, conversations]);
   const readCandidates = useCallback(() => desktopCandidates.list(projectId ? undefined : conversationId, projectId), [projectId, conversationId]);
-  const records = useFleetRead(readCandidates, revision);
+  const active = open || streaming || liveWorkers.length > 0 || [...running].some(id => projectChats.has(id));
+  const pollMs = active ? 10_000 : 30_000;
+  const records = useFleetRead(readCandidates, revision, true, pollMs);
   const readActive = useCallback(async () => {
-    if (!projectId) return { active: [], waiting: [] };
     const [active, waiting] = await Promise.all([loadFleetRuns('active', projectId), loadFleetRuns('attention', projectId)]);
     return { active, waiting };
   }, [projectId]);
-  const activeRuns = useFleetRead(readActive, revision);
+  const activeRuns = useFleetRead(projectId ? readActive : null, revision, true, pollMs);
   const readWorktree = useCallback(async () => {
     if (projectId) return (await invoke<{conversationId: string; title: string; branch: string}[]>('list_project_worktree_bindings_cmd', {projectId})) ?? [];
     const current = await invoke<{status: string; branch: string} | null>('get_chat_worktree_cmd', { conversationId });
     return current && current.status !== 'archived' ? [{conversationId, title:'', branch: current.branch}] : [];
   }, [projectId, conversationId]);
-  const worktree = useFleetRead(readWorktree, revision);
+  const worktree = useFleetRead(readWorktree, undefined, true, pollMs);
   const leases = worktree.value ?? [];
   const runChats = new Map([...running].filter(id => id === conversationId || projectChats.has(id)).map(id => [id, projectChats.get(id)?.title || id]));
   const workerCounts = new Map<string, number>();

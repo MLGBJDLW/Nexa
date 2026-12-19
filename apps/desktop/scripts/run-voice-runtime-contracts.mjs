@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
 import ts from 'typescript';
 
 const root = process.cwd();
+const { build } = createRequire(import.meta.resolve('vite'))('esbuild');
+const sttModule = await build({
+  entryPoints: [path.join(root, 'src', 'lib', 'sttProviderPresets.ts')],
+  bundle: true, platform: 'node', format: 'esm', write: false,
+});
+const stt = await import(`data:text/javascript;base64,${Buffer.from(sttModule.outputFiles[0].text).toString('base64')}`);
 const sourcePath = path.join(root, 'src', 'features', 'voice', 'voiceStorage.ts');
 const source = fs.readFileSync(sourcePath, 'utf8');
 const { outputText } = ts.transpileModule(source, {
@@ -70,36 +77,7 @@ function loadVoiceInputRuntime() {
           useState: (value) => [value, () => {}],
         };
       }
-      if (specifier === '../../lib/sttProviderPresets') {
-        const catalog = JSON.parse(fs.readFileSync(
-          path.join(root, '..', '..', 'shared', 'stt-provider-presets.json'),
-          'utf8',
-        ));
-        const finalOnly = {
-          audioInput: 'completeFile',
-          transcriptDelivery: 'finalOnly',
-          sampleRateHz: 16_000,
-        };
-        return {
-          sttRuntimeCapabilities: (config) => {
-            const preset = catalog.find((candidate) => (
-              candidate.provider === config?.provider
-              && candidate.apiStyle === config?.apiStyle
-              && (candidate.sherpaModelFamily ?? null) === (
-              config?.apiStyle === 'sherpa_onnx'
-                ? config?.sherpaModelFamily ?? 'sense_voice'
-                : null
-              )
-            ));
-            if (!preset) return finalOnly;
-            if (preset.transcription.transcriptDelivery === 'interimAndFinal'
-              && !preset.models.some((model) => model.id === config?.model?.trim())) {
-              return finalOnly;
-            }
-            return preset.transcription;
-          },
-        };
-      }
+      if (specifier === '../../lib/sttProviderPresets') return stt;
       return {};
     },
   };
@@ -400,6 +378,7 @@ test('accepts configured DashScope ASR providers for voice input', () => {
   };
 
   assert.equal(isSpeechToTextConfigured(configured), true);
+  assert.equal(isSpeechToTextConfigured({ ...configured, model: 'qwen3-asr-flash-2026-02-10' }), false);
   assert.equal(isSpeechToTextConfigured({ ...configured, apiKey: '' }), false);
   assert.equal(isSpeechToTextConfigured({ ...configured, model: '' }), false);
 });
@@ -435,6 +414,9 @@ test('accepts Qwen realtime only through its explicit WebSocket dialect', () => 
 
   assert.equal(isRealtimeTranscriptionConfig(configured), true);
   assert.equal(isSpeechToTextConfigured(configured), true);
+  const withdrawn = { ...configured, model: 'qwen3-asr-flash-realtime-2026-02-10' };
+  assert.equal(isSpeechToTextConfigured(withdrawn), false);
+  assert.equal(isSpeechToTextConfigured({ ...withdrawn, baseUrl: 'https://private.example/api-ws/v1' }), true);
   assert.equal(isRealtimeTranscriptionConfig({
     ...configured,
     apiStyle: 'dashscope_asr',

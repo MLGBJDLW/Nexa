@@ -858,7 +858,7 @@ async fn native_services_create_missing_files_render_released_terminals_and_surv
 #[tokio::test]
 async fn queued_commands_keep_the_following_input_and_first_project_context() {
     let directory = tempfile::tempdir().unwrap();
-    let (mut request, mut rx, _, _) = super::super::tests::fixture(
+    let (mut request, _events, _, _) = super::super::tests::fixture(
         super::super::AgentRuntimeKind::Acp("github_copilot_acp".into()),
         "native",
     );
@@ -872,14 +872,27 @@ async fn queued_commands_keep_the_following_input_and_first_project_context() {
             "/mcp:server:command",
         ))
         .unwrap();
-    sender
-        .send(nexa_core::agent::AgentSteeringMessage::text(
-            "Continue with the requested work",
-        ))
-        .unwrap();
-    drop(sender);
     request.steering = receiver;
-    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    // Backpressure holds the command-completed event after the peer's final
+    // response. A send accepted here still belongs to this live session.
+    let (events, mut rx) = tokio::sync::mpsc::channel(1);
+    request.events = events;
+    let drain = tokio::spawn(async move {
+        let mut sent = false;
+        while let Some(event) = rx.recv().await {
+            if !sent
+                && matches!(event, AgentEvent::UsageUpdate { usage_total, .. } if usage_total.total_tokens == 442)
+            {
+                sender
+                    .send(AgentSteeringMessage::text(
+                        "Continue with the requested work",
+                    ))
+                    .unwrap();
+                sent = true;
+            }
+        }
+        assert!(sent);
+    });
     let answer = run_connected(
         "github_copilot_acp",
         request,
@@ -1181,11 +1194,90 @@ async fn clearing_reasoning_override_reconnects_and_restores_native_default() {
 }
 
 #[tokio::test]
+async fn cold_prompt_keeps_current_input_ahead_of_history_and_skill_catalogs() {
+    use nexa_core::llm::{ContentPart, Role};
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("protocol.jsonl");
+    let wire = wire_with_marker("record", log.to_str().unwrap());
+    let provider = "acp_antigravity_acp";
+    let (mut request, _rx, _, _) = super::super::tests::fixture(
+        super::super::AgentRuntimeKind::Acp(provider.into()),
+        "vendor/模型",
+    );
+    let current = "继续上轮，保留用户指令尾部。🚀";
+    request.user_parts = vec![ContentPart::Text {
+        text: current.into(),
+    }];
+    request.config.system_prompt = "NEXA_POLICY".into();
+    request.history = vec![
+        Message::text(Role::Assistant, "旧内容".repeat(25_000)),
+        Message::text(Role::User, "RECENT_NOTE"),
+    ];
+    let mut available = request.db.list_builtin_skills().unwrap().remove(0);
+    available.id = "themes".into();
+    available.name = "themes".into();
+    available.source_path = Some("/private/skills/never-disclose".into());
+    available.enabled = true;
+    available.content = "UNLOADED_BODY".repeat(10_000);
+    let mut loaded = available.clone();
+    loaded.id = "active".into();
+    loaded.name = "active".into();
+    loaded.content = "ACTIVE_INSTRUCTIONS".into();
+    let (mut no_tools, _other, _, _) = super::super::tests::fixture(
+        super::super::AgentRuntimeKind::Acp(provider.into()),
+        "vendor/模型",
+    );
+    let long_request = format!("{}\n{current}", "输入".repeat(45_000));
+    no_tools.config.max_iterations = 0;
+    no_tools.user_parts = vec![ContentPart::Text {
+        text: long_request.clone(),
+    }];
+    no_tools.dependencies.auto_loaded_skills = vec![available.clone()];
+    let prepared = no_tools.prepare(false).unwrap();
+    assert_eq!(prepared.prompt, long_request);
+    assert!(!prepared.system_prompt.contains("UNLOADED_BODY"));
+    assert!(prepared
+        .system_prompt
+        .contains("exceeded the available context"));
+    request.dependencies.selected_skills = vec![available, loaded.clone()];
+    request.dependencies.auto_loaded_skills = vec![loaded];
+    request.dependencies.tools.register(Box::new(
+        nexa_core::tools::manage_skill_tool::ManageSkillTool::Desktop,
+    ));
+    run_connected(provider, request, wire, "C:/workspace")
+        .await
+        .unwrap();
+
+    let log = std::fs::read_to_string(log).unwrap();
+    let frame = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|frame| frame["method"] == "session/prompt")
+        .unwrap();
+    let blocks = frame["params"]["prompt"].as_array().unwrap();
+    let first = blocks[0]["text"].as_str().unwrap();
+    assert!(
+        first.starts_with(&format!("Current user message:\n{current}\n")),
+        "the peer lost the new instruction in {} bytes of context",
+        first.len()
+    );
+    let text = blocks
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<String>();
+    assert!(text.contains("NEXA_POLICY") && text.contains("RECENT_NOTE"));
+    assert_eq!(text.matches("ACTIVE_INSTRUCTIONS").count(), 1);
+    assert!(text.contains(HOST_GUIDANCE) && text.contains("themes"));
+    assert!(!text.contains("UNLOADED_BODY") && !text.contains("never-disclose"));
+    assert_eq!(text.matches(current).count(), 1);
+}
+
+#[tokio::test]
 async fn completed_session_reuses_connection_without_resending_history_or_model_setup() {
     use nexa_core::llm::Role;
     let directory = tempfile::tempdir().unwrap();
     let log = directory.path().join("protocol.jsonl");
-    let mut wire = wire_with_marker("record", log.to_str().unwrap());
+    let mut wire = wire_with_marker("record_system", log.to_str().unwrap());
     let session = Session::connect(&mut wire, "C:/workspace").await.unwrap();
     let mut connection = pool::Connected {
         wire,
@@ -1205,13 +1297,22 @@ async fn completed_session_reuses_connection_without_resending_history_or_model_
     run_initialized("gemini_cli", first, &mut connection)
         .await
         .unwrap();
-    connection.history = history_fingerprint(&db, &conversation, None).unwrap();
+    connection.history = db
+        .conversation_replay_fingerprint(&conversation, None)
+        .unwrap();
     let key = uuid::Uuid::new_v4().to_string();
     let fingerprint = connection.history.clone();
     pool::put(key.clone(), connection);
-    assert!(pool::take(&format!("{key}:other-profile-or-workspace"), &fingerprint).is_none());
-    let mut connection =
-        pool::take(&key, &fingerprint).expect("completed connection remains reusable");
+    assert!(
+        pool::take(&format!("{key}:other-profile-or-workspace"), || {
+            panic!("a cold session must not scan the transcript")
+        })
+        .unwrap()
+        .is_none()
+    );
+    let mut connection = pool::take(&key, || Ok(fingerprint.clone()))
+        .unwrap()
+        .expect("completed connection remains reusable");
     let (mut next, _next_rx, _, _) = super::super::tests::fixture(
         super::super::AgentRuntimeKind::Acp("gemini_cli".into()),
         "vendor/模型",
@@ -1231,7 +1332,8 @@ async fn completed_session_reuses_connection_without_resending_history_or_model_
     next.history = vec![Message::text(Role::User, "OLD_HISTORY_SENTINEL")];
     next.user_parts = vec![nexa_core::llm::ContentPart::Text { text: user.content }];
     assert_eq!(
-        history_fingerprint(&db, &conversation, Some(2)).unwrap(),
+        db.conversation_replay_fingerprint(&conversation, Some(2))
+            .unwrap(),
         fingerprint
     );
     run_initialized("gemini_cli", next, &mut connection)
@@ -1257,12 +1359,26 @@ async fn completed_session_reuses_connection_without_resending_history_or_model_
         .filter(|frame| frame["method"] == "session/prompt")
         .collect::<Vec<_>>();
     assert_eq!(prompts.len(), 2);
+    let setup = frames
+        .iter()
+        .find(|f| f["method"] == "session/new")
+        .unwrap();
+    assert_eq!(
+        setup["params"]["systemPrompt"],
+        json!({
+            "mode":"append", "content":[{"type":"text","text":HOST_GUIDANCE}]
+        })
+    );
+    assert!(!prompts[0].to_string().contains(HOST_GUIDANCE));
     assert!(prompts[0].to_string().contains("OLD_HISTORY_SENTINEL"));
     assert!(!prompts[1].to_string().contains("OLD_HISTORY_SENTINEL"));
     assert!(prompts[1].to_string().contains("SECOND_PROMPT_SENTINEL"));
     pool::put(key.clone(), connection);
-    assert!(pool::take(&key, "transcript-was-rewound").is_none());
-    assert!(pool::take(&key, &fingerprint).is_none());
+    assert!(pool::take(&key, || db
+        .conversation_replay_fingerprint(&conversation, Some(1)))
+    .unwrap()
+    .is_none());
+    assert!(pool::take(&key, || Ok(fingerprint)).unwrap().is_none());
 }
 
 #[tokio::test]
@@ -1361,6 +1477,7 @@ async fn external_protocol_rejects_false_success_and_unconfirmed_model_changes()
             super::super::AgentRuntimeKind::Acp("opencode".into()),
             "vendor/模型",
         );
+        let readiness = request.steering_readiness.clone();
         let result = tokio::time::timeout(
             Duration::from_secs(10),
             run_connected("opencode", request, wire(mode), "C:/test"),
@@ -1368,6 +1485,9 @@ async fn external_protocol_rejects_false_success_and_unconfirmed_model_changes()
         .await
         .unwrap();
         let failure = result.unwrap_err().to_string();
+        if matches!(mode, "auth" | "bad_version" | "unconfirmed") {
+            assert!(!readiness.is_ready(), "{mode} must not admit corrections");
+        }
         assert!(!failure.contains("credential-secret"));
         assert_eq!(effects.load(Ordering::SeqCst), 0);
         while let Ok(event) = rx.try_recv() {
@@ -1390,6 +1510,7 @@ async fn steering_during_streaming_reaches_the_same_session_once() {
         request.steering = receiver;
         let db = request.db.clone();
         let conversation = request.conversation_id.clone();
+        let readiness = request.steering_readiness.clone();
         let events = tokio::spawn(async move {
             let mut sent = false;
             let mut acknowledged = 0;
@@ -1397,6 +1518,7 @@ async fn steering_during_streaming_reaches_the_same_session_once() {
             while let Some(event) = rx.recv().await {
                 match event {
                     AgentEvent::StreamBlockDelta { .. } if !sent => {
+                        assert!(readiness.is_ready());
                         sender
                             .send(AgentSteeringMessage::text("corrected"))
                             .unwrap();

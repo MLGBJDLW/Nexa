@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::error::CoreError;
+use crate::llm::catalog_response::{self, CatalogBudget};
 use crate::model_catalog::{
     ModelLifecycle, ModelModality, ReasoningCapability, ThinkingBudgetCapability,
 };
@@ -77,6 +78,7 @@ impl RawModelEntry {
                 self.fields.get("service_status").and_then(|v| v.as_str()) == Some("available")
             }
             Some("friendli") => self.fields.get("mode").and_then(|v| v.as_str()) == Some("chat"),
+            Some("minimax-us") => super::super::provider_boundary::is_minimax_m4_model(&self.id),
             Some("zenmux") => self
                 .fields
                 .get("output_modalities")
@@ -309,9 +311,11 @@ impl Reasoning {
     }
 }
 
+type ModelsResponse<T = ModelEntry> = CatalogPage<Vec<T>>;
+
 #[derive(Deserialize)]
-struct ModelsResponse<T = ModelEntry> {
-    data: Vec<T>,
+struct CatalogPage<T> {
+    data: T,
     #[serde(default)]
     links: Links,
     total_count: Option<usize>,
@@ -320,6 +324,35 @@ struct ModelsResponse<T = ModelEntry> {
 #[derive(Default, Deserialize)]
 struct Links {
     next: Option<String>,
+}
+
+async fn local_catalog_page(
+    response: reqwest::Response,
+    budget: &mut CatalogBudget,
+    received: usize,
+) -> Result<ModelsResponse<RawModelEntry>, CoreError> {
+    #[derive(Deserialize)]
+    struct Rows(#[serde(deserialize_with = "catalog_response::model_rows")] Vec<RawModelEntry>);
+    let CatalogPage {
+        data: Rows(data),
+        links,
+        total_count,
+    } = budget.json(response).await?;
+    if data.len() + received > catalog_response::MAX_MODELS {
+        return Err(CoreError::Llm(
+            "Model descriptors exceed the discovery memory budget. Narrow the endpoint's model list.".into()
+        ));
+    }
+    if data.is_empty() && links.next.as_ref().is_some_and(|s| !s.is_empty()) {
+        return Err(CoreError::Llm(
+            "Empty model catalog page with a continuation link".into(),
+        ));
+    }
+    Ok(CatalogPage {
+        data,
+        links,
+        total_count,
+    })
 }
 
 #[derive(Default)]
@@ -331,8 +364,9 @@ struct CachedDiscovery {
 }
 
 type AccountCache = VecDeque<(String, Arc<tokio::sync::Mutex<CachedDiscovery>>)>;
+static ACCOUNT_CACHE: OnceLock<Mutex<AccountCache>> = OnceLock::new();
 
-fn account_cache(provider: &OpenAiProvider) -> Arc<tokio::sync::Mutex<CachedDiscovery>> {
+fn account_cache_key(provider: &OpenAiProvider) -> String {
     // Hash the complete identity without retaining credentials in cache keys.
     let mut hasher = blake3::Hasher::new();
     hasher.update(
@@ -358,9 +392,12 @@ fn account_cache(provider: &OpenAiProvider) -> Arc<tokio::sync::Mutex<CachedDisc
             .unwrap_or_default()
             .as_bytes(),
     );
-    let key = hasher.finalize().to_hex().to_string();
-    static CACHE: OnceLock<Mutex<AccountCache>> = OnceLock::new();
-    let mut cache = CACHE
+    hasher.finalize().to_hex().to_string()
+}
+
+fn account_cache(provider: &OpenAiProvider) -> Arc<tokio::sync::Mutex<CachedDiscovery>> {
+    let key = account_cache_key(provider);
+    let mut cache = ACCOUNT_CACHE
         .get_or_init(|| Mutex::new(VecDeque::new()))
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -376,6 +413,24 @@ fn account_cache(provider: &OpenAiProvider) -> Arc<tokio::sync::Mutex<CachedDisc
         cache.pop_front();
     }
     value
+}
+
+/// Only consult an existing gateway inventory. A turn without a picker lookup
+/// must not start discovery, evict another account or wait for a network read.
+fn fresh_gateway_models(provider: &OpenAiProvider) -> Option<Arc<Vec<ModelEntry>>> {
+    let key = account_cache_key(provider);
+    let account = ACCOUNT_CACHE
+        .get()?
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .find(|(candidate, _)| candidate == &key)
+        .map(|(_, account)| Arc::clone(account))?;
+    let cached = account.try_lock().ok()?;
+    if !cached.refresh_succeeded || cached.checked_at?.elapsed() >= CATALOG_TTL {
+        return None;
+    }
+    cached.models.clone()
 }
 
 impl ModelEntry {
@@ -479,6 +534,42 @@ impl OpenAiProvider {
             self.catalog_preset_id(),
             Some("vercel-ai-gateway" | "qiniu-ai" | "friendli" | "zenmux")
         )
+    }
+
+    // Both gateways advertise the combined long-decode window. A chat request
+    // can only consume one segment, subject to any smaller account ceiling.
+    fn uses_gateway_segment_limit(&self, model: &str) -> bool {
+        model == "google/gemini-helium"
+            && matches!(
+                self.catalog_preset_id(),
+                Some("vercel-ai-gateway" | "zenmux")
+            )
+    }
+
+    pub(super) fn gateway_segment_limits(
+        &self,
+        model: &str,
+    ) -> Option<crate::llm::model_contract::ResolvedCatalogLimits> {
+        if !self.uses_gateway_segment_limit(model) {
+            return None;
+        }
+        let mut route = crate::llm::model_contract::resolve_configured_model_contract(
+            self.config.provider_type,
+            self.config.base_url.as_deref(),
+            model,
+        )
+        .catalog_limits()?;
+        if let Some(account_limit) = fresh_gateway_models(self).and_then(|models| {
+            models
+                .iter()
+                .filter(|row| row.id == model)
+                .filter_map(|row| row.max_output_tokens.filter(|tokens| *tokens > 0))
+                .min()
+        }) {
+            route.limits.max_output_tokens =
+                Some(route.limits.max_output_tokens?.min(account_limit));
+        }
+        Some(route)
     }
 
     fn uses_native_deepseek_catalog(&self) -> bool {
@@ -753,7 +844,10 @@ impl OpenAiProvider {
             let mut total = None;
             let preset_id = self.catalog_preset_id();
             let mut received = 0;
+            let mut budget = CatalogBudget::default();
+            let local = self.config.provider_type.is_local_runtime() || self.uses_custom_efforts();
             loop {
+                url.set_fragment(None);
                 if url.origin() != initial.origin()
                     || !url.username().is_empty()
                     || url.password().is_some()
@@ -762,8 +856,12 @@ impl OpenAiProvider {
                     return Err(CoreError::Llm("Invalid model catalog pagination".into()));
                 }
                 let response = self.fetch_catalog_response(&client, &url).await?;
-                let page: ModelsResponse<RawModelEntry> =
-                    self.decode_catalog_page(response).await?;
+                let page: ModelsResponse<RawModelEntry> = if local {
+                    local_catalog_page(self.check_response(response).await?, &mut budget, received)
+                        .await?
+                } else {
+                    self.decode_catalog_page(response).await?
+                };
                 received += page.data.len();
                 rows.extend(
                     page.data
@@ -1058,14 +1156,11 @@ pub(super) fn snapshot_from_models(
             descriptor.limits.context_tokens = Some(context);
         }
         if let Some(output) = model.max_output_tokens.filter(|output| *output > 0) {
-            // Vercel publishes Helium's combined long-decode window as max_tokens.
-            // The chat adapter sends one generation segment per request.
-            let output =
-                if preset_id == Some("vercel-ai-gateway") && model.id == "google/gemini-helium" {
-                    output.min(descriptor.limits.max_output_tokens.unwrap_or(output))
-                } else {
-                    output
-                };
+            let output = if provider.uses_gateway_segment_limit(&model.id) {
+                output.min(descriptor.limits.max_output_tokens.unwrap_or(output))
+            } else {
+                output
+            };
             descriptor.limits.max_output_tokens = Some(output);
         }
         let declares_wire_effort = model.declares_wire_effort();
@@ -1291,6 +1386,37 @@ mod tests {
         assert_eq!(limits("team/Gemma").context_tokens, None);
     }
 
+    #[tokio::test]
+    async fn local_model_catalog_rejects_cyclic_or_empty_continuations() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = OpenAiProvider::new(ProviderConfig {
+            provider_type: ProviderType::Custom,
+            base_url: Some(format!("http://{}/v1", listener.local_addr().unwrap())),
+            api_key: None,
+            org_id: None,
+            timeout_secs: None,
+            streaming: Default::default(),
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            for body in [
+                r##"{"data":[{"id":"first"}],"links":{"next":"#fragment"}}"##,
+                r#"{"data":[],"links":{"next":"?offset=2"}}"#,
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                crate::llm::test_http::read_body(&mut socket).await.unwrap();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        for expected in ["pagination", "Empty model catalog page"] {
+            assert!(
+                matches!(local.discover_model_entries().await, Err(CoreError::Llm(message)) if message.contains(expected))
+            );
+        }
+        server.await.unwrap();
+    }
+
     #[test]
     fn gateway_listings_only_offer_their_available_chat_models() {
         let rows: Vec<RawModelEntry> = serde_json::from_value(serde_json::json!([
@@ -1322,6 +1448,92 @@ mod tests {
             assert_eq!(ids(Some(preset)), ["another-chat"], "{preset}");
         }
         assert_eq!(ids(None).len(), rows.len());
+        for (id, us_available) in [
+            ("MiniMax-M4", true),
+            ("MiniMax-M4-Highspeed", true),
+            ("MiniMax-M3.1-Flash", false),
+            ("DeepSeek-Flash", false),
+        ] {
+            let row: RawModelEntry = serde_json::from_value(serde_json::json!({"id":id})).unwrap();
+            assert_eq!(
+                row.available_for_gateway_chat(Some("minimax-us")),
+                us_available
+            );
+            assert!(row.available_for_gateway_chat(Some("minimax")));
+        }
+    }
+
+    #[tokio::test]
+    async fn helium_segment_limits_reach_the_budget_and_wire_without_refreshing_accounts() {
+        use crate::llm::LlmProvider;
+
+        let model = "google/gemini-helium";
+        for (url, field) in [
+            ("https://ai-gateway.vercel.sh/v1", "max_tokens"),
+            ("https://zenmux.ai/api/v1", "max_completion_tokens"),
+        ] {
+            let mut gateway = provider();
+            gateway.config.provider_type = ProviderType::OpenAi;
+            gateway.config.base_url = Some(url.into());
+            gateway.config.org_id = Some("segment-limit-fixture".into());
+            let cache = account_cache(&gateway);
+            for (advertised, expected) in [(1_048_576, 65_536), (0, 65_536), (8_192, 8_192)] {
+                let row: RawModelEntry = serde_json::from_value(serde_json::json!({
+                    "id":model, "type":"language", "max_tokens":advertised,
+                    "output_modalities":["text"]
+                }))
+                .unwrap();
+                let preset = gateway.catalog_preset_id();
+                assert!(row.available_for_gateway_chat(preset));
+                let row = row.into_model(preset);
+                let picker =
+                    snapshot_from_models(&gateway, Some(std::slice::from_ref(&row)), None, None);
+                let selected = picker.descriptors.iter().find(|m| m.id == model).unwrap();
+                assert_eq!(selected.limits.max_output_tokens, Some(expected), "{url}");
+                *cache.lock().await = CachedDiscovery {
+                    models: Some(Arc::new(vec![row])),
+                    checked_at: Some(Instant::now()),
+                    refresh_succeeded: true,
+                    ..Default::default()
+                };
+                let limits = gateway.model_limits(model, true).await.unwrap().unwrap();
+                assert_eq!(limits.limits.max_output_tokens, Some(expected), "{url}");
+                for (requested, stream) in [(100_000, true), (512, false)] {
+                    let request = CompletionRequest {
+                        model: model.into(),
+                        max_tokens: Some(requested),
+                        ..Default::default()
+                    };
+                    let body = gateway.chat_body(&request, stream).await.unwrap();
+                    let wire = serde_json::to_value(body).unwrap();
+                    assert_eq!(wire[field], expected.min(u64::from(requested)), "{url}");
+                }
+            }
+            let segment = |gateway: &OpenAiProvider| {
+                gateway
+                    .gateway_segment_limits(model)
+                    .unwrap()
+                    .limits
+                    .max_output_tokens
+            };
+            let mut refreshing = cache.lock().await;
+            assert_eq!(segment(&gateway), Some(65_536));
+            refreshing.refresh_succeeded = false;
+            drop(refreshing);
+            assert_eq!(segment(&gateway), Some(65_536));
+            {
+                let mut stale = cache.lock().await;
+                stale.refresh_succeeded = true;
+                stale.checked_at = Instant::now().checked_sub(CATALOG_TTL);
+            }
+            assert_eq!(segment(&gateway), Some(65_536));
+            cache.lock().await.checked_at = Some(Instant::now());
+            assert_eq!(segment(&gateway), Some(8_192));
+            gateway.config.api_key = Some("different-fixture-account".into());
+            assert_eq!(segment(&gateway), Some(65_536));
+            gateway.config.base_url = Some("https://tenant.example/v1".into());
+            assert!(gateway.gateway_segment_limits(model).is_none());
+        }
     }
 
     #[tokio::test]
@@ -1384,24 +1596,6 @@ mod tests {
             assert_eq!(model.limits.max_output_tokens, Some(output), "{url}");
             match preset_id {
                 Some("vercel-ai-gateway") => {
-                    for (advertised, segment) in [(1_048_576, 65_536), (8_192, 8_192)] {
-                        let helium: RawModelEntry = serde_json::from_value(serde_json::json!({
-                            "id":"google/gemini-helium", "type":"language", "max_tokens":advertised
-                        }))
-                        .unwrap();
-                        let catalog = snapshot_from_models(
-                            &gateway,
-                            Some(&[helium.into_model(preset_id)]),
-                            None,
-                            None,
-                        );
-                        let selected = catalog
-                            .descriptors
-                            .iter()
-                            .find(|m| m.id == "google/gemini-helium")
-                            .unwrap();
-                        assert_eq!(selected.limits.max_output_tokens, Some(segment));
-                    }
                     assert!(model.capabilities.vision && model.capabilities.tool_calling);
                     assert!(!model.capabilities.structured_output);
                     let reasoning = model.capabilities.reasoning.as_ref().unwrap();
@@ -2281,6 +2475,12 @@ mod tests {
             {"id":"voxtral-mini-tts-3-0"},
             {"id":"private-transcription","input_modalities":["audio"],"output_modalities":["text"]},
             {"id":"private-reranker","capabilities":{"completion_chat":false}},
+            {"id":"Qwen/Qwen3-Reranker-0.6B"},
+            {"id":"Qwen/Qwen3-VL-Reranker-8B"},
+            {"id":"jina-ai/jina-reranker-v3.5","output_modalities":["text"]},
+            {"id":"jina-ai/jina-colbert-v2"},
+            {"id":"jina-ai/jina-decision-v1"},
+            {"id":"jina-ai/jina-ocr-v1","output_modalities":["text"]},
             {"id":"another-embed","type":"embeddings"},
             {"id":"google/gemini-3.1-flash-image","architecture":{"output_modalities":["text","image"]}},
             {"id":"openai/gpt-audio","architecture":{"input_modalities":["text","audio"],"output_modalities":["text","audio"]}},
@@ -2294,7 +2494,12 @@ mod tests {
                 .filter(|model| model.supports_chat(false))
                 .map(|model| model.id.as_str())
                 .collect::<Vec<_>>(),
-            ["chat", "openai/gpt-audio", "openai/gpt-5.4-image-2"]
+            [
+                "chat",
+                "jina-ai/jina-ocr-v1",
+                "openai/gpt-audio",
+                "openai/gpt-5.4-image-2"
+            ]
         );
     }
 

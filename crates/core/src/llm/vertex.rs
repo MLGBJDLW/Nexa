@@ -96,12 +96,19 @@ pub async fn list_models(
                 super::transport::classify_http_error(&error, "Vertex model discovery")
             })?;
         let status = response.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(CoreError::RateLimited {
+                retry_after_secs: crate::error::retry_after_secs(response.headers()).unwrap_or(60),
+            });
+        }
+        if !status.is_success() {
+            let message =
+                super::transport::provider_error_message(response, Some(credential)).await;
+            return Err(CoreError::Llm(format!("Vertex catalog HTTP {status}: {message}. Catalog permissions and inference access are separate.")));
+        }
         let body = response.text().await.map_err(|error| {
             super::transport::classify_http_error(&error, "Vertex model discovery")
         })?;
-        if !status.is_success() {
-            return Err(CoreError::Llm(format!("Vertex catalog HTTP {status}: {}. Catalog permissions and inference access are separate.", crate::sensitive_data::sanitize_diagnostic(&body, Some(credential)))));
-        }
         let value: Value = serde_json::from_str(&body)?;
         let items = value["publisherModels"]
             .as_array()

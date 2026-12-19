@@ -401,19 +401,18 @@ jobs:
                  -o -name '*.tar.gz' -o -name '*.tar.xz' \) 2>/dev/null || true
           } | sed '/^[[:space:]]*$/d' | sort -u > /tmp/artifacts.txt
 
-          ARTIFACT_COUNT=$(wc -l < /tmp/artifacts.txt | tr -d ' ')
-          echo "Found $ARTIFACT_COUNT artifact(s)"
-          if [ "$ARTIFACT_COUNT" -eq 0 ]; then
-            echo "::error::No Tauri bundle artifacts were found for upload."
-            exit 1
-          fi
-
+          ARTIFACT_COUNT=0
           while IFS= read -r artifact; do
-            if [ -f "$artifact" ]; then
+            if [ -f "$artifact" ] && [ -s "$artifact" ]; then
               echo "  -> $(basename "$artifact")"
               gh release upload "$TAG" "$artifact" --clobber --repo "${{ github.repository }}"
+              ARTIFACT_COUNT=$((ARTIFACT_COUNT + 1))
             fi
           done < /tmp/artifacts.txt
+          if [ "$ARTIFACT_COUNT" -eq 0 ]; then
+            echo "::error::No non-empty Tauri bundle artifacts were uploaded."
+            exit 1
+          fi
 
   publish:
     needs: [release-please, build, validate]
@@ -468,7 +467,7 @@ jobs:
             exit 1
           fi
 
-          gh release view "$TAG" --json assets -q '.assets[].name' --repo "$REPO" | sort > /tmp/assets.txt
+          gh release view "$TAG" --json assets -q '.assets[] | select(.size > 0) | .name' --repo "$REPO" | sort > /tmp/assets.txt
           echo "Release assets:"
           sed 's/^/  - /' /tmp/assets.txt
 
@@ -479,6 +478,12 @@ jobs:
               exit 1
             fi
           }
+
+          # The macOS download is DMG-only and has no updater entry to check.
+          # Verify all three installers on the draft before publishing it.
+          require_asset "Nexa_${VERSION}_aarch64.dmg"
+          require_asset "Nexa_${VERSION}_x64-setup.exe"
+          require_asset "Nexa_${VERSION}_amd64.AppImage"
 
           # Download .sig files after all matrix builds have uploaded artifacts.
           mkdir -p /tmp/sigs
@@ -516,6 +521,7 @@ jobs:
             fi
 
             sig=$(cat "$sig_file")
+            require_asset "$(basename "$sig_file")"
             asset_name=$(basename "$sig_file" .sig)
             require_asset "$asset_name"
             url=$(release_asset_url "$asset_name")

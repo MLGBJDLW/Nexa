@@ -534,11 +534,16 @@ async fn computer_wait_continues_after_a_transient_until_the_returned_frame_chan
         Duration::from_millis(1),
         CaptureOptions {
             include_elements: true,
+            text_context: Some(TextRangeKind::Selection),
             ..CaptureOptions::pixels_only()
         },
         |_, options, baseline| {
             let (enriched, level) = frames.next().expect("unexpected extra capture");
             assert_eq!(options.include_elements, enriched);
+            assert_eq!(
+                options.text_context,
+                enriched.then_some(TextRangeKind::Selection)
+            );
             assert_eq!(baseline.is_none(), enriched);
             async move { Ok(Some(wait_capture_fixture(level))) }
         },
@@ -1863,7 +1868,12 @@ fn verify_native_fixture(case: NativeFixture) {
                 .filter(|e| e["role"] == "button" && e.get("menuImage").is_some())
                 .max_by_key(|e| e["bounds"]["x"].as_i64())
                 .expect("next month button in the LTR calendar");
-            let (changed, images) = run(&view, "click", next["name"].as_str().unwrap(), None);
+            // Calendar providers can expose both navigation buttons with the
+            // same localized name. Preserve the exact observed element ID.
+            let (changed, images) = execute(serde_json::json!({
+                "action":"click", "window_id":parent.id,
+                "observation_id":view["observationId"], "element_id":next["id"]
+            }));
             assert_eq!(images, 2, "calendar remains open after navigating");
             view = changed["observation"].clone();
         }
@@ -1893,12 +1903,11 @@ fn verify_native_fixture(case: NativeFixture) {
             .unwrap()
             .menu_images
             .is_empty());
-        let (selected, images) = run(
-            popup,
-            "click",
-            entry["name"].as_str().unwrap(),
-            Some(expected),
-        );
+        let (selected, images) = execute(serde_json::json!({
+            "action":"click", "window_id":parent.id,
+            "observation_id":popup["observationId"], "element_id":entry["id"],
+            "expected_window_title":expected
+        }));
         assert_eq!(selected["route"], "menu_item_click");
         assert_eq!(selected["interaction"]["condition"], "matched");
         assert_eq!(selected["observation"]["window"]["title"], expected);
@@ -2150,6 +2159,16 @@ fn windows_computer_control_helper_window() {
                 SetTimer(Some(window), 909, 10, None);
             }
             return LRESULT(0);
+        }
+        if message == WM_APP + 96 {
+            // Repaint an existing fixture label without creating more HWNDs.
+            let Ok(label) = (unsafe { GetDlgItem(Some(window), 102) }) else {
+                return LRESULT(0);
+            };
+            let text = wide(&format!("Readback fixture frame {}", wparam.0));
+            return LRESULT(
+                unsafe { SetWindowTextW(label, PCWSTR(text.as_ptr())) }.is_ok() as isize,
+            );
         }
         if message == WM_APP + 97 {
             // Simulate a distant repaint without taking focus from the checkbox.

@@ -227,6 +227,16 @@ test('tool events coalesce behind a slow projection read and refresh once it com
   await expect.poll(() => page.evaluate(() => (window as any).__projectionReads.started)).toBe(2);
   await expect(page.locator('.companion-window-root')).toHaveAttribute('data-state', 'runningTool');
   expect(await page.evaluate(() => (window as any).__projectionReads.peak)).toBe(1);
+  await page.clock.install();
+  await page.evaluate(() => {
+    const emit = (window as any).__emitTauri;
+    emit('companion://projection-changed', {});
+    emit('companion://visibility', false);
+  });
+  await page.clock.fastForward(1000);
+  expect(await page.evaluate(() => (window as any).__projectionReads.started)).toBe(2);
+  await page.evaluate(() => (window as any).__emitTauri('companion://visibility', true));
+  await expect.poll(() => page.evaluate(() => (window as any).__projectionReads.started)).toBe(3);
 });
 
 test('companion route is independent, task-aware, and privacy-safe', async ({ page }) => {

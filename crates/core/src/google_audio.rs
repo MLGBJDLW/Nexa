@@ -37,16 +37,15 @@ pub(crate) fn synthesis_request(model: &str, text: &str, voice: &str) -> Value {
 pub(crate) fn output_content<'a>(
     value: &'a Value,
     kind: &str,
+    credential: &str,
 ) -> Result<Vec<&'a Value>, CoreError> {
     if value["status"] != "completed" {
-        let status = value["status"].as_str().unwrap_or("missing status");
-        let cause = value
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or("Interaction did not complete");
+        let status = crate::speech_http::error_detail(value, &["/status"], credential);
+        let cause = crate::speech_http::error_detail(value, &["/error/message"], credential);
         return Err(CoreError::Llm(format!(
-            "Google audio {status}: {}",
-            cause.chars().take(500).collect::<String>()
+            "Google audio {}: {}",
+            status.as_deref().unwrap_or("missing status"),
+            cause.as_deref().unwrap_or("Interaction did not complete")
         )));
     }
     let content = value["steps"]
@@ -65,9 +64,9 @@ pub(crate) fn output_content<'a>(
     Ok(content)
 }
 
-pub(crate) fn transcript(value: &Value) -> Result<String, CoreError> {
+pub(crate) fn transcript(value: &Value, credential: &str) -> Result<String, CoreError> {
     let mut result = String::new();
-    for content in output_content(value, "text")? {
+    for content in output_content(value, "text", credential)? {
         let text = content["text"]
             .as_str()
             .ok_or_else(|| CoreError::Parse("Google transcript text is missing".into()))?;
@@ -98,8 +97,10 @@ mod tests {
             {"type":"model_output","content":[{"type":"text","text":"First."}]},
             {"type":"model_output","content":[{"type":"text","text":"Second."}]}
         ]});
-        assert_eq!(transcript(&response).unwrap(), "First. Second.");
-        assert!(transcript(&json!({"status":"failed","error":{"message":"No audio"}})).is_err());
-        assert!(transcript(&json!({"status":"completed","steps":[]})).is_err());
+        assert_eq!(transcript(&response, "").unwrap(), "First. Second.");
+        let failure = json!({"status":"failed","error":{"message":"No audio for fixture-key"}});
+        let message = transcript(&failure, "fixture-key").unwrap_err().to_string();
+        assert!(message.contains("No audio") && !message.contains("fixture-key"));
+        assert!(transcript(&json!({"status":"completed","steps":[]}), "").is_err());
     }
 }

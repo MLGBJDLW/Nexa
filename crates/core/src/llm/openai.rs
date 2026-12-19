@@ -470,16 +470,6 @@ fn usage_from_oai_usage_with_route(
     }
 }
 
-#[derive(Deserialize)]
-struct OaiErrorResponse {
-    error: OaiErrorBody,
-}
-
-#[derive(Deserialize)]
-struct OaiErrorBody {
-    message: String,
-}
-
 // ---------------------------------------------------------------------------
 // Model detection helpers
 // ---------------------------------------------------------------------------
@@ -3436,10 +3426,27 @@ impl OpenAiProvider {
                 }
             }
         }
-        if self.catalog_preset_id() == Some("vercel-ai-gateway") {
+        let vercel = self.catalog_preset_id() == Some("vercel-ai-gateway");
+        if vercel {
             body.reasoning = self
                 .vercel_reasoning(request, body.reasoning.take())
                 .await?;
+        }
+        // Direct calls and fallbacks can bypass the agent's budget planner.
+        if let Some(requested) = body
+            .max_tokens
+            .as_mut()
+            .or(body.max_completion_tokens.as_mut())
+        {
+            if let Some(ceiling) = self
+                .gateway_segment_limits(&request.model)
+                .and_then(|route| route.limits.max_output_tokens)
+                .and_then(|tokens| u32::try_from(tokens).ok())
+            {
+                *requested = (*requested).min(ceiling);
+            }
+        }
+        if vercel {
             return Ok(body);
         }
         if let Some(effort) = &request.reasoning_effort {
@@ -3502,46 +3509,17 @@ impl OpenAiProvider {
         &self,
         response: reqwest::Response,
     ) -> Result<reqwest::Response, CoreError> {
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
-        }
-
-        // 429 → rate-limited with optional Retry-After header.
-        if status.as_u16() == 429 {
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(60);
-            return Err(CoreError::RateLimited {
-                retry_after_secs: retry_after,
-            });
-        }
-
-        // Try to extract the structured error message.
-        let body = response.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<OaiErrorResponse>(&body)
-            .map(|e| e.error.message)
-            .unwrap_or_else(|_| format!("HTTP {status}: {body}"));
-
-        if status == reqwest::StatusCode::UNAUTHORIZED && is_openrouter_config(&self.config) {
-            return Err(CoreError::Llm(format!(
+        let router_auth = response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && is_openrouter_config(&self.config);
+        match super::transport::check_chat_response(response, self.config.api_key.as_deref()).await
+        {
+            Err(CoreError::Llm(message)) if router_auth => Err(CoreError::Llm(format!(
                 "OpenRouter authentication rejected (HTTP 401): {message} \
                  Check the API key in Settings > Providers. Use an active inference API key \
                  from https://openrouter.ai/settings/keys; management/provisioning keys cannot \
                  call models. If the inference key is valid, check OpenRouter service status."
-            )));
-        }
-
-        if status.is_server_error() {
-            Err(CoreError::ProviderUnavailable {
-                status: status.as_u16(),
-                message,
-            })
-        } else {
-            Err(CoreError::Llm(message))
+            ))),
+            result => result,
         }
     }
 
@@ -3960,6 +3938,19 @@ impl LlmProvider for OpenAiProvider {
         Ok(self.live_capability_catalog_snapshot().await)
     }
 
+    async fn model_limits(
+        &self,
+        model: &str,
+        _load_if_needed: bool,
+    ) -> Result<Option<super::model_contract::ResolvedCatalogLimits>, CoreError> {
+        if let Some(route) = self.gateway_segment_limits(model) {
+            return Ok(Some(route));
+        }
+        Ok(self.model_catalog_snapshot().await?.and_then(|snapshot| {
+            super::model_contract::ResolvedCatalogLimits::from_snapshot(&snapshot, model)
+        }))
+    }
+
     async fn discover_picker_catalog(
         &self,
         verified_model: Option<&str>,
@@ -4220,7 +4211,7 @@ impl LlmProvider for OpenAiProvider {
             };
             payload.is_present().then_some(payload)
         });
-        let (content, tagged_thinking) = super::streaming::partition_complete_think_tags(&content);
+        let (content, tagged_thinking) = super::streaming::OPENAI_THINK_TAGS.complete(&content);
         let thinking = choice
             .message
             .reasoning_content
@@ -4649,6 +4640,7 @@ mod tests {
         ] {
             let config = endpoint_config(ProviderType::Qwen, base);
             for model in [
+                "glm-5.4",
                 "glm-5.3",
                 "glm-5.2",
                 "deepseek-v4.1-flash",
@@ -4687,8 +4679,9 @@ mod tests {
                     Some(&config),
                 ))
                 .unwrap();
-                assert_eq!(disabled["enable_thinking"], model == "glm-5.3");
-                if model != "glm-5.3" {
+                let mandatory = matches!(model, "glm-5.4" | "glm-5.3");
+                assert_eq!(disabled["enable_thinking"], mandatory);
+                if !mandatory {
                     assert!(disabled.get("clear_thinking").is_none());
                     assert!(disabled.get("reasoning_effort").is_none());
                 }
@@ -5664,18 +5657,19 @@ mod tests {
             ReplayHistoryProjection::Caller(ReasoningReplayPolicy::RequiredOnToolCall)
         ));
 
-        for model in [
-            "MiniMax-M3.1-Flash-Preview",
-            "MiniMax-M4",
-            "MiniMax-M4-Highspeed",
+        let us_config = endpoint_config(ProviderType::OpenAi, "https://api-us.minimax.io/v1");
+        request.temperature = Some(0.2);
+        for (route, model) in [
+            (&config, "MiniMax-M3.1-Flash-Preview"),
+            (&config, "MiniMax-M4"),
+            (&config, "MiniMax-M4-Highspeed"),
+            (&us_config, "MiniMax-M4"),
+            (&us_config, "MiniMax-M4-Highspeed"),
         ] {
             request.model = model.into();
-            let next = serde_json::to_value(build_request_body_with_config(
-                &request,
-                true,
-                Some(&config),
-            ))
-            .unwrap();
+            let next =
+                serde_json::to_value(build_request_body_with_config(&request, true, Some(route)))
+                    .unwrap();
             assert_eq!(
                 next["reasoning_effort"], body["reasoning_effort"],
                 "{model}"
@@ -5683,6 +5677,7 @@ mod tests {
             assert_eq!(next["messages"], body["messages"], "{model}");
             assert_eq!(next["max_completion_tokens"], 65536, "{model}");
             assert!(next.get("thinking").is_none(), "{model}");
+            assert!(next.get("temperature").is_none(), "{model}");
         }
 
         request.model = "MiniMax-M3".into();
@@ -5971,7 +5966,12 @@ mod tests {
 
     #[test]
     fn september_hosted_routes_keep_their_own_thinking_dialects() {
-        for model in ["zai-glm-5-3", "zai-glm-5-3-flash", "zai-glm-5-2"] {
+        for model in [
+            "zai-glm-5-4",
+            "zai-glm-5-3",
+            "zai-glm-5-3-flash",
+            "zai-glm-5-2",
+        ] {
             let config = endpoint_config(ProviderType::OpenAi, "https://api.mistral.ai/v1");
             let provider = OpenAiProvider::new(config.clone()).unwrap();
             let mut request = endpoint_reasoning_request(model);
@@ -5989,7 +5989,7 @@ mod tests {
             assert_eq!(
                 body.get("reasoning_effort")
                     .and_then(|value| value.as_str()),
-                (model != "zai-glm-5-2").then_some("max")
+                matches!(model, "zai-glm-5-3" | "zai-glm-5-3-flash").then_some("max")
             );
             assert_eq!(
                 provider.route_snapshot(&request).replay_policy,
@@ -6137,12 +6137,19 @@ mod tests {
             .unwrap();
             assert!(body.get("thinking").is_none());
         }
-        let config = endpoint_config(ProviderType::OpenAi, "https://api.x.ai/v1");
-        for (model, effort, wire_effort) in [
-            ("grok-4.7", ReasoningEffort::XHigh, "xhigh"),
-            ("grok-4.7-latest", ReasoningEffort::XHigh, "xhigh"),
-            ("grok-build-latest", ReasoningEffort::Low, "low"),
+        let xai = "https://api.x.ai/v1";
+        let grok = "https://api.grok.com/v1";
+        for (base, model, effort, wire_effort) in [
+            (xai, "grok-4.7", ReasoningEffort::XHigh, "xhigh"),
+            (grok, "grok-4.7", ReasoningEffort::XHigh, "xhigh"),
+            (grok, "grok-4.7-latest", ReasoningEffort::XHigh, "xhigh"),
+            (xai, "grok-build-latest", ReasoningEffort::Low, "low"),
         ] {
+            let config = endpoint_config(ProviderType::OpenAi, base);
+            assert_eq!(
+                OpenAiProvider::new(config.clone()).unwrap().base_url(),
+                base
+            );
             let mut request = endpoint_reasoning_request(model);
             request.reasoning_effort = Some(effort);
             let body = serde_json::to_value(build_request_body_with_config(
@@ -6642,6 +6649,22 @@ mod tests {
         assert!(body.get("thinking").is_none());
         assert!(body.get("temperature").is_none());
 
+        for model in ["glm-5.4", "glm-5.3-prime", "kimi-k3.1-pro-prime"] {
+            request.model = model.into();
+            let wire = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            assert_eq!(wire["enable_thinking"], true, "{model}");
+            assert_eq!(wire["reasoning_effort"], "low", "{model}");
+            assert_eq!(
+                wire["messages"][1]["reasoning_content"],
+                "Retained thinking"
+            );
+            assert!(wire.get("thinking").is_none() && wire.get("thinking_budget").is_none());
+        }
         request.model = "kimi-k3.1-pro".into();
         request.reasoning_enabled = Some(false);
         let disabled = serde_json::to_value(build_request_body_with_config(
@@ -6911,7 +6934,7 @@ data: [DONE]
                 let server = tokio::spawn(async move {
                     let (mut socket, _) = listener.accept().await.unwrap();
                     read_json_request(&mut socket).await.unwrap();
-                    let body = r#"{"error":{"code":401,"message":"User not found."}}"#;
+                    let body = r#"{"error":{"code":401,"message":"User not found. test-secret https://example.test?token=signed-query"},"request":"private prompt"}"#;
                     socket.write_all(format!(
                         "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
@@ -6951,6 +6974,8 @@ data: [DONE]
                 assert!(matches!(error, CoreError::Llm(_)));
                 assert!(message.contains("User not found."));
                 assert!(!message.contains("test-secret"));
+                assert!(!message.contains("signed-query"));
+                assert!(!message.contains("private prompt"));
                 assert_eq!(
                     message.contains("management/provisioning"),
                     provider_type == ProviderType::OpenRouter
@@ -8141,7 +8166,7 @@ data: [DONE]
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.in_progress\"}\n\n",
                 "",
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{",
-                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             ] {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -8168,7 +8193,9 @@ data: [DONE]
         ));
         assert!(matches!(
             provider.stream_events(&request).await,
-            Err(CoreError::RateLimited { .. })
+            Err(CoreError::RateLimited {
+                retry_after_secs: 0
+            })
         ));
         request.reasoning_effort = None;
         let mut events = provider.stream_events(&request).await.unwrap();
@@ -10101,6 +10128,7 @@ data: [DONE]
                 "/reasoning_effort",
             ),
             ("meta/muse-ember-1.1", "max_completion_tokens", ""),
+            ("google/gemini-helium", "max_completion_tokens", ""),
         ] {
             let mut chat = request.clone();
             chat.model = model.into();
@@ -10135,6 +10163,7 @@ data: [DONE]
         for (endpoint, model) in [
             ("https://tokenhub.tencentmaas.com/plan/v3", "glm-5-3"),
             (ark, "glm-latest"),
+            (ark, "minimax-m4"),
         ] {
             assert!(
                 replay_policy(endpoint, model).authorizes_tool_call(false),
@@ -10144,6 +10173,10 @@ data: [DONE]
         for (endpoint, model) in [
             (tencent, "glm-5-3"),
             (tencent, "minimax-m2.7"),
+            (
+                "https://ark.cn-beijing.volces.com/api/coding/v3",
+                "minimax-m4",
+            ),
             (tencent, "hy-mt3-pro"),
             (verda, "unknown-model"),
             (verda, "kimi-k3-1-pro:unlisted"),

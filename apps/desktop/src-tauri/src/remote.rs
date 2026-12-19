@@ -599,6 +599,8 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "chat-archive-search-v1".into(),
         "chat-delete-archived-v1".into(),
         "chat-steering-v1".into(),
+        "chat-stop-run-v1".into(),
+        "interaction-retry-v1".into(),
         "chat-continue-v1".into(),
         "chat-duplex-v1".into(),
         "chat-duplex-default-v1".into(),
@@ -620,7 +622,9 @@ impl RemoteHost for DesktopHost {
         if let StartTurn {
             conversation_id, ..
         }
-        | StopTurn { conversation_id }
+        | StopTurn {
+            conversation_id, ..
+        }
         | CanContinue {
             conversation_id, ..
         }
@@ -808,7 +812,9 @@ impl RemoteHost for DesktopHost {
             ArchivedConversations { before } => state.db_executor.read(move |db| db.remote_archived_conversations(before.as_deref())).await.map(|r| r.value).map_err(|e| e.to_string()),
             RestoreConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.unarchive_conversation(&conversation_id).map(|_| Value::Null) }).await.map(|r| r.value).map_err(|e| e.to_string()),
             ArchiveConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.archive_conversations_batch(&[conversation_id]).map(|count| json!(count)) }).await.map(|r| r.value).map_err(|e| e.to_string()),
-            DeleteArchivedConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.delete_archived_conversations_batch(&[conversation_id]).map(|count| json!(count)) }).await.map(|r| r.value).map_err(|e| e.to_string()),
+            // The guarded delete verifies root ownership and archive state
+            // atomically. A retry after a lost success reply returns zero.
+            DeleteArchivedConversation { conversation_id } => state.db_executor.write(move |db| db.delete_archived_conversations_batch(&[conversation_id]).map(|count| json!(count))).await.map(|r| r.value).map_err(|e| e.to_string()),
             DeleteConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.delete_conversations_batch(&[conversation_id]).map(|count| json!(count)) }).await.map(|r| r.value).map_err(|e| e.to_string()),
             DiscardEmptyConversation { conversation_id } => {
                 let owner = owner.to_owned();
@@ -852,8 +858,9 @@ impl RemoteHost for DesktopHost {
                     app.clone(), request,
                 ).await?)
             }
-            StopTurn { conversation_id } => {
-                commands::agent_stop_cmd(app.state(), app.state(), app.state(), app.clone(), conversation_id).await?;
+            StopTurn { conversation_id, run_id } => {
+                commands::agent_stop_cmd(app.state(), app.state(), app.state(), app.clone(), conversation_id,
+                    run_id.map(commands::AgentStopTarget::RunId)).await?;
                 Ok(Value::Null)
             }
             SteerTurn { conversation_id, run_id, message } => {
@@ -871,7 +878,7 @@ impl RemoteHost for DesktopHost {
                 .remote_pending_interactions(conversation_id)
                 .await.map_err(|e| e.to_string()).and_then(value),
             RespondInteraction { input } => {
-                let input = serde_json::from_value(input).map_err(|e| e.to_string())?;
+                let input = state.db.resolve_phone_answer(input).map_err(|e| e.to_string())?;
                 if let Some(receipt) = state.db.phone_answer_receipt(&input).map_err(|e|e.to_string())? {
                     return value(receipt);
                 }

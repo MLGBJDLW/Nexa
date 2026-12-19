@@ -147,12 +147,14 @@ impl OpenAiProvider {
             };
             let url = catalog.join(directory).ok()?.join(name).ok()?;
             let client = self.transport.for_request().ok()?.client();
-            self.fetch_catalog_response(&client, &url)
+            let response = self
+                .fetch_catalog_response(&client, &url)
                 .await
                 .ok()?
                 .error_for_status()
-                .ok()?
-                .json::<T>()
+                .ok()?;
+            super::CatalogBudget::default()
+                .json::<T>(response)
                 .await
                 .ok()
         };
@@ -215,6 +217,7 @@ impl OpenAiProvider {
         {
             #[derive(Deserialize)]
             struct Running {
+                #[serde(deserialize_with = "crate::llm::catalog_response::model_rows")]
                 models: Vec<crate::llm::ollama::RunningModel>,
             }
             if let Some(running) = self.runtime_property::<Running>("api/ps").await {

@@ -131,7 +131,12 @@ function testPreviousReleaseCatalog(): void {
   assert(!catalogModelsForSnapshot(previous).some(model => model.id === carbon.id), 'legacy descriptors can contain retirement evidence');
   previous.descriptors = undefined;
   previous.baseUrl = 'https://tenant.example/v1';
-  assertEqual(catalogModelsForSnapshot(previous).length, 1, 'never borrow official models for a custom endpoint');
+  for (const id of ['Qwen/Qwen3-Reranker-4B', 'Qwen/Qwen3-VL-Reranker-8B', 'jina-ai/jina-reranker-v3.5',
+    'jina-ai/jina-colbert-v2', 'jina-ai/jina-decision-v1']) {
+    previous.models.push({ ...previous.models[0], id });
+  }
+  assertDeepEqual(catalogModelsForSnapshot(previous).map(row => row.id), ['account-model'],
+    'legacy chat caches exclude scoring and retrieval models without borrowing official suggestions');
   previous.models.push({ ...previous.models[0], id: 'retired', aliases: ['account-model'], status: 'removed' });
   assertEqual(catalogModelsForSnapshot(previous).length, 0, 'legacy custom-endpoint tombstones exclude retired aliases');
 

@@ -108,6 +108,27 @@ pub(crate) fn presets() -> Result<Vec<&'static VideoProviderPreset>, CoreError> 
         .collect())
 }
 
+pub(crate) fn selectable_preset(
+    model: &str,
+    provider: Option<&str>,
+) -> Result<Option<&'static VideoProviderPreset>, CoreError> {
+    Ok(presets()?.into_iter().find(|p| {
+        provider.is_none_or(|id| id == p.provider_id)
+            && p.models.iter().any(|m| m.model_id == model && m.selectable)
+    }))
+}
+
+impl SavedRoutes {
+    // Keep stale IDs visible for repair in Settings, but do not advertise or
+    // implicitly submit them as defaults for new generation jobs.
+    fn available_default(&self, provider: &str) -> Result<Option<String>, CoreError> {
+        let Some(model) = self.models.get(provider) else {
+            return Ok(None);
+        };
+        Ok(selectable_preset(model, Some(provider))?.map(|_| model.clone()))
+    }
+}
+
 fn scope(config: &AgentConfig) -> Option<String> {
     if config.api_key.trim().is_empty() {
         return None;
@@ -209,12 +230,7 @@ impl Database {
         &self,
         input: SaveVideoSettings,
     ) -> Result<VideoSettingsView, CoreError> {
-        if !presets()?.iter().any(|p| {
-            p.provider_id == input.provider_id
-                && p.models
-                    .iter()
-                    .any(|m| m.model_id == input.model_id && m.selectable)
-        }) {
+        if selectable_preset(&input.model_id, Some(&input.provider_id))?.is_none() {
             return Err(CoreError::InvalidInput(
                 "Choose a supported video provider and model.".into(),
             ));
@@ -261,19 +277,18 @@ impl Database {
     pub(crate) fn video_generation_defaults(&self) -> Result<(String, Option<String>), CoreError> {
         let routes = read(&self.conn())?;
         let provider = if routes.provider_id.is_empty() {
-            "openrouter".into()
+            "openrouter"
         } else {
-            routes.provider_id
+            routes.provider_id.as_str()
         };
-        let model = routes.models.get(&provider).cloned();
-        Ok((provider, model))
+        Ok((provider.to_owned(), routes.available_default(provider)?))
     }
 
     pub(crate) fn video_provider_default_model(
         &self,
         provider: &str,
     ) -> Result<Option<String>, CoreError> {
-        Ok(read(&self.conn())?.models.remove(provider))
+        read(&self.conn())?.available_default(provider)
     }
 
     pub(crate) fn video_generation_key(

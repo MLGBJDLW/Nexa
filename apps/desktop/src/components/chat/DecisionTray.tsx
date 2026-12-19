@@ -160,7 +160,7 @@ export function DecisionTray({
     setShowAll(false);
     if (request.status !== 'pending') return;
     void api.markInteractionPresented(request.interactionId)
-      .then((updated) => interactionStore.upsertRequest(updated))
+      .then((updated) => interactionStore.confirmPresentation(updated))
       .catch(() => {});
   }, [request.interactionId, request.status]);
 
@@ -169,7 +169,7 @@ export function DecisionTray({
     if (!partialMarkedRef.current && Object.keys(nextAnswers).length > 0) {
       partialMarkedRef.current = true;
       void api.markInteractionPartiallyAnswered(request.interactionId)
-        .then((updated) => interactionStore.upsertRequest(updated))
+        .then((updated) => interactionStore.confirmPresentation(updated))
         .catch(() => {});
     }
   };

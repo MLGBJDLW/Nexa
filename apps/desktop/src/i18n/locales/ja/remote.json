@@ -1,4 +1,6 @@
 {
+  "retrySavedAnswers": "保存済みの回答で再試行",
+  "retrySavedOnComputer": "ペアリングしたパソコンでこのチャットを開き、保存済みの回答で再試行してください。",
   "meetingPrompt": "要約の指示",
   "duplexUpdateComputer": "ペアリングしたコンピューターで Nexa を更新し、このスマートフォンで使う既定の音声モデルを選んでから、もう一度接続してください。",
   "duplexSetupOnComputer": "ペアリングしたパソコンで「{settingsPath}」を開き、音声会話の既定モデルを選んでから、このスマートフォンでもう一度お試しください。",

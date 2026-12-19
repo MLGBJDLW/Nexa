@@ -12,6 +12,7 @@ use crate::provider_registry::{provider_adapter_for_type, ProviderAdapterKind};
 
 pub mod anthropic;
 pub mod bedrock;
+mod catalog_response;
 pub mod copilot;
 pub mod document;
 pub mod fallback;
@@ -1046,6 +1047,17 @@ pub enum ReplayHistoryProjection {
     ProviderSelectedRoute,
 }
 
+/// Live facts about the selected route, before history or attachments are sent.
+/// A model can advertise vision even when its context has not been allocated.
+#[derive(Default)]
+pub struct ModelPreflight {
+    pub limits: Option<model_contract::ResolvedCatalogLimits>,
+    pub native_images: Option<bool>,
+    /// A loopback API can forward inference to a cloud model. This can
+    /// tighten the endpoint's image policy, never mark a remote URL local.
+    pub requires_remote_policy: bool,
+}
+
 /// Trait implemented by each LLM backend.
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
@@ -1146,6 +1158,36 @@ pub trait LlmProvider: Send + Sync {
         &self,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
         Ok(None)
+    }
+
+    /// Local providers may inspect just this model instead of the whole catalog.
+    async fn model_preflight(
+        &self,
+        model: &str,
+        include_limits: bool,
+    ) -> Result<ModelPreflight, CoreError> {
+        let Some(catalog) = self.model_catalog_snapshot().await? else {
+            return Ok(ModelPreflight::default());
+        };
+        Ok(ModelPreflight {
+            native_images: catalog
+                .descriptors
+                .iter()
+                .find(|row| row.id == model)
+                .map(|row| row.capabilities.vision),
+            limits: if include_limits {
+                model_contract::ResolvedCatalogLimits::from_snapshot(&catalog, model)
+            } else {
+                None
+            },
+            requires_remote_policy: false,
+        })
+    }
+
+    /// A negative declaration excludes schemas before prompt accounting.
+    /// Concrete adapters also enforce this when a fallback switches models.
+    fn permits_client_tools(&self, _model: &str) -> bool {
+        true
     }
 
     /// Explicit catalog refresh for settings and mobile pickers. A successful
@@ -1370,6 +1412,18 @@ impl LlmProvider for MessageValidatingProvider {
         &self,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
         self.inner.model_catalog_snapshot().await
+    }
+
+    async fn model_preflight(
+        &self,
+        model: &str,
+        include_limits: bool,
+    ) -> Result<ModelPreflight, CoreError> {
+        self.inner.model_preflight(model, include_limits).await
+    }
+
+    fn permits_client_tools(&self, model: &str) -> bool {
+        self.inner.permits_client_tools(model)
     }
 
     async fn model_limits(
@@ -1915,6 +1969,11 @@ mod tests {
                 "devstral-2512",
             ),
             (ProviderType::OpenAi, "https://api.x.ai/v1", "grok-3"),
+            (
+                ProviderType::OpenAi,
+                "https://api.grok.com/v1",
+                "grok-build-0.1",
+            ),
             (
                 ProviderType::SiliconFlow,
                 "https://api.siliconflow.cn/v1",

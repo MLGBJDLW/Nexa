@@ -89,14 +89,13 @@ has closed, and historical Yi connections remain identifiable.
 [NVIDIA free route](https://openrouter.ai/api/v1/models/nvidia/nemotron-3.5-content-safety:free/endpoints)
 and [Yi service announcement](https://platform.lingyiwanwu.com/assets/).
 
-Jina's embedding picker covers 15 dense-vector models for text indexing,
-including v4, CLIP, code embeddings and the v2 regional and code variants.
-Code retrieval sends distinct natural-language query and code-passage tasks.
-CLIP v2 sets a task only for queries. Fixed-size models use the provider's
-native dimensions. The catalog audit validates seven preset files and checks six
-public catalogs. Paid inference and account-specific catalogs require credentials.
-[Jina model inventory](https://api.jina.ai/v1/models) and
-[embedding request schemas](https://api.jina.ai/docs).
+For text indexing, Jina offers [Omni v5.1 Small and Nano](https://jina.ai/embeddings/)
+alongside the earlier Omni, text, CLIP and code models. Small supports 32 to
+1,024 dimensions and Nano supports 32 to 768. Changing models or dimensions
+requires rebuilding the index. Nexa keeps the selected model ID in settings and
+uses the bare ID required by the [Jina API](https://api.jina.ai/openapi.json).
+Code retrieval sends distinct query and passage tasks. CLIP v2 sets a task
+only for queries. Fixed-size models use the provider's native dimensions.
 
 The November 7 audit validates 92 endpoints and 1,307 model projections and
 checks six public catalogs. OpenRouter's paid and free LFM3-1.7B routes use the
@@ -192,11 +191,16 @@ select the served ID. The same model alias can have a different window on each
 connection.
 
 - **Ollama** accepts a base URL such as `http://inference.lan:11434` or
-  `https://models.example.org/team/ollama`. Nexa reads the loaded model's
-  `context_length` from `/api/ps` and can read a configured `num_ctx` from
-  `/api/show`. When allocation depends on loading the model, starting a chat
-  can preload it and read its window before sending conversation history.
-  [Running models](https://docs.ollama.com/api/ps) · [Model details](https://docs.ollama.com/api/show)
+  `https://models.example.org/team/ollama`. After a successful refresh, the
+  chat picker lists installed chat models and retains the saved selection.
+  Nexa reads vision and tool support from `/api/tags` when available and
+  requests detailed thinking controls only for the selected model.
+  It uses the loaded model's `context_length` from `/api/ps` or the
+  `serving_context_length` reported by `/api/show`. If allocation depends on
+  loading the model, starting a chat can preload it and read the actual
+  window before sending history. Older servers can report a configured
+  `num_ctx` when they omit the serving limit.
+  [Running models](https://docs.ollama.com/api/ps) · [Model details](https://docs.ollama.com/api-reference/show-model-details)
 - **Strata** accepts an OpenAI-compatible base URL such as
   `https://models.example.org/team/strata/v1`. Nexa uses the model list and
   the matching loaded instance's health data, including server-declared aliases.
@@ -205,6 +209,15 @@ connection.
   list. When several instances serve one model key, Nexa uses the smallest
   reported allocation for requests addressed to the shared key.
   [LM Studio model list](https://lmstudio.ai/docs/developer/rest/list)
+- **MiniMax US** is an optional pay-as-you-go connection for `MiniMax-M4` and
+  `MiniMax-M4-Highspeed`. It sends Chat Completions to
+  `https://api-us.minimax.io/v1` using a separately configured key. Existing
+  global connections and their media credentials stay on the original host.
+  [MiniMax US hosting](https://platform.minimax.io/docs/guides/text-models-matrix)
+- **xAI** accepts both `https://api.x.ai/v1` and `https://api.grok.com/v1`
+  for Grok chat. Choose the base URL for your connection. Each host has its
+  own credential binding, even though both use the same model list.
+  [Grok inference API](https://docs.grok.com/developers/rest-api-reference/inference)
 - **Custom OpenAI-compatible servers** can publish limits such as
   `context_length` or `max_model_len` on the selected `/v1/models` entry.
   These checks also work with private model names such as `team/assistant`.
@@ -532,28 +545,32 @@ Sources: [Anthropic overview](https://platform.claude.com/docs/en/models/sonnet-
 [migration guide](https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide),
 and [OpenRouter model](https://openrouter.ai/anthropic/claude-sonnet-5.5).
 
-## Structured decisions with Jev
+## Structured decisions
 
 Settings → AI Providers → Structured decisions configures the optional
 `evaluate_decisions` tool. It accepts supplied state and typed Choice, Score,
 or Noul questions, returning probabilities and positional answers. Scores are
-weighted positions on the supplied scale and may be fractional. Results are
-advisory; they do not approve tools or satisfy completion gates by themselves.
+weighted positions on the supplied scale and may be fractional. A refusal
+applies only to the affected question. Other answers remain available.
+Results are advisory and cannot approve tools or satisfy completion gates.
 
 The [separate System One catalog](../../shared/system-one-provider-presets.json)
-includes TypeSafe, OpenRouter, SiliconFlow China/international, and Alibaba
-Model Studio Beijing/Singapore. Credentials are encrypted and sent only to the
-selected regional endpoint. The tool cannot override a configured account,
-endpoint, or model. Source text is projected through the current privacy policy;
-revocation or cancellation stops the request. Question and option identities
-remain stable even when custom redaction changes their business labels.
+includes TypeSafe, OpenRouter, Jina, OpenAI, SiliconFlow and regional Alibaba
+Model Studio endpoints. The tool uses the selected account, endpoint and
+model. Nexa applies the current privacy policy to source text before sending
+it. Revoking access or cancelling stops the request. Question and option
+identities remain stable when custom redaction changes their business labels.
 
-TypeSafe's direct pinned model is `jev-1.13.0`. OpenRouter accepts
-`typesafe/jev-1.13` and `~typesafe/jev-latest` through `/api/alpha/decisions`.
+[Jina Decision v1](https://jina.ai/models/jina-decision-v1/) accepts text and
+JSON. The [hosted API](https://api.jina.ai/openapi.json) accepts up to 128
+questions and requires at least two options per choice. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions)
+uses GPT-6 Luna and accepts up to 400 questions.
+
+TypeSafe supports [pinned Jev versions and rolling aliases](https://docs.typesafe.ai/models).
+OpenRouter accepts `typesafe/jev-1.13` and `~typesafe/jev-latest` through `/api/v1/decisions`.
 Saved OpenRouter selections of `jev-latest` send the router's namespaced alias.
 The separately selectable OpenRouter chat model `typesafe/jev-router` chooses
-the serving chat model and effort remotely. It is not the decision endpoint,
-and Nexa does not select it automatically. See the
+the serving chat model and effort remotely. See the
 [TypeSafe API](https://docs.typesafe.ai/api),
 [OpenRouter System One contract](https://openrouter.ai/docs/guides/community/typesafe-sdk),
 and [Jev Router contract](https://openrouter.ai/docs/guides/routing/routers/jev-router).
@@ -812,6 +829,13 @@ not guessed. Existing selections and defaults are preserved.
 OpenAI `tts-1-hd` retains availability until its documented January 6, 2027
 shutdown. The audit found no additional confirmed immediate retirements beyond
 the existing endpoint-scoped tombstones.
+
+If you saved the `zoe` voice for OpenRouter's Orpheus 3B, choose another
+voice in Speech settings before using read-aloud. [Together retired its
+Orpheus deployment](https://docs.together.ai/docs/deprecations.md), and the
+[OpenRouter speech catalog](https://openrouter.ai/api/v1/audio/speech/models)
+no longer lists that voice. Desktop and phone keep the saved ID visible.
+Private speech gateways retain their own voice and transcription model IDs.
 
 - [Model choices](../../apps/desktop/src/features/models/modelChoices.ts) and
   [desktop model resolution](../../apps/desktop/src-tauri/src/commands/model_choices.rs).

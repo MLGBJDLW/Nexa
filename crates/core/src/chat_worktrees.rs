@@ -17,6 +17,8 @@ use tokio::{
 #[cfg(test)]
 mod tests;
 
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+
 fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::InvalidInput(message.into())
 }
@@ -395,7 +397,7 @@ pub(crate) async fn git_output(
         }
         Ok(bytes)
     }
-    let result = tokio::time::timeout(Duration::from_secs(120), async {
+    let result = tokio::time::timeout(GIT_TIMEOUT, async {
         let (output, errors, status) = tokio::try_join!(
             async {
                 match stdout {
@@ -651,18 +653,25 @@ async fn removable(root: &Path) -> Result<(), CoreError> {
 }
 pub async fn archive(db: &Database, conversation: &str) -> Result<ChatWorktree, CoreError> {
     let _guard = exclusive(db, conversation)?;
-    let _files = tokio::time::timeout(
-        Duration::from_secs(5),
-        crate::file_mutation::lock_native_tree_mutation(),
-    )
-    .await
-    .map_err(|_| invalid("Native file changes are still settling; retry after they finish"))?;
     let mut record = db
         .chat_worktree(conversation)?
         .ok_or_else(|| invalid("No managed worktree"))?;
     if record.status != "ready" {
         return Err(invalid("Recover the worktree before archiving"));
     }
+    // Queue only one archive on the tree lock at a time. Native edits can run
+    // between snapshots, and waiting for Git in an earlier archive doesn't
+    // consume the short timeout for those edits to finish.
+    static ARCHIVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _archive = tokio::time::timeout(GIT_TIMEOUT, ARCHIVES.lock())
+        .await
+        .map_err(|_| invalid("Another worktree archive is still running. Try again later."))?;
+    let _files = tokio::time::timeout(
+        Duration::from_secs(5),
+        crate::file_mutation::lock_native_tree_mutation(),
+    )
+    .await
+    .map_err(|_| invalid("Native file changes are still settling; retry after they finish"))?;
     identity(db, &record).await?;
     let root = PathBuf::from(&record.path);
     removable(&root).await?;

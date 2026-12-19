@@ -22,7 +22,7 @@ test.beforeEach(async ({ page }) => {
       'conv-alpha': [],
       'conv-beta': [],
     };
-    const stoppedConversationIds: string[] = [];
+    const stops: Record<string, unknown>[] = [];
     const callbackMap = new Map<number, (event: unknown) => void>();
     const listeners = new Map<number, { event: string; handlerId: number }>();
     let callbackSeq = 1;
@@ -78,9 +78,12 @@ test.beforeEach(async ({ page }) => {
           return [clone(conversations.find((item) => item.id === id)), clone(messages[id] ?? [])];
         }
         case 'agent_chat_cmd':
-          return null;
+          return {
+            sessionId: args.conversationId, runId: `run-${args.conversationId}`,
+            turnId: `turn-${args.conversationId}`, state: 'starting',
+          };
         case 'agent_stop_cmd':
-          stoppedConversationIds.push(String(args.conversationId ?? ''));
+          stops.push(clone(args));
           return null;
         case 'get_conversation_turns_cmd':
         case 'get_agent_task_runs_cmd':
@@ -122,7 +125,7 @@ test.beforeEach(async ({ page }) => {
       }
     };
 
-    (window as unknown as { __STOPPED_CONVERSATIONS__: string[] }).__STOPPED_CONVERSATIONS__ = stoppedConversationIds;
+    (window as unknown as { __STOPS__: unknown[] }).__STOPS__ = stops;
     (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
       invoke,
       metadata: { currentWindow: { label: 'main' } },
@@ -163,6 +166,6 @@ test('two chats keep running across navigation and stop only the active run', as
   await expect(page.getByTestId('conversation-running-conv-alpha')).toHaveCount(0);
   await expect(page.getByTestId('conversation-running-conv-beta')).toBeVisible();
   await expect.poll(() => page.evaluate(() => (
-    window as unknown as { __STOPPED_CONVERSATIONS__: string[] }
-  ).__STOPPED_CONVERSATIONS__)).toEqual(['conv-alpha']);
+    window as unknown as { __STOPS__: unknown[] }
+  ).__STOPS__)).toEqual([{ conversationId: 'conv-alpha', target: { runId: 'run-conv-alpha' } }]);
 });

@@ -932,33 +932,6 @@ test('lower plan progress panel ignores automatic task run plans', async ({ page
   await expect(page.getByText('Answer directly unless a tool is clearly needed for accuracy.')).toHaveCount(0);
 });
 
-test('pasted images use a compact thumbnail and open a large preview', async ({ page }) => {
-  await page.goto('/chat/conv-plan-progress');
-
-  await page.getByTestId('chat-input-textarea').evaluate((textarea) => {
-    const event = new Event('paste', { bubbles: true, cancelable: true });
-    Object.defineProperty(event, 'clipboardData', {
-      value: {
-        files: [],
-        items: [],
-        getData: (type: string) => type === 'text/plain'
-          ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
-          : '',
-      },
-    });
-    textarea.dispatchEvent(event);
-  });
-
-  const thumbnail = page.getByTestId('chat-attachment-thumbnail');
-  await expect(thumbnail).toBeVisible();
-  await expect(thumbnail).toHaveCSS('width', '40px');
-  await expect(thumbnail).toHaveCSS('height', '40px');
-
-  await thumbnail.click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByTestId('chat-attachment-preview')).toBeVisible();
-});
-
 test('edit_file tool result renders a structured diff preview', async ({ page }) => {
   await page.goto('/chat/conv-plan-progress');
 

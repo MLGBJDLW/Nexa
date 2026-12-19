@@ -50,7 +50,7 @@ if mode == "cursor_catalog":
 for line in sys.stdin:
     message = json.loads(line)
     method = message.get("method")
-    if mode == "record" and method:
+    if mode in ("record", "record_system") and method:
         with open(sys.argv[2], "a", encoding="utf-8") as log:
             log.write(json.dumps(message, ensure_ascii=False) + "\n")
     if method == "initialize":
@@ -60,8 +60,13 @@ for line in sys.stdin:
         assert message["params"]["clientCapabilities"]["fs"] == {"readTextFile": native_services, "writeTextFile": native_services}
         if mode == "discovery":
             assert native_services is False
-        reply(message, {"protocolVersion": 9 if mode == "bad_version" else 1, "agentCapabilities": {"promptCapabilities": {"image": False}}, "authMethods": auth_methods, "_meta":{"steering":{"supported": mode in ("steer_live", "steer_race")}}})
+        capabilities = {"promptCapabilities": {"image": False}}
+        if mode == "record_system":
+            capabilities["sessionCapabilities"] = {"systemPrompt": {}}
+        reply(message, {"protocolVersion": 9 if mode == "bad_version" else 1, "agentCapabilities": capabilities, "authMethods": auth_methods, "_meta":{"steering":{"supported": mode in ("steer_live", "steer_race")}}})
     elif method == "session/new":
+        if mode != "record_system":
+            assert "systemPrompt" not in message["params"]
         if mode == "host_question":
             server = next(s for s in message["params"]["mcpServers"] if s["name"] == "nexa-host")
             bridge = {entry["name"]: entry["value"] for entry in server["env"]}

@@ -407,6 +407,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
     let mut completion_repairs = super::CompletionRepairState::default();
     let expects_reasoning = turn.config.reasoning_enabled != Some(false)
         && !crate::commands::subscription_accounts::copilot_reasoning_efforts(&model).is_empty();
+    turn.steering_readiness.mark_ready();
     let run = async {
         let mut next = initial;
         loop {
@@ -431,17 +432,14 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                     error = fatal_rx.recv() => if let Some(error) = error { return Err(error); },
                     message = turn.steering.recv(), if !steering_closed => match message {
                         Some(message) => {
-                            if message.recovery_control.is_some() { return Err(protocol_error("Copilot manages its own recovery. Stop and start a new turn to change reasoning.")); }
+                            if !turn.can_deliver_steering(&message, native_vision).await? { continue; }
                             let has_images = message.parts.iter().any(|part| matches!(part, ContentPart::Image { .. }));
-                            if has_images && !native_vision {
-                                turn.transcript.persist_steering(&message).await?;
-                                turn.events.send(AgentEvent::ControllerStatus { code:"external_agent_warning".into(), content:"The selected Copilot model cannot receive these images. They were saved in the chat; send them with an image-capable model.".into(), tone:None }).await.map_err(protocol_error)?;
-                                continue;
-                            }
                             // The SDK waiter disallows a second Session::send. Its typed
                             // session.send RPC exposes the pinned CLI's immediate delivery.
                             if native_active && completed.is_none() && steering.is_empty() && !has_images {
                                 let text = redact_user_text(&message.content, &turn.privacy);
+                                // A failed or cancelled RPC still owns accepted input.
+                                steering.push_back(message);
                                 let mut input = github_copilot_sdk::rpc::SendRequest::default();
                                 input.prompt = text.clone();
                                 input.mode = Some(github_copilot_sdk::rpc::SendMode::Immediate);
@@ -451,7 +449,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                                     receipt = rpc.send(input) => receipt.map_err(sdk_error)?,
                                 };
                                 immediate_receipts.push_back((receipt.message_id, text));
-                                turn.transcript.persist_steering(&message).await?;
+                                let message = turn.persist_queued_steering(&mut steering, None).await?;
                                 turn.events.send(AgentEvent::Steering { content: message.content }).await.map_err(protocol_error)?;
                             } else {
                                 steering.push_back(message);
@@ -522,11 +520,10 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                 next = MessageOptions::new(format!("Nexa host verification remains pending. {guidance}"));
                 continue;
             }
-            let Some(message) = steering.pop_front() else { return Ok(()); };
-            if message.recovery_control.is_some() { return Err(protocol_error("Copilot manages its own recovery. Stop and start a new turn to change reasoning.")); }
-            let attachments = message.parts.iter().filter_map(|part| match part { ContentPart::Image {media_type,data} => Some(Attachment::Blob{data:data.clone(),mime_type:media_type.clone(),display_name:None}),_=>None }).collect::<Vec<_>>();
-            projection.persist_completed_answer(&turn).await?;
-            turn.transcript.persist_steering(&message).await?;
+            let Some(message) = turn.persist_next_follow_up(&mut steering, &mut projection, |_| native_vision).await? else {
+                return Ok(());
+            };
+            let attachments = message.parts.into_iter().filter_map(|part| match part { ContentPart::Image {media_type,data} => Some(Attachment::Blob{data,mime_type:media_type,display_name:None}),_=>None }).collect::<Vec<_>>();
             if turn.cancellation.is_cancelled() { return Err(CoreError::Cancelled("Stopped by user".into())); }
             turn.events.send(AgentEvent::Steering { content:message.content.clone() }).await.map_err(protocol_error)?;
             next = MessageOptions::new(redact_user_text(&message.content,&turn.privacy)).with_attachments(attachments);
@@ -534,6 +531,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
     }.await;
     // Stop accepting tool effects immediately, but allow successful completion
     // hooks to verify the final answer before the turn is torn down.
+    turn.steering.close();
     turn.transcript.nexa_tools().cancel_tools();
     let _cancel_on_exit = turn.cancellation.clone().drop_guard();
     if run.is_err() {
@@ -541,11 +539,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
     }
     if let Err(cause) = &run {
         projection.persist_partial(&turn, cause).await?;
-        for message in steering {
-            if message.recovery_control.is_none() {
-                turn.transcript.persist_steering(&message).await?;
-            }
-        }
+        turn.preserve_pending_steering(steering).await?;
         let _ = tokio::time::timeout(Duration::from_secs(5), session.abort()).await;
     }
     let _ = tokio::time::timeout(Duration::from_secs(5), session.disconnect()).await;

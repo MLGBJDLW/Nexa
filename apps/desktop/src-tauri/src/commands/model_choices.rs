@@ -38,7 +38,7 @@ pub async fn model_choices(
     .ok();
     let succeeded = discovered.is_some();
     let acp = nexa_core::external_agent::preset(&config.provider).is_some();
-    Ok(ModelChoices {
+    let choices = ModelChoices {
         connection_id,
         model_scoped_options: acp,
         models: discovered
@@ -66,8 +66,14 @@ pub async fn model_choices(
             .collect(),
         discovery_succeeded: succeeded,
         error: (!succeeded).then_some("discovery_unavailable"),
-    }
-    .retain_selected(&config.provider, config.base_url.as_deref(), &config.model))
+    };
+    // Runtime discovery is account-scoped. Re-inserting a saved ID after a
+    // successful read would advertise a hidden or policy-disabled model.
+    Ok(if succeeded {
+        choices
+    } else {
+        choices.retain_selected(&config.provider, config.base_url.as_deref(), &config.model)
+    })
 }
 
 #[tauri::command]

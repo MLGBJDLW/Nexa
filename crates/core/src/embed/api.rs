@@ -1,7 +1,7 @@
 //! Provider-specific request adapters behind one validated embedding boundary.
 use super::Embedder;
 use crate::embedding_provider_catalog::{
-    find_embedding_model, find_embedding_provider, normalize_base_url, EmbeddingApiStyle,
+    find_embedding_provider, normalize_base_url, EmbeddingApiStyle,
 };
 use crate::error::CoreError;
 use serde::Deserialize;
@@ -30,6 +30,7 @@ fn shared_http_client() -> Result<reqwest::blocking::Client, CoreError> {
         .name("nexa-embedding-http".into())
         .spawn(|| {
             reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(60))
                 .build()
         })?
@@ -40,6 +41,12 @@ fn shared_http_client() -> Result<reqwest::blocking::Client, CoreError> {
     Ok(client)
 }
 
+// Jina's public inventory includes the publisher namespace. The request
+// schema uses bare IDs, while saved settings retain their original identity.
+fn jina_request_model(model: &str) -> &str {
+    model.strip_prefix("jina-ai/").unwrap_or(model)
+}
+
 fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
     if base_url.trim_end_matches('/') == "http://localhost:11434/v1"
         && matches!(model, "embeddinggemma" | "embeddinggemma:latest")
@@ -47,7 +54,7 @@ fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
         return "embeddinggemma-retrieval-v1";
     }
     if base_url.trim_end_matches('/') == "https://api.jina.ai/v1" {
-        return match model {
+        return match jina_request_model(model) {
             "jina-code-embeddings-0.5b" | "jina-code-embeddings-1.5b" => "jina-nl2code-v1",
             "jina-clip-v2" => "jina-query-only-v1",
             "jina-clip-v1"
@@ -66,6 +73,7 @@ fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
         "google/gemini-embedding-2" | "google/gemini-embedding-2-preview" => {
             "gemini-2-retrieval-v1"
         }
+        // Preserve the identity of previously indexed vectors after retirement.
         "nvidia/llama-nemotron-embed-vl-1b-v2:free" => "nvidia-query-passage-v1",
         "cohere/embed-5-fast"
         | "cohere/embed-5-pro"
@@ -140,10 +148,12 @@ impl ApiEmbedder {
         } else {
             config.api_model.trim()
         };
+        let preset = find_embedding_provider(&base);
         let dimensions = if config.vector_dimensions > 0 {
             config.vector_dimensions as usize
         } else {
-            find_embedding_model(&base, model)
+            preset
+                .and_then(|provider| provider.find_model(model))
                 .map(|model| model.dimensions)
                 .unwrap_or(1536)
         };
@@ -151,9 +161,7 @@ impl ApiEmbedder {
             &base,
             model,
             dimensions,
-            find_embedding_provider(&base)
-                .map(|preset| preset.api_style)
-                .unwrap_or_default(),
+            preset.map(|preset| preset.api_style).unwrap_or_default(),
         )
     }
 
@@ -195,16 +203,19 @@ impl ApiEmbedder {
             return Err(CoreError::Embedding("Embedding model is required".into()));
         }
         let preset = find_embedding_provider(&base_url);
-        let catalog_model = find_embedding_model(&base_url, &model);
+        let catalog_model = preset.and_then(|provider| provider.find_model(&model));
+        if let Some(model) = catalog_model {
+            model.ensure_available()?;
+        }
         let dimensions = dimensions
-            .or_else(|| catalog_model.as_ref().map(|model| model.dimensions))
+            .or_else(|| catalog_model.map(|model| model.dimensions))
             .unwrap_or(1536);
         if dimensions == 0 || dimensions > 65536 {
             return Err(CoreError::Embedding(
                 "Embedding dimensions must be between 1 and 65536".into(),
             ));
         }
-        if let Some(model) = &catalog_model {
+        if let Some(model) = catalog_model {
             let valid = if !model.supports_dimension_override {
                 dimensions == model.dimensions
             } else if !model.allowed_dimensions.is_empty() {
@@ -220,16 +231,11 @@ impl ApiEmbedder {
                 )));
             }
         }
-        let request_dimensions = catalog_model
-            .as_ref()
-            .map(|model| model.supports_dimension_override)
-            .unwrap_or(true);
-        let dimension_parameter = catalog_model
-            .as_ref()
-            .and_then(|model| model.dimension_parameter.clone());
+        let request_dimensions =
+            catalog_model.is_none_or(|model| model.supports_dimension_override);
+        let dimension_parameter = catalog_model.and_then(|model| model.dimension_parameter.clone());
         let style = preset.map(|preset| preset.api_style).unwrap_or_default();
         let batch_size = catalog_model
-            .as_ref()
             .and_then(|model| model.max_batch_size)
             .or_else(|| preset.map(|preset| preset.max_batch_size))
             .unwrap_or(100)
@@ -299,6 +305,7 @@ impl ApiEmbedder {
                 body["input_type"] = json!(if query { "query" } else { "document" });
             }
             EmbeddingApiStyle::Jina => {
+                body["model"] = json!(jina_request_model(&self.model));
                 let task = match (retrieval_task_profile(&self.base_url, &self.model), query) {
                     ("jina-no-task-v1", _) | ("jina-query-only-v1", false) => None,
                     ("jina-nl2code-v1", true) => Some("nl2code.query"),
@@ -325,9 +332,6 @@ impl ApiEmbedder {
                         format!("title: none | text: {text}")
                     })
                     .collect::<Vec<_>>());
-            }
-            "nvidia-query-passage-v1" => {
-                body["input_type"] = json!(if query { "query" } else { "passage" });
             }
             "perplexity-dense-retrieval-v2" => {
                 // A flat batch keeps each indexed passage independent. Nested
@@ -359,7 +363,14 @@ impl ApiEmbedder {
         (format!("{}{suffix}", self.base_url), body)
     }
 
-    fn decode(&self, value: Value, expected: usize) -> Result<Vec<Vec<f32>>, ApiFailure> {
+    fn decode(&self, bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>>, ApiFailure> {
+        // Deserialize straight into numeric buffers. Large embedding arrays
+        // otherwise occupy two complete JSON trees before conversion to f32.
+        #[derive(Deserialize)]
+        struct Embeddings<T> {
+            embeddings: T,
+        }
+
         let malformed = |message: &str| {
             ApiFailure::from(CoreError::Embedding(format!(
                 "Invalid embedding response: {message}"
@@ -369,19 +380,31 @@ impl ApiEmbedder {
             isolate_inputs: true,
             ..malformed(message)
         };
+        if bytes.trim_ascii_start().first() != Some(&b'{') {
+            return Err(malformed("expected a JSON object"));
+        }
         let vectors: Vec<Vec<f32>> = match self.style {
             EmbeddingApiStyle::Cohere => {
-                serde_json::from_value(value["embeddings"]["float"].clone())
-                    .map_err(|_| malformed("missing float embeddings"))?
+                #[derive(Deserialize)]
+                struct CohereVectors {
+                    float: Vec<Vec<f32>>,
+                }
+                serde_json::from_slice::<Embeddings<CohereVectors>>(bytes)
+                    .map_err(|_| malformed("missing or invalid float embeddings"))?
+                    .embeddings
+                    .float
             }
             EmbeddingApiStyle::Gemini => {
                 #[derive(Deserialize)]
                 struct GeminiVector {
                     values: Vec<f32>,
                 }
-                let data: Vec<GeminiVector> = serde_json::from_value(value["embeddings"].clone())
-                    .map_err(|_| malformed("missing embeddings"))?;
-                data.into_iter().map(|entry| entry.values).collect()
+                serde_json::from_slice::<Embeddings<Vec<GeminiVector>>>(bytes)
+                    .map_err(|_| malformed("missing or invalid embeddings"))?
+                    .embeddings
+                    .into_iter()
+                    .map(|entry| entry.values)
+                    .collect()
             }
             _ => {
                 #[derive(Deserialize)]
@@ -390,9 +413,14 @@ impl ApiEmbedder {
                     index: Option<usize>,
                     embedding: Vec<f32>,
                 }
-                let mut data: Vec<IndexedVector> = serde_json::from_value(value["data"].clone())
-                    .map_err(|_| malformed("missing indexed vectors"))?;
-                data.sort_by_key(|entry| entry.index);
+                #[derive(Deserialize)]
+                struct IndexedResponse {
+                    data: Vec<IndexedVector>,
+                }
+                let mut data = serde_json::from_slice::<IndexedResponse>(bytes)
+                    .map_err(|_| malformed("missing or invalid indexed vectors"))?
+                    .data;
+                data.sort_unstable_by_key(|entry| entry.index);
                 if data.iter().enumerate().any(|(index, entry)| {
                     entry.index != Some(index)
                         && !(expected == 1 && data.len() == 1 && entry.index.is_none())
@@ -426,28 +454,62 @@ impl ApiEmbedder {
         let response = request.send().map_err(|error| ApiFailure {
             retryable: error.is_timeout() || error.is_connect(),
             isolate_inputs: false,
-            error: CoreError::Embedding(format!("API request failed: {error}")),
+            error: CoreError::Embedding(format!("API request failed: {}", error.without_url())),
         })?;
         let status = response.status();
-        let mut bytes = Vec::new();
+        if !status.is_success() {
+            // Error bodies can echo source text or credentials. Do not read
+            // them or let a redirect resend documents to another endpoint.
+            let delay = crate::error::retry_after_secs(response.headers());
+            let code = status.as_u16();
+            let error = match code {
+                429 | 529 => CoreError::RateLimited {
+                    retry_after_secs: delay.unwrap_or(5),
+                },
+                _ => {
+                    let reason = match code {
+                        300..=399 => "Use the final embedding endpoint URL in Settings.",
+                        401 | 403 => "Check the embedding API key and account access.",
+                        404 => "Check the embedding endpoint and model ID.",
+                        400 | 422 => "Check the embedding model, input and vector dimensions.",
+                        413 => "The embedding provider rejected the input size.",
+                        _ => "The embedding provider rejected the request.",
+                    };
+                    CoreError::ProviderUnavailable {
+                        status: code,
+                        message: match delay {
+                            Some(seconds) => format!("{reason} Retry after {seconds}s."),
+                            None => reason.into(),
+                        },
+                    }
+                }
+            };
+            return Err(ApiFailure {
+                // Return explicit cooldowns to the caller. Do not block the
+                // indexing worker or issue short retries during the cooldown.
+                retryable: (code == 429 || status.is_server_error()) && delay.unwrap_or(0) == 0,
+                isolate_inputs: false,
+                error,
+            });
+        }
+        let too_large = || {
+            ApiFailure::from(CoreError::Embedding(
+                "Embedding response exceeds 16 MiB".into(),
+            ))
+        };
+        let length = response.content_length().unwrap_or(0);
+        if length > MAX_RESPONSE_BYTES {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::with_capacity(length as usize);
         response
             .take(MAX_RESPONSE_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| CoreError::Embedding(format!("API response read: {error}")))?;
         if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-            return Err(CoreError::Embedding("Embedding response exceeds 16 MiB".into()).into());
+            return Err(too_large());
         }
-        if !status.is_success() {
-            let detail: String = String::from_utf8_lossy(&bytes).chars().take(1000).collect();
-            return Err(ApiFailure {
-                retryable: status.as_u16() == 429 || status.is_server_error(),
-                isolate_inputs: false,
-                error: CoreError::Embedding(format!("API returned HTTP {status}: {detail}")),
-            });
-        }
-        let value = serde_json::from_slice(&bytes)
-            .map_err(|error| CoreError::Embedding(format!("API response parse: {error}")))?;
-        self.decode(value, texts.len())
+        self.decode(&bytes, texts.len())
     }
 
     fn call_api_with_retry(
@@ -541,6 +603,7 @@ pub fn test_api_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::embedding_provider_catalog::find_embedding_model;
     use std::io::Write;
     use std::net::TcpListener;
 
@@ -624,12 +687,13 @@ mod tests {
                 .to_hex()
                 .to_string()
         ));
-        let nvidia = client(router, "nvidia/llama-nemotron-embed-vl-1b-v2:free", 2048);
-        assert_eq!(nvidia.request(&["question"], true).1["input_type"], "query");
-        assert_eq!(
-            nvidia.request(&["document"], false).1["input_type"],
-            "passage"
-        );
+        let retired = "nvidia/llama-nemotron-embed-vl-1b-v2:free";
+        assert!(matches!(
+            ApiEmbedder::new("key".into(), Some(router.into()), Some(retired.into()), None),
+            Err(CoreError::InvalidInput(message)) if message.contains("retired")
+        ));
+        let private = client("https://private.example/v1", retired, 2048);
+        assert_eq!(private.model_name(), retired);
         for (model, dimensions, expected_override) in [
             ("cohere/embed-5-fast", 2048, Some(2048)),
             ("cohere/embed-5-pro", 2048, Some(2048)),
@@ -681,15 +745,16 @@ mod tests {
         let config = super::super::EmbedderConfig {
             provider: "api".into(),
             api_base_url: router.into(),
-            api_model: "nvidia/llama-nemotron-embed-vl-1b-v2:free".into(),
+            api_model: retired.into(),
             ..Default::default()
         };
         assert_eq!(config.max_chunk_chars(), Some(1008));
         let perplexity = client(router, "perplexity/pplx-embed-v1-4b", 2560);
         let response = json!({"data":[{"index":0,"embedding":vec![127;2560]}]});
-        assert_eq!(perplexity.decode(response, 1).unwrap()[0].len(), 2560);
+        let bytes = serde_json::to_vec(&response).unwrap();
+        assert_eq!(perplexity.decode(&bytes, 1).unwrap()[0].len(), 2560);
         assert!(perplexity
-            .decode(json!({"data":[{"index":0,"embedding":"binary"}]}), 1)
+            .decode(br#"{"data":[{"index":0,"embedding":"binary"}]}"#, 1)
             .is_err());
     }
 
@@ -781,18 +846,26 @@ mod tests {
         let base = "https://api.jina.ai/v1";
         for (model, dims, query, passage) in [
             (
-                "jina-code-embeddings-1.5b",
+                "jina-ai/jina-embeddings-v5.1-omni-small",
+                512,
+                Some("retrieval.query"),
+                Some("retrieval.passage"),
+            ),
+            (
+                "jina-ai/jina-code-embeddings-1.5b",
                 512,
                 Some("nl2code.query"),
                 Some("nl2code.passage"),
             ),
             ("jina-clip-v2", 512, Some("retrieval.query"), None),
-            ("jina-clip-v1", 768, None, None),
+            ("jina-ai/jina-clip-v1", 768, None, None),
             ("jina-embeddings-v2-base-zh", 768, None, None),
         ] {
             let client = client(base, model, dims);
+            assert_eq!(client.model_name(), model);
             for (is_query, task) in [(true, query), (false, passage)] {
                 let body = client.request(&["text"], is_query).1;
+                assert_eq!(body["model"], model.trim_start_matches("jina-ai/"));
                 assert_eq!(body.get("task").and_then(Value::as_str), task);
                 assert_eq!(
                     body.get("dimensions").and_then(Value::as_u64),
@@ -938,17 +1011,25 @@ mod tests {
     fn malformed_vectors_never_enter_the_index() {
         let c = client("http://localhost:1234/v1", "custom", 2);
         for response in [
+            json!([[[0, [1, 2]]]]),
             json!({"data":[]}),
             json!({"data":[{"index":1,"embedding":[1,2]}]}),
             json!({"data":[{"index":0,"embedding":[1]}]}),
             json!({"data":[{"index":0,"embedding":[1e39,2]}]}),
             json!({"data":[{"index":0,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]}),
         ] {
-            assert!(c.decode(response, 1).is_err());
+            assert!(c
+                .decode(&serde_json::to_vec(&response).unwrap(), 1)
+                .is_err());
         }
         assert_eq!(
+            c.decode(br#"{"data":[{"embedding":[1,2]}],"extra":null}"#, 1)
+                .unwrap(),
+            vec![vec![1., 2.]]
+        );
+        assert_eq!(
             c.decode(
-                json!({"data":[{"index":1,"embedding":[3,4]},{"index":0,"embedding":[1,2]}]}),
+                br#"{"data":[{"index":1,"embedding":[3,4]},{"index":0,"embedding":[1,2]}]}"#,
                 2
             )
             .unwrap(),
@@ -956,11 +1037,24 @@ mod tests {
         );
         let cohere = client("https://api.cohere.com/v2", "embed-v4.0", 256);
         assert!(cohere
-            .decode(json!({"embeddings":{"float":[[1,2]]}}), 1)
+            .decode(br#"{"embeddings":{"float":[[1,2]]}}"#, 1)
             .is_err());
+        let response = json!({"embeddings":{"float":[vec![0.125;256]]}, "meta":{"billed_units":{"input_tokens":10}}});
+        assert_eq!(
+            cohere
+                .decode(&serde_json::to_vec(&response).unwrap(), 1)
+                .unwrap(),
+            vec![vec![0.125; 256]]
+        );
     }
 
-    fn server(responses: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<(String, Value)>>) {
+    type TestServer = (String, std::thread::JoinHandle<Vec<(String, Value)>>);
+
+    fn server(responses: Vec<Value>) -> TestServer {
+        server_with_status("200 OK", responses)
+    }
+
+    fn server_with_status(status: &'static str, responses: Vec<Value>) -> TestServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
@@ -1005,11 +1099,36 @@ mod tests {
                 };
                 requests.push((header, body));
                 let body = response.to_string();
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
             requests
         });
         (base, thread)
+    }
+
+    #[test]
+    fn embedding_errors_respect_cooldowns_and_never_echo_source_text() {
+        for (status, code) in [
+            ("307 Temporary Redirect\r\nLocation: /redirected", 307),
+            ("401 Unauthorized", 401),
+            ("429 Too Many Requests\r\nRetry-After: 23", 429),
+            ("503 Service Unavailable\r\nRetry-After: 23", 503),
+        ] {
+            let (base, peer) = server_with_status(status, vec![json!({"error":"private text"})]);
+            let failure = client(&base, "custom", 2)
+                .call_api(&["private text"], false)
+                .unwrap_err();
+            assert!(!failure.retryable);
+            assert!(!failure.error.to_string().contains("private text"));
+            match failure.error {
+                CoreError::RateLimited {
+                    retry_after_secs: 23,
+                } => assert_eq!(code, 429),
+                CoreError::ProviderUnavailable { status, .. } => assert_eq!(code, status),
+                other => panic!("Unexpected error: {other}"),
+            }
+            assert_eq!(peer.join().unwrap().len(), 1);
+        }
     }
 
     #[test]

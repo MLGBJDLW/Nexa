@@ -182,7 +182,8 @@
 .native-send, .native-stop { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--color-text-primary); color: var(--color-surface-0); box-shadow: none; }
 .native-stop { background: var(--color-surface-2); color: var(--color-text-primary); }
 .native-chat-caption { flex: none; font-size: 11px; line-height: 15px; color: var(--color-text-secondary); padding: 8px 16px max(8px,env(safe-area-inset-bottom)); text-align: center; }
-.mobile-drawer { width: min(86vw,340px); max-height: var(--mobile-viewport-height,100dvh); height: var(--mobile-viewport-height,100dvh); margin: 0 auto 0 0; border-radius: 0; border-width: 0 1px 0 0; }
+/* The shared bottom-sheet stylesheet can load after this one on cold start. */
+.mobile-dialog.mobile-drawer { width: min(calc(100vw - 36px),372px); max-height: var(--mobile-viewport-height,100dvh); height: var(--mobile-viewport-height,100dvh); margin: 0 auto 0 0; border-radius: 0; border-width: 0 1px 0 0; }
 .mobile-drawer .mobile-dialog-body { height: 100%; display: flex; flex-direction: column; padding: max(12px,env(safe-area-inset-top)) 14px max(20px,env(safe-area-inset-bottom)); }
 .mobile-drawer-new { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 10px 12px; border-radius: 12px; background: var(--color-surface-1); font-size: 14px; }
 .mobile-projects { flex: none; margin-top: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--color-border); }
@@ -223,7 +224,7 @@
 .mobile-drawer-footer button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; text-align: left; padding: 10px 12px; font-size: 13px; border-radius: 10px; }
 .mobile-drawer-footer button:active { background: var(--color-surface-1); }
 .mobile-settings-form { display: flex; flex-direction: column; gap: 17px; }
-.mobile-app label { display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--color-text-secondary); }
+.mobile-app label:where(:not(.phone-question-choice)) { display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--color-text-secondary); }
 .mobile-app :where(input,select,textarea):not(.native-composer-input,[type=checkbox],[type=radio]) { min-height: 44px; padding: 11px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: transparent; color: var(--color-text-primary); width: 100%; font-size: 16px; box-shadow: none; outline: none; }
 .mobile-app input:is([type=checkbox],[type=radio]) { flex: 0 0 20px; width: 20px; height: 20px; padding: 0; accent-color: var(--color-accent); }
 .mobile-app [data-testid=conversation-storage-manager] label { flex-direction: row; align-items: center; min-height: 48px; }
@@ -351,6 +352,9 @@
 .mobile-archive-heading { display: flex; align-items: center; }
 .mobile-archive-heading > button:first-child { flex: 1; text-align: left; min-height: 44px; }
 .mobile-archive-history { flex: 0 1 auto; max-height: min(38dvh,320px); }
+.mobile-drawer:has(.mobile-archive-history) .mobile-history:not(:empty) {
+  min-height: 68px; padding-block: 8px;
+}
 
 .mobile-dialog:has(.mobile-settings-tabs) { height: var(--mobile-viewport-height, 100dvh); scroll-padding-top: 108px; }
 .mobile-dialog-body:has(> .mobile-settings-tabs) { min-height: 100%; padding-inline: clamp(14px, 4vw, 22px); }
@@ -438,8 +442,8 @@
 .mobile-meeting > [role=alert] { font-size: 13px; color: var(--color-danger); }
 .mobile-meeting > .mobile-drawer-new { justify-content: center; }
 
-.mobile-drawer-tools, .mobile-drawer-footer { display: grid; grid-template-columns: repeat(auto-fit,minmax(76px,1fr)); gap: 4px; }
-.mobile-drawer-tools button, .mobile-drawer-footer button { justify-content: center; flex-direction: column; gap: 3px; padding: 5px 2px; text-align: center; font-size: 12px; }
+.mobile-drawer-tools, .mobile-drawer-footer { display: grid; grid-template-columns: repeat(auto-fit,minmax(22%,1fr)); gap: 4px; }
+.mobile-drawer-tools button, .mobile-drawer-footer button { min-width: 0; overflow-wrap: anywhere; justify-content: center; flex-direction: column; gap: 3px; padding: 5px 2px; text-align: center; font-size: 12px; }
 .mobile-project-list { display: flex; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 .mobile-project-entry { flex: none; max-width: 85%; }
 .native-composer-actions > .mobile-model-chip { flex: 0 1 auto; }

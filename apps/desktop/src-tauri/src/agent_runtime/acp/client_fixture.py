@@ -69,7 +69,10 @@ for line in sys.stdin:
             if blocks[0]["text"] in ["/context", "/mcp:server:command"]:
                 assert len(blocks) == 1
                 update({"sessionUpdate": "usage_update", "used": 1000, "size": 64000})
-                reply(prompt, {"stopReason": "end_turn"})
+                result = {"stopReason": "end_turn"}
+                if blocks[0]["text"] == "/mcp:server:command":
+                    result["usage"] = {"inputTokens": 441, "outputTokens": 1}
+                reply(prompt, result)
                 continue
             assert "PROJECT_CONTEXT_MUST_REACH_AGENT" in blocks[0]["text"]
         else:

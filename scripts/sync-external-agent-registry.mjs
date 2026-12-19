@@ -23,7 +23,9 @@ const presets = registry.agents.filter(agent => !retired.has(agent.id)).map(agen
   }
   const provider = legacy[agent.id] ?? `acp_${agent.id.replaceAll('-', '_')}`;
   const existing = previous.find(preset => preset.provider === provider);
-  const bundledIcon = `/provider-icons/agents/${agent.id}.svg`;
+  // The compatibility ID uses the same publisher mark as OpenCode.
+  const iconId = agent.id === 'opencode-v2' ? 'opencode' : agent.id;
+  const bundledIcon = `/provider-icons/agents/${iconId}.svg`;
   // New directory entries use the same inert bundled fallback as live
   // discovery. Remote SVG documents are never executed or fetched by the UI.
   const icon = fs.existsSync(path.join(root, 'apps/desktop/public', bundledIcon))

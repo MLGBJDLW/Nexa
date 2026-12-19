@@ -1,6 +1,7 @@
 //! ACP config categories guide the UI; opaque IDs and advertised values own
 //! correctness. Full replacements avoid retaining options from an old model.
 use super::{catalog::Model, error, Result};
+use nexa_core::external_agent::ExternalAgentLaunch;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -160,4 +161,85 @@ pub(super) fn models(options: &[ConfigOption]) -> Option<(String, String, Vec<Mo
             })
             .collect(),
     ))
+}
+
+impl super::Catalog {
+    /// Settings saves the selected model and only the requested options the
+    /// runtime confirmed. Bind worker discovery to that same launch.
+    pub(crate) fn checked_launch(
+        &self,
+        mut launch: ExternalAgentLaunch,
+        selected: Option<&str>,
+    ) -> ExternalAgentLaunch {
+        launch.config_options = self
+            .config_options
+            .iter()
+            .filter(|option| !is_thought(option) && launch.config_options.contains_key(&option.id))
+            .map(|option| (option.id.clone(), option.current_value.clone()))
+            .collect();
+        launch.config_options_model = selected
+            .filter(|id| !id.is_empty())
+            .or_else(|| self.models.first().map(|model| model.id.as_str()))
+            .map(str::to_owned);
+        launch
+    }
+}
+
+#[test]
+fn checked_acp_launch_matches_only_the_saved_account_and_options() {
+    use nexa_core::external_agent::{preset, registry};
+    use serde_json::json;
+    let db = nexa_core::db::Database::open_memory().unwrap();
+    let adapter = registry::launch_identity(&preset("hermes").unwrap());
+    let input = serde_json::from_value(json!({
+        "name":"Profile", "provider":"hermes", "apiKey":"", "model":"p:a", "isDefault":false
+    }))
+    .unwrap();
+    let catalog = super::Catalog {
+        models: vec![Model {
+            id: "p:a".into(),
+            name: "A".into(),
+            reasoning_efforts: vec![],
+        }],
+        config_options: parse(&json!({"configOptions":[
+            {"id":"provider","type":"select","currentValue":"p","options":[{"value":"p"}]},
+            {"id":"effort","type":"select","currentValue":"high","options":[{"value":"high"}]}
+        ]}))
+        .unwrap(),
+        commands: vec![],
+        auth_methods: vec![],
+        requires_authentication: false,
+        setup_error: None,
+    };
+    let launch = ExternalAgentLaunch {
+        authentication_method: Some("personal".into()),
+        config_options: [
+            ("provider".into(), "p".into()),
+            ("effort".into(), "high".into()),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let checked = catalog.checked_launch(launch.clone(), None);
+    db.record_acp_discovery("hermes", &checked, &["p:a".into()], &adapter)
+        .unwrap();
+    let mut saved = launch;
+    saved.config_options.remove("effort");
+    let profile = db.save_external_agent_profile(&input, &saved).unwrap();
+    let mut saved = db.external_agent_launch(&profile.id).unwrap();
+    assert_eq!(
+        db.verified_acp_models("hermes", &saved).unwrap().unwrap(),
+        ["p:a"]
+    );
+    saved.authentication_method = Some("work".into());
+    assert!(db.verified_acp_models("hermes", &saved).unwrap().is_none());
+    assert!(db
+        .record_acp_discovery("hermes", &checked, &[], "other-version")
+        .is_err());
+    db.record_acp_discovery("hermes", &checked, &[], &adapter)
+        .unwrap();
+    assert!(db
+        .verified_acp_models("hermes", &checked)
+        .unwrap()
+        .is_none());
 }

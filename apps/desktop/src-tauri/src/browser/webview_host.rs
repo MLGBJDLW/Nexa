@@ -13,7 +13,7 @@ use url::Url;
 
 use super::policy::navigation_preapproved;
 use super::scripts::{browser_init_script, browser_takeover_script};
-use super::state::{BrowserBounds, BrowserState};
+use super::state::{BrowserBounds, OpeningTab};
 
 const SCREENSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(windows)]
@@ -982,8 +982,39 @@ pub(super) fn native_file_path(path: &std::path::Path) -> String {
     path.strip_prefix(r"\\?\").unwrap_or(&path).to_string()
 }
 
-pub struct BrowserChildWebview {
-    pub webview: Webview,
+/// Called on the UI thread while the controller still belongs to the tab.
+/// A wait-only handle pins the process identity even if its PID is recycled.
+/// Never enumerate or terminate other WebView2 processes (including the shell).
+#[cfg(windows)]
+pub(super) fn profile_process(webview: &Webview) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    webview
+        .with_webview(move |view| {
+            let mut pid = 0;
+            // SAFETY: Wry supplies the controller on its owning STA and the
+            // output buffer lives through the synchronous COM call.
+            let result = unsafe {
+                view.controller()
+                    .CoreWebView2()
+                    .and_then(|core| core.BrowserProcessId(&mut pid))
+            };
+            if result.is_ok() && pid != 0 {
+                // SAFETY: OpenProcess transfers a new owned handle on success.
+                if let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+                    let _ = send.send(unsafe { OwnedHandle::from_raw_handle(handle.0) });
+                }
+            }
+        })
+        .ok()?;
+    // On the main thread Wry dispatches inline. Never block the STA for a
+    // callback if the target has already crashed or is being destroyed.
+    receive.try_recv().ok()
+}
+
+pub(super) struct BrowserChildWebview {
     pub approved_agent_urls: Arc<Mutex<HashSet<String>>>,
     pub trusted_input_guard: BrowserTrustedInputGuard,
     pub(super) dialogs: Arc<super::dialogs::DialogPolicy>,
@@ -992,9 +1023,8 @@ pub struct BrowserChildWebview {
     pub(super) downloads: Arc<super::downloads::DownloadGate>,
 }
 
-pub async fn create_child_webview(
-    state: &BrowserState,
-    session_id: &str,
+pub(super) async fn create_child_webview(
+    opening: &mut OpeningTab,
     tab_id: &str,
     url: Url,
     profile_dir: PathBuf,
@@ -1004,6 +1034,8 @@ pub async fn create_child_webview(
     bounds: Option<BrowserBounds>,
     preview_origin: Option<String>,
 ) -> Result<BrowserChildWebview, String> {
+    let state = &opening.state;
+    let session_id = opening.session_id.as_str();
     let window = state
         .app()
         .get_window("main")
@@ -1115,6 +1147,7 @@ pub async fn create_child_webview(
             tauri::LogicalSize::new(initial.width, initial.height),
         )
         .map_err(|error| format!("Could not create browser WebView: {error}"))?;
+    let webview = opening.view.insert(webview);
     if !visible {
         let _ = webview.hide();
     }
@@ -1125,24 +1158,18 @@ pub async fn create_child_webview(
         let state = state.clone();
         let session_id = session_id.to_string();
         let tab_id = tab_id.to_string();
-        match super::dialogs::install(&webview, dialogs.clone(), agent_restricted.clone(), move |dialog| {
+        super::dialogs::install(webview, dialogs.clone(), agent_restricted.clone(), move |dialog| {
             state.emit("scriptDialog", serde_json::json!({ "sessionId": session_id, "tabId": tab_id, "dialog": dialog }));
-        }).await {
-            Ok(registration) => registration,
-            Err(error) => { let _ = webview.close(); return Err(error); }
-        }
+        }).await?
     };
     #[cfg(windows)]
     {
         let state = state.clone();
         let session_id = session_id.to_string();
         let tab_id = tab_id.to_string();
-        if let Err(error) = super::downloads::install(&webview, downloads.clone(), agent_restricted, move |url| {
+        super::downloads::install(webview, downloads.clone(), agent_restricted, move |url| {
             state.emit("downloadRequested", serde_json::json!({ "sessionId": session_id, "tabId": tab_id, "url": url, "blocked": true }));
-        }).await {
-            let _ = webview.close();
-            return Err(error);
-        }
+        }).await?;
     }
     // The caller registers the tab before starting navigation, so even a
     // synchronous/fast local page-load callback sees its authoritative state.
@@ -1153,7 +1180,6 @@ pub async fn create_child_webview(
         pointer_focus: None,
     };
     Ok(BrowserChildWebview {
-        webview,
         approved_agent_urls,
         trusted_input_guard,
         #[cfg(windows)]

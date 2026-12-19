@@ -42,14 +42,14 @@
     "baseUrl": "https://openrouter.ai/api/v1",
     "description": "Generate speech with OpenRouter. Available voices and playback formats depend on the selected model.",
     "models": [
-      {"id": "assemblyai/assemblyai-tts-1-1", "name": "AssemblyAI: TTS 1.1", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-08", "outputFormats": ["mp3"], "speedRange": [1,1]},
+      {"id": "assemblyai/assemblyai-tts-1-1", "name": "AssemblyAI: TTS 1.1", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-19", "outputFormats": ["mp3"], "speedRange": [1,1]},
       {"id": "assemblyai/assemblyai-tts-1", "name": "AssemblyAI: TTS 1", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [1,1]},
       {"id": "bytedance-seed/seed-audio-1-0", "name": "ByteDance Seed: Seed Audio 1.0", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2], "voiceOptional": true},
       {"id": "bytedance-seed/seed-audio-1-5", "name": "ByteDance Seed: Seed Audio 1.5", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
       {"id": "bytedance-seed/seed-tts-3-0", "name": "ByteDance Seed: Seed-TTS 3.0", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3", "wav"], "speedRange": [0.5,2]},
-      {"id": "canopylabs/orpheus-3b-0.1-ft", "name": "Canopy Labs: Orpheus 3B", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [1,1], "voiceProviders": {"zoe": ["together"]}},
+      {"id": "canopylabs/orpheus-3b-0.1-ft", "name": "Canopy Labs: Orpheus 3B", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-19", "outputFormats": ["mp3"], "speedRange": [0.25,4], "removedVoiceIds": ["zoe"]},
       {"id": "deepgram/aura-2", "name": "Deepgram: Aura-2", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.7,1.5]},
-      {"id": "deepgram/flux-tts", "name": "Deepgram: Flux TTS", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,1.5]},
+      {"id": "deepgram/flux-tts", "name": "Deepgram: Flux TTS", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-19", "outputFormats": ["mp3"], "speedRange": [0.5,1.5]},
       {"id": "elevenlabs/eleven-flash-v2", "name": "ElevenLabs: Eleven Flash v2", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.7,1.2]},
       {"id": "elevenlabs/eleven-flash-v2.5", "name": "ElevenLabs: Eleven Flash v2.5", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.7,1.2]},
       {"id": "elevenlabs/eleven-multilingual-v2", "name": "ElevenLabs: Eleven Multilingual v2", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.7,1.2]},
@@ -105,6 +105,14 @@
           "aai-antonioluis", "aai-audrey", "aai-carrie", "aai-constanza", "aai-donatien", "aai-ernest", "aai-ewald",
           "aai-gunther", "aai-hailey", "aai-jorg", "aai-kyla", "aai-magdalena", "aai-malvina", "aai-nancy", "aai-oriol",
           "aai-peter", "aai-sara", "aai-steven", "aai-titus", "aai-troy"
+        ]
+      },
+      {
+        "modelIds": ["assemblyai/assemblyai-tts-1-1"],
+        "voices": [
+          "aai-corne", "aai-dua", "aai-egemen", "aai-espen", "aai-giada", "aai-heitung", "aai-hongbin",
+          "aai-hyerim", "aai-ina", "aai-javierfernando", "aai-kanon", "aai-kliment", "aai-marlize", "aai-mauritz",
+          "aai-nelson", "aai-orla", "aai-oz", "aai-shubham", "aai-soile", "aai-tuan", "aai-yasser"
         ]
       },
       {
@@ -380,7 +388,7 @@
       {
         "modelIds": ["canopylabs/orpheus-3b-0.1-ft"],
         "voices": [
-          "tara", "leah", "jess", "dan", "mia", "zac", "zoe"
+          "tara", "leah", "jess", "dan", "mia", "zac"
         ]
       },
       {
@@ -421,6 +429,22 @@
           "flux-kelsey-en", "flux-kit-en", "flux-maeve-en", "flux-marcelo-en", "flux-marcus-en", "flux-meena-en",
           "flux-meghan-en", "flux-miles-en", "flux-naveen-en", "flux-paige-en", "flux-priya-en", "flux-rufus-en",
           "flux-sean-en", "flux-sharon-en", "flux-sienna-en", "flux-tanner-en", "flux-wade-en", "flux-wes-en",
+          "flux-aisha-en", "flux-alicia-en", "flux-alma-en", "flux-ama-en", "flux-aruzhan-en", "flux-ayana-en",
+          "flux-bukola-en", "flux-claire-en", "flux-clark-en", "flux-dawit-en", "flux-deepak-en", "flux-denise-en",
+          "flux-dennis-en", "flux-devon-en", "flux-diane-en", "flux-drita-en", "flux-elijah-en", "flux-elmarie-en",
+          "flux-farah-en", "flux-florence-en", "flux-gina-en", "flux-giorgio-en", "flux-gunel-en", "flux-hal-en",
+          "flux-hao-en", "flux-harpreet-en", "flux-harriet-en", "flux-hendrik-en", "flux-hoa-en", "flux-holly-en",
+          "flux-ingrid-en", "flux-jamila-en", "flux-jess-en", "flux-jiayi-en", "flux-jordan-en", "flux-kamran-en",
+          "flux-karim-en", "flux-katya-en", "flux-klara-en", "flux-kofi-en", "flux-leon-en", "flux-levan-en",
+          "flux-lorena-en", "flux-lucie-en", "flux-madhura-en", "flux-manzi-en", "flux-mikel-en", "flux-modou-en",
+          "flux-nandini-en", "flux-nasreen-en", "flux-omar-en", "flux-pascal-en", "flux-raffaele-en",
+          "flux-rajesh-en", "flux-ramon-en", "flux-ray-en", "flux-reza-en", "flux-ricardo-en", "flux-rina-en",
+          "flux-riya-en", "flux-rohan-en", "flux-ross-en", "flux-roya-en", "flux-rukundo-en", "flux-russ-en",
+          "flux-saima-en", "flux-sandip-en", "flux-sandy-en", "flux-sasha-en", "flux-selma-en", "flux-sergei-en",
+          "flux-siya-en", "flux-smriti-en", "flux-sora-en", "flux-steph-en", "flux-steve-en", "flux-tamara-en",
+          "flux-tara-en", "flux-tegan-en", "flux-tekla-en", "flux-thandi-en", "flux-tiago-en", "flux-tobi-en",
+          "flux-vanessa-en", "flux-warren-en", "flux-werner-en", "flux-yared-en", "flux-yue-en", "flux-zoe-en",
+          "flux-zoran-en",
           "flux-anouk-nl", "flux-bram-nl", "flux-fleur-nl", "flux-irene-nl", "flux-luuk-nl", "flux-monique-nl",
           "flux-ruben-nl", "flux-sanne-nl", "flux-yvonne-nl", "flux-dirk-nl", "flux-lotte-nl", "flux-niels-nl",
           "flux-veerle-nl", "flux-arnaud-fr", "flux-benoit-fr", "flux-brigitte-fr", "flux-camille-fr", "flux-chloe-fr",

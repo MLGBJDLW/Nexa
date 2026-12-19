@@ -114,6 +114,8 @@ bindExternalAgentPresets(presets => {
 
 export function normalizePresetBaseUrl(baseUrl: string | null | undefined): string {
   const endpoint = normalizeModelEndpointUrl(baseUrl);
+  // Share model metadata only. Transport and credential lookups keep the configured host.
+  if (endpoint === 'https://api.grok.com/v1') return 'https://api.x.ai/v1';
   if (endpoint === 'https://api.moonshot.cn/v1') return 'https://api.moonshot.ai/v1';
   if (endpoint === 'https://api.deepseek.com/v1') return 'https://api.deepseek.com/';
   return endpoint;

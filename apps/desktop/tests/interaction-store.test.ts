@@ -100,7 +100,11 @@ assertEqual(
 );
 
 remountedStore.replaceRequests('conversation-1', [lowFirst]);
+remountedStore.confirmPresentation({ ...lowFirst, status: 'partially_answered' });
+remountedStore.confirmPresentation({ ...lowFirst, status: 'presented' });
+assertEqual(remountedStore.queue()[0].status, 'partially_answered', 'late presentation cannot undo an edit');
 remountedStore.upsertRequest({ ...lowFirst, status: 'submitted' });
+remountedStore.confirmPresentation({ ...lowFirst, status: 'partially_answered' });
 assert(
   !remountedStore.getState().draftsById['low-first'],
   'submitted request clears the persisted draft',
@@ -165,6 +169,8 @@ removalStore.replaceRequests('conversation-1', [lowSecond]);
 removalStore.setDraft('low-second', { scope: ['App'] }, 0);
 const removalStoreAfterRestart = new InteractionStore(removalStorage);
 removalStoreAfterRestart.replaceRequests('conversation-1', []);
+removalStoreAfterRestart.confirmPresentation({ ...lowSecond, status: 'presented' });
+assertEqual(removalStoreAfterRestart.queue().length, 0, 'late presentation cannot resurrect a closed card');
 assert(
   !removalStoreAfterRestart.getState().draftsById['low-second'],
   'a terminal-filtered request clears its persisted draft after restart',

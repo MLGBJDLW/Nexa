@@ -1,6 +1,6 @@
 import { NexaSelect } from '../../components/ui/overlay';
 import { NexaCombobox } from '../../components/ui/overlay/Combobox';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import type { ModelChoices, ModelChoicesLoader, TurnModelSelection } from './modelChoices';
@@ -30,6 +30,7 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
+  const lastRefresh = useRef(0);
   const [custom, setCustom] = useState(false);
   const model = value?.model ?? defaultModel;
   const choices = catalog?.connectionId === connectionId ? catalog.models : [];
@@ -37,12 +38,19 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
   // Only hosts advertising model-scoped options need another discovery.
   // Free-form typing must never spawn an external agent per keystroke.
   const scoped = externalAgent || (catalog?.connectionId === connectionId && catalog.modelScopedOptions);
+  const nativeCatalog = (scoped || provider === 'openai_codex' || provider === 'github_copilot')
+    && catalog?.connectionId === connectionId && catalog.discoverySucceeded;
+  // Preserve the current label, but only the native runtime can offer a model.
+  // Cursor can still negotiate older saved variant IDs during a turn.
+  const unavailable = nativeCatalog && !selected && !!model && !custom && !loading && !failed && provider !== 'acp_cursor';
   const probeModel = scoped && !custom && model !== defaultModel ? model : undefined;
   useEffect(() => {
     if (!connectionId) return;
     let cancelled = false;
     setLoading(true); setFailed(false);
-    void load(connectionId, revision > 0, { model: probeModel, externalAgent: externalAgent || undefined }).then(next => {
+    const force = revision !== lastRefresh.current;
+    lastRefresh.current = revision;
+    void load(connectionId, force, { model: probeModel, externalAgent: externalAgent || undefined }).then(next => {
       if (!cancelled) { setCatalog(next); setFailed(Boolean(next.error)); }
     }).catch(() => { if (!cancelled) setFailed(true); }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -80,13 +88,15 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
           onChange={event => changeModel(event.target.value)} /> :
           <NexaCombobox className={field} ariaLabel={label} value={model} disabled={disabled || !connectionId} onValueChange={changeModel}
             searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')}
-            options={[...(!selected ? [{value:model,label:model || t('settings.defaultModel')}] : []), ...choices.map(item => ({value:item.id,label:item.name,description:item.available === false ? t('settings.modelLifecycleRemoved') : item.id,disabled:item.available === false,
+            placeholder={model || t('settings.defaultModel')}
+            options={[...(!selected && !nativeCatalog ? [{value:model,label:model || t('settings.defaultModel')}] : []), ...choices.map(item => ({value:item.id,label:item.name,description:item.available === false ? t('settings.modelLifecycleRemoved') : item.id,disabled:item.available === false,
               badge:provider && <ProviderIcon provider={provider} providerId={providerId} model={item.id} size="xs"/>,wrapLabel:hasVisibleContributorDisclosure(item)}))]}/>}
       </label>
       <button type="button" className="rounded-xl border border-border p-3 text-text-secondary disabled:opacity-40" aria-label={t('remote.refreshModels')} disabled={loading || disabled || !connectionId} onClick={() => setRevision(current => current + 1)}>
         {loading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
       </button>
     </div>
+    {unavailable && <p role="status" className="break-words text-xs text-warning">{model} · {t('settings.modelCredentialUnavailable')}</p>}
     {selected?.available === false && <p role="status" className="text-xs text-warning">
       {t('settings.retiredModelSelection', { model })}
       {selected.replacementModelId && ` ${t('settings.suggestedModelReplacement', { model: selected.replacementModelId })}`}

@@ -14,7 +14,8 @@ mod remote_views;
 pub(crate) use remote_views::require_conversation_scope;
 mod storage_management;
 pub use storage_management::{
-    ConversationStorageCursor, ConversationStorageEntry, ConversationStoragePage,
+    ConversationDeleteScope, ConversationStorageCursor, ConversationStorageEntry,
+    ConversationStoragePage,
 };
 pub mod rewind;
 mod task_artifact_metadata;
@@ -1639,12 +1640,23 @@ fn checkpoint_branch_title(source_title: &str, checkpoint_label: &str) -> String
 // Conversation CRUD
 // ---------------------------------------------------------------------------
 
+/// Correlated with the conversation aliased as c. Delegated chats inherit
+/// their owner's archive state without modifying their own restore state.
+pub(crate) const CONVERSATION_IS_ARCHIVED: &str = "
+    (c.archived_at IS NOT NULL OR (c.parent_conversation_id IS NOT NULL AND EXISTS (
+        WITH RECURSIVE parents(id) AS (
+            SELECT c.parent_conversation_id UNION
+            SELECT p.parent_conversation_id FROM conversations p JOIN parents ON p.id=parents.id
+            WHERE p.parent_conversation_id IS NOT NULL)
+        SELECT 1 FROM conversations p JOIN parents ON p.id=parents.id WHERE p.archived_at IS NOT NULL
+    )))";
+
 pub(crate) fn ensure_conversation_writable(
     conn: &rusqlite::Connection,
     id: &str,
 ) -> Result<(), CoreError> {
     let archived: bool = conn.query_row(
-        "SELECT archived_at IS NOT NULL FROM conversations WHERE id=?1",
+        &format!("SELECT {CONVERSATION_IS_ARCHIVED} FROM conversations c WHERE c.id=?1"),
         [id],
         |row| row.get(0),
     )?;
@@ -1840,45 +1852,26 @@ impl Database {
 
     /// Archive a conversation without deleting its messages or related state.
     pub fn archive_conversation(&self, id: &str) -> Result<Conversation, CoreError> {
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE conversations
-             SET archived_at = datetime('now')
-             WHERE id = ?1 AND archived_at IS NULL",
-            rusqlite::params![id],
-        )?;
-        drop(conn);
-        if affected == 0 {
-            let conversation = self.get_conversation(id)?;
-            return Ok(conversation);
-        }
+        self.archive_conversations_batch(&[id.to_owned()])?;
         self.get_conversation(id)
     }
 
     /// Restore an archived conversation to the active conversation list.
     pub fn unarchive_conversation(&self, id: &str) -> Result<Conversation, CoreError> {
         let conn = self.conn();
-        let affected = conn.execute(
+        conn.execute(
             "UPDATE conversations
              SET archived_at = NULL, updated_at = datetime('now')
              WHERE id = ?1 AND archived_at IS NOT NULL",
             rusqlite::params![id],
         )?;
         drop(conn);
-        if affected == 0 {
-            let conversation = self.get_conversation(id)?;
-            return Ok(conversation);
-        }
         self.get_conversation(id)
     }
 
     /// Delete a conversation (messages are CASCADE-deleted).
     pub fn delete_conversation(&self, id: &str) -> Result<(), CoreError> {
-        let conn = self.conn();
-        let affected = conn.execute(
-            "DELETE FROM conversations WHERE id = ?1",
-            rusqlite::params![id],
-        )?;
+        let affected = self.delete_conversations_batch(&[id.to_owned()])?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Conversation {id}")));
         }
@@ -1918,18 +1911,18 @@ impl Database {
     /// Delete multiple conversations by ID (messages are CASCADE-deleted).
     /// Returns the number of deleted rows. Empty `ids` is a no-op.
     pub fn delete_conversations_batch(&self, ids: &[String]) -> Result<usize, CoreError> {
-        self.delete_conversations_in_scope(ids, false)
+        self.delete_conversations_in_scope(ids, None)
     }
 
     /// A pending archive cleanup must never delete a concurrently restored chat.
     pub fn delete_archived_conversations_batch(&self, ids: &[String]) -> Result<usize, CoreError> {
-        self.delete_conversations_in_scope(ids, true)
+        self.delete_conversations_in_scope(ids, Some(ConversationDeleteScope::Archived))
     }
 
-    fn delete_conversations_in_scope(
+    pub fn delete_conversations_in_scope(
         &self,
         ids: &[String],
-        archived_only: bool,
+        scope: Option<ConversationDeleteScope>,
     ) -> Result<usize, CoreError> {
         let ids = ids
             .iter()
@@ -1943,24 +1936,17 @@ impl Database {
         }
         let mut conn = self.conn();
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut eligible = Vec::with_capacity(ids.len());
-        for id in ids {
-            if !archived_only || transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND parent_conversation_id IS NULL AND archived_at IS NOT NULL)",
-                [id], |row| row.get::<_, bool>(0),
-            )? { eligible.push(id); }
-        }
-        let ids = eligible;
+        let change = storage_management::StorageChange::Delete(scope);
         let mut affected = 0usize;
-        storage_management::ensure_idle(&transaction, &ids)?;
+        storage_management::ensure_idle(&transaction, &ids, change)?;
+        let selection = change.predicate();
         for chunk in ids.chunks(CONVERSATION_DELETE_BIND_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
-            let sql = format!("DELETE FROM conversations WHERE id IN ({placeholders})");
-            let params = chunk
-                .iter()
-                .map(|id| id as &dyn rusqlite::types::ToSql)
-                .collect::<Vec<_>>();
-            affected = affected.saturating_add(transaction.execute(&sql, params.as_slice())?);
+            let sql =
+                format!("DELETE FROM conversations WHERE id IN ({placeholders}) AND {selection}");
+            affected = affected.saturating_add(
+                transaction.execute(&sql, rusqlite::params_from_iter(chunk.iter()))?,
+            );
         }
         transaction.commit()?;
         Ok(affected)
@@ -1970,11 +1956,22 @@ impl Database {
     /// Archived conversations remain available for explicit management.
     /// Returns the number of deleted rows.
     pub fn delete_all_conversations(&self) -> Result<usize, CoreError> {
-        let conn = self.conn();
-        let affected = conn.execute(
+        let mut conn = self.conn();
+        let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids = transaction.prepare(
+            "SELECT id FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL",
+        )?.query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        storage_management::ensure_idle(
+            &transaction,
+            &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            storage_management::StorageChange::Delete(Some(ConversationDeleteScope::Active)),
+        )?;
+        let affected = transaction.execute(
             "DELETE FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL",
             [],
         )?;
+        transaction.commit()?;
         Ok(affected)
     }
 
@@ -2985,6 +2982,41 @@ impl Database {
         .map_err(CoreError::Database)
     }
 
+    /// Resolve an unacknowledged desktop launch only after its transaction
+    /// committed. Continuations reuse the run and keep the new key on the
+    /// checkpoint or answer, never on the original task row.
+    pub fn desktop_run_for_launch(
+        &self,
+        conversation_id: &str,
+        key: &str,
+    ) -> Result<Option<String>, CoreError> {
+        let (sql, id) = if let Some(id) = key.strip_prefix("task-resume:") {
+            (
+                "SELECT r.id FROM task_resume_checkpoints c
+                 JOIN agent_task_runs r ON r.id = c.run_id
+                 WHERE r.conversation_id = ?1 AND c.launch_idempotency_key = ?2
+                   AND c.id = ?3 AND c.response_message_id IS NOT NULL",
+                id,
+            )
+        } else if let Some(id) = key.strip_prefix("interaction-response:") {
+            (
+                "SELECT i.run_id FROM interaction_responses a
+                 JOIN interaction_requests i ON i.id = a.interaction_id
+                 WHERE i.conversation_id = ?1 AND a.launch_idempotency_key = ?2
+                   AND i.id = ?3 AND a.response_message_id IS NOT NULL",
+                id,
+            )
+        } else {
+            return Ok(self
+                .find_agent_turn_by_idempotency_key(conversation_id, key)?
+                .map(|launch| launch.run_id));
+        };
+        self.conn()
+            .query_row(sql, [conversation_id, key, id], |row| row.get(0))
+            .optional()
+            .map_err(CoreError::Database)
+    }
+
     /// Create a durable task run for a conversation turn.
     pub fn create_agent_task_run(
         &self,
@@ -3084,6 +3116,29 @@ impl Database {
             return Err(CoreError::NotFound(format!("Agent task run {run_id}")));
         }
         Ok(())
+    }
+
+    /// A fast answer, stop or retry can win while a suspended executor is
+    /// still assembling its trace. Only enrich the matching suspension. The
+    /// interaction transaction or event outbox owns every status transition.
+    pub fn save_suspended_run_artifacts(
+        &self,
+        run_id: &str,
+        expected_status: &str,
+        summary: &str,
+        artifacts: &serde_json::Value,
+    ) -> Result<bool, CoreError> {
+        self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::RunArtifacts,
+            Some(artifacts),
+            |conn, encoded| {
+                conn.execute(
+                    "UPDATE agent_task_runs SET summary=?3, artifacts_json=?4, updated_at=datetime('now')
+                     WHERE id=?1 AND status=?2 AND status IN ('paused','awaiting_user_input')",
+                    rusqlite::params![run_id, expected_status, summary, encoded],
+                ).map(|count| count != 0)
+            },
+        )
     }
 
     /// Project RunEvent progress without regressing an authoritative terminal row.
@@ -3248,6 +3303,13 @@ impl Database {
 
     pub fn get_agent_task_run(&self, run_id: &str) -> Result<AgentTaskRun, CoreError> {
         Self::get_agent_task_run_on_connection(&self.conn(), run_id)
+    }
+
+    pub fn agent_task_run_status(&self, run_id: &str) -> Result<String, CoreError> {
+        Ok(self
+            .conn()
+            .prepare_cached("SELECT status FROM agent_task_runs WHERE id=?1")?
+            .query_row([run_id], |row| row.get(0))?)
     }
 
     /// Read the precomputed presentation without loading the full snapshot.
@@ -4532,6 +4594,38 @@ impl Database {
         conversation_id: &str,
     ) -> Result<Vec<ConversationMessage>, CoreError> {
         Self::read_messages(&self.conn(), conversation_id)
+    }
+
+    /// Identify a transcript prefix without hydrating image blobs, parsing tool
+    /// traces, or holding a second copy of a long chat. The immutable image
+    /// manifest already carries the content digest for each externalized image.
+    pub fn conversation_replay_fingerprint(
+        &self,
+        conversation_id: &str,
+        before: Option<i64>,
+    ) -> Result<String, CoreError> {
+        use rusqlite::types::ValueRef;
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, role, content, tool_call_id, tool_calls_json, image_attachments_json, sort_order
+             FROM messages WHERE conversation_id=?1 AND (?2 IS NULL OR sort_order < ?2)
+             ORDER BY sort_order, rowid",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![conversation_id, before])?;
+        let mut hash = blake3::Hasher::new();
+        while let Some(row) = rows.next()? {
+            for index in 0..6 {
+                match row.get_ref(index)? {
+                    ValueRef::Null => hash.update(&u64::MAX.to_le_bytes()),
+                    ValueRef::Text(bytes) => hash
+                        .update(&(bytes.len() as u64).to_le_bytes())
+                        .update(bytes),
+                    _ => return Err(CoreError::Internal("Invalid transcript column type".into())),
+                };
+            }
+            hash.update(&row.get::<_, i64>(6)?.to_le_bytes());
+        }
+        Ok(hash.finalize().to_string())
     }
 
     fn read_messages(
@@ -6756,6 +6850,20 @@ mod tests {
             .unwrap()
             .archived_at
             .is_none());
+        let newly_created = db.create_conversation(&input).unwrap();
+        db.archive_conversation(&restored.id).unwrap();
+        assert_eq!(
+            db.delete_conversations_in_scope(&ids, Some(ConversationDeleteScope::Active))
+                .unwrap(),
+            0
+        );
+        assert!(db.get_conversation(&newly_created.id).is_ok());
+        assert!(db
+            .get_conversation(&restored.id)
+            .unwrap()
+            .archived_at
+            .is_some());
+        assert!(db.get_conversation(&child.id).is_ok());
     }
 
     #[test]
@@ -7023,6 +7131,9 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("launch rejected"));
+        assert!(db.archive_conversation(&conversation.id).is_err());
+        db.finish_agent_task_run(&first.run_id, "failed", None, Some("launch failed"), None)
+            .unwrap();
         db.archive_conversation(&conversation.id).unwrap();
         let archived = db.create_agent_turn_with_route(
             &retried_message,

@@ -364,6 +364,18 @@ function conversationDraftKey(conversationId?: string | null, projectId?: string
   return conversationId ?? (projectId ? `${NEW_CONVERSATION_DRAFT_KEY}:${projectId}` : NEW_CONVERSATION_DRAFT_KEY);
 }
 
+/** Only call after durable deletion. Undo and archive retain unsent work. */
+export function discardChatDrafts(conversationIds: Iterable<string>) {
+  for (const id of conversationIds) {
+    persistChatInputDraft(id, { value: '', attachments: [], activeSlashCommandId: null });
+    try {
+      localStorage.removeItem(`${CHAT_POWER_MODE_STORAGE_PREFIX}:${id}`);
+      localStorage.removeItem(`${CHAT_ORCHESTRATION_STORAGE_PREFIX}:${id}`);
+    } catch { /* Storage can be restricted. The in-memory draft is still gone. */ }
+  }
+  flushDrafts();
+}
+
 export function promoteVoiceChatDraft(projectId: string | null, conversationId: string) {
   const key = conversationDraftKey(null, projectId);
   const draft = readChatInputDraft(key);

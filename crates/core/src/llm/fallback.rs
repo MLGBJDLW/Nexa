@@ -413,6 +413,39 @@ impl LlmProvider for AutomaticFallbackProvider {
         }
     }
 
+    async fn model_preflight(
+        &self,
+        model: &str,
+        include_limits: bool,
+    ) -> Result<super::ModelPreflight, CoreError> {
+        let position = self.active_position();
+        let route = &self.routes[position];
+        if route.model != model {
+            return Ok(Default::default());
+        }
+        let mut preflight = match route.provider.model_preflight(model, include_limits).await {
+            Err(error) if position + 1 < self.routes.len() && automatic_fallback_error(&error) => {
+                super::ModelPreflight::default()
+            }
+            result => result?,
+        };
+        // Unselected automatic routes have no live locality evidence. Do not
+        // probe every fallback, or assume a loopback Ollama alias runs locally.
+        preflight.requires_remote_policy |= self.routes[position + 1..]
+            .iter()
+            .any(|route| route.provider_type == ProviderType::Ollama);
+        Ok(preflight)
+    }
+
+    fn permits_client_tools(&self, _model: &str) -> bool {
+        let position = self.active_position();
+        // Preserve the schemas for an eligible fallback. Each wire adapter
+        // applies the concrete model's own capabilities at dispatch.
+        self.routes[position..]
+            .iter()
+            .any(|route| route.provider.permits_client_tools(&route.model))
+    }
+
     async fn model_limits(
         &self,
         model: &str,

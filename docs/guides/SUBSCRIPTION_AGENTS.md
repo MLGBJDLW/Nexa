@@ -207,8 +207,8 @@ an uncertain action.
 
 ## Installed ACP agents
 
-The bundled External agents catalog includes 46 supported official entries,
-plus Hermes and a custom ACP entry. Settings reads the
+The [bundled catalog](../../shared/external-agent-presets.json) includes
+supported directory entries, Hermes and a custom ACP profile. Settings reads the
 [official ACP directory](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
 through one host-owned cache, checking at most hourly unless explicitly refreshed.
 Directory discovery and version activation are separate: each agent keeps its
@@ -235,7 +235,7 @@ Common CLI entrypoints include:
 | Codex CLI (ACP) | `codex-acp` | Install the Agent Client Protocol Codex adapter and authenticate Codex |
 | Qwen Code | `qwen --acp` | Install and authenticate the official CLI |
 | Goose | `goose acp` | Install and configure a native provider |
-| Auggie | `auggie --acp` | Install and authenticate the Augment CLI |
+| Auggie | [`auggie --acp`](https://docs.augmentcode.com/cli/reference) | Authenticate the Augment CLI. The [Auggie 1.x package](https://registry.npmjs.org/@augmentcode%2fauggie/1.3.0) requires Node.js 22.19 or later. |
 
 **Download / check connection** prepares the selected directory version using
 its exact `npx`/`uvx` package or official platform archive. An explicit executable
@@ -252,7 +252,7 @@ to the current reviewed pin without duplication. Explicit executable
 overrides retain their complete process argument contract.
 Claude's publisher also provides Windows x64 and ARM64 archives. A directory
 refresh for the same release keeps their published SHA-256 checksums.
-[Claude ACP release assets](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.117.1) ·
+[Claude ACP release assets](https://github.com/agentclientprotocol/claude-agent-acp/releases) ·
 [December 13 distribution review](../development/AGENT_CATALOG_EVIDENCE_2026_12_13.md)
 
 Archive installation preserves companion executables and publishes only a
@@ -453,9 +453,24 @@ answer separately from an allowed/denied tool permission. Waiting for an answer
 does not block filesystem requests, terminal output or cancellation.
 
 Text/thinking, native tool lifecycle, context usage snapshots and final message
-IDs flow through the existing ordered outbox. A fresh session receives bounded
-reference history. Completed sessions without host tools can be cached by conversation, profile and
-launch configuration, with at most four idle sessions and a five-minute idle TTL.
+IDs flow through the existing ordered outbox. On a fresh ACP turn Nexa puts the
+current request ahead of reference material. This keeps it visible to adapters
+that flatten text blocks and retain only a prefix. Nexa uses the standard
+`systemPrompt` append mode for fixed host guidance only when the adapter
+advertises it. User messages, prior turns and skill text never enter that field.
+
+Nexa targets 128 KiB for ACP text by reducing generated context first. It keeps
+recent history, labels excerpts and includes complete instructions for active
+skills that fit. When skill activation is available, a compact index lets the
+agent request additional skills by ID. Without that tool, an oversized active
+skill produces a notice. The text target never clips the current request.
+The full JSON-RPC frame, including any encoded images, must fit in 8 MiB.
+An oversized frame fails before transmission. An adapter or model can still
+impose its own limits.
+
+Completed sessions without host tools can be cached by conversation, profile and
+launch configuration. Nexa keeps at most four idle sessions and retires them
+after five minutes even when no new message arrives.
 A warm turn sends only new input and changed context. Transcript edits, route
 changes, changed cwd, cancellation, process death and uncertain outcomes require
 a fresh session; effectful prompts are never retried automatically. Startup and
@@ -463,7 +478,8 @@ waiting stages project into a single compact composer status row. Live renderer
 reload reads the existing outbox without resending a prompt. Nexa injects text into an active
 turn when the adapter advertises `_session/steering`. Baseline ACP completes active tool
 reports, cancels the outstanding prompt, then sends the correction in the same session.
-Native slash commands retain their own prompt.
+Native slash commands retain their own prompt. A follow-up accepted as a
+command finishes is delivered separately before the turn closes.
 Stop sends `session/cancel` and tears down the process tree; transport loss and
 incomplete/unknown stop reasons retain partial text without emitting success.
 Native tool reports must finish before a successful terminal event. Context

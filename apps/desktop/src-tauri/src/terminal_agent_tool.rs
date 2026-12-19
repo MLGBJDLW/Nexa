@@ -15,7 +15,7 @@ use crate::commands::TerminalState;
 const DEFAULT_OUTPUT_CHARS: usize = 12_000;
 const MAX_OUTPUT_CHARS: usize = 48_000;
 const MAX_INPUT_CHARS: usize = 16_000;
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
+const OUTPUT_BATCH_INTERVAL: Duration = Duration::from_millis(100);
 const DEFAULT_WAIT_UP_TO_MS: u64 = 2_500;
 const MAX_WAIT_UP_TO_MS: u64 = 2_500;
 
@@ -131,9 +131,16 @@ impl TerminalAgentTool {
                 })),
             });
         }
+        // Only inspection needs the displayed tail. Input and lifecycle
+        // commands require the binding and PTY metadata.
+        let snapshot_chars = if matches!(action.as_str(), "inspect" | "read") {
+            max_chars
+        } else {
+            1
+        };
         let snapshot = self
             .state
-            .snapshot_for_conversation(conversation_id, requested_session_id, max_chars)
+            .snapshot_for_conversation(conversation_id, requested_session_id, snapshot_chars)
             .map_err(CoreError::InvalidInput)?;
 
         match action.as_str() {
@@ -190,7 +197,7 @@ impl TerminalAgentTool {
                     payload.push('\r');
                 }
                 self.state
-                    .write_session_async(&snapshot.session.id, &payload).await
+                    .write_session_async(&snapshot.session.id, conversation_id, &payload).await
                     .map_err(CoreError::InvalidInput)?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
@@ -216,7 +223,7 @@ impl TerminalAgentTool {
             }
             "interrupt" => {
                 self.state
-                    .write_session_async(&snapshot.session.id, "\u{3}").await
+                    .write_session_async(&snapshot.session.id, conversation_id, "\u{3}").await
                     .map_err(CoreError::InvalidInput)?;
                 if let Some(runtime) = activity_runtime {
                     let activity_id = self
@@ -271,7 +278,7 @@ impl TerminalAgentTool {
             }
             "detach" => {
                 self.state
-                    .bind_session(&snapshot.session.id, None)
+                    .detach_session(&snapshot.session.id)
                     .map_err(CoreError::InvalidInput)?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
@@ -285,7 +292,7 @@ impl TerminalAgentTool {
             }
             "close" => {
                 self.state
-                    .close_session_async(&snapshot.session.id).await
+                    .close_session_async(&snapshot.session.id, conversation_id).await
                     .map_err(CoreError::InvalidInput)?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
@@ -332,6 +339,17 @@ impl TerminalAgentTool {
             )))?;
 
         reserve_terminal_activity(&self.active_activities, &snapshot.session.id, call_id)?;
+        let watch =
+            match self
+                .state
+                .watch_command(&snapshot.session.id, conversation_id, &command_id)
+            {
+                Ok(watch) => watch,
+                Err(error) => {
+                    clear_terminal_activity(&self.active_activities, &snapshot.session.id, call_id);
+                    return Err(CoreError::InvalidInput(error));
+                }
+            };
         let record = match runtime.start(
             ActivitySpec::new(ActivitySurface::Terminal, "terminal_session")
                 .with_activity_id(call_id)
@@ -371,8 +389,8 @@ impl TerminalAgentTool {
             call_id.to_string(),
             command_id.clone(),
             self.state
-                .write_session_async(&snapshot.session.id, &payload),
-            snapshot.output_end,
+                .write_session_async(&snapshot.session.id, conversation_id, &payload),
+            watch,
         )
         .await
         .map_err(|_| CoreError::Internal("Terminal dispatcher stopped".into()))?
@@ -450,13 +468,8 @@ impl TerminalAgentTool {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ShellMarker {
-    CommandStarted(String),
-    CommandFinished(i32),
-    PromptReady,
-    CwdChanged(String),
-}
+#[cfg(test)]
+use crate::commands::terminal_markers::{drain_shell_markers, ShellMarker};
 
 fn terminal_command_payload(shell_kind: &str, command_id: &str, command: &str) -> Option<String> {
     if matches!(shell_kind, "powershell" | "pwsh") {
@@ -483,47 +496,16 @@ fn parse_shell_markers(output: &str) -> Vec<ShellMarker> {
     drain_shell_markers(&mut pending, output)
 }
 
-fn drain_shell_markers(pending: &mut String, output: &str) -> Vec<ShellMarker> {
-    const PREFIX: &str = "\u{1b}]633;";
-    let mut markers = Vec::new();
-    pending.push_str(output);
-    loop {
-        let Some(start) = pending.find(PREFIX) else {
-            let keep = (1..PREFIX.len())
-                .rev()
-                .find(|length| pending.ends_with(&PREFIX[..*length]))
-                .unwrap_or(0);
-            if pending.len() > keep {
-                pending.drain(..pending.len() - keep);
-            }
-            break;
-        };
-        if start > 0 {
-            pending.drain(..start);
-        }
-        let remaining = &pending[PREFIX.len()..];
-        let Some((end, terminator_len)) = remaining
-            .find('\u{7}')
-            .map(|end| (end, 1))
-            .or_else(|| remaining.find("\u{1b}\\").map(|end| (end, 2)))
-        else {
-            break;
-        };
-        let payload = remaining[..end].to_string();
-        if let Some(command_id) = payload.strip_prefix("B;") {
-            markers.push(ShellMarker::CommandStarted(command_id.to_string()));
-        } else if let Some(exit_code) = payload.strip_prefix("D;") {
-            if let Ok(exit_code) = exit_code.parse::<i32>() {
-                markers.push(ShellMarker::CommandFinished(exit_code));
-            }
-        } else if payload == "A" {
-            markers.push(ShellMarker::PromptReady);
-        } else if let Some(cwd) = payload.strip_prefix("P;Cwd=") {
-            markers.push(ShellMarker::CwdChanged(cwd.to_string()));
-        }
-        pending.drain(..PREFIX.len() + end + terminator_len);
+struct TerminalActivityLease {
+    active: Arc<Mutex<HashMap<String, String>>>,
+    session_id: String,
+    activity_id: String,
+}
+
+impl Drop for TerminalActivityLease {
+    fn drop(&mut self) {
+        clear_terminal_activity(&self.active, &self.session_id, &self.activity_id);
     }
-    markers
 }
 
 struct TerminalOutputDelta<'a> {
@@ -568,148 +550,159 @@ fn spawn_terminal_activity(
     activity_id: String,
     command_id: String,
     write: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
-    mut output_cursor: u64,
+    mut watch: crate::commands::TerminalCommandWatch,
 ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
     let (dispatched, receipt) = tokio::sync::oneshot::channel();
     let TerminalAgentTool {
         state,
         active_activities,
     } = tool;
+    let lease = TerminalActivityLease {
+        active: active_activities,
+        session_id: session_id.clone(),
+        activity_id: activity_id.clone(),
+    };
     tokio::spawn(async move {
+        let _lease = lease;
         if dispatched.is_closed() {
             let _ = runtime.transition(
                 &activity_id,
                 ActivityState::Cancelled,
                 serde_json::json!({"reason":"cancelled_before_terminal_write"}),
             );
-            clear_terminal_activity(&active_activities, &session_id, &activity_id);
             return;
         }
         if let Err(error) = write.await {
             // A failed flush can leave a partial command at the shell prompt.
-            let _ = state.bind_session(&session_id, None);
+            let _ = state.detach_session(&session_id);
             let _ = runtime.transition(
                 &activity_id,
                 ActivityState::Failed,
                 serde_json::json!({"reason":"terminal_write_failed","error":error}),
             );
-            clear_terminal_activity(&active_activities, &session_id, &activity_id);
             let _ = dispatched.send(Err(error));
             return;
         }
         let _ = dispatched.send(Ok(()));
-        let mut command_started = false;
-        let mut marker_buffer = String::new();
-        let mut cancelled_at = None;
+        let mut cancelled_until = None;
+        let mut next_batch = tokio::time::Instant::now();
         loop {
-            tokio::time::sleep(POLL_INTERVAL).await;
-            match runtime.get(&activity_id) {
-                None => {
-                    clear_terminal_activity(&active_activities, &session_id, &activity_id);
-                    return;
-                }
-                Some(record) if record.state == ActivityState::Cancelled => {
-                    let since = cancelled_at.get_or_insert_with(tokio::time::Instant::now);
-                    if since.elapsed() >= Duration::from_secs(3) {
-                        // A program can ignore Ctrl+C. Leave its PTY open for the user,
-                        // but do not route a new agent command into an unconfirmed shell.
-                        let _ = state.bind_session(&session_id, None);
-                        clear_terminal_activity(&active_activities, &session_id, &activity_id);
+            let changed = if let Some(deadline) = cancelled_until {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline) => {
+                        // A program can ignore Ctrl+C. Leave the PTY for its user,
+                        // but keep further agent commands out of an uncertain shell.
+                        let _ = state.detach_session(&session_id);
                         return;
                     }
+                    changed = watch.changes.changed() => changed,
                 }
-                Some(record) if record.state.is_terminal() => {
-                    clear_terminal_activity(&active_activities, &session_id, &activity_id);
-                    return;
-                }
-                Some(_) => {}
-            }
-            let snapshot =
-                match state.snapshot_session_since(&session_id, MAX_OUTPUT_CHARS, output_cursor) {
-                    Ok(snapshot) => snapshot,
-                    Err(error) => {
-                        let _ = runtime.transition(
-                            &activity_id,
-                            ActivityState::Orphaned,
-                            serde_json::json!({ "reason": error }),
-                        );
-                        clear_terminal_activity(&active_activities, &session_id, &activity_id);
+            } else {
+                tokio::select! {
+                    biased;
+                    status = runtime.wait_for_terminal_state(&activity_id) => {
+                        if status == Some(ActivityState::Cancelled) {
+                            cancelled_until = Some(tokio::time::Instant::now() + Duration::from_secs(3));
+                            continue;
+                        }
                         return;
                     }
-                };
-            if snapshot.output_end <= output_cursor {
-                continue;
-            }
-            let delta = terminal_output_delta(&snapshot, output_cursor);
-            if let Some(available_from) = delta.dropped_before_cursor {
-                let _ = runtime.append(
+                    changed = watch.changes.changed() => changed,
+                }
+            };
+            if changed.is_err() {
+                let _ = runtime.transition(
                     &activity_id,
-                    ActivityEventKind::Progress,
-                    serde_json::json!({
-                        "phase": "terminal_output_gap",
-                        "requestedAfter": output_cursor,
-                        "availableFrom": available_from,
-                    }),
+                    ActivityState::Orphaned,
+                    serde_json::json!({"reason":"terminal_closed_or_detached"}),
                 );
+                return;
             }
-            let delta = delta.data.to_string();
-            output_cursor = snapshot.output_end;
-            let visible = strip_terminal_control_sequences(&delta);
-            if !visible.is_empty() {
-                let _ = runtime.append(
-                    &activity_id,
-                    ActivityEventKind::StdoutChunk,
-                    serde_json::json!({ "data": visible }),
-                );
-            }
-            for marker in drain_shell_markers(&mut marker_buffer, &delta) {
-                match marker {
-                    ShellMarker::CommandStarted(marker_id) if marker_id == command_id => {
-                        command_started = true;
-                    }
-                    ShellMarker::CommandFinished(exit_code) if command_started => {
+            // Coalesce bursts without waking an idle session. The reader
+            // retains completion independently of the bounded output tail.
+            tokio::time::sleep_until(next_batch).await;
+            let progress = watch.changes.borrow_and_update().clone();
+            let previous = watch.cursor;
+            let snapshot = state.snapshot_session_since(
+                &session_id,
+                MAX_OUTPUT_CHARS,
+                previous,
+                Some(&watch.conversation_id),
+                Some(progress.cursor),
+            );
+            match snapshot {
+                Ok(snapshot) if snapshot.output_end > previous => {
+                    let delta = terminal_output_delta(&snapshot, previous);
+                    if let Some(available_from) = delta.dropped_before_cursor {
                         let _ = runtime.append(
                             &activity_id,
-                            ActivityEventKind::CommandFinished,
+                            ActivityEventKind::Progress,
                             serde_json::json!({
-                                "commandId": command_id,
-                                "exitCode": exit_code,
+                                "phase":"terminal_output_gap",
+                                "requestedAfter":previous,
+                                "availableFrom":available_from,
                             }),
                         );
-                        let state = if exit_code == 0 {
-                            ActivityState::Completed
-                        } else {
-                            ActivityState::Failed
-                        };
-                        let _ = runtime.transition(
-                            &activity_id,
-                            state,
-                            serde_json::json!({ "exitCode": exit_code }),
-                        );
-                        clear_terminal_activity(&active_activities, &session_id, &activity_id);
-                        return;
                     }
-                    ShellMarker::CwdChanged(cwd) => {
+                    let visible = strip_terminal_control_sequences(delta.data);
+                    if !visible.is_empty() {
                         let _ = runtime.append(
                             &activity_id,
-                            ActivityEventKind::CwdChanged,
-                            serde_json::json!({ "cwd": cwd }),
+                            ActivityEventKind::StdoutChunk,
+                            serde_json::json!({ "data": visible }),
                         );
                     }
-                    ShellMarker::PromptReady => {
-                        if cancelled_at.is_some() {
-                            clear_terminal_activity(&active_activities, &session_id, &activity_id);
-                            return;
-                        }
-                        let _ = runtime.append(
-                            &activity_id,
-                            ActivityEventKind::PromptDetected,
-                            serde_json::json!({ "commandId": command_id }),
-                        );
-                    }
-                    ShellMarker::CommandStarted(_) | ShellMarker::CommandFinished(_) => {}
+                }
+                Err(error) if progress.exit_code.is_none() => {
+                    let _ = runtime.transition(
+                        &activity_id,
+                        ActivityState::Orphaned,
+                        serde_json::json!({ "reason": error }),
+                    );
+                    return;
+                }
+                _ => {}
+            }
+            if let Some(exit_code) = progress.exit_code {
+                let _ = runtime.append(
+                    &activity_id,
+                    ActivityEventKind::CommandFinished,
+                    serde_json::json!({"commandId":command_id,"exitCode":exit_code}),
+                );
+                let outcome = if exit_code == 0 {
+                    ActivityState::Completed
+                } else {
+                    ActivityState::Failed
+                };
+                let _ = runtime.transition(
+                    &activity_id,
+                    outcome,
+                    serde_json::json!({"exitCode":exit_code}),
+                );
+                return;
+            }
+            if let Some((cursor, cwd)) = progress.cwd {
+                if cursor > previous {
+                    let _ = runtime.append(
+                        &activity_id,
+                        ActivityEventKind::CwdChanged,
+                        serde_json::json!({ "cwd": cwd.as_ref() }),
+                    );
                 }
             }
+            if progress.prompt_cursor > previous {
+                if cancelled_until.is_some() {
+                    return;
+                }
+                let _ = runtime.append(
+                    &activity_id,
+                    ActivityEventKind::PromptDetected,
+                    serde_json::json!({ "commandId": command_id }),
+                );
+            }
+            watch.cursor = progress.cursor;
+            next_batch = tokio::time::Instant::now() + OUTPUT_BATCH_INTERVAL;
         }
     });
     receipt
@@ -812,6 +805,7 @@ impl Tool for TerminalAgentTool {
     fn requires_confirmation(&self, args: &serde_json::Value) -> bool {
         args.get("action")
             .and_then(|value| value.as_str())
+            .map(str::trim)
             .map(str::to_ascii_lowercase)
             .is_some_and(|action| {
                 matches!(
@@ -825,6 +819,7 @@ impl Tool for TerminalAgentTool {
         let action = args
             .get("action")
             .and_then(|value| value.as_str())
+            .map(str::trim)
             .map(str::to_ascii_lowercase);
         match action.as_deref() {
             Some("interrupt") => Some(
@@ -860,7 +855,8 @@ impl Tool for TerminalAgentTool {
             "terminal:{}",
             args.get("sessionId")
                 .and_then(|value| value.as_str())
-                .filter(|value| !value.trim().is_empty())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
                 .unwrap_or("current")
         )]
     }
@@ -929,7 +925,17 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_ownership_outlives_a_caller_dropped_during_the_pty_write() {
-        for write_result in [Ok(()), Err("fixture flush failure".to_string())] {
+        for expected in [
+            ActivityState::Orphaned,
+            ActivityState::Failed,
+            ActivityState::Completed,
+            ActivityState::Cancelled,
+        ] {
+            let write_result = if expected == ActivityState::Failed {
+                Err("fixture flush failure".to_string())
+            } else {
+                Ok(())
+            };
             let tool = TerminalAgentTool::new(TerminalState::default());
             let runtime = ActivityRuntime::new();
             runtime
@@ -942,6 +948,7 @@ mod tests {
             reserve_terminal_activity(&tool.active_activities, "test-session", "first").unwrap();
             let (started, waiting) = tokio::sync::oneshot::channel();
             let (finish, release) = tokio::sync::oneshot::channel();
+            let (output, changes) = tokio::sync::watch::channel(Default::default());
             let receipt = spawn_terminal_activity(
                 tool.clone(),
                 runtime.clone(),
@@ -953,7 +960,11 @@ mod tests {
                     release.await.unwrap();
                     write_result
                 },
-                0,
+                crate::commands::TerminalCommandWatch {
+                    conversation_id: "fixture".into(),
+                    cursor: 0,
+                    changes,
+                },
             );
             waiting.await.unwrap();
             drop(receipt);
@@ -961,9 +972,20 @@ mod tests {
                 reserve_terminal_activity(&tool.active_activities, "test-session", "second")
                     .is_err()
             );
+            if expected == ActivityState::Cancelled {
+                runtime
+                    .transition("first", ActivityState::Cancelled, serde_json::json!({}))
+                    .unwrap();
+            }
+            if matches!(
+                expected,
+                ActivityState::Completed | ActivityState::Cancelled
+            ) {
+                // A final marker can race the write acknowledgement and EOF.
+                output.send_modify(|status| status.exit_code = Some(0));
+            }
+            drop(output);
             finish.send(()).unwrap();
-            // A successful write hands off to the watcher, which sees that the
-            // fixture's session has closed. A failed write releases directly.
             tokio::time::timeout(Duration::from_secs(3), async {
                 while tool
                     .active_activities
@@ -976,7 +998,7 @@ mod tests {
             })
             .await
             .unwrap();
-            assert!(runtime.get("first").unwrap().state.is_terminal());
+            assert_eq!(runtime.get("first").unwrap().state, expected);
             reserve_terminal_activity(&tool.active_activities, "test-session", "second").unwrap();
         }
     }
@@ -998,6 +1020,19 @@ mod tests {
         assert!(tool.requires_confirmation(&serde_json::json!({ "action": "write" })));
         assert!(tool.requires_confirmation(&serde_json::json!({ "action": "WRITE" })));
         assert!(tool.requires_confirmation(&serde_json::json!({ "action": "interrupt" })));
+        for action in [
+            " run ",
+            " Write ",
+            " send_input ",
+            " interrupt ",
+            " detach ",
+            " close ",
+        ] {
+            let input = serde_json::json!({ "action": action });
+            assert!(tool.requires_confirmation(&input));
+            assert!(tool.confirmation_message(&input).is_some());
+            assert!(!tool.is_read_only(&input));
+        }
     }
 
     #[test]
@@ -1177,6 +1212,7 @@ mod tests {
                 shell_kind: "bash".to_string(),
                 cwd: "/workspace".to_string(),
                 process_id: None,
+                workspace_owner: Some("conversation-1".to_string()),
                 conversation_id: Some("conversation-1".to_string()),
             },
             output: output.to_string(),

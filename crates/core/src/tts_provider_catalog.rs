@@ -1,6 +1,6 @@
 //! Shared text-to-speech provider/model preset catalog and live voice discovery.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -77,8 +77,14 @@ pub struct TtsCatalogItem {
     pub voice_optional: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcm_sample_rate_hz: Option<u32>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub voice_providers: HashMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_voice_ids: Vec<String>,
+}
+
+impl TtsCatalogItem {
+    pub(crate) fn voice_removed(&self, voice: &str) -> bool {
+        self.removed_voice_ids.iter().any(|id| id == voice.trim())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -255,6 +261,11 @@ pub fn validate_tts_selection(
     let Some(selected_model) = preset.models.iter().find(|item| item.id == model.trim()) else {
         return Ok(());
     };
+    if selected_model.voice_removed(voice) {
+        return Err(CoreError::InvalidInput(
+            "This voice is no longer available for the selected speech model. Choose another voice in Settings.".into(),
+        ));
+    }
     if preset.id == "openrouter" && !selected_model.voice_optional && voice.trim().is_empty() {
         return Err(CoreError::InvalidInput(format!(
             "Select a voice for {model} in Speech settings."
@@ -356,11 +367,16 @@ pub fn build_tts_voice_catalog(
     .unwrap_or_default();
     let mut emitted = HashSet::new();
     let mut voices = Vec::new();
+    let selected_model = tts_catalog_model(config, &config.model);
+    let withdrawn = |id: &str| selected_model.is_some_and(|model| model.voice_removed(id));
 
     if let Some(live_voices) = discovered.as_ref() {
         for voice in live_voices {
             let normalized = normalize_voice_id(&voice.id);
-            if normalized.is_empty() || !voice_matches_model(voice, &config.model) {
+            if normalized.is_empty()
+                || withdrawn(&voice.id)
+                || !voice_matches_model(voice, &config.model)
+            {
                 continue;
             }
             if emitted.insert(normalized) {
@@ -372,6 +388,7 @@ pub fn build_tts_voice_catalog(
     for voice in curated {
         let normalized = normalize_voice_id(&voice.id);
         if normalized.is_empty()
+            || withdrawn(&voice.id)
             || !catalog_item_matches_model(voice, &config.model)
             || !emitted.insert(normalized)
         {
@@ -425,14 +442,12 @@ pub async fn discover_tts_voices(
 
     if openrouter {
         // This public directory is sufficient. Keep the account key off this request.
-        let response = client
-            .get("https://openrouter.ai/api/v1/audio/speech/models")
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::TransientLlm(format!("OpenRouter voice discovery failed: {error}"))
-            })?;
-        let catalog = read_json_response(response, "OpenRouter").await?;
+        let catalog = read_json_response(
+            client.get("https://openrouter.ai/api/v1/audio/speech/models"),
+            "OpenRouter",
+            "",
+        )
+        .await?;
         return openrouter_catalog_voices(&catalog, config);
     }
     match config.api_style.trim() {
@@ -480,24 +495,25 @@ fn openrouter_catalog_voices(
     })?;
     let mut backends = Vec::new();
     for endpoint in endpoints {
-        let slug = endpoint["provider_slug"].as_str().ok_or_else(|| {
-            CoreError::Parse("OpenRouter speech directory lacks a provider slug.".into())
-        })?;
-        backends.push((slug, voice_values(endpoint)?));
+        if endpoint["provider_slug"].as_str().is_none_or(str::is_empty) {
+            return Err(CoreError::Parse(
+                "OpenRouter speech directory lacks a provider slug.".into(),
+            ));
+        }
+        backends.push(
+            voice_values(endpoint)?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<HashSet<_>>(),
+        );
     }
-    let curated = tts_catalog_model(config, model_id);
     let mut voices = Vec::new();
     for value in voice_values(model)? {
         let Some(id) = value.as_str().filter(|id| !id.trim().is_empty()) else {
             continue;
         };
-        // A voice available on just one backend needs the same provider pin as synthesis.
-        let pins = curated.and_then(|item| item.voice_providers.get(id));
-        let mut routed = backends
-            .iter()
-            .filter(|(slug, _)| pins.is_none_or(|pins| pins.iter().any(|pin| pin == slug)))
-            .peekable();
-        if routed.peek().is_some() && routed.all(|(_, ids)| ids.contains(value)) {
+        // The gateway can choose any serving backend for this model.
+        if !backends.is_empty() && backends.iter().all(|ids| ids.contains(id)) {
             voices.push(TtsVoiceCatalogEntry {
                 id: id.into(),
                 name: id.into(),
@@ -525,13 +541,9 @@ async fn discover_elevenlabs_voices(
         client
             .get(endpoint)
             .header("xi-api-key", config.api_key.trim())
-            .header(ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::TransientLlm(format!("ElevenLabs voice discovery failed: {error}"))
-            })?,
+            .header(ACCEPT, "application/json"),
         "ElevenLabs",
+        &config.api_key,
     )
     .await?;
 
@@ -616,13 +628,9 @@ async fn discover_azure_voices(
         client
             .get(endpoint)
             .header("Ocp-Apim-Subscription-Key", config.api_key.trim())
-            .header(ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::TransientLlm(format!("Azure voice discovery failed: {error}"))
-            })?,
+            .header(ACCEPT, "application/json"),
         "Azure Speech",
+        &config.api_key,
     )
     .await?;
 
@@ -679,13 +687,9 @@ async fn discover_minimax_voices(
             .post(endpoint)
             .bearer_auth(config.api_key.trim())
             .header(CONTENT_TYPE, "application/json")
-            .json(&json!({ "voice_type": "all" }))
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::TransientLlm(format!("MiniMax voice discovery failed: {error}"))
-            })?,
+            .json(&json!({ "voice_type": "all" })),
         "MiniMax",
+        &config.api_key,
     )
     .await?;
 
@@ -775,13 +779,9 @@ async fn discover_dashscope_voices(
             .json(&json!({
                 "model": model,
                 "input": { "action": action, "page_size": 100, "page_index": 0 }
-            }))
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::TransientLlm(format!("DashScope voice discovery failed: {error}"))
-            })?,
+            })),
         "DashScope",
+        &config.api_key,
     )
     .await?;
 
@@ -837,14 +837,20 @@ async fn discover_dashscope_voices(
 }
 
 async fn read_json_response(
-    mut response: reqwest::Response,
+    request: reqwest::RequestBuilder,
     provider: &str,
+    credential: &str,
 ) -> Result<Value, CoreError> {
     const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
-    let status = response.status();
+    let mut response =
+        crate::speech_http::send(request, &format!("{provider} voice discovery"), credential)
+            .await?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
-        CoreError::Llm(format!("Failed to read {provider} voice catalog: {error}"))
+        CoreError::Llm(format!(
+            "Failed to read {provider} voice catalog: {}",
+            error.without_url()
+        ))
     })? {
         if bytes.len().saturating_add(chunk.len()) > MAX_CATALOG_BYTES {
             return Err(CoreError::Llm(format!(
@@ -852,21 +858,6 @@ async fn read_json_response(
             )));
         }
         bytes.extend_from_slice(&chunk);
-    }
-    if !status.is_success() {
-        let message = serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|value| {
-                value
-                    .pointer("/error/message")
-                    .or_else(|| value.get("message"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| String::from_utf8_lossy(&bytes).chars().take(300).collect());
-        return Err(CoreError::Llm(format!(
-            "{provider} voice discovery returned HTTP {status}: {message}"
-        )));
     }
     serde_json::from_slice(&bytes).map_err(|error| {
         CoreError::Llm(format!(
@@ -1017,6 +1008,38 @@ mod tests {
     }
 
     #[test]
+    fn withdrawn_openrouter_voice_is_scoped_to_its_model_and_endpoint() {
+        let mut config = TextToSpeechConfig {
+            provider: "openrouter".into(),
+            api_style: "openai_speech".into(),
+            model: "canopylabs/orpheus-3b-0.1-ft".into(),
+            voice: "zoe".into(),
+            api_key: "fixture-key".into(),
+            output_format: "mp3".into(),
+            base_url: Some("https://openrouter.ai/api/v1/".into()),
+            ..Default::default()
+        };
+        assert!(!config.is_configured());
+        assert_eq!(config.voice, "zoe");
+        let mut voices = build_tts_voice_catalog(&config, None, "now").voices;
+        let mut stale = voices.first().unwrap().clone();
+        stale.id = "zoe".into();
+        voices.push(stale);
+        let catalog = build_tts_voice_catalog(&config, Some(voices), "now");
+        assert!(catalog.voices.iter().any(|voice| voice.id == "tara"));
+        assert!(!catalog.voices.iter().any(|voice| voice.id == "zoe"));
+        config.voice = "tara".into();
+        assert!(config.is_configured());
+        assert!(validate_tts_selection(&config, &config.model, " zoe ", "hello").is_err());
+        validate_tts_selection(&config, &config.model, "new-account-voice", "hello").unwrap();
+        validate_tts_selection(&config, "private/model", "zoe", "hello").unwrap();
+        config.voice = "zoe".into();
+        config.base_url = Some("https://private.example/v1".into());
+        assert!(config.is_configured());
+        validate_tts_selection(&config, &config.model, &config.voice, "hello").unwrap();
+    }
+
+    #[test]
     fn openrouter_catalog_uses_exact_model_and_eligible_backend_voices() {
         let config = TextToSpeechConfig {
             provider: "openrouter".into(),
@@ -1040,7 +1063,7 @@ mod tests {
                 .iter()
                 .map(|v| v.id.as_str())
                 .collect::<Vec<_>>(),
-            ["zoe", "new-shared"]
+            ["new-shared"]
         );
         catalog["data"][1]["endpoints"] = json!([]);
         assert!(openrouter_catalog_voices(&catalog, &config)

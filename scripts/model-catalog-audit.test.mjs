@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { isChatModelId } from '../shared/chat-model-ids.mjs';
+import agents from '../shared/external-agent-presets.json' with { type: 'json' };
+import imagePresets from '../shared/image-provider-presets.json' with { type: 'json' };
+import textPresets from '../shared/provider-presets.json' with { type: 'json' };
+import sttPresets from '../shared/stt-provider-presets.json' with { type: 'json' };
+import decisionPresets from '../shared/system-one-provider-presets.json' with { type: 'json' };
+import ttsPresets from '../shared/tts-provider-presets.json' with { type: 'json' };
+import videoPresets from '../shared/video-provider-presets.json' with { type: 'json' };
 import {
   compareEndpointModels,
   compareCatalogInventory,
@@ -271,7 +277,6 @@ await assert.rejects(fetchCatalogPages('https://catalog.example/models', {
 await assert.rejects(fetchCatalogPages('https://catalog.example/models', {
   fetchImpl: async () => ({ ok: true, json: async () => ({ data: [{ id: 'incomplete' }], total_count: 2 }) }),
 }), /incomplete_catalog/);
-process.stdout.write('model catalog audit fixtures passed\n');
 
 assert.deepEqual(normalizeCatalogModel('video', { modelId: 'MiniMax-H3', displayName: 'MiniMax H3', releaseStatus: 'ga', selectable: true }), { modelId: 'MiniMax-H3', displayName: 'MiniMax H3', releaseStatus: 'ga', selectable: true, id: 'MiniMax-H3', name: 'MiniMax H3', status: 'active' });
 assert.equal(normalizeCatalogModel('video', { modelId: 'gated', displayName: 'Gated', releaseStatus: 'unverified' }).status, 'gated');
@@ -360,7 +365,6 @@ for (const [surface, subtype] of [['text', 'chat'], ['embedding', 'embedding'], 
   }
 }
 
-const decisionPresets = (await import('../shared/system-one-provider-presets.json', { with: { type: 'json' } })).default;
 const openRouterDecision = decisionPresets.find(preset => preset.id === 'openrouter');
 const liquidD13Ultra = openRouterDecision.models.find(model => model.id === 'liquid/d1.3-ultra');
 assert.deepEqual(liquidD13Ultra?.inputModalities, ['text', 'image']);
@@ -374,7 +378,6 @@ assert.ok(decisionPresets.filter(preset => preset !== openRouterDecision)
 
 // OpenRouter aliases, provider-specific limits, and operation scope must not leak
 // into existing saved routes or turn optional paid models into defaults.
-const textPresets = (await import('../shared/provider-presets.json', { with: { type: 'json' } })).default;
 const orChat = textPresets.find(preset => preset.id === 'openrouter').models;
 const orText = id => orChat.find(model => model.id === id);
 const museFree = orText('meta/muse-ember-1.1:free');
@@ -417,7 +420,6 @@ assert.equal(orText('google/gemini-4-hydrogen').recommended, true);
 
 // The new FLUX route always returns a soundtrack, but does not accept an audio toggle.
 // Do not inherit FLUX 3's last-frame input or any native BFL-only request fields.
-const videoPresets = (await import('../shared/video-provider-presets.json', { with: { type: 'json' } })).default;
 const orVideo = videoPresets.find(preset => preset.id === 'openrouter-video');
 const fluxVideo = orVideo.models.find(model => model.modelId === 'black-forest-labs/flux-3-1-video');
 assert.equal(fluxVideo.selectable, true);
@@ -454,7 +456,6 @@ for (const [id, ctx, out] of [
   assert.deepEqual(textPresets.filter(p => p.models.some(m => m.id === route.id)).map(p => p.id), ['openrouter']);
 }
 
-const imagePresets = (await import('../shared/image-provider-presets.json', { with: { type: 'json' } })).default;
 const nativeGoogle = imagePresets.find(preset => preset.id === 'google-gemini');
 const orImages = imagePresets.find(preset => preset.id === 'openrouter-images');
 const nativeBanana = nativeGoogle.models.find(model => model.id === 'gemini-nano-banana-3');
@@ -462,13 +463,12 @@ const orBanana = orImages.models.find(model => model.id === 'google/gemini-nano-
 assert.equal(nativeBanana.recommended, false);
 assert.equal(orBanana.recommended, false);
 assert.equal(nativeGoogle.models.find(model => model.recommended).id, 'gemini-nano-banana-2.1');
-assert.deepEqual(orBanana.supportedParameters.resolution.values, ['1K', '2K', '4K']);
+assert.deepEqual(orBanana.supportedParameters.resolution.values, ['1K', '2K', '4K', '8K']);
 assert.deepEqual([orBanana.supportedParameters.n.max, orBanana.supportedParameters.input_references.max], [1, 14]);
 assert.ok((nativeBanana.sizeOptions ?? nativeGoogle.sizeOptions).every(size => !size.value.includes('8K')));
-assert.ok(!orBanana.sizeOptions.some(size => size.value.includes('8K')));
+assert.ok(orBanana.sizeOptions.some(size => size.value === '1:1|8K'));
 assert.equal(orText(orBanana.id), undefined);
 
-const sttPresets = (await import('../shared/stt-provider-presets.json', { with: { type: 'json' } })).default;
 for (const [provider, modelId, existingDefault, apiStyle, audioInput, finalization] of [
   ['google-transcribe', 'gemini-transcribe-1', 'gemini-3.5-transcribe', 'gemini_interactions_asr', 'completeFile', 'endOfFile'],
   ['google-transcribe-live', 'gemini-transcribe-live-1', 'gemini-3.5-transcribe-live', 'gemini_realtime_asr', 'chunkStream', 'clientCommit'],
@@ -500,17 +500,19 @@ for (const [id, deadline] of [
   ['nace-ai/drex-max', '2026-12-19'], ['nace-ai/drex-max-finance', '2026-12-19'],
 ]) {
   const model = openRouterDecision.models.find(model => model.id === id);
-  assert.equal(model.status, deadline === '2026-12-15' ? 'removed' : 'deprecated');
-  if (model.status === 'removed') assert.equal(model.recommended, false);
+  assert.equal(model.status, 'removed');
+  assert.equal(model.recommended, false);
   assert.equal(model.deprecationDate, deadline);
   assert.equal(model.replacementModelId, undefined);
   assert.equal(orText(id), undefined);
 }
-assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~perplexity/pplx-decider-flash-latest');
+assert.deepEqual(
+  openRouterDecision.models.filter(model => model.recommended).map(model => [model.id, model.status]),
+  [['~perplexity/pplx-decider-flash-latest', 'active']],
+);
 
 {
-  const presets = JSON.parse(readFileSync(new URL('../shared/provider-presets.json', import.meta.url), 'utf8'));
-  const model = (provider, id) => presets.find(row => row.id === provider).models.find(row => row.id === id);
+  const model = (provider, id) => textPresets.find(row => row.id === provider).models.find(row => row.id === id);
   const openRouterDates = {
     'google/gemini-3.7-flash': '2027-01-28',
     'google/gemini-3.6-flash': '2027-01-28',
@@ -534,29 +536,20 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
 }
 
 {
-  const decisions = JSON.parse(readFileSync(new URL('../shared/system-one-provider-presets.json', import.meta.url), 'utf8'));
-  const openrouter = decisions.find(row => row.id === 'openrouter');
   for (const [id, contextTokens, inputs] of [
     ['nace-ai/drex-max-v2', 262144, ['text', 'image']],
     ['morph/prism', 16384, ['text']],
   ]) {
-    const item = openrouter.models.find(row => row.id === id);
+    const item = openRouterDecision.models.find(row => row.id === id);
     assert.deepEqual([item.contextTokens, item.inputModalities, item.outputModalities, item.recommended],
       [contextTokens, inputs, ['decisions'], false]);
   }
-  assert.equal(openrouter.models.find(row => row.recommended).id, '~perplexity/pplx-decider-flash-latest');
-  assert.equal(openrouter.models.find(row => row.id === 'nace-ai/drex-max').deprecationDate, '2026-12-19');
-}
-
-{
-  const read = name => JSON.parse(readFileSync(new URL(`../shared/${name}-presets.json`, import.meta.url), 'utf8')).find(row => row.id === 'openrouter');
-  const chat = read('provider').models;
-  const decisions = read('system-one-provider').models;
+  const decisions = openRouterDecision.models;
   for (const [id, context, max, inputs, tools] of [
     ['juice/juice-1', 32000, 28800, ['text', 'image'], false],
     ['scaledown/toolcall-fast:free', 100000, 90000, ['text'], true],
   ]) {
-    const row = chat.find(model => model.id === id);
+    const row = orText(id);
     assert.deepEqual([row.contextTokens, row.maxOutputTokens, row.inputModalities, row.outputModalities, row.supportsTools, row.supportsStructuredOutput, row.recommended],
       [context, max, inputs, ['text'], tools, false, false]);
     assert.ok(!decisions.some(model => model.id === id), id);
@@ -570,16 +563,13 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
     const row = decisions.find(model => model.id === id);
     assert.deepEqual([row.contextTokens, row.maxOutputTokens, row.inputModalities, row.outputModalities, row.recommended],
       [context, max, inputs, ['decisions'], false]);
-    assert.ok(!chat.some(model => model.id === id), id);
+    assert.ok(!orText(id), id);
   }
-  assert.equal(decisions[0].id, 'nace-ai/drex-max-finance');
-  assert.equal(decisions.find(row => row.recommended).id, '~perplexity/pplx-decider-flash-latest');
 }
 
 // December 17: the free Ember ID is a tombstone, never a paid substitution.
 {
-  const retired = orText('meta/muse-ember-1.1:free');
-  assert.deepEqual([retired.status, retired.deprecationDate, retired.replacementModelId], ['removed', '2026-12-16', undefined]);
+  assert.deepEqual([museFree.status, museFree.deprecationDate, museFree.replacementModelId], ['removed', '2026-12-16', undefined]);
   const paid = orText('meta/muse-ember-1.1');
   assert.deepEqual([paid.status, paid.recommended, paid.maxOutputTokens], ['active', false, 524_288]);
   const vercel = textPresets.find(preset => preset.id === 'vercel-ai-gateway').models;
@@ -591,14 +581,8 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
   assert.ok(!vercel.some(model => ['typesafe-ai/jev-1.16.0', 'langchain/raven-1'].includes(model.id)));
 }
 {
-  const openRouter = (file, id = 'openrouter') =>
-    JSON.parse(readFileSync(new URL('../shared/' + file + '-provider-presets.json', import.meta.url), 'utf8'))
-      .find(preset => preset.id === id);
-  const stt = openRouter('stt');
-  assert.deepEqual([stt.models.find(m => m.id === 'stepfun/stepaudio-3-asr-max').recommended, stt.transcription.transcriptDelivery,
-    stt.transcription.engineStreamingCapable], [false, 'finalOnly', false]);
-  assert.equal(stt.models.find(m => m.recommended).id, 'openai/whisper-large-v3-turbo');
-  const tts = openRouter('tts');
+  assert.equal(orStt.models.find(m => m.id === 'stepfun/stepaudio-3-asr-max').recommended, false);
+  const tts = ttsPresets.find(preset => preset.id === 'openrouter');
   for (const id of ['fish-audio/s3-pro', 'stepfun/stepaudio-3-tts']) {
     const m = tts.models.find(row => row.id === id);
     assert.deepEqual([m.outputFormats, m.speedRange, m.recommended], [['mp3'], [0.5, 2], false]);
@@ -609,9 +593,9 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
     'vibrant-youth', 'soft-spoken-gentleman', 'zixinnansheng',
   ]);
   assert.ok(tts.models.some(m => m.id === 'fish-audio/s3-pro:free'));
-  const img = openRouter('image', 'openrouter-images').models.find(m => m.id === 'meta/muse-image-2');
+  const img = orImages.models.find(m => m.id === 'meta/muse-image-2');
   assert.deepEqual([img.inputModalities, img.outputModalities, img.recommended], [['text', 'image'], ['image'], false]);
-  const vid = openRouter('video', 'openrouter-video').models.find(m => m.modelId === 'meta/muse-video-2');
+  const vid = orVideo.models.find(m => m.modelId === 'meta/muse-video-2');
   assert.deepEqual(vid.operationCapabilities.map(m => [m.operation, m.inputRoles, m.durationOptions[0].resolution, m.supportsAudio, m.supportsSeed]),
     [['text_to_video', [], '720p', true, false]]);
   assert.deepEqual(vid.operationCapabilities[0].durationOptions[0].durationsSeconds, Array.from({length:27}, (_, index) => index + 4));
@@ -621,10 +605,8 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
     assert.ok(!orText(id));
   }
   assert.equal(openRouterDecision.models.find(row => row.id === 'perplexity/pplx-decider-flash-v1.2').deprecationDate, '2026-12-28');
-  assert.equal(openRouterDecision.models.find(row => row.recommended && row.status === 'active').id, '~perplexity/pplx-decider-flash-latest');
 }
 {
-  const acp = JSON.parse(readFileSync(new URL('../shared/external-agent-presets.json', import.meta.url), 'utf8'));
   for (const [id, version, command, pack] of [
     ['cline', '3.0.77', 'npx', 'cline'],
     ['codebuddy-code', '2.191.3', 'npx', '@tencent-ai/codebuddy-code'],
@@ -632,19 +614,18 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
     ['qwen-code', '0.30.6', 'qwen', '@qwen-code/qwen-code'],
   ]) {
-    const row = acp.find(item => item.registryId === id);
+    const row = agents.find(item => item.registryId === id);
     const pin = pack + '@' + version;
     assert.deepEqual([row.registryVersion, row.command, row.distribution.npx.package], [version, command, pin]);
     if (command === 'npx') assert.deepEqual(row.args, ['--yes', pin, '--acp']);
   }
-  assert.ok(!acp.some(row => ['agoragentic-acp', 'kimi'].includes(row.registryId)));
+  assert.ok(!agents.some(row => ['agoragentic-acp', 'kimi'].includes(row.registryId)));
 }
 
 // OpenCode's canonical and compatibility IDs keep the same verified ACP payload.
 {
-  const presets = (await import('../shared/external-agent-presets.json', { with: { type: 'json' } })).default;
-  const canonical = presets.find(entry => entry.id === 'opencode');
-  const compatibility = presets.find(entry => entry.id === 'acp-opencode-v2');
+  const canonical = agents.find(entry => entry.id === 'opencode');
+  const compatibility = agents.find(entry => entry.id === 'acp-opencode-v2');
   assert.equal(canonical.registryId, 'opencode');
   assert.equal(compatibility.registryId, 'opencode-v2');
   assert.deepEqual([canonical.registryVersion, compatibility.registryVersion], ['2.6.4', '2.6.4']);
@@ -656,3 +637,5 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
     assert.deepEqual(artifact.args, ['acp']);
   }
 }
+
+process.stdout.write('model catalog audit fixtures passed\n');

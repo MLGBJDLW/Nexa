@@ -357,6 +357,22 @@ impl ActivityRuntime {
         self.inner.events.subscribe()
     }
 
+    /// Wait for cancellation or another terminal transition without polling
+    /// the journal or cloning unrelated activity output.
+    pub async fn wait_for_terminal_state(&self, activity_id: &str) -> Option<ActivityState> {
+        loop {
+            let changed = self.inner.notify.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let state = self.entries().get(activity_id)?.record.state;
+            if state.is_terminal() {
+                // Preserve the normal verification boundary for recovered records.
+                return self.get(activity_id).map(|record| record.state);
+            }
+            changed.await;
+        }
+    }
+
     pub async fn observe(
         &self,
         activity_id: &str,

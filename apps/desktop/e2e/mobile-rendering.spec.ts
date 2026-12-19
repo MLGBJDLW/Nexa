@@ -496,6 +496,9 @@ test('phone draft attachments are independent of the menu and stay editable afte
   const files = page.getByTestId('remote-draft-files');
   const plus = page.locator('.native-plus');
   await input.fill('Please review');
+  // The lazy editor replaces the initial textarea. Dispatch to the mounted
+  // editor so the synthetic clipboard event reaches the form's paste handler.
+  await expect(input).toHaveAttribute('contenteditable', 'true');
   await input.evaluate(node => {
     const clipboardData = new DataTransfer();
     clipboardData.items.add(new File(['A'], 'draft.txt', {type:'text/plain'}));

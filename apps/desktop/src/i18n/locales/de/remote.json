@@ -1,4 +1,6 @@
 {
+  "retrySavedAnswers": "Mit gespeicherten Antworten erneut versuchen",
+  "retrySavedOnComputer": "Öffnen Sie diesen Chat auf dem gekoppelten Computer, um es mit Ihren gespeicherten Antworten erneut zu versuchen.",
   "meetingPrompt": "Anweisungen für die Zusammenfassung",
   "duplexUpdateComputer": "Aktualisieren Sie Nexa auf dem gekoppelten Computer, um ein Standardmodell für Sprachchats auf diesem Smartphone auszuwählen. Stellen Sie danach die Verbindung erneut her.",
   "duplexSetupOnComputer": "Öffne auf dem gekoppelten Computer {settingsPath} und wähle das Standardmodell für Sprachunterhaltungen. Versuche es dann auf diesem Telefon erneut.",

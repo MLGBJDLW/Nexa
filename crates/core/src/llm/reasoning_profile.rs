@@ -966,14 +966,16 @@ pub fn resolve_reasoning_profile(
     if is_minimax_public_endpoint(provider, base_url)
         && (model.starts_with("minimax-m") || model == "deepseek-flash")
     {
-        if matches!(
-            model.as_str(),
-            "deepseek-flash"
-                | "minimax-m4"
-                | "minimax-m4-highspeed"
-                | "minimax-m3.1-flash"
-                | "minimax-m3.1-flash-preview"
-        ) {
+        let m4 = super::provider_boundary::is_minimax_m4_model(&model);
+        if key.endpoint_id == "minimax-us" && !m4 {
+            return ReasoningProfile::unsupported(key);
+        }
+        if m4
+            || matches!(
+                model.as_str(),
+                "deepseek-flash" | "minimax-m3.1-flash" | "minimax-m3.1-flash-preview"
+            )
+        {
             let mut value = profile(
                 key,
                 "minimax-m31-reasoning-v1",
@@ -995,11 +997,13 @@ pub fn resolve_reasoning_profile(
             value.preserve_reasoning_history = true;
             value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;
             value.use_max_completion_tokens = true;
+            // MiniMax fixes temperature at one. Its hosted DeepSeek route
+            // accepts a user temperature only with thinking explicitly off.
+            value.omit_temperature_when_reasoning = true;
             if model == "deepseek-flash" {
                 value.mode_control = ThinkingModeControl::ThinkingType;
                 value.default_enabled = Some(true);
                 value.default_effort = Some(ReasoningEffort::High);
-                value.omit_temperature_when_reasoning = true;
             }
             // The API requires the separate reasoning_content field on tool turns.
             return value;
@@ -1262,7 +1266,9 @@ pub fn resolve_reasoning_profile(
                 ),
                 ReasoningBudgetField::None,
             ),
-            "magistral-medium-2509" | "deepseek-v4-1-flash-1017" => profile(
+            // Mistral advertises reasoning output on GLM 5.4, but only
+            // documents explicit GLM effort controls for the 5.3 routes.
+            "magistral-medium-2509" | "deepseek-v4-1-flash-1017" | "zai-glm-5-4" => profile(
                 key,
                 "mistral-native-reasoning-v1",
                 ThinkingModeControl::AlwaysOn,
@@ -1611,7 +1617,8 @@ pub fn resolve_reasoning_profile(
         if token_plan
             && matches!(
                 model.as_str(),
-                "glm-5.3"
+                "glm-5.4"
+                    | "glm-5.3"
                     | "glm-5.2"
                     | "deepseek-v4.1-flash"
                     | "deepseek-v4.1-flash-1017"
@@ -1621,7 +1628,7 @@ pub fn resolve_reasoning_profile(
                     | "deepseek-v4-flash-0731"
             )
         {
-            let mandatory = model == "glm-5.3";
+            let mandatory = matches!(model.as_str(), "glm-5.4" | "glm-5.3");
             let efforts = if matches!(model.as_str(), "deepseek-v4-pro" | "glm-5.2") {
                 vec![ReasoningEffort::High, ReasoningEffort::Max]
             } else {
@@ -1643,11 +1650,11 @@ pub fn resolve_reasoning_profile(
                 ReasoningEffortMapping::Exact,
                 (
                     &efforts,
-                    Some(if mandatory {
-                        ReasoningEffort::Max
-                    } else {
-                        ReasoningEffort::High
-                    }),
+                    match model.as_str() {
+                        "glm-5.4" => None,
+                        "glm-5.3" => Some(ReasoningEffort::Max),
+                        _ => Some(ReasoningEffort::High),
+                    },
                 ),
                 ReasoningBudgetField::None,
             );
@@ -1800,20 +1807,23 @@ pub fn resolve_reasoning_profile(
             return value;
         }
 
-        if (matches!(model.as_str(), "zhipu/glm-5.3" | "zhipu/glm-5.4") && beijing_payg)
-            || (model == "glm-5.3" && qwen_payg)
+        let hosted_glm =
+            qwen_payg && matches!(model.as_str(), "glm-5.4" | "glm-5.3" | "glm-5.3-prime");
+        if hosted_glm
+            || (matches!(model.as_str(), "zhipu/glm-5.3" | "zhipu/glm-5.4") && beijing_payg)
         {
-            let hosted = model == "glm-5.3";
             let mut value = profile(
                 key,
-                if hosted {
+                if model == "glm-5.4" {
+                    "alibaba-hosted-glm54-v1"
+                } else if hosted_glm {
                     "alibaba-hosted-glm53-v1"
                 } else if model == "zhipu/glm-5.4" {
                     "alibaba-zhipu-glm54-v1"
                 } else {
                     "alibaba-zhipu-glm53-v1"
                 },
-                if hosted {
+                if hosted_glm {
                     ThinkingModeControl::AlwaysOnEnableThinking
                 } else {
                     ThinkingModeControl::AlwaysOnThinkingType
@@ -1826,11 +1836,12 @@ pub fn resolve_reasoning_profile(
                         ReasoningEffort::High,
                         ReasoningEffort::Max,
                     ],
-                    Some(ReasoningEffort::Max),
+                    (model != "glm-5.4").then_some(ReasoningEffort::Max),
                 ),
                 ReasoningBudgetField::None,
             );
             value.preserve_reasoning_history = true;
+            value.send_clear_thinking = hosted_glm;
             value.omit_temperature_when_reasoning = model != "zhipu/glm-5.4";
             return value;
         }
@@ -1948,8 +1959,13 @@ pub fn resolve_reasoning_profile(
             return value;
         }
 
-        if qwen_payg && matches!(model.as_str(), "kimi-k3" | "kimi-k3.1-pro") {
-            let efforts: &[_] = if model == "kimi-k3.1-pro" {
+        if qwen_payg
+            && matches!(
+                model.as_str(),
+                "kimi-k3" | "kimi-k3.1-pro" | "kimi-k3.1-pro-prime"
+            )
+        {
+            let efforts: &[_] = if model != "kimi-k3" {
                 &[
                     ReasoningEffort::Low,
                     ReasoningEffort::Medium,
@@ -2475,6 +2491,15 @@ mod tests {
             "MiniMax-M3",
         );
         assert_eq!(minimax.mode_control, ThinkingModeControl::AdaptiveThinking);
+        for model in ["MiniMax-M3", "DeepSeek-Flash", "MiniMax-M4:free"] {
+            let unsupported = resolve_reasoning_profile(
+                ProviderType::OpenAi,
+                Some("https://api-us.minimax.io/v1"),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            );
+            assert_eq!(unsupported.mode_control, ThinkingModeControl::Unsupported);
+        }
         assert_eq!(
             minimax.reasoning_history_encoding,
             ReasoningHistoryEncoding::ThinkTags

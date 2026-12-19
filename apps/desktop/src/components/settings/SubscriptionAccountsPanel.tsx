@@ -81,7 +81,10 @@ async function openTrustedUrl(url: string | null): Promise<void> {
   await open(parsed.toString());
 }
 
-export function SubscriptionAccountsPanel({ runtime }: { runtime: 'copilot' | 'codex' }) {
+export function SubscriptionAccountsPanel({ runtime, onAccountRead }: {
+  runtime: 'copilot' | 'codex';
+  onAccountRead: (signedIn: boolean) => void;
+}) {
   const { t, locale } = useTranslation();
   const [snapshot, setSnapshot] = useState<CodexAccountSnapshot | null>(null);
   const [copilotSnapshot, setCopilotSnapshot] = useState<CopilotAccountSnapshot | null>(null);
@@ -94,6 +97,12 @@ export function SubscriptionAccountsPanel({ runtime }: { runtime: 'copilot' | 'c
   const codexRefreshRevision = useRef(0);
   const copilotActionRevision = useRef(0);
   const copilotRefreshRevision = useRef(0);
+
+  useEffect(() => {
+    onAccountRead(runtime === 'codex'
+      ? snapshot?.account?.accountType === 'chatgpt' && !snapshot.pendingLogin
+      : Boolean(copilotSnapshot?.authenticated && !copilotSnapshot.loginPending));
+  }, [runtime, snapshot, copilotSnapshot, onAccountRead]);
 
   const refresh = useCallback(async (foreground = false) => {
     const actionRevision = codexActionRevision.current;

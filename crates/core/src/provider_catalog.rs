@@ -349,11 +349,15 @@ fn preset_index(presets: &'static [ProviderPreset]) -> &'static PresetIndex {
         for (index, preset) in presets.iter().enumerate() {
             let endpoint = normalize_base_url(Some(&preset.base_url));
             exact.insert((preset.provider.clone(), endpoint.clone()), index);
-            if preset.id == "moonshot" {
-                exact.insert(
-                    (preset.provider.clone(), "https://api.moonshot.cn/v1".into()),
-                    index,
-                );
+            // A documented host alias shares preset metadata only. Credential
+            // lookup and the outbound request keep the configured URL.
+            let alias = match preset.id.as_str() {
+                "moonshot" => Some("https://api.moonshot.cn/v1"),
+                "xai" => Some("https://api.grok.com/v1"),
+                _ => None,
+            };
+            if let Some(alias) = alias {
+                exact.insert((preset.provider.clone(), alias.into()), index);
             }
             by_id.insert(preset.id.clone(), index);
             providers

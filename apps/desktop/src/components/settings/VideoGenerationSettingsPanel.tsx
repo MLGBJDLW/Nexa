@@ -56,7 +56,14 @@ export function VideoGenerationSettingsPanel() {
   const presets = settings?.presets ?? [];
   const providers = [...new Set(presets.map(p => p.providerId))];
   const models = presets.filter(p => p.providerId === provider).flatMap(p => p.models);
-  const chosen = models.find(m => m.modelId === model)?.modelId ?? models[0]?.modelId ?? '';
+  const connections = settings?.connections.filter(c => c.providerId === provider) ?? [];
+  // Only a new route has no selection. A missing saved ID must stay visible
+  // until the user explicitly changes it, including a revoked account.
+  const chosen = model || models[0]?.modelId || '';
+  const missingProvider = !providers.includes(provider);
+  const missingModel = !models.some(m => m.modelId === chosen);
+  const missingConnection = Boolean(connection && !connections.some(c => c.id === connection));
+  const unavailable = missingProvider || missingModel || missingConnection;
   const hasKey = settings?.accounts[provider]?.hasKey;
 
   function chooseProvider(id: string) {
@@ -70,6 +77,7 @@ export function VideoGenerationSettingsPanel() {
   }
 
   async function save() {
+    if (unavailable || saving) return;
     setSaving(true);
     setSaved(false);
     setError('');
@@ -105,6 +113,7 @@ export function VideoGenerationSettingsPanel() {
             <label className="min-w-0 space-y-1 text-xs">
               <span className="inline-flex items-center gap-1.5"><ProviderIcon provider={provider} size="xs"/>{t('settings.provider')}</span>
               <NexaSelect className={settingsSelectClass} value={provider} onChange={e => chooseProvider(e.target.value)}>
+                {missingProvider && <option disabled value={provider}>{provider}</option>}
                 {providers.map(id => <option key={id} value={id}>{providerNames[id] ?? id}</option>)}
               </NexaSelect>
             </label>
@@ -114,6 +123,7 @@ export function VideoGenerationSettingsPanel() {
                 setModel(e.target.value);
                 setSaved(false);
               }}>
+                {missingModel && <option disabled value={chosen}>{chosen || t('settings.selectModel')}</option>}
                 {models.map(m => <option key={m.modelId} value={m.modelId}>{m.displayName}</option>)}
               </NexaSelect>
             </label>
@@ -127,7 +137,8 @@ export function VideoGenerationSettingsPanel() {
               setSaved(false);
             }}>
               <option value="">{t('settings.videoIndependentKey')}</option>
-              {settings.connections.filter(c => c.providerId === provider).map(c => (
+              {missingConnection && <option disabled value={connection}>{t('settings.modelCredentialUnavailable')}</option>}
+              {connections.map(c => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </NexaSelect>
@@ -142,8 +153,9 @@ export function VideoGenerationSettingsPanel() {
               }} />
             </label>
           )}
+          {unavailable && <p role="status" className="text-xs text-warning">{t('settings.videoRouteUnavailable')}</p>}
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" disabled={!chosen} onClick={save}>{t('common.save')}</Button>
+            <Button type="button" size="sm" disabled={unavailable} onClick={save}>{t('common.save')}</Button>
             {!connection && hasKey && !clearKey && (
               <Button type="button" size="sm" variant="ghost" onClick={() => {
                 setKey('');

@@ -731,9 +731,10 @@ impl Tool for NativeBrowserSessionTool {
                     error,
                 );
             }
-            if let Err(error) =
-                self.state
-                    .close_session_as_agent(session_id, context.call_id, &commit_tracker)
+            if let Err(error) = self
+                .state
+                .close_session_as_agent(session_id, context.call_id, &commit_tracker)
+                .await
             {
                 if self
                     .state

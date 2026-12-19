@@ -36,7 +36,6 @@ import { ProjectSwitcher } from './ProjectSwitcher';
 import type { Project } from '../../types/project';
 import * as api from '../../lib/api';
 import { ProjectIcon } from '../../lib/projectIcons';
-import { undoableAction } from '../../lib/undoToast';
 import { formatUserError } from '../../lib/userError';
 import { useAttentionInbox } from '../../lib/useAttentionInbox';
 
@@ -63,7 +62,8 @@ interface ChatSidebarProps {
   onDeleteAll: () => void;
   onSelectArchived: (id: string, messageId?: string | null) => void;
   onArchivedRestored?: (conversation: Conversation) => void;
-  onArchivedDeleted?: (id: string) => void;
+  pendingRemovals: ReadonlySet<string>;
+  onDeleteArchived: (id: string) => void;
   onConversationMoved?: () => void | Promise<void>;
 }
 
@@ -458,7 +458,8 @@ function ChatSidebarComponent({
   onDeleteAll,
   onSelectArchived,
   onArchivedRestored,
-  onArchivedDeleted,
+  pendingRemovals,
+  onDeleteArchived,
   onConversationMoved,
 }: ChatSidebarProps) {
   const { t } = useTranslation();
@@ -534,7 +535,10 @@ function ChatSidebarComponent({
     setSelectMode(false);
     setSelectedIds(new Set());
   }, [activeProjectId]);
-  const [archivedConversations, setArchivedConversations] = useState<Conversation[]>([]);
+  const [archiveRows, setArchivedConversations] = useState<Conversation[]>([]);
+  const archivedConversations = useMemo(() => pendingRemovals.size
+    ? archiveRows.filter(row => !pendingRemovals.has(row.id))
+    : archiveRows, [archiveRows, pendingRemovals]);
   const [archivedLoading, setArchivedLoading] = useState(false);
   const [archivedError, setArchivedError] = useState<string | null>(null);
   const [archivedPendingIds, setArchivedPendingIds] = useState<Set<string>>(new Set());
@@ -567,13 +571,12 @@ function ChatSidebarComponent({
     });
   }, []);
 
+  const selectedRows = useMemo(() => selectedIds.size
+    ? projectFiltered.filter(item => selectedIds.has(item.id)) : [], [selectedIds, projectFiltered]);
+  const allSelected = projectFiltered.length > 0 && selectedRows.length === projectFiltered.length;
   const toggleSelectAll = useCallback(() => {
-    setSelectedIds((prev) =>
-      prev.size === conversations.length
-        ? new Set()
-        : new Set(conversations.map((c) => c.id)),
-    );
-  }, [conversations]);
+    setSelectedIds(allSelected ? new Set() : new Set(projectFiltered.map(item => item.id)));
+  }, [allSelected, projectFiltered]);
 
   useEffect(() => {
     let active = true;
@@ -635,7 +638,8 @@ function ChatSidebarComponent({
     try {
       const archived = await api.listArchivedConversations();
       if (archivedRequestRef.current === requestId) {
-        setArchivedConversations(Array.isArray(archived) ? archived : []);
+        setArchivedConversations(Array.isArray(archived)
+          ? archived.filter(row => !pendingRemovals.has(row.id)) : []);
       }
     } catch (error) {
       if (archivedRequestRef.current === requestId) {
@@ -644,11 +648,11 @@ function ChatSidebarComponent({
         if (foreground) toast.error(message);
       }
     } finally {
-      if (foreground && archivedRequestRef.current === requestId) {
+      if (archivedRequestRef.current === requestId) {
         setArchivedLoading(false);
       }
     }
-  }, [t]);
+  }, [pendingRemovals, t]);
 
   const activeConversationIdentity = useMemo(
     () => conversations.map((conversation) => conversation.id).sort().join('\u0000'),
@@ -701,27 +705,6 @@ function ChatSidebarComponent({
       });
     }
   }, [activeId, archivedPendingIds, onArchivedRestored, onConversationMoved, t]);
-
-  const handleDeleteArchivedConversation = useCallback((conversation: Conversation) => {
-    setArchivedConversations((items) => items.filter((item) => item.id !== conversation.id));
-    const restore = () => setArchivedConversations((items) =>
-      items.some((item) => item.id === conversation.id) ? items : [conversation, ...items],
-    );
-    undoableAction({
-      message: t('chat.conversation.deleted'),
-      undoLabel: t('common.undo'),
-      onUndo: restore,
-      onConfirm: async () => {
-        try {
-          await api.deleteConversation(conversation.id);
-          onArchivedDeleted?.(conversation.id);
-        } catch (error) {
-          restore();
-          toast.error(formatUserError(t('chat.deleteError'), error));
-        }
-      },
-    });
-  }, [onArchivedDeleted, t]);
 
   if (showArchived) {
     return (
@@ -820,7 +803,7 @@ function ChatSidebarComponent({
                   type="button"
                   onClick={(event) => {
                     event.stopPropagation();
-                    handleDeleteArchivedConversation(conversation);
+                    onDeleteArchived(conversation.id);
                   }}
                   disabled={archivedPendingIds.has(conversation.id)}
                   className="rounded p-1 text-text-tertiary transition-colors hover:bg-danger/10 hover:text-danger"
@@ -985,12 +968,12 @@ function ChatSidebarComponent({
         <div className="shrink-0 border-t border-border px-3 py-2 bg-surface-1 flex items-center gap-2">
           <input
             type="checkbox"
-            checked={conversations.length > 0 && selectedIds.size === conversations.length}
+            checked={allSelected}
             onChange={toggleSelectAll}
             className="h-3.5 w-3.5 rounded border-border text-accent accent-accent cursor-pointer"
           />
           <span className="flex-1 text-[10px] text-text-secondary truncate">
-            {t('chat.selectedCount', { count: selectedIds.size })}
+            {t('chat.selectedCount', { count: selectedRows.length })}
           </span>
           <button
             onClick={exitSelectMode}
@@ -1000,9 +983,9 @@ function ChatSidebarComponent({
             {t('chat.exitSelectMode')}
           </button>
           <button
-            disabled={selectedIds.size === 0}
+            disabled={selectedRows.length === 0}
             onClick={() => {
-              onDeleteBatch([...selectedIds]);
+              onDeleteBatch(selectedRows.map(item => item.id));
               exitSelectMode();
             }}
             className="px-2 py-1 text-[10px] rounded-md bg-danger text-white hover:bg-danger/80

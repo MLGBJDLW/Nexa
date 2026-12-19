@@ -1,4 +1,5 @@
 {
+  "previewClosed": "The browser preview was closed.",
   "title": "Browser Workspace",
   "resize": "Resize Browser Workspace",
   "openFailed": "Could not open Browser Workspace",

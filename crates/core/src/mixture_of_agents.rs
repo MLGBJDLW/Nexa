@@ -649,6 +649,22 @@ impl LlmProvider for MoaProvider {
         self.aggregator.model_catalog_snapshot().await
     }
 
+    async fn model_preflight(
+        &self,
+        model: &str,
+        include_limits: bool,
+    ) -> Result<crate::llm::ModelPreflight, CoreError> {
+        if model != self.preset.aggregator_model {
+            return Ok(Default::default());
+        }
+        self.aggregator.model_preflight(model, include_limits).await
+    }
+
+    fn permits_client_tools(&self, _model: &str) -> bool {
+        self.aggregator
+            .permits_client_tools(&self.preset.aggregator_model)
+    }
+
     async fn model_limits(
         &self,
         model: &str,

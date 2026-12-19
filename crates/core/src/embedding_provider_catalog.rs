@@ -45,6 +45,8 @@ pub struct EmbeddingModelPreset {
     pub id: String,
     #[serde(default)]
     pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
     pub name: String,
     pub dimensions: usize,
     pub supports_dimension_override: bool,
@@ -73,14 +75,30 @@ pub fn load_embedding_provider_presets() -> Result<Vec<EmbeddingProviderPreset>,
     serde_json::from_str(EMBEDDING_PROVIDER_PRESETS_JSON)
 }
 
+impl EmbeddingProviderPreset {
+    pub(crate) fn find_model(&self, model: &str) -> Option<&EmbeddingModelPreset> {
+        let id = model.trim();
+        self.models.iter().find(|candidate| {
+            candidate.id == id || candidate.aliases.iter().any(|alias| alias == id)
+        })
+    }
+}
+
+impl EmbeddingModelPreset {
+    pub(crate) fn ensure_available(&self) -> Result<(), crate::error::CoreError> {
+        if self.status.as_deref() == Some("removed") {
+            return Err(crate::error::CoreError::InvalidInput(format!(
+                "Embedding model '{}' has been retired. Choose a different model in Settings and rebuild the index.",
+                self.id
+            )));
+        }
+        Ok(())
+    }
+}
+
 pub fn find_embedding_model(base_url: &str, model: &str) -> Option<EmbeddingModelPreset> {
     find_embedding_provider(base_url)?
-        .models
-        .iter()
-        .find(|candidate| {
-            candidate.id == model.trim()
-                || candidate.aliases.iter().any(|alias| alias == model.trim())
-        })
+        .find_model(model)
         .cloned()
 }
 
@@ -92,7 +110,7 @@ pub fn find_embedding_provider(base_url: &str) -> Option<&'static EmbeddingProvi
         .get_or_init(|| load_embedding_provider_presets().expect("embedded catalog must be valid"))
         .iter()
         .find(|preset| {
-            normalize_base_url(&preset.base_url) == normalized
+            preset.base_url == normalized
                 || (region.is_some() && preset.workspace_region.as_deref() == region)
         })
 }
@@ -113,6 +131,9 @@ mod tests {
     fn shared_catalog_is_valid_and_has_recommended_models() {
         let presets = load_embedding_provider_presets().expect("valid embedding provider catalog");
         assert!(presets.len() >= 5);
+        for preset in &presets {
+            assert_eq!(preset.base_url, normalize_base_url(&preset.base_url));
+        }
         for preset in presets.iter().filter(|preset| !preset.models.is_empty()) {
             assert!(preset.models.iter().any(|model| model.recommended));
         }

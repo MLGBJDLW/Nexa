@@ -258,6 +258,7 @@ impl Wire {
         matches!(self.child.try_wait(), Ok(None)) && !self.messages.is_closed()
     }
 
+    #[cfg(test)]
     pub(super) fn start(
         preset: &ExternalAgentPreset,
         launch: &ExternalAgentLaunch,
@@ -324,8 +325,9 @@ impl Wire {
 
     pub(super) async fn write(&mut self, message: Value) -> Result<()> {
         let mut bytes = serde_json::to_vec(&message).map_err(error)?;
+        drop(message);
         if bytes.len() > MAX_FRAME {
-            return Err(error("ACP request too large"));
+            return Err(error("The encoded ACP request exceeds 8 MiB. Use a workspace file for long input or send fewer images at once."));
         }
         bytes.push(b'\n');
         super::super::write_runtime_message(&mut self.stdin, &bytes, RPC_TIMEOUT, "ACP").await
@@ -334,8 +336,11 @@ impl Wire {
     pub(super) async fn send(&mut self, method: &str, params: Value) -> Result<u64> {
         let id = self.next_id;
         self.next_id += 1;
-        self.write(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-            .await?;
+        // Move large prompt and image blocks into the envelope. json!(params)
+        // would recursively copy every string before encoding it again.
+        let mut frame = json!({"jsonrpc":"2.0","id":id,"method":method});
+        frame["params"] = params;
+        self.write(frame).await?;
         Ok(id)
     }
 

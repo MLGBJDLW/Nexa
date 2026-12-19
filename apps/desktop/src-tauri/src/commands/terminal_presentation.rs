@@ -2,8 +2,10 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::io::Read;
+use std::sync::{LazyLock, Mutex};
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalAppearance {
     pub source: Option<String>,
@@ -15,6 +17,18 @@ pub struct TerminalAppearance {
 }
 
 pub fn read_appearance(shell: &str, light: bool) -> TerminalAppearance {
+    const MAX_SETTINGS_BYTES: u64 = 2 * 1024 * 1024;
+    // Retain only the rendered profile, never command lines or environment
+    // variables from the user's terminal settings.
+    struct CachedAppearance {
+        path: std::path::PathBuf,
+        modified: std::time::SystemTime,
+        length: u64,
+        shell: String,
+        light: bool,
+        appearance: TerminalAppearance,
+    }
+    static CACHE: Mutex<Option<CachedAppearance>> = Mutex::new(None);
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return TerminalAppearance::default();
     };
@@ -25,16 +39,50 @@ pub fn read_appearance(shell: &str, light: bool) -> TerminalAppearance {
         "Packages/Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe/LocalState/settings.json",
     ] {
         let path = local.join(relative);
-        if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() <= 2 * 1024 * 1024) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(metadata) = std::fs::metadata(&path) else {
             continue;
         };
+        if !metadata.is_file() || metadata.len() > MAX_SETTINGS_BYTES {
+            continue;
+        }
+        let modified = metadata.modified().ok();
+        if let Some(cached) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if cached.path == path
+                && Some(cached.modified) == modified
+                && cached.length == metadata.len()
+                && cached.shell == shell
+                && cached.light == light
+            {
+                return cached.appearance.clone();
+            }
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut text = String::with_capacity(metadata.len() as usize);
+        if file
+            .take(MAX_SETTINGS_BYTES + 1)
+            .read_to_string(&mut text)
+            .is_err()
+            || text.len() as u64 > MAX_SETTINGS_BYTES
+        {
+            continue;
+        }
         let Ok(settings) = json5::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
             continue;
         };
-        return appearance_from_settings(&settings, shell, light);
+        let appearance = appearance_from_settings(&settings, shell, light);
+        if let Some(modified) = modified {
+            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedAppearance {
+                path,
+                modified,
+                length: metadata.len(),
+                shell: shell.to_string(),
+                light,
+                appearance: appearance.clone(),
+            });
+        }
+        return appearance;
     }
     TerminalAppearance::default()
 }
@@ -110,11 +158,13 @@ pub fn appearance_from_settings(settings: &Value, shell: &str, light: bool) -> T
         .as_str()
         .or_else(|| effective["colorScheme"][if light { "light" } else { "dark" }].as_str())
         .unwrap_or("Campbell");
-    let builtins: Value = serde_json::from_str(
-        include_str!("terminal_color_schemes.json").trim_start_matches('\u{feff}'),
-    )
-    .unwrap_or_default();
-    let mut colors = builtins["schemes"]
+    static BUILTINS: LazyLock<Value> = LazyLock::new(|| {
+        serde_json::from_str(
+            include_str!("terminal_color_schemes.json").trim_start_matches('\u{feff}'),
+        )
+        .unwrap_or_default()
+    });
+    let mut colors = BUILTINS["schemes"]
         .as_array()
         .and_then(|schemes| schemes.iter().find(|scheme| scheme["name"] == scheme_name))
         .cloned()

@@ -242,6 +242,7 @@ pub struct CopilotAccountSnapshot {
     error_code: Option<String>,
     authenticated: bool,
     entitlement_verified: bool,
+    catalog_read: bool,
     auth_type: Option<String>,
     login: Option<String>,
     host: Option<String>,
@@ -259,6 +260,7 @@ impl CopilotAccountSnapshot {
             error_code: Some(error_code.into()),
             authenticated: false,
             entitlement_verified: false,
+            catalog_read: false,
             auth_type: None,
             login: None,
             host: None,
@@ -1018,6 +1020,7 @@ async fn read_copilot_account_snapshot(runtime: CopilotAccountRuntime) -> Copilo
             error_code: None,
             authenticated: false,
             entitlement_verified: false,
+            catalog_read: false,
             auth_type: None,
             login: None,
             host: None,
@@ -1048,6 +1051,7 @@ async fn read_copilot_account_snapshot(runtime: CopilotAccountRuntime) -> Copilo
         let mut models = Vec::new();
         let mut quotas = Vec::new();
         let mut entitlement_verified = false;
+        let mut catalog_read = false;
         let mut error_code = None;
         if auth.is_authenticated {
             // A slow optional catalog must not consume the quota request's
@@ -1066,6 +1070,7 @@ async fn read_copilot_account_snapshot(runtime: CopilotAccountRuntime) -> Copilo
             );
             match catalog {
                 Ok(Ok(catalog)) => {
+                    catalog_read = true;
                     models = copilot_catalog(catalog);
                     entitlement_verified = !models.is_empty();
                     if !entitlement_verified {
@@ -1099,6 +1104,7 @@ async fn read_copilot_account_snapshot(runtime: CopilotAccountRuntime) -> Copilo
             error_code,
             authenticated: auth.is_authenticated,
             entitlement_verified,
+            catalog_read,
             auth_type: auth.auth_type.map(|value| bounded_field(&value, 40)),
             login: auth.login.map(|value| bounded_field(&value, 100)),
             host: auth.host.map(|value| bounded_field(&value, 200)),

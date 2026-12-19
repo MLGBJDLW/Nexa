@@ -4,10 +4,10 @@ use nexa_core::agent_run::{AgentRunEventKind, AgentRunPhase};
 use nexa_core::app_settings::ShellAccessMode;
 use nexa_core::approval::{ApprovalRisk, ToolApprovalMode};
 use nexa_core::conversation::{
-    AgentTaskRun, CollectionContext, CreateConversationInput, ImageAttachment,
+    AgentTaskRun, CollectionContext, ConversationMessage, CreateConversationInput, ImageAttachment,
 };
 use nexa_core::db_executor::DatabaseExecutor;
-use nexa_core::llm::ProviderType;
+use nexa_core::llm::{ProviderType, Role};
 use nexa_core::run_event_outbox::{AgentRunEventDelivery, AgentRunEventOutboxes};
 use nexa_core::runtime::{ActiveAgentTurn, AgentTurnHandle};
 use nexa_core::sources::CreateSourceInput;
@@ -49,6 +49,8 @@ fn recovery_finalization_persists_suspended_artifacts_and_preserves_resumed_runs
         "queued",
         "running",
         "cancelled",
+        "failed",
+        "completed",
     ] {
         let message = ConversationMessage {
             id: format!("recovery-{status}"),
@@ -106,6 +108,17 @@ fn recovery_finalization_persists_suspended_artifacts_and_preserves_resumed_runs
             &outcome,
             &artifacts,
         ));
+        if !matches!(status, "paused" | "awaiting_user_input") {
+            // The reply or stop committed after the old executor's status
+            // read but before it finished building its (large) snapshot.
+            assert!(finalize_suspended_task_artifacts(
+                &db,
+                &run.id,
+                Some("awaiting_user_input"),
+                &outcome,
+                &artifacts,
+            ));
+        }
         let snapshot = db.get_agent_task_run(&run.id).unwrap();
         assert_eq!(snapshot.status, status);
         if matches!(status, "paused" | "awaiting_user_input") {
@@ -644,17 +657,27 @@ async fn stop_fences_execution_and_resolves_approval_before_checkpoint() {
         tokio::time::sleep(Duration::from_millis(25)).await;
         late_side_effect_for_task.store(true, Ordering::SeqCst);
     });
-    let (steering_tx, _steering_rx) = mpsc::unbounded_channel();
+    let (steering_tx, mut steering_rx) = mpsc::unbounded_channel();
     let active_turn = ActiveAgentTurn {
         handle: AgentTurnHandle::running(&conversation.id, &run.id, &turn.id),
         cancel_token: CancellationToken::new(),
         task,
         steering_tx,
+        steering_readiness: nexa_core::runtime::SteeringReadiness::starting(),
         event_outbox: Arc::clone(&outbox),
         orchestrator_run_id: None,
         frontend_paint_recorded: AtomicBool::new(false),
     };
 
+    assert!(active_turn.steer("Not ready").is_err());
+    active_turn.steering_readiness.mark_ready();
+    active_turn.steer("First correction").unwrap();
+    // One instruction is already in the provider's queue, the other is
+    // still in the channel when the executor is dropped.
+    drop(steering_rx.try_recv().unwrap());
+    active_turn.steer("Second correction").unwrap();
+    drop(steering_rx);
+    assert!(active_turn.steer("Already closed").is_err());
     fence_and_checkpoint_desktop_agent_turn(active_turn, &db, &pending_approvals)
         .await
         .expect("create resumable stop");
@@ -664,6 +687,19 @@ async fn stop_fences_execution_and_resolves_approval_before_checkpoint() {
         "executor must be fenced before checkpoint persistence can block"
     );
     assert!(pending_approvals.lock().await.is_empty());
+    let messages = db.get_messages(&conversation.id).unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1].content, "First correction");
+    assert_eq!(messages[2].content, "Second correction");
+    for correction in &messages[1..] {
+        assert_eq!(correction.role, Role::User);
+        let artifact = correction.artifacts.as_ref().unwrap();
+        assert_eq!(artifact["kind"], "steering");
+        assert_eq!(artifact["turnId"], turn.id);
+    }
+    assert!(messages
+        .windows(2)
+        .all(|rows| rows[0].sort_order < rows[1].sort_order));
     let events = db.list_agent_run_events(&run.id).expect("run event ledger");
     let resolved_index = events
         .iter()

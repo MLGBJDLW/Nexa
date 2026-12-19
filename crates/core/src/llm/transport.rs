@@ -26,6 +26,7 @@ struct TransportPoolKey {
     runtime_id: Option<tokio::runtime::Id>,
     endpoint: String,
     transport_profile: HttpTransportMode,
+    follow_redirects: bool,
     connect_timeout_ms: u64,
 }
 
@@ -37,6 +38,9 @@ impl TransportPoolKey {
                 .ok()
                 .map(|handle| handle.id()),
             transport_profile: initial_transport_mode(config.provider_type, &endpoint),
+            // Native Ollama may carry pixels authorized for this endpoint only.
+            // A 307/308 must not replay the request to a different destination.
+            follow_redirects: config.provider_type != ProviderType::Ollama,
             endpoint,
             connect_timeout_ms: config
                 .streaming
@@ -106,6 +110,7 @@ pub(crate) struct HttpTransport {
     initial_mode: HttpTransportMode,
     connect_timeout: Duration,
     direct: bool,
+    follow_redirects: bool,
     current: Mutex<Option<HttpClientGeneration>>,
 }
 
@@ -120,11 +125,13 @@ impl HttpTransport {
         initial_mode: HttpTransportMode,
         connect_timeout: Duration,
         direct: bool,
+        follow_redirects: bool,
     ) -> Result<Self, CoreError> {
         let transport = Self {
             initial_mode,
             connect_timeout,
             direct,
+            follow_redirects,
             current: Mutex::new(None),
         };
         transport.for_request()?;
@@ -133,7 +140,12 @@ impl HttpTransport {
 
     pub(crate) fn for_request(&self) -> Result<Arc<HttpRequestTransport>, CoreError> {
         self.for_proxy_settings(proxy_settings_fingerprint(), || {
-            HttpRequestTransport::new(self.initial_mode, self.connect_timeout, self.direct)
+            HttpRequestTransport::new(
+                self.initial_mode,
+                self.connect_timeout,
+                self.direct,
+                self.follow_redirects,
+            )
         })
     }
 
@@ -187,9 +199,13 @@ impl HttpRequestTransport {
         initial_mode: HttpTransportMode,
         connect_timeout: Duration,
         direct: bool,
+        follow_redirects: bool,
     ) -> Result<Self, CoreError> {
         let builder = || {
-            let builder = base_client_builder(connect_timeout);
+            let mut builder = base_client_builder(connect_timeout);
+            if !follow_redirects {
+                builder = builder.redirect(reqwest::redirect::Policy::none());
+            }
             if direct {
                 builder.no_proxy()
             } else {
@@ -315,6 +331,7 @@ pub(crate) fn shared_http_transport(
         initial_transport_mode(config.provider_type, &key.endpoint),
         config.streaming.connect_timeout(),
         is_loopback_endpoint(&key.endpoint),
+        key.follow_redirects,
     )?);
     pool.entries.insert(
         key,
@@ -341,7 +358,7 @@ pub(crate) fn base_client_builder(connect_timeout: Duration) -> reqwest::ClientB
         .tcp_keepalive(TRANSPORT_TCP_KEEPALIVE)
 }
 
-fn is_loopback_endpoint(endpoint: &str) -> bool {
+pub(super) fn is_loopback_endpoint(endpoint: &str) -> bool {
     reqwest::Url::parse(endpoint).ok().is_some_and(|url| {
         url.host_str().is_some_and(|host| {
             host.eq_ignore_ascii_case("localhost")
@@ -449,6 +466,95 @@ pub(crate) fn describe_http_error(error: &reqwest::Error) -> String {
         .replace_all(&messages.join(": "), "${1}[REDACTED]@")
         .into_owned();
     crate::sensitive_data::sanitize_diagnostic(&scrubbed, None)
+}
+
+/// Never hand partial diagnostics to a parser. A truncated error may look like
+/// plain text even when the original document was a structured request dump.
+pub(crate) async fn read_provider_error_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    if response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|len| len > limit as u64)
+    {
+        return None;
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > limit - body.len() {
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Some(body)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+pub(crate) fn sanitized_error_field(
+    value: &serde_json::Value,
+    paths: &[&str],
+    credential: Option<&str>,
+) -> Option<String> {
+    paths
+        .iter()
+        .filter_map(|path| value.pointer(path)?.as_str())
+        .find(|message| !message.trim().is_empty())
+        .map(|message| crate::sensitive_data::sanitize_diagnostic(message, credential))
+}
+
+pub(super) async fn provider_error_message(
+    response: reqwest::Response,
+    credential: Option<&str>,
+) -> String {
+    let status = response.status();
+    let detail = read_provider_error_body(response, 64 * 1024)
+        .await
+        .and_then(|body| {
+            let text = std::str::from_utf8(&body).ok()?.trim();
+            match serde_json::from_str::<serde_json::Value>(text) {
+                Ok(value) => sanitized_error_field(
+                    &value,
+                    &["/error/message", "/error", "/message", "/detail"],
+                    credential,
+                ),
+                Err(_) if !text.is_empty() && !text.starts_with(['{', '[', '<']) => {
+                    let detail = crate::sensitive_data::sanitize_diagnostic(text, credential);
+                    Some(format!("HTTP {status}: {detail}"))
+                }
+                Err(_) => None,
+            }
+        });
+    detail.unwrap_or_else(|| format!("HTTP {status}"))
+}
+
+pub(super) async fn check_chat_response(
+    response: reqwest::Response,
+    credential: Option<&str>,
+) -> Result<reqwest::Response, CoreError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(CoreError::RateLimited {
+            retry_after_secs: crate::error::retry_after_secs(response.headers()).unwrap_or(60),
+        });
+    }
+    let message = provider_error_message(response, credential).await;
+    if status.is_server_error() {
+        Err(CoreError::ProviderUnavailable {
+            status: status.as_u16(),
+            message,
+        })
+    } else {
+        Err(CoreError::Llm(message))
+    }
 }
 
 /// Share the same retry classification across native and compatible adapters.
@@ -598,6 +704,7 @@ mod tests {
             initial_mode: HttpTransportMode::Adaptive,
             connect_timeout: std::time::Duration::from_secs(3),
             direct: false,
+            follow_redirects: true,
             current: Mutex::new(None),
         };
         let old = owner
@@ -864,5 +971,37 @@ mod tests {
             local.for_request().unwrap().mode(),
             HttpTransportMode::Http1
         );
+    }
+
+    #[tokio::test]
+    async fn ollama_posts_never_replay_to_a_redirect_target_in_a_shared_pool() {
+        use tokio::io::AsyncWriteExt;
+        let source = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", source.local_addr().unwrap());
+        let destination = target.local_addr().unwrap();
+        let other = shared_http_transport(&config(ProviderType::Custom, Some(&url), "")).unwrap();
+        let local = shared_http_transport(&config(ProviderType::Ollama, Some(&url), "")).unwrap();
+        assert!(!Arc::ptr_eq(&local, &other));
+        let server = tokio::spawn(async move {
+            for status in [307, 308] {
+                let (mut socket, _) = source.accept().await.unwrap();
+                crate::llm::test_http::read_body(&mut socket).await.unwrap();
+                let headers = format!("HTTP/1.1 {status} Redirect\r\nLocation: http://{destination}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket.write_all(headers.as_bytes()).await.unwrap();
+            }
+        });
+        let client = local.for_request().unwrap().client();
+        for status in [307, 308] {
+            let post = client
+                .post(format!("{url}/api/chat"))
+                .body("private image")
+                .send();
+            tokio::select! {
+                _ = target.accept() => panic!("Ollama followed a redirect"),
+                response = post => assert_eq!(response.unwrap().status().as_u16(), status),
+            }
+        }
+        server.await.unwrap();
     }
 }

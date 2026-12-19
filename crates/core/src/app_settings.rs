@@ -176,9 +176,12 @@ impl TextToSpeechConfig {
                     .as_deref()
                     .is_some_and(|value| !value.trim().is_empty())
             } else {
-                !self.voice.trim().is_empty()
-                    || crate::tts_provider_catalog::tts_catalog_model(self, &self.model)
-                        .is_some_and(|model| model.voice_optional)
+                let model = crate::tts_provider_catalog::tts_catalog_model(self, &self.model);
+                if self.voice.trim().is_empty() {
+                    model.is_some_and(|model| model.voice_optional)
+                } else {
+                    model.is_none_or(|model| !model.voice_removed(&self.voice))
+                }
             }
     }
 }
@@ -319,6 +322,14 @@ impl SpeechToTextConfig {
     }
 
     pub fn is_configured(&self) -> bool {
+        if matches!(
+            self.api_style.as_str(),
+            "dashscope_asr" | "dashscope_realtime_asr"
+        ) && self.base_url.as_deref().is_some_and(|base| {
+            crate::dashscope_speech::retired_asr_model(base, &self.api_style, &self.model)
+        }) {
+            return false;
+        }
         match self.api_style.as_str() {
             "local_whisper" => true,
             "sherpa_onnx" => {
@@ -1882,8 +1893,17 @@ mod tests {
             ..SpeechToTextConfig::default()
         };
         assert!(dashscope_realtime.is_configured());
-        assert!(SpeechToTextConfig {
+        assert!(!SpeechToTextConfig {
             model: "qwen3-asr-flash-realtime-2026-02-10".into(),
+            ..dashscope_realtime.clone()
+        }
+        .is_configured());
+        assert!(!SpeechToTextConfig {
+            model: "qwen3-asr-flash-2026-02-10".into(),
+            api_style: "dashscope_asr".into(),
+            base_url: Some(
+                "https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1".into()
+            ),
             ..dashscope_realtime.clone()
         }
         .is_configured());

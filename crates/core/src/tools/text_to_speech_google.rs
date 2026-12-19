@@ -13,34 +13,20 @@ pub(super) async fn synthesize(
             "Google speech output uses WAV".into(),
         ));
     }
-    let response = client
+    let request = client
         .post(google_audio::endpoint(&base_url(config)))
         .header("x-goog-api-key", config.api_key.trim())
-        .json(&google_audio::synthesis_request(model, text, voice))
-        .send()
-        .await
-        .map_err(|error| {
-            CoreError::TransientLlm(format!("Google speech request failed: {error}"))
-        })?;
-    let status = response.status();
+        .json(&google_audio::synthesis_request(model, text, voice));
+    let response = speech_http::send(request, "Google Speech", &config.api_key).await?;
     let bytes =
         read_bounded_response(response, "Google Speech", MAX_MINIMAX_RESPONSE_BYTES).await?;
-    if !status.is_success() {
-        return Err(CoreError::Llm(format!(
-            "Google Speech returned {status}: {}",
-            String::from_utf8_lossy(&bytes)
-                .chars()
-                .take(500)
-                .collect::<String>()
-        )));
-    }
-    decode(&serde_json::from_slice(&bytes)?)
+    decode(&serde_json::from_slice(&bytes)?, &config.api_key)
 }
 
-fn decode(value: &Value) -> Result<GeneratedSpeech, CoreError> {
+fn decode(value: &Value, credential: &str) -> Result<GeneratedSpeech, CoreError> {
     let mut wavs = Vec::new();
     let mut total = 0usize;
-    for block in google_audio::output_content(value, "audio")? {
+    for block in google_audio::output_content(value, "audio", credential)? {
         if !matches!(
             block["mime_type"].as_str(),
             Some("audio/wav" | "audio/x-wav")
@@ -130,9 +116,9 @@ mod tests {
         let first = wav(&[1, 2]);
         let block = |bytes: &[u8]| json!({"type":"audio","mime_type":"audio/wav","data":BASE64_STANDARD.encode(bytes)});
         let single = json!({"status":"completed","steps":[{"type":"model_output","content":[block(&first)]}]});
-        assert_eq!(decode(&single).unwrap().bytes, first);
+        assert_eq!(decode(&single, "").unwrap().bytes, first);
         let multiple = json!({"status":"completed","steps":[{"type":"model_output","content":[block(&first)]},{"type":"model_output","content":[block(&wav(&[3]))]}]});
-        let output = decode(&multiple).unwrap();
+        let output = decode(&multiple, "").unwrap();
         let mut reader = hound::WavReader::new(std::io::Cursor::new(output.bytes)).unwrap();
         assert_eq!(
             reader
@@ -141,7 +127,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 2, 3]
         );
-        assert!(decode(&json!({"status":"failed"})).is_err());
-        assert!(decode(&json!({"status":"completed","steps":[{"type":"model_output","content":[block(b"bad")]}]})).is_err());
+        assert!(decode(&json!({"status":"failed"}), "").is_err());
+        assert!(decode(&json!({"status":"completed","steps":[{"type":"model_output","content":[block(b"bad")]}]}), "").is_err());
     }
 }

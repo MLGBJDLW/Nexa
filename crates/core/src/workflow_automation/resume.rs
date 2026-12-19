@@ -83,7 +83,7 @@ impl Database {
         }
         // A phone may continue only the current conversational task. Revalidate
         // the server-issued key's scope atomically with the checkpoint write.
-        if idempotency_key == Self::paired_checkpoint_key(&checkpoint_id)
+        if idempotency_key == Self::phone_checkpoint_key(&checkpoint_id)
             && Self::remote_latest_run_on(&tx, &conversation_id)?.as_deref() != Some(&run_id)
         {
             return Err(CoreError::InvalidInput(

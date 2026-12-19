@@ -1,7 +1,7 @@
 //! Public OpenRouter image discovery. Capabilities belong to the image endpoint,
 //! not to similarly named chat models or direct vendor APIs.
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -10,12 +10,12 @@ use tokio::sync::Mutex;
 use crate::error::CoreError;
 use crate::image_provider_catalog::ImageModelPreset;
 
-type CatalogCache = Option<(Instant, Vec<ImageModelPreset>)>;
+type CatalogCache = Option<(Instant, Arc<[ImageModelPreset]>)>;
 
 pub fn parse_models(value: &Value) -> Vec<ImageModelPreset> {
-    let bundled: HashMap<_, _> = catalog_fallback()
-        .into_iter()
-        .map(|model| (model.id.clone(), model))
+    let bundled: HashMap<_, _> = bundled_models()
+        .iter()
+        .map(|model| (model.id.as_str(), model))
         .collect();
     value["data"].as_array().into_iter().flatten().filter_map(|model| {
         let id = model["id"].as_str()?.trim();
@@ -41,9 +41,9 @@ pub fn parse_models(value: &Value) -> Vec<ImageModelPreset> {
         let image_only = requires_image && model.pointer("/architecture/input_modalities").and_then(Value::as_array)
             .is_some_and(|inputs| inputs.len() == 1 && inputs[0] == "image");
         let known = bundled.get(id);
-        let mut metadata = json!({"source":"official", "productReadiness":"known", "sizeOptions":sizes,
+        let Value::Object(mut metadata) = json!({"source":"official", "productReadiness":"known", "sizeOptions":sizes,
                 "inputModalities":if image_only { vec!["image"] } else if parameters.pointer("/input_references/max").and_then(Value::as_u64).unwrap_or(0) > 0 { vec!["text", "image"] } else { vec!["text"] }, "outputModalities":["image"], "outputFormats":formats, "supportedParameters":parameters,
-                "lastVerifiedAt":chrono::Utc::now().format("%Y-%m-%d").to_string()}).as_object().unwrap().clone();
+                "lastVerifiedAt":chrono::Utc::now().format("%Y-%m-%d").to_string()}) else { return None; };
         if let Some(known) = known {
             for key in ["status", "access", "productReadiness", "deprecationDate", "replacementModelId"] {
                 if let Some(value) = known.metadata.get(key) {
@@ -60,6 +60,12 @@ pub fn parse_models(value: &Value) -> Vec<ImageModelPreset> {
 }
 
 pub async fn discover_models() -> Result<Vec<ImageModelPreset>, CoreError> {
+    Ok(cached_models().await?.to_vec())
+}
+
+/// A tool call needs only one descriptor. Share the cached projection and
+/// reserve the owned list for the desktop catalog transfer.
+pub(crate) async fn cached_models() -> Result<Arc<[ImageModelPreset]>, CoreError> {
     static CACHE: OnceLock<Mutex<CatalogCache>> = OnceLock::new();
     let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().await;
     if let Some((time, models)) = cache.as_ref() {
@@ -92,7 +98,7 @@ pub async fn discover_models() -> Result<Vec<ImageModelPreset>, CoreError> {
     }
     let value: Value =
         serde_json::from_slice(&bytes).map_err(|e| CoreError::Parse(e.to_string()))?;
-    let models = parse_models(&value);
+    let models: Arc<[ImageModelPreset]> = parse_models(&value).into();
     if models.is_empty() {
         return Err(CoreError::Parse(
             "OpenRouter returned no supported image models".into(),
@@ -103,10 +109,14 @@ pub async fn discover_models() -> Result<Vec<ImageModelPreset>, CoreError> {
 }
 
 pub fn catalog_fallback() -> Vec<ImageModelPreset> {
+    bundled_models().to_vec()
+}
+
+pub(crate) fn bundled_models() -> &'static [ImageModelPreset] {
     crate::image_provider_catalog::bundled_image_provider_presets()
         .iter()
         .find(|preset| preset.api_style == "openrouter_images")
-        .map(|preset| preset.models.clone())
+        .map(|preset| preset.models.as_slice())
         .unwrap_or_default()
 }
 
@@ -256,6 +266,13 @@ mod tests {
             models[0].metadata["sizeOptions"].as_array().unwrap().len(),
             2
         );
+        let large = bundled_models()
+            .iter()
+            .find(|row| row.id == "google/gemini-nano-banana-3")
+            .unwrap();
+        let body = generation_body(large, "fixture", Some("1:1|8K"), None, "png").unwrap();
+        assert_eq!(body["resolution"], "8K");
+        assert_eq!(body["aspect_ratio"], "1:1");
     }
 
     #[test]

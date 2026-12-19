@@ -13,7 +13,7 @@ import {
   featureCredential,
   providerCredentialScope,
 } from '../../lib/providerCredentials';
-import { defaultTtsItem, findTtsProviderPreset, TTS_PROVIDER_PRESETS, ttsOutputFormatForModel, ttsOutputFormats, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceForModel, ttsVoiceSupportsModel } from '../../lib/ttsProviderPresets';
+import { defaultTtsItem, findTtsProviderPreset, removedTtsVoiceIds, TTS_PROVIDER_PRESETS, ttsOutputFormatForModel, ttsOutputFormats, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceForModel, ttsVoiceSupportsModel } from '../../lib/ttsProviderPresets';
 import {
   bindTtsVoiceCatalogCredential,
   isTtsVoiceCatalogStale,
@@ -81,6 +81,7 @@ export function TextToSpeechSettingsPanel({
   const [voiceSearch, setVoiceSearch] = useState('');
   const [voiceCatalogLoading, setVoiceCatalogLoading] = useState(false);
   const [voiceCatalogError, setVoiceCatalogError] = useState<string | null>(null);
+  const voiceRequestSequence = useRef(0);
   const [previewText, setPreviewText] = useState('Hello from Nexa.');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
@@ -116,30 +117,32 @@ export function TextToSpeechSettingsPanel({
   const previewIdentity = JSON.stringify([previewText, materializedConfig]);
   const previewIdentityRef = useRef(previewIdentity);
   previewIdentityRef.current = previewIdentity;
-  const [voiceCatalog, setVoiceCatalog] = useState<TtsVoiceCatalogSnapshot | null>(() =>
-    loadTtsVoiceCatalog(materializedConfig),
-  );
+  const [voiceCatalog, setVoiceCatalog] = useState<TtsVoiceCatalogSnapshot | null>(null);
   const configured = scopeActive && isTextToSpeechConfigured(materializedConfig);
   const matchingVoiceCatalog = voiceCatalog && ttsVoiceCatalogMatches(voiceCatalog, materializedConfig)
     ? voiceCatalog
     : null;
   const catalogVoices = matchingVoiceCatalog?.voices ?? activePreset.voices;
+  const removedVoices = removedTtsVoiceIds(config);
+  const voiceRemoved = removedVoices?.includes(config.voice.trim());
   const filteredVoices = useMemo(() => {
     const query = voiceSearch.trim().toLowerCase();
     return catalogVoices.filter((voice) => {
-      if (!ttsVoiceSupportsModel(voice, config.model)) return false;
+      if (!ttsVoiceSupportsModel(voice, config.model, removedVoices)) return false;
       if (!query) return true;
       return [voice.id, voice.name, voice.description, ...(voice.languages ?? [])]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(query));
     });
-  }, [catalogVoices, config.model, voiceSearch]);
+  }, [catalogVoices, config.model, removedVoices, voiceSearch]);
 
   useEffect(() => {
-    setVoiceCatalog(loadTtsVoiceCatalog(materializedConfig));
+    setVoiceCatalog(expanded && !localProvider ? loadTtsVoiceCatalog(materializedConfig) : null);
+    setVoiceCatalogLoading(false);
     setVoiceSearch('');
     setVoiceCatalogError(null);
-  }, [config.apiStyle, config.baseUrl, config.model, config.provider, resolvedApiKey]);
+    return () => { voiceRequestSequence.current += 1; };
+  }, [expanded, localProvider, config.apiStyle, config.baseUrl, config.model, config.provider, config.connectionId, resolvedApiKey]);
 
   useEffect(() => {
     previewRequestSequence.current += 1;
@@ -187,6 +190,7 @@ export function TextToSpeechSettingsPanel({
   };
 
   const refreshVoiceCatalog = async () => {
+    const requestId = ++voiceRequestSequence.current;
     setVoiceCatalogLoading(true);
     setVoiceCatalogError(null);
     try {
@@ -194,12 +198,14 @@ export function TextToSpeechSettingsPanel({
         await refreshTtsVoiceCatalog(materializedConfig),
         materializedConfig,
       );
+      if (requestId !== voiceRequestSequence.current || !ttsVoiceCatalogMatches(snapshot, materializedConfig)) return;
       saveTtsVoiceCatalog(snapshot, materializedConfig);
       setVoiceCatalog(snapshot);
     } catch (error) {
+      if (requestId !== voiceRequestSequence.current) return;
       setVoiceCatalogError(error instanceof Error ? error.message : String(error));
     } finally {
-      setVoiceCatalogLoading(false);
+      if (requestId === voiceRequestSequence.current) setVoiceCatalogLoading(false);
     }
   };
 
@@ -240,10 +246,12 @@ export function TextToSpeechSettingsPanel({
           {!scopeActive
             ? t('settings.speechProviderNotActive')
             : configured
-            ? t('settings.configured')
-            : localProvider
-              ? t('settings.ttsNeedsLocalFiles')
-              : t('settings.needsApiKey')}
+              ? t('settings.configured')
+              : voiceRemoved
+                ? `${t('settings.ttsVoice')} · ${t('settings.modelLifecycleRemoved')}`
+                : localProvider
+                  ? t('settings.ttsNeedsLocalFiles')
+                  : t('settings.needsApiKey')}
         </Badge>
         <Badge variant="default" className="gap-1 text-[10px]">
           {localProvider ? <Laptop size={10} /> : <Cloud size={10} />}
@@ -411,6 +419,9 @@ export function TextToSpeechSettingsPanel({
                 value={config.voice}
                 onChange={(event) => update({ voice: event.target.value })}
               />
+              {voiceRemoved && <p role="status" className="text-xs text-warning">
+                {t('settings.retiredVoiceSelection', { voice: config.voice.trim() })}
+              </p>}
               {matchingVoiceCatalog && (
                 <p className="text-[11px] text-text-tertiary" data-testid="tts-voice-catalog-status">
                   {matchingVoiceCatalog.liveDiscoverySucceeded

@@ -105,7 +105,6 @@ test.beforeEach(async ({ page }) => {
     const listeners = new Map<number, { event: string; handlerId: number }>();
     let callbackSeq = 1;
     let listenerSeq = 1;
-    let stopCount = 0;
     let openFileCount = 0;
     const invokeCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
     const homeState = { pagination: false, completed: false };
@@ -419,8 +418,6 @@ test.beforeEach(async ({ page }) => {
             updatedAt: nowIso,
           };
         case 'agent_stop_cmd':
-          stopCount += 1;
-          (window as unknown as { __taskStopCount: number }).__taskStopCount = stopCount;
           return null;
         case 'open_file_in_default_app':
           openFileCount += 1;
@@ -445,7 +442,6 @@ test.beforeEach(async ({ page }) => {
       },
       convertFileSrc: (filePath: string) => filePath,
     };
-    (window as unknown as { __taskStopCount: number }).__taskStopCount = 0;
     (window as unknown as { __openFileCount: number }).__openFileCount = 0;
     (window as unknown as { __artifactUpdateCount: number }).__artifactUpdateCount = 0;
     (window as unknown as { __taskCenterInvokeCalls: Array<{ cmd: string; args: Record<string, unknown> }> }).__taskCenterInvokeCalls = invokeCalls;
@@ -497,12 +493,33 @@ test('task center manages runs, graph, project memory, artifacts, and risk map',
   await expect(page.getByRole('heading', { name: 'Prepare board brief' })).toBeVisible();
   const workflow = page.getByTestId('workflow-run-inspector');
   await expect(workflow).toContainText('No successful test receipt yet.');
+  const listReads = await page.evaluate(() => (window as any).__taskCenterInvokeCalls
+    .filter((call: { cmd: string }) => call.cmd === 'list_agent_task_run_summaries_cmd').length);
+  expect(listReads).toBe(initialCalls.filter(cmd => cmd === 'list_agent_task_run_summaries_cmd').length);
   await expect(workflow).toContainText('Required for completion');
   await workflow.getByRole('button', { name: /Review source evidence/ }).click();
   await expect(workflow).toContainText('Evidence collected');
   await workflow.screenshot({ path: testInfo.outputPath('workflow-run-timeline.png') });
-  await page.getByRole('button', { name: 'Execution Graph' }).click();
+  await page.evaluate(() => {
+    const state = window as any;
+    const original = state.__TAURI_INTERNALS__.invoke;
+    const gate = new Promise<void>(resolve => { state.__releaseGraph = resolve; });
+    state.__TAURI_INTERNALS__.invoke = async (cmd: string, args: unknown) => {
+      const result = await original(cmd, args);
+      if (cmd === 'get_agent_execution_graph_cmd') await gate;
+      return result;
+    };
+  });
+  await page.getByRole('button', { name: 'Execution Graph' }).dblclick();
+  await page.evaluate(async () => {
+    window.dispatchEvent(new CustomEvent('nexa-developer-mode-change', { detail: true }));
+    await new Promise(requestAnimationFrame);
+    (window as any).__releaseGraph();
+    window.dispatchEvent(new CustomEvent('nexa-developer-mode-change', { detail: false }));
+  });
   await expect(page.locator('body')).toContainText('Collect evidence');
+  expect(await page.evaluate(() => (window as any).__taskCenterInvokeCalls
+    .filter((call: { cmd: string }) => call.cmd === 'get_agent_execution_graph_cmd').length)).toBe(1);
   await expect(page.locator('body')).toContainText('Check citations');
   await expect(page.locator('body')).toContainText('Challenge assumptions');
   await page.getByRole('button', { name: 'Artifacts' }).click();
@@ -559,11 +576,11 @@ test('task center manages runs, graph, project memory, artifacts, and risk map',
   await expect(page.getByText('Evidence audit: passed', { exact: true })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Cancel task' }).click();
-  await page.waitForFunction(
-    () => (window as unknown as { __taskStopCount?: number }).__taskStopCount === 1,
-    undefined,
-    { timeout: 5000 },
-  );
+  await expect.poll(() => page.evaluate(() => (window as any).__taskCenterInvokeCalls
+    .filter((call: {cmd: string}) => call.cmd === 'agent_stop_cmd')
+    .map((call: {args: unknown}) => call.args))).toEqual([
+    { conversationId: 'conv-live', target: { runId: 'run-live' } },
+  ]);
 });
 
 test('task home groups recent work and continues a task in one click', async ({ page }, testInfo) => {

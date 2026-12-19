@@ -2,8 +2,10 @@
 use super::{project_responses_stream_event, ResponsesAssembler};
 use crate::error::CoreError;
 use crate::llm::{
-    native_search::NativeSearchDialect, next_stream_item_with_idle_timeout,
-    streaming::push_sse_chunk, transport, ProviderStreamEvent,
+    native_search::NativeSearchDialect,
+    next_stream_item_with_idle_timeout,
+    streaming::{append_sse_data, push_sse_chunk},
+    transport, ProviderStreamEvent,
 };
 use crate::model_catalog::NativeWebSearchCapability;
 use std::time::Duration;
@@ -11,22 +13,15 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 async fn dispatch_responses_sse_data(
-    data_lines: &mut Vec<String>,
+    data_lines: &mut Option<String>,
     tx: &mpsc::Sender<ProviderStreamEvent>,
     projection: &mut ResponsesAssembler,
     dialect: NativeSearchDialect,
     capability: NativeWebSearchCapability,
     last_progress: &mut Option<Instant>,
 ) -> Result<bool, CoreError> {
-    if data_lines.is_empty() {
+    let Some(payload) = data_lines.take() else {
         return Ok(false);
-    }
-    let payload = if data_lines.len() == 1 {
-        data_lines.pop().unwrap_or_default()
-    } else {
-        let joined = data_lines.join("\n");
-        data_lines.clear();
-        joined
     };
     let data = payload.trim();
     if data == "[DONE]" {
@@ -67,7 +62,7 @@ pub(super) async fn parse_responses_sse_stream(
     mut projection: ResponsesAssembler,
 ) -> Result<(), CoreError> {
     let mut buffer = Vec::new();
-    let mut data_lines = Vec::new();
+    let mut data_lines = None;
 
     // An active step may finish after the provider's 24h cutoff. Keep
     // receiving progress, but never let heartbeats alone sustain a dead job.
@@ -100,6 +95,7 @@ pub(super) async fn parse_responses_sse_stream(
             }
         })?;
         for line in push_sse_chunk(&mut buffer, &chunk) {
+            let line = line?;
             if line.is_empty() {
                 if dispatch_responses_sse_data(
                     &mut data_lines,
@@ -119,7 +115,7 @@ pub(super) async fn parse_responses_sse_stream(
                 .strip_prefix("data: ")
                 .or_else(|| line.strip_prefix("data:"))
             {
-                data_lines.push(data.to_string());
+                append_sse_data(&mut data_lines, data)?;
             }
         }
     }
@@ -130,7 +126,7 @@ pub(super) async fn parse_responses_sse_stream(
             .strip_prefix("data: ")
             .or_else(|| line.strip_prefix("data:"))
         {
-            data_lines.push(data.to_string());
+            append_sse_data(&mut data_lines, data)?;
         }
     }
     if dispatch_responses_sse_data(

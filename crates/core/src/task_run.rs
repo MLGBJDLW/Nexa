@@ -651,11 +651,15 @@ impl<'a> AgentTaskRuntime<'a> {
             "cancelled" => "cancelled",
             _ => "error",
         };
+        // The model driver records interrupted drafts as errors before the
+        // authoritative cancellation is submitted. Converge that projection
+        // here, as restart recovery would, without relabelling a saved answer.
         connection.execute(
             "UPDATE conversation_turns SET status = ?1,
                  assistant_message_id = COALESCE(?2, assistant_message_id),
-                 updated_at = datetime('now'), finished_at = datetime('now')
-             WHERE id = ?3 AND conversation_id = ?4 AND finished_at IS NULL",
+                 updated_at = datetime('now'), finished_at = COALESCE(finished_at, datetime('now'))
+             WHERE id = ?3 AND conversation_id = ?4 AND (finished_at IS NULL OR
+                 (?1 = 'cancelled' AND status = 'error' AND assistant_message_id IS NULL))",
             rusqlite::params![turn_status, assistant_id, turn_id, conversation_id],
         )?;
         Ok(())

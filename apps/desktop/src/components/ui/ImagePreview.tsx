@@ -1,4 +1,4 @@
-import { useImageEditor } from '../chat/ImageEditContext';
+import { fitsImageEditor, useImageEditor } from '../chat/ImageEditContext';
 import { useCallback, useEffect, useRef, useState, type ComponentPropsWithoutRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X, ZoomIn, ZoomOut, RotateCcw, Brush } from 'lucide-react';
@@ -37,6 +37,7 @@ export function ImagePreview({ src, alt = '', className, ...props }: ComponentPr
   // Full-height fitting turns scrolling screenshots into unreadable slivers.
   // Start those at reading width and use the existing vertical scroll area.
   const availableWidth = Math.max(1, viewport.width * 0.94 - 28);
+  const editableSize = fitsImageEditor(size.width, size.height);
   const fittedWidth = size.width && size.height ? Math.min(size.width, availableWidth,
     size.height > size.width * 3 ? availableWidth : Math.max(1, viewport.height * 0.9 - 84) * size.width / size.height) : undefined;
   return <>
@@ -47,7 +48,7 @@ export function ImagePreview({ src, alt = '', className, ...props }: ComponentPr
       aria-label={`${t('preview.preview')}: ${alt || t('chat.generatedImageAlt')}`}
       onClick={event => { event.preventDefault(); event.stopPropagation(); setZoom(1); setOpen(true); }}
     >
-      <img {...props} src={src} alt={alt} className={className} />
+      <img decoding="async" {...props} src={src} alt={alt} className={className} />
     </button>
     {open && createPortal(
       <dialog
@@ -65,9 +66,10 @@ export function ImagePreview({ src, alt = '', className, ...props }: ComponentPr
             <button type="button" className="rounded p-2 hover:bg-surface-3 disabled:opacity-40" aria-label={t('preview.zoomOut')} disabled={zoom <= 0.25} onClick={() => setZoom(value => Math.max(0.25, value / 1.5))}><ZoomOut size={18} /></button>
             <button type="button" className="rounded px-2 py-1 text-xs hover:bg-surface-3" aria-label={t('preview.resetZoom')} onClick={() => setZoom(1)}><RotateCcw size={16} /></button>
             <button type="button" className="rounded p-2 hover:bg-surface-3 disabled:opacity-40" aria-label={t('preview.zoomIn')} disabled={zoom >= 8} onClick={() => setZoom(value => Math.min(8, value * 1.5))}><ZoomIn size={18} /></button>
-            {edit && src && <button type="button" className="flex items-center gap-1.5 rounded-lg border border-accent/30 px-3 py-2 text-xs text-accent hover:bg-accent/10" onClick={() => { close(); edit({ src, name: alt }); }}><Brush size={16} />{t('chat.imageEditTitle')}</button>}
+            {edit && src && <button type="button" disabled={!editableSize} className="flex items-center gap-1.5 rounded-lg border border-accent/30 px-3 py-2 text-xs text-accent hover:bg-accent/10 disabled:opacity-50" onClick={() => { close(); edit({ src, name: alt }); }}><Brush size={16} />{t('chat.imageEditTitle')}</button>}
             <button type="button" autoFocus className="rounded p-2 hover:bg-surface-3" aria-label={t('common.close')} onClick={close}><X size={18} /></button>
           </div>
+          {edit && size.width > 0 && !editableSize && <p role="status" className="px-3 text-xs text-text-secondary">{t('chat.imageEditSizeError')}</p>}
           <div className="min-h-0 flex-1 overflow-auto p-3">
             <div className="flex min-h-full min-w-full items-center justify-center" style={{ width: fittedWidth ? fittedWidth * zoom : undefined }}>
               <img src={src} alt={alt} referrerPolicy={props.referrerPolicy} decoding="async" className="block max-w-none object-contain" style={{ width: fittedWidth ? fittedWidth * zoom : undefined, maxHeight: fittedWidth ? undefined : '72vh' }} onLoad={event => setSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />

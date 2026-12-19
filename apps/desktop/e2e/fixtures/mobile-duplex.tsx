@@ -49,6 +49,11 @@ export async function renderMobileDuplex() {
       case 'chat.read': return {conversation:chat,messages:[],beforeOrder:null};
       case 'chat.resume': return {run,events:[],hasMore:false,durableHighWater:0,nextSequence:null};
       case 'chat.canContinue': return verified && input.runId === 'run';
+      case 'interactions.list': return runStatus === 'awaiting_user_input' ? [{
+        interactionId:'question', title:'Choose a day', status:paired ? 'submitted' : 'acknowledged',
+        resumeToken:'token', questions:[{id:'day',question:'Which day?',type:'short'}],
+      }] : [];
+      case 'interactions.respond': actions.push({method,input}); runStatus='running'; return {};
       case 'currentRun': return {run,checkpoint:verified ? {id:'checkpoint'} : null};
       case 'live.connections': return workspace ? [{...account,id:'voice-only',model:'qwen-audio-4.0-realtime-preview',
         nativeProtocols:['qwenAudioLive'],duplexModels:{qwenAudioLive:['qwen-audio-4.0-realtime-preview']},duplexOnly:true,
@@ -64,7 +69,8 @@ export async function renderMobileDuplex() {
       default: return [];
     }
   }
-  const localMethods:Record<string,string> = { connections:'connections.list',list:'chat.list',messages:'chat.read',events:'chat.resume',currentRun:'currentRun',start:'chat.start',stop:'chat.stop' };
+  const localMethods:Record<string,string> = { connections:'connections.list',list:'chat.list',messages:'chat.read',events:'chat.resume',currentRun:'currentRun',start:'chat.start',stop:'chat.stop',
+    interactions:'interactions.list',respondInteraction:'interactions.respond' };
   mockIPC(async (command, raw) => {
     if (command === 'mobile_live_audio') {
       const packet = JSON.parse(JSON.stringify(raw)) as {sessionId?:string;pcm?:string};
@@ -87,7 +93,7 @@ export async function renderMobileDuplex() {
   const presentation = {heading:'Nexa',caption:'',drawerFooter:null,onConfigure:()=>{},onFiles:()=>{}};
   if (paired) {
     const client = new NativeClient({id:'fixture',endpoint:'https://fixture.test',token:'fixture',device:{id:'phone',name:'Phone'},
-      manifest:{serverId,endpoints:[],reconnectGraceSeconds:0,capabilities:['chat-duplex-v1','chat-duplex-default-v1','chat-steering-v1','chat-continue-v1']}});
+      manifest:{serverId,endpoints:[],reconnectGraceSeconds:0,capabilities:['chat-duplex-v1','chat-duplex-default-v1','chat-steering-v1','chat-continue-v1','interaction-retry-v1']}});
     await client.start();
     await emit('mobile:remote',{hostId:'fixture',event:'connection:state',payload:{phase:'connected',endpoint:'https://fixture.test'}});
     createRoot(host).render(<I18nProvider><ComputerChat client={client} presentation={presentation}/></I18nProvider>);

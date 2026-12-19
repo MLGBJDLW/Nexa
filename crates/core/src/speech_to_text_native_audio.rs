@@ -94,23 +94,10 @@ fn endpoint(config: &SpeechToTextConfig) -> String {
     }
 }
 
-fn decode(
-    config: &SpeechToTextConfig,
-    status: reqwest::StatusCode,
-    bytes: &[u8],
-) -> Result<String, CoreError> {
-    if !status.is_success() {
-        return Err(CoreError::Llm(format!(
-            "Speech provider returned {status}: {}",
-            String::from_utf8_lossy(bytes)
-                .chars()
-                .take(500)
-                .collect::<String>()
-        )));
-    }
+fn decode(config: &SpeechToTextConfig, bytes: &[u8]) -> Result<String, CoreError> {
     let value: Value = serde_json::from_slice(bytes)?;
     if config.api_style == "gemini_interactions_asr" {
-        crate::google_audio::transcript(&value)
+        crate::google_audio::transcript(&value, &config.api_key)
     } else {
         value["transcript"]
             .as_str()
@@ -150,12 +137,13 @@ pub(super) async fn transcribe(
             .send()
             .await
     }
-    .map_err(|error| CoreError::Llm(format!("Native speech request failed: {error}")))?;
-    let status = response.status();
+    .map_err(transcription_error("Native speech request"))?;
+    let response =
+        speech_http::check_response(response, "Speech provider", &config.api_key).await?;
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|error| CoreError::Llm(error.to_string()))?;
+        let chunk = chunk.map_err(transcription_error("Native speech response"))?;
         if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
             return Err(CoreError::Parse(
                 "Speech response exceeds its transport envelope".into(),
@@ -163,7 +151,7 @@ pub(super) async fn transcribe(
         }
         bytes.extend_from_slice(&chunk);
     }
-    decode(config, status, &bytes)
+    decode(config, &bytes)
 }
 
 #[cfg(test)]
@@ -319,8 +307,9 @@ pub(super) fn transcribe_blocking(
             )
             .send()
     }
-    .map_err(|error| CoreError::Llm(format!("Native speech request failed: {error}")))?;
-    let status = response.status();
+    .map_err(transcription_error("Native speech request"))?;
+    let response =
+        speech_http::check_blocking_response(response, "Speech provider", &config.api_key)?;
     let mut bytes = Vec::new();
     response
         .take((MAX_RESPONSE_BYTES + 1) as u64)
@@ -330,5 +319,5 @@ pub(super) fn transcribe_blocking(
             "Speech response exceeds its transport envelope".into(),
         ));
     }
-    decode(config, status, &bytes)
+    decode(config, &bytes)
 }

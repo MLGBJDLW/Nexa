@@ -1,54 +1,51 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { getConversationFileChanges, type TurnFileChangeSummary } from './api';
+import type { ToolCallEvent } from './streaming/protocol';
+import { useForegroundRead } from './useForegroundRead';
 
-const inFlight = new Map<string, Promise<TurnFileChangeSummary[]>>();
-function query(conversationId: string, turnIds: string[], key: string) {
-  const pending = inFlight.get(key);
-  if (pending) return pending;
-  const request = getConversationFileChanges(conversationId, turnIds);
-  inFlight.set(key, request);
-  const retire = () => { if (inFlight.get(key) === request) inFlight.delete(key); };
-  void request.then(retire, retire);
-  return request;
+/** Unknown tools can write files. Explicit read-only observations do not
+ * invalidate Git or the file ledger. Delegated work can outlive its tool. */
+export function useWorkspaceToolActivity(calls: ToolCallEvent[]) {
+  return useMemo(() => {
+    let active = false;
+    const completed: string[] = [];
+    for (const call of calls) {
+      const worker = (call.renderKind ?? call.capabilities?.renderKind) === 'subagent';
+      if (!worker && call.capabilities?.readOnly) continue;
+      if (worker || call.status === 'running' || call.status === 'starting') active = true;
+      if (call.status === 'done' || call.status === 'error' || call.status === 'cancelled' || call.status === 'timedOut') {
+        completed.push(call.callId, call.status);
+      }
+    }
+    return { active, revision: JSON.stringify(completed) };
+  }, [calls]);
 }
+
+const EMPTY_SUMMARIES = new Map<string, TurnFileChangeSummary>();
 
 export function useConversationFileChanges(conversationId: string | null | undefined, active: boolean, completedTools: string, turnIds: string[]) {
   const turnKey = JSON.stringify([...new Set(turnIds)].sort());
   const [state, setState] = useState<{ conversationId: string; summaries: Map<string, TurnFileChangeSummary> } | null>(null);
-  const pendingChanges = state?.conversationId === conversationId && [...(state?.summaries.values() ?? [])].some(summary => summary.pending);
-  useEffect(() => {
-    if (!conversationId) return;
-    const selectedTurns = JSON.parse(turnKey) as string[];
-    if (!selectedTurns.length) return;
-    const queryKey = `${conversationId}:${turnKey}`;
-    let disposed = false;
-    let pending = false;
-    const refresh = async () => {
-      if (pending) return;
-      pending = true;
-      try {
-        // A completion-triggered refresh must start after a preceding read;
-        // that read may have captured its snapshot before the final mutation.
-        const preceding = inFlight.get(queryKey);
-        if (preceding) {
-          await preceding.catch(() => {});
-          if (disposed) return;
-        }
-        const values = await query(conversationId, selectedTurns, queryKey);
-        if (!disposed && Array.isArray(values)) setState(previous => {
-          const old = previous?.conversationId === conversationId ? previous.summaries : new Map<string, TurnFileChangeSummary>();
-          const next = new Map(values.map(summary => [summary.turnId, summary]));
-          if (old.size === next.size && values.every(value => old.get(value.turnId)?.revision === value.revision)) return previous;
-          return { conversationId, summaries: next };
-        });
-      } catch (error) { console.warn('Could not refresh recorded file changes', error); }
-      finally { pending = false; }
-    };
-    void refresh();
-    // Child workers can commit files while their parent tool is still running.
-    // Only small summaries are queried; details stay in the native database.
-    const timer = active || pendingChanges ? window.setInterval(() => void refresh(), 2000) : null;
-    return () => { disposed = true; if (timer !== null) window.clearInterval(timer); };
-  }, [conversationId, active, completedTools, pendingChanges, turnKey]);
-  return turnIds.length && state && state.conversationId === conversationId ? state.summaries : new Map<string, TurnFileChangeSummary>();
+  const read = useMemo(() => {
+    if (!conversationId || turnKey === '[]') return null;
+    const ids: string[] = JSON.parse(turnKey);
+    return () => getConversationFileChanges(conversationId, ids);
+  }, [conversationId, turnKey]);
+  useForegroundRead(read, values => {
+    if (!conversationId || !Array.isArray(values)) return;
+    setState(previous => {
+      const old = previous?.conversationId === conversationId ? previous.summaries : null;
+      if (old?.size === values.length && values.every(value => {
+        const prior = old.get(value.turnId);
+        return prior && prior.revision === value.revision && prior.pending === value.pending && prior.partial === value.partial;
+      })) return previous;
+      return { conversationId, summaries: new Map(values.map(value => [value.turnId, value])) };
+    });
+  }, {
+    revision: JSON.stringify([active, completedTools]),
+    event: 'nexa:workspace-changed',
+    pollMs: values => active || values?.some(summary => summary.pending) ? 2000 : null,
+    onError: error => console.warn('Could not refresh recorded file changes', error),
+  });
+  return turnIds.length && state && state.conversationId === conversationId ? state.summaries : EMPTY_SUMMARIES;
 }

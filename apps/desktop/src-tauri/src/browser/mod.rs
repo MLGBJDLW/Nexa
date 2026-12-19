@@ -13,6 +13,8 @@ pub mod state;
 #[cfg(windows)]
 mod system_pointer;
 pub mod webview_host;
+#[cfg(windows)]
+mod windows_profile;
 
 pub use commands::*;
 pub use state::BrowserState;

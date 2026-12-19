@@ -84,6 +84,8 @@ impl DispatchCapacity {
                 | "approve_tool_call_cmd"
                 | "stop_desktop_control_cmd"
                 | "terminal_close_session_cmd"
+                | "browser_close_tab_cmd"
+                | "browser_close_session_cmd"
                 | "browser_stop_cmd"
                 | "browser_acquire_control_cmd"
                 | "cancel_model_download_cmd"
@@ -306,7 +308,16 @@ mod tests {
         let stop = capacity
             .admit("agent_stop_cmd")
             .expect("slow reads must not exclude cancellation");
-        let close = capacity.admit("terminal_close_session_cmd").unwrap();
+        let close = [
+            "terminal_close_session_cmd",
+            "browser_close_tab_cmd",
+            "browser_close_session_cmd",
+        ]
+        .map(|command| {
+            capacity
+                .admit(command)
+                .expect("closing a surface must stay available")
+        });
         let input = capacity
             .admit("terminal_write_session_cmd")
             .expect("slow reads must not reject terminal typing");

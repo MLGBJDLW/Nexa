@@ -25102,7 +25102,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-04",
+        "lastVerifiedAt": "2026-12-19",
         "contextTokens": 1000000,
         "maxOutputTokens": 524288,
         "inputModalities": [
@@ -25134,16 +25134,25 @@
             "defaultEnabled": true
           }
         },
-        "supportsStructuredOutput": false,
+        "supportsStructuredOutput": true,
         "supportedParameters": [
+          "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
+          "logprobs",
           "max_tokens",
+          "presence_penalty",
           "reasoning",
           "reasoning_effort",
+          "repetition_penalty",
           "response_format",
+          "stop",
+          "structured_outputs",
           "temperature",
           "tool_choice",
           "tools",
+          "top_k",
+          "top_logprobs",
           "top_p"
         ]
       },
@@ -26528,7 +26537,10 @@
       {"id":"juice/juice-1","name":"MagicPath: Juice 1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/juice/juice-1/endpoints","contextTokens":32000,"maxOutputTokens":28800,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"supportedParameters":[],"capabilities":{"vision":true}},
       {"id":"nex-agi/nex-ic","name":"Nex AGI: Nex-IC","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"documentationRef":"https://openrouter.ai/api/v1/models/nex-agi/nex-ic/endpoints","contextTokens":262144,"maxOutputTokens":235929,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_logprobs","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}},"lastVerifiedAt":"2026-12-19"},
       {"id":"scaledown/toolcall-fast:free","name":"ScaleDown: Toolcall Fast (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/scaledown/toolcall-fast:free/endpoints","contextTokens":100000,"maxOutputTokens":90000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","tool_choice"]},
-      {"id":"meta/muse-ember-1.1","name":"Meta: Muse Ember 1.1 (paid)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints","contextTokens":1048576,"maxOutputTokens":524288,"inputModalities":["text","image","video","file","audio"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}}
+      {"id":"meta/muse-ember-1.1","name":"Meta: Muse Ember 1.1 (paid)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints","contextTokens":1048576,"maxOutputTokens":524288,"inputModalities":["text","image","video","file","audio"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
+      {"id":"prime-intellect/intellect-4","name":"Prime Intellect: INTELLECT-4","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/prime-intellect/intellect-4/endpoints","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
+      {"id":"prime-intellect/intellect-4:free","name":"Prime Intellect: INTELLECT-4 (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/prime-intellect/intellect-4:free/endpoints","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
+      {"id":"meta/muse-glimmer-1.5","name":"Meta: Muse Glimmer 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-glimmer-1.5/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logit_bias","max_tokens","min_p","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh"],"defaultEffort":"medium","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}}
     ]
   },
   {
@@ -30577,7 +30589,7 @@
     "baseUrl": "https://api.x.ai/v1",
     "requiresApiKey": true,
     "icon": "/provider-icons/xai.svg",
-    "description": "Grok 4.7, Grok 4.6, Grok 4.5, Grok 4.3, Grok Build 0.1",
+    "description": "Grok 4.7, 4.6, 4.5 and 4.3 via the xAI or Grok API host",
     "capabilities": {
       "vision": true
     },
@@ -31766,6 +31778,105 @@
     ]
   },
   {
+    "id": "minimax-us",
+    "name": "MiniMax US",
+    "provider": "open_ai",
+    "baseUrl": "https://api-us.minimax.io/v1",
+    "requiresApiKey": true,
+    "icon": "/provider-icons/minimax.svg",
+    "description": "MiniMax M4 and M4 Highspeed via U.S. partners with a pay-as-you-go key",
+    "capabilities": {
+      "vision": false
+    },
+    "models": [
+      {
+        "id": "MiniMax-M4",
+        "name": "MiniMax M4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-19",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "documentationRef": "https://platform.minimax.io/docs/guides/text-models-matrix",
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "access": "account_enablement",
+        "regions": [
+          "us"
+        ]
+      },
+      {
+        "id": "MiniMax-M4-Highspeed",
+        "name": "MiniMax M4 Highspeed (Pay-as-you-go)",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-19",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "documentationRef": "https://platform.minimax.io/docs/guides/text-models-matrix",
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "access": "account_enablement",
+        "regions": [
+          "us"
+        ]
+      }
+    ],
+    "workspaceRegion": "us"
+  },
+  {
     "id": "mistral",
     "name": "Mistral",
     "provider": "open_ai",
@@ -31818,6 +31929,7 @@
       },
       {"id":"mistral-5-nano","name":"Mistral 5 Nano","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://docs.mistral.ai/models/mistral-5-nano","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"aliases":["mistral-5-0-nano"]},
       {"id":"mistral-5-flash","name":"Mistral 5 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://docs.mistral.ai/models/mistral-5-flash","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"aliases":["mistral-5-0-flash"]},
+      {"id":"zai-glm-5-4","name":"Z.ai GLM 5.4","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"public","releaseDate":"2026-12-02","documentationRef":"https://docs.mistral.ai/models/zai-glm-5-4","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
       {
         "id": "zai-glm-5-3",
         "name": "Z.ai GLM 5.3",
@@ -32480,6 +32592,83 @@
         "productReadiness": "known",
         "lastVerifiedAt": "2026-12-13",
         "documentationRef": "https://ollama.com/library/lfm3-vl",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "muse-glimmer-1.5:latest",
+        "name": "Muse Glimmer 1.5",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-19",
+        "documentationRef": "https://ollama.com/library/muse-glimmer-1.5",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "molmoweb2:latest",
+        "name": "MolmoWeb2",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-19",
+        "documentationRef": "https://ollama.com/library/molmoweb2",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": false,
+        "capabilities": {
+          "vision": true
+        }
+      },
+      {
+        "id": "qwen4:latest",
+        "name": "Qwen 4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-19",
+        "documentationRef": "https://ollama.com/library/qwen4",
         "recommended": false,
         "inputModalities": [
           "text",
@@ -35848,6 +36037,7 @@
           "cn-beijing"
         ]
       },
+      {"id":"glm-5.4","name":"GLM 5.4","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"account_enablement","regions":["cn-beijing"],"releaseDate":"2026-12-04","documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-personal-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false}}}},
       {
         "id": "glm-5.3",
         "name": "glm-5.3",
@@ -36421,6 +36611,7 @@
           "ap-southeast-1"
         ]
       },
+      {"id":"glm-5.4","name":"GLM 5.4","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"account_enablement","regions":["ap-southeast-1"],"releaseDate":"2026-12-04","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false}}}},
       {
         "id": "glm-5.3",
         "name": "glm-5.3",
@@ -37119,6 +37310,12 @@
           }
         }
       },
+      {"id":"glm-5.4","name":"GLM 5.4 (Alibaba-hosted)","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"public","regions":["ap-southeast-1"],"releaseDate":"2026-12-04","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/glm-5-4","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"promptCache":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false}}}},
+      {"id":"glm-5.3-prime","name":"GLM 5.3 Prime (Alibaba-hosted)","status":"active","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/prime-mode","regions":["ap-southeast-1"],"contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"promptCache":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false}}},"access":"account_enablement"},
+      {"id":"kimi-k3.1-pro-prime","name":"Kimi K3.1 Pro Prime (Alibaba Singapore)","status":"active","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/prime-mode","regions":["ap-southeast-1"],"contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"promptCache":true,"reasoning":{"mode":"optional","defaultEnabled":true,"effortLevels":["low","medium","high","max"],"thinkingBudget":{"enabled":false},"defaultEffort":"max"}},"access":"account_enablement"},
+      {"id":"glm-5.2","name":"GLM 5.2 (Alibaba-hosted)","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","regions":["ap-southeast-1"],"documentationRef":"https://help.aliyun.com/zh/model-studio/glm-5-2","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"reasoning":{"mode":"optional","effortLevels":["none","minimal","low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false}},"vision":false,"promptCache":true}},
+      {"id":"glm-5.2-fast-preview","name":"GLM-5.2 Fast Preview","source":"official","status":"preview","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","regions":["ap-southeast-1"],"documentationRef":"https://www.alibabacloud.com/help/en/model-studio/prime-mode","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"reasoning":{"mode":"optional","effortLevels":["none","minimal","low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false}},"vision":false,"promptCache":true},"tagKey":"providers.tagPreview","access":"account_enablement"},
+      {"id":"glm-5.1","name":"GLM 5.1 (Alibaba-hosted)","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","regions":["ap-southeast-1"],"documentationRef":"https://help.aliyun.com/zh/model-studio/glm-5-1","contextTokens":202745,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"reasoning":{"mode":"optional","effortLevels":["none","minimal","low","medium","high","xhigh"],"thinkingBudget":{"enabled":false}},"vision":false,"promptCache":true}},
       {
         "id": "glm-5.3",
         "name": "GLM 5.3 (Alibaba-hosted)",
@@ -38082,7 +38279,25 @@
       },
       {
         "id": "glm-5.2",
-        "name": "GLM-5.2",
+        "name": "GLM 5.2 (Alibaba-hosted)",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-19",
+        "regions": [
+          "cn-beijing"
+        ],
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/glm-5-2",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
         "capabilities": {
           "reasoning": {
             "mode": "optional",
@@ -38098,12 +38313,32 @@
             "thinkingBudget": {
               "enabled": false
             }
-          }
+          },
+          "vision": false,
+          "promptCache": true
         }
       },
       {
         "id": "glm-5.1",
-        "name": "GLM-5.1",
+        "name": "GLM 5.1 (Alibaba-hosted)",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-19",
+        "regions": [
+          "cn-beijing"
+        ],
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/glm-5-1",
+        "contextTokens": 202745,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
         "capabilities": {
           "reasoning": {
             "mode": "optional",
@@ -38118,7 +38353,9 @@
             "thinkingBudget": {
               "enabled": false
             }
-          }
+          },
+          "vision": false,
+          "promptCache": true
         }
       },
       {
@@ -38431,16 +38668,45 @@
       {
         "id": "glm-5.2-fast-preview",
         "name": "GLM-5.2 Fast Preview",
-        "tagKey": "providers.tagPreview",
         "source": "official",
         "status": "preview",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-19",
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-07-31",
-        "modalities": [
+        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/prime-mode",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
           "text"
-        ]
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          },
+          "vision": false,
+          "promptCache": true
+        },
+        "tagKey": "providers.tagPreview",
+        "access": "account_enablement"
       },
       {
         "id": "qwen3.7-max",
@@ -39078,8 +39344,8 @@
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-20",
-        "documentationRef": "https://help.aliyun.com/zh/model-studio/prime-mode",
+        "lastVerifiedAt": "2026-12-19",
+        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/prime-mode",
         "regions": [
           "cn-beijing"
         ],
@@ -39155,6 +39421,8 @@
           }
         }
       },
+      {"id":"glm-5.4","name":"GLM 5.4 (Alibaba-hosted)","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"public","regions":["cn-beijing"],"releaseDate":"2026-12-04","documentationRef":"https://help.aliyun.com/zh/model-studio/glm-5-4","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"promptCache":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false}}}},
+      {"id":"glm-5.3-prime","name":"GLM 5.3 Prime (Alibaba-hosted)","status":"active","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/prime-mode","regions":["cn-beijing"],"contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"promptCache":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false}}},"access":"account_enablement"},
       {
         "id": "glm-5.3",
         "name": "GLM 5.3 (Alibaba-hosted)",
@@ -41337,7 +41605,8 @@
       {"id":"bytedance/doubao-seed-2.2-turbo","name":"ByteDance: Doubao-Seed-2.2-Turbo","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-16","documentationRef":"https://zenmux.ai/bytedance/doubao-seed-2.2-turbo","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","audio","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","top_p","temperature","max_completion_tokens","reasoning","stream","response_format","tool_choice","system","parallel_tool_calls"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["low","high"],"thinkingBudget":{"enabled":false}}}},
       {"id":"bytedance/coze-2.2-turbo","name":"ByteDance: Coze-2.2-Turbo","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-16","documentationRef":"https://zenmux.ai/bytedance/coze-2.2-turbo","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image","video","audio"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","top_p","temperature","max_completion_tokens","reasoning","stream","response_format","tool_choice","system","parallel_tool_calls"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["low","high"],"thinkingBudget":{"enabled":false}}}},
       {"id":"sakana/fugu-max-v2","name":"SakanaAI: Fugu Max v2.0","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-15","documentationRef":"https://zenmux.ai/sakana/fugu-max-v2","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","stream","tools","tool_choice","reasoning","reasoning_effort"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","medium","high"],"thinkingBudget":{"enabled":false}}}},
-      {"id":"meta/muse-ember-1.1","name":"Meta: Muse Ember 1.1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-08","documentationRef":"https://zenmux.ai/meta/muse-ember-1.1","contextTokens":1048576,"maxOutputTokens":524288,"inputModalities":["text","image","file","audio","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["response_format","tools","tool_choice","max_completion_tokens","prompt_cache_key","prompt_cache_retention"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}}
+      {"id":"meta/muse-ember-1.1","name":"Meta: Muse Ember 1.1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-08","documentationRef":"https://zenmux.ai/meta/muse-ember-1.1","contextTokens":1048576,"maxOutputTokens":524288,"inputModalities":["text","image","file","audio","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["response_format","tools","tool_choice","max_completion_tokens","prompt_cache_key","prompt_cache_retention"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
+      {"id":"google/gemini-helium","name":"Google: Gemini Helium","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://zenmux.ai/google/gemini-helium","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["audio","file","image","text","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["temperature","top_p","top_k","max_completion_tokens","stop","logprobs","presence_penalty","frequency_penalty","seed","response_format","tools","web_search_options","tool_choice"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}}
     ]
   },
   {
@@ -45960,6 +46229,7 @@
           "cn-mainland"
         ]
       },
+      {"id":"minimax-m4","name":"MiniMax M4","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"account_enablement","releaseDate":"2026-12-08","regions":["cn-mainland"],"documentationRef":"https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true}},
       {
         "id": "glm-5.3",
         "name": "GLM 5.3",

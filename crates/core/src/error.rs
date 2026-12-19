@@ -2,6 +2,20 @@
 
 use thiserror::Error;
 
+/// HTTP providers may specify Retry-After in seconds or as a UTC date.
+/// Round remaining fractions up so a retry never starts before that date.
+pub(crate) fn retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    value.parse::<u64>().ok().or_else(|| {
+        let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+        Some((date.timestamp() - chrono::Utc::now().timestamp()).max(0) as u64)
+    })
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRecoveryRequirement {

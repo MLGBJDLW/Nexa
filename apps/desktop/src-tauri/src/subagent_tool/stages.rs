@@ -92,23 +92,18 @@ pub(super) async fn prepare_subagent_worker(
             })?,
         )
     };
-    let live_catalog = if let crate::desktop_agent_session::DesktopAgentBackend::Nexa(provider) =
+    let preflight = if let crate::desktop_agent_session::DesktopAgentBackend::Nexa(provider) =
         &provider
     {
         tokio::select! {
             biased;
             _ = worker_cancel_token.cancelled() => return Err(CoreError::Cancelled("Worker initialization cancelled".into())),
-            result = provider.model_catalog_snapshot() => result?,
+            result = provider.model_preflight(config.model.as_deref().unwrap_or_default(), true) => result?,
         }
     } else {
-        None
+        Default::default()
     };
-    let live_model = live_catalog.as_ref().and_then(|catalog| {
-        catalog
-            .descriptors
-            .iter()
-            .find(|model| Some(model.id.as_str()) == config.model.as_deref())
-    });
+    let live_model = preflight.limits.as_ref();
     let catalog_authoritative = live_model.is_some()
         || native_runtime.is_none()
             && config.model.as_deref().is_some_and(|model| {
@@ -126,7 +121,7 @@ pub(super) async fn prepare_subagent_worker(
         || config.model != runtime.base_config.model
         || provider_config.provider_type != runtime.provider_config.provider_type
         || provider_config.base_url != runtime.provider_config.base_url;
-    if changed_route || catalog_authoritative {
+    if changed_route || catalog_authoritative || preflight.native_images.is_some() {
         let selected_image_support = args
             .route
             .agent_config_id
@@ -151,8 +146,8 @@ pub(super) async fn prepare_subagent_worker(
         // Workers instantiate a direct provider, so the selected descriptor
         // applies independently of any fallback plan on the parent or preset.
         config.native_vision = Some(
-            live_model
-                .map(|model| model.capabilities.vision)
+            preflight
+                .native_images
                 .or(selected_image_support)
                 .unwrap_or_else(|| {
                     catalog_authoritative
@@ -168,7 +163,8 @@ pub(super) async fn prepare_subagent_worker(
     if let Some(policy) = &config.native_image_policy {
         config.native_vision = Some(policy.allows(
             config.native_vision.unwrap_or(false),
-            crate::desktop_agent_session::provider_config_is_local(&provider_config),
+            crate::desktop_agent_session::provider_config_is_local(&provider_config)
+                && !preflight.requires_remote_policy,
         ));
     }
     if native_runtime.is_none() {
@@ -227,16 +223,7 @@ pub(super) async fn prepare_subagent_worker(
             .and_then(|model| model_limits_from_catalog(effective_provider_type, model))
     });
     if let Some(model) = live_model {
-        config.resolved_catalog_limits =
-            Some(nexa_core::llm::model_contract::ResolvedCatalogLimits {
-                model_id: model.id.clone(),
-                provider_type: effective_provider_type,
-                endpoint_id: live_catalog
-                    .as_ref()
-                    .map(|catalog| catalog.endpoint_id.clone())
-                    .unwrap_or_default(),
-                limits: model.limits.clone(),
-            });
+        config.resolved_catalog_limits = Some(model.clone());
     }
     let mut delegation_limits = runtime.budget.limits().await;
     if runtime.base_config.delegation_limits_v2.is_none()
@@ -509,7 +496,7 @@ pub(super) async fn prepare_subagent_worker(
     let selected_skill_query = format!(
         "{}\n{}",
         args.task,
-        args.context.clone().unwrap_or_default()
+        args.context.as_deref().unwrap_or_default()
     );
     let skill_index = runtime
         .skill_index
@@ -517,10 +504,15 @@ pub(super) async fn prepare_subagent_worker(
     let enabled_skills = if is_judge {
         Vec::new()
     } else {
-        nexa_core::skills::select_available_skills_from_pool(
-            filter_enabled_skills(&skill_index.skills, runtime.allowed_skill_ids.as_deref()),
-            &selected_skill_query,
-        )
+        let allowed =
+            filter_enabled_skills(&skill_index.skills, runtime.allowed_skill_ids.as_deref());
+        if native_runtime.is_some() {
+            // Isolated workers cannot activate a catalog entry with manage_skill.
+            // Rank before the handoff packet lists skill names as metadata.
+            nexa_core::skills::select_skills_from_pool(allowed, &selected_skill_query, 3)
+        } else {
+            nexa_core::skills::select_available_skills_from_pool(allowed, &selected_skill_query)
+        }
     };
     let applied_skill_refs = applied_skills(&enabled_skills);
     let skill_select_ms = instant_elapsed_ms(skill_select_started);
@@ -891,6 +883,19 @@ impl Drop for NativeWorkerTurnOwner {
     }
 }
 
+pub(super) fn native_worker_dependencies(
+    tools: ToolRegistry,
+    active_skills: Vec<Skill>,
+) -> crate::desktop_agent_session::DesktopAgentSessionDependencies {
+    crate::desktop_agent_session::DesktopAgentSessionDependencies {
+        delegation_runtime: None,
+        tools,
+        selected_skills: Vec::new(),
+        auto_loaded_skills: active_skills,
+        metrics: Default::default(),
+    }
+}
+
 pub(super) async fn execute_subagent_worker(
     input: SubagentExecutionInput<'_>,
     reservation: &mut crate::delegation_scheduler::WorkerBudgetReservation,
@@ -945,6 +950,10 @@ pub(super) async fn execute_subagent_worker(
     } else {
         tools
     };
+    let steering_readiness = lifecycle_events
+        .as_ref()
+        .map(SubagentEventBridge::steering_readiness)
+        .unwrap_or_default();
     let activity_runtime = match lifecycle_events.as_ref() {
         Some(events) => events.activity_runtime(),
         None => nexa_core::activity::ActivityRuntime::with_database(db.clone())?,
@@ -1060,14 +1069,7 @@ pub(super) async fn execute_subagent_worker(
                         kind,
                         external,
                         config,
-                        dependencies:
-                            crate::desktop_agent_session::DesktopAgentSessionDependencies {
-                                delegation_runtime: None,
-                                tools,
-                                selected_skills: enabled_skills,
-                                auto_loaded_skills: Vec::new(),
-                                metrics: Default::default(),
-                            },
+                        dependencies: native_worker_dependencies(tools, enabled_skills),
                         db: Arc::new(db.clone()),
                         conversation_id: child.id,
                         turn_id: child_turn.id.clone(),
@@ -1085,6 +1087,7 @@ pub(super) async fn execute_subagent_worker(
                         events: tx,
                         cancellation: execution_cancel,
                         steering,
+                        steering_readiness,
                         approval,
                         visual_interpreter,
                     })

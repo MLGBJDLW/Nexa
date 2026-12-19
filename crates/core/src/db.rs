@@ -122,6 +122,10 @@ impl Database {
     pub fn open_memory() -> Result<Self, CoreError> {
         let mut conn = Connection::open_in_memory()?;
         Self::configure_connection(&conn)?;
+        #[cfg(test)]
+        Self::copy_test_schema(&mut conn)?;
+        // This also installs the connection-local SQL functions. Keep it on
+        // every fixture, along with settings and registry initialization.
         crate::migrations::run_migrations(&conn)?;
         if let Err(error) =
             crate::settings_schema_v2::migrate_legacy_agent_configs_on_open(&mut conn)
@@ -145,6 +149,28 @@ impl Database {
             shared_storage_report: Arc::default(),
             privacy_runs: Arc::default(),
         })
+    }
+
+    /// Build the pristine schema once per unit-test binary. SQLite copies the
+    /// pages into a private database, so no fixture can mutate another's rows.
+    #[cfg(test)]
+    fn copy_test_schema(target: &mut Connection) -> Result<(), CoreError> {
+        use rusqlite::backup::{Backup, StepResult};
+        static TEMPLATE: Mutex<Option<Connection>> = Mutex::new(None);
+        let mut template = TEMPLATE.lock().unwrap_or_else(|e| e.into_inner());
+        let source = match template.as_ref() {
+            Some(source) => source,
+            None => {
+                let fresh = Connection::open_in_memory()?;
+                Self::configure_connection(&fresh)?;
+                crate::migrations::run_migrations(&fresh)?;
+                template.insert(fresh)
+            }
+        };
+        if !matches!(Backup::new(source, target)?.step(-1)?, StepResult::Done) {
+            return Err(CoreError::Internal("Incomplete test schema copy".into()));
+        }
+        Ok(())
     }
 
     /// Build the connection used by the bounded read lane. File-backed
@@ -1326,9 +1352,16 @@ mod tests {
     }
 
     #[test]
-    fn test_database_migrations_idempotent() {
-        let _db1 = Database::open_memory().expect("first open_memory should succeed");
-        let _db2 = Database::open_memory().expect("second open_memory should succeed");
+    fn memory_fixtures_reopen_idempotently_without_sharing_test_data() {
+        let first = Database::open_memory().unwrap();
+        first
+            .conn()
+            .execute("CREATE TABLE fixture_marker (id INTEGER)", [])
+            .unwrap();
+        crate::migrations::run_migrations(&first.conn()).unwrap();
+        let second = Database::open_memory().unwrap();
+        assert!(first.conn().table_exists(None, "fixture_marker").unwrap());
+        assert!(!second.conn().table_exists(None, "fixture_marker").unwrap());
     }
 
     #[test]

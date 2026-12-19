@@ -345,10 +345,16 @@ impl Database {
     fn acp_discovery_key(
         provider: &str,
         launch: &ExternalAgentLaunch,
+        checked_adapter: Option<&str>,
     ) -> Result<String, CoreError> {
         let preset = preset(provider)
             .ok_or_else(|| CoreError::InvalidInput("Unknown ACP provider".into()))?;
         let identity = registry::launch_identity(&preset);
+        if checked_adapter.is_some_and(|checked| checked != identity) {
+            return Err(CoreError::Conflict(
+                "The ACP adapter changed while checking the connection. Check it again.".into(),
+            ));
+        }
         let digest = blake3::hash(&serde_json::to_vec(&(provider, identity, launch))?);
         Ok(format!("acp_worker_discovery:{digest}"))
     }
@@ -358,12 +364,21 @@ impl Database {
         provider: &str,
         launch: &ExternalAgentLaunch,
         models: &[String],
+        checked_adapter: &str,
     ) -> Result<(), CoreError> {
-        let key = Self::acp_discovery_key(provider, launch)?;
+        let key = Self::acp_discovery_key(provider, launch, Some(checked_adapter))?;
         let conn = self.conn();
         ensure_launch_storage(&conn)?;
-        conn.execute("INSERT INTO app_config(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
-            rusqlite::params![key, serde_json::to_string(models)?])?;
+        if models.is_empty() {
+            conn.execute("DELETE FROM app_config WHERE key=?1", [key])?;
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO app_config(key,value) VALUES (?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
+             WHERE app_config.value <> excluded.value",
+            rusqlite::params![key, serde_json::to_string(models)?],
+        )?;
         Ok(())
     }
 
@@ -372,7 +387,7 @@ impl Database {
         provider: &str,
         launch: &ExternalAgentLaunch,
     ) -> Result<Option<Vec<String>>, CoreError> {
-        let key = Self::acp_discovery_key(provider, launch)?;
+        let key = Self::acp_discovery_key(provider, launch, None)?;
         let conn = self.conn();
         if !conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_config')",

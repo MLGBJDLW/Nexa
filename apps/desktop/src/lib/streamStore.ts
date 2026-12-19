@@ -200,6 +200,12 @@ class StreamStoreImpl {
     return selector(this._streams[id]);
   }
 
+  /** A run started on another device can emit events before its first task snapshot. */
+  getRunId(id: string): string | undefined {
+    const state = this._streams[id];
+    return state?.turnHandle?.runId ?? state?._orderedRunId ?? state?.taskRun?.id;
+  }
+
   selectTool(id: string, callId: string, occurrence?: import('./streaming/protocol').ToolCallEvent) {
     const entities = this._streams[id]?._tools;
     if (occurrence) {

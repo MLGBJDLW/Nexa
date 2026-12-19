@@ -2647,20 +2647,23 @@ test('watchdog arms, fires, and clears timeout handles', async () => {
   const state = { _timeoutId: null };
   let fired = 0;
 
+  armStreamWatchdog(state, () => { fired += 100; }, 1);
+  const wake = state._timeoutId;
   armStreamWatchdog(state, () => {
     fired += 1;
   }, 1);
 
-  assert(state._timeoutId !== null, 'watchdog should store timeout handle');
+  assert(wake !== null && state._timeoutId === wake, 'progress should extend the deadline without replacing its wakeup');
   await new Promise(resolve => setTimeout(resolve, 10));
   assertEqual(fired, 1, 'watchdog callback count');
   assertEqual(state._timeoutId, null, 'watchdog clears handle after firing');
 
-  armStreamWatchdog(state, () => {
-    fired += 1;
-  }, 50);
+  armStreamWatchdog(state, () => { fired += 1; }, 50);
+  const later = state._timeoutId;
+  armStreamWatchdog(state, () => { fired += 1; }, 5);
+  assert(state._timeoutId !== later, 'a shortened deadline needs an earlier wakeup');
   clearStreamWatchdog(state);
-  await new Promise(resolve => setTimeout(resolve, 60));
+  await new Promise(resolve => setTimeout(resolve, 10));
   assertEqual(fired, 1, 'cleared watchdog should not fire');
   assertEqual(state._timeoutId, null, 'cleared watchdog handle');
 });
@@ -3864,6 +3867,10 @@ test('bounded replay retains an old tool that is still waiting for approval', as
   assertEqual(state.toolCalls.find(tool => tool.callId === 'approval')?.status, 'approvalPending',
     'completed tool retention cannot discard a pending interaction');
   assert(state.streamRounds.length <= 128 && state.traceEvents.length <= 512, 'completed history stays bounded');
+  streamStore.dispatch(id, frontendEvent(runEvent({ eventSeq: 602, kind: 'usageUpdated',
+    payload: { usageTotal: { promptTokens: 30, completionTokens: 4, totalTokens: 34 } },
+  })));
+  assert(streamStore.getStream(id)?.toolCalls === state.toolCalls, 'usage updates must preserve the retained tool view');
   streamStore.clearStream(id);
 });
 

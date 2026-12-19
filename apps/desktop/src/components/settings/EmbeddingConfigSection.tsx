@@ -60,9 +60,20 @@ export function EmbeddingConfigSection({
   const { t } = useTranslation();
   const [manualModel, setManualModel] = useState<boolean | null>(null);
   const [indexStatus, setIndexStatus] = useState<{ totalChunks: number; indexedChunks: number; needsRebuild: boolean } | null>(null);
+  const activeApiPreset = embedConfig?.provider === 'api'
+    ? findEmbeddingProviderPreset(embedConfig.apiBaseUrl)
+    : null;
+  const modelId = embedConfig?.apiModel.trim() ?? '';
+  const selectedModel = activeApiPreset?.models.find(
+    (model) => model.id === modelId || model.descriptor.aliases.includes(modelId),
+  );
+  const selectedModelDescriptor = selectedModel?.descriptor;
+  const retiredModel = selectedModelDescriptor?.lifecycle === 'removed';
+
   useEffect(() => {
     setIndexStatus(null);
-    if (embedConfig?.provider !== 'api') return;
+    if (embedConfig?.provider !== 'api' || !modelId || !embedConfig.apiBaseUrl.trim()
+      || retiredModel || embedSaveLoading || rebuildEmbedLoading) return;
     let disposed = false;
     const timer = setTimeout(() => {
       void invoke<typeof indexStatus>('get_embedding_index_status_cmd', { config: { ...embedConfig, apiKey: '' } })
@@ -70,7 +81,7 @@ export function EmbeddingConfigSection({
         .catch(() => {});
     }, 150);
     return () => { disposed = true; clearTimeout(timer); };
-  }, [embedConfig?.provider, embedConfig?.apiBaseUrl, embedConfig?.apiModel, embedConfig?.vectorDimensions, embedSaveLoading, rebuildEmbedLoading]);
+  }, [embedConfig?.provider, embedConfig?.apiBaseUrl, modelId, embedConfig?.vectorDimensions, retiredModel, embedSaveLoading, rebuildEmbedLoading]);
 
   const updateConfig = (patch: Partial<EmbedderConfig>) => {
     if (!embedConfig) return;
@@ -78,13 +89,6 @@ export function EmbeddingConfigSection({
     onMarkDirty();
   };
 
-  const activeApiPreset = embedConfig
-    ? findEmbeddingProviderPreset(embedConfig.apiBaseUrl)
-    : null;
-  const selectedModel = activeApiPreset?.models.find(
-    (model) => model.id === embedConfig?.apiModel || model.descriptor.aliases.includes(embedConfig?.apiModel ?? ''),
-  );
-  const selectedModelDescriptor = selectedModel?.descriptor;
   const sharedKeySource = embedConfig && activeApiPreset
     ? featureCredential(
         agentConfigs, 'embedding', [activeApiPreset],
@@ -268,6 +272,7 @@ export function EmbeddingConfigSection({
                   />
                 )}
                 <ModelDescriptorBadges descriptor={selectedModelDescriptor} surface="embedding" />
+                {retiredModel && <p role="status" className="text-xs text-warning">{t('settings.retiredModelSelection', { model: modelId })}</p>}
               </div>
               <SettingsRow label={t('settings.embeddingDimensions')}>
                   {selectedModel?.allowedDimensions?.length ? <NexaSelect
@@ -291,7 +296,7 @@ export function EmbeddingConfigSection({
                 icon={testLoading ? <Loader2 size={14} className="animate-spin" /> : <Zap size={14} />}
                 loading={testLoading}
                 onClick={() => onTestConnection((embedConfig?.connectionId ? embedConfig : materializedConfig) ?? undefined)}
-                disabled={(!resolvedApiKey && embeddingApiKeyRequired(embedConfig.apiBaseUrl)) || !embedConfig.apiBaseUrl.trim() || !embedConfig.apiModel.trim()}
+                disabled={retiredModel || (!resolvedApiKey && embeddingApiKeyRequired(embedConfig.apiBaseUrl)) || !embedConfig.apiBaseUrl.trim() || !modelId}
               >
                 {t('settings.embeddingTestConnection')}
               </Button>
@@ -323,6 +328,7 @@ export function EmbeddingConfigSection({
                 size="sm"
                 icon={<Save size={16} />}
                 loading={embedSaveLoading}
+                disabled={retiredModel}
                 onClick={() => onSave((embedConfig?.connectionId ? embedConfig : materializedConfig) ?? undefined)}
               >
                 {t('settings.embeddingSave')}
@@ -332,6 +338,7 @@ export function EmbeddingConfigSection({
                 size="sm"
                 icon={rebuildEmbedLoading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
                 loading={rebuildEmbedLoading}
+                disabled={retiredModel}
                 onClick={onRebuild}
               >
                 {rebuildEmbedLoading ? t('settings.embeddingRebuilding') : t('settings.embeddingRebuild')}

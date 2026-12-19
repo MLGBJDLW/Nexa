@@ -2,7 +2,9 @@ use crate::{db::Database, error::CoreError, runtime::StartTurnRequest};
 use serde_json::{json, Value};
 
 impl Database {
-    pub(crate) fn paired_checkpoint_key(checkpoint_id: &str) -> String {
+    /// Standalone and paired phones both continue only the visible run. The
+    /// deterministic key also survives a lost reply or mobile process restart.
+    pub fn phone_checkpoint_key(checkpoint_id: &str) -> String {
         format!("paired-checkpoint-{checkpoint_id}")
     }
 
@@ -34,7 +36,7 @@ impl Database {
         let Some(checkpoint) = self.latest_task_resume_checkpoint(run_id)? else {
             return Ok(None);
         };
-        let launch_key = Self::paired_checkpoint_key(&checkpoint.id);
+        let launch_key = Self::phone_checkpoint_key(&checkpoint.id);
         if run.status != "paused" {
             let already_launched: bool = self.conn().query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_resume_checkpoints WHERE id=?1

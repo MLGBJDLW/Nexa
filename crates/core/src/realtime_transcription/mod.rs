@@ -1246,6 +1246,8 @@ mod tests {
             Ok(RealtimeDialect::DashScope)
         );
         config.model = "qwen3-asr-flash-realtime-2026-02-10".into();
+        assert!(RealtimeDialect::from_config(&config).is_err());
+        config.base_url = Some("https://private.example/api-ws/v1".into());
         assert_eq!(
             RealtimeDialect::from_config(&config),
             Ok(RealtimeDialect::DashScope)

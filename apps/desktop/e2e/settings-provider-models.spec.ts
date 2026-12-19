@@ -3,6 +3,7 @@ import { expect, type Locator, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { bindProviderModelCatalogCredential, providerModelCatalogCacheKey } from '../src/lib/providerModelCatalog';
 import { attachModelDescriptors } from '../src/lib/modelCatalog';
+import { bindTtsVoiceCatalogCredential, ttsVoiceCatalogCacheKey } from '../src/lib/ttsVoiceCatalog';
 
 const imageProviderPresets = JSON.parse(
   readFileSync(new URL("../../../shared/image-provider-presets.json", import.meta.url), "utf8"),
@@ -49,7 +50,8 @@ test('video settings bind a model to an account of the same provider', async ({ 
     const host = (window as any).__TAURI_INTERNALS__;
     const original = host.invoke;
     const view = {
-      providerId: 'openrouter', models: {}, accounts: {},
+      providerId: 'openrouter', models: { openrouter: 'alibaba/wan-2.6' },
+      accounts: { openrouter: { connectionId: 'deleted-account', hasKey: false } },
       connections: [{ id: 'runway-account', name: 'Runway team', providerId: 'runway' }],
       presets: [
         { providerId: 'openrouter', models: [{ modelId: 'google/veo-3.1', displayName: 'Veo' }] },
@@ -67,6 +69,11 @@ test('video settings bind a model to an account of the same provider', async ({ 
   });
   await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
   const panel = page.locator('[data-provider-category="video-generation"]');
+  await expectNexaValue(panel.getByRole('combobox').nth(1), 'alibaba/wan-2.6');
+  await expectNexaValue(panel.getByRole('combobox').nth(2), 'deleted-account');
+  await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await selectControl(panel.getByRole('combobox').nth(1), 'google/veo-3.1');
+  await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await selectControl(panel.getByRole('combobox').nth(0), 'runway');
   await selectControl(panel.getByRole('combobox').nth(2), 'runway-account');
   await expect(panel.locator('input[type=password]')).toHaveCount(0);
@@ -419,6 +426,10 @@ test('structured decisions save opt-in settings and clear credentials across pro
   await panel.locator('input[type="password"]').fill('router-fixture-key');
   await save.click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __savedAppConfig?: { systemOne: unknown } }).__savedAppConfig?.systemOne)).toMatchObject({ enabled: true, provider: 'openrouter', model: '~perplexity/pplx-decider-flash-latest', baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'router-fixture-key' });
+  await selectControl(panel.getByRole('combobox', { name: 'Decision provider' }), 'jina');
+  await expectNexaValue(panel.getByRole('combobox', { name: 'Model', exact: true }), 'jina-decision-v1');
+  await expect(panel.locator('input[type="password"]')).toHaveValue('');
+  await expect(save).toBeDisabled();
   await page.setViewportSize({ width: 680, height: 820 });
   await expect.poll(() => panel.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   await panel.screenshot({ path: testInfo.outputPath('system-one-settings.png') });
@@ -994,16 +1005,17 @@ test.beforeEach(async ({ page }) => {
           };
           if (state === "pending") return { ...base, loginPending: true };
           if (state === "signed-out") return base;
+          const catalogAvailable = state !== "quota-only" && localStorage.getItem("nexa-e2e-subscription-models-fail") !== "1";
           return {
             ...base,
             authenticated: true,
-            entitlementVerified: state !== "quota-only",
+            entitlementVerified: catalogAvailable,
             authType: "user",
             login: "octocat",
-            models: [
+            models: catalogAvailable ? [
               { id: "claude-sonnet-4.6", name: "Claude Sonnet 4.6", reasoningEfforts: [] },
               { id: "gpt-5.4", name: "GPT-5.4", reasoningEfforts: ["low", "medium", "high"] },
-            ],
+            ] : [],
             quotas: [{
               id: "premium_interactions",
               remainingPercent: 64,
@@ -1289,6 +1301,7 @@ test.beforeEach(async ({ page }) => {
             { id: 'test-publisher/new-image', name: 'New discovered image', outputFormats: ['jpeg'], source: 'discovered', qualityOptions: ['high'], sizeOptions: [{ value: '2K', label: '2K' }], inputModalities: ['text'], outputModalities: ['image'] },
           ];
         case "synthesize_speech_preview_cmd": {
+          Object.assign(window, { __previewUsedSharedKey: (_args.config as { apiKey?: string })?.apiKey === qwenConfig.apiKey });
           const preview = {
             assetId: "speech-preview",
             path: "C:\\Nexa\\cache\\speech-preview.wav",
@@ -1446,112 +1459,37 @@ test('retired Kimi stays editable and a stale cache cannot restore it to model c
   await form.screenshot({path:testInfo.outputPath('kimi-model-settings.png')});
 });
 
-test("settings provider form shows updated preset models for add and edit flows", async ({
-  page,
-}) => {
-  const modelField = () =>
-    page.getByTestId("default-model-field");
-  const expectModelOptions = async (
-    _modelSelect: Locator,
-    expectedNames: string[],
-  ) => {
-    const currentSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-    if (await currentSelect.count()) {
-      await expectNexaOptions(currentSelect, expectedNames);
-      return;
-    }
-    for (const expectedName of expectedNames) {
-      await expect(
-        modelField().getByRole("button").filter({ hasText: expectedName }).first(),
-      ).toBeVisible();
-    }
+test("settings provider form shows updated preset models for add and edit flows", async ({ page }) => {
+  const presets = JSON.parse(
+    readFileSync(new URL("../../../shared/provider-presets.json", import.meta.url), "utf8"),
+  ) as Array<{ id: string; provider: string; models: Array<{ id: string; status?: string }> }>;
+  const picker = page.getByTestId("default-model-picker");
+  const provider = page.locator("label").filter({ hasText: "Provider Type" })
+    .locator("xpath=..").locator("[data-nexa-select-trigger]:not(#image-generation-source)");
+  const checkModels = async (id: string, switchProvider = false) => {
+    const preset = presets.find(item => item.id === id)!;
+    if (switchProvider) await selectControl(provider, preset.provider);
+    const expected = preset.models.filter(model => model.status !== "removed").map(model => model.id).sort();
+    await picker.click();
+    const options = page.getByRole("option");
+    await expect(options).toHaveCount(expected.length);
+    const actual = await options.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-value")).sort());
+    expect(actual, id).toEqual(expected);
+    await page.keyboard.press("Escape");
+    await expect(options).toHaveCount(0);
   };
-  const providerField = () =>
-    page
-      .locator("label")
-      .filter({ hasText: "Provider Type" })
-      .locator("xpath=..");
 
   await page.goto("/settings");
   await page.getByRole("tab", { name: "AI Providers" }).click();
-
   await page.getByRole("button", { name: "Add Provider" }).click();
   await page.getByRole("button", { name: /Anthropic/i }).click();
-
-  let modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expect(modelSelect).toBeVisible();
-  await expectModelOptions(modelSelect, [
-    "Claude Opus 4.8",
-    "Claude Opus 4.7",
-    "Claude Sonnet 4.6",
-    "Claude Sonnet 4.5",
-    "Claude Haiku 4.5",
-  ]);
-
-  await selectControl(providerField().locator("[data-nexa-select-trigger]:not(#image-generation-source)"), "google");
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectModelOptions(modelSelect, [
-    "Gemini 3.8 Flash",
-    "Gemini 3.7 Flash",
-    "Gemini 3.6 Flash",
-    "Gemini 3.5 Flash-Lite",
-    "Gemini 3.1 Pro Preview",
-    "Gemini 2.5 Pro",
-    "Gemini 3 Flash Preview",
-  ]);
-
-  await selectControl(providerField().locator("[data-nexa-select-trigger]:not(#image-generation-source)"), "alibaba_model_studio");
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectModelOptions(modelSelect, [
-    "Qwen3.8 Max",
-    "Qwen3.8 Flash",
-    "Qwen3.8 2.4T A95B",
-    "Qwen3.8 27B",
-    "DeepSeek V4 Pro",
-    "Kimi K2.7 Code",
-    "GLM-5.2",
-    "MiniMax M2.5",
-    "Qwen3.7 Max",
-    "Qwen3 Max",
-    "Qwen3.5 Plus",
-    "Qwen3.6 Plus",
-    "Qwen3 VL Plus",
-  ]);
-
-  await selectControl(providerField().locator("[data-nexa-select-trigger]:not(#image-generation-source)"), "zhipu");
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectModelOptions(modelSelect, [
-    "GLM-5.2",
-    "GLM-5.1",
-    "GLM-5",
-    "GLM-4.7",
-    "GLM-4.6V",
-    "GLM-4.1V Thinking FlashX",
-  ]);
-
-  await selectControl(providerField().locator("[data-nexa-select-trigger]:not(#image-generation-source)"), "deep_seek");
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectModelOptions(modelSelect, [
-    "DeepSeek V4.1 Flash",
-    "DeepSeek V4 Pro",
-  ]);
-
-  await selectControl(providerField().locator("[data-nexa-select-trigger]:not(#image-generation-source)"), "moonshot");
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectModelOptions(modelSelect, ["Kimi K3", "Kimi K2.7"]);
-
+  await checkModels("anthropic");
+  for (const id of ["google", "alibaba-model-studio", "zhipu", "deepseek", "moonshot"]) {
+    await checkModels(id, true);
+  }
   await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByTitle("Edit").first().click();
-
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expect(modelSelect).toBeVisible();
-  await expectModelOptions(modelSelect, [
-    "Claude Opus 4.8",
-    "Claude Opus 4.7",
-    "Claude Sonnet 4.6",
-    "Claude Sonnet 4.5",
-    "Claude Haiku 4.5",
-  ]);
+  await checkModels("anthropic");
 });
 
 test("settings exposes the secret-free registry and durable runtime rollback", async ({ page }) => {
@@ -1903,13 +1841,20 @@ test("settings uses the MiniMax logo for its OpenAI-compatible preset", async ({
   await page.getByRole("tab", { name: "AI Providers" }).click();
   await page.getByRole("button", { name: "Add Provider" }).click();
 
-  const minimaxCard = page
-    .getByRole("button")
-    .filter({ has: page.locator('[title="MiniMax"]') });
-  await expect(minimaxCard).toBeVisible();
-  const minimaxGlyph = minimaxCard.locator('[title="MiniMax"] > span');
-  await expect(minimaxGlyph).toHaveAttribute("style", /provider-icons\/minimax\.svg/);
-  await expect(minimaxGlyph).not.toHaveAttribute("style", /provider-icons\/openai\.svg/);
+  for (const id of ["minimax", "minimax-us"]) {
+    const card = page.locator(`[data-provider-preset-id="${id}"]`);
+    await expect(card).toBeVisible();
+    const glyph = card.locator('[title="MiniMax"] > span');
+    await expect(glyph).toHaveAttribute("style", /provider-icons\/minimax\.svg/);
+    await expect(glyph).not.toHaveAttribute("style", /provider-icons\/openai\.svg/);
+  }
+  await page.locator('[data-provider-preset-id="minimax-us"]').click();
+  const baseUrl = page.locator("form label").filter({ hasText: "Base URL" }).locator("xpath=..");
+  await expect(baseUrl.getByRole("textbox")).toHaveValue("https://api-us.minimax.io/v1");
+  const model = page.getByTestId("default-model-field").locator("[data-nexa-select-trigger]");
+  await expectNexaOption(model, "MiniMax-M3.1-Flash", "absent");
+  await selectControl(model, "MiniMax-M4-Highspeed");
+  await expectNexaValue(model, "MiniMax-M4-Highspeed");
 });
 
 test("provider settings keep normalized model defaults without duplicate reasoning controls", async ({ page }) => {
@@ -2079,7 +2024,10 @@ for (const runtime of ['codex', 'copilot'] as const) {
 
   test(`${runtime} login polling recovers after a failed account read`, async ({ page }) => {
     await page.goto('/settings');
-    await page.evaluate(name => localStorage.setItem(`nexa-e2e-${name}-account`, 'pending'), runtime);
+    await page.evaluate(name => {
+      localStorage.setItem(`nexa-e2e-${name}-account`, 'pending');
+      localStorage.setItem('nexa-e2e-subscription-models-fail', '1');
+    }, runtime);
     await page.reload();
     await page.getByRole('tab', { name: 'AI Providers' }).click();
     await page.getByRole('button', { name: 'Add Provider' }).click();
@@ -2087,6 +2035,8 @@ for (const runtime of ['codex', 'copilot'] as const) {
     await page.locator(`[data-provider-preset-id="${runtime === 'codex' ? 'openai-codex' : 'github-copilot'}"]`).click();
     const account = page.getByTestId(`${runtime}-subscription-account`);
     await expect(account.getByTestId(`${runtime}-login-pending`)).toBeVisible();
+    const save = page.getByTestId('subscription-agent-form').getByRole('button', { name: 'Save', exact: true });
+    await expect(save).toBeDisabled();
     await page.evaluate(name => {
       const host = (window as any).__TAURI_INTERNALS__;
       const invoke = host.invoke;
@@ -2099,6 +2049,7 @@ for (const runtime of ['codex', 'copilot'] as const) {
             return Promise.reject(new Error('transient account read failure'));
           }
           localStorage.setItem(`nexa-e2e-${name}-account`, name === 'codex' ? 'signed-in' : 'verified');
+          localStorage.removeItem('nexa-e2e-subscription-models-fail');
         }
         return invoke(command, args);
       };
@@ -2107,6 +2058,12 @@ for (const runtime of ['codex', 'copilot'] as const) {
     await expect(account.getByTestId(`${runtime}-login-pending`)).toBeVisible();
     await expect(account).toContainText(runtime === 'codex' ? 'reader@example.com' : 'octocat');
     await expect(account.getByTestId(`${runtime}-login-pending`)).toHaveCount(0);
+    await expect(save).toBeEnabled();
+    if (runtime === 'codex') {
+      await account.getByRole('button', { name: 'Sign out' }).click();
+      await expect(account).toContainText('Signed out');
+      await expect(save).toBeDisabled();
+    }
   });
 }
 
@@ -2419,12 +2376,13 @@ test("settings promotes low-latency speech providers with their own logos", asyn
   await expect(panel.getByTestId("tts-voice-input")).toHaveValue("account-designed-voice");
   await panel.getByRole("button", { name: "Preview voice" }).click();
   await expect(panel.locator("audio")).toHaveCount(1);
+  expect(await page.evaluate(() => (window as Window & { __previewUsedSharedKey?: boolean }).__previewUsedSharedKey)).toBe(true);
   await panel.getByTestId("tts-voice-input").fill("account-designed-voice-v2");
   await expect(panel.locator("audio")).toHaveCount(0);
   await panel.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => page.evaluate(() => (
-    window as unknown as { __savedAppConfig?: { textToSpeech?: { apiKey?: string } } }
-  ).__savedAppConfig?.textToSpeech?.apiKey)).toBe("sk-qwen-demo");
+    window as unknown as { __savedAppConfig?: { textToSpeech?: unknown } }
+  ).__savedAppConfig?.textToSpeech)).toMatchObject({ voice: "account-designed-voice-v2", apiKey: "" });
 
   await selectControl(selects.nth(0), "siliconflow");
   await selectControl(selects.nth(1), "fnlp/MOSS-TTSD-v0.5");
@@ -2464,8 +2422,8 @@ test("settings promotes low-latency speech providers with their own logos", asyn
   );
   await sttPanel.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => page.evaluate(() => (
-    window as unknown as { __savedAppConfig?: { speechToText?: { apiKey?: string } } }
-  ).__savedAppConfig?.speechToText?.apiKey)).toBe("sk-qwen-demo");
+    window as unknown as { __savedAppConfig?: { speechToText?: unknown } }
+  ).__savedAppConfig?.speechToText)).toMatchObject({ model: "qwen3-asr-flash-realtime", apiKey: "" });
 
   await selectControl(sttProvider, "alibaba-qwen-asr");
   await selectControl(sttModel, "qwen3-asr-flash");
@@ -2475,7 +2433,7 @@ test("settings promotes low-latency speech providers with their own logos", asyn
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __savedAppConfig?: { speechToText?: unknown } }
   ).__savedAppConfig?.speechToText)).toMatchObject({
-    apiStyle: "dashscope_asr", model: "qwen3-asr-flash", apiKey: "sk-qwen-demo",
+    apiStyle: "dashscope_asr", model: "qwen3-asr-flash", apiKey: "",
   });
 
   await selectControl(sttProvider, "siliconflow");
@@ -2510,6 +2468,48 @@ test("speech preset defaults and model changes retain valid voice choices", asyn
   await selectControl(stt.getByTestId('stt-provider-select'), 'openai');
   await expectNexaValue(stt.locator('[data-nexa-select-trigger]:not(#image-generation-source)').nth(1), 'gpt-transcribe');
   await expect(stt.getByText('After recording', { exact: true })).toBeVisible();
+});
+
+test('a withdrawn Orpheus voice stays editable without returning from a previous catalog', async ({ page }) => {
+  const speech = {
+    provider: 'openrouter', apiStyle: 'openai_speech', baseUrl: 'https://openrouter.ai/api/v1',
+    apiKey: 'fixture-speech-key', model: 'canopylabs/orpheus-3b-0.1-ft', voice: 'zoe', outputFormat: 'mp3', speed: 1,
+  };
+  const snapshot = bindTtsVoiceCatalogCredential({
+    provider: speech.provider, apiStyle: speech.apiStyle, baseUrl: speech.baseUrl, model: speech.model,
+    refreshedAt: new Date().toISOString(), liveDiscoverySucceeded: true,
+    voices: ['zoe', 'tara'].map(id => ({
+      id, name: id, source: 'discovered' as const, modelIds: [speech.model], recommended: false,
+      gender: null, languages: [], description: null, previewUrl: null,
+    })),
+  }, speech);
+  await page.goto('/');
+  await page.evaluate(({ speech, key, snapshot }) => {
+    localStorage.setItem('nexa-e2e-saved-app-config', JSON.stringify({ textToSpeech: speech }));
+    localStorage.setItem(key, JSON.stringify({ version: 2, snapshot }));
+  }, { speech, key: ttsVoiceCatalogCacheKey(speech), snapshot });
+  await page.goto('/settings');
+  await page.getByRole('tab', { name: 'AI Providers' }).click();
+  const panel = page.getByTestId('text-to-speech-settings-panel');
+  await panel.locator('button').first().click();
+  const selected = panel.getByTestId('tts-voice-input');
+  await expect(selected).toHaveValue('zoe');
+  const choices = panel.getByTestId('tts-voice-catalog');
+  await expect(choices).toContainText('tara');
+  await expect(choices).not.toContainText('zoe');
+  await expect(panel.getByText(/Voice zoe is no longer available/)).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Preview voice' })).toBeDisabled();
+  const save = panel.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeDisabled();
+  await panel.getByRole('button', { name: 'Refresh voices' }).click();
+  await expect(choices).toContainText('Account Designed Voice');
+  await expect(selected).toHaveValue('zoe');
+  await expect(save).toBeDisabled();
+  await choices.getByRole('button', { name: /Account Designed Voice/ }).click();
+  await expect(panel.getByRole('button', { name: 'Preview voice' })).toBeEnabled();
+  await save.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__savedAppConfig?.textToSpeech))
+    .toMatchObject({ ...speech, voice: 'account-designed-voice' });
 });
 
 test("settings discards a stale voice preview after synthesis settings change", async ({ page }) => {
@@ -3000,6 +3000,9 @@ test("settings offers Qwen key reuse plus Jina and Mistral embedding presets", a
     "style",
     /provider-icons\/jina\.svg/,
   );
+  await selectControl(selects.nth(1), "jina-embeddings-v5.1-omni-nano");
+  await expect(section.getByRole("spinbutton")).toHaveValue("768");
+  await expect(section.getByRole("spinbutton")).toHaveAttribute("max", "768");
 
   await selectControl(selects.nth(0), "mistral");
   await selectControl(selects.nth(1), "mistral-embed");
@@ -3399,7 +3402,7 @@ test("subscription catalog failure invalidates stale models and prevents saving"
   const form = page.getByTestId("subscription-agent-form");
   await expect(form.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
   await page.evaluate(() => localStorage.setItem("nexa-e2e-subscription-models-fail", "1"));
-  await form.getByRole("button", { name: "Refresh", exact: true }).last().click();
+  await form.getByRole("button", { name: "Refresh models", exact: true }).click();
   await expect(form.getByRole("alert")).toContainText("catalog unavailable");
   await expect(form.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
 });

@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ProviderPreset } from './providerPresets';
 import { publishExternalAgentPresets } from './externalAgentDirectory';
+import { invalidateExternalAgentCatalogs } from './subscriptionModelCatalog';
 
 export interface AgentRegistryEntry {
   preset: ProviderPreset;
@@ -47,6 +48,7 @@ export async function updateExternalAgent(provider: string, fingerprint: string,
   // successful activation. The host remains the authority for every preset.
   const generation = ++requestGeneration;
   const snapshot = await invoke<RegistrySnapshot>('update_external_agent_cmd', { provider, fingerprint, requestId });
+  invalidateExternalAgentCatalogs({ provider });
   if (generation === requestGeneration) accept(snapshot);
 }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };

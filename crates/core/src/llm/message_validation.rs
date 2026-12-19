@@ -314,7 +314,11 @@ pub fn repair_persisted_message_history(
         let calls = message.tool_calls.as_deref().unwrap_or_default();
         if calls.is_empty() {
             let mut normalized = message.clone();
-            normalized.tool_calls = None;
+            // Message is copy-on-write. Mutating an already canonical None
+            // deep-copies the assistant payload and discards its cache identity.
+            if normalized.tool_calls.is_some() {
+                normalized.tool_calls = None;
+            }
             if has_visible_content(&normalized) {
                 repaired.push(normalized);
             } else {
@@ -345,23 +349,16 @@ pub fn repair_persisted_message_history(
         }
         let results = &messages[index + 1..result_end];
 
-        let mut call_ids = HashSet::new();
+        let mut unmatched = HashSet::with_capacity(calls.len());
         let calls_are_complete = calls
             .iter()
-            .all(|call| is_complete_tool_call(call) && call_ids.insert(call.id.clone()));
-        let mut result_ids = HashSet::new();
+            .all(|call| is_complete_tool_call(call) && unmatched.insert(call.id.as_str()));
         let results_are_complete = results.len() == calls.len()
             && results.iter().all(|result| {
                 let call_id = result.name.as_deref().map(str::trim).unwrap_or_default();
-                !call_id.is_empty()
-                    && has_visible_content(result)
-                    && result_ids.insert(call_id.to_string())
-                    && call_ids.contains(call_id)
+                !call_id.is_empty() && has_visible_content(result) && unmatched.remove(call_id)
             });
-        let unit_is_complete = calls_are_complete
-            && results_are_complete
-            && call_ids.len() == result_ids.len()
-            && call_ids == result_ids;
+        let unit_is_complete = calls_are_complete && results_are_complete && unmatched.is_empty();
 
         if unit_is_complete {
             repaired.push(message.clone());
@@ -733,12 +730,14 @@ mod tests {
         };
         let assistant = assistant_with_calls(Some(vec![call]));
         let tool = Message::text_with_name(Role::Tool, "result", "call-complete");
-
+        let answer = Message::text(Role::Assistant, "Finished.");
+        let revision = answer.revision();
         let report =
-            repair_persisted_message_history(vec![assistant, tool], Some("conversation-1"));
+            repair_persisted_message_history(vec![assistant, tool, answer], Some("conversation-1"));
 
         assert!(report.repairs.is_empty());
-        assert_eq!(report.messages.len(), 2);
+        assert_eq!(report.messages.len(), 3);
+        assert_eq!(report.messages[2].revision(), revision);
         validate_provider_request(&report.messages, "openai", "deepseek-v4-pro").unwrap();
     }
 

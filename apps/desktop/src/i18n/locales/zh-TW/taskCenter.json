@@ -1,4 +1,5 @@
 {
+  "itemTaskMismatch": "此項目屬於另一個工作。請重新整理目前的工作後再試一次。",
   "packagePreview": "文件內嵌預覽圖",
   "prerequisitesFirst": "請先採納這些候選",
   "unmetChecks": "尚未滿足的檢查",

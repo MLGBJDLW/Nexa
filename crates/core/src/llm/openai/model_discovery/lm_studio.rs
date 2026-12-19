@@ -79,6 +79,7 @@ impl OpenAiProvider {
     pub(super) async fn lm_studio_models(&self) -> Result<Vec<ModelEntry>, CoreError> {
         #[derive(Deserialize)]
         struct Models {
+            #[serde(deserialize_with = "catalog_response::model_rows")]
             models: Vec<NativeModel>,
         }
         let (rows, native) = tokio::join!(

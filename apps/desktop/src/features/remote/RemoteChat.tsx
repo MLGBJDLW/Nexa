@@ -41,7 +41,7 @@ import { finalAnswerToSpeechText } from '../../lib/autoSpeech';
 import { defaultFollowupSuggestions, latestFollowupSuggestions } from '../../lib/followupSuggestions';
 import { applyVoiceDictationEvent, type VoiceDraftSession } from '../voice/voiceDraftProjection';
 import { RemoteComposerOptions, RemoteCollaborationOptions, defaultComposerSettings, type RemoteComposerSettings } from './RemoteComposerOptions';
-import type { AgentRunEvent, ContextUsageBreakdown, ImageAttachment } from '../../types/conversation';
+import type { AgentRunEvent, ContextUsageBreakdown, ImageAttachment, InteractionAnswers, InteractionRequest } from '../../types/conversation';
 import { enqueueStreamRunEvent, takeNextStreamRunEvent, takeAuthoritativeRunEventSuffix, type StreamEventOrderingState } from '../../lib/streaming/ordering';
 import type { RemoteTimelineItem } from './RemoteRunTimeline';
 import { RemoteTranscript, type ChatMessage } from './RemoteTranscript';
@@ -90,20 +90,11 @@ interface Approval {
     choices?: string[];
   };
 }
-interface Question {
-  id: string;
-  question: string;
-  type: string;
-  options?: { label: string; description?: string }[];
-}
-interface Interaction {
-  required?: boolean;
-  kind?: string;
-  interactionId: string;
-  title: string;
-  description?: string;
-  resumeToken: string;
-  questions: Question[];
+type Interaction = Pick<InteractionRequest, 'interactionId' | 'title' | 'description' | 'resumeToken' | 'questions'>
+  & Partial<Pick<InteractionRequest, 'kind' | 'required' | 'status'>>;
+interface SavedAnswerTarget {
+  conversationId: string;
+  runId: string;
 }
 
 interface RemoteChatProps {
@@ -235,6 +226,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const selectConversation = (id: string, hit?: HistoryHit, transferDraft = false) => {
     const previous = draftOwner.current;
     if (id !== previous) {
+      setError('');
       draftOwner.current = id;
       // The first send promotes its draft to a durable ID. Ordinary navigation
       // restores the destination's draft without carrying a file into another chat.
@@ -330,7 +322,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [archivesOpen, setArchivesOpen] = useState(false);
   const [deleteArchivedIds, setDeleteArchivedIds] = useState<string[] | null>(null);
-  const [manageTarget, setManageTarget] = useState<{ item: Conversation; action: "archive" | "delete" } | null>(null);
+  const [manageTarget, setManageTarget] = useState<{ item: Conversation; action: "archive" | "delete"; error?: string } | null>(null);
   const destination = mobile?.notificationTarget;
   const onNotificationHandled = mobile?.onNotificationHandled;
   useEffect(() => {
@@ -381,25 +373,31 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     };
   }, [markReplyRead, conversationId, timelineRunId, finalMessageId, renderedReply, drawerOpen]);
   const [runStatus, setRunStatus] = useState('');
-  const generationScope = JSON.stringify([client.paired.manifest.serverId, conversationId, connectionId,
-    modelSelection?.model ?? connections.find(item => item.id === connectionId)?.model]);
-  const generationScopeRef = useRef(generationScope);
-  generationScopeRef.current = generationScope;
-  const generationRouteReadyRef = useRef(false);
-  generationRouteReadyRef.current = Boolean(connectionId &&
-    (modelSelection?.model ?? connections.find(item => item.id === connectionId)?.model));
+  const generationModel = modelSelection?.model ?? selectedConnection?.model;
+  const generationScope = JSON.stringify([serverId, conversationId, connectionId, generationModel]);
+  const generationRoute = connectionId && generationModel ? generationScope : null;
+  const selectedRoute = useRef(generationRoute);
+  const runRoute = useRef<string | null>(null);
+  // Replay can deliver the only sample before the model catalog. Bind it to
+  // the first resolved route, never to a later selection for the next turn.
+  useLayoutEffect(() => {
+    selectedRoute.current = generationRoute;
+    runRoute.current ??= generationRoute;
+  }, [generationRoute]);
   const [observedGeneration, setGeneration] = useState<ContextUsageBreakdown['generation']>();
   const generation = useGenerationMetrics(
     generationScope,
-    observedGeneration,
+    generationRoute ? observedGeneration : undefined,
   );
   const generationTps = modelTokensPerSecond(generation);
   const [syncingHistory, setSyncingHistory] = useState(false);
   const [progress, setProgress] = useState("");
-  const [running, setRunning] = useState(false);
+  // A launch can be acknowledged before its first replay replaces the previous timeline.
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const running = !!activeRunId;
   const [pendingSteers, setPendingSteers] = useState<{ id: string; runId: string; message: string }[]>([]);
   const [dismissedFollowup, setDismissedFollowup] = useState('');
-  const canSteer = running && !!timelineRunId && runStatus !== 'cancelling' &&
+  const canSteer = running && runStatus !== 'cancelling' &&
     client.paired.manifest.capabilities?.includes('chat-steering-v1');
   const submittingSteer = canSteer && !!draft.trim() && !attachments.length;
   const {executionMode, powerMode, collaborationMode} = composerSettings;
@@ -482,7 +480,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [interactions, setInteractions] = useState<Interaction[]>([]);
   const scope = useRef(0);
-  const refreshRef = useRef<() => void>(() => {});
+  const refreshRef = useRef<(mode?: 'poll') => void>(() => {});
   const pendingSend = useRef<{
     message: string;
     id: string;
@@ -607,7 +605,6 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     let readNeeded = true;
     let historyLoaded = false;
     let runId: string | null = null;
-    let runGenerationScope: string | null = null;
     let finalId: string | null = null;
     let status = '';
     let textReplayAttempts = 0;
@@ -619,9 +616,10 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     const encoder = new TextEncoder();
     let paint: ReturnType<typeof setTimeout> | null = null;
     const retired = new Set<string>();
-    const terminal = new Set<string>();
+    let terminal = false;
+    refreshRef.current = () => {};
     setGeneration(undefined); setTimeline([]); setTimelineRunId(null); setRunUserId(null); setRunFinalId(null); setRunStatus('');
-    setProgress(''); setRunning(false); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
+    setProgress(''); setActiveRunId(null); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
     setApprovals([]); setInteractions([]); setBeforeOrder(null);
     if (!conversationId) { setSyncingHistory(false); return; }
     if (!archivePreview) localStorage.setItem(`nexa.remote.chat.${client.paired.manifest.serverId}`, conversationId);
@@ -636,19 +634,26 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     const changeRun = (id: string) => {
       if (runId === id) return;
       if (runId) retired.add(runId);
-      runId = id; finalId = null; status = ''; textReplayAttempts = 0;
-      runGenerationScope = generationRouteReadyRef.current ? generationScopeRef.current : null;
+      runId = id; finalId = null; status = ''; textReplayAttempts = 0; terminal = false;
+      setApprovals([]); setInteractions([]);
+      runRoute.current = selectedRoute.current;
       ordering._orderedRunId = id; ordering._lastEventSeq = 0; ordering._pendingRunEvents.clear();
       blocks.clear(); items.clear(); readNeeded = true;
       setTimeline([]); setTimelineRunId(id); setRunUserId(null); setRunFinalId(null); setProgress('');
     };
     const updateStatus = (next: string, phase?: string) => {
-      if (runId && terminal.has(runId) && !['completed', 'cancelled', 'failed', 'timed_out'].includes(next)) return;
-      const effective = phase === 'paused' || phase === 'awaiting_user_input' ? phase : next;
+      const ended = ['completed', 'cancelled', 'failed', 'timed_out'].includes(next);
+      if (terminal && !ended) return;
+      // A stale phase on a failed legacy run cannot make it wait for a
+      // question that is no longer answerable.
+      const effective = !ended && (phase === 'paused' || phase === 'awaiting_user_input') ? phase : next;
       if (status !== effective) readNeeded = true;
       status = effective; setRunStatus(effective);
-      setRunning(['queued', 'running', 'waiting_approval', 'cancelling'].includes(effective));
-      if (runId && ['completed', 'cancelled', 'failed', 'timed_out'].includes(effective)) terminal.add(runId);
+      setActiveRunId(['queued', 'running', 'waiting_approval', 'cancelling'].includes(effective) ? runId : null);
+      if (ended && !terminal) {
+        terminal = true;
+        setApprovals([]); setInteractions([]);
+      }
     };
     const anchorOrder = searchAnchor?.id === conversationId ? searchAnchor.messageOrder : null;
     const read = async () => {
@@ -667,7 +672,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       }
       // Only the canonical message retires this run's live answer. Retry a missing
       // final on the live tail. A search page can end before that message.
-      if (status === 'completed' && anchorOrder == null && !result.messages.some(message => message.id === finalId)) readNeeded = true;
+      if (status === 'completed' && finalId && anchorOrder == null &&
+          !result.messages.some(message => message.id === finalId)) readNeeded = true;
     };
     if (archivePreview) {
       const readArchived = () => {
@@ -677,23 +683,24 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       };
       refreshRef.current = readArchived;
       readArchived();
-      return () => { stopped = true; };
+      return () => { stopped = true; refreshRef.current = () => {}; };
     }
     let questionRevision = 0;
     const questions = async () => {
+      if (!runId || terminal) return;
       const expectedRun = runId;
       const revision = ++questionRevision;
       const [nextApprovals, nextInteractions] = await Promise.allSettled([
         client.approvalsFor?.<Approval[]>(conversationId) ?? client.rpc<Approval[]>('approvals.list'),
         client.rpc<Interaction[]>('interactions.list', { conversationId }),
       ]);
-      if (valid() && revision === questionRevision && runId === expectedRun) {
+      if (valid() && !terminal && revision === questionRevision && runId === expectedRun) {
         if (nextApprovals.status === 'fulfilled') setApprovals(nextApprovals.value.filter(item => item.runId === runId));
         if (nextInteractions.status === 'fulfilled') setInteractions(nextInteractions.value);
         if (nextApprovals.status === 'rejected' && nextInteractions.status === 'rejected') throw nextInteractions.reason;
       }
     };
-    const apply = (event: RunEvent) => {
+    const apply = (event: RunEvent, replaying = false) => {
       if (event.displayKind === 'steering') {
         // The accepted event can race the RPC reply. History owns the full
         // text and its position; the event label can be truncated to 280 chars.
@@ -712,10 +719,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       const payload = (event.payload ?? {}) as Record<string, any>;
       if (event.kind === 'usageUpdated' || event.kind === 'done') {
         const metrics = (payload.contextBreakdown ?? payload.usageTotal?.contextBreakdown)?.generation;
-        // Resume can beat connection hydration. Bind once the route is known,
-        // then keep that identity even when the next-turn picker changes.
-        if (runGenerationScope == null && generationRouteReadyRef.current) runGenerationScope = generationScopeRef.current;
-        if (runGenerationScope === generationScopeRef.current && modelTokensPerSecond(metrics) != null) setGeneration(metrics);
+        if (runRoute.current === selectedRoute.current && modelTokensPerSecond(metrics) != null) setGeneration(metrics);
       }
       if (event.visibility === 'user' && event.kind.startsWith('tool') && payload.run?.callId) {
         const id = `tool:${payload.run.callId}`;
@@ -776,7 +780,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       } else if (event.phase === 'paused' || event.phase === 'awaiting_user_input' || event.phase === 'approval') {
         updateStatus(event.phase === 'approval' ? 'waiting_approval' : event.phase);
       } else if (event.kind === 'status' && ['queued', 'running', 'recovering'].includes(event.status ?? '')) updateStatus('running');
-      if (['approvalRequested', 'approvalResolved', 'interactionRequested'].includes(event.kind)) void questions().catch(() => {});
+      // A replay already reads the current queue once after its final page.
+      if (!replaying && ['approvalRequested', 'approvalResolved', 'interactionRequested'].includes(event.kind)) void questions().catch(() => {});
       // Bound presentation independently of the durable history cursor.
       while (items.size > 128) {
         const oldest = items.keys().next().value!;
@@ -803,7 +808,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (!valid()) return;
       if (syncing) { syncAgain = true; return; }
       syncing = true;
-      setSyncingHistory(true);
+      const displaySync = !historyLoaded || readNeeded;
+      if (displaySync) setSyncingHistory(true);
       try {
         let cursor = ordering._lastEventSeq;
         let highWater: number | undefined;
@@ -819,8 +825,9 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           if (requestedRun !== page.run.id) { cursor = 0; highWater = undefined; }
           highWater ??= page.durableHighWater;
           setRunUserId(page.run.userMessageId ?? null);
-          if (page.run.finalMessageId) {
+          if (page.run.finalMessageId && finalId !== page.run.finalMessageId) {
             finalId = page.run.finalMessageId;
+            readNeeded = true;
             setRunFinalId(finalId);
           }
           updateStatus(page.run.status, page.run.phase);
@@ -832,7 +839,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
             : highWater ?? page.nextSequence ?? Math.max(cursor, ...page.events.map(event => event.eventSeq));
           for (const event of takeAuthoritativeRunEventSuffix(ordering, page.run.id, page.events, {
             includeLivePending: true, authoritativeThroughEventSeq: through,
-          })) apply(event);
+          })) apply(event, true);
           if (!page.hasMore) break;
           const nextCursor = page.nextSequence;
           if (nextCursor == null || nextCursor <= cursor) throw new Error('Remote history did not advance its cursor');
@@ -846,11 +853,21 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         if (valid() && client.state.phase === 'connected') errorText(error);
       } finally {
         syncing = false;
-        if (valid()) setSyncingHistory(false);
+        if (displaySync && valid()) setSyncingHistory(false);
         if (syncAgain && valid()) { syncAgain = false; void sync(); }
       }
     };
-    refreshRef.current = () => { readNeeded = true; void sync(); };
+    let nextIdleCheck = 0;
+    refreshRef.current = mode => {
+      if (mode === 'poll') {
+        if (syncing || client.state.phase !== 'connected' || document.visibilityState === 'hidden') return;
+        // The initial read and live events can change the run between heartbeats.
+        const settled = !readNeeded && (!runId || terminal || status === 'paused' || status === 'awaiting_user_input');
+        if (settled && performance.now() < nextIdleCheck) return;
+      } else readNeeded = true;
+      nextIdleCheck = performance.now() + 30_000;
+      void sync();
+    };
     const off = client.subscribe(event => {
       if (event.event === 'agent://run-event' && event.payload.conversationId === conversationId) receive(event.payload.runEvent);
       else if (event.event === 'connection:resync') {
@@ -858,31 +875,28 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         void list().catch(() => {}); void sync();
       }
     });
-    const foreground = () => {
-      if (document.visibilityState !== 'hidden') { readNeeded = true; void sync(); }
-    };
-    document.addEventListener('visibilitychange', foreground);
-    window.addEventListener('pageshow', foreground);
-    void sync();
-    // Live events remain immediate. A quiet or completed conversation needs
-    // only an occasional missed-event check, and an ongoing replay owns its cursor.
-    let nextIdleCheck = performance.now() + 30_000;
-    const timer = setInterval(() => {
-      if (syncing || client.state.phase !== 'connected' || document.visibilityState === 'hidden') return;
-      // The initial history read and live events can change the run after the
-      // timer was installed. Decide from the current run at each heartbeat.
-      const settled = !readNeeded && (!runId || terminal.has(runId));
-      if (settled && performance.now() < nextIdleCheck) return;
-      nextIdleCheck = performance.now() + 30_000;
-      void sync();
-    }, 3000);
     return () => {
-      stopped = true; off(); clearInterval(timer);
-      document.removeEventListener('visibilitychange', foreground);
-      window.removeEventListener('pageshow', foreground);
+      stopped = true; refreshRef.current = () => {}; off();
       if (paint) clearTimeout(paint);
     };
   }, [archivePreview, client, conversationId, list, searchAnchor]);
+  // Keep the event subscription and replay cursor while inspecting the screen.
+  // Restart only the missed-event checks and catch up immediately on return.
+  useEffect(() => {
+    if (inactive || archivePreview || !conversationId) return;
+    const foreground = () => {
+      if (document.visibilityState !== 'hidden') refreshRef.current();
+    };
+    document.addEventListener('visibilitychange', foreground);
+    window.addEventListener('pageshow', foreground);
+    refreshRef.current();
+    const timer = setInterval(() => refreshRef.current('poll'), 3000);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', foreground);
+      window.removeEventListener('pageshow', foreground);
+    };
+  }, [archivePreview, client, conversationId, inactive, searchAnchor]);
   async function create(drawer?: HTMLDialogElement | null) {
     if (sendLock.current) return;
     // Release the modal's focus before focusing the composer, within the keyboard-opening tap.
@@ -951,19 +965,27 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   }
   async function manageConversation() {
     if (!manageTarget || managing) return;
+    const { item, action } = manageTarget;
     listGeneration.current++; archiveGeneration.current++;
-    setManaging(true); setError("");
+    setManaging(true);
+    setManageTarget({ item, action });
     try {
-      const method = manageTarget.action === 'delete' && client.archivedDeletionAvailable
-        ? 'chat.deleteArchived' : `chat.${manageTarget.action}`;
-      const count = await client.rpc<number>(method, { conversationId: manageTarget.item.id });
-      if (count !== 0 && selectedConversation.current === manageTarget.item.id) {
+      const method = action === 'delete' && client.archivedDeletionAvailable
+        ? 'chat.deleteArchived' : `chat.${action}`;
+      const count = await client.rpc<number>(method, { conversationId: item.id });
+      // Archiving is idempotent. A lost first reply can make the retry return
+      // zero even though this chat already left the active list.
+      if ((action === 'archive' || count > 0) && selectedConversation.current === item.id) {
         selectConversation(""); pendingSend.current = null;
         localStorage.removeItem(`nexa.remote.chat.${client.paired.manifest.serverId}`);
       }
-      if (count !== 0 && manageTarget.action === 'delete') discardDeletedDraft(manageTarget.item.id);
-      setManageTarget(null); await list(); if (archivesOpen) await listArchived();
-    } catch (error) { errorText(error); }
+      if (count > 0 && action === 'delete') discardDeletedDraft(item.id);
+      setManageTarget(null);
+      await Promise.all([list(), archivesOpen && listArchived()]).catch(errorText);
+    } catch (error) {
+      setManageTarget(current => current?.item.id === item.id && current.action === action
+        ? { item, action, error: nativeErrorDetail(error) } : current);
+    }
     finally { setManaging(false); }
   }
   async function ensureDuplexConversation(signal: AbortSignal, bind: (id: string) => void) {
@@ -1030,8 +1052,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     setSending(true);
     setError("");
     try {
-      if (running && timelineRunId) {
-        await steer(message, timelineRunId, true);
+      if (activeRunId) {
+        await steer(message, activeRunId, true);
         return;
       }
       let id = conversationId;
@@ -1099,7 +1121,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (pendingSend.current === request) pendingSend.current = null;
       if (selectedConversation.current === id) {
         setSelectedHit(null); followOutput.current = true;
-        setRunning(true); refreshRef.current();
+        setActiveRunId(current => current ?? launch.runId); refreshRef.current();
       }
       if (duplex) return { runId: launch.runId, conversationId: id };
       if (picker.selection) picker.dismiss();
@@ -1150,7 +1172,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     signal.throwIfAborted();
     const pending = voiceLaunch.current;
     if (running || pending?.conversationId === conversationId) {
-      const runId = pending?.conversationId === conversationId ? (await pending.handle)?.runId : timelineRunId;
+      const runId = pending?.conversationId === conversationId ? (await pending.handle)?.runId : activeRunId;
       signal.throwIfAborted();
       if (selectedConversation.current !== conversationId || !runId || runStatus === 'cancelling' ||
           !client.paired.manifest.capabilities?.includes('chat-steering-v1')) throw new Error(t('remote.runRunning'));
@@ -1241,6 +1263,24 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     }
   }, [client, conversationId]);
   const lastMessage = messages[messages.length - 1];
+  const transcriptTimeline = useMemo(() => {
+    if (searchAnchor || archivePreview) return [];
+    // A stop or restart can persist the reply before the turn records its final
+    // ID. Retire only a lone replay prefix, leaving the run and its cursor intact.
+    if (!timelineRunId || !runUserId || runFinalId || !['paused', 'cancelled', 'failed', 'error', 'timed_out'].includes(runStatus)) return timeline;
+    const [preview] = timeline;
+    if (timeline.length !== 1 || preview.kind !== 'answer' || preview.truncated || !preview.text) return timeline;
+    if (lastMessage?.role !== 'assistant' || lastMessage.intermediate || lastMessage.toolCalls?.length
+      || !lastMessage.content.startsWith(preview.text) || remoteCharacterCount(lastMessage.content) !== lastMessage.totalChars) return timeline;
+    // Only steering or question responses may separate the saved answer from
+    // its original prompt. A missing prompt or another model step is ambiguous.
+    for (let index = messages.length - 2; index >= 0; index--) {
+      const message = messages[index];
+      if (message.role !== 'user') break;
+      if (!message.continuesTurn) return message.id === runUserId ? [] : timeline;
+    }
+    return timeline;
+  }, [archivePreview, lastMessage, messages, runFinalId, runStatus, runUserId, searchAnchor, timeline, timelineRunId]);
   const suggestions = useMemo(() => {
     if (running || (runStatus && runStatus !== 'completed') || lastMessage?.role !== 'assistant' ||
       lastMessage.intermediate || !lastMessage.content.trim() || (finalMessageId && lastMessage.id !== finalMessageId)) return null;
@@ -1383,7 +1423,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       <RemoteTranscript readWhole={readWhole}
         onRetry={running || sending || preparing || archivePreview || searchAnchor || !connectionId || !!draft || attachments.length ? undefined : text => void send(text)}
         onReuse={archivePreview || running ? undefined : reuseMessage}
-        messages={messages} focusMessageId={searchAnchor?.messageId} timeline={searchAnchor || archivePreview ? [] : timeline}
+        messages={messages} focusMessageId={searchAnchor?.messageId} timeline={transcriptTimeline}
         running={!archivePreview && !searchAnchor && running} finalMessageId={searchAnchor || archivePreview ? null : finalMessageId}
         runUserId={searchAnchor || archivePreview ? null : runUserId} runId={timelineRunId} answerRef={markReplyRead ? setRenderedReply : undefined}
         more={more} speak={client.nativeSpeech && !duplexActive ? speak : undefined} speakingId={speakingId} loadAttachment={loadAttachment}/>
@@ -1457,7 +1497,20 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           if (projectView?.selectedId) await projectView.move(item.id, projectView.selectedId);
           return item.id;
         }}/>}
-        <MobileDialog open={!!manageTarget} title={t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')} onClose={() => { if (!managing) setManageTarget(null); }}>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<p>{manageTarget?.item.title || t('remote.newChat')}</p><p className="mobile-section-hint">{t(manageTarget?.action === 'archive' ? 'remote.archiveChatHint' : 'remote.deleteChatHint')}</p><div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setManageTarget(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing} onClick={() => void manageConversation()}>{t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')}</button></div></MobileDialog>
+        <MobileDialog open={!!manageTarget} title={t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')}
+          onClose={() => { if (!managing) setManageTarget(null); }}>
+          {manageTarget?.error && <div role="alert" className="mobile-error">
+            {client.nativeSpeech ? <NativeError detail={manageTarget.error}/> : manageTarget.error}
+          </div>}
+          <p>{manageTarget?.item.title || t('remote.newChat')}</p>
+          <p className="mobile-section-hint">{t(manageTarget?.action === 'archive' ? 'remote.archiveChatHint' : 'remote.deleteChatHint')}</p>
+          <div className="mobile-confirm-actions">
+            <button disabled={managing} onClick={() => setManageTarget(null)}>{t('common.cancel')}</button>
+            <button className="mobile-primary" disabled={managing} onClick={() => void manageConversation()}>
+              {t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')}
+            </button>
+          </div>
+        </MobileDialog>
         <MobileDialog open={deleteArchivedIds !== null} title={t('chat.deleteAll')} onClose={() => { if (!managing) setDeleteArchivedIds(null); }}><p>{t('chat.archivedConversations')}</p><p className="mobile-section-hint">{t('chat.deleteAllConfirmDesc', { count: deleteArchivedIds?.length ?? 0 })}</p>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setDeleteArchivedIds(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing || !deleteArchivedIds?.length} onClick={() => void deleteArchived()}>{t('chat.deleteAll')}</button></div></MobileDialog>
         <MobileDialog open={modelOpen} title={t('remote.model')} onClose={() => setModelOpen(false)}><div className="mobile-model-controls">{providerControls}</div></MobileDialog>
       </> : <>{searchableHistory}{providerControls}</>}
@@ -1538,15 +1591,22 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         </section>
       ))}
       {interactions.map(item => (
-        <PhoneQuestion key={item.interactionId} item={item} onSubmit={async answers => {
-          const current = scope.current;
-          await client.rpc('interactions.respond', { input: {
-            interactionId: item.interactionId, resumeToken: item.resumeToken, answers,
-          } });
-          if (scope.current !== current || selectedConversation.current !== conversationId) return;
-          setInteractions(items => items.filter(pending => pending.interactionId !== item.interactionId));
-          refreshRef.current();
-        }}/>
+        <PhoneQuestion key={item.interactionId} item={item}
+          retryTarget={timelineRunId && client.paired.manifest.capabilities?.includes('interaction-retry-v1')
+            ? {conversationId, runId:timelineRunId} : undefined}
+          onSubmit={async response => {
+            const current = scope.current;
+            const selected = () => scope.current === current && selectedConversation.current === conversationId;
+            try {
+              await client.rpc('interactions.respond', { input: {
+                interactionId: item.interactionId, resumeToken: item.resumeToken, ...response,
+              } });
+              if (selected()) setInteractions(items => items.filter(pending => pending.interactionId !== item.interactionId));
+            } finally {
+              // The host can commit an answer even if the acknowledgement is lost.
+              if (selected()) refreshRef.current();
+            }
+          }}/>
       ))}
       {!messages.length && !timeline.length && !loading && (
         <div className={mobile ? "native-chat-empty" : "py-8 text-center text-sm leading-7 text-text-secondary"}>
@@ -1586,7 +1646,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         {pendingSteers.length > 0 && <div className="max-h-24 overflow-y-auto" aria-live="polite">{pendingSteers.map(item =>
           <div className="flex min-w-0 items-center gap-2 px-2 py-1 text-xs text-text-secondary" key={item.id}>
             <CornerDownRight size={14} aria-hidden="true"/><span className="min-w-0 flex-1 truncate" title={item.message}>{item.message}</span>
-            {running && timelineRunId === item.runId ? <span>{t('chat.subagentInputQueued')}</span> :
+            {activeRunId === item.runId ? <span>{t('chat.subagentInputQueued')}</span> :
               <button type="button" className={remoteButton} onClick={() => {
                 setDraft(current => [current, item.message].filter(Boolean).join('\n'));
                 setPendingSteers(current => current.filter(entry => entry.id !== item.id));
@@ -1690,7 +1750,10 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
             <button type={stopAction || resumeAction ? 'button' : 'submit'}
               className={mobile ? 'native-send composer-submit' : remoteButton + ' composer-submit !border-accent !bg-accent text-white'}
               aria-label={submitLabel}
-              onClick={stopAction ? () => void act('chat.stop', {conversationId}) : resumeAction
+              onClick={stopAction ? () => void act('chat.stop', {
+                conversationId,
+                ...(client.paired.manifest.capabilities?.includes('chat-stop-run-v1') ? {runId:activeRunId} : {}),
+              }) : resumeAction
                 ? () => void act('chat.continue', {conversationId, runId:verifiedPause}) : undefined}
               disabled={!stopAction && (sending || preparing || dictating || (!resumeAction && (!connectionId || !hasDraft || running && !submittingSteer)))}>
               <span className="composer-submit-icon">{stopAction ? <CircleStop size={20}/> : resumeAction ? <Play size={20}/> : submittingSteer ? <CornerDownRight size={20}/> :
@@ -1706,9 +1769,10 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   );
 }
 
-function PhoneQuestion({ item, onSubmit }: {
+function PhoneQuestion({ item, retryTarget, onSubmit }: {
   item: Interaction;
-  onSubmit: (answers: Record<string, string[]>) => Promise<void>;
+  retryTarget?: SavedAnswerTarget;
+  onSubmit: (response: {answers: InteractionAnswers} | {retrySaved: SavedAnswerTarget}) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<Record<string, string[]>>({});
@@ -1725,6 +1789,10 @@ function PhoneQuestion({ item, onSubmit }: {
   }));
   const ready = Object.keys(answers).length > 0 &&
     (item.required === false || item.questions.every(q => Object.prototype.hasOwnProperty.call(answers, q.id)));
+  const saved = item.status === 'submitted' || item.status === 'acknowledged';
+  const submission = saved
+    ? retryTarget && {retrySaved: retryTarget}
+    : ready ? {answers} : undefined;
   const skip = (id: string, yes: boolean) => setSkipped(previous => {
     const next = new Set(previous);
     if (yes) next.add(id); else next.delete(id);
@@ -1733,12 +1801,12 @@ function PhoneQuestion({ item, onSubmit }: {
   return <form id={'attention-' + item.interactionId} className="min-w-0 shrink-0 space-y-3 rounded-2xl border border-border bg-surface-1 p-4 [overflow-wrap:anywhere]"
     aria-busy={busy} onSubmit={async event => {
       event.preventDefault();
-      if (!ready || sending.current) return;
+      if (!submission || sending.current) return;
       sending.current = true;
       setBusy(true);
       setFailure('');
       try {
-        await onSubmit(answers);
+        await onSubmit(submission);
       } catch (error) {
         setFailure(error instanceof Error ? error.message : String(error));
         sending.current = false;
@@ -1747,15 +1815,17 @@ function PhoneQuestion({ item, onSubmit }: {
     }}>
     <h2 className="font-medium">{item.title}</h2>
     {item.description && <p className="text-sm text-text-secondary">{item.description}</p>}
-    {item.questions.map(q => {
+    {saved ? <p role="status" className="text-sm text-text-secondary">
+      {t(retryTarget ? 'chat.questionResponseHint' : 'remote.retrySavedOnComputer')}
+    </p> : item.questions.map(q => {
       const multi = q.type === 'multi_choice';
       const checked = selected[q.id] ?? [];
       const omitted = skipped.has(q.id);
       return <fieldset key={q.id} disabled={busy} className="min-w-0 space-y-2">
         <legend className="mb-2 max-w-full text-sm">{q.question}</legend>
         {q.options?.map(option => <label key={option.label}
-          className="flex min-h-11 cursor-pointer touch-manipulation items-center gap-3 rounded-xl bg-surface-2 px-3 py-2 text-sm">
-          <input className="size-5 shrink-0" type={multi ? 'checkbox' : 'radio'} name={item.interactionId + '-' + q.id}
+          className="phone-question-choice flex min-h-11 cursor-pointer touch-manipulation items-center gap-3 rounded-xl border border-transparent bg-surface-2 px-3 py-2 text-sm text-text-primary has-checked:border-accent has-focus-visible:ring-2 has-focus-visible:ring-accent">
+          <input className="size-5 shrink-0 accent-accent" type={multi ? 'checkbox' : 'radio'} name={item.interactionId + '-' + q.id}
             checked={!omitted && checked.includes(option.label)}
             onChange={event => {
               const next = !multi ? [option.label] : event.currentTarget.checked
@@ -1782,8 +1852,8 @@ function PhoneQuestion({ item, onSubmit }: {
       </fieldset>;
     })}
     {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
-    <button className={remoteButton + ' min-h-11 w-full touch-manipulation'} type="submit" disabled={!ready || busy}>
-      {busy && <Loader2 size={16} className="animate-spin"/>}{t('remote.submit')}
-    </button>
+    {(!saved || retryTarget) && <button className={remoteButton + ' min-h-11 w-full touch-manipulation'} type="submit" disabled={!submission || busy}>
+      {busy && <Loader2 size={16} className="animate-spin"/>}{t(saved ? 'remote.retrySavedAnswers' : 'remote.submit')}
+    </button>}
   </form>;
 }

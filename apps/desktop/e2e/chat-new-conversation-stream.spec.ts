@@ -399,6 +399,7 @@ test('keeps the first live thinking and tool call visible when a new conversatio
   await page.goto('/chat');
 
   const chatLog = page.getByLabel('Chat messages');
+  await chatLog.locator('[data-testid="thinking-trace-toggle"][data-trace-state="active"]').click();
   await expect(page.getByText('Planning the lookup first.').first()).toBeVisible();
   await expect(chatLog.getByTestId('tool-call-card')).toBeVisible();
   await expect(chatLog.getByText('Final answer: keep the timeout guard', { exact: true })).toBeVisible();

@@ -74,14 +74,14 @@ impl BedrockProvider {
         if status.is_success() {
             return Ok(response);
         }
-        let body = response.text().await.unwrap_or_default();
-        let message =
-            crate::sensitive_data::sanitize_diagnostic(&body, self.config.api_key.as_deref());
         if status.as_u16() == 429 {
             return Err(CoreError::RateLimited {
-                retry_after_secs: 30,
+                retry_after_secs: crate::error::retry_after_secs(response.headers()).unwrap_or(30),
             });
         }
+        let message =
+            super::transport::provider_error_message(response, self.config.api_key.as_deref())
+                .await;
         if status.is_server_error() || matches!(status.as_u16(), 408 | 424) {
             return Err(CoreError::ProviderUnavailable {
                 status: status.as_u16(),

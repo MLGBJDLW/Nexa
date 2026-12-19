@@ -365,6 +365,114 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+for (const origin of ['conv-stream-a', 'conv-stream-b']) test(`retry of repeated text never sends an attachment from a different message in ${origin}`, async ({ page }) => {
+  await page.goto(`/chat/${origin}`);
+  const input = page.getByTestId('chat-input-textarea');
+  await expect(input).toBeEnabled();
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    const sends: unknown[] = [];
+    (window as any).sends = sends;
+    host.invoke = (command: string, args: any) => {
+      if (command === 'agent_chat_cmd') sends.push(args.request);
+      return original(command, args);
+    };
+  });
+  await page.getByTestId('chat-input').locator('input[type=file]').setInputFiles({
+    name: 'private.txt', mimeType: 'text/plain', buffer: Buffer.from('Only for the new message'),
+  });
+  await input.fill('This is the other chat.');
+  await input.press('Enter');
+  await expect(page.getByText('Final answer for chat A only.')).toBeVisible();
+  if (origin !== 'conv-stream-b') await page.getByTestId('conversation-select-conv-stream-b').click();
+  const log = page.getByLabel('Chat messages');
+  await log.locator('[data-chat-message-id="b-user-1"]').hover();
+  await log.getByRole('button', { name: 'Retry', exact: true }).first().click();
+  await expect.poll(() => page.evaluate(() => (window as any).sends.length)).toBe(2);
+  const [first, retry] = await page.evaluate(() => (window as any).sends);
+  expect(first.attachments).toHaveLength(1);
+  expect(retry).toMatchObject({ conversationId: 'conv-stream-b', retryFromMessageId: 'b-user-1', attachments: [] });
+});
+
+for (const owner of ['original', 'another chat', 'another account']) test(`delayed vision retry stays with its original message and account (${owner})`, async ({ page }) => {
+  await page.goto('/chat/conv-stream-a');
+  await expect(page.getByTestId('chat-input-textarea')).toBeEnabled();
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    (window as any).retryRequests = [];
+    host.invoke = async (command: string, args: any) => {
+      if (command === 'get_conversation_cmd' && args.id === 'conv-stream-b') {
+        const [conversation, messages] = await original(command, args);
+        messages[0].imageAttachments = [{
+          originalName: 'private.png', mediaType: 'image/png', attachmentHash: 'hash-b',
+          base64Data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          visionAnalysis: { status: 'cached', profileHash: 'profile-b' },
+        }];
+        return [conversation, messages];
+      }
+      if (command === 'delete_vision_observation_cache_cmd') {
+        return new Promise(resolve => { (window as any).finishVisionReset = () => resolve(1); });
+      }
+      if (command === 'agent_chat_cmd') (window as any).retryRequests.push(args.request);
+      return original(command, args);
+    };
+  });
+  await page.getByTestId('conversation-select-conv-stream-b').click();
+  await page.getByRole('button', { name: 'Inspect image observation' }).press('Enter');
+  await page.getByRole('button', { name: 'OCR only' }).click();
+  await page.waitForFunction(() => typeof (window as any).finishVisionReset === 'function');
+  if (owner === 'another chat') {
+    await page.getByTestId('conversation-select-conv-stream-a').click();
+    await expect(page.getByTestId('chat-input-textarea')).toHaveAttribute('data-draft-key', 'conv-stream-a');
+  } else if (owner === 'another account') {
+    await page.evaluate(async () => {
+      const host = (window as any).__TAURI_INTERNALS__;
+      const original = host.invoke;
+      const [config] = await original('list_agent_configs_cmd');
+      host.invoke = async (command: string, args: any) => {
+        if (command === 'list_agent_configs_cmd') return [{ ...config, id: 'replacement-account' }];
+        if (command === 'get_model_context_policy_cmd') (window as any).policyOwner = args.agentConfigId;
+        return original(command, args);
+      };
+      (window as any).__emitTestEvent('agent-configs-changed', {});
+    });
+    await page.waitForFunction(() => (window as any).policyOwner === 'replacement-account');
+  }
+  await page.evaluate(async () => {
+    (window as any).finishVisionReset();
+    await new Promise(requestAnimationFrame);
+  });
+  const requests = await page.evaluate(() => (window as any).retryRequests);
+  if (owner === 'original') {
+    expect(requests).toMatchObject([{
+      conversationId: 'conv-stream-b', agentConfigId: 'cfg-stream-isolation', retryFromMessageId: 'b-user-1',
+      attachments: [{ originalName: 'private.png', visionAnalysis: null }], visionTurnOverride: 'ocr_only',
+    }]);
+  } else expect(requests).toEqual([]);
+});
+
+test('a failed launch leaves its retry notice in the original chat only', async ({ page }) => {
+  await page.goto('/chat/conv-stream-a');
+  const input = page.getByTestId('chat-input-textarea');
+  await expect(input).toBeEnabled();
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    host.invoke = (command: string, args: unknown) => command === 'agent_chat_cmd'
+      ? Promise.reject(new Error('Original conversation launch error'))
+      : original(command, args);
+  });
+  await input.fill('Only in A');
+  await input.press('Enter');
+  const reading = page.getByTestId('chat-reading-surface');
+  await expect(page.getByText(/Original conversation launch error/).first()).toBeVisible();
+  await page.getByTestId('conversation-select-conv-stream-b').click();
+  await expect(reading).toContainText('This is the other chat.');
+  await expect(reading).not.toContainText('Original conversation launch error', { timeout: 2000 });
+});
+
 test('keeps stream content isolated to the conversation that started it', async ({ page }) => {
   await page.goto('/chat/conv-stream-a');
 
@@ -377,7 +485,10 @@ test('keeps stream content isolated to the conversation that started it', async 
   await page.getByRole('button', { name: /Stream B/ }).click();
 
   await expect(page.getByText('This is the other chat.')).toBeVisible();
-  await expect(page.getByTestId('chat-send')).toBeVisible();
+  // The idle composer offers voice chat until there is a draft to send.
+  await expect(page.getByTestId('chat-stop')).toHaveCount(0);
+  await page.getByTestId('chat-input-textarea').fill('Draft for chat B');
+  await expect(page.getByTestId('chat-send')).toBeEnabled();
   await expect(page.getByText('Investigating retries only for chat A.')).toHaveCount(0);
   await expect(chatLog.getByTestId('tool-call-card')).toHaveCount(0);
   await expect(page.getByText('Final answer for chat A only.')).toHaveCount(0);

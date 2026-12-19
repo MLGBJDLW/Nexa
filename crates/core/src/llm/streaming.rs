@@ -1,5 +1,6 @@
 //! SSE (Server-Sent Events) stream parser for OpenAI-compatible APIs.
 
+use std::borrow::Cow;
 use tokio::sync::mpsc;
 use tracing::{debug, error, warn};
 
@@ -608,12 +609,6 @@ pub(crate) fn partition_openai_content(value: &serde_json::Value) -> (String, Op
     (text, (!reasoning.is_empty()).then_some(reasoning))
 }
 
-pub(crate) fn partition_complete_think_tags(text: &str) -> (String, Option<String>) {
-    let mut in_think_block = false;
-    let mut tag_buffer = String::new();
-    split_think_tags(text, &mut in_think_block, &mut tag_buffer)
-}
-
 fn extract_reasoning_delta(delta: &SseDelta) -> Option<String> {
     for v in [
         delta.reasoning_content.as_ref(),
@@ -675,225 +670,208 @@ fn extract_text_delta_from_choice(choice: &SseChoice) -> String {
 // Thinking-token tag definitions
 // ---------------------------------------------------------------------------
 
-const THINK_OPEN_TAGS: &[&str] = &["<think>", "<|begin_of_thinking|>", "<|startofthought|>"];
-
-const THINK_CLOSE_TAGS: &[&str] = &["</think>", "<|end_of_thinking|>", "<|endofthought|>"];
-
-/// Find the earliest occurrence of any tag in `haystack`.
-/// Returns `(byte_position, tag_byte_length)` or `None`.
-fn find_earliest_tag(haystack: &str, tags: &[&str]) -> Option<(usize, usize)> {
-    let mut best: Option<(usize, usize)> = None;
-    for tag in tags {
-        if let Some(pos) = haystack.find(tag) {
-            if best.is_none_or(|(bp, _)| pos < bp) {
-                best = Some((pos, tag.len()));
-            }
-        }
-    }
-    best
+pub(super) struct ThinkTags {
+    opening: &'static [&'static str],
+    closing: &'static [&'static str],
 }
 
-/// Length of the longest suffix of `haystack` that equals a *proper* prefix of
-/// one of the `tags`.  Returns 0 when there is no partial match.
-fn partial_tag_suffix_len(haystack: &str, tags: &[&str]) -> usize {
-    if haystack.is_empty() {
-        return 0;
-    }
-    let mut max_len = 0usize;
-    for tag in tags {
-        let max_check = tag.len().saturating_sub(1).min(haystack.len());
-        for len in (1..=max_check).rev() {
-            let start = haystack.len() - len;
-            if !haystack.is_char_boundary(start) {
-                continue;
-            }
-            let suffix = &haystack[start..];
-            if tag.starts_with(suffix) {
-                if len > max_len {
-                    max_len = len;
-                }
-                break;
-            }
-        }
-    }
-    max_len
-}
+pub(super) const OPENAI_THINK_TAGS: ThinkTags = ThinkTags {
+    opening: &["<think>", "<|begin_of_thinking|>", "<|startofthought|>"],
+    closing: &["</think>", "<|end_of_thinking|>", "<|endofthought|>"],
+};
+pub(super) const OLLAMA_THINK_TAGS: ThinkTags = ThinkTags {
+    opening: &["<think>"],
+    closing: &["</think>"],
+};
 
-/// Split provider content into visible text and thinking-tag reasoning text.
-///
-/// Handles `<think>…</think>`, `<|begin_of_thinking|>…<|end_of_thinking|>`,
-/// and `<|startofthought|>…<|endofthought|>` formats, including partial tags
-/// split across SSE chunks.
-fn split_think_tags(
-    raw_delta: &str,
-    in_think_block: &mut bool,
-    tag_buffer: &mut String,
-) -> (String, Option<String>) {
-    if raw_delta.is_empty() && tag_buffer.is_empty() {
-        return (String::new(), None);
+impl ThinkTags {
+    pub(super) fn complete(&self, text: &str) -> (String, Option<String>) {
+        self.split(text, &mut false, &mut String::new(), true)
     }
 
-    if !raw_delta.is_empty() {
-        tag_buffer.push_str(raw_delta);
-    }
-
-    let mut visible = String::new();
-    let mut thinking = String::new();
-
-    loop {
-        if *in_think_block {
-            if let Some((end_pos, tag_len)) = find_earliest_tag(tag_buffer, THINK_CLOSE_TAGS) {
-                let think_part = &tag_buffer[..end_pos];
-                if !think_part.is_empty() {
-                    thinking.push_str(think_part);
-                }
-                *tag_buffer = tag_buffer[end_pos + tag_len..].to_string();
-                *in_think_block = false;
-            } else {
-                // Hold back any suffix that could be the start of a close tag.
-                let hold = partial_tag_suffix_len(tag_buffer, THINK_CLOSE_TAGS);
-                let flush = tag_buffer.len() - hold;
-                if flush > 0 {
-                    thinking.push_str(&tag_buffer[..flush]);
-                }
-                if hold > 0 {
-                    *tag_buffer = tag_buffer[flush..].to_string();
-                } else {
-                    tag_buffer.clear();
-                }
-                break;
-            }
-        } else if let Some((start_pos, tag_len)) = find_earliest_tag(tag_buffer, THINK_OPEN_TAGS) {
-            let before = &tag_buffer[..start_pos];
-            if !before.is_empty() {
-                visible.push_str(before);
-            }
-            *tag_buffer = tag_buffer[start_pos + tag_len..].to_string();
-            *in_think_block = true;
+    /// Scan each delta once. Only a possible partial marker crosses chunks.
+    /// At the end of a response, a partial marker belongs to its current channel.
+    pub(super) fn split(
+        &self,
+        delta: &str,
+        inside: &mut bool,
+        pending: &mut String,
+        terminal: bool,
+    ) -> (String, Option<String>) {
+        let mut joined = std::mem::take(pending);
+        let mut rest = if joined.is_empty() {
+            delta
         } else {
-            // Hold back any suffix that could be the start of an open tag.
-            let hold = partial_tag_suffix_len(tag_buffer, THINK_OPEN_TAGS);
-            let flush = tag_buffer.len() - hold;
-            if flush > 0 {
-                visible.push_str(&tag_buffer[..flush]);
-            }
-            if hold > 0 {
-                *tag_buffer = tag_buffer[flush..].to_string();
+            joined.push_str(delta);
+            joined.as_str()
+        };
+        let mut visible = String::new();
+        let mut thinking = String::new();
+        while !rest.is_empty() {
+            let (out, markers) = if *inside {
+                (&mut thinking, self.closing)
             } else {
-                tag_buffer.clear();
+                (&mut visible, self.opening)
+            };
+            let Some(start) = rest.find('<') else {
+                out.push_str(rest);
+                break;
+            };
+            out.push_str(&rest[..start]);
+            rest = &rest[start..];
+            if let Some(marker) = markers.iter().find(|&&tag| rest.starts_with(tag)) {
+                rest = &rest[marker.len()..];
+                *inside = !*inside;
+            } else if !terminal && markers.iter().any(|tag| tag.starts_with(rest)) {
+                pending.push_str(rest);
+                break;
+            } else {
+                // A literal '<' or an out-of-order closing tag is ordinary text.
+                out.push('<');
+                rest = &rest[1..];
             }
-            break;
         }
+        (visible, (!thinking.is_empty()).then_some(thinking))
     }
-
-    let thinking = if thinking.is_empty() {
-        None
-    } else {
-        Some(thinking)
-    };
-
-    (visible, thinking)
 }
 
-fn decode_sse_line(line_bytes: &[u8]) -> String {
+pub(super) fn merge_thinking_delta(
+    native: Option<String>,
+    tagged: Option<String>,
+) -> Option<String> {
+    match (native.filter(|s| !s.is_empty()), tagged) {
+        (Some(mut native), Some(tagged)) => {
+            if native != tagged {
+                native.push_str(&tagged);
+            }
+            Some(native)
+        }
+        (native, tagged) => native.or(tagged),
+    }
+}
+
+fn decode_sse_line(line_bytes: &[u8]) -> Cow<'_, str> {
     match std::str::from_utf8(line_bytes) {
-        Ok(line) => line.to_string(),
+        Ok(line) => Cow::Borrowed(line),
         Err(e) => {
             warn!(
                 "Invalid UTF-8 in complete SSE line ({} bytes): {e} — decoding lossy",
                 line_bytes.len()
             );
-            String::from_utf8_lossy(line_bytes).into_owned()
+            String::from_utf8_lossy(line_bytes)
         }
     }
 }
 
-/// Decode complete LF/CRLF lines and leave the unfinished line in raw bytes.
-pub(super) fn push_sse_chunk(pending: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
-    frame_sse_lines(pending, chunk, decode_sse_line)
+// Bound one unfinished event, never the total number of events or output tokens.
+// Leave room for a 50 MiB generated image encoded as base64 and its JSON envelope.
+const MAX_SSE_EVENT_BYTES: usize = 96 * 1024 * 1024;
+
+fn check_sse_size(current: usize, extra: usize) -> Result<(), CoreError> {
+    if current.saturating_add(extra) > MAX_SSE_EVENT_BYTES {
+        return Err(CoreError::Llm(format!(
+            "A single SSE event exceeded {MAX_SSE_EVENT_BYTES} bytes"
+        )));
+    }
+    Ok(())
 }
 
-pub(super) fn strict_sse_lines(
-    pending: &mut Vec<u8>,
-    chunk: &[u8],
-) -> Vec<Result<String, CoreError>> {
+/// Keep a single contiguous payload. Even empty data fields consume a newline.
+/// This also avoids a separate allocation for every field and a final join.
+pub(super) fn append_sse_data(event: &mut Option<String>, field: &str) -> Result<(), CoreError> {
+    if let Some(body) = event {
+        check_sse_size(body.len(), field.len().saturating_add(1))?;
+        body.push('\n');
+        body.push_str(field);
+    } else {
+        check_sse_size(0, field.len())?;
+        *event = Some(field.to_owned());
+    }
+    Ok(())
+}
+
+pub(super) fn push_sse_chunk<'a>(
+    pending: &'a mut Vec<u8>,
+    chunk: &'a [u8],
+) -> impl Iterator<Item = Result<Cow<'a, str>, CoreError>> + 'a {
+    frame_sse_lines(pending, chunk, |line| Ok(decode_sse_line(line)))
+}
+
+pub(super) fn strict_sse_lines<'a>(
+    pending: &'a mut Vec<u8>,
+    chunk: &'a [u8],
+) -> impl Iterator<Item = Result<Cow<'a, str>, CoreError>> + 'a {
     frame_sse_lines(pending, chunk, |line| {
         std::str::from_utf8(line)
-            .map(str::to_owned)
+            .map(Cow::Borrowed)
             .map_err(|e| CoreError::Llm(format!("Invalid UTF-8 in stream: {e}")))
     })
 }
 
-fn frame_sse_lines<T>(pending: &mut Vec<u8>, chunk: &[u8], decode: impl Fn(&[u8]) -> T) -> Vec<T> {
-    let mut lines = Vec::new();
-    // Split only the new bytes. A large JSON event can span thousands of small
-    // chunks, and rescanning the accumulated prefix on each read is quadratic.
-    for part in chunk.split_inclusive(|&byte| byte == b'\n') {
-        let Some(line) = part.strip_suffix(b"\n") else {
-            pending.extend_from_slice(part);
-            break;
-        };
-        let bytes = if pending.is_empty() {
-            line
-        } else {
-            pending.extend_from_slice(line);
-            pending.as_slice()
-        };
-        lines.push(decode(bytes.strip_suffix(b"\r").unwrap_or(bytes)));
-        pending.clear();
-    }
-    lines
+fn frame_sse_lines<'a>(
+    pending: &'a mut Vec<u8>,
+    chunk: &'a [u8],
+    decode: impl Fn(&[u8]) -> Result<Cow<'_, str>, CoreError> + 'a,
+) -> impl Iterator<Item = Result<Cow<'a, str>, CoreError>> + 'a {
+    // Visit each new byte once. Dispatch lazily so a terminal event can stop
+    // parsing before a damaged tail, even within the same transport chunk.
+    chunk
+        .split_inclusive(|&byte| byte == b'\n')
+        .filter_map(move |part| {
+            let line = part.strip_suffix(b"\n");
+            let bytes = line.unwrap_or(part);
+            if let Err(error) = check_sse_size(pending.len(), bytes.len()) {
+                return Some(Err(error));
+            }
+            if line.is_none() {
+                pending.extend_from_slice(bytes);
+                return None;
+            }
+            if pending.is_empty() {
+                return Some(decode(bytes.strip_suffix(b"\r").unwrap_or(bytes)));
+            }
+            pending.extend_from_slice(bytes);
+            let result = decode(pending.strip_suffix(b"\r").unwrap_or(pending))
+                .map(|text| Cow::Owned(text.into_owned()));
+            pending.clear();
+            Some(result)
+        })
 }
 
-async fn process_sse_line_with_output(
-    line: String,
+async fn flush_pending_tag(tx: &mut SseOutput, inside: bool, pending: &mut String) {
+    if pending.is_empty() {
+        return;
+    }
+    let tail = std::mem::take(pending);
+    let (delta, thinking_delta) = if inside {
+        (String::new(), Some(tail))
+    } else {
+        (tail, None)
+    };
+    let _ = tx
+        .send(Ok(StreamChunk {
+            delta,
+            thinking_delta,
+            tool_call_delta: None,
+            finish_reason: None,
+            usage: None,
+        }))
+        .await;
+}
+
+async fn process_sse_payload(
+    data: &str,
     tx: &mut SseOutput,
     in_think_block: &mut bool,
     think_tag_buffer: &mut String,
     terminal_finish_seen: &mut bool,
 ) -> Result<bool, CoreError> {
-    if line.is_empty() {
-        return Ok(false);
-    }
-
-    // Only process `data:` lines; ignore `event:`, `id:`, `retry:`, etc.
-    let Some(data) = line
-        .strip_prefix("data: ")
-        .or_else(|| line.strip_prefix("data:"))
-    else {
-        return Ok(false);
-    };
-
     let data = data.trim();
 
     // Stream termination signal.
     if data == "[DONE]" {
         debug!("SSE [DONE] received");
-        // Flush any held-back buffer content at stream end.
-        if !think_tag_buffer.is_empty() {
-            let tail = std::mem::take(think_tag_buffer);
-            if *in_think_block {
-                let _ = tx
-                    .send(Ok(StreamChunk {
-                        delta: String::new(),
-                        tool_call_delta: None,
-                        finish_reason: None,
-                        usage: None,
-                        thinking_delta: Some(tail),
-                    }))
-                    .await;
-            } else {
-                let _ = tx
-                    .send(Ok(StreamChunk {
-                        delta: tail,
-                        tool_call_delta: None,
-                        finish_reason: None,
-                        usage: None,
-                        thinking_delta: None,
-                    }))
-                    .await;
-            }
-        }
+        flush_pending_tag(tx, *in_think_block, think_tag_buffer).await;
         return Ok(true);
     }
 
@@ -933,8 +911,6 @@ async fn process_sse_line_with_output(
             let raw_delta = choice
                 .map(extract_text_delta_from_choice)
                 .unwrap_or_default();
-            let (delta, think_from_tags) =
-                split_think_tags(&raw_delta, in_think_block, think_tag_buffer);
             let finish_reason = choice
                 .and_then(|c| c.finish_reason.as_deref())
                 .map(parse_finish_reason)
@@ -947,6 +923,12 @@ async fn process_sse_line_with_output(
                     )
                 });
             *terminal_finish_seen |= finish_reason.is_some();
+            let (delta, think_from_tags) = OPENAI_THINK_TAGS.split(
+                &raw_delta,
+                in_think_block,
+                think_tag_buffer,
+                finish_reason.is_some(),
+            );
             let usage = sse.usage.map(|u| {
                 let prompt_details = u.prompt_tokens_details;
                 let cache_read_tokens = super::prompt_cache::openai_compatible_cache_read_tokens(
@@ -968,20 +950,10 @@ async fn process_sse_line_with_output(
                 }
             });
 
-            // Emit provider-specific reasoning/thinking deltas if present.
-            let mut thinking_delta = choice
-                .and_then(extract_reasoning_from_choice)
-                .filter(|s| !s.is_empty());
-            if let Some(tag_thinking) = think_from_tags {
-                match &mut thinking_delta {
-                    Some(existing) => {
-                        if existing != &tag_thinking {
-                            existing.push_str(&tag_thinking);
-                        }
-                    }
-                    None => thinking_delta = Some(tag_thinking),
-                }
-            }
+            let thinking_delta = merge_thinking_delta(
+                choice.and_then(extract_reasoning_from_choice),
+                think_from_tags,
+            );
 
             // Emit text/finish/usage metadata as one chunk.
             #[allow(clippy::collapsible_if)]
@@ -1047,20 +1019,17 @@ async fn process_sse_line_with_output(
 }
 
 async fn process_sse_event_data_lines(
-    event_data_lines: &mut Vec<String>,
+    event_data_lines: &mut Option<String>,
     tx: &mut SseOutput,
     in_think_block: &mut bool,
     think_tag_buffer: &mut String,
     terminal_finish_seen: &mut bool,
 ) -> Result<bool, CoreError> {
-    if event_data_lines.is_empty() {
+    let Some(data) = event_data_lines.take() else {
         return Ok(false);
-    }
-
-    let data = event_data_lines.join("\n");
-    event_data_lines.clear();
-    process_sse_line_with_output(
-        format!("data: {data}"),
+    };
+    process_sse_payload(
+        &data,
         tx,
         in_think_block,
         think_tag_buffer,
@@ -1069,9 +1038,18 @@ async fn process_sse_event_data_lines(
     .await
 }
 
+// Some compatible servers omit blank separators between JSON events. A
+// nested object after an array opener, colon or comma is still the same event.
+fn starts_sse_event(pending: &Option<String>, field: &str) -> bool {
+    let field = field.trim_start();
+    pending.as_deref().is_some_and(|body| {
+        field == "[DONE]" || (field.starts_with('{') && body.trim_end().ends_with('}'))
+    })
+}
+
 async fn collect_or_dispatch_sse_line(
-    line: String,
-    event_data_lines: &mut Vec<String>,
+    line: &str,
+    event_data_lines: &mut Option<String>,
     tx: &mut SseOutput,
     in_think_block: &mut bool,
     think_tag_buffer: &mut String,
@@ -1095,9 +1073,7 @@ async fn collect_or_dispatch_sse_line(
         return Ok(false);
     };
 
-    let trimmed = data.trim_start();
-    if !event_data_lines.is_empty()
-        && (trimmed.starts_with('{') || trimmed == "[DONE]")
+    if starts_sse_event(event_data_lines, data)
         && process_sse_event_data_lines(
             event_data_lines,
             tx,
@@ -1110,20 +1086,28 @@ async fn collect_or_dispatch_sse_line(
         return Ok(true);
     }
 
-    event_data_lines.push(data.to_string());
+    if let Err(error) = append_sse_data(event_data_lines, data) {
+        if *terminal_finish_seen {
+            flush_pending_tag(tx, *in_think_block, think_tag_buffer).await;
+            return Ok(true);
+        }
+        return Err(error);
+    }
     Ok(false)
 }
 
 async fn process_complete_sse_tail(
-    event_data_lines: &mut Vec<String>,
+    event_data_lines: &mut Option<String>,
     tx: &mut SseOutput,
     in_think_block: &mut bool,
     think_tag_buffer: &mut String,
     terminal_finish_seen: &mut bool,
 ) -> Result<bool, CoreError> {
-    let pending = event_data_lines.join("\n");
-    if pending.trim() != "[DONE]" && serde_json::from_str::<SseChunk>(&pending).is_err() {
-        event_data_lines.clear();
+    let Some(pending) = event_data_lines.as_deref() else {
+        return Ok(false);
+    };
+    if pending.trim() != "[DONE]" && serde_json::from_str::<SseChunk>(pending).is_err() {
+        *event_data_lines = None;
         return Ok(false);
     }
     process_sse_event_data_lines(
@@ -1190,8 +1174,11 @@ async fn process_sse_line(
         channel: SseChannel::Chunks(tx.clone()),
         replay: SseReplayCapture::None,
     };
-    process_sse_line_with_output(
-        line,
+    let Some(data) = line.strip_prefix("data:") else {
+        return Ok(false);
+    };
+    process_sse_payload(
+        data,
         &mut output,
         in_think_block,
         think_tag_buffer,
@@ -1209,13 +1196,13 @@ async fn parse_sse_with_output(
     let mut buffer: Vec<u8> = Vec::new();
     let mut in_think_block = false;
     let mut think_tag_buffer = String::new();
-    let mut event_data_lines: Vec<String> = Vec::new();
+    let mut event_data_lines = None;
     let mut first_chunk = true;
     let mut terminal_finish_seen = false;
     let mut terminal_deadline = None;
     let mut clean_eof = false;
 
-    loop {
+    'stream: loop {
         let idle_timeout = if terminal_finish_seen {
             let deadline = terminal_deadline.get_or_insert_with(|| {
                 tokio::time::Instant::now() + super::TERMINAL_STREAM_TAIL_GRACE
@@ -1254,8 +1241,8 @@ async fn parse_sse_with_output(
         let chunk = match chunk_result {
             Ok(chunk) => chunk,
             Err(error) => {
-                error!("Stream read error: {error}");
                 let detail = super::transport::describe_http_error(&error);
+                error!("Stream read error: {detail}");
                 let message = detail.to_ascii_lowercase();
                 let error = if message.contains("decoding response body")
                     || message.contains("connection")
@@ -1282,8 +1269,11 @@ async fn parse_sse_with_output(
         }
 
         for line in push_sse_chunk(&mut buffer, &chunk) {
+            if terminal_finish_seen && line.is_err() {
+                break 'stream;
+            }
             if collect_or_dispatch_sse_line(
-                line,
+                line?.as_ref(),
                 &mut event_data_lines,
                 tx,
                 &mut in_think_block,
@@ -1310,8 +1300,7 @@ async fn parse_sse_with_output(
                 .and_then(|line| line.strip_prefix("data:"))
                 .map(str::trim_start)
             {
-                if !event_data_lines.is_empty()
-                    && (data.starts_with('{') || data == "[DONE]")
+                if starts_sse_event(&event_data_lines, data)
                     && process_complete_sse_tail(
                         &mut event_data_lines,
                         tx,
@@ -1323,7 +1312,9 @@ async fn parse_sse_with_output(
                 {
                     return Ok(());
                 }
-                event_data_lines.push(data.to_string());
+                if append_sse_data(&mut event_data_lines, data).is_err() {
+                    event_data_lines = None;
+                }
             }
             if process_complete_sse_tail(
                 &mut event_data_lines,
@@ -1338,13 +1329,13 @@ async fn parse_sse_with_output(
             }
         }
         buffer.clear();
-        event_data_lines.clear();
+        event_data_lines = None;
     }
 
     if !buffer.is_empty() {
         let line = decode_sse_line(&buffer);
         if collect_or_dispatch_sse_line(
-            line,
+            &line,
             &mut event_data_lines,
             tx,
             &mut in_think_block,
@@ -1374,27 +1365,7 @@ async fn parse_sse_with_output(
     // optional transport sentinel; replaying that completed sample can repeat
     // tool calls and visible output.
     if terminal_finish_seen {
-        if !think_tag_buffer.is_empty() {
-            let tail = std::mem::take(&mut think_tag_buffer);
-            let chunk = if in_think_block {
-                StreamChunk {
-                    delta: String::new(),
-                    tool_call_delta: None,
-                    finish_reason: None,
-                    usage: None,
-                    thinking_delta: Some(tail),
-                }
-            } else {
-                StreamChunk {
-                    delta: tail,
-                    tool_call_delta: None,
-                    finish_reason: None,
-                    usage: None,
-                    thinking_delta: None,
-                }
-            };
-            let _ = tx.send(Ok(chunk)).await;
-        }
+        flush_pending_tag(tx, in_think_block, &mut think_tag_buffer).await;
         return Ok(());
     }
 
@@ -1419,7 +1390,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 test_http::read_body(&mut socket).await.unwrap();
-                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Finished\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}").await.unwrap();
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Finished<thi\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}").await.unwrap();
                 socket.write_all(ending.as_bytes()).await.unwrap();
             });
             let response = reqwest::Client::builder()
@@ -1440,11 +1411,14 @@ mod tests {
             while let Some(chunk) = rx.recv().await {
                 let chunk = chunk.unwrap();
                 answer.push_str(&chunk.delta);
+                if chunk.finish_reason.is_some() {
+                    assert_eq!(answer, "Finished<thi", "tail precedes terminal event");
+                }
                 if let Some(usage) = chunk.usage {
                     tokens.push(usage.total_tokens);
                 }
             }
-            assert_eq!(answer, "Finished");
+            assert_eq!(answer, "Finished<thi");
             assert_eq!(tokens, vec![12], "clean EOF ending {ending:?}");
         }
     }
@@ -1991,149 +1965,50 @@ mod tests {
     // -- split_think_tags tests -------------------------------------------
 
     #[test]
-    fn think_tags_basic() {
-        let mut in_block = false;
-        let mut buf = String::new();
-        let (vis, think) = split_think_tags(
-            "hello<think>reasoning</think>world",
-            &mut in_block,
-            &mut buf,
+    fn thinking_tags_preserve_channels_across_every_character_boundary() {
+        for tags in [&OPENAI_THINK_TAGS, &OLLAMA_THINK_TAGS] {
+            for (open, close) in tags.opening.iter().zip(tags.closing) {
+                let text = format!(" 前{close}{open}思考{close}结果🌟{open}隐藏</thi");
+                let expected = (
+                    format!(" 前{close}结果🌟"),
+                    Some("思考隐藏</thi".to_owned()),
+                );
+                assert_eq!(tags.complete(&text), expected);
+                for (split, _) in text.char_indices().chain([(text.len(), ' ')]) {
+                    let mut inside = false;
+                    let mut pending = String::new();
+                    let (mut visible, thought) =
+                        tags.split(&text[..split], &mut inside, &mut pending, false);
+                    assert!(pending.len() < open.len().max(close.len()));
+                    let (tail, hidden) =
+                        tags.split(&text[split..], &mut inside, &mut pending, true);
+                    visible.push_str(&tail);
+                    let thinking = thought.unwrap_or_default() + &hidden.unwrap_or_default();
+                    assert_eq!((visible, Some(thinking)), expected, "{open} at {split}");
+                    assert!(pending.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn complete_answers_preserve_partial_markers_and_provider_dialects() {
+        for text in [
+            "",
+            "plain text",
+            "根据<",
+            "literal <thi",
+            "<|begin_of_",
+            " <x> ",
+        ] {
+            assert_eq!(OPENAI_THINK_TAGS.complete(text), (text.to_owned(), None));
+        }
+        let literal = "<|startofthought|>literal<|endofthought|>";
+        assert_eq!(OLLAMA_THINK_TAGS.complete(literal), (literal.into(), None));
+        assert_eq!(
+            merge_thinking_delta(Some("thought".into()), Some("thought".into())),
+            Some("thought".into())
         );
-        assert_eq!(vis, "helloworld");
-        assert_eq!(think.as_deref(), Some("reasoning"));
-        assert!(!in_block);
-    }
-
-    #[test]
-    fn begin_of_thinking_tags() {
-        let mut in_block = false;
-        let mut buf = String::new();
-        let (vis, think) = split_think_tags(
-            "hello<|begin_of_thinking|>deep thought<|end_of_thinking|>world",
-            &mut in_block,
-            &mut buf,
-        );
-        assert_eq!(vis, "helloworld");
-        assert_eq!(think.as_deref(), Some("deep thought"));
-        assert!(!in_block);
-    }
-
-    #[test]
-    fn startofthought_tags() {
-        let mut in_block = false;
-        let mut buf = String::new();
-        let (vis, think) = split_think_tags(
-            "hi<|startofthought|>pondering<|endofthought|>bye",
-            &mut in_block,
-            &mut buf,
-        );
-        assert_eq!(vis, "hibye");
-        assert_eq!(think.as_deref(), Some("pondering"));
-    }
-
-    #[test]
-    fn partial_open_tag_across_chunks() {
-        let mut in_block = false;
-        let mut buf = String::new();
-
-        // First chunk ends mid-tag.
-        let (vis1, think1) = split_think_tags("hello<|begin_of_", &mut in_block, &mut buf);
-        assert_eq!(vis1, "hello");
-        assert!(think1.is_none());
-        assert!(!in_block);
-        // Buffer holds the partial tag.
-        assert!(!buf.is_empty());
-
-        // Second chunk completes the tag.
-        let (vis2, think2) = split_think_tags(
-            "thinking|>secret<|end_of_thinking|>world",
-            &mut in_block,
-            &mut buf,
-        );
-        assert_eq!(vis2, "world");
-        assert_eq!(think2.as_deref(), Some("secret"));
-        assert!(!in_block);
-    }
-
-    #[test]
-    fn partial_close_tag_across_chunks() {
-        let mut in_block = true;
-        let mut buf = String::new();
-
-        // First chunk ends mid-close-tag.
-        let (vis1, think1) = split_think_tags("reasoning<|end_of_", &mut in_block, &mut buf);
-        assert_eq!(vis1, "");
-        assert_eq!(think1.as_deref(), Some("reasoning"));
-        assert!(in_block);
-
-        // Second chunk completes the close tag.
-        let (vis2, think2) = split_think_tags("thinking|>visible", &mut in_block, &mut buf);
-        assert_eq!(vis2, "visible");
-        assert!(think2.is_none());
-        assert!(!in_block);
-    }
-
-    #[test]
-    fn no_tags_passes_through() {
-        let mut in_block = false;
-        let mut buf = String::new();
-        let (vis, think) = split_think_tags("just text", &mut in_block, &mut buf);
-        assert_eq!(vis, "just text");
-        assert!(think.is_none());
-    }
-
-    #[test]
-    fn empty_input_returns_empty() {
-        let mut in_block = false;
-        let mut buf = String::new();
-        let (vis, think) = split_think_tags("", &mut in_block, &mut buf);
-        assert_eq!(vis, "");
-        assert!(think.is_none());
-    }
-
-    #[test]
-    fn partial_tag_suffix_len_finds_prefix() {
-        assert_eq!(partial_tag_suffix_len("hello<|begin", THINK_OPEN_TAGS), 7);
-        assert_eq!(partial_tag_suffix_len("text<", THINK_OPEN_TAGS), 1);
-        assert_eq!(partial_tag_suffix_len("nothing", THINK_OPEN_TAGS), 0);
-        assert_eq!(partial_tag_suffix_len("x</thi", THINK_CLOSE_TAGS), 5);
-    }
-
-    #[test]
-    fn cjk_text_no_panic() {
-        // CJK characters are 3 bytes each; byte-level slicing must not
-        // land inside a multi-byte character.
-        let mut in_block = false;
-        let mut buf = String::new();
-        let (vis, think) =
-            split_think_tags("根据<think>中文思考</think>结果", &mut in_block, &mut buf);
-        assert_eq!(vis, "根据结果");
-        assert_eq!(think.as_deref(), Some("中文思考"));
-        assert!(!in_block);
-    }
-
-    #[test]
-    fn cjk_partial_tag_no_panic() {
-        // Suffix scan must skip non-char-boundary positions.
-        assert_eq!(partial_tag_suffix_len("根据", THINK_OPEN_TAGS), 0);
-        assert_eq!(partial_tag_suffix_len("根据<", THINK_OPEN_TAGS), 1);
-        assert_eq!(partial_tag_suffix_len("根据</thin", THINK_CLOSE_TAGS), 6);
-    }
-
-    #[test]
-    fn cjk_in_think_block_across_chunks() {
-        let mut in_block = true;
-        let mut buf = String::new();
-        // First chunk: CJK reasoning with partial close tag.
-        let (vis1, think1) = split_think_tags("中文推理</thi", &mut in_block, &mut buf);
-        assert_eq!(vis1, "");
-        assert_eq!(think1.as_deref(), Some("中文推理"));
-        assert!(in_block);
-        // Second chunk completes the close tag.
-        let (vis2, think2) = split_think_tags("nk>可见文本", &mut in_block, &mut buf);
-        assert_eq!(vis2, "可见文本");
-        assert!(think2.is_none());
-        assert!(!in_block);
     }
 
     #[test]
@@ -2143,7 +2018,9 @@ mod tests {
             let mut pending = Vec::new();
             let mut lines = Vec::new();
             for chunk in text.as_bytes().chunks(chunk_size) {
-                lines.extend(push_sse_chunk(&mut pending, chunk));
+                lines.extend(
+                    push_sse_chunk(&mut pending, chunk).map(|line| line.unwrap().into_owned()),
+                );
             }
             assert_eq!(lines, ["data: 中文", ""]);
             assert_eq!(pending, b"data: trailing");
@@ -2153,19 +2030,20 @@ mod tests {
     #[tokio::test]
     async fn multiline_sse_data_event_is_parsed_as_one_json_payload() {
         let (tx, mut rx) = mpsc::channel(4);
-        let mut event_data_lines = Vec::new();
+        let mut event_data_lines = None;
         let mut in_think_block = false;
         let mut think_tag_buffer = String::new();
         let mut terminal_finish_seen = false;
 
         for line in [
             "data: {",
-            "data: \"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]",
+            "data: \"choices\":[",
+            "data: {\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]",
             "data: }",
             "",
         ] {
             let done = collect_or_dispatch_sse_line(
-                line.to_string(),
+                line,
                 &mut event_data_lines,
                 &mut SseOutput {
                     channel: SseChannel::Chunks(tx.clone()),

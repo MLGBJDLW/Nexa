@@ -1,5 +1,7 @@
 //! One bounded capture owner, with a same-window Win32 fallback for WGC failures.
 use super::*;
+#[path = "readback.rs"]
+mod readback;
 use std::sync::{mpsc, Arc, Mutex};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetWindowDC,
@@ -82,6 +84,7 @@ enum FrameRequests {
 struct WindowFrames {
     requests: FrameRequests,
     pending: Option<FrameRequest>,
+    readback: readback::Readback,
 }
 impl GraphicsCaptureApiHandler for WindowFrames {
     type Flags = FrameRequests;
@@ -90,6 +93,7 @@ impl GraphicsCaptureApiHandler for WindowFrames {
         Ok(Self {
             requests: context.flags,
             pending: None,
+            readback: readback::Readback::default(),
         })
     }
     fn on_frame_arrived(
@@ -125,16 +129,7 @@ impl GraphicsCaptureApiHandler for WindowFrames {
                     "Capture frame {width}x{height} exceeds the native pixel budget"
                 ));
             }
-            let buffer = frame
-                .buffer()
-                .map_err(|error| format!("Read capture frame: {error}"))?;
-            let mut compact = Vec::new();
-            RgbaImage::from_raw(
-                width,
-                height,
-                buffer.as_nopadding_buffer(&mut compact).to_vec(),
-            )
-            .ok_or_else(|| "Capture frame had an invalid RGBA buffer".into())
+            self.readback.copy(frame)
         })();
         let _ = output.try_send(result);
         self.pending = None;
@@ -685,6 +680,43 @@ mod tests {
                     started.elapsed().as_millis()
                 );
             }
+            if let Some(count) = std::env::var("NEXA_WGC_SMOKE_FRAMES")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|n| *n > 1)
+            {
+                let _scope = ActionScope::enter(&target);
+                let window = Window::from_raw_hwnd(hwnd(target.id).0);
+                let baseline = readback::stats::counts();
+                let start = Instant::now();
+                let mut wgc = 0;
+                for index in 0..count {
+                    unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            Some(hwnd(target.id)),
+                            WM_APP + 96,
+                            WPARAM(index),
+                            LPARAM(0),
+                        )
+                    }
+                    .map_err(|error| error.to_string())?;
+                    let capture = capture_rgba(window, &target).map_err(|e| e.to_string())?;
+                    if capture.image.dimensions() != (target.width, target.height) {
+                        return Err("Stress capture changed window dimensions".into());
+                    }
+                    wgc += usize::from(capture.backend == "windows_graphics_capture");
+                }
+                let end = readback::stats::counts();
+                let [created, mapped, unmapped] =
+                    std::array::from_fn(|index| end[index] - baseline[index]);
+                eprintln!("WGC stress requested={count} WGC={wgc} textures={created} mapped={mapped} unmapped={unmapped} elapsed={:?}", start.elapsed());
+                if wgc != count || mapped != unmapped || created >= mapped {
+                    return Err(
+                        "Expected repeated WGC reads with balanced mapping and texture reuse"
+                            .into(),
+                    );
+                }
+            }
             if unsafe {
                 SendMessageW(
                     hwnd(target.id),
@@ -914,6 +946,9 @@ fn print_window(expected: &WindowSnapshot) -> Result<RgbaImage, CoreError> {
     } else {
         image::imageops::resize(&image, width, height, FilterType::Triangle)
     };
+    if image.dimensions() == (current.width, current.height) {
+        return Ok(image);
+    }
     Ok(
         image::imageops::crop_imm(&image, x as u32, y as u32, current.width, current.height)
             .to_image(),

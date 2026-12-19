@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use futures::StreamExt;
-use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, LOCATION, RETRY_AFTER, USER_AGENT};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, LOCATION, USER_AGENT};
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -40,11 +40,7 @@ pub(super) async fn execute_json<T: DeserializeOwned>(
         .await
         .map_err(|error| transport_error(provider_id, api_key, error))?;
     let status = response.status();
-    let retry_after_seconds = response
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
+    let retry_after_seconds = crate::error::retry_after_secs(response.headers());
     if response
         .content_length()
         .is_some_and(|length| length > MAX_JSON_RESPONSE_BYTES as u64)
@@ -90,11 +86,7 @@ pub(super) async fn execute_no_content(
         .await
         .map_err(|error| transport_error(provider_id, api_key, error))?;
     let status = response.status();
-    let retry_after_seconds = response
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
+    let retry_after_seconds = crate::error::retry_after_secs(response.headers());
     let body = read_bounded(response, MAX_JSON_RESPONSE_BYTES, provider_id, api_key).await?;
     if status.is_success() {
         return Ok(());

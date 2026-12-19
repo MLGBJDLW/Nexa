@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use uuid::Uuid;
@@ -13,6 +14,8 @@ use super::terminal_presentation::{TerminalAppearance, TerminalTextDecoder};
 use crate::app_events::emit_main_window_event;
 use tokio::sync::{mpsc, oneshot};
 
+#[path = "terminal_markers.rs"]
+pub(crate) mod terminal_markers;
 #[path = "terminal_output.rs"]
 mod terminal_output;
 
@@ -34,17 +37,24 @@ mod native_smoke;
 #[derive(Clone, Default)]
 pub struct TerminalState {
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
+    shutting_down: Arc<AtomicBool>,
+    // UI selection survives detach. Tool access additionally requires the
+    // live conversation binding on the selected session.
     active_by_conversation: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) active_activities: Arc<Mutex<HashMap<String, String>>>,
 }
 
 struct TerminalSession {
     _workspace_lease: Option<nexa_core::chat_worktrees::WorkspaceActivity>,
+    // The reader owns the handle. The registry must not keep Tauri alive.
+    listener: std::sync::Weak<AppHandle>,
     workspace_owner: Option<String>,
     wsl: Option<Arc<nexa_core::shell_environment::wsl_process::WslProcessLease>>,
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    killer: Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>>,
+    // Taken while Close is in flight. A failed close may restore the handle
+    // only if the waiter has not already retired this session.
+    killer: Option<TerminalKiller>,
     shell: String,
     shell_kind: String,
     cwd: String,
@@ -58,6 +68,36 @@ struct TerminalOutputBuffer {
     text: String,
     chars: usize,
     start_cursor: u64,
+    tracker: Option<terminal_markers::CommandTracker>,
+    closed: bool,
+}
+
+pub(crate) struct TerminalCommandWatch {
+    pub conversation_id: String,
+    pub cursor: u64,
+    pub changes: tokio::sync::watch::Receiver<terminal_markers::CommandProgress>,
+}
+
+impl TerminalSession {
+    fn check_binding(&self, conversation_id: &str) -> Result<(), String> {
+        if self.killer.is_none() {
+            return Err("terminal session is closing".into());
+        }
+        if self.conversation_id.as_deref() != Some(conversation_id) {
+            return Err("terminal session is not linked to the current conversation".into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        // Wake a silent command watcher even if the reader still owns the pipe.
+        self.output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tracker = None;
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +120,7 @@ pub struct TerminalSessionInfo {
     pub(crate) shell_kind: String,
     pub cwd: String,
     pub process_id: Option<u32>,
+    pub workspace_owner: Option<String>,
     pub conversation_id: Option<String>,
 }
 
@@ -110,6 +151,7 @@ pub struct TerminalEvent {
 #[serde(rename_all = "camelCase")]
 enum TerminalEventKind {
     Data,
+    Detached,
     Exit,
     Error,
 }
@@ -258,6 +300,7 @@ fn start_terminal_process(
     state: &TerminalState,
     launch: TerminalProcess,
 ) -> Result<TerminalSessionInfo, String> {
+    state.ensure_running()?;
     let TerminalProcess {
         mut command,
         cwd,
@@ -281,14 +324,8 @@ fn start_terminal_process(
         command.env("NEXA_TERMINAL", "1");
         #[cfg(windows)]
         command.env("WSL_UTF8", "1");
-        let child = match pair.slave.spawn_command(command) {
-            Ok(child) => child,
-            Err(err) => {
-                let error = format!("failed to start {shell_label}: {err}");
-                return Err(error);
-            }
-        };
-
+        // Pipe setup can fail under handle pressure. Finish it before creating
+        // a process, then keep ownership until a waiter accepts the child.
         let reader = pair
             .master
             .try_clone_reader()
@@ -297,60 +334,75 @@ fn start_terminal_process(
             .master
             .take_writer()
             .map_err(|err| format!("failed to attach terminal input: {err}"))?;
+        let child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|err| format!("failed to start {shell_label}: {err}"))?;
+        drop(pair.slave);
+        let process_id = child.process_id();
+        let killer = TerminalKiller::new(child.as_ref());
+        let pending = PendingTerminalChild {
+            child: Some(child),
+            wsl: wsl.clone(),
+        };
+        let killer =
+            killer.map_err(|err| format!("failed to retain terminal process handle: {err}"))?;
+        let session_id = Uuid::new_v4().to_string();
+        let output = Arc::new(Mutex::new(TerminalOutputBuffer::default()));
+        let app_handle = Arc::new(app_handle);
+        let listener = Arc::downgrade(&app_handle);
+        let exit = spawn_terminal_reader(
+            app_handle,
+            state.sessions.clone(),
+            session_id.clone(),
+            reader,
+            output.clone(),
+        )?;
         if let Some(integration) = bootstrap {
             writer
                 .write_all(integration.as_bytes())
                 .and_then(|_| writer.flush())
                 .map_err(|err| format!("failed to enable terminal shell integration: {err}"))?;
         }
-        let process_id = child.process_id();
-        let session_id = Uuid::new_v4().to_string();
-        let output = Arc::new(Mutex::new(TerminalOutputBuffer::default()));
         let session = TerminalSession {
             _workspace_lease: workspace_lease,
+            listener,
             workspace_owner: conversation_id.clone(),
-            wsl: wsl.clone(),
+            wsl,
             master: Arc::new(Mutex::new(pair.master)),
             writer: Arc::new(Mutex::new(writer)),
-            killer: Arc::new(Mutex::new(child.clone_killer())),
+            killer: Some(killer),
             shell: shell_label.clone(),
             shell_kind: shell_kind.clone(),
             cwd: cwd.display().to_string(),
             process_id,
             conversation_id: conversation_id.clone(),
-            output: output.clone(),
+            output,
         };
 
-        {
-            let mut sessions = state
-                .sessions
-                .lock()
-                .map_err(|_| "terminal session state is unavailable".to_string())?;
-            sessions.insert(session_id.clone(), session);
-        }
-        if let Some(conversation_id) = conversation_id.as_ref() {
-            state
-                .active_by_conversation
-                .lock()
-                .map_err(|_| "terminal activity mapping is unavailable".to_string())?
-                .insert(conversation_id.clone(), session_id.clone());
-        }
-
-        let exit = spawn_terminal_reader(
-            app_handle,
-            state.sessions.clone(),
-            session_id.clone(),
-            reader,
-            output,
-        );
-        spawn_terminal_waiter(
+        let registered = spawn_terminal_waiter(
             exit,
             state.sessions.clone(),
             state.active_by_conversation.clone(),
             session_id.clone(),
-            child,
-            wsl,
-        );
+            pending,
+        )?;
+        // Publish both mappings together, after the workers have started.
+        // An immediately exiting child waits for this lock before removal.
+        let mut sessions = state
+            .sessions
+            .lock()
+            .map_err(|_| "terminal session state is unavailable")?;
+        state.ensure_running()?;
+        let mut active = state
+            .active_by_conversation
+            .lock()
+            .map_err(|_| "terminal activity mapping is unavailable")?;
+        registered.send(()).map_err(|_| "terminal waiter stopped")?;
+        sessions.insert(session_id.clone(), session);
+        if let Some(conversation_id) = conversation_id.as_ref() {
+            active.insert(conversation_id.clone(), session_id.clone());
+        }
 
         Ok(TerminalSessionInfo {
             id: session_id,
@@ -358,6 +410,7 @@ fn start_terminal_process(
             shell_kind,
             cwd: cwd.display().to_string(),
             process_id,
+            workspace_owner: conversation_id.clone(),
             conversation_id,
         })
     }
@@ -412,12 +465,12 @@ pub fn terminal_close_session_cmd(
 }
 
 #[tauri::command]
-pub fn terminal_bind_session_cmd(
+pub fn terminal_select_session_cmd(
     state: State<'_, TerminalState>,
     session_id: String,
-    conversation_id: Option<String>,
+    conversation_id: String,
 ) -> Result<TerminalSessionInfo, String> {
-    state.bind_session(&session_id, conversation_id)
+    state.select_session(&session_id, &conversation_id)
 }
 
 #[tauri::command]
@@ -432,40 +485,43 @@ pub fn terminal_snapshot_session_cmd(
 #[tauri::command]
 pub fn terminal_list_sessions_cmd(
     state: State<'_, TerminalState>,
+    conversation_id: Option<String>,
 ) -> Result<Vec<TerminalSessionInfo>, String> {
-    state.list_sessions()
-}
-
-#[tauri::command]
-pub fn terminal_active_session_cmd(
-    state: State<'_, TerminalState>,
-    conversation_id: String,
-) -> Result<Option<TerminalSessionInfo>, String> {
-    state.active_session(&conversation_id)
+    let mut sessions = state.list_sessions()?;
+    sessions.retain(|session| session.workspace_owner == conversation_id);
+    Ok(sessions)
 }
 
 fn spawn_terminal_reader(
-    app_handle: AppHandle,
+    app_handle: Arc<AppHandle>,
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
     session_id: String,
     reader: Box<dyn Read + Send>,
     output: Arc<Mutex<TerminalOutputBuffer>>,
-) -> oneshot::Sender<TerminalEvent> {
+) -> Result<oneshot::Sender<TerminalEvent>, String> {
     // Bound the decoded text in flight if a busy WebView cannot keep up.
     let (chunks, receiver) = mpsc::channel(8);
     let (exit, exit_status) = oneshot::channel();
     let reader_id = session_id.clone();
-    thread::spawn(move || {
-        if let Err(error) = terminal_output::read(reader, &output, &chunks) {
-            let still_running = sessions
-                .lock()
-                .ok()
-                .is_some_and(|sessions| sessions.contains_key(&reader_id));
-            if still_running {
-                let _ = chunks.blocking_send(Err(format!("terminal read failed: {error}")));
+    thread::Builder::new()
+        .spawn(move || {
+            let result = terminal_output::read(reader, &output, &chunks);
+            {
+                let mut buffer = output.lock().unwrap_or_else(|e| e.into_inner());
+                buffer.closed = true;
+                buffer.tracker = None;
             }
-        }
-    });
+            if let Err(error) = result {
+                let still_running = sessions
+                    .lock()
+                    .ok()
+                    .is_some_and(|sessions| sessions.contains_key(&reader_id));
+                if still_running {
+                    let _ = chunks.blocking_send(Err(format!("terminal read failed: {error}")));
+                }
+            }
+        })
+        .map_err(|err| format!("failed to start terminal reader: {err}"))?;
     tauri::async_runtime::spawn(async move {
         terminal_output::emit(receiver, |result, start, end| {
             let (kind, data, output_start, output_end) = match result {
@@ -493,31 +549,113 @@ fn spawn_terminal_reader(
             emit_main_window_event(&app_handle, TERMINAL_EVENT, &event);
         }
     });
-    exit
+    Ok(exit)
 }
 
 impl TerminalState {
+    fn ensure_running(&self) -> Result<(), String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("terminal service is shutting down".into());
+        }
+        Ok(())
+    }
+
+    /// Full application exit, including sign-in terminals hidden from the dock.
+    /// The reader and waiter retain the registry, so dropping app state alone
+    /// cannot release these sessions.
+    pub fn shutdown(&self) {
+        let mut retired = {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            self.shutting_down.store(true, Ordering::Release);
+            self.active_by_conversation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            std::mem::take(&mut *sessions)
+        };
+        for session in retired.values() {
+            if let Some(wsl) = &session.wsl {
+                wsl.terminate();
+            }
+        }
+        // Start Linux cleanup in parallel, before terminating Windows proxies.
+        // Never hold a registry lock across process or ConPTY operations.
+        for session in retired.values_mut() {
+            if let Some(wsl) = &session.wsl {
+                if let Err(error) = wsl.wait_for_cleanup_blocking() {
+                    log::warn!("Terminal shutdown cleanup: {error}");
+                }
+            }
+            if let Some(killer) = session.killer.as_mut() {
+                if let Err(error) = killer.kill() {
+                    log::warn!("Could not stop terminal at exit: {error}");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn watch_command(
+        &self,
+        session_id: &str,
+        conversation_id: &str,
+        command_id: &str,
+    ) -> Result<TerminalCommandWatch, String> {
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| "terminal session state is unavailable")?;
+        let session = sessions
+            .get(session_id)
+            .ok_or("terminal session is no longer running")?;
+        session.check_binding(conversation_id)?;
+        let mut output = session
+            .output
+            .lock()
+            .map_err(|_| "terminal output buffer is unavailable")?;
+        if output.closed {
+            return Err("terminal output stream has closed".into());
+        }
+        let (tracker, changes) = terminal_markers::CommandTracker::new(command_id);
+        output.tracker = Some(tracker);
+        Ok(TerminalCommandWatch {
+            conversation_id: conversation_id.to_string(),
+            cursor: output.start_cursor.saturating_add(output.text.len() as u64),
+            changes,
+        })
+    }
+
     pub fn write_session_async(
         &self,
         session_id: &str,
+        conversation_id: &str,
         data: &str,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
         let state = self.clone();
         let session_id = session_id.to_string();
+        let conversation_id = conversation_id.to_string();
         let data = data.to_string();
         async move {
-            tauri::async_runtime::spawn_blocking(move || state.write_session(&session_id, &data))
-                .await
-                .map_err(|error| error.to_string())?
+            tauri::async_runtime::spawn_blocking(move || {
+                state.write_to_session(&session_id, Some(&conversation_id), &data)
+            })
+            .await
+            .map_err(|error| error.to_string())?
         }
     }
 
-    pub async fn close_session_async(&self, session_id: &str) -> Result<(), String> {
+    pub async fn close_session_async(
+        &self,
+        session_id: &str,
+        conversation_id: &str,
+    ) -> Result<(), String> {
         let state = self.clone();
         let session_id = session_id.to_string();
-        tauri::async_runtime::spawn_blocking(move || state.close_session(&session_id))
-            .await
-            .map_err(|error| error.to_string())?
+        let conversation_id = conversation_id.to_string();
+        tauri::async_runtime::spawn_blocking(move || {
+            state.close_owned_session(&session_id, Some(&conversation_id))
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     pub fn active_session(
@@ -539,6 +677,7 @@ impl TerminalState {
             .map_err(|_| "terminal session state is unavailable".to_string())?;
         Ok(sessions
             .get(&session_id)
+            .filter(|session| session.conversation_id.as_deref() == Some(conversation_id))
             .map(|session| session_info(&session_id, session)))
     }
 
@@ -549,13 +688,37 @@ impl TerminalState {
             .map_err(|_| "terminal session state is unavailable".to_string())?;
         let mut listed = sessions
             .iter()
+            // A login PTY is rendered by its own setup flow, never by a new chat.
+            .filter(|(_, session)| session.shell_kind != "external-agent")
             .map(|(id, session)| session_info(id, session))
             .collect::<Vec<_>>();
-        listed.sort_by(|left, right| left.id.cmp(&right.id));
+        // Select and list from the same registry snapshot. An immediate Close
+        // must refer to this exact list even when the response is delayed.
+        let active = self
+            .active_by_conversation
+            .lock()
+            .map_err(|_| "terminal activity mapping is unavailable")?;
+        let selected = |entry: &TerminalSessionInfo| {
+            entry
+                .workspace_owner
+                .as_ref()
+                .and_then(|owner| active.get(owner))
+                == Some(&entry.id)
+        };
+        listed.sort_by(|a, b| selected(b).cmp(&selected(a)).then_with(|| a.id.cmp(&b.id)));
         Ok(listed)
     }
 
     pub fn write_session(&self, session_id: &str, data: &str) -> Result<(), String> {
+        self.write_to_session(session_id, None, data)
+    }
+
+    fn write_to_session(
+        &self,
+        session_id: &str,
+        owner: Option<&str>,
+        data: &str,
+    ) -> Result<(), String> {
         let writer = {
             let sessions = self
                 .sessions
@@ -563,12 +726,23 @@ impl TerminalState {
                 .map_err(|_| "terminal session state is unavailable".to_string())?;
             sessions
                 .get(session_id)
+                .filter(|session| session.killer.is_some())
                 .map(|session| session.writer.clone())
                 .ok_or_else(|| "terminal session is no longer running".to_string())?
         };
         let mut writer = writer
             .lock()
             .map_err(|_| "terminal input stream is unavailable".to_string())?;
+        if let Some(conversation_id) = owner {
+            // The writer can have waited behind a paste. Check the binding at
+            // dispatch without holding the registry during a blocking write.
+            self.sessions
+                .lock()
+                .map_err(|_| "terminal session state is unavailable")?
+                .get(session_id)
+                .ok_or("terminal session is no longer running")?
+                .check_binding(conversation_id)?;
+        }
         writer
             .write_all(data.as_bytes())
             .and_then(|_| writer.flush())
@@ -576,88 +750,116 @@ impl TerminalState {
     }
 
     pub fn close_session(&self, session_id: &str) -> Result<(), String> {
-        let session = {
+        self.close_owned_session(session_id, None)
+    }
+
+    fn close_owned_session(&self, session_id: &str, owner: Option<&str>) -> Result<(), String> {
+        let (mut killer, wsl) = {
             let mut sessions = self
                 .sessions
                 .lock()
-                .map_err(|_| "terminal session state is unavailable".to_string())?;
-            sessions.remove(session_id)
+                .map_err(|_| "terminal session state is unavailable")?;
+            let Some(session) = sessions.get_mut(session_id) else {
+                return Ok(());
+            };
+            if let Some(owner) = owner {
+                session.check_binding(owner)?;
+            }
+            (
+                session.killer.take().ok_or("terminal session is closing")?,
+                session.wsl.clone(),
+            )
         };
-        if let Some(session) = session {
-            let stopped = (|| -> Result<(), String> {
-                if let Some(wsl) = &session.wsl {
-                    wsl.terminate();
-                }
-                let mut killer = session
-                    .killer
-                    .lock()
-                    .map_err(|_| "terminal process handle is unavailable".to_string())?;
-                if let Err(err) = killer.kill() {
-                    if !terminal_stop_succeeded(&err) {
-                        return Err(format!("failed to stop terminal process: {err}"));
-                    }
-                }
-                drop(killer);
-                if let Some(wsl) = &session.wsl {
-                    wsl.wait_for_cleanup_blocking()?;
-                }
-                Ok(())
-            })();
-            if let Err(error) = stopped {
-                // Retain ownership so Close can retry a failed termination or
-                // descendant cleanup instead of losing the live process handle.
-                self.sessions
-                    .lock()
-                    .map_err(|_| "terminal session state is unavailable".to_string())?
-                    .insert(session_id.to_string(), session);
-                return Err(error);
-            }
-            if let Some(conversation_id) = session.conversation_id.as_ref() {
-                if let Ok(mut active) = self.active_by_conversation.lock() {
-                    if active
-                        .get(conversation_id)
-                        .is_some_and(|id| id == session_id)
-                    {
-                        active.remove(conversation_id);
-                    }
-                }
-            }
+        if let Some(wsl) = &wsl {
+            wsl.terminate();
         }
+        let result = killer
+            .kill()
+            .map_err(|err| format!("failed to stop terminal process: {err}"))
+            .and_then(|()| {
+                wsl.as_ref()
+                    .map_or(Ok(()), |wsl| wsl.wait_for_cleanup_blocking())
+            });
+        if let Err(error) = result {
+            // A natural exit may have won the race. Never put a retired
+            // session (or its workspace lease) back in the registry.
+            if let Some(session) = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(session_id)
+            {
+                session.killer = Some(killer);
+            }
+            return Err(error);
+        }
+        retire_terminal_session(&self.sessions, &self.active_by_conversation, session_id);
         Ok(())
     }
 
-    pub fn bind_session(
+    fn select_session(
         &self,
         session_id: &str,
-        conversation_id: Option<String>,
+        conversation_id: &str,
     ) -> Result<TerminalSessionInfo, String> {
-        let mut sessions = self
+        let sessions = self
             .sessions
             .lock()
             .map_err(|_| "terminal session state is unavailable".to_string())?;
         let session = sessions
-            .get_mut(session_id)
+            .get(session_id)
             .ok_or_else(|| "terminal session is no longer running".to_string())?;
-        let previous_conversation_id = session.conversation_id.clone();
-        if conversation_id.is_some() && conversation_id != session.workspace_owner {
+        if session.killer.is_none() {
+            return Err("terminal session is closing".into());
+        }
+        if session.workspace_owner.as_deref() != Some(conversation_id) {
             return Err("Open a new terminal in the target chat to use its workspace".into());
         }
-        session.conversation_id = normalize_conversation_id(conversation_id);
-        let info = session_info(session_id, session);
-        drop(sessions);
+        // A detached shell remains visible to its user. Selecting it, even
+        // automatically after another PTY closes, cannot renew agent access.
         let mut active = self
             .active_by_conversation
             .lock()
             .map_err(|_| "terminal activity mapping is unavailable".to_string())?;
-        if let Some(previous) = previous_conversation_id {
-            if active.get(&previous).is_some_and(|id| id == session_id) {
-                active.remove(&previous);
+        active.insert(conversation_id.into(), session_id.into());
+        Ok(session_info(session_id, session))
+    }
+
+    pub(crate) fn detach_session(&self, session_id: &str) -> Result<(), String> {
+        let listener = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| "terminal session state is unavailable")?;
+            let session = sessions
+                .get_mut(session_id)
+                .ok_or("terminal session is no longer running")?;
+            if session.conversation_id.take().is_none() {
+                return Ok(());
             }
+            session
+                .output
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .tracker = None;
+            session.listener.upgrade()
+        };
+        if let Some(app) = listener {
+            emit_main_window_event(
+                &app,
+                TERMINAL_EVENT,
+                &TerminalEvent {
+                    session_id: session_id.into(),
+                    kind: TerminalEventKind::Detached,
+                    output_start: None,
+                    output_end: None,
+                    data: None,
+                    exit_code: None,
+                    signal: None,
+                },
+            );
         }
-        if let Some(current) = info.conversation_id.as_ref() {
-            active.insert(current.clone(), session_id.to_string());
-        }
-        Ok(info)
+        Ok(())
     }
 
     pub fn snapshot_session(
@@ -665,7 +867,7 @@ impl TerminalState {
         session_id: &str,
         max_chars: usize,
     ) -> Result<TerminalSessionSnapshot, String> {
-        self.snapshot_session_since(session_id, max_chars, 0)
+        self.snapshot_session_since(session_id, max_chars, 0, None, None)
     }
 
     pub(crate) fn snapshot_session_since(
@@ -673,6 +875,8 @@ impl TerminalState {
         session_id: &str,
         max_chars: usize,
         cursor: u64,
+        owner: Option<&str>,
+        through: Option<u64>,
     ) -> Result<TerminalSessionSnapshot, String> {
         let (info, output) = {
             let sessions = self
@@ -682,22 +886,31 @@ impl TerminalState {
             let session = sessions
                 .get(session_id)
                 .ok_or_else(|| "terminal session is no longer running".to_string())?;
+            if let Some(conversation_id) = owner {
+                session.check_binding(conversation_id)?;
+            }
             (session_info(session_id, session), session.output.clone())
         };
         let output = output
             .lock()
             .map_err(|_| "terminal output buffer is unavailable".to_string())?;
         let max_chars = max_chars.clamp(1, MAX_TERMINAL_OUTPUT_CHARS);
+        let end = through.map_or(output.text.len(), |cursor| {
+            let offset = usize::try_from(cursor.saturating_sub(output.start_cursor))
+                .unwrap_or(usize::MAX)
+                .min(output.text.len());
+            output.text.floor_char_boundary(offset)
+        });
         let after = usize::try_from(cursor.saturating_sub(output.start_cursor))
             .unwrap_or(usize::MAX)
-            .min(output.text.len());
+            .min(end);
         let after = output.text.ceil_char_boundary(after);
-        let tail_start = after + terminal_output_tail_start(&output.text[after..], max_chars);
+        let tail_start = after + terminal_output_tail_start(&output.text[after..end], max_chars);
         Ok(TerminalSessionSnapshot {
             session: info,
-            output: output.text[tail_start..].to_string(),
+            output: output.text[tail_start..end].to_string(),
             output_start: output.start_cursor.saturating_add(tail_start as u64),
-            output_end: output.start_cursor.saturating_add(output.text.len() as u64),
+            output_end: output.start_cursor.saturating_add(end as u64),
         })
     }
 
@@ -707,36 +920,17 @@ impl TerminalState {
         requested_session_id: Option<&str>,
         max_chars: usize,
     ) -> Result<TerminalSessionSnapshot, String> {
-        let session_id = {
-            let sessions = self
-                .sessions
+        let session_id = match requested_session_id {
+            Some(requested) => requested.to_owned(),
+            None => self
+                .active_by_conversation
                 .lock()
-                .map_err(|_| "terminal session state is unavailable".to_string())?;
-            if let Some(requested) = requested_session_id {
-                let session = sessions
-                    .get(requested)
-                    .ok_or_else(|| "terminal session is no longer running".to_string())?;
-                if session.conversation_id.as_deref() != Some(conversation_id) {
-                    return Err(
-                        "terminal session is not linked to the current conversation".to_string()
-                    );
-                }
-                requested.to_string()
-            } else {
-                let active = self
-                    .active_by_conversation
-                    .lock()
-                    .map_err(|_| "terminal activity mapping is unavailable".to_string())?;
-                let session_id = active.get(conversation_id).cloned().ok_or_else(|| {
-                    "no active terminal is linked to the current conversation".to_string()
-                })?;
-                if !sessions.contains_key(&session_id) {
-                    return Err("the active terminal is no longer running".to_string());
-                }
-                session_id
-            }
+                .map_err(|_| "terminal activity mapping is unavailable")?
+                .get(conversation_id)
+                .cloned()
+                .ok_or("no active terminal is linked to the current conversation")?,
         };
-        self.snapshot_session(&session_id, max_chars)
+        self.snapshot_session_since(&session_id, max_chars, 0, Some(conversation_id), None)
     }
 }
 
@@ -747,6 +941,7 @@ fn session_info(id: &str, session: &TerminalSession) -> TerminalSessionInfo {
         shell_kind: session.shell_kind.clone(),
         cwd: session.cwd.clone(),
         process_id: session.process_id,
+        workspace_owner: session.workspace_owner.clone(),
         conversation_id: session.conversation_id.clone(),
     }
 }
@@ -762,6 +957,14 @@ const TERMINAL_COMPACTION_SLACK: usize = 32 * 1024;
 fn append_terminal_output(output: &mut TerminalOutputBuffer, data: &str) {
     output.text.push_str(data);
     output.chars += data.chars().count();
+    let cursor = output.start_cursor.saturating_add(output.text.len() as u64);
+    if output
+        .tracker
+        .as_mut()
+        .is_some_and(|tracker| !tracker.push(data, cursor))
+    {
+        output.tracker = None;
+    }
     // Snapshots always expose at most the configured tail. Amortize the
     // backing string compaction across several PTY reads.
     if output.chars <= MAX_TERMINAL_OUTPUT_CHARS + TERMINAL_COMPACTION_SLACK {
@@ -792,23 +995,122 @@ fn terminal_output_tail_start(output: &str, max_chars: usize) -> usize {
         .map_or(0, |(index, _)| index)
 }
 
-fn terminal_stop_succeeded(error: &std::io::Error) -> bool {
-    #[cfg(windows)]
-    {
-        // portable-pty 0.9's Windows ChildKiller reports the successful
-        // TerminateProcess branch as Err(last_os_error()). The common result is
-        // OS error 0 (ERROR_SUCCESS), but the last-error slot may also be stale.
-        // Reaching this Err branch therefore means TerminateProcess succeeded.
-        let _ = error;
-        true
+type TerminalChild = Box<dyn portable_pty::Child + Send + Sync>;
+
+struct PendingTerminalChild {
+    child: Option<TerminalChild>,
+    wsl: Option<Arc<nexa_core::shell_environment::wsl_process::WslProcessLease>>,
+}
+
+impl Drop for PendingTerminalChild {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if let Some(wsl) = &self.wsl {
+            wsl.terminate();
+        }
+        #[cfg(windows)]
+        let stopped = terminal_process_handle(child.as_ref()).and_then(stop_terminal_process);
+        #[cfg(not(windows))]
+        let stopped = child.kill();
+        if stopped.is_ok() {
+            let _ = child.wait();
+        }
     }
+}
+
+struct TerminalKiller {
+    #[cfg(windows)]
+    handle: std::os::windows::io::OwnedHandle,
     #[cfg(not(windows))]
-    {
-        error.raw_os_error() == Some(0)
-            || error
-                .to_string()
-                .to_ascii_lowercase()
-                .contains("os error 0")
+    child: Box<dyn portable_pty::ChildKiller + Send + Sync>,
+}
+
+impl TerminalKiller {
+    fn new(child: &dyn portable_pty::Child) -> std::io::Result<Self> {
+        #[cfg(windows)]
+        {
+            let handle = terminal_process_handle(child)?.try_clone_to_owned()?;
+            Ok(Self { handle })
+        }
+        #[cfg(not(windows))]
+        Ok(Self {
+            child: child.clone_killer(),
+        })
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsHandle;
+            stop_terminal_process(self.handle.as_handle())
+        }
+        #[cfg(not(windows))]
+        self.child.kill()
+    }
+}
+
+#[cfg(windows)]
+fn terminal_process_handle(
+    child: &dyn portable_pty::Child,
+) -> std::io::Result<std::os::windows::io::BorrowedHandle<'_>> {
+    let raw = child
+        .as_raw_handle()
+        .ok_or_else(|| std::io::Error::other("missing ConPTY child handle"))?;
+    // WinChild owns this process handle for the borrow. Duplicate it before
+    // transferring the child to the waiter, never reopen a numeric PID.
+    Ok(unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(raw) })
+}
+
+#[cfg(windows)]
+fn stop_terminal_process(process: std::os::windows::io::BorrowedHandle<'_>) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+    // ConPTY can expose an exit code before the process object is signalled.
+    // TerminateProcess is asynchronous, and a concurrent second request can
+    // fail with access denied during this interval. Wait on our owned handle,
+    // never a PID that could now identify a different process.
+    let handle = HANDLE(process.as_raw_handle());
+    if unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0 {
+        return Ok(());
+    }
+    let sent = unsafe { TerminateProcess(handle, 1) };
+    match unsafe { WaitForSingleObject(handle, 2_000) } {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => match sent {
+            Err(error) => Err(std::io::Error::other(error)),
+            Ok(()) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "Terminal process has not exited yet",
+            )),
+        },
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+fn retire_terminal_session(
+    sessions: &Mutex<HashMap<String, TerminalSession>>,
+    active_by_conversation: &Mutex<HashMap<String, String>>,
+    session_id: &str,
+) {
+    // ConPTY can wait for the output pipe to drain. Release both registry
+    // locks before dropping the final master and waking the command watcher.
+    let retired = sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(session_id);
+    if let Some(conversation_id) = retired.as_ref().and_then(|s| s.workspace_owner.as_ref()) {
+        let mut active = active_by_conversation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if active
+            .get(conversation_id)
+            .is_some_and(|id| id == session_id)
+        {
+            active.remove(conversation_id);
+        }
     }
 }
 
@@ -817,56 +1119,48 @@ fn spawn_terminal_waiter(
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
     active_by_conversation: Arc<Mutex<HashMap<String, String>>>,
     session_id: String,
-    mut child: Box<dyn portable_pty::Child + Send + Sync>,
-    wsl: Option<Arc<nexa_core::shell_environment::wsl_process::WslProcessLease>>,
-) {
-    thread::spawn(move || {
-        let result = child.wait();
-        let cleanup_error = wsl
-            .as_ref()
-            .and_then(|lease| lease.wait_for_cleanup_blocking().err());
-        // Dropping the last ConPTY master can wait for its output pipe to
-        // drain. The reader must remain able to inspect the session registry.
-        let retired = sessions
-            .lock()
-            .ok()
-            .and_then(|mut sessions| sessions.remove(&session_id));
-        if let Some(session) = retired {
-            if let (Some(conversation_id), Ok(mut active)) = (
-                session.conversation_id.as_ref(),
-                active_by_conversation.lock(),
-            ) {
-                if active
-                    .get(conversation_id)
-                    .is_some_and(|active_id| active_id == &session_id)
-                {
-                    active.remove(conversation_id);
-                }
+    mut pending: PendingTerminalChild,
+) -> Result<std::sync::mpsc::SyncSender<()>, String> {
+    let (registered, accepted) = std::sync::mpsc::sync_channel(1);
+    thread::Builder::new()
+        .spawn(move || {
+            // If startup loses a shutdown race the guard stops this child,
+            // without blocking shutdown or ever publishing a live PTY.
+            if accepted.recv().is_err() {
+                return;
             }
-        }
-        let (exit_code, signal, data) = match result {
-            Ok(status) => (
-                Some(status.exit_code()),
-                status.signal().map(ToString::to_string),
-                None,
-            ),
-            Err(err) => (None, None, Some(format!("terminal wait failed: {err}"))),
-        };
-        let data = cleanup_error.or(data);
-        let _ = exit.send(TerminalEvent {
-            session_id,
-            kind: if data.is_some() {
-                TerminalEventKind::Error
-            } else {
-                TerminalEventKind::Exit
-            },
-            output_start: None,
-            output_end: None,
-            data,
-            exit_code,
-            signal,
-        });
-    });
+            let mut child = pending.child.take().expect("terminal child");
+            let result = child.wait();
+            let cleanup_error = pending
+                .wsl
+                .as_ref()
+                .and_then(|lease| lease.wait_for_cleanup_blocking().err());
+            retire_terminal_session(&sessions, &active_by_conversation, &session_id);
+            let (exit_code, signal, data) = match result {
+                Ok(status) => (
+                    Some(status.exit_code()),
+                    status.signal().map(ToString::to_string),
+                    None,
+                ),
+                Err(err) => (None, None, Some(format!("terminal wait failed: {err}"))),
+            };
+            let data = cleanup_error.or(data);
+            let _ = exit.send(TerminalEvent {
+                session_id,
+                kind: if data.is_some() {
+                    TerminalEventKind::Error
+                } else {
+                    TerminalEventKind::Exit
+                },
+                output_start: None,
+                output_end: None,
+                data,
+                exit_code,
+                signal,
+            });
+        })
+        .map_err(|err| format!("failed to start terminal waiter: {err}"))?;
+    Ok(registered)
 }
 
 fn shell_integration_bootstrap(shell_kind: &str) -> Option<String> {
@@ -1034,13 +1328,6 @@ mod tests {
             resolved_shell_label("Default Shell", "/usr/bin/fish"),
             "fish"
         );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn accepts_portable_pty_windows_success_error() {
-        let error = std::io::Error::from_raw_os_error(0);
-        assert!(terminal_stop_succeeded(&error));
     }
 
     #[cfg(windows)]
