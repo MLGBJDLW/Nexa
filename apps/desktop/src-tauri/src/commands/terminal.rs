@@ -1025,17 +1025,28 @@ fn terminal_process_handle(
 #[cfg(windows)]
 fn stop_terminal_process(process: std::os::windows::io::BorrowedHandle<'_>) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
-    // portable-pty 0.9 inverts the native result of WinChildKiller.
-    // Accept a concurrent natural exit only if this process is signalled.
+    // ConPTY can expose an exit code before the process object is signalled.
+    // TerminateProcess is asynchronous, and a concurrent second request can
+    // fail with access denied during this interval. Wait on our owned handle,
+    // never a PID that could now identify a different process.
     let handle = HANDLE(process.as_raw_handle());
-    if let Err(error) = unsafe { TerminateProcess(handle, 1) } {
-        if unsafe { WaitForSingleObject(handle, 0) } != WAIT_OBJECT_0 {
-            return Err(std::io::Error::other(error));
-        }
+    if unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0 {
+        return Ok(());
     }
-    Ok(())
+    let sent = unsafe { TerminateProcess(handle, 1) };
+    match unsafe { WaitForSingleObject(handle, 2_000) } {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => match sent {
+            Err(error) => Err(std::io::Error::other(error)),
+            Ok(()) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "Terminal process has not exited yet",
+            )),
+        },
+        _ => Err(std::io::Error::last_os_error()),
+    }
 }
 
 fn retire_terminal_session(
