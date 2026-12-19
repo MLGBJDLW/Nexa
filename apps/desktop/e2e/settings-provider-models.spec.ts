@@ -49,7 +49,8 @@ test('video settings bind a model to an account of the same provider', async ({ 
     const host = (window as any).__TAURI_INTERNALS__;
     const original = host.invoke;
     const view = {
-      providerId: 'openrouter', models: {}, accounts: {},
+      providerId: 'openrouter', models: { openrouter: 'alibaba/wan-2.6' },
+      accounts: { openrouter: { connectionId: 'deleted-account', hasKey: false } },
       connections: [{ id: 'runway-account', name: 'Runway team', providerId: 'runway' }],
       presets: [
         { providerId: 'openrouter', models: [{ modelId: 'google/veo-3.1', displayName: 'Veo' }] },
@@ -67,6 +68,11 @@ test('video settings bind a model to an account of the same provider', async ({ 
   });
   await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
   const panel = page.locator('[data-provider-category="video-generation"]');
+  await expectNexaValue(panel.getByRole('combobox').nth(1), 'alibaba/wan-2.6');
+  await expectNexaValue(panel.getByRole('combobox').nth(2), 'deleted-account');
+  await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await selectControl(panel.getByRole('combobox').nth(1), 'google/veo-3.1');
+  await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await selectControl(panel.getByRole('combobox').nth(0), 'runway');
   await selectControl(panel.getByRole('combobox').nth(2), 'runway-account');
   await expect(panel.locator('input[type=password]')).toHaveCount(0);

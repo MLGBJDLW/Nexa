@@ -11,6 +11,7 @@
   "videoIndependentKey": "Chave dedicada ou conexão automática",
   "videoRemoveKey": "Remover chave salva",
   "videoSettingsSaved": "Configurações de vídeo salvas",
+  "videoRouteUnavailable": "Uma opção de vídeo salva não está disponível. Escolha um provedor, um modelo e uma conta disponíveis antes de salvar.",
   "codeMode": "Modo de código (experimental)",
   "codeModeDesc": "Permite que o agente chame ferramentas locais de arquivos e conhecimento em scripts Luau e envie um resultado conciso ao modelo. A alteração vale a partir do próximo turno.",
   "storageCleanupChats": "Remova conversas no gerenciamento de chats.",

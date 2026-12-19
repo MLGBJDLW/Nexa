@@ -11,6 +11,7 @@
   "videoIndependentKey": "Clé dédiée ou connexion automatique",
   "videoRemoveKey": "Supprimer la clé enregistrée",
   "videoSettingsSaved": "Paramètres vidéo enregistrés",
+  "videoRouteUnavailable": "Un paramètre vidéo enregistré est indisponible. Choisissez un fournisseur, un modèle et un compte disponibles avant d’enregistrer.",
   "codeMode": "Mode code (expérimental)",
   "codeModeDesc": "L’agent peut appeler les outils locaux de fichiers et de connaissances dans des scripts Luau, puis transmettre une synthèse au modèle. Prend effet au tour suivant.",
   "storageCleanupChats": "Supprimez les conversations depuis la gestion des discussions.",
