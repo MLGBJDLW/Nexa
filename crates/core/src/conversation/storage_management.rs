@@ -21,10 +21,34 @@ pub struct ConversationStoragePage {
     pub next: Option<ConversationStorageCursor>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationDeleteScope {
+    Active,
+    Archived,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum StorageChange {
     Archive,
-    Delete,
+    Delete(Option<ConversationDeleteScope>),
+}
+
+impl StorageChange {
+    // Apply the same selection to both the live-work guard and the mutation.
+    // The scope is supplied by the surface on which deletion was confirmed.
+    pub(super) fn predicate(self) -> &'static str {
+        match self {
+            Self::Archive => "archived_at IS NULL",
+            Self::Delete(None) => "1",
+            Self::Delete(Some(ConversationDeleteScope::Active)) => {
+                "parent_conversation_id IS NULL AND archived_at IS NULL"
+            }
+            Self::Delete(Some(ConversationDeleteScope::Archived)) => {
+                "parent_conversation_id IS NULL AND archived_at IS NOT NULL"
+            }
+        }
+    }
 }
 
 pub(super) fn ensure_idle(
@@ -37,12 +61,13 @@ pub(super) fn ensure_idle(
     // allow deletion of a suspended question after its owner was archived.
     let waiting = match change {
         StorageChange::Archive => "",
-        StorageChange::Delete => "OR (r.status = 'awaiting_user_input' AND NOT s.archived)",
+        StorageChange::Delete(_) => "OR (r.status = 'awaiting_user_input' AND NOT s.archived)",
     };
+    let selection = change.predicate();
     for chunk in ids.chunks(CONVERSATION_DELETE_BIND_CHUNK) {
         let placeholders = vec!["?"; chunk.len()].join(",");
         let sql = format!("WITH RECURSIVE selected(id, archived) AS (
-            SELECT id, archived_at IS NOT NULL FROM conversations WHERE id IN ({placeholders}) UNION
+            SELECT id, archived_at IS NOT NULL FROM conversations WHERE id IN ({placeholders}) AND {selection} UNION
             SELECT c.id, s.archived OR c.archived_at IS NOT NULL
             FROM conversations c JOIN selected s ON c.parent_conversation_id=s.id)
             SELECT EXISTS(SELECT 1 FROM agent_task_runs r JOIN selected s ON r.conversation_id=s.id

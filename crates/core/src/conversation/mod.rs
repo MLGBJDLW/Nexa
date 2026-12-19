@@ -14,7 +14,8 @@ mod remote_views;
 pub(crate) use remote_views::require_conversation_scope;
 mod storage_management;
 pub use storage_management::{
-    ConversationStorageCursor, ConversationStorageEntry, ConversationStoragePage,
+    ConversationDeleteScope, ConversationStorageCursor, ConversationStorageEntry,
+    ConversationStoragePage,
 };
 pub mod rewind;
 mod task_artifact_metadata;
@@ -1910,18 +1911,18 @@ impl Database {
     /// Delete multiple conversations by ID (messages are CASCADE-deleted).
     /// Returns the number of deleted rows. Empty `ids` is a no-op.
     pub fn delete_conversations_batch(&self, ids: &[String]) -> Result<usize, CoreError> {
-        self.delete_conversations_in_scope(ids, false)
+        self.delete_conversations_in_scope(ids, None)
     }
 
     /// A pending archive cleanup must never delete a concurrently restored chat.
     pub fn delete_archived_conversations_batch(&self, ids: &[String]) -> Result<usize, CoreError> {
-        self.delete_conversations_in_scope(ids, true)
+        self.delete_conversations_in_scope(ids, Some(ConversationDeleteScope::Archived))
     }
 
-    fn delete_conversations_in_scope(
+    pub fn delete_conversations_in_scope(
         &self,
         ids: &[String],
-        archived_only: bool,
+        scope: Option<ConversationDeleteScope>,
     ) -> Result<usize, CoreError> {
         let ids = ids
             .iter()
@@ -1935,28 +1936,17 @@ impl Database {
         }
         let mut conn = self.conn();
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut eligible = Vec::with_capacity(ids.len());
-        for id in ids {
-            if !archived_only || transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND parent_conversation_id IS NULL AND archived_at IS NOT NULL)",
-                [id], |row| row.get::<_, bool>(0),
-            )? { eligible.push(id); }
-        }
-        let ids = eligible;
+        let change = storage_management::StorageChange::Delete(scope);
         let mut affected = 0usize;
-        storage_management::ensure_idle(
-            &transaction,
-            &ids,
-            storage_management::StorageChange::Delete,
-        )?;
+        storage_management::ensure_idle(&transaction, &ids, change)?;
+        let selection = change.predicate();
         for chunk in ids.chunks(CONVERSATION_DELETE_BIND_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
-            let sql = format!("DELETE FROM conversations WHERE id IN ({placeholders})");
-            let params = chunk
-                .iter()
-                .map(|id| id as &dyn rusqlite::types::ToSql)
-                .collect::<Vec<_>>();
-            affected = affected.saturating_add(transaction.execute(&sql, params.as_slice())?);
+            let sql =
+                format!("DELETE FROM conversations WHERE id IN ({placeholders}) AND {selection}");
+            affected = affected.saturating_add(
+                transaction.execute(&sql, rusqlite::params_from_iter(chunk.iter()))?,
+            );
         }
         transaction.commit()?;
         Ok(affected)
@@ -1975,7 +1965,7 @@ impl Database {
         storage_management::ensure_idle(
             &transaction,
             &ids.iter().map(String::as_str).collect::<Vec<_>>(),
-            storage_management::StorageChange::Delete,
+            storage_management::StorageChange::Delete(Some(ConversationDeleteScope::Active)),
         )?;
         let affected = transaction.execute(
             "DELETE FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL",
@@ -6825,6 +6815,20 @@ mod tests {
             .unwrap()
             .archived_at
             .is_none());
+        let newly_created = db.create_conversation(&input).unwrap();
+        db.archive_conversation(&restored.id).unwrap();
+        assert_eq!(
+            db.delete_conversations_in_scope(&ids, Some(ConversationDeleteScope::Active))
+                .unwrap(),
+            0
+        );
+        assert!(db.get_conversation(&newly_created.id).is_ok());
+        assert!(db
+            .get_conversation(&restored.id)
+            .unwrap()
+            .archived_at
+            .is_some());
+        assert!(db.get_conversation(&child.id).is_ok());
     }
 
     #[test]

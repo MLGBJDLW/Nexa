@@ -1150,7 +1150,7 @@ fn main() {
             async commands::delete_conversation_cmd(state, id),
             async commands::archive_conversation_cmd(state, agent_state, id),
             async commands::unarchive_conversation_cmd(state, id),
-            async commands::delete_conversations_batch_cmd(state, ids),
+            async commands::delete_conversations_batch_cmd(state, ids, scope),
             async commands::delete_all_conversations_cmd(state),
             async commands::rename_conversation_cmd(state, id, title),
             async commands::generate_title_cmd(state, conversation_id),

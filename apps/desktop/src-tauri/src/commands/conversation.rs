@@ -1358,10 +1358,11 @@ pub async fn unarchive_conversation_cmd(
 pub async fn delete_conversations_batch_cmd(
     state: tauri::State<'_, AppState>,
     ids: Vec<String>,
+    scope: Option<nexa_core::conversation::ConversationDeleteScope>,
 ) -> Result<usize, String> {
     state
         .db_executor
-        .write(move |db| db.delete_conversations_batch(&ids))
+        .write(move |db| db.delete_conversations_in_scope(&ids, scope))
         .await
         .map(|execution| execution.value)
         .map_err(|e| e.to_string())
