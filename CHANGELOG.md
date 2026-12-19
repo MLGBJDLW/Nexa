@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.22.21](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.20...nexa-monorepo-v0.22.21) (2026-12-19)
+
+
+### Features
+
+* **agent:** improve screen control, mobile answers and memory reliability ([#686](https://github.com/MLGBJDLW/Nexa/issues/686)) ([747789a](https://github.com/MLGBJDLW/Nexa/commit/747789a102b09b517c27102367432616684e615d))
+* **catalog:** update provider models, real-time audio, video and ACP support ([#684](https://github.com/MLGBJDLW/Nexa/issues/684)) ([fc56434](https://github.com/MLGBJDLW/Nexa/commit/fc564342893ef6d893158bc317c672c24cb11114))
+
+
+### Bug Fixes
+
+* **catalog:** refresh provider routes and authorize Vercel tool continuations ([#683](https://github.com/MLGBJDLW/Nexa/issues/683)) ([1889ab0](https://github.com/MLGBJDLW/Nexa/commit/1889ab05cc12197ffc0f9b7ade2e2631a50ea44c))
+
 ## [0.22.20](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.19...nexa-monorepo-v0.22.20) (2026-12-14)
 
 ### Highlights
