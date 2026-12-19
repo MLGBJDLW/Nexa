@@ -7,6 +7,7 @@
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -186,6 +187,32 @@ struct OllamaTagsResponse {
 #[derive(Deserialize)]
 struct OllamaModelEntry {
     name: String,
+    digest: Option<String>,
+    capabilities: Option<OllamaCapabilities>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(transparent)]
+struct OllamaCapabilities(Vec<String>);
+
+impl OllamaCapabilities {
+    fn is_known(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|value| value == name)
+    }
+
+    fn allows_chat(&self) -> bool {
+        self.has("completion")
+            || !self.0.iter().any(|value| {
+                matches!(
+                    value.as_str(),
+                    "decision" | "embedding" | "speech" | "image"
+                )
+            })
+    }
 }
 
 #[derive(Deserialize)]
@@ -236,21 +263,27 @@ struct OllamaThinkingControls {
 #[derive(Clone, Default)]
 struct OllamaModelInfo {
     thinking: Option<OllamaThinkingControls>,
-    supports_thinking: Option<bool>,
+    capabilities: Option<OllamaCapabilities>,
+    serving_context: Option<u32>,
     configured_context: Option<u32>,
 }
 
 impl OllamaModelInfo {
+    fn supports_thinking(&self) -> Option<bool> {
+        self.capabilities.as_ref().map(|caps| caps.has("thinking"))
+    }
+
     fn reasoning_capability(&self) -> Option<crate::model_catalog::ReasoningCapability> {
         self.thinking
             .as_ref()
             .and_then(OllamaThinkingControls::capability)
-            .or_else(|| (self.supports_thinking == Some(true)).then(Default::default))
+            .or_else(|| (self.supports_thinking() == Some(true)).then(Default::default))
     }
 }
 
 struct CachedModelInfo {
     model: String,
+    digest: Option<String>,
     checked_at: std::time::Instant,
     info: OllamaModelInfo,
 }
@@ -407,7 +440,7 @@ fn build_request_body(
         None
     };
 
-    let mut tool_names = std::collections::HashMap::new();
+    let mut tool_names = HashMap::new();
     let messages = request
         .messages
         .iter()
@@ -691,20 +724,58 @@ impl OllamaProvider {
         }
     }
 
-    async fn model_info(&self, model: &str) -> Option<OllamaModelInfo> {
+    async fn chat_tags(&self) -> Result<Vec<OllamaModelEntry>, CoreError> {
+        let transport = self.transport.for_request()?;
+        let url = format!("{}/api/tags", self.base_url());
+        let response = with_request_timeout(
+            self.authenticated(transport.client().get(&url)),
+            self.request_timeout,
+        )
+        .send()
+        .await
+        .map_err(|e| {
+            CoreError::Llm(format!(
+                "Request failed: {}",
+                super::transport::describe_http_error(&e)
+            ))
+        })?;
+        let response = self.check_response(response).await?;
+        let resp: OllamaTagsResponse = response.json().await.map_err(|e| {
+            CoreError::Llm(format!(
+                "Failed to parse tags response: {}",
+                super::transport::describe_http_error(&e)
+            ))
+        })?;
+        let mut tags = resp.models.unwrap_or_default();
+        // Older servers omit capabilities. Keep their chat models discoverable.
+        tags.retain(|tag| {
+            !crate::provider_catalog::is_dedicated_model_id(&tag.name)
+                && tag
+                    .capabilities
+                    .as_ref()
+                    .is_none_or(OllamaCapabilities::allows_chat)
+        });
+        Ok(tags)
+    }
+
+    async fn model_info(&self, model: &str, digest: Option<&str>) -> Option<OllamaModelInfo> {
         let mut cached = self.model_info.lock().await;
         if let Some(entry) = &*cached {
             if same_ollama_model(&entry.model, model)
+                && digest.is_none_or(|d| entry.digest.as_deref() == Some(d))
                 && entry.checked_at.elapsed() < Duration::from_secs(120)
             {
                 return Some(entry.info.clone());
             }
         }
+        // A replaced tag must not regain its old controls if /api/show fails.
+        *cached = None;
         #[derive(Deserialize)]
         struct Show {
             thinking: Option<serde_json::Value>,
             parameters: Option<String>,
-            capabilities: Option<Vec<String>>,
+            capabilities: Option<OllamaCapabilities>,
+            serving_context_length: Option<u32>,
         }
         let response = self
             .authenticated(
@@ -726,10 +797,8 @@ impl OllamaProvider {
             .await
             .ok()?;
         let info = OllamaModelInfo {
-            supports_thinking: show
-                .capabilities
-                .filter(|list| !list.is_empty())
-                .map(|list| list.iter().any(|value| value == "thinking")),
+            capabilities: show.capabilities.filter(OllamaCapabilities::is_known),
+            serving_context: show.serving_context_length.filter(|n| *n > 0),
             thinking: show
                 .thinking
                 .and_then(|value| serde_json::from_value(value).ok()),
@@ -745,6 +814,7 @@ impl OllamaProvider {
         };
         *cached = Some(CachedModelInfo {
             model: model.into(),
+            digest: digest.map(str::to_owned),
             checked_at: std::time::Instant::now(),
             info: info.clone(),
         });
@@ -787,10 +857,13 @@ impl OllamaProvider {
         if let Some(capacity) = entry.and_then(RunningModel::capacity) {
             return Ok(Some(capacity));
         }
-        let configured = self
-            .model_info(model)
-            .await
-            .and_then(|info| info.configured_context);
+        let info = self.model_info(model, None).await.unwrap_or_default();
+        // The server knows an explicitly configured slot before loading weights.
+        // model_info.*.context_length only describes the training window.
+        if let Some(capacity) = info.serving_context {
+            return Ok(Some(capacity));
+        }
+        let configured = info.configured_context;
         if !load_if_needed || running.is_none() || entry.is_some() {
             return Ok(configured);
         }
@@ -841,11 +914,14 @@ impl OllamaProvider {
             let key = manual
                 .as_ref()
                 .map_or_else(|| effort.to_string(), |v| v.key().to_owned());
-            let info = self.model_info(&request.model).await.unwrap_or_default();
+            let info = self
+                .model_info(&request.model, None)
+                .await
+                .unwrap_or_default();
             body.think = Some(
                 match info.thinking {
                     Some(controls) => controls.values.into_iter().find(|value| value.key() == key),
-                    None if info.supports_thinking == Some(false) => None,
+                    None if info.supports_thinking() == Some(false) => None,
                     None => manual,
                 }
                 .ok_or_else(|| effort.unavailable(&request.model))?,
@@ -945,45 +1021,94 @@ impl LlmProvider for OllamaProvider {
         &self,
         selected: Option<&str>,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
-        let mut ids = self.list_models().await?;
+        use crate::model_catalog::ModelModality;
+        let mut tags = self.chat_tags().await?;
         // /api/show returns templates and model metadata as well. Query the
         // chosen model only, and never mark an unlisted model as verified.
-        let listed = selected
-            .and_then(|value| {
-                ids.iter().find(|id| id.as_str() == value).or_else(|| {
-                    ids.iter()
-                        .find(|id| id.strip_suffix(":latest") == Some(value))
-                })
+        let listed = selected.and_then(|value| {
+            tags.iter().position(|tag| tag.name == value).or_else(|| {
+                tags.iter()
+                    .position(|tag| same_ollama_model(&tag.name, value))
             })
-            .cloned();
-        let (info, running) = match listed.as_deref() {
-            Some(id) => tokio::join!(self.model_info(id), self.running_models()),
-            None => (None, None),
-        };
-        // Ollama resolves an untagged name to :latest. Preserve the saved
-        // spelling as the selected row so both clients can restore its options.
-        if let (Some(listed), Some(selected)) = (listed.as_deref(), selected) {
-            if listed != selected {
-                if let Some(id) = ids.iter_mut().find(|id| id.as_str() == listed) {
-                    *id = selected.to_owned();
+        });
+        let mut selected_info = None;
+        if let (Some(id), Some(index)) = (selected, listed) {
+            let tag = &mut tags[index];
+            let (info, running) = tokio::join!(
+                self.model_info(&tag.name, tag.digest.as_deref()),
+                self.running_models()
+            );
+            if let Some(caps) = info.as_ref().and_then(|info| info.capabilities.as_ref()) {
+                tag.capabilities = Some(caps.clone());
+            }
+            if tag
+                .capabilities
+                .as_ref()
+                .is_some_and(|caps| !caps.allows_chat())
+            {
+                tags.remove(index);
+            } else {
+                // Preserve the user's spelling of an untagged :latest selection.
+                if tag.name != id {
+                    tag.name = id.into();
                 }
+                let context = running
+                    .as_ref()
+                    .and_then(|rows| rows.iter().find(|row| row.matches(id)))
+                    .and_then(RunningModel::capacity)
+                    .or_else(|| {
+                        info.as_ref()
+                            .and_then(|i| i.serving_context.or(i.configured_context))
+                    })
+                    .map(u64::from);
+                let reasoning = info.and_then(|info| info.reasoning_capability());
+                selected_info = Some((id, context, reasoning));
             }
         }
+        // Recent /api/tags responses already describe every installed model.
+        // Reuse them for both picker projections without per-model /api/show calls.
+        let capabilities: HashMap<_, _> = tags
+            .iter()
+            .filter_map(|tag| {
+                tag.capabilities
+                    .as_ref()
+                    .filter(|caps| caps.is_known())
+                    .map(|caps| (tag.name.as_str(), caps))
+            })
+            .collect();
         let mut catalog = crate::provider_catalog::build_effective_model_catalog(
             "ollama",
             self.config.base_url.as_deref(),
-            Some(ids),
+            Some(tags.iter().map(|tag| tag.name.clone()).collect()),
             None,
             chrono::Utc::now().to_rfc3339(),
         );
-        if let (Some(id), Some(_)) = (selected, listed) {
-            let context = running
-                .as_ref()
-                .and_then(|rows| rows.iter().find(|row| row.matches(id)))
-                .and_then(RunningModel::capacity)
-                .or_else(|| info.as_ref().and_then(|i| i.configured_context))
-                .map(u64::from);
-            let capability = info.and_then(|info| info.reasoning_capability());
+        for descriptor in &mut catalog.descriptors {
+            if let Some(caps) = capabilities.get(descriptor.id.as_str()) {
+                let vision = caps.has("vision");
+                descriptor.capabilities.vision = vision;
+                descriptor.capabilities.tool_calling = caps.has("tools");
+                descriptor.input_modalities = vec![ModelModality::Text];
+                if vision {
+                    descriptor.input_modalities.push(ModelModality::Image);
+                }
+            }
+        }
+        for entry in &mut catalog.models {
+            if let Some(caps) = capabilities.get(entry.id.as_str()) {
+                let vision = caps.has("vision");
+                entry
+                    .capabilities
+                    .get_or_insert_with(Default::default)
+                    .vision = Some(vision);
+                entry.supports_tools = Some(caps.has("tools"));
+                entry.modalities = vec!["text".into()];
+                if vision {
+                    entry.modalities.push("image".into());
+                }
+            }
+        }
+        if let Some((id, context, capability)) = selected_info {
             if let Some(descriptor) = catalog.descriptors.iter_mut().find(|row| row.id == id) {
                 descriptor.limits.context_tokens = context;
                 descriptor.capabilities.reasoning = capability.clone();
@@ -1007,36 +1132,11 @@ impl LlmProvider for OllamaProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<String>, CoreError> {
-        let transport = self.transport.for_request()?;
-        let url = format!("{}/api/tags", self.base_url());
-
-        let response = with_request_timeout(
-            self.authenticated(transport.client().get(&url)),
-            self.request_timeout,
-        )
-        .send()
-        .await
-        .map_err(|e| {
-            CoreError::Llm(format!(
-                "Request failed: {}",
-                super::transport::describe_http_error(&e)
-            ))
-        })?;
-
-        let response = self.check_response(response).await?;
-
-        let resp: OllamaTagsResponse = response.json().await.map_err(|e| {
-            CoreError::Llm(format!(
-                "Failed to parse tags response: {}",
-                super::transport::describe_http_error(&e)
-            ))
-        })?;
-
-        Ok(resp
-            .models
-            .unwrap_or_default()
+        Ok(self
+            .chat_tags()
+            .await?
             .into_iter()
-            .map(|m| m.name)
+            .map(|tag| tag.name)
             .collect())
     }
 
@@ -1352,7 +1452,13 @@ async fn cold_local_context_and_manual_thinking_are_scoped_to_the_http_endpoint(
                     serde_json::json!({"models":[{"name":"tenant/vision:latest","context_length":32768}]})
                 }
                 "/one/api/show" => {
-                    serde_json::json!({"capabilities":["thinking"],"model_info":{"other.context_length":262144}})
+                    let show: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    if show["model"] == "configured" {
+                        serde_json::json!({"serving_context_length":12288, "parameters":"num_ctx 16384",
+                            "model_info":{"other.context_length":262144}})
+                    } else {
+                        serde_json::json!({"capabilities":["thinking"],"model_info":{"other.context_length":262144}})
+                    }
                 }
                 "/one/api/chat" => {
                     let load: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -1387,10 +1493,14 @@ async fn cold_local_context_and_manual_thinking_are_scoped_to_the_http_endpoint(
         streaming: Default::default(),
     };
     let local = OllamaProvider::new(config.clone()).unwrap();
+    assert_eq!(
+        local.context_capacity("configured", true).await.unwrap(),
+        Some(12288)
+    );
     let model = "tenant/vision";
     assert!(local.model_limits(model, false).await.unwrap().is_none());
     let reasoning = local
-        .model_info(model)
+        .model_info(model, None)
         .await
         .unwrap()
         .reasoning_capability()
@@ -1491,11 +1601,21 @@ async fn ollama_selected_model_uses_declared_typed_thinking_on_the_wire() {
             let request = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
             let response = match path.as_str() {
                 "/api/tags" => {
-                    json!({"models":[{"name":"my-local:latest"},{"name":"other:latest"}]})
+                    json!({"models":[
+                        {"name":"my-local:latest","digest":"new"},
+                        {"name":"other:latest","capabilities":["completion","tools"]},
+                        {"name":"vision:4b","capabilities":["completion","vision","audio"]},
+                        {"name":"unknown:latest"},
+                        {"name":"decision-only","capabilities":["decision","vision"]},
+                        {"name":"vectors","capabilities":["embedding"]},
+                        {"name":"voice","capabilities":["speech"]},
+                        {"name":"art","capabilities":["image"]}
+                    ]})
                 }
                 "/api/show" => {
                     assert_eq!(request["model"], "my-local:latest");
                     json!({"thinking":{"values":[false,true,"Deep"],"default":true},"parameters":"num_ctx 8192",
+                           "capabilities":["completion","vision","tools","thinking"],
                            "model_info":{"test.context_length":131072}})
                 }
                 "/api/ps" => json!({"models":[{"name":"other:latest","context_length":65536},
@@ -1539,30 +1659,46 @@ async fn ollama_selected_model_uses_declared_typed_thinking_on_the_wire() {
         }
     });
     let provider = OllamaProvider::new(config.clone()).unwrap();
+    *provider.model_info.lock().await = Some(CachedModelInfo {
+        model: "my-local".into(),
+        digest: Some("old".into()),
+        checked_at: std::time::Instant::now(),
+        info: OllamaModelInfo::default(),
+    });
     let snapshot = provider
         .discover_picker_catalog(Some("my-local"))
         .await
         .unwrap()
         .unwrap();
-    let cap = snapshot
-        .descriptors
-        .iter()
-        .find(|row| row.id == "my-local")
-        .unwrap()
-        .capabilities
-        .reasoning
-        .as_ref()
-        .unwrap();
-    assert_eq!(
+    let descriptor = |id| {
         snapshot
             .descriptors
             .iter()
-            .find(|m| m.id == "my-local")
+            .find(|row| row.id == id)
             .unwrap()
-            .limits
-            .context_tokens,
-        Some(4096)
-    );
+    };
+    let selected = descriptor("my-local");
+    let cap = selected.capabilities.reasoning.as_ref().unwrap();
+    assert_eq!(selected.limits.context_tokens, Some(4096));
+    for (id, vision, tools) in [
+        ("my-local", true, true),
+        ("other:latest", false, true),
+        ("vision:4b", true, false),
+    ] {
+        let descriptor = descriptor(id);
+        assert_eq!(descriptor.capabilities.vision, vision);
+        assert_eq!(descriptor.capabilities.tool_calling, tools);
+        assert!(!descriptor.capabilities.audio_input);
+        let entry = snapshot.models.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(entry.capabilities.as_ref().unwrap().vision, Some(vision));
+        assert_eq!(entry.supports_tools, Some(tools));
+        assert_eq!(entry.modalities.iter().any(|m| m == "image"), vision);
+    }
+    assert!(snapshot.models.iter().any(|row| row.id == "unknown:latest"));
+    for id in ["decision-only", "vectors", "voice", "art"] {
+        assert!(!snapshot.models.iter().any(|row| row.id == id));
+        assert!(!snapshot.descriptors.iter().any(|row| row.id == id));
+    }
     let limits = provider
         .model_limits("my-local", true)
         .await

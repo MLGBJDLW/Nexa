@@ -32511,6 +32511,83 @@
             }
           }
         }
+      },
+      {
+        "id": "muse-glimmer-1.5:latest",
+        "name": "Muse Glimmer 1.5",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-19",
+        "documentationRef": "https://ollama.com/library/muse-glimmer-1.5",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "molmoweb2:latest",
+        "name": "MolmoWeb2",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-19",
+        "documentationRef": "https://ollama.com/library/molmoweb2",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": false,
+        "capabilities": {
+          "vision": true
+        }
+      },
+      {
+        "id": "qwen4:latest",
+        "name": "Qwen 4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-19",
+        "documentationRef": "https://ollama.com/library/qwen4",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
       }
     ]
   },

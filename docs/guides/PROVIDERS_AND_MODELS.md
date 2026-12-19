@@ -191,11 +191,16 @@ select the served ID. The same model alias can have a different window on each
 connection.
 
 - **Ollama** accepts a base URL such as `http://inference.lan:11434` or
-  `https://models.example.org/team/ollama`. Nexa reads the loaded model's
-  `context_length` from `/api/ps` and can read a configured `num_ctx` from
-  `/api/show`. When allocation depends on loading the model, starting a chat
-  can preload it and read its window before sending conversation history.
-  [Running models](https://docs.ollama.com/api/ps) · [Model details](https://docs.ollama.com/api/show)
+  `https://models.example.org/team/ollama`. After a successful refresh, the
+  chat picker lists installed chat models and retains the saved selection.
+  Nexa reads vision and tool support from `/api/tags` when available and
+  requests detailed thinking controls only for the selected model.
+  It uses the loaded model's `context_length` from `/api/ps` or the
+  `serving_context_length` reported by `/api/show`. If allocation depends on
+  loading the model, starting a chat can preload it and read the actual
+  window before sending history. Older servers can report a configured
+  `num_ctx` when they omit the serving limit.
+  [Running models](https://docs.ollama.com/api/ps) · [Model details](https://docs.ollama.com/api-reference/show-model-details)
 - **Strata** accepts an OpenAI-compatible base URL such as
   `https://models.example.org/team/strata/v1`. Nexa uses the model list and
   the matching loaded instance's health data, including server-declared aliases.

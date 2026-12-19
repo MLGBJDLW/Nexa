@@ -3,7 +3,8 @@ use crate::{
     error::CoreError,
     llm::{create_provider, ProviderConfig},
     provider_catalog::{
-        build_effective_model_catalog, retired_model_for_endpoint, ReasoningCapability,
+        build_effective_model_catalog, retired_model_for_endpoint, ProviderModelCatalogSnapshot,
+        ReasoningCapability,
     },
 };
 use serde::Serialize;
@@ -116,7 +117,7 @@ pub struct ModelChoice {
 #[serde(rename_all = "camelCase")]
 pub struct ModelChoices {
     pub connection_id: String,
-    /// ACP agents can expose controls only after selecting a model in a session.
+    /// ACP and Ollama may expose controls only for the selected model.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub model_scoped_options: bool,
     pub models: Vec<ModelChoice>,
@@ -143,6 +144,24 @@ impl ModelChoices {
         self
     }
 }
+
+fn retain_installed_ollama_models(snapshot: &mut ProviderModelCatalogSnapshot) {
+    // Settings displays unavailable presets with disabled badges. The chat
+    // picker offers only installed tags, plus the saved choice retained below.
+    if snapshot.provider != "ollama" || !snapshot.live_discovery_succeeded {
+        return;
+    }
+    let unavailable: std::collections::HashSet<_> = snapshot
+        .descriptors
+        .iter()
+        .filter(|row| row.available_to_credential == Some(false))
+        .map(|row| row.id.as_str())
+        .collect();
+    snapshot
+        .models
+        .retain(|row| !unavailable.contains(row.id.as_str()));
+}
+
 pub async fn cloud_model_choices(
     connection_id: String,
     provider_key: &str,
@@ -180,7 +199,7 @@ pub async fn cloud_model_choices(
         provider_key,
         base_url.as_deref(),
     );
-    let snapshot = discovered.unwrap_or_else(|| {
+    let mut snapshot = discovered.unwrap_or_else(|| {
         build_effective_model_catalog(
             provider_key,
             base_url.as_deref(),
@@ -189,6 +208,7 @@ pub async fn cloud_model_choices(
             chrono::Utc::now().to_rfc3339(),
         )
     });
+    retain_installed_ollama_models(&mut snapshot);
     let selected_tombstone = snapshot
         .tombstones
         .iter()
@@ -229,4 +249,26 @@ pub async fn cloud_model_choices(
         }
     }
     Ok(choices)
+}
+
+#[cfg(test)]
+#[test]
+fn ollama_picker_filters_offline_suggestions_only_after_successful_discovery() {
+    let mut catalog = build_effective_model_catalog(
+        "ollama",
+        None,
+        Some(vec!["qwen3:latest".into(), "team/installed:4b".into()]),
+        None,
+        "now",
+    );
+    retain_installed_ollama_models(&mut catalog);
+    let ids = catalog
+        .models
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["qwen3:latest", "team/installed:4b"]);
+    let mut offline = build_effective_model_catalog("ollama", None, None, None, "now");
+    retain_installed_ollama_models(&mut offline);
+    assert!(offline.models.iter().any(|m| m.id == "gemma4:latest"));
 }
