@@ -1,3 +1,4 @@
+import './inlineSource.css';
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
@@ -378,16 +379,11 @@ export function CitationChip({ chunkId, displayText, card }: CitationChipProps) 
         title={tooltipText}
         aria-expanded={popupOpen}
         aria-haspopup="dialog"
-        className="inline-flex items-center gap-0.5 px-1.5 py-0 text-[11px] font-medium
-          rounded-full border cursor-pointer transition-all duration-150
-          bg-accent/10 text-accent border-accent/20
-          hover:bg-accent/20 hover:border-accent/30
-          active:scale-95 align-baseline leading-[1.4]
-          mx-0.5"
+        className="inline-source-ref"
       >
         {isWebSource ? <WebSourceIcon source={resolvedCard?.documentPath} className="h-3 w-3 shrink-0" /> : isVideoFile(resolvedCard?.documentPath ?? '') ? <Film className="h-2.5 w-2.5 shrink-0" /> : isAudioFile(resolvedCard?.documentPath ?? '') ? <Music className="h-2.5 w-2.5 shrink-0" /> : <FileText className="h-2.5 w-2.5 shrink-0" />}
         <span className="truncate max-w-[120px]">{displayText || title}</span>
-        {location && <span className="truncate max-w-[min(42vw,14rem)]">· {location}</span>}
+        {location && <span className="inline-source-location truncate">{location}</span>}
       </button>
       {popupOpen && resolvedCard && !fetching && !error && (
         <EvidenceCardPopup card={resolvedCard} anchorRect={anchorRect} onClose={handleClose} />

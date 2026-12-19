@@ -196,10 +196,7 @@ function MarkdownLink({ href, children, ...rest }: ComponentPropsWithoutRef<'a'>
     const docId = decodeCitationTarget(href.slice(4));
     return (
       <span
-        className="inline-flex items-center gap-0.5 px-1.5 py-0 text-[11px] font-medium
-          rounded-full border cursor-default transition-all duration-150
-          bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20
-          align-baseline leading-[1.4] mx-0.5"
+        className="inline-source-ref"
         title={docId}
       >
         <FileText className="h-2.5 w-2.5 shrink-0" />
@@ -223,11 +220,7 @@ function MarkdownLink({ href, children, ...rest }: ComponentPropsWithoutRef<'a'>
             openFileInDefaultApp(filePath);
           }
         }}
-        className="inline-flex items-center gap-0.5 px-1.5 py-0 text-[11px] font-medium
-          rounded-full border cursor-pointer transition-all duration-150
-          bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20
-          hover:bg-emerald-500/20 hover:border-emerald-500/30
-          active:scale-95 align-baseline leading-[1.4] mx-0.5"
+        className="inline-source-ref"
         title={filePath}
       >
         <Paperclip className="h-2.5 w-2.5 shrink-0" />
@@ -254,11 +247,7 @@ function MarkdownLink({ href, children, ...rest }: ComponentPropsWithoutRef<'a'>
             openWebLink(rawUrl, displayLabel);
           }
         }}
-        className="inline-flex items-center gap-0.5 px-1.5 py-0 text-[11px] font-medium
-          rounded-full border cursor-pointer transition-all duration-150
-          bg-orange-500/10 text-orange-600 dark:text-orange-400 border-orange-500/20
-          hover:bg-orange-500/20 hover:border-orange-500/30
-          active:scale-95 align-baseline leading-[1.4] mx-0.5"
+        className="inline-source-ref"
         title={rawUrl}
       >
         <WebSourceIcon source={rawUrl} className="h-3 w-3 shrink-0" />
