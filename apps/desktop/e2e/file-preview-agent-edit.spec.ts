@@ -143,8 +143,15 @@ test.beforeEach(async ({ page }) => {
             { id: 'tab-a-new', sessionId: 'browser-agent', url: 'http://nexa-test.localhost:12345/__nexa_bootstrap/test', title: 'index.html', active: true, loading: browserLoading, status: 'loading' },
             { id: 'tab-z-old', sessionId: 'browser-agent', url: 'http://nexa-test.localhost:12345/__nexa_bootstrap/test', title: 'older index.html', active: false, loading: true, status: 'loading' },
           ], controlOwner: { type: 'agent', callId: request.callId }, workspaceVisible: true, cleanupPending: false, visibilityRevision: 1, visibilityRequested: true };
-          return { sessionId: browserSession.id, tabId: 'tab-a-new', readiness: 'presented' };
+          return { sessionId: browserSession.id, tabId: 'tab-a-new', readiness: 'opened' };
         }
+        case 'present_agent_html_preview_cmd':
+          if (Object.keys(args).join(',') !== 'requestId' || !previewPending.some(request => request.requestId === args.requestId)) throw new Error('Unauthorized presentation');
+          return { sessionId: browserSession.id, tabId: 'tab-a-new', readiness: 'presented' };
+        case 'browser_close_session_cmd':
+          if (browserSession?.id !== args.sessionId) throw new Error('Wrong session');
+          browserSession = null;
+          return null;
         case 'release_html_preview_cmd': return null;
         case 'browser_active_session_cmd': return browserSession ? { ...browserSession, tabs: browserSession.tabs.map((tab: any) => ({ ...tab, loading: browserLoading })) } : null;
         case 'browser_create_session_cmd': {
@@ -991,6 +998,33 @@ test('keeps an agent HTML tab usable without waiting for background resources to
   expect(await page.evaluate(() => (window as any).__browserSession().controlOwner.type)).toBe('agent');
   expect(await page.evaluate(() => (window as any).__browserSession().tabs[0].loading)).toBe(true);
   expect(await page.evaluate(() => (window as any).__externalOpens())).toBe(0);
+});
+
+test('closing during an agent HTML launch retires the committed tab without waiting for presentation', async ({ page }) => {
+  await page.goto('/chat/conv-agent-edit');
+  await page.evaluate(() => {
+    const fixture = window as any;
+    const invoke = fixture.__TAURI_INTERNALS__.invoke;
+    fixture.__browserSteps = [];
+    fixture.__TAURI_INTERNALS__.invoke = async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'open_agent_html_preview_cmd') {
+        await new Promise<void>(resolve => { fixture.__commitPreview = resolve; });
+      }
+      if (cmd === 'present_agent_html_preview_cmd') throw new Error('The hidden surface cannot be presented');
+      if (cmd === 'browser_close_session_cmd') fixture.__browserSteps.push(args.sessionId);
+      return invoke(cmd, args);
+    };
+    fixture.__emitAgentPreview('html-closing', 'D:\\Vault\\web\\index.html');
+  });
+  const dock = page.getByTestId('browser-dock');
+  await expect(dock).toBeVisible();
+  await dock.getByRole('button', { name: 'Close Browser Workspace', exact: true }).click();
+  await expect(dock).toHaveCount(0);
+  await page.evaluate(() => (window as any).__commitPreview());
+  await expect.poll(() => page.evaluate(() => (window as any).__browserSteps)).toEqual(['browser-agent']);
+  await expect.poll(() => page.evaluate(() => (window as any).__previewAcks[0]?.error)).toContain('closed');
+  expect(await page.evaluate(() => (window as any).__browserSession())).toBeNull();
+  await expect(dock).toHaveCount(0);
 });
 
 test('does not take browser control back from the user for an agent HTML preview', async ({ page }) => {

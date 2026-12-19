@@ -64,16 +64,39 @@ async fn public_browser_fixture_call(
     Ok((observation, interaction))
 }
 
+async fn tab_process(
+    handle: &tauri::AppHandle,
+    tab: &str,
+) -> Result<std::os::windows::io::OwnedHandle, String> {
+    let label = format!("browser-{}", tab.trim_start_matches("tab_"));
+    let view = handle.get_webview(&label).ok_or("Missing native view")?;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    handle
+        .run_on_main_thread(move || {
+            let _ = sender.send(profile_process(&view));
+        })
+        .map_err(|error| error.to_string())?;
+    receiver
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Missing browser process".to_string())
+}
+
 #[test]
 #[ignore = "requires WebView2 on Windows"]
 fn native_browser_close_releases_the_profile_process_while_nexa_stays_open() {
-    use super::super::{policy::NavigationActor, state::BrowserState};
+    use super::super::{
+        policy::NavigationActor, state::BrowserState, windows_profile::wait_for_exit,
+    };
+    use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::{
         Foundation::{CloseHandle, WAIT_OBJECT_0},
         System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
     };
     let root = tempfile::tempdir().unwrap();
     let profile = root.path().join("profiles");
+    let html = root.path().join("fixture.html");
+    std::fs::write(&html, "<title>Isolated preview</title>").unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
@@ -88,6 +111,16 @@ fn native_browser_close_releases_the_profile_process_while_nexa_stays_open() {
             let state = BrowserState::new(handle.clone(), profile.clone());
             tauri::async_runtime::spawn(async move {
                 let result = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                    let bounds = BrowserBounds { x: 0.0, y: 0.0, width: 320.0, height: 240.0 };
+                    let saved = state.create_session(
+                        Some("saved".into()), Some("signed-in".into()), Some("about:blank"),
+                        false, NavigationActor::User, Some(bounds),
+                    ).await?;
+                    let ordinary = saved.active_tab_id.as_deref().ok_or("Missing saved tab")?;
+                    let process = tab_process(&handle, ordinary).await?;
+                    let marker = profile.join(&saved.profile_id).join("keep.txt");
+                    std::fs::write(&marker, "preserve me").map_err(|e| e.to_string())?;
+                    state.set_bounds(&saved.id, bounds, false, 1).await?;
                     for close_tab_first in [true, false, true, false] {
                         let session = state
                             .create_session(
@@ -154,6 +187,51 @@ fn native_browser_close_releases_the_profile_process_while_nexa_stays_open() {
                             );
                         }
                     }
+                    if state.session_info(&saved.id)?.workspace_visible || wait_for_exit(&process, 0).is_ok() {
+                        return Err("Closing another session disturbed the collapsed tab".into());
+                    }
+                    state.set_bounds(&saved.id, bounds, true, 2).await?;
+                    let preview = state.prepare_html_preview(
+                        html.to_string_lossy().into_owned(), "saved".into(), vec![],
+                    ).await?;
+                    let tab = state.open_tab(&saved.id, &preview.url, NavigationActor::User, None).await?;
+                    let preview_process = tab_process(&handle, &tab.id).await?;
+                    let dir = state.tab_profile_directory_for_test(&saved.id, &tab.id)?;
+                    if dir == profile.join(&saved.profile_id) {
+                        return Err("HTML preview used the named profile".into());
+                    }
+                    // Hold only the fixture's own file to exercise a real cleanup
+                    // failure without stalling the UI or interfering with WebView2.
+                    let lock = std::fs::OpenOptions::new().create_new(true).write(true)
+                        .share_mode(0).open(dir.join("fixture-lock")).map_err(|e| e.to_string())?;
+                    let error = state.close_user_tab(&saved.id, &tab.id).await
+                        .err().ok_or("Locked preview cleanup was reported as successful")?;
+                    if !error.contains("temporary HTML preview")
+                        || state.session_info(&saved.id)?.active_tab_id.as_deref() != Some(ordinary)
+                        || wait_for_exit(&process, 0).is_ok()
+                    {
+                        return Err(format!("Closing an isolated preview affected the saved tab: {error}"));
+                    }
+                    wait_for_exit(&preview_process, 0)?;
+                    // A cancelled popup releases its opening permit without
+                    // ever registering a tab. The final X must still retire us.
+                    let opening = state.opening_slots(&saved.id)?.ok_or("Missing saved session")?
+                        .try_acquire_owned().map_err(|e| e.to_string())?;
+                    let mut closing = Box::pin(state.close_user_tab(&saved.id, ordinary));
+                    if futures::poll!(closing.as_mut()).is_ready() {
+                        return Err("Last-tab close ignored a concurrent opening".into());
+                    }
+                    drop(opening);
+                    if closing.await.is_ok() || !state.session_info(&saved.id)?.cleanup_pending {
+                        return Err("Failed profile cleanup did not remain available for retry".into());
+                    }
+                    drop(lock);
+                    state.close_session(&saved.id).await?;
+                    wait_for_exit(&process, 0)?;
+                    if dir.exists() || !marker.is_file() || state.active_session("saved")?.is_some() {
+                        return Err("Retry left temporary data or removed persistent profile data".into());
+                    }
+                    eprintln!("Collapsed sibling survived; isolated HTML cleanup retried without deleting sign-in data.");
                     Ok::<_, String>(())
                 })
                 .await

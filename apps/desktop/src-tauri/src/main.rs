@@ -1016,6 +1016,7 @@ fn main() {
             commands::release_html_preview_cmd,
             preview_tool::pending_preview_requests_cmd,
             async preview_tool::open_agent_html_preview_cmd(state, browser, request_id),
+            async preview_tool::present_agent_html_preview_cmd(state, browser, request_id),
             preview_tool::acknowledge_preview_request_cmd,
             async commands::save_text_file_cmd(state, input),
             async commands::field_workbook_cmd(app, state, path, request),

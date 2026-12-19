@@ -486,6 +486,75 @@ test('expanded browser controls stay below the app titlebar and close only the b
   }).__browserDiagnostics__.closedSessions)).toEqual(['browser-session-1', 'browser-session-2']);
 });
 
+test('a second close cancels the reopen queued behind an unfinished close', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('app-workspace')).toBeVisible();
+  await page.evaluate(() => {
+    const fixture = window as any;
+    const invoke = fixture.__TAURI_INTERNALS__.invoke;
+    fixture.__TAURI_INTERNALS__.invoke = async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'browser_close_session_cmd') {
+        await new Promise<void>(resolve => { fixture.__finishClose = resolve; });
+      }
+      return invoke(cmd, args);
+    };
+    fixture.__openWorkspace = () => window.dispatchEvent(new CustomEvent('nexa:open-browser-workspace', {
+      detail: { url: 'https://example.com' }, cancelable: true,
+    }));
+    fixture.__openWorkspace();
+  });
+  const dock = page.getByTestId('browser-dock');
+  await expect(dock.getByTitle('Example Domain')).toBeVisible();
+  const close = dock.getByRole('button', { name: 'Close Browser Workspace', exact: true });
+  await close.click();
+  await expect(dock).toHaveCount(0);
+  await page.evaluate(() => (window as any).__openWorkspace());
+  await close.click();
+  await expect(dock).toHaveCount(0);
+  await page.evaluate(() => (window as any).__finishClose());
+  await expect.poll(() => page.evaluate(() => (window as any).__browserDiagnostics__.closedSessions)).toEqual(['browser-session-1']);
+  await page.evaluate(() => (window as any).__emitBrowserEvent__({
+    kind: 'sessionCreated',
+    payload: { sessionId: 'browser-session-1', conversationId: 'nexa-global-browser-workspace', requestVisible: true },
+  }));
+  expect(await page.evaluate(() => (window as any).__browserDiagnostics__.creates)).toHaveLength(1);
+  await expect(dock).toHaveCount(0);
+  await page.evaluate(() => (window as any).__openWorkspace());
+  await expect(dock.getByTitle('Example Domain')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__browserDiagnostics__.creates)).toHaveLength(2);
+});
+
+test('accepts a second tab close while the first profile is still releasing', async ({ page }) => {
+  await page.goto('/chat/conv-browser-workspace');
+  await page.getByTestId('browser-workspace-toggle').click();
+  await expect(page.getByTitle('Google')).toBeVisible();
+  await page.evaluate(() => {
+    const fixture = window as any;
+    const invoke = fixture.__TAURI_INTERNALS__.invoke;
+    fixture.__TAURI_INTERNALS__.invoke = async (cmd: string, args: Record<string, unknown>) => {
+      const result = await invoke(cmd, args);
+      if (cmd === 'browser_close_tab_cmd' && args.tabId === 'tab-1') {
+        fixture.__emitBrowserEvent__({ kind: 'tabClosed', payload: args });
+        await new Promise<void>(resolve => { fixture.__finishFirstTab = resolve; });
+      }
+      return result;
+    };
+    fixture.__emitBrowserEvent__({
+      kind: 'newWindowRequested',
+      payload: { sessionId: 'browser-session-1', tabId: 'tab-1', url: 'https://example.com/popup' },
+    });
+  });
+  const close = page.getByRole('button', { name: 'Close tab', exact: true });
+  await expect(close).toHaveCount(2);
+  await close.first().click();
+  await expect(close).toHaveCount(1);
+  await close.click();
+  await expect(close).toHaveCount(0);
+  await page.evaluate(() => (window as any).__finishFirstTab());
+  await expect(close).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__browserDiagnostics__.closedSessions)).toEqual(['browser-session-1']);
+});
+
 test('opens a shared Browser Workspace and attaches pointed page context', async ({ page }) => {
   await page.goto('/chat/conv-browser-workspace');
 
@@ -815,6 +884,9 @@ test('starts the new conversation browser without waiting for an older conversat
   await page.evaluate(() => {
     (window as unknown as { __resolveDeferredBrowserCreate__: () => void }).__resolveDeferredBrowserCreate__();
   });
+  const diagnostics = await page.evaluate(() => (window as any).__browserDiagnostics__);
+  expect(diagnostics.creates[0].input.bounds).toBeNull();
+  expect(diagnostics.bounds).not.toContainEqual(expect.objectContaining({ sessionId: 'browser-session-1', visible: true }));
 });
 
 test('keeps a newer session snapshot when an older refresh fails', async ({ page }) => {
@@ -948,6 +1020,7 @@ test('reveals the shared Browser Workspace when the Agent creates or observes it
   await expect(page.getByTestId('browser-dock')).toHaveCount(0);
 
   await page.evaluate(() => {
+    (window as any).__seedBrowserVisibilityRequest__('conv-browser-workspace', 3);
     (window as unknown as {
       __emitBrowserEvent__: (payload: Record<string, unknown>) => void;
     }).__emitBrowserEvent__({

@@ -142,7 +142,8 @@ export function BrowserDock({
   const pickTimerRef = useRef<number | null>(null);
   const sessionPromisesRef = useRef(new Map<string, Promise<api.BrowserSessionInfo | null>>());
   const closingRef = useRef(new Map<string, Promise<void>>());
-  const closingTabRef = useRef(new Map<string, Promise<api.BrowserSessionInfo | null>>());
+  const closeGenerationRef = useRef(0);
+  const closingTabsRef = useRef(new Map<string, { sessionId: string; done: Promise<api.BrowserSessionInfo | null> }>());
   const previewLaunchRef = useRef(new Map<string, Promise<BrowserPreviewTarget>>());
   const sessionRequestGenerationRef = useRef(0);
   const refreshesRef = useRef(new Map<string, { dirty: boolean; promise: Promise<api.BrowserSessionInfo | null> }>());
@@ -368,14 +369,19 @@ export function BrowserDock({
 
   const ensureSession = useCallback(async (url?: string) => {
     if (!conversationId) return null;
+    const lifecycle = conversationLifecycleRef.current;
+    const generation = closeGenerationRef.current;
     const closing = closingRef.current.get(conversationId);
-    if (closing) await closing;
+    if (closing) {
+      await closing;
+      if (lifecycle !== conversationLifecycleRef.current || generation !== closeGenerationRef.current) return null;
+    }
     const scope = beginSessionRequest(conversationId);
     if (!scope) return null;
     const existingPromise = sessionPromisesRef.current.get(conversationId);
     if (existingPromise) {
       const current = await existingPromise;
-      if (!sessionScopeOwnsCurrent(scope) || closingRef.current.has(conversationId)) return null;
+      if (!sessionScopeOwnsCurrent(scope) || generation !== closeGenerationRef.current) return null;
       if (current?.conversationId === conversationId && url) {
         await api.openBrowserTab(current.id, url, openRef.current && !nativeBrowserOccluded() ? bounds() : null);
         if (!sessionScopeOwnsCurrent(scope)) return null;
@@ -394,16 +400,20 @@ export function BrowserDock({
         ? sessionRef.current
         : await api.activeBrowserSession(conversationId);
       if (current?.conversationId !== conversationId) current = null;
-      const nextBounds = bounds();
+      // The close handler is waiting for this lookup. Give it the exact
+      // existing session, without launching another view after a second X.
+      if (generation !== closeGenerationRef.current || !sessionScopeOwnsCurrent(scope)) return current;
       if (!current) {
         current = await api.createBrowserSession({
           conversationId,
           url: url || 'https://www.google.com',
           openInitialUrlOnReuse: Boolean(url),
-          bounds: openRef.current && !nativeBrowserOccluded() ? nextBounds : null,
+          // The layout effect presents only the session still owned by this
+          // dock. A slow cold launch must never cover a different chat.
+          bounds: null,
         });
       } else if (url) {
-        await api.openBrowserTab(current.id, url, openRef.current && !nativeBrowserOccluded() ? nextBounds : null);
+        await api.openBrowserTab(current.id, url, openRef.current && !nativeBrowserOccluded() ? bounds() : null);
         current = await api.activeBrowserSession(conversationId);
       }
       return current;
@@ -411,7 +421,7 @@ export function BrowserDock({
     sessionPromisesRef.current.set(conversationId, pending);
     try {
       const current = await pending;
-      if (!sessionScopeOwnsCurrent(scope) || closingRef.current.has(conversationId)) return null;
+      if (!sessionScopeOwnsCurrent(scope) || generation !== closeGenerationRef.current) return null;
       if (commitSession(scope, current)) recoverRequestedVisibility(scope, current);
       return current;
     } finally {
@@ -435,7 +445,7 @@ export function BrowserDock({
   useEffect(() => {
     if (!open || !conversationId) return;
     const targetConversationId = conversationId;
-    if (previewLaunchRef.current.has(conversationId)) return;
+    if (previewLaunchRef.current.has(conversationId) && !closingRef.current.has(conversationId)) return;
     void ensureSession()
       .catch((error) => {
         if (conversationIdRef.current === targetConversationId) {
@@ -548,24 +558,39 @@ export function BrowserDock({
   useEffect(() => {
     if (!conversationId) return;
     return registerBrowserOpener(conversationId, async (request, signal) => {
+      const lifecycle = conversationLifecycleRef.current;
+      const generation = closeGenerationRef.current;
+      const checkOpen = () => {
+        if (generation !== closeGenerationRef.current) throw new Error('The browser preview was closed.');
+        if (signal.aborted || lifecycle !== conversationLifecycleRef.current) throw new Error('The browser preview was cancelled.');
+      };
       const closing = closingRef.current.get(conversationId);
       if (closing) await closing;
-      if (signal.aborted) throw new Error('The browser preview was cancelled.');
+      checkOpen();
       onOpenChange(true);
       if ('agentPreviewRequestId' in request) {
-        const launch = invoke<BrowserPreviewTarget>('open_agent_html_preview_cmd', { requestId: request.agentPreviewRequestId });
+        const args = { requestId: request.agentPreviewRequestId };
+        const launch = invoke<BrowserPreviewTarget>('open_agent_html_preview_cmd', args);
         previewLaunchRef.current.set(conversationId, launch);
-        const target = await launch.finally(() => {
+        try {
+          const target = await launch;
+          // A user close owns this committed target before presentation.
+          // Let the host retire it before acknowledging a failed preview.
+          const retiring = closingRef.current.get(conversationId);
+          if (retiring) await retiring;
+          checkOpen();
+          const current = await refresh();
+          checkOpen();
+          if (current?.id !== target.sessionId || !current.tabs.some(tab => tab.id === target.tabId)) throw new Error('The browser preview target is no longer available.');
+          const presented = await invoke<BrowserPreviewTarget>('present_agent_html_preview_cmd', args);
+          checkOpen();
+          return presented;
+        } finally {
           if (previewLaunchRef.current.get(conversationId) === launch) previewLaunchRef.current.delete(conversationId);
-        });
-        if (closingRef.current.has(conversationId)) throw new Error('The browser preview was closed.');
-        const current = await refresh();
-        if (signal.aborted || conversationIdRef.current !== conversationId) throw new Error('The browser preview was cancelled.');
-        if (current?.id !== target.sessionId || !current.tabs.some(tab => tab.id === target.tabId)) throw new Error('The browser preview target is no longer available.');
-        return target;
+        }
       }
       const opened = await ensureSession(request.url);
-      if (signal.aborted || conversationIdRef.current !== conversationId) throw new Error('The browser preview was cancelled.');
+      checkOpen();
       const tab = opened?.tabs.find(item => item.id === opened.activeTabId);
       if (!opened || !tab) throw new Error('The browser did not create the requested tab.');
       return { sessionId: opened.id, tabId: tab.id, readiness: 'presented' };
@@ -604,11 +629,15 @@ export function BrowserDock({
       if (event.payload.kind === 'sessionCreated' || event.payload.kind === 'workspaceVisibilityRequested') {
         if (!currentConversationId || eventConversationId !== currentConversationId) return;
         if (closingRef.current.has(currentConversationId)) return;
-        if (eventSessionId) {
+        // Delivery can trail a successful close. Confirm the exact native
+        // target before opening the dock, or it would create a blank session.
+        const generation = closeGenerationRef.current;
+        void refresh().then(next => {
+          if (next?.id !== eventSessionId || sessionIdRef.current !== eventSessionId
+            || generation !== closeGenerationRef.current) return;
           recordMinimumVisibilityRevision(eventSessionId, payload.minimumVisibilityRevision);
-        }
-        if (Boolean(payload.requestVisible)) onOpenChangeRef.current(true);
-        void refresh().catch(() => undefined);
+          if (payload.requestVisible && !next.visibilityRequested) onOpenChangeRef.current(true);
+        }).catch(() => undefined);
         return;
       }
 
@@ -850,11 +879,11 @@ export function BrowserDock({
   }, [conversationId, ensureSession, reportError, session?.cleanupPending, t]);
 
   const closeTab = useCallback(async (tabId: string) => {
-    if (!conversationId || !session || closingTabRef.current.has(session.id)) return;
+    if (!conversationId || !session || closingTabsRef.current.has(tabId) || closingRef.current.has(conversationId)) return;
     const scope = beginSessionRequest(conversationId, session.id);
     if (!scope) return;
     const closing = api.closeBrowserTab(session.id, tabId);
-    closingTabRef.current.set(session.id, closing);
+    closingTabsRef.current.set(tabId, { sessionId: session.id, done: closing });
     const generation = ++busyGenerationRef.current;
     setBusy(true);
     try {
@@ -874,17 +903,19 @@ export function BrowserDock({
         void refresh().catch(() => undefined);
       }
     } finally {
-      closingTabRef.current.delete(session.id);
+      closingTabsRef.current.delete(tabId);
       if (busyGenerationRef.current === generation) setBusy(false);
     }
   }, [beginSessionRequest, commitSession, conversationId, forgetSession, refresh, reportError, session, sessionScopeOwnsCurrent, t]);
 
   const closeSession = useCallback(async (hideWorkspace: boolean) => {
+    closeGenerationRef.current++;
     if (hideWorkspace) onOpenChange(false);
     if (!conversationId || closingRef.current.has(conversationId)) return;
     const opening = sessionPromisesRef.current.get(conversationId);
     const preview = previewLaunchRef.current.get(conversationId);
-    const tabClose = session && closingTabRef.current.get(session.id);
+    const tabCloses = Array.from(closingTabsRef.current.values())
+      .filter(tab => tab.sessionId === session?.id).map(tab => tab.done);
     if (!session && !opening && !preview) return;
     const scope = beginSessionRequest(conversationId, session?.id);
     if (!scope) return;
@@ -893,12 +924,15 @@ export function BrowserDock({
     setLastError(null);
     // Capture exactly the launches in flight at the click. Looking up the
     // conversation later could accidentally close a replacement session.
+    let closingId = session?.id;
     const closing = (async () => {
       const created = await opening?.catch(() => null);
       const target = await preview?.catch(() => null);
-      const id = session?.id ?? created?.id ?? target?.sessionId;
+      closingId ??= created?.id ?? target?.sessionId;
+      const id = closingId;
       if (!id) return;
-      const alreadyClosed = tabClose && await tabClose.catch(() => session) === null;
+      const alreadyClosed = tabCloses.length > 0 && (await Promise.allSettled(tabCloses))
+        .some(result => result.status === 'fulfilled' && result.value === null);
       if (!alreadyClosed) await api.closeBrowserSession(id);
       forgetSession(id);
       if (conversationLifecycleRef.current.generation !== scope.conversationGeneration
@@ -915,7 +949,7 @@ export function BrowserDock({
       if (conversationLifecycleRef.current.generation !== scope.conversationGeneration) return;
       reportError(t('browser.actionFailed'), error);
       const retained = await refresh().catch(() => null);
-      if (retained && retained.id === session?.id && conversationIdRef.current === conversationId) {
+      if (retained && retained.id === closingId && conversationIdRef.current === conversationId) {
         onOpenChange(true);
       }
     } finally {

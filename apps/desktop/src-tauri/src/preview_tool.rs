@@ -36,6 +36,19 @@ fn preview_failure(error: &str, target: Option<&PreviewBrowserTarget>) -> String
 pub struct PreviewBridgeState {
     pending: Arc<Mutex<HashMap<String, Pending>>>,
 }
+impl PreviewBridgeState {
+    pub(crate) fn forget_closed_tab(&self, session_id: &str, tab_id: &str) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        // Dropping the sender cancels the exact request and prevents a stale
+        // acknowledgement from advertising an already closed tab as usable.
+        pending.retain(|_, entry| {
+            !entry
+                .browser
+                .as_ref()
+                .is_some_and(|target| target.session_id == session_id && target.tab_id == tab_id)
+        });
+    }
+}
 pub struct NativeNexaPreviewHost {
     app: AppHandle,
 }
@@ -222,26 +235,13 @@ pub async fn open_agent_html_preview_cmd(
             .active_tab_id
             .clone()
             .ok_or("The preview has no browser tab")?;
-        // Store the committed target before presentation: cancellation never closes
-        // a tab the user can inspect or invalidates a still-live HTML server.
-        let mut target = PreviewBrowserTarget {
-            session_id: session.id.clone(),
+        // Return the native identity immediately. A panel closed while this
+        // view was starting can now release it without waiting for visibility.
+        let target = PreviewBrowserTarget {
+            session_id: session.id,
             tab_id,
             readiness: "opened".into(),
         };
-        if let Some(entry) = state
-            .pending
-            .lock()
-            .map_err(|_| "Preview bridge unavailable")?
-            .get_mut(&request_id)
-        {
-            entry.browser = Some(target.clone());
-        }
-        browser
-            .present_workspace(&session.id, &request.call_id, true)
-            .await?;
-        require_pending()?;
-        target.readiness = "presented".into();
         if let Some(entry) = state
             .pending
             .lock()
@@ -259,6 +259,58 @@ pub async fn open_agent_html_preview_cmd(
     }
     opened
 }
+
+/// Presentation may wait for the renderer to apply bounds. Resolve both the
+/// tab and its authority from the original request, including on IPC retries.
+#[tauri::command]
+pub async fn present_agent_html_preview_cmd(
+    state: State<'_, PreviewBridgeState>,
+    browser: State<'_, crate::browser::state::BrowserState>,
+    request_id: String,
+) -> Result<PreviewBrowserTarget, String> {
+    let (target, call_id) = {
+        let pending = state
+            .pending
+            .lock()
+            .map_err(|_| "Preview bridge unavailable")?;
+        let entry = pending
+            .get(&request_id)
+            .ok_or("The preview request was cancelled")?;
+        let target = entry
+            .browser
+            .clone()
+            .ok_or("The browser preview was closed")?;
+        (target, entry.request.request.call_id.clone())
+    };
+    if browser
+        .session_info(&target.session_id)?
+        .active_tab_id
+        .as_ref()
+        != Some(&target.tab_id)
+    {
+        return Err("The preview tab is no longer active".into());
+    }
+    let session = browser
+        .present_workspace(&target.session_id, &call_id, true)
+        .await?;
+    if session.active_tab_id.as_ref() != Some(&target.tab_id) {
+        return Err("The preview tab is no longer active".into());
+    }
+    let mut pending = state
+        .pending
+        .lock()
+        .map_err(|_| "Preview bridge unavailable")?;
+    let current = pending
+        .get_mut(&request_id)
+        .and_then(|entry| entry.browser.as_mut())
+        .filter(|current| {
+            current.session_id == target.session_id && current.tab_id == target.tab_id
+        })
+        .ok_or("The browser preview was closed")?;
+    current.readiness = "presented".into();
+    Ok(current.clone())
+}
+
 #[tauri::command]
 pub fn acknowledge_preview_request_cmd(
     state: State<'_, PreviewBridgeState>,
@@ -282,11 +334,13 @@ fn acknowledge_preview_result(
     {
         return Err("Preview acknowledgement does not match the requested file".into());
     }
-    if result
-        .receipt
-        .as_ref()
-        .is_some_and(|receipt| receipt.browser != request.browser)
-    {
+    if result.receipt.as_ref().is_some_and(|receipt| {
+        receipt.browser != request.browser
+            || receipt
+                .browser
+                .as_ref()
+                .is_some_and(|target| target.readiness != "presented")
+    }) {
         return Err("Preview acknowledgement does not match the authorized browser target".into());
     }
     let request = pending.remove(&result.request_id).unwrap();

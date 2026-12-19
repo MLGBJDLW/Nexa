@@ -32,6 +32,8 @@ use super::webview_host::{
     BrowserCapturePlan, BrowserChildWebview, BrowserSurfaceFlight, BrowserSurfaceGate,
     BrowserTrustedInputGuard, PendingEvalJson, TrustedInputEventBudget, TrustedInputMatch,
 };
+#[cfg(windows)]
+use super::windows_profile::ProfileRelease;
 
 pub const BROWSER_EVENT: &str = "browser:event";
 // DOM geometry and pointer events use layout-viewport CSS pixels. Chromium's
@@ -421,7 +423,7 @@ struct BrowserSession {
     visibility_request_revision: Option<u64>,
     opening_slots: Arc<Semaphore>,
     #[cfg(windows)]
-    profile_releases: Vec<tokio::sync::watch::Receiver<()>>,
+    profile_releases: Vec<ProfileRelease>,
     phase: BrowserSessionPhase,
     surface_gate: BrowserSurfaceGate,
 }
@@ -429,6 +431,12 @@ struct BrowserSession {
 impl BrowserSession {
     fn opening_tabs(&self) -> usize {
         MAX_BROWSER_TABS_PER_SESSION - self.opening_slots.available_permits()
+    }
+
+    #[cfg(windows)]
+    fn track_release(&mut self, release: ProfileRelease) {
+        self.profile_releases.retain(|item| !item.is_released());
+        self.profile_releases.push(release);
     }
 }
 
@@ -471,6 +479,49 @@ struct InitializingSessionGuard {
     armed: bool,
 }
 
+/// A child belongs to Tauri as soon as add_child succeeds, even if installing
+/// its native handlers is cancelled. Hold the opening slot until the child is
+/// either registered or placed on the same release path as an ordinary tab.
+pub(super) struct OpeningTab {
+    pub(super) state: BrowserState,
+    pub(super) session_id: String,
+    pub(super) view: Option<Webview>,
+    preview: Option<tempfile::TempDir>,
+    slot: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for OpeningTab {
+    fn drop(&mut self) {
+        let Some(view) = self.view.take() else { return };
+        let slot = self.slot.take();
+        #[cfg(windows)]
+        let (state, session_id, preview) = (
+            self.state.clone(),
+            self.session_id.clone(),
+            self.preview.take(),
+        );
+        if let Err(error) = self.state.app.run_on_main_thread(move || {
+            #[cfg(windows)]
+            let process = super::webview_host::profile_process(&view);
+            if let Err(error) = view.close() {
+                log::warn!("Could not close an interrupted browser tab: {error}");
+            }
+            #[cfg(windows)]
+            {
+                let release = ProfileRelease::start(process, preview);
+                if let Ok(mut runtime) = state.inner.lock() {
+                    if let Some(session) = runtime.sessions.get_mut(&session_id) {
+                        session.track_release(release);
+                    }
+                }
+            }
+            drop(slot);
+        }) {
+            log::warn!("Could not dispatch browser tab cleanup: {error}");
+        }
+    }
+}
+
 impl InitializingSessionGuard {
     fn disarm(&mut self) {
         self.armed = false;
@@ -484,6 +535,14 @@ impl Drop for InitializingSessionGuard {
             // only the Rust map entry would strand the webview on its window.
             let state = self.state.clone();
             let id = self.session_id.clone();
+            // Keep a failed cleanup discoverable and prevent a replacement
+            // from racing an interrupted session in this conversation.
+            if let Ok(mut runtime) = state.inner.lock() {
+                if let Some(session) = runtime.sessions.get_mut(&id) {
+                    session.initializing = false;
+                    session.phase = BrowserSessionPhase::Closing;
+                }
+            }
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = state.close_session(&id).await {
                     log::warn!("Failed to retire an interrupted browser session: {error}");
@@ -1151,8 +1210,14 @@ impl BrowserState {
             .as_ref()
             .map(|profile| profile.path().to_path_buf())
             .unwrap_or(profile_dir);
+        let mut opening = OpeningTab {
+            state: self.clone(),
+            session_id: session_id.to_owned(),
+            view: None,
+            preview: preview_profile,
+            slot: Some(opening),
+        };
         let BrowserChildWebview {
-            mut pending_webview,
             approved_agent_urls,
             trusted_input_guard,
             #[cfg(windows)]
@@ -1160,8 +1225,7 @@ impl BrowserState {
             dialogs,
             downloads,
         } = create_child_webview(
-            self,
-            session_id,
+            &mut opening,
             &tab_id,
             url.clone(),
             profile_dir,
@@ -1172,7 +1236,7 @@ impl BrowserState {
             preview_origin.clone(),
         )
         .await?;
-        let navigation_webview = pending_webview.view().clone();
+        let navigation_webview = opening.view.as_ref().expect("created browser view").clone();
         let initial_bounds = effective_bounds
             .unwrap_or(BrowserBounds {
                 x: 0.0,
@@ -1195,7 +1259,6 @@ impl BrowserState {
                         .sessions
                         .get_mut(session_id)
                         .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-                    drop(opening);
                     if let Some((
                         expected_visibility_revision,
                         expected_generation,
@@ -1267,12 +1330,14 @@ impl BrowserState {
                     session.workspace_visible = true;
                 }
                 session.active_tab_id = Some(tab_id.clone());
+                let webview = opening.view.take().expect("register browser view once");
+                let preview_profile = opening.preview.take();
                 session.tabs.insert(
                     tab_id.clone(),
                     BrowserTab {
                         load_revision: 0,
                         id: tab_id.clone(),
-                        webview: pending_webview.register(),
+                        webview,
                         url: url.to_string(),
                         title: url.host_str().unwrap_or("New tab").to_string(),
                         loading: true,
@@ -1313,6 +1378,9 @@ impl BrowserState {
                     "Could not navigate the initialized browser tab: {error}"
                 ));
             }
+            // A final-tab close must see the result of navigation or its
+            // rollback, never a provisional tab that is about to disappear.
+            drop(opening);
             Ok(state.tab_info(session_id, &tab_id).unwrap_or(info))
         }).await
     }
@@ -3928,10 +3996,16 @@ impl BrowserState {
     ) -> Result<Option<BrowserSessionInfo>, String> {
         self.acquire_control(session_id, BrowserControlOwner::User)?;
         let next = self.close_tab(session_id, tab_id)?;
-        if !next.tabs.is_empty() {
-            return Ok(Some(next));
-        }
-        {
+        let retained = if next.tabs.is_empty() {
+            // A popup or Agent tab may still fail its native setup, especially
+            // after the user took control. Decide ownership after it settles.
+            let Some(slots) = self.opening_slots(session_id)? else {
+                return Ok(None);
+            };
+            let _drained = slots
+                .acquire_many_owned(MAX_BROWSER_TABS_PER_SESSION as u32)
+                .await
+                .map_err(|_| "Browser session closed")?;
             let mut runtime = self
                 .inner
                 .lock()
@@ -3939,16 +4013,35 @@ impl BrowserState {
             let Some(session) = runtime.sessions.get_mut(session_id) else {
                 return Ok(None);
             };
-            if !session.tabs.is_empty() || session.opening_tabs() != 0 {
-                return Ok(Some(session_info(session)));
-            }
             if session.phase != BrowserSessionPhase::Active {
                 return Ok(None);
             }
-            session.phase = BrowserSessionPhase::Closing;
+            if session.tabs.is_empty() {
+                session.phase = BrowserSessionPhase::Closing;
+                None
+            } else {
+                Some(session_info(session))
+            }
+        } else {
+            Some(next)
+        };
+        if retained.is_none() {
+            self.finish_session_close(session_id, None, None).await?;
+        } else {
+            #[cfg(windows)]
+            self.wait_for_profile_releases(session_id).await?;
         }
-        self.finish_session_close(session_id, None, None).await?;
-        Ok(None)
+        Ok(retained)
+    }
+
+    pub(super) fn opening_slots(&self, session_id: &str) -> Result<Option<Arc<Semaphore>>, String> {
+        Ok(self
+            .inner
+            .lock()
+            .map_err(|_| "Browser runtime is unavailable")?
+            .sessions
+            .get(session_id)
+            .map(|session| session.opening_slots.clone()))
     }
 
     pub fn close_tab_as_agent(
@@ -4030,15 +4123,7 @@ impl BrowserState {
             #[cfg(windows)]
             let tab = {
                 let mut tab = tab;
-                session
-                    .profile_releases
-                    .retain(|done| done.has_changed().is_ok());
-                session
-                    .profile_releases
-                    .push(super::webview_host::release_profile(
-                        process,
-                        tab._preview_profile.take(),
-                    ));
+                session.track_release(ProfileRelease::start(process, tab._preview_profile.take()));
                 tab
             };
             let mut show = None;
@@ -4060,6 +4145,12 @@ impl BrowserState {
         tab.network_proxy.shutdown();
         if let Ok(mut previews) = self.html_previews.lock() {
             super::local_html::release_preview_tab(&mut previews, tab_id);
+        }
+        if let Some(bridge) = self
+            .app
+            .try_state::<crate::preview_tool::PreviewBridgeState>()
+        {
+            bridge.forget_closed_tab(session_id, tab_id);
         }
         self.emit(
             "tabClosed",
@@ -4100,15 +4191,9 @@ impl BrowserState {
         // Drain those operations without polling or holding the UI thread. An
         // agent still needs a fresh observation if the tab inventory changes.
         let drained = if call_id.is_none() {
-            let slots = self
-                .inner
-                .lock()
-                .map_err(|_| "Browser runtime is unavailable")?
-                .sessions
-                .get(session_id)
-                .ok_or("Browser session closed")?
-                .opening_slots
-                .clone();
+            let Some(slots) = self.opening_slots(session_id)? else {
+                return Ok(());
+            };
             Some(
                 tokio::time::timeout(
                     Duration::from_secs(10),
@@ -4158,6 +4243,22 @@ impl BrowserState {
             .await
     }
 
+    #[cfg(windows)]
+    async fn wait_for_profile_releases(&self, session_id: &str) -> Result<(), String> {
+        let releases = self
+            .inner
+            .lock()
+            .map_err(|_| "Browser runtime is unavailable")?
+            .sessions
+            .get(session_id)
+            .map(|session| session.profile_releases.clone())
+            .unwrap_or_default();
+        for release in releases {
+            release.wait().await?;
+        }
+        Ok(())
+    }
+
     async fn finish_session_close(
         &self,
         session_id: &str,
@@ -4168,18 +4269,15 @@ impl BrowserState {
         // All closers wait for the same profile owners, outside the runtime
         // mutex and the UI thread. A session in Closing cannot admit new tabs.
         #[cfg(windows)]
-        {
-            let releases = self
+        if let Err(error) = self.wait_for_profile_releases(session_id).await {
+            let mut runtime = self
                 .inner
                 .lock()
-                .map_err(|_| "Browser runtime is unavailable")?
-                .sessions
-                .get(session_id)
-                .map(|s| s.profile_releases.clone())
-                .unwrap_or_default();
-            for mut release in releases {
-                let _ = release.changed().await;
+                .map_err(|_| "Browser runtime is unavailable")?;
+            if let Some(session) = runtime.sessions.get_mut(session_id) {
+                session.phase = BrowserSessionPhase::CleanupPending;
             }
+            return Err(error);
         }
         let state = self.clone();
         let id = session_id.to_owned();
@@ -4217,8 +4315,17 @@ impl BrowserState {
                 "Browser control changed before the Agent could close the session".to_string(),
             );
         }
+        let opening_tabs = if drained.is_some() {
+            0
+        } else {
+            session.opening_tabs()
+        };
+        session.phase = session.phase.begin_close(opening_tabs)?;
+        #[cfg(windows)]
+        for release in &mut session.profile_releases {
+            release.retry_failed();
+        }
         drop(drained);
-        session.phase = session.phase.begin_close(session.opening_tabs())?;
         if let Some(commit_tracker) = commit_tracker {
             commit_tracker.mark_committed();
         }
