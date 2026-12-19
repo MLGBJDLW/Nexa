@@ -504,6 +504,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       if (notify) socket?.send(JSON.stringify({ event: 'live:duplex-preference-changed', payload: {} }));
     },
     enableScreen: () => { manifest.capabilities.push('screen-view-v2'); },
+    enableRunStop: () => { manifest.capabilities.push('chat-stop-run-v1'); },
     liveEvent: (event: Record<string, unknown>) => {
       socket?.send(JSON.stringify({event:'live:event',payload:{...event,sessionId:live.id,sequence:++live.sequence}}));
     },
@@ -650,18 +651,34 @@ test('paired Fleet opens the owner of an idle bound worktree', async ({page}) =>
 test('phone screen navigation preserves the unsent message and files', async ({page}) => {
   const app = await fixture(page);
   app.enableScreen();
+  await page.clock.install();
   await page.setViewportSize({width: 320, height: 720});
   await page.goto('/phone.html#pair=123456&server=desktop-1');
+  await selectControl(page.getByLabel('Conversation', {exact:true}), 'chat-1');
   const tabs = page.getByRole('navigation', {name:'Phone navigation'});
   const draft = page.getByLabel('Message', {exact:true});
   await draft.fill('Notes');
   await page.getByLabel('Attach files', {exact:true}).setInputFiles({name:'notes.txt', mimeType:'text/plain', buffer:Buffer.from('Draft')});
   await expect(page.getByText('notes.txt', {exact:true})).toBeVisible();
+  app.emit('outputDelta', {blockId:'answer',channel:'answer',offset:0,delta:'Review in progress'});
+  await expect(page.getByRole('button', {name:'Stop',exact:true})).toBeVisible();
+  await expect(page.locator('.remote-transcript[aria-busy]')).toHaveAttribute('aria-busy', 'false');
   await tabs.getByRole('button', {name:'Device screen'}).click();
   await expect(page.getByTestId('device-screen')).toBeVisible();
   await expect(page.getByTestId('remote-chat')).toBeHidden();
   expect(await tabs.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  const before = app.counts().resumeCalls;
+  // Leave time paused so returning must reconcile the missed completion without a heartbeat.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 6_000));
+  app.requests();
+  app.emit('approvalRequested', {});
+  await expect(page.getByText('Update the reviewed document')).toHaveCount(1);
+  expect(app.counts().resumeCalls).toBe(before);
+  app.finishRun('Report finished while viewing the screen');
   await tabs.getByRole('button', {name:'Chat', exact:true}).click();
+  await expect(page.getByText('Report finished while viewing the screen')).toBeVisible();
+  await page.clock.resume();
+  await expect(page.getByText('Update the reviewed document')).toHaveCount(0);
   await expectDraft(draft, 'Notes');
   await expect(page.getByText('notes.txt', {exact:true})).toBeVisible();
   await page.getByRole('button', {name:'Send',exact:true}).click();
@@ -738,9 +755,11 @@ test('phone restores generation TPS after the resumed run precedes its connectio
   await expect.poll(() => app.pendingConnections()).toBeGreaterThan(0);
   app.emit('outputDelta', { blockId: 'early', channel: 'answer', offset: 0, delta: 'Resumed before catalog' });
   await expect(page.getByText('Resumed before catalog', { exact:true })).toBeVisible();
+  app.emit('usageUpdated', { contextBreakdown: { generation: { outputTokens: 140, requestDurationMs: 2000 } } });
+  app.finishRun('Finished before catalog', true);
+  await expect(page.getByTestId('remote-run-status')).toContainText('Completed');
   app.releaseConnections();
   await expect(page.getByLabel('Model connection', { exact:true })).toBeVisible();
-  app.emit('usageUpdated', { contextBreakdown: { generation: { outputTokens: 140, requestDurationMs: 2000 } } });
   await expect(page.getByTestId('chat-generation-tps-summary')).toHaveText('70.0 tok/s');
 });
 
@@ -910,10 +929,13 @@ test('phone catches a missed completion without sending another message', async 
 
 test('phone presents user cancellation as stopped across live updates and reload', async ({ page }) => {
   const app = await fixture(page);
+  app.enableRunStop();
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   await selectControl(page.getByLabel('Conversation', { exact: true }), 'chat-1');
   app.emit('outputDelta', {blockId:'answer',channel:'answer',offset:0,delta:'Partial work'});
-  await expect(page.getByRole('button',{name:'Stop',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Stop',exact:true}).click();
+  await expect.poll(() => app.counts().actions.find(action => action.method === 'chat.stop')?.params)
+    .toEqual({conversationId:'chat-1',runId:'run-1'});
   app.cancelRun();
   await expect(page.getByText('Stopped',{exact:true})).toBeVisible();
   await expect(page.getByText('Request cancelled by user.',{exact:true})).toHaveCount(0);
@@ -1705,11 +1727,8 @@ test("phone replays missing UTF-8 deltas and forwards explicit approvals, answer
       answers: { day: ["Friday"] },
     });
   await page.getByRole("button", { name: "Stop", exact: true }).click();
-  await expect
-    .poll(() =>
-      app.counts().actions.some((action) => action.method === "chat.stop"),
-    )
-    .toBe(true);
+  await expect.poll(() => app.counts().actions.find(action => action.method === 'chat.stop')?.params)
+    .toEqual({conversationId:'chat-1'});
 });
 
 test.describe('phone question card', () => {

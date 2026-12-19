@@ -382,25 +382,31 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     };
   }, [markReplyRead, conversationId, timelineRunId, finalMessageId, renderedReply, drawerOpen]);
   const [runStatus, setRunStatus] = useState('');
-  const generationScope = JSON.stringify([client.paired.manifest.serverId, conversationId, connectionId,
-    modelSelection?.model ?? connections.find(item => item.id === connectionId)?.model]);
-  const generationScopeRef = useRef(generationScope);
-  generationScopeRef.current = generationScope;
-  const generationRouteReadyRef = useRef(false);
-  generationRouteReadyRef.current = Boolean(connectionId &&
-    (modelSelection?.model ?? connections.find(item => item.id === connectionId)?.model));
+  const generationModel = modelSelection?.model ?? selectedConnection?.model;
+  const generationScope = JSON.stringify([serverId, conversationId, connectionId, generationModel]);
+  const generationRoute = connectionId && generationModel ? generationScope : null;
+  const selectedRoute = useRef(generationRoute);
+  const runRoute = useRef<string | null>(null);
+  // Replay can deliver the only sample before the model catalog. Bind it to
+  // the first resolved route, never to a later selection for the next turn.
+  useLayoutEffect(() => {
+    selectedRoute.current = generationRoute;
+    runRoute.current ??= generationRoute;
+  }, [generationRoute]);
   const [observedGeneration, setGeneration] = useState<ContextUsageBreakdown['generation']>();
   const generation = useGenerationMetrics(
     generationScope,
-    observedGeneration,
+    generationRoute ? observedGeneration : undefined,
   );
   const generationTps = modelTokensPerSecond(generation);
   const [syncingHistory, setSyncingHistory] = useState(false);
   const [progress, setProgress] = useState("");
-  const [running, setRunning] = useState(false);
+  // A launch can be acknowledged before its first replay replaces the previous timeline.
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const running = !!activeRunId;
   const [pendingSteers, setPendingSteers] = useState<{ id: string; runId: string; message: string }[]>([]);
   const [dismissedFollowup, setDismissedFollowup] = useState('');
-  const canSteer = running && !!timelineRunId && runStatus !== 'cancelling' &&
+  const canSteer = running && runStatus !== 'cancelling' &&
     client.paired.manifest.capabilities?.includes('chat-steering-v1');
   const submittingSteer = canSteer && !!draft.trim() && !attachments.length;
   const {executionMode, powerMode, collaborationMode} = composerSettings;
@@ -483,7 +489,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [interactions, setInteractions] = useState<Interaction[]>([]);
   const scope = useRef(0);
-  const refreshRef = useRef<() => void>(() => {});
+  const refreshRef = useRef<(mode?: 'poll') => void>(() => {});
   const pendingSend = useRef<{
     message: string;
     id: string;
@@ -608,7 +614,6 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     let readNeeded = true;
     let historyLoaded = false;
     let runId: string | null = null;
-    let runGenerationScope: string | null = null;
     let finalId: string | null = null;
     let status = '';
     let textReplayAttempts = 0;
@@ -623,7 +628,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     let terminal = false;
     refreshRef.current = () => {};
     setGeneration(undefined); setTimeline([]); setTimelineRunId(null); setRunUserId(null); setRunFinalId(null); setRunStatus('');
-    setProgress(''); setRunning(false); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
+    setProgress(''); setActiveRunId(null); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
     setApprovals([]); setInteractions([]); setBeforeOrder(null);
     if (!conversationId) { setSyncingHistory(false); return; }
     if (!archivePreview) localStorage.setItem(`nexa.remote.chat.${client.paired.manifest.serverId}`, conversationId);
@@ -640,7 +645,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (runId) retired.add(runId);
       runId = id; finalId = null; status = ''; textReplayAttempts = 0; terminal = false;
       setApprovals([]); setInteractions([]);
-      runGenerationScope = generationRouteReadyRef.current ? generationScopeRef.current : null;
+      runRoute.current = selectedRoute.current;
       ordering._orderedRunId = id; ordering._lastEventSeq = 0; ordering._pendingRunEvents.clear();
       blocks.clear(); items.clear(); readNeeded = true;
       setTimeline([]); setTimelineRunId(id); setRunUserId(null); setRunFinalId(null); setProgress('');
@@ -653,7 +658,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       const effective = !ended && (phase === 'paused' || phase === 'awaiting_user_input') ? phase : next;
       if (status !== effective) readNeeded = true;
       status = effective; setRunStatus(effective);
-      setRunning(['queued', 'running', 'waiting_approval', 'cancelling'].includes(effective));
+      setActiveRunId(['queued', 'running', 'waiting_approval', 'cancelling'].includes(effective) ? runId : null);
       if (ended && !terminal) {
         terminal = true;
         setApprovals([]); setInteractions([]);
@@ -723,10 +728,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       const payload = (event.payload ?? {}) as Record<string, any>;
       if (event.kind === 'usageUpdated' || event.kind === 'done') {
         const metrics = (payload.contextBreakdown ?? payload.usageTotal?.contextBreakdown)?.generation;
-        // Resume can beat connection hydration. Bind once the route is known,
-        // then keep that identity even when the next-turn picker changes.
-        if (runGenerationScope == null && generationRouteReadyRef.current) runGenerationScope = generationScopeRef.current;
-        if (runGenerationScope === generationScopeRef.current && modelTokensPerSecond(metrics) != null) setGeneration(metrics);
+        if (runRoute.current === selectedRoute.current && modelTokensPerSecond(metrics) != null) setGeneration(metrics);
       }
       if (event.visibility === 'user' && event.kind.startsWith('tool') && payload.run?.callId) {
         const id = `tool:${payload.run.callId}`;
@@ -864,7 +866,17 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         if (syncAgain && valid()) { syncAgain = false; void sync(); }
       }
     };
-    refreshRef.current = () => { readNeeded = true; void sync(); };
+    let nextIdleCheck = 0;
+    refreshRef.current = mode => {
+      if (mode === 'poll') {
+        if (syncing || client.state.phase !== 'connected' || document.visibilityState === 'hidden') return;
+        // The initial read and live events can change the run between heartbeats.
+        const settled = !readNeeded && (!runId || terminal || status === 'paused' || status === 'awaiting_user_input');
+        if (settled && performance.now() < nextIdleCheck) return;
+      } else readNeeded = true;
+      nextIdleCheck = performance.now() + 30_000;
+      void sync();
+    };
     const off = client.subscribe(event => {
       if (event.event === 'agent://run-event' && event.payload.conversationId === conversationId) receive(event.payload.runEvent);
       else if (event.event === 'connection:resync') {
@@ -872,31 +884,28 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         void list().catch(() => {}); void sync();
       }
     });
-    const foreground = () => {
-      if (document.visibilityState !== 'hidden') { readNeeded = true; void sync(); }
-    };
-    document.addEventListener('visibilitychange', foreground);
-    window.addEventListener('pageshow', foreground);
-    void sync();
-    // Live events remain immediate. A quiet or completed conversation needs
-    // only an occasional missed-event check, and an ongoing replay owns its cursor.
-    let nextIdleCheck = performance.now() + 30_000;
-    const timer = setInterval(() => {
-      if (syncing || client.state.phase !== 'connected' || document.visibilityState === 'hidden') return;
-      // The initial history read and live events can change the run after the
-      // timer was installed. Decide from the current run at each heartbeat.
-      const settled = !readNeeded && (!runId || terminal || status === 'paused' || status === 'awaiting_user_input');
-      if (settled && performance.now() < nextIdleCheck) return;
-      nextIdleCheck = performance.now() + 30_000;
-      void sync();
-    }, 3000);
     return () => {
-      stopped = true; refreshRef.current = () => {}; off(); clearInterval(timer);
-      document.removeEventListener('visibilitychange', foreground);
-      window.removeEventListener('pageshow', foreground);
+      stopped = true; refreshRef.current = () => {}; off();
       if (paint) clearTimeout(paint);
     };
   }, [archivePreview, client, conversationId, list, searchAnchor]);
+  // Keep the event subscription and replay cursor while inspecting the screen.
+  // Restart only the missed-event checks and catch up immediately on return.
+  useEffect(() => {
+    if (inactive || archivePreview || !conversationId) return;
+    const foreground = () => {
+      if (document.visibilityState !== 'hidden') refreshRef.current();
+    };
+    document.addEventListener('visibilitychange', foreground);
+    window.addEventListener('pageshow', foreground);
+    refreshRef.current();
+    const timer = setInterval(() => refreshRef.current('poll'), 3000);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', foreground);
+      window.removeEventListener('pageshow', foreground);
+    };
+  }, [archivePreview, client, conversationId, inactive, searchAnchor]);
   async function create(drawer?: HTMLDialogElement | null) {
     if (sendLock.current) return;
     // Release the modal's focus before focusing the composer, within the keyboard-opening tap.
@@ -1052,8 +1061,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     setSending(true);
     setError("");
     try {
-      if (running && timelineRunId) {
-        await steer(message, timelineRunId, true);
+      if (activeRunId) {
+        await steer(message, activeRunId, true);
         return;
       }
       let id = conversationId;
@@ -1121,7 +1130,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (pendingSend.current === request) pendingSend.current = null;
       if (selectedConversation.current === id) {
         setSelectedHit(null); followOutput.current = true;
-        setRunning(true); refreshRef.current();
+        setActiveRunId(current => current ?? launch.runId); refreshRef.current();
       }
       if (duplex) return { runId: launch.runId, conversationId: id };
       if (picker.selection) picker.dismiss();
@@ -1172,7 +1181,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     signal.throwIfAborted();
     const pending = voiceLaunch.current;
     if (running || pending?.conversationId === conversationId) {
-      const runId = pending?.conversationId === conversationId ? (await pending.handle)?.runId : timelineRunId;
+      const runId = pending?.conversationId === conversationId ? (await pending.handle)?.runId : activeRunId;
       signal.throwIfAborted();
       if (selectedConversation.current !== conversationId || !runId || runStatus === 'cancelling' ||
           !client.paired.manifest.capabilities?.includes('chat-steering-v1')) throw new Error(t('remote.runRunning'));
@@ -1621,7 +1630,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         {pendingSteers.length > 0 && <div className="max-h-24 overflow-y-auto" aria-live="polite">{pendingSteers.map(item =>
           <div className="flex min-w-0 items-center gap-2 px-2 py-1 text-xs text-text-secondary" key={item.id}>
             <CornerDownRight size={14} aria-hidden="true"/><span className="min-w-0 flex-1 truncate" title={item.message}>{item.message}</span>
-            {running && timelineRunId === item.runId ? <span>{t('chat.subagentInputQueued')}</span> :
+            {activeRunId === item.runId ? <span>{t('chat.subagentInputQueued')}</span> :
               <button type="button" className={remoteButton} onClick={() => {
                 setDraft(current => [current, item.message].filter(Boolean).join('\n'));
                 setPendingSteers(current => current.filter(entry => entry.id !== item.id));
@@ -1725,7 +1734,10 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
             <button type={stopAction || resumeAction ? 'button' : 'submit'}
               className={mobile ? 'native-send composer-submit' : remoteButton + ' composer-submit !border-accent !bg-accent text-white'}
               aria-label={submitLabel}
-              onClick={stopAction ? () => void act('chat.stop', {conversationId}) : resumeAction
+              onClick={stopAction ? () => void act('chat.stop', {
+                conversationId,
+                ...(client.paired.manifest.capabilities?.includes('chat-stop-run-v1') ? {runId:activeRunId} : {}),
+              }) : resumeAction
                 ? () => void act('chat.continue', {conversationId, runId:verifiedPause}) : undefined}
               disabled={!stopAction && (sending || preparing || dictating || (!resumeAction && (!connectionId || !hasDraft || running && !submittingSteer)))}>
               <span className="composer-submit-icon">{stopAction ? <CircleStop size={20}/> : resumeAction ? <Play size={20}/> : submittingSteer ? <CornerDownRight size={20}/> :
