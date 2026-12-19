@@ -341,6 +341,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runway_drafts_and_combined_reference_billing_match_the_selected_operation() {
+        let adapter = RunwayVideoAdapter::for_test("http://127.0.0.1");
+        let mut request: NormalizedVideoRequest = serde_json::from_value(json!({
+            "idempotencyKey": "fixture", "modelId":"kling_4_5", "operation":"text_to_video",
+            "prompt":"Clouds", "durationSeconds":3, "resolution":"480P", "aspectRatio":"16:9"
+        }))
+        .unwrap();
+        assert_eq!(payload(&request).unwrap()["draft"], true);
+        assert_eq!(
+            adapter.estimate_cost(&request).await.unwrap().amount_micros,
+            Some(200_000)
+        );
+        request.resolution = "1080P".into();
+        assert!(payload(&request).unwrap().get("draft").is_none());
+        assert_eq!(
+            adapter.estimate_cost(&request).await.unwrap().amount_micros,
+            Some(740_000)
+        );
+        request.model_id = "pixverse_v7".into();
+        request.resolution = "720P".into();
+        request.duration_seconds = 5;
+        request.seed = Some(i32::MAX as u32 + 1);
+        assert!(!adapter.validate(&request).valid);
+        request.seed = Some(i32::MAX as u32);
+        request.operation = MediaOperation::VideoToVideo;
+        let mut first = input(VideoInputRole::InputVideo, 3);
+        first.duration_ms = Some(3_100);
+        let mut second = first.clone();
+        second.role = VideoInputRole::ReferenceVideo;
+        request.input_assets = vec![first, second];
+        assert!(adapter.validate(&request).valid);
+        // 5 seconds of output plus ceil(3.1 + 3.1) seconds of video input.
+        assert_eq!(
+            adapter.estimate_cost(&request).await.unwrap().amount_micros,
+            Some(860_000)
+        );
+    }
+
+    #[tokio::test]
     async fn happywan_reference_limits_and_distinct_input_video_prices() {
         let adapter = RunwayVideoAdapter::for_test("http://127.0.0.1");
         for (id, cost) in [("happywan", 2_400_000), ("happywan_prime", 3_136_000)] {
@@ -680,7 +719,8 @@ pub(super) struct WireContract {
     pub video_field: Option<String>,
     pub video_mode: Option<String>,
     pub prompt_min: usize,
-    pub prompt_max: usize,
+    pub prompt_max: Option<usize>,
+    pub max_seed: Option<u32>,
     pub prompt_required: bool,
     pub max_reference_images: usize,
     pub max_reference_videos: usize,
@@ -748,6 +788,9 @@ pub(super) fn payload(request: &NormalizedVideoRequest) -> Result<Value, Normali
             json!(request.resolution.to_ascii_lowercase()),
         );
     }
+    if request.model_id == "kling_4_5" && request.resolution == "480P" {
+        payload.insert("draft".into(), json!(true));
+    }
     if wire.duration_field {
         payload.insert("duration".into(), json!(request.duration_seconds));
     }
@@ -811,15 +854,21 @@ pub(super) fn validate(
     let length = request.prompt.encode_utf16().count();
     if (length == 0 && wire.prompt_required)
         || (length > 0 && length < wire.prompt_min)
-        || length > wire.prompt_max
+        || wire.prompt_max.is_some_and(|limit| length > limit)
     {
         issues.push(issue(
             "prompt",
             "unsupported_prompt_length",
-            &format!(
-                "This operation permits {}–{} UTF-16 code units",
-                wire.prompt_min, wire.prompt_max
-            ),
+            &match wire.prompt_max {
+                Some(limit) => format!(
+                    "This operation permits {}–{limit} UTF-16 code units",
+                    wire.prompt_min
+                ),
+                None => format!(
+                    "This operation requires at least {} UTF-16 code units",
+                    wire.prompt_min
+                ),
+            },
         ));
     }
     if !wire
@@ -870,6 +919,36 @@ pub(super) fn validate(
             "callbackUrl",
             "unsupported_webhook",
             "Runway task API does not publish a webhook parameter",
+        ));
+    }
+    if wire
+        .max_seed
+        .zip(request.seed)
+        .is_some_and(|(limit, seed)| seed > limit)
+    {
+        issues.push(issue(
+            "seed",
+            "unsupported_seed",
+            "Seed exceeds the model's maximum",
+        ));
+    }
+    if request.model_id == "pixverse_v7"
+        && request.operation == MediaOperation::TextToVideo
+        && request
+            .input_assets
+            .iter()
+            .any(|asset| asset.role == VideoInputRole::ReferenceAudio)
+        && !request.input_assets.iter().any(|asset| {
+            matches!(
+                asset.role,
+                VideoInputRole::ReferenceImage | VideoInputRole::ReferenceVideo
+            )
+        })
+    {
+        issues.push(issue(
+            "inputAssets",
+            "missing_visual_reference",
+            "PixVerse audio references require an image or video",
         ));
     }
     let first = count_role(request, VideoInputRole::FirstFrame);
