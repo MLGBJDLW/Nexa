@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.19](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.18...nexa-mobile-v0.6.19) (2026-12-19)
+
+### Highlights
+
+- Archive an older chat after a question fails or expires. Restore a pending question and retry previously saved answers without typing them again. A paired desktop must also support saved-answer recovery.
+- Stop acts on the selected run on this phone and on updated paired desktops. Reopening an interrupted chat no longer repeats a reply that was already saved.
+- View the conversation and archive lists together on narrow screens. Replacing search text keeps the best matching model in view, including when the keyboard is open.
+- While you inspect a paired screen, hidden chat polls pause. Pending approvals can still arrive, and the chat refreshes when you return.
+- Keep speech and transcription choices tied to the correct account. When a provider retires a choice, you can select its replacement explicitly.
+
+### Bug Fixes
+
+* **agent:** preserve ACP follow-ups, close workspace sessions and recover failed chats ([#688](https://github.com/MLGBJDLW/Nexa/issues/688)) ([90b9a5c](https://github.com/MLGBJDLW/Nexa/commit/90b9a5cc62bd86e84c8391edf513d5ec8786dfab))
+
 ## [0.6.18](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.17...nexa-mobile-v0.6.18) (2026-12-19)
 
 ### Highlights
