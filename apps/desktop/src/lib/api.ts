@@ -37,7 +37,7 @@ export interface TurnFileChangeSummary {
 }
 export const getConversationFileChanges = (conversationId: string, turnIds?: string[]) => invoke<TurnFileChangeSummary[]>('get_conversation_file_changes_cmd', { conversationId, turnIds });
 export const getTurnFileDiff = (conversationId: string, turnId: string, absolutePath: string) => invoke<import('../components/chat/FileDiffPreview').FileDiffArtifact>('get_turn_file_diff_cmd', { conversationId, turnId, absolutePath });
-import { invalidateSubscriptionModels, loadSubscriptionModels, reconcileSubscriptionAccount } from './subscriptionModelCatalog';
+import { invalidateExternalAgentCatalogs, invalidateSubscriptionModels, loadSubscriptionModels, reconcileSubscriptionAccount } from './subscriptionModelCatalog';
 import type {
   Source,
   ScanError,
@@ -1015,7 +1015,7 @@ export interface CodexAccountSnapshot {
 
 export const getCodexAccountSnapshot = async () => {
   const snapshot = await accountSnapshotRequest('openai_codex', () => invoke<CodexAccountSnapshot>('get_codex_account_snapshot_cmd'));
-  reconcileSubscriptionAccount('openai_codex', snapshot.account ? `${snapshot.account.accountType}:${snapshot.account.email}` : null);
+  if (snapshot.available) reconcileSubscriptionAccount('openai_codex', snapshot.account ? `${snapshot.account.accountType}:${snapshot.account.email}` : null);
   return snapshot;
 };
 
@@ -1035,7 +1035,7 @@ export const logoutCodexAccount = async () => {
   invalidateAccountSnapshot('openai_codex');
   const snapshot = await invoke<CodexAccountSnapshot>('logout_codex_account_cmd');
   invalidateAccountSnapshot('openai_codex');
-  invalidateSubscriptionModels('openai_codex');
+  reconcileSubscriptionAccount('openai_codex', null);
   return snapshot;
 };
 
@@ -1073,7 +1073,9 @@ export interface CopilotAccountSnapshot {
 
 export const getCopilotAccountSnapshot = async () => {
   const snapshot = await accountSnapshotRequest('github_copilot', () => invoke<CopilotAccountSnapshot>('get_copilot_account_snapshot_cmd'));
-  reconcileSubscriptionAccount('github_copilot', snapshot.authenticated ? `${snapshot.host}:${snapshot.login}` : null);
+  if (snapshot.available) reconcileSubscriptionAccount('github_copilot',
+    snapshot.authenticated ? `${snapshot.host}:${snapshot.login}` : null,
+    snapshot.entitlementVerified ? snapshot.models : undefined);
   return snapshot;
 };
 
@@ -1100,8 +1102,10 @@ export const onAgentConfigsChanged = (changed: () => void) => connectEventSubscr
 export const saveAgentConfig = (config: SaveAgentConfigInput) =>
   invoke<AgentConfig>('save_agent_config_cmd', { config });
 
-export const deleteAgentConfig = (id: string) =>
-  invoke<void>('delete_agent_config_cmd', { id });
+export const deleteAgentConfig = async (id: string) => {
+  await invoke<void>('delete_agent_config_cmd', { id });
+  invalidateExternalAgentCatalogs({ agentConfigId: id });
+};
 
 export const setDefaultAgentConfig = (id: string) =>
   invoke<void>('set_default_agent_config_cmd', { id });

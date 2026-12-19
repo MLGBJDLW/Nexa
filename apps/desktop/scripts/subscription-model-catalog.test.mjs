@@ -53,6 +53,11 @@ test('account change rejects late results and never restores the old account cat
   resolvers[1]([]); await current;
   resolvers[0](models); await rejected;
   assert.equal(cache.getSubscriptionCatalogs().github_copilot.models.length, 0);
+  cache.reconcileSubscriptionAccount('github_copilot', 'new', models);
+  assert.equal(await cache.loadSubscriptionModels('github_copilot'), models);
+  assert.equal(resolvers.length, 2, 'the authenticated account snapshot already listed the models');
+  cache.reconcileSubscriptionAccount('github_copilot', null);
+  assert.equal(cache.getSubscriptionCatalogs().github_copilot, undefined);
 });
 
 test('ACP profiles keep independent catalogs and invalidate only the edited launch', async () => {
@@ -68,6 +73,15 @@ test('ACP profiles keep independent catalogs and invalidate only the edited laun
   await cache.loadSubscriptionModels('hermes', false, 'project-b');
   assert.equal(requests.length, 2);
   assert.equal(cache.getSubscriptionCatalogs()[b].models[0].id, 'project-b');
+  await cache.loadSubscriptionModels('hermes', false, 'project-a');
+  await cache.loadSubscriptionModels('opencode', false, 'project-c');
+  const c = cache.runtimeCatalogKey('opencode', 'project-c');
+  cache.invalidateExternalAgentCatalogs({ agentConfigId: 'project-a' });
+  assert.equal(cache.getSubscriptionCatalogs()[a], undefined);
+  assert.equal(cache.getSubscriptionCatalogs()[b].models[0].id, 'project-b');
+  cache.invalidateExternalAgentCatalogs({ provider: 'hermes' });
+  assert.equal(cache.getSubscriptionCatalogs()[b], undefined);
+  assert.equal(cache.getSubscriptionCatalogs()[c].models[0].id, 'project-c');
 });
 
 test('late ACP catalogs and failures preserve the active model controls and retry only the failed probe', async () => {

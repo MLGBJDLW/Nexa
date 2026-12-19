@@ -35,7 +35,6 @@ export function ExternalAgentConfigForm({ preset: initialPreset, config, onSave,
   const isGlmCodingPlan = preset.provider === 'acp_glm_acp_agent';
   const isCursor = preset.provider === 'acp_cursor';
   const credentialEnvName = isCursor ? 'CURSOR_API_KEY' : isGlmCodingPlan ? 'Z_AI_API_KEY' : '';
-  useEffect(() => { void checkExternalAgentUpdates(false); }, []);
   const [name, setName] = useState(config?.name ?? preset.name);
   const [launch, setLaunch] = useState<ExternalAgentLaunch>({ executable: null, workingDirectory: '' });
   const [initialLaunch, setInitialLaunch] = useState<ExternalAgentLaunch | null>(null);

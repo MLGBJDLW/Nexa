@@ -2079,7 +2079,10 @@ for (const runtime of ['codex', 'copilot'] as const) {
 
   test(`${runtime} login polling recovers after a failed account read`, async ({ page }) => {
     await page.goto('/settings');
-    await page.evaluate(name => localStorage.setItem(`nexa-e2e-${name}-account`, 'pending'), runtime);
+    await page.evaluate(name => {
+      localStorage.setItem(`nexa-e2e-${name}-account`, 'pending');
+      localStorage.setItem('nexa-e2e-subscription-models-fail', '1');
+    }, runtime);
     await page.reload();
     await page.getByRole('tab', { name: 'AI Providers' }).click();
     await page.getByRole('button', { name: 'Add Provider' }).click();
@@ -2087,6 +2090,8 @@ for (const runtime of ['codex', 'copilot'] as const) {
     await page.locator(`[data-provider-preset-id="${runtime === 'codex' ? 'openai-codex' : 'github-copilot'}"]`).click();
     const account = page.getByTestId(`${runtime}-subscription-account`);
     await expect(account.getByTestId(`${runtime}-login-pending`)).toBeVisible();
+    const save = page.getByTestId('subscription-agent-form').getByRole('button', { name: 'Save', exact: true });
+    await expect(save).toBeDisabled();
     await page.evaluate(name => {
       const host = (window as any).__TAURI_INTERNALS__;
       const invoke = host.invoke;
@@ -2099,6 +2104,7 @@ for (const runtime of ['codex', 'copilot'] as const) {
             return Promise.reject(new Error('transient account read failure'));
           }
           localStorage.setItem(`nexa-e2e-${name}-account`, name === 'codex' ? 'signed-in' : 'verified');
+          localStorage.removeItem('nexa-e2e-subscription-models-fail');
         }
         return invoke(command, args);
       };
@@ -2107,6 +2113,12 @@ for (const runtime of ['codex', 'copilot'] as const) {
     await expect(account.getByTestId(`${runtime}-login-pending`)).toBeVisible();
     await expect(account).toContainText(runtime === 'codex' ? 'reader@example.com' : 'octocat');
     await expect(account.getByTestId(`${runtime}-login-pending`)).toHaveCount(0);
+    await expect(save).toBeEnabled();
+    if (runtime === 'codex') {
+      await account.getByRole('button', { name: 'Sign out' }).click();
+      await expect(account).toContainText('Signed out');
+      await expect(save).toBeDisabled();
+    }
   });
 }
 
@@ -3399,7 +3411,7 @@ test("subscription catalog failure invalidates stale models and prevents saving"
   const form = page.getByTestId("subscription-agent-form");
   await expect(form.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
   await page.evaluate(() => localStorage.setItem("nexa-e2e-subscription-models-fail", "1"));
-  await form.getByRole("button", { name: "Refresh", exact: true }).last().click();
+  await form.getByRole("button", { name: "Refresh models", exact: true }).click();
   await expect(form.getByRole("alert")).toContainText("catalog unavailable");
   await expect(form.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
 });
