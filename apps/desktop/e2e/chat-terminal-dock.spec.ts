@@ -58,7 +58,7 @@ test.beforeEach(async ({ page }) => {
       writes: [] as string[],
       resizes: [] as Array<Record<string, unknown>>,
       closes: [] as string[],
-      bindings: [] as Array<Record<string, unknown>>,
+      selections: [] as string[],
       writeSessions: [] as string[],
       pending: [] as string[],
       appearanceReads: 0,
@@ -158,7 +158,8 @@ test.beforeEach(async ({ page }) => {
             processId: 4242,
             conversationId: String((args.input as Record<string, unknown> | undefined)?.conversationId ?? ''),
           };
-          if (race === 'start' && session.conversationId === conversation.id) {
+          if (race === 'secondary-start') session.id = 'terminal-session-3';
+          if ((race === 'start' || race === 'secondary-start') && session.conversationId === conversation.id) {
             terminalDiagnostics.pending.push('start');
             await hold('start');
           }
@@ -193,8 +194,8 @@ test.beforeEach(async ({ page }) => {
             await hold('close');
           }
           return null;
-        case 'terminal_bind_session_cmd':
-          terminalDiagnostics.bindings.push(clone(args));
+        case 'terminal_select_session_cmd':
+          terminalDiagnostics.selections.push(String(args.sessionId));
           if (race && args.sessionId === alternateSession.id) return clone(alternateSession);
           return {
             id: String(args.sessionId ?? 'terminal-session-1'),
@@ -221,6 +222,9 @@ test.beforeEach(async ({ page }) => {
             await hold('snapshot');
             return { session: clone(alternateSession), output: 'A alternate prompt> ' };
           }
+          if (race === 'switch' && terminalDiagnostics.closes.includes(alternateSession.id)) {
+            return { session: { ...initialSession, workspaceOwner: conversation.id, conversationId: null }, output: 'Detached user shell> ' };
+          }
           return {
             session: {
               id: String(args.sessionId ?? 'terminal-session-1'),
@@ -233,16 +237,14 @@ test.beforeEach(async ({ page }) => {
               : `${race === 'paste-protocol' ? '\x1b[?2004h' : ''}PS D:\\Apps\\ask_myself> `,
           };
         case 'terminal_list_sessions_cmd':
-          if (race === 'restore' && location.pathname.endsWith(otherConversation.id)) {
+          if ((race === 'restore' && location.pathname.endsWith(otherConversation.id)) || race === 'restore-close') {
             terminalDiagnostics.pending.push('list');
             await hold('list');
           }
           return race === 'start' || race === 'cursor-start' ? [clone(otherSession)]
+            : race === 'secondary-start' || race === 'restore-close' ? [clone(initialSession), clone(otherSession)]
             : race === 'close-fail' ? [clone(initialSession), clone(otherSession)]
             : race ? [clone(initialSession), clone(alternateSession), clone(otherSession)] : [];
-        case 'terminal_active_session_cmd':
-          return args.conversationId === otherConversation.id ? clone(otherSession)
-            : race && race !== 'start' && race !== 'cursor-start' ? clone(initialSession) : null;
         case 'terminal_appearance_cmd':
           terminalDiagnostics.appearanceReads++;
           return {
@@ -378,6 +380,17 @@ test('interactive terminal dock: closing a pending start reaps its eventual proc
   await expect.poll(() => page.evaluate(() => (window as unknown as {
     __terminalDiagnostics__: { closes: string[] };
   }).__terminalDiagnostics__.closes)).toEqual(['terminal-session-1']);
+
+  await page.goto('/chat/conv-terminal-dock?terminalRace=secondary-start');
+  await page.getByRole('button', { name: 'Toggle terminal' }).click();
+  await expect(page.getByText(/^PowerShell #4242 ·/)).toBeVisible();
+  await page.getByRole('button', { name: 'Start terminal', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.pending)).toContain('start');
+  await expect(page.getByRole('combobox', { name: 'Active terminal session' })).toBeDisabled({ timeout: 2000 });
+  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+  await page.evaluate(() => (window as any).__releaseTerminalCommand__('start'));
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.closes)).toEqual(['terminal-session-3']);
+  await expect(page.getByText(/^PowerShell #4242 ·/)).toBeVisible();
 });
 
 test('interactive terminal dock: switching PTYs cannot send old output or type into a pending session', async ({ page }) => {
@@ -439,6 +452,10 @@ test('interactive terminal dock: close during a switch reaps the target and pres
   }).__terminalDiagnostics__.closes), { timeout: 3000 }).toEqual(['terminal-session-2']);
   await expect(page.getByText(/^PowerShell #4242 ·/)).toBeVisible();
   await expect(page.getByText(/^PowerShell #4244 ·/)).toHaveCount(0);
+  await expect(page.getByText('Running', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('terminal-agent-link')).toHaveCount(0, { timeout: 2000 });
+  expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.selections))
+    .toEqual(['terminal-session-2', 'terminal-session-1']);
   await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
   await expect(page.getByTestId('terminal-dock')).toHaveCount(0);
 });
@@ -535,8 +552,17 @@ test('interactive terminal dock: pending restoration does not offer another conv
   }).__releaseTerminalCommand__('list'));
   await expect(page.getByText('PowerShell #4243')).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as {
-    __terminalDiagnostics__: { bindings: unknown[] };
-  }).__terminalDiagnostics__.bindings)).toEqual([]);
+    __terminalDiagnostics__: { selections: string[] };
+  }).__terminalDiagnostics__.selections)).toEqual([]);
+
+  await page.goto('/chat/conv-terminal-dock?terminalRace=restore-close');
+  await page.getByRole('button', { name: 'Toggle terminal' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.pending)).toContain('list');
+  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+  await page.evaluate(() => (window as any).__releaseTerminalCommand__('list'));
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.closes), { timeout: 3000 })
+    .toEqual(['terminal-session-1']);
+  expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.starts)).toEqual([]);
 });
 
 for (const initialWidth of [900, 1360]) {
@@ -668,17 +694,6 @@ test('opens an interactive terminal dock from the chat screen', async ({ page, c
       shell: 'default',
       conversationId: 'conv-terminal-dock',
     },
-  });
-
-  const bindings = await page.evaluate(() => {
-    const diagnostics = (window as unknown as {
-      __terminalDiagnostics__: { bindings: Array<Record<string, unknown>> };
-    }).__terminalDiagnostics__;
-    return diagnostics.bindings;
-  });
-  expect(bindings).toContainEqual({
-    sessionId: 'terminal-session-1',
-    conversationId: 'conv-terminal-dock',
   });
 
   const screen = page.locator('.xterm-screen');

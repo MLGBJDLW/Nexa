@@ -17,6 +17,8 @@ process.
 - `Ctrl+J` or `Cmd+J` hides or shows the dock while the PTY keeps running.
 - The close button stops the selected terminal. Other sessions stay available.
   If stopping fails, the dock keeps the session available for another attempt.
+- Closing during startup or restoration targets the pending terminal. Input
+  and selection transfer become available after the selected PTY has rendered.
 
 This keeps familiar terminal semantics while making selected evidence easy to
 hand to the agent. Selection alone never submits a message.
@@ -69,6 +71,11 @@ and operation that initiated them. A superseded result cannot replace the
 current session or input target. A terminal created for a previous conversation
 remains owned by that conversation when the user switches chats. Interactive
 agent sign-in uses its own view and stays out of the chat terminal list.
+
+The host returns the workspace's selected terminal first. Detaching ends
+the agent's access while preserving the user's shell and selection in that
+workspace. Switching sessions or closing a sibling cannot grant access again.
+Start a new terminal to work with the agent after detachment.
 
 On Windows, the terminal retains a duplicate of the original process handle
 and checks for a concurrent exit if termination fails. A failed close cannot

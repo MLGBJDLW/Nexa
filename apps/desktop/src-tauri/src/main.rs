@@ -1272,10 +1272,9 @@ fn main() {
             commands::terminal_write_session_cmd,
             commands::terminal_resize_session_cmd,
             commands::terminal_close_session_cmd,
-            commands::terminal_bind_session_cmd,
+            commands::terminal_select_session_cmd,
             commands::terminal_snapshot_session_cmd,
             commands::terminal_list_sessions_cmd,
-            commands::terminal_active_session_cmd,
             // Browser Workspace
             async browser::browser_create_session_cmd(state, input),
             browser::browser_list_sessions_cmd,

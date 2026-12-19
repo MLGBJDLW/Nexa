@@ -278,7 +278,7 @@ impl TerminalAgentTool {
             }
             "detach" => {
                 self.state
-                    .bind_session(&snapshot.session.id, None)
+                    .detach_session(&snapshot.session.id)
                     .map_err(CoreError::InvalidInput)?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
@@ -574,7 +574,7 @@ fn spawn_terminal_activity(
         }
         if let Err(error) = write.await {
             // A failed flush can leave a partial command at the shell prompt.
-            let _ = state.bind_session(&session_id, None);
+            let _ = state.detach_session(&session_id);
             let _ = runtime.transition(
                 &activity_id,
                 ActivityState::Failed,
@@ -593,7 +593,7 @@ fn spawn_terminal_activity(
                     _ = tokio::time::sleep_until(deadline) => {
                         // A program can ignore Ctrl+C. Leave the PTY for its user,
                         // but keep further agent commands out of an uncertain shell.
-                        let _ = state.bind_session(&session_id, None);
+                        let _ = state.detach_session(&session_id);
                         return;
                     }
                     changed = watch.changes.changed() => changed,
@@ -1212,6 +1212,7 @@ mod tests {
                 shell_kind: "bash".to_string(),
                 cwd: "/workspace".to_string(),
                 process_id: None,
+                workspace_owner: Some("conversation-1".to_string()),
                 conversation_id: Some("conversation-1".to_string()),
             },
             output: output.to_string(),

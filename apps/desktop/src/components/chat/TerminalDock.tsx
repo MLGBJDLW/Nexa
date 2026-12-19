@@ -110,6 +110,11 @@ interface PendingTerminalSnapshot {
   output: string;
   end?: number;
   terminal?: TerminalEvent;
+  detached?: boolean;
+}
+
+function terminalOwner(session: TerminalSessionInfo) {
+  return session.workspaceOwner ?? session.conversationId ?? undefined;
 }
 
 async function writeClipboardText(value: string): Promise<void> {
@@ -218,7 +223,10 @@ export function TerminalDock({
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startingRef = useRef<(() => boolean) | null>(null);
   const closedStartsRef = useRef(new Map<() => boolean, () => boolean>());
-  const restoringRef = useRef<(() => boolean) | null>(null);
+  const restoringRef = useRef<{
+    isCurrent: () => boolean;
+    listing: Promise<TerminalSessionInfo[]>;
+  } | null>(null);
   const requestRef = useRef({ conversationId });
   const renderedRequestRef = useRef<typeof requestRef.current | null>(null);
   const renderedSessionId = useCallback(() => renderedRequestRef.current === requestRef.current
@@ -317,7 +325,8 @@ export function TerminalDock({
       outputBufferRef.current = clampOutputBuffer(header + (snapshot?.output ?? '')
         + unseenTerminalData(pending.output, undefined, pending.end, snapshot?.outputEnd));
       outputEndRef.current = pending.end == null ? snapshot?.outputEnd : Math.max(snapshot?.outputEnd ?? 0, pending.end);
-      setSession(snapshot?.session ?? info);
+      const current = snapshot?.session ?? info;
+      setSession(pending.detached ? { ...current, conversationId: null } : current);
       setSelection('');
       setError(null);
       setStatus('running');
@@ -358,7 +367,7 @@ export function TerminalDock({
     setStatus('starting');
     try {
       const active = conversationId
-        ? await api.bindTerminalSession(target.id, conversationId)
+        ? await api.selectTerminalSession(target.id, conversationId)
         : target;
       if (isCurrent()) await attachSession(active, isCurrent);
     } catch (switchError) {
@@ -369,34 +378,46 @@ export function TerminalDock({
   }, [attachSession, conversationId]);
 
   const closeActiveSession = useCallback(async (nextStatus: TerminalStatus = 'exited', restoreRemaining = true) => {
-    const target = pendingSessionRef.current ?? session;
-    const sessionId = sessionIdRef.current ?? pendingSessionRef.current?.id;
+    let target = pendingSessionRef.current ?? session;
+    let sessionId = sessionIdRef.current ?? pendingSessionRef.current?.id;
+    const pendingList = !sessionId && restoringRef.current?.isCurrent()
+      ? restoringRef.current.listing : null;
+    let candidates = availableSessions;
     const pendingStart = !sessionId && startingRef.current?.() ? startingRef.current : null;
     const isCurrent = beginSessionRequest();
     if (!isCurrent) return false;
     if (pendingStart) closedStartsRef.current.set(pendingStart, isCurrent);
-    setIsRestoring(false);
+    setIsRestoring(Boolean(pendingList));
     sessionIdRef.current = null;
     setSession(null);
     setAvailableSessions((sessions) => sessions.filter((item) => item.id !== sessionId));
     setSelection('');
     setStatus(nextStatus);
     try {
+      if (pendingList) {
+        candidates = await pendingList;
+        target = candidates[0] ?? null;
+        sessionId = target?.id;
+        if (isCurrent()) setAvailableSessions(candidates.slice(1));
+      }
       if (sessionId) await api.closeTerminalSession(sessionId);
     } catch (err) {
       if (!isCurrent()) return false;
       sessionIdRef.current = sessionId ?? null;
       setSession(target);
-      if (target) setAvailableSessions((sessions) => [...sessions.filter((item) => item.id !== sessionId), target]);
+      const failed = target;
+      if (failed) setAvailableSessions(sessions => [...sessions.filter(item => item.id !== failed.id), failed]);
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
       setStatus('error');
       appendSystemLine(message);
       return false;
+    } finally {
+      if (pendingList && isCurrent()) setIsRestoring(false);
     }
     if (!isCurrent()) return false;
-    const remaining = restoreRemaining && !attachedSession && availableSessions.find(item =>
-      item.id !== sessionId && (item.conversationId ?? undefined) === conversationId);
+    const remaining = restoreRemaining && !attachedSession && candidates.find(item =>
+      item.id !== sessionId && terminalOwner(item) === conversationId);
     if (remaining) await activateSession(remaining, isCurrent);
     return isCurrent();
   }, [activateSession, appendSystemLine, attachedSession, availableSessions, beginSessionRequest, conversationId, session]);
@@ -412,7 +433,7 @@ export function TerminalDock({
   }, [closeActiveSession]);
 
   const startSession = useCallback(async (shell: TerminalShell = selectedShell) => {
-    if (startingRef.current?.()) return;
+    if (startingRef.current?.() || restoringRef.current?.isCurrent()) return;
     const isCurrent = beginSessionRequest();
     if (!isCurrent) return;
     startingRef.current = isCurrent;
@@ -437,11 +458,8 @@ export function TerminalDock({
         conversationId: conversationId ?? null,
       });
       if (!isCurrent()) return;
-      pendingSessionRef.current = started;
-      const info = conversationId
-        ? await api.bindTerminalSession(started.id, conversationId)
-        : started;
-      if (!isCurrent()) return;
+      // Start publishes the PTY and its initial binding atomically.
+      const info = started;
       setAvailableSessions((sessions) => [
         ...sessions.filter((item) => item.id !== info.id),
         info,
@@ -493,6 +511,17 @@ export function TerminalDock({
       const payload = event.payload;
       if (!payload) return;
       const pending = pendingSnapshotRef.current;
+      if (payload.kind === 'detached') {
+        const detach = (item: TerminalSessionInfo) => item.id === payload.sessionId
+          ? { ...item, workspaceOwner: terminalOwner(item), conversationId: null } : item;
+        if (pending?.sessionId === payload.sessionId) pending.detached = true;
+        if (pendingSessionRef.current?.id === payload.sessionId) {
+          pendingSessionRef.current = detach(pendingSessionRef.current);
+        }
+        setSession(item => item && detach(item));
+        setAvailableSessions(items => items.map(detach));
+        return;
+      }
       if (pending && payload.sessionId === pending.sessionId) {
         if (payload.kind === 'data') {
           pending.output = clampOutputBuffer(pending.output
@@ -717,7 +746,12 @@ export function TerminalDock({
     const ownsRequest = beginSessionRequest();
     if (!ownsRequest) return;
     const isCurrent = () => !cancelled && ownsRequest();
-    restoringRef.current = isCurrent;
+    // The host returns the selected terminal first in one consistent list.
+    // Close can await the exact same pending selection without a second read.
+    const listing = attachedSession ? Promise.resolve([attachedSession])
+      : api.listTerminalSessions(conversationId)
+        .then(sessions => sessions.filter(item => terminalOwner(item) === conversationId));
+    restoringRef.current = { isCurrent, listing };
     setIsRestoring(true);
     setAvailableSessions([]);
     sessionIdRef.current = null;
@@ -734,23 +768,16 @@ export function TerminalDock({
           await attachSession(attachedSession, isCurrent);
           return;
         }
-        const sessions = await api.listTerminalSessions();
+        const matching = await listing;
         if (!isCurrent()) return;
-        const matching = conversationId
-          ? sessions.filter((item) => item.conversationId === conversationId)
-          : sessions.filter((item) => !item.conversationId);
         setAvailableSessions(matching);
-        if (!conversationId) return;
-        const active = await api.activeTerminalSession(conversationId);
-        if (isCurrent() && active) {
-          await attachSession(active, isCurrent);
-        }
+        if (matching[0]) await attachSession(matching[0], isCurrent);
       } catch (restoreError) {
         if (isCurrent()) {
           console.warn('[TerminalDock] session restore failed:', restoreError);
         }
       } finally {
-        if (restoringRef.current === isCurrent) restoringRef.current = null;
+        if (restoringRef.current?.isCurrent === isCurrent) restoringRef.current = null;
         if (isCurrent()) {
           setIsRestoring(false);
         }
@@ -763,7 +790,7 @@ export function TerminalDock({
   }, [attachSession, attachedSession, beginSessionRequest, conversationId]);
 
   useEffect(() => {
-    if (attachedSession || !isOpen || isRestoring || restoringRef.current?.()) return;
+    if (attachedSession || !isOpen || isRestoring || restoringRef.current?.isCurrent()) return;
     if (sessionIdRef.current || status !== 'idle') return;
     void startSession(selectedShell);
   }, [attachedSession, isOpen, isRestoring, selectedShell, startSession, status]);
@@ -803,8 +830,9 @@ export function TerminalDock({
   };
 
   const handleSessionChange = useCallback((sessionId: string) => {
+    if (startingRef.current?.()) return;
     const next = availableSessions.find((item) => item.id === sessionId);
-    if (!next || (next.conversationId ?? undefined) !== conversationId) return;
+    if (!next || terminalOwner(next) !== conversationId) return;
     const isCurrent = beginSessionRequest();
     if (!isCurrent) return;
     setIsRestoring(false);
@@ -890,6 +918,7 @@ export function TerminalDock({
         </span>
         {!attachedSession && <NexaSelect
           value={selectedShell}
+          disabled={status === 'starting' || isRestoring}
           onChange={(event) => handleShellChange(event.target.value as TerminalShell)}
           className="h-8 rounded-md border border-border/55 bg-surface-0 px-2 text-xs text-text-primary outline-none transition-colors hover:border-border-hover focus:border-accent"
           aria-label="Terminal shell"
@@ -903,6 +932,7 @@ export function TerminalDock({
         {!attachedSession && (availableSessions.length > 1 || (!session && availableSessions.length > 0)) && (
           <NexaSelect
             value={session?.id ?? ''}
+            disabled={status === 'starting' || isRestoring}
             onChange={(event) => handleSessionChange(event.target.value)}
             className="h-8 max-w-44 rounded-md border border-border/55 bg-surface-0 px-2 text-xs text-text-primary outline-none transition-colors hover:border-border-hover focus:border-accent"
             aria-label="Active terminal session"
@@ -927,7 +957,7 @@ export function TerminalDock({
             {error}
           </div>
         )}
-        {session && conversationId && (
+        {session && conversationId && session.conversationId === conversationId && (
           <span
             data-testid="terminal-agent-link"
             className="inline-flex h-7 max-w-48 items-center gap-1 rounded-md border border-accent/20 bg-accent/10 px-2 text-[10px] text-accent"
@@ -975,7 +1005,7 @@ export function TerminalDock({
             aria-label="Start terminal"
             title="Start terminal"
             onClick={() => void startSession(selectedShell)}
-            disabled={status === 'starting'}
+            disabled={status === 'starting' || isRestoring}
           />
           <Button
             variant="ghost"
@@ -985,7 +1015,7 @@ export function TerminalDock({
             aria-label="Restart terminal"
             title="Restart terminal"
             onClick={() => void restartActiveSession()}
-            disabled={status === 'starting'}
+            disabled={status === 'starting' || isRestoring}
           /></>}
           <Button
             variant="ghost"

@@ -149,6 +149,7 @@ fn native_wsl_terminal_close_reaps_job_control_children() {
             }
         });
         let session = TerminalSession {
+            listener: std::sync::Weak::new(),
             wsl: Some(lease),
             master: Arc::new(Mutex::new(pair.master)),
             writer,
@@ -157,8 +158,8 @@ fn native_wsl_terminal_close_reaps_job_control_children() {
             shell_kind: profile.kind.clone(),
             cwd: cwd.display().to_string(),
             process_id: child.process_id(),
-            conversation_id: None,
-            workspace_owner: None,
+            conversation_id: Some("fixture".into()),
+            workspace_owner: Some("fixture".into()),
             _workspace_lease: None,
             output: Arc::new(Mutex::new(TerminalOutputBuffer::default())),
         };
@@ -210,7 +211,23 @@ fn native_wsl_terminal_close_reaps_job_control_children() {
             .success()
     };
     assert!(child_exists(&markers[0]) && child_exists(&markers[1]));
+    state.select_session("wsl-smoke", "fixture").unwrap();
+    state.detach_session("wsl-smoke").unwrap();
+    assert_eq!(state.list_sessions().unwrap()[0].id, "wsl-smoke");
+    assert!(state.snapshot_for_conversation("fixture", None, 1).is_err());
+    // A user can return to a detached PTY after closing its sibling. A
+    // session switch must never reverse the detach or transfer the workspace.
+    state.select_session("wsl-other", "fixture").unwrap();
+    assert!(state.active_session("fixture").unwrap().is_some());
+    state.detach_session("wsl-other").unwrap();
     state.close_session("wsl-smoke").unwrap();
+    assert!(state.select_session("wsl-other", "other").is_err());
+    let selected = state.select_session("wsl-other", "fixture").unwrap();
+    assert!(selected.conversation_id.is_none());
+    assert!(state.active_session("fixture").unwrap().is_none());
+    assert!(state
+        .snapshot_for_conversation("fixture", Some("wsl-other"), 1)
+        .is_err());
     let _ = children[0].wait();
     assert!(
         !child_exists(&markers[0]),
@@ -234,6 +251,7 @@ fn native_wsl_terminal_close_reaps_job_control_children() {
         "host shutdown left an owned background job running"
     );
     state.close_session("wsl-other").unwrap();
+    assert!(state.active_by_conversation.lock().unwrap().is_empty());
     let _ = children[1].wait();
     assert!(!child_exists(&markers[1]));
     assert!(state.list_sessions().unwrap().is_empty());

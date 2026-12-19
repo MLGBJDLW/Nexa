@@ -465,6 +465,7 @@ export interface TerminalSessionInfo {
   shell: string;
   cwd: string;
   processId?: number | null;
+  workspaceOwner?: string | null;
   conversationId?: string | null;
 }
 
@@ -477,7 +478,7 @@ export interface TerminalSessionSnapshot {
 
 export interface TerminalEvent {
   sessionId: string;
-  kind: 'data' | 'exit' | 'error';
+  kind: 'data' | 'exit' | 'error' | 'detached';
   data?: string | null;
   outputStart?: number | null;
   outputEnd?: number | null;
@@ -497,20 +498,14 @@ export const resizeTerminalSession = (sessionId: string, rows: number, cols: num
 export const closeTerminalSession = (sessionId: string) =>
   invoke<void>('terminal_close_session_cmd', { sessionId });
 
-export const bindTerminalSession = (sessionId: string, conversationId?: string | null) =>
-  invoke<TerminalSessionInfo>('terminal_bind_session_cmd', {
-    sessionId,
-    conversationId: conversationId ?? null,
-  });
+export const selectTerminalSession = (sessionId: string, conversationId: string) =>
+  invoke<TerminalSessionInfo>('terminal_select_session_cmd', { sessionId, conversationId });
 
 export const snapshotTerminalSession = (sessionId: string, maxChars = 24_000) =>
   invoke<TerminalSessionSnapshot>('terminal_snapshot_session_cmd', { sessionId, maxChars });
 
-export const listTerminalSessions = () =>
-  invoke<TerminalSessionInfo[]>('terminal_list_sessions_cmd');
-
-export const activeTerminalSession = (conversationId: string) =>
-  invoke<TerminalSessionInfo | null>('terminal_active_session_cmd', { conversationId });
+export const listTerminalSessions = (conversationId?: string) =>
+  invoke<TerminalSessionInfo[]>('terminal_list_sessions_cmd', { conversationId: conversationId ?? null });
 
 // ── Browser Workspace ─────────────────────────────────────────────────
 

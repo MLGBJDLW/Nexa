@@ -38,12 +38,16 @@ mod native_smoke;
 pub struct TerminalState {
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
     shutting_down: Arc<AtomicBool>,
+    // UI selection survives detach. Tool access additionally requires the
+    // live conversation binding on the selected session.
     active_by_conversation: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) active_activities: Arc<Mutex<HashMap<String, String>>>,
 }
 
 struct TerminalSession {
     _workspace_lease: Option<nexa_core::chat_worktrees::WorkspaceActivity>,
+    // The reader owns the handle. The registry must not keep Tauri alive.
+    listener: std::sync::Weak<AppHandle>,
     workspace_owner: Option<String>,
     wsl: Option<Arc<nexa_core::shell_environment::wsl_process::WslProcessLease>>,
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
@@ -116,6 +120,7 @@ pub struct TerminalSessionInfo {
     pub(crate) shell_kind: String,
     pub cwd: String,
     pub process_id: Option<u32>,
+    pub workspace_owner: Option<String>,
     pub conversation_id: Option<String>,
 }
 
@@ -146,6 +151,7 @@ pub struct TerminalEvent {
 #[serde(rename_all = "camelCase")]
 enum TerminalEventKind {
     Data,
+    Detached,
     Exit,
     Error,
 }
@@ -343,6 +349,8 @@ fn start_terminal_process(
             killer.map_err(|err| format!("failed to retain terminal process handle: {err}"))?;
         let session_id = Uuid::new_v4().to_string();
         let output = Arc::new(Mutex::new(TerminalOutputBuffer::default()));
+        let app_handle = Arc::new(app_handle);
+        let listener = Arc::downgrade(&app_handle);
         let exit = spawn_terminal_reader(
             app_handle,
             state.sessions.clone(),
@@ -358,6 +366,7 @@ fn start_terminal_process(
         }
         let session = TerminalSession {
             _workspace_lease: workspace_lease,
+            listener,
             workspace_owner: conversation_id.clone(),
             wsl,
             master: Arc::new(Mutex::new(pair.master)),
@@ -401,6 +410,7 @@ fn start_terminal_process(
             shell_kind,
             cwd: cwd.display().to_string(),
             process_id,
+            workspace_owner: conversation_id.clone(),
             conversation_id,
         })
     }
@@ -455,12 +465,12 @@ pub fn terminal_close_session_cmd(
 }
 
 #[tauri::command]
-pub fn terminal_bind_session_cmd(
+pub fn terminal_select_session_cmd(
     state: State<'_, TerminalState>,
     session_id: String,
-    conversation_id: Option<String>,
+    conversation_id: String,
 ) -> Result<TerminalSessionInfo, String> {
-    state.bind_session(&session_id, conversation_id)
+    state.select_session(&session_id, &conversation_id)
 }
 
 #[tauri::command]
@@ -475,20 +485,15 @@ pub fn terminal_snapshot_session_cmd(
 #[tauri::command]
 pub fn terminal_list_sessions_cmd(
     state: State<'_, TerminalState>,
+    conversation_id: Option<String>,
 ) -> Result<Vec<TerminalSessionInfo>, String> {
-    state.list_sessions()
-}
-
-#[tauri::command]
-pub fn terminal_active_session_cmd(
-    state: State<'_, TerminalState>,
-    conversation_id: String,
-) -> Result<Option<TerminalSessionInfo>, String> {
-    state.active_session(&conversation_id)
+    let mut sessions = state.list_sessions()?;
+    sessions.retain(|session| session.workspace_owner == conversation_id);
+    Ok(sessions)
 }
 
 fn spawn_terminal_reader(
-    app_handle: AppHandle,
+    app_handle: Arc<AppHandle>,
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
     session_id: String,
     reader: Box<dyn Read + Send>,
@@ -687,7 +692,20 @@ impl TerminalState {
             .filter(|(_, session)| session.shell_kind != "external-agent")
             .map(|(id, session)| session_info(id, session))
             .collect::<Vec<_>>();
-        listed.sort_by(|left, right| left.id.cmp(&right.id));
+        // Select and list from the same registry snapshot. An immediate Close
+        // must refer to this exact list even when the response is delayed.
+        let active = self
+            .active_by_conversation
+            .lock()
+            .map_err(|_| "terminal activity mapping is unavailable")?;
+        let selected = |entry: &TerminalSessionInfo| {
+            entry
+                .workspace_owner
+                .as_ref()
+                .and_then(|owner| active.get(owner))
+                == Some(&entry.id)
+        };
+        listed.sort_by(|a, b| selected(b).cmp(&selected(a)).then_with(|| a.id.cmp(&b.id)));
         Ok(listed)
     }
 
@@ -779,47 +797,69 @@ impl TerminalState {
         Ok(())
     }
 
-    pub fn bind_session(
+    fn select_session(
         &self,
         session_id: &str,
-        conversation_id: Option<String>,
+        conversation_id: &str,
     ) -> Result<TerminalSessionInfo, String> {
-        let mut sessions = self
+        let sessions = self
             .sessions
             .lock()
             .map_err(|_| "terminal session state is unavailable".to_string())?;
         let session = sessions
-            .get_mut(session_id)
+            .get(session_id)
             .ok_or_else(|| "terminal session is no longer running".to_string())?;
         if session.killer.is_none() {
             return Err("terminal session is closing".into());
         }
-        let previous_conversation_id = session.conversation_id.clone();
-        if conversation_id.is_some() && conversation_id != session.workspace_owner {
+        if session.workspace_owner.as_deref() != Some(conversation_id) {
             return Err("Open a new terminal in the target chat to use its workspace".into());
         }
-        session.conversation_id = normalize_conversation_id(conversation_id);
-        if session.conversation_id != previous_conversation_id {
+        // A detached shell remains visible to its user. Selecting it, even
+        // automatically after another PTY closes, cannot renew agent access.
+        let mut active = self
+            .active_by_conversation
+            .lock()
+            .map_err(|_| "terminal activity mapping is unavailable".to_string())?;
+        active.insert(conversation_id.into(), session_id.into());
+        Ok(session_info(session_id, session))
+    }
+
+    pub(crate) fn detach_session(&self, session_id: &str) -> Result<(), String> {
+        let listener = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| "terminal session state is unavailable")?;
+            let session = sessions
+                .get_mut(session_id)
+                .ok_or("terminal session is no longer running")?;
+            if session.conversation_id.take().is_none() {
+                return Ok(());
+            }
             session
                 .output
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .tracker = None;
+            session.listener.upgrade()
+        };
+        if let Some(app) = listener {
+            emit_main_window_event(
+                &app,
+                TERMINAL_EVENT,
+                &TerminalEvent {
+                    session_id: session_id.into(),
+                    kind: TerminalEventKind::Detached,
+                    output_start: None,
+                    output_end: None,
+                    data: None,
+                    exit_code: None,
+                    signal: None,
+                },
+            );
         }
-        let info = session_info(session_id, session);
-        let mut active = self
-            .active_by_conversation
-            .lock()
-            .map_err(|_| "terminal activity mapping is unavailable".to_string())?;
-        if let Some(previous) = previous_conversation_id {
-            if active.get(&previous).is_some_and(|id| id == session_id) {
-                active.remove(&previous);
-            }
-        }
-        if let Some(current) = info.conversation_id.as_ref() {
-            active.insert(current.clone(), session_id.to_string());
-        }
-        Ok(info)
+        Ok(())
     }
 
     pub fn snapshot_session(
@@ -901,6 +941,7 @@ fn session_info(id: &str, session: &TerminalSession) -> TerminalSessionInfo {
         shell_kind: session.shell_kind.clone(),
         cwd: session.cwd.clone(),
         process_id: session.process_id,
+        workspace_owner: session.workspace_owner.clone(),
         conversation_id: session.conversation_id.clone(),
     }
 }
@@ -1060,7 +1101,7 @@ fn retire_terminal_session(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(session_id);
-    if let Some(conversation_id) = retired.as_ref().and_then(|s| s.conversation_id.as_ref()) {
+    if let Some(conversation_id) = retired.as_ref().and_then(|s| s.workspace_owner.as_ref()) {
         let mut active = active_by_conversation
             .lock()
             .unwrap_or_else(|e| e.into_inner());
