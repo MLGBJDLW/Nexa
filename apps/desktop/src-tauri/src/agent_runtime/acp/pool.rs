@@ -19,24 +19,38 @@ pub(super) struct Connected {
 struct Idle {
     connection: Connected,
     since: Instant,
+    // Dropping an idle entry also retires its expiry task immediately.
+    _expiry: tokio::sync::oneshot::Sender<()>,
 }
 fn cache() -> &'static Mutex<HashMap<String, Idle>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Idle>>> = OnceLock::new();
     CACHE.get_or_init(Mutex::default)
 }
-pub(super) fn take(key: &str, history: &str) -> Option<Connected> {
-    let mut entries = cache().lock().unwrap_or_else(|e| e.into_inner());
-    entries.retain(|_, idle| idle.since.elapsed() < IDLE_TTL);
-    let mut idle = entries.remove(key)?;
-    (idle.connection.history == history && idle.connection.wire.is_alive())
-        .then_some(idle.connection)
+pub(super) fn take(
+    key: &str,
+    history: impl FnOnce() -> super::Result<String>,
+) -> super::Result<Option<Connected>> {
+    let entry = cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(key);
+    let Some(mut idle) = entry else {
+        return Ok(None);
+    };
+    // Only a live candidate needs the database read. Do it outside the pool
+    // lock so an unrelated workspace can connect or expire concurrently.
+    if idle.since.elapsed() >= IDLE_TTL || !idle.connection.wire.is_alive() {
+        return Ok(None);
+    }
+    Ok((idle.connection.history == history()?).then_some(idle.connection))
 }
 pub(super) fn put(key: String, connection: Connected) {
     let since = Instant::now();
+    let (expiry, taken) = tokio::sync::oneshot::channel();
     {
         let mut entries = cache().lock().unwrap_or_else(|e| e.into_inner());
         entries.retain(|_, idle| idle.since.elapsed() < IDLE_TTL);
-        if entries.len() >= MAX_IDLE {
+        if entries.len() >= MAX_IDLE && !entries.contains_key(&key) {
             let oldest = entries
                 .iter()
                 .min_by_key(|(_, idle)| idle.since)
@@ -45,10 +59,20 @@ pub(super) fn put(key: String, connection: Connected) {
                 entries.remove(&oldest);
             }
         }
-        entries.insert(key.clone(), Idle { connection, since });
+        entries.insert(
+            key.clone(),
+            Idle {
+                connection,
+                since,
+                _expiry: expiry,
+            },
+        );
     }
     tokio::spawn(async move {
-        tokio::time::sleep(IDLE_TTL).await;
+        tokio::select! {
+            _ = taken => return,
+            _ = tokio::time::sleep(IDLE_TTL) => {}
+        }
         let mut entries = cache().lock().unwrap_or_else(|e| e.into_inner());
         if entries.get(&key).is_some_and(|idle| idle.since == since) {
             entries.remove(&key);

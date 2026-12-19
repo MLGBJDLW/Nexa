@@ -4541,6 +4541,38 @@ impl Database {
         Self::read_messages(&self.conn(), conversation_id)
     }
 
+    /// Identify a transcript prefix without hydrating image blobs, parsing tool
+    /// traces, or holding a second copy of a long chat. The immutable image
+    /// manifest already carries the content digest for each externalized image.
+    pub fn conversation_replay_fingerprint(
+        &self,
+        conversation_id: &str,
+        before: Option<i64>,
+    ) -> Result<String, CoreError> {
+        use rusqlite::types::ValueRef;
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, role, content, tool_call_id, tool_calls_json, image_attachments_json, sort_order
+             FROM messages WHERE conversation_id=?1 AND (?2 IS NULL OR sort_order < ?2)
+             ORDER BY sort_order, rowid",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![conversation_id, before])?;
+        let mut hash = blake3::Hasher::new();
+        while let Some(row) = rows.next()? {
+            for index in 0..6 {
+                match row.get_ref(index)? {
+                    ValueRef::Null => hash.update(&u64::MAX.to_le_bytes()),
+                    ValueRef::Text(bytes) => hash
+                        .update(&(bytes.len() as u64).to_le_bytes())
+                        .update(bytes),
+                    _ => return Err(CoreError::Internal("Invalid transcript column type".into())),
+                };
+            }
+            hash.update(&row.get::<_, i64>(6)?.to_le_bytes());
+        }
+        Ok(hash.finalize().to_string())
+    }
+
     fn read_messages(
         conn: &rusqlite::Connection,
         conversation_id: &str,
