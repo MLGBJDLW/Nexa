@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.19](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.18...nexa-mobile-v0.6.19) (2026-12-19)
+
+
+### Bug Fixes
+
+* **agent:** preserve ACP follow-ups, close workspace sessions and recover failed chats ([#688](https://github.com/MLGBJDLW/Nexa/issues/688)) ([90b9a5c](https://github.com/MLGBJDLW/Nexa/commit/90b9a5cc62bd86e84c8391edf513d5ec8786dfab))
+
 ## [0.6.18](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.17...nexa-mobile-v0.6.18) (2026-12-19)
 
 ### Highlights
