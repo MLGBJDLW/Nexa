@@ -334,6 +334,10 @@ async fn activity_observe_wakes_when_a_decision_worthy_event_arrives() {
             .await
             .expect("observe activity")
     });
+    let observer = runtime.clone();
+    let activity_id = activity.activity_id.clone();
+    let terminal =
+        tokio::spawn(async move { observer.wait_for_terminal_state(&activity_id).await });
 
     tokio::task::yield_now().await;
     runtime
@@ -349,6 +353,17 @@ async fn activity_observe_wakes_when_a_decision_worthy_event_arrives() {
         .expect("observer should wake promptly")
         .expect("observer task");
     assert_eq!(observed.record.state, ActivityState::Completed);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), terminal)
+            .await
+            .unwrap()
+            .unwrap(),
+        Some(ActivityState::Completed)
+    );
+    assert_eq!(
+        runtime.wait_for_terminal_state(&activity.activity_id).await,
+        Some(ActivityState::Completed)
+    );
     assert!(observed
         .events
         .iter()

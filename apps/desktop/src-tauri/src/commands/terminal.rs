@@ -13,6 +13,8 @@ use super::terminal_presentation::{TerminalAppearance, TerminalTextDecoder};
 use crate::app_events::emit_main_window_event;
 use tokio::sync::{mpsc, oneshot};
 
+#[path = "terminal_markers.rs"]
+pub(crate) mod terminal_markers;
 #[path = "terminal_output.rs"]
 mod terminal_output;
 
@@ -58,6 +60,33 @@ struct TerminalOutputBuffer {
     text: String,
     chars: usize,
     start_cursor: u64,
+    tracker: Option<terminal_markers::CommandTracker>,
+    closed: bool,
+}
+
+pub(crate) struct TerminalCommandWatch {
+    pub conversation_id: String,
+    pub cursor: u64,
+    pub changes: tokio::sync::watch::Receiver<terminal_markers::CommandProgress>,
+}
+
+impl TerminalSession {
+    fn check_binding(&self, conversation_id: &str) -> Result<(), String> {
+        if self.conversation_id.as_deref() != Some(conversation_id) {
+            return Err("terminal session is not linked to the current conversation".into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        // Wake a silent command watcher even if the reader still owns the pipe.
+        self.output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tracker = None;
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -456,7 +485,13 @@ fn spawn_terminal_reader(
     let (exit, exit_status) = oneshot::channel();
     let reader_id = session_id.clone();
     thread::spawn(move || {
-        if let Err(error) = terminal_output::read(reader, &output, &chunks) {
+        let result = terminal_output::read(reader, &output, &chunks);
+        {
+            let mut buffer = output.lock().unwrap_or_else(|e| e.into_inner());
+            buffer.closed = true;
+            buffer.tracker = None;
+        }
+        if let Err(error) = result {
             let still_running = sessions
                 .lock()
                 .ok()
@@ -497,27 +532,68 @@ fn spawn_terminal_reader(
 }
 
 impl TerminalState {
+    pub(crate) fn watch_command(
+        &self,
+        session_id: &str,
+        conversation_id: &str,
+        command_id: &str,
+    ) -> Result<TerminalCommandWatch, String> {
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| "terminal session state is unavailable")?;
+        let session = sessions
+            .get(session_id)
+            .ok_or("terminal session is no longer running")?;
+        session.check_binding(conversation_id)?;
+        let mut output = session
+            .output
+            .lock()
+            .map_err(|_| "terminal output buffer is unavailable")?;
+        if output.closed {
+            return Err("terminal output stream has closed".into());
+        }
+        let (tracker, changes) = terminal_markers::CommandTracker::new(command_id);
+        output.tracker = Some(tracker);
+        Ok(TerminalCommandWatch {
+            conversation_id: conversation_id.to_string(),
+            cursor: output.start_cursor.saturating_add(output.text.len() as u64),
+            changes,
+        })
+    }
+
     pub fn write_session_async(
         &self,
         session_id: &str,
+        conversation_id: &str,
         data: &str,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
         let state = self.clone();
         let session_id = session_id.to_string();
+        let conversation_id = conversation_id.to_string();
         let data = data.to_string();
         async move {
-            tauri::async_runtime::spawn_blocking(move || state.write_session(&session_id, &data))
-                .await
-                .map_err(|error| error.to_string())?
+            tauri::async_runtime::spawn_blocking(move || {
+                state.write_to_session(&session_id, Some(&conversation_id), &data)
+            })
+            .await
+            .map_err(|error| error.to_string())?
         }
     }
 
-    pub async fn close_session_async(&self, session_id: &str) -> Result<(), String> {
+    pub async fn close_session_async(
+        &self,
+        session_id: &str,
+        conversation_id: &str,
+    ) -> Result<(), String> {
         let state = self.clone();
         let session_id = session_id.to_string();
-        tauri::async_runtime::spawn_blocking(move || state.close_session(&session_id))
-            .await
-            .map_err(|error| error.to_string())?
+        let conversation_id = conversation_id.to_string();
+        tauri::async_runtime::spawn_blocking(move || {
+            state.close_owned_session(&session_id, Some(&conversation_id))
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     pub fn active_session(
@@ -539,6 +615,7 @@ impl TerminalState {
             .map_err(|_| "terminal session state is unavailable".to_string())?;
         Ok(sessions
             .get(&session_id)
+            .filter(|session| session.conversation_id.as_deref() == Some(conversation_id))
             .map(|session| session_info(&session_id, session)))
     }
 
@@ -549,6 +626,8 @@ impl TerminalState {
             .map_err(|_| "terminal session state is unavailable".to_string())?;
         let mut listed = sessions
             .iter()
+            // A login PTY is rendered by its own setup flow, never by a new chat.
+            .filter(|(_, session)| session.shell_kind != "external-agent")
             .map(|(id, session)| session_info(id, session))
             .collect::<Vec<_>>();
         listed.sort_by(|left, right| left.id.cmp(&right.id));
@@ -556,6 +635,15 @@ impl TerminalState {
     }
 
     pub fn write_session(&self, session_id: &str, data: &str) -> Result<(), String> {
+        self.write_to_session(session_id, None, data)
+    }
+
+    fn write_to_session(
+        &self,
+        session_id: &str,
+        owner: Option<&str>,
+        data: &str,
+    ) -> Result<(), String> {
         let writer = {
             let sessions = self
                 .sessions
@@ -569,6 +657,16 @@ impl TerminalState {
         let mut writer = writer
             .lock()
             .map_err(|_| "terminal input stream is unavailable".to_string())?;
+        if let Some(conversation_id) = owner {
+            // The writer can have waited behind a paste. Check the binding at
+            // dispatch without holding the registry during a blocking write.
+            self.sessions
+                .lock()
+                .map_err(|_| "terminal session state is unavailable")?
+                .get(session_id)
+                .ok_or("terminal session is no longer running")?
+                .check_binding(conversation_id)?;
+        }
         writer
             .write_all(data.as_bytes())
             .and_then(|_| writer.flush())
@@ -576,11 +674,18 @@ impl TerminalState {
     }
 
     pub fn close_session(&self, session_id: &str) -> Result<(), String> {
+        self.close_owned_session(session_id, None)
+    }
+
+    fn close_owned_session(&self, session_id: &str, owner: Option<&str>) -> Result<(), String> {
         let session = {
             let mut sessions = self
                 .sessions
                 .lock()
                 .map_err(|_| "terminal session state is unavailable".to_string())?;
+            if let (Some(conversation_id), Some(session)) = (owner, sessions.get(session_id)) {
+                session.check_binding(conversation_id)?;
+            }
             sessions.remove(session_id)
         };
         if let Some(session) = session {
@@ -643,8 +748,14 @@ impl TerminalState {
             return Err("Open a new terminal in the target chat to use its workspace".into());
         }
         session.conversation_id = normalize_conversation_id(conversation_id);
+        if session.conversation_id != previous_conversation_id {
+            session
+                .output
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .tracker = None;
+        }
         let info = session_info(session_id, session);
-        drop(sessions);
         let mut active = self
             .active_by_conversation
             .lock()
@@ -665,7 +776,7 @@ impl TerminalState {
         session_id: &str,
         max_chars: usize,
     ) -> Result<TerminalSessionSnapshot, String> {
-        self.snapshot_session_since(session_id, max_chars, 0)
+        self.snapshot_session_since(session_id, max_chars, 0, None, None)
     }
 
     pub(crate) fn snapshot_session_since(
@@ -673,6 +784,8 @@ impl TerminalState {
         session_id: &str,
         max_chars: usize,
         cursor: u64,
+        owner: Option<&str>,
+        through: Option<u64>,
     ) -> Result<TerminalSessionSnapshot, String> {
         let (info, output) = {
             let sessions = self
@@ -682,22 +795,31 @@ impl TerminalState {
             let session = sessions
                 .get(session_id)
                 .ok_or_else(|| "terminal session is no longer running".to_string())?;
+            if let Some(conversation_id) = owner {
+                session.check_binding(conversation_id)?;
+            }
             (session_info(session_id, session), session.output.clone())
         };
         let output = output
             .lock()
             .map_err(|_| "terminal output buffer is unavailable".to_string())?;
         let max_chars = max_chars.clamp(1, MAX_TERMINAL_OUTPUT_CHARS);
+        let end = through.map_or(output.text.len(), |cursor| {
+            let offset = usize::try_from(cursor.saturating_sub(output.start_cursor))
+                .unwrap_or(usize::MAX)
+                .min(output.text.len());
+            output.text.floor_char_boundary(offset)
+        });
         let after = usize::try_from(cursor.saturating_sub(output.start_cursor))
             .unwrap_or(usize::MAX)
-            .min(output.text.len());
+            .min(end);
         let after = output.text.ceil_char_boundary(after);
-        let tail_start = after + terminal_output_tail_start(&output.text[after..], max_chars);
+        let tail_start = after + terminal_output_tail_start(&output.text[after..end], max_chars);
         Ok(TerminalSessionSnapshot {
             session: info,
-            output: output.text[tail_start..].to_string(),
+            output: output.text[tail_start..end].to_string(),
             output_start: output.start_cursor.saturating_add(tail_start as u64),
-            output_end: output.start_cursor.saturating_add(output.text.len() as u64),
+            output_end: output.start_cursor.saturating_add(end as u64),
         })
     }
 
@@ -707,36 +829,17 @@ impl TerminalState {
         requested_session_id: Option<&str>,
         max_chars: usize,
     ) -> Result<TerminalSessionSnapshot, String> {
-        let session_id = {
-            let sessions = self
-                .sessions
+        let session_id = match requested_session_id {
+            Some(requested) => requested.to_owned(),
+            None => self
+                .active_by_conversation
                 .lock()
-                .map_err(|_| "terminal session state is unavailable".to_string())?;
-            if let Some(requested) = requested_session_id {
-                let session = sessions
-                    .get(requested)
-                    .ok_or_else(|| "terminal session is no longer running".to_string())?;
-                if session.conversation_id.as_deref() != Some(conversation_id) {
-                    return Err(
-                        "terminal session is not linked to the current conversation".to_string()
-                    );
-                }
-                requested.to_string()
-            } else {
-                let active = self
-                    .active_by_conversation
-                    .lock()
-                    .map_err(|_| "terminal activity mapping is unavailable".to_string())?;
-                let session_id = active.get(conversation_id).cloned().ok_or_else(|| {
-                    "no active terminal is linked to the current conversation".to_string()
-                })?;
-                if !sessions.contains_key(&session_id) {
-                    return Err("the active terminal is no longer running".to_string());
-                }
-                session_id
-            }
+                .map_err(|_| "terminal activity mapping is unavailable")?
+                .get(conversation_id)
+                .cloned()
+                .ok_or("no active terminal is linked to the current conversation")?,
         };
-        self.snapshot_session(&session_id, max_chars)
+        self.snapshot_session_since(&session_id, max_chars, 0, Some(conversation_id), None)
     }
 }
 
@@ -762,6 +865,14 @@ const TERMINAL_COMPACTION_SLACK: usize = 32 * 1024;
 fn append_terminal_output(output: &mut TerminalOutputBuffer, data: &str) {
     output.text.push_str(data);
     output.chars += data.chars().count();
+    let cursor = output.start_cursor.saturating_add(output.text.len() as u64);
+    if output
+        .tracker
+        .as_mut()
+        .is_some_and(|tracker| !tracker.push(data, cursor))
+    {
+        output.tracker = None;
+    }
     // Snapshots always expose at most the configured tail. Amortize the
     // backing string compaction across several PTY reads.
     if output.chars <= MAX_TERMINAL_OUTPUT_CHARS + TERMINAL_COMPACTION_SLACK {
