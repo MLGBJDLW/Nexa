@@ -1,7 +1,6 @@
 import type { AgentRunEvent } from '../../types/conversation';
 import type { StreamState } from './protocol';
 import type { StreamTimeoutHandle } from './watchdog';
-import { isPendingToolCallStatus } from './toolStatus';
 import { StreamToolEntities } from './toolEntities';
 
 export interface InternalStreamState extends StreamState {
@@ -101,12 +100,5 @@ export function capStreamCollections(state: InternalStreamState): void {
   if (state._tools.traceCount > 512) { state.traceEvents = state.traceEvents.slice(-512); trimmed = true; }
   if (state._tools.roundCount > 128) { state.streamRounds = state.streamRounds.slice(-128); trimmed = true; }
   if (state.taskEvents.length > 256) state.taskEvents = state.taskEvents.slice(-256);
-  if (state._tools.activeCount > 512) {
-    const retained = new Set(state.traceEvents.flatMap(event => event.kind === 'tool' ? [event.toolCall.callId] : []));
-    for (const round of state.streamRounds) for (const tool of round.toolCalls) retained.add(tool.callId);
-    state.toolCalls = state.toolCalls.filter(tool => retained.has(tool.callId)
-      || isPendingToolCallStatus(tool.status));
-    trimmed = true;
-  }
-  if (trimmed) state._tools.prune();
+  if (trimmed || state._tools.activeCount > 512) state._tools.prune(512);
 }

@@ -3867,6 +3867,10 @@ test('bounded replay retains an old tool that is still waiting for approval', as
   assertEqual(state.toolCalls.find(tool => tool.callId === 'approval')?.status, 'approvalPending',
     'completed tool retention cannot discard a pending interaction');
   assert(state.streamRounds.length <= 128 && state.traceEvents.length <= 512, 'completed history stays bounded');
+  streamStore.dispatch(id, frontendEvent(runEvent({ eventSeq: 602, kind: 'usageUpdated',
+    payload: { usageTotal: { promptTokens: 30, completionTokens: 4, totalTokens: 34 } },
+  })));
+  assert(streamStore.getStream(id)?.toolCalls === state.toolCalls, 'usage updates must preserve the retained tool view');
   streamStore.clearStream(id);
 });
 
