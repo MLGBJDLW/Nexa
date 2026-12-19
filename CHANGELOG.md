@@ -2,6 +2,14 @@
 
 ## [0.22.22](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.21...nexa-monorepo-v0.22.22) (2026-12-19)
 
+### Highlights
+
+- Closing the last browser tab releases its session. Closing a terminal stops the selected shell, even during startup. Other workspaces and their sign-in data stay available. Collapsing a panel keeps its session open.
+- ACP agents, including Antigravity, receive the current request ahead of prior context. Large skill catalogs no longer displace follow-ups. If a connection is still starting, your correction stays in the composer for retry.
+- Stop follows the task you selected, including when a new task opens in the same chat. An accepted correction is saved before an interrupted external task is checkpointed.
+- Archive conversations with failed or expired questions, restore unanswered questions and retry a saved answer on the original task. Attachments stay with their original message when you retry.
+- Reopen long conversations with less copying. Streamed replies keep nested JSON intact, and idle views avoid repeated catalog and history reads.
+- Select additional chat, voice, image, video and embedding models where available. Model choices follow the selected account and endpoint. Local-only image requests check whether Ollama forwards inference to the cloud.
 
 ### Bug Fixes
 
