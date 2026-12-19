@@ -30,6 +30,12 @@ test('native models project current limits and preserve gated preview identity i
   assert.equal(us.id, 'minimax-us');
   assert.deepEqual(us.models.map(m => m.id), ['MiniMax-M4', 'MiniMax-M4-Highspeed']);
   assert.ok(us.models.every(m => m.descriptor.regions.includes('us') && !m.recommended));
+  for (const baseUrl of ['https://api.x.ai/v1', 'https://api.grok.com/v1/']) {
+    const grok = find({ provider: 'open_ai', baseUrl, model: 'grok-4.7' });
+    assert.equal(grok.descriptor.limits.contextTokens, 500_000);
+    assert.equal(find({ provider: 'open_ai', baseUrl, model: 'grok-build-0.1' }), null);
+  }
+  assert.equal(findProviderPreset({ provider: 'open_ai', baseUrl: 'https://api.grok.com/v1?tenant=other' }), null);
   for (const [provider, baseUrl, model, output, structured] of [
     ['open_ai', 'https://api.minimax.io/v1', 'MiniMax-M4', 262_144, undefined],
     ['open_ai', 'https://api.minimax.io/v1', 'MiniMax-M4-Highspeed', 262_144, undefined],

@@ -6139,12 +6139,19 @@ mod tests {
             .unwrap();
             assert!(body.get("thinking").is_none());
         }
-        let config = endpoint_config(ProviderType::OpenAi, "https://api.x.ai/v1");
-        for (model, effort, wire_effort) in [
-            ("grok-4.7", ReasoningEffort::XHigh, "xhigh"),
-            ("grok-4.7-latest", ReasoningEffort::XHigh, "xhigh"),
-            ("grok-build-latest", ReasoningEffort::Low, "low"),
+        let xai = "https://api.x.ai/v1";
+        let grok = "https://api.grok.com/v1";
+        for (base, model, effort, wire_effort) in [
+            (xai, "grok-4.7", ReasoningEffort::XHigh, "xhigh"),
+            (grok, "grok-4.7", ReasoningEffort::XHigh, "xhigh"),
+            (grok, "grok-4.7-latest", ReasoningEffort::XHigh, "xhigh"),
+            (xai, "grok-build-latest", ReasoningEffort::Low, "low"),
         ] {
+            let config = endpoint_config(ProviderType::OpenAi, base);
+            assert_eq!(
+                OpenAiProvider::new(config.clone()).unwrap().base_url(),
+                base
+            );
             let mut request = endpoint_reasoning_request(model);
             request.reasoning_effort = Some(effort);
             let body = serde_json::to_value(build_request_body_with_config(

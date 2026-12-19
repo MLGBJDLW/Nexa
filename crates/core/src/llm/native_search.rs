@@ -731,13 +731,15 @@ mod tests {
 
     #[test]
     fn xai_and_openrouter_use_their_verified_responses_dialects() {
-        let xai = NativeSearchPlan::resolve(
-            SearchExecutionMode::Auto,
-            ProviderType::OpenAi,
-            Some("https://api.x.ai/v1"),
-            "grok-4.6",
-        );
-        assert_eq!(xai.dialect, Some(NativeSearchDialect::XaiResponses));
+        for base in ["https://api.x.ai/v1", "https://api.grok.com/v1"] {
+            let xai = NativeSearchPlan::resolve(
+                SearchExecutionMode::Auto,
+                ProviderType::OpenAi,
+                Some(base),
+                "grok-4.6",
+            );
+            assert_eq!(xai.dialect, Some(NativeSearchDialect::XaiResponses));
+        }
 
         let openrouter = NativeSearchPlan::resolve_with_engine(
             SearchExecutionMode::ProviderNative,

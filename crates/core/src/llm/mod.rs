@@ -1916,6 +1916,11 @@ mod tests {
             ),
             (ProviderType::OpenAi, "https://api.x.ai/v1", "grok-3"),
             (
+                ProviderType::OpenAi,
+                "https://api.grok.com/v1",
+                "grok-build-0.1",
+            ),
+            (
                 ProviderType::SiliconFlow,
                 "https://api.siliconflow.cn/v1",
                 "Qwen/Qwen3.5-397B-A17B",

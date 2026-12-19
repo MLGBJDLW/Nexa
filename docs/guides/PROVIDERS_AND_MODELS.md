@@ -214,6 +214,10 @@ connection.
   `https://api-us.minimax.io/v1` using a separately configured key. Existing
   global connections and their media credentials stay on the original host.
   [MiniMax US hosting](https://platform.minimax.io/docs/guides/text-models-matrix)
+- **xAI** accepts both `https://api.x.ai/v1` and `https://api.grok.com/v1`
+  for Grok chat. Choose the base URL for your connection. Each host has its
+  own credential binding, even though both use the same model list.
+  [Grok inference API](https://docs.grok.com/developers/rest-api-reference/inference)
 - **Custom OpenAI-compatible servers** can publish limits such as
   `context_length` or `max_model_len` on the selected `/v1/models` entry.
   These checks also work with private model names such as `team/assistant`.

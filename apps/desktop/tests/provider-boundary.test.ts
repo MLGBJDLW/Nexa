@@ -89,6 +89,11 @@ const minimaxUs = { provider: 'open_ai', baseUrl: 'https://api-us.minimax.io/v1'
 assertEqual(providerCredentialScope(minimaxUs.provider, minimaxUs.baseUrl), 'minimax:us', 'MiniMax US is independently scoped');
 assertEqual(findSharedProviderCredential([minimaxUs], 'open_ai', 'https://api.minimax.io/v1'), null, 'US chat never supplies a global chat key');
 assertEqual(credentialFeatureEndpoint(minimaxUs, 'video', { id: 'minimax-global', baseUrl: 'https://api.minimax.io' }), null, 'US chat never supplies the global video key');
+const grok = { provider: 'open_ai', baseUrl: 'https://api.grok.com/v1', apiKey: 'fixture', name: 'Grok' };
+assertEqual(providerCredentialScope(grok.provider, grok.baseUrl), 'xai:grok', 'Grok has its own credential binding');
+assertEqual(findSharedProviderCredential([grok], 'open_ai', 'https://api.x.ai/v1'), null, 'Grok credentials stay on their selected host');
+assertEqual(findSharedProviderCredential([{ ...grok, baseUrl: 'https://api.x.ai/v1' }], grok.provider, grok.baseUrl), null,
+  'the new host never inherits a saved xAI credential');
 
 const jina = changeSystemOneProvider({ ...DEFAULT_SYSTEM_ONE_CONFIG, apiKey: 'other' }, 'jina');
 assertEqual(jina.apiKey, '', 'Jina decisions require a matching account');

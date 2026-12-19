@@ -100,7 +100,7 @@ pub(crate) fn is_openai_public_endpoint(provider: ProviderType, base_url: Option
 
 pub(super) fn is_xai_public_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
     provider == ProviderType::OpenAi
-        && endpoint_matches(provider, base_url, &["api.x.ai"], &["/v1"])
+        && endpoint_matches(provider, base_url, &["api.x.ai", "api.grok.com"], &["/v1"])
 }
 
 pub(super) fn is_minimax_public_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
@@ -361,6 +361,7 @@ pub(super) fn endpoint_id(provider: ProviderType, base_url: Option<&str>) -> Str
     let known = match host {
         "api.openai.com" if path_is(&url, &["/v1"]) => Some("openai-public"),
         "api.x.ai" if path_is(&url, &["/v1"]) => Some("xai-public"),
+        "api.grok.com" if path_is(&url, &["/v1"]) => Some("grok-public"),
         "api.minimax.io" if path_is(&url, &["/v1"]) => Some("minimax-public"),
         "api-us.minimax.io" if path_is(&url, &["/v1"]) => Some("minimax-us"),
         "api.xiaomimimo.com" if path_is(&url, &["/v1"]) => Some("mimo-public"),
@@ -459,6 +460,17 @@ mod tests {
             crate::provider_credentials::scope("open_ai", us),
             crate::provider_credentials::scope("open_ai", Some("https://api.minimax.io/v1"))
         );
+        let grok = Some("https://api.grok.com/v1/");
+        let legacy = Some("https://api.x.ai/v1");
+        assert!(is_xai_public_endpoint(ProviderType::OpenAi, grok));
+        assert_ne!(
+            endpoint_id(ProviderType::OpenAi, grok),
+            endpoint_id(ProviderType::OpenAi, legacy)
+        );
+        assert_ne!(
+            crate::provider_credentials::scope("open_ai", grok),
+            crate::provider_credentials::scope("open_ai", legacy)
+        );
         assert_eq!(
             endpoint_id(
                 ProviderType::Qwen,
@@ -509,6 +521,11 @@ mod tests {
             (
                 ProviderType::OpenAi,
                 "https://api.x.ai/v2",
+                is_xai_public_endpoint,
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://api.grok.com/v1?tenant=other",
                 is_xai_public_endpoint,
             ),
             (
