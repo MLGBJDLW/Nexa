@@ -1,0 +1,43 @@
+-- In-place expansion is one-shot per archive. IDs of surviving messages and
+-- their turns never change, even when the user retries the same restore.
+ALTER TABLE conversation_checkpoints ADD COLUMN restored_at TEXT;
+ALTER TABLE archived_messages ADD COLUMN original_message_id TEXT;
+
+-- Hand-offs archive a prefix of canonical messages. Legacy windows without a
+-- verifiable boundary retain the conservative invalidation policy.
+ALTER TABLE context_history_windows ADD COLUMN source_boundary_sort_order INTEGER;
+ALTER TABLE context_history_windows ADD COLUMN compaction_id TEXT;
+UPDATE context_history_windows AS w
+SET (source_boundary_sort_order, compaction_id) = (
+    SELECT cc.source_boundary_sort_order, cc.id FROM context_compactions cc
+    WHERE cc.id = 'history-handoff:' || w.id AND cc.conversation_id = w.conversation_id
+);
+DROP TRIGGER invalidate_context_history_delete;
+DROP TRIGGER invalidate_context_history_edit;
+CREATE TRIGGER invalidate_context_history_delete AFTER DELETE ON messages
+BEGIN
+    DELETE FROM context_history_windows WHERE conversation_id=OLD.conversation_id
+        AND (source_boundary_sort_order IS NULL OR source_boundary_sort_order >= OLD.sort_order);
+END;
+CREATE TRIGGER invalidate_context_history_edit
+AFTER UPDATE OF content, role, tool_calls_json, tool_call_id, artifacts_json ON messages
+WHEN OLD.content IS NOT NEW.content OR OLD.role IS NOT NEW.role
+  OR OLD.tool_calls_json IS NOT NEW.tool_calls_json OR OLD.tool_call_id IS NOT NEW.tool_call_id
+  OR (OLD.artifacts_json IS NOT NEW.artifacts_json AND
+      COALESCE(CASE WHEN json_valid(OLD.artifacts_json) THEN json_extract(OLD.artifacts_json,'$.llmContextContent') END, OLD.content)
+      IS NOT COALESCE(CASE WHEN json_valid(NEW.artifacts_json) THEN json_extract(NEW.artifacts_json,'$.llmContextContent') END, NEW.content))
+BEGIN
+    DELETE FROM context_history_windows WHERE conversation_id=OLD.conversation_id
+        AND (source_boundary_sort_order IS NULL OR source_boundary_sort_order >= OLD.sort_order);
+END;
+-- An active projection must never give a model a dead window locator.
+CREATE TRIGGER detach_deleted_context_window AFTER DELETE ON context_history_windows
+BEGIN
+    UPDATE context_compactions SET status='invalidated'
+    WHERE conversation_id=OLD.conversation_id AND status='completed'
+      AND id=(SELECT active_context_compaction_id FROM conversations WHERE id=OLD.conversation_id)
+      AND (id=OLD.compaction_id OR (OLD.compaction_id IS NULL AND instr(summary, OLD.id)>0));
+    UPDATE conversations SET active_context_compaction_id=NULL
+    WHERE id=OLD.conversation_id AND active_context_compaction_id IN
+        (SELECT id FROM context_compactions WHERE id=active_context_compaction_id AND status='invalidated');
+END;

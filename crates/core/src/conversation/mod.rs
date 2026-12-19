@@ -995,6 +995,8 @@ pub struct Checkpoint {
     pub message_count: u32,
     pub estimated_tokens: u32,
     pub created_at: String,
+    #[serde(default)]
+    pub restored_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4764,8 +4766,8 @@ fn insert_archived_messages(
     messages: &[ConversationMessage],
 ) -> Result<(), CoreError> {
     let mut stmt = tx.prepare(
-        "INSERT INTO archived_messages (id,checkpoint_id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,original_sort_order,image_attachments_json)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+        "INSERT INTO archived_messages (id,checkpoint_id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,original_sort_order,image_attachments_json,original_message_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"
     )?;
     for msg in messages {
         if msg.conversation_id != conversation_id {
@@ -4794,30 +4796,37 @@ fn insert_archived_messages(
             artifacts,
             msg.token_count,
             msg.sort_order,
-            images.store(tx)?
+            images.store(tx)?,
+            msg.id
         ])?;
     }
     Ok(())
 }
 
-/// Freeze the source IDs before inserting into the same table. Original owners
-/// stay alive until all replacement references exist in this transaction.
+/// Only a branch gets new message IDs. An in-place expansion preserves live
+/// IDs, turns, attachments, traces, tool references and edits in the same tx.
 fn copy_checkpoint_messages(
     tx: &rusqlite::Transaction<'_>,
     checkpoint: &Checkpoint,
     destination: &str,
 ) -> Result<usize, CoreError> {
+    let restoring = destination == checkpoint.conversation_id;
     let mut archive_ids = tx.prepare(
-        "SELECT id FROM archived_messages WHERE checkpoint_id=?1 AND conversation_id=?2 ORDER BY original_sort_order"
+        "SELECT id,original_message_id FROM archived_messages WHERE checkpoint_id=?1 AND conversation_id=?2 ORDER BY original_sort_order,rowid"
     )?;
     let archived = archive_ids
         .query_map(
             rusqlite::params![checkpoint.id, checkpoint.conversation_id],
-            |row| Ok((row.get::<_, String>(0)?, false)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
         )?
         .collect::<Result<Vec<_>, _>>()?;
+    if archived.is_empty() || archived.len() != checkpoint.message_count as usize {
+        return Err(CoreError::InvalidInput(
+            "Checkpoint archive is incomplete.".into(),
+        ));
+    }
     let mut live_ids = tx.prepare(
-        "SELECT id,role,CASE WHEN role='system' THEN content ELSE '' END FROM messages WHERE conversation_id=?1 ORDER BY sort_order"
+        "SELECT id,role,CASE WHEN role='system' THEN content ELSE '' END FROM messages WHERE conversation_id=?1 ORDER BY sort_order,id"
     )?;
     let live = live_ids
         .query_map([&checkpoint.conversation_id], |row| {
@@ -4827,11 +4836,33 @@ fn copy_checkpoint_messages(
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut count = 0;
-    for (table, thinking, ids) in [
-        ("archived_messages", "NULL", archived.as_slice()),
-        ("messages", "thinking", live.as_slice()),
-    ] {
+    // Old versions regenerated every ID and recorded no receipt. Recognize a
+    // complete, identical prefix only when its summary has already disappeared.
+    let legacy_prefix = if archived.iter().all(|(_, original)| original.is_none())
+        && live.len() >= archived.len()
+        && !live.iter().any(|(_, summary)| *summary)
+    {
+        let mut identical = tx.prepare(
+            "SELECT m.role=a.role AND m.content=a.content AND m.tool_call_id IS a.tool_call_id
+                 AND m.tool_calls_json IS a.tool_calls_json AND m.artifacts_json IS a.artifacts_json
+                 AND m.image_attachments_json IS a.image_attachments_json
+             FROM messages m, archived_messages a WHERE m.id=?1 AND a.id=?2",
+        )?;
+        let mut matched = true;
+        for ((archive_id, _), (live_id, _)) in archived.iter().zip(&live) {
+            if !identical.query_row([live_id, archive_id], |r| r.get::<_, bool>(0))? {
+                matched = false;
+                break;
+            }
+        }
+        matched
+    } else {
+        false
+    };
+    let live_ids: HashSet<_> = live.iter().map(|(id, _)| id.as_str()).collect();
+    let mut recovered = HashSet::new();
+    let mut count = 0usize;
+    for (table, thinking) in [("archived_messages", "NULL"), ("messages", "thinking")] {
         let mut read_images = tx.prepare(&format!(
             "SELECT image_attachments_json FROM {table} WHERE id=?1"
         ))?;
@@ -4839,33 +4870,73 @@ fn copy_checkpoint_messages(
             "INSERT INTO messages(id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,sort_order,thinking,image_attachments_json)
              SELECT ?1,?2,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,?3,{thinking},?4 FROM {table} WHERE id=?5"
         ))?;
-        for (id, skip_summary) in ids {
-            if *skip_summary {
-                continue;
-            }
+        let mut insert = |id: &str, target: &str, order: usize| -> Result<(), CoreError> {
             // Existing manifests contain references only. Historical inline images
             // are packed a single row at a time instead of hydrating the whole chat.
             let wire = read_images.query_row([id], |row| row.get(0))?;
             let images = image_store::PreparedImages::new(wire)?;
             copy.execute(rusqlite::params![
-                new_id(),
+                target,
                 destination,
-                count,
+                order,
                 images.store(tx)?,
                 id
             ])?;
-            count += 1;
-        }
-    }
-    if count == 0 {
-        return Err(CoreError::InvalidInput(
-            "Checkpoint has no recoverable messages.".into(),
-        ));
-    }
-    if destination == checkpoint.conversation_id {
-        let mut remove = tx.prepare("DELETE FROM messages WHERE id=?1 AND conversation_id=?2")?;
-        for (id, _) in live {
-            remove.execute(rusqlite::params![id, destination])?;
+            Ok(())
+        };
+        if table == "archived_messages" {
+            for (index, (id, original)) in archived.iter().enumerate() {
+                let source = if legacy_prefix {
+                    Some(&live[index].0)
+                } else {
+                    original.as_ref()
+                };
+                let existing = source.filter(|source| live_ids.contains(source.as_str()));
+                if let Some(existing) = existing {
+                    recovered.insert(existing.as_str());
+                }
+                if restoring {
+                    let target = source.cloned().unwrap_or_else(new_id);
+                    if existing.is_some() {
+                        tx.execute(
+                            "UPDATE messages SET sort_order=?1 WHERE id=?2",
+                            rusqlite::params![count, target],
+                        )?;
+                    } else {
+                        insert(id, &target, count)?;
+                    }
+                    if original.is_none() {
+                        tx.execute(
+                            "UPDATE archived_messages SET original_message_id=?1 WHERE id=?2",
+                            [&target, id],
+                        )?;
+                    }
+                } else {
+                    insert(id, &new_id(), count)?;
+                }
+                count += 1;
+            }
+        } else {
+            for (id, summary) in &live {
+                if recovered.contains(id.as_str()) {
+                    continue;
+                }
+                if *summary {
+                    if restoring {
+                        tx.execute("DELETE FROM messages WHERE id=?1", [id])?;
+                    }
+                    continue;
+                }
+                if restoring {
+                    tx.execute(
+                        "UPDATE messages SET sort_order=?1 WHERE id=?2",
+                        rusqlite::params![count, id],
+                    )?;
+                } else {
+                    insert(id, &new_id(), count)?;
+                }
+                count += 1;
+            }
         }
     }
     tx.execute(
@@ -4974,7 +5045,7 @@ impl Database {
     pub fn list_checkpoints(&self, conversation_id: &str) -> Result<Vec<Checkpoint>, CoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, label, message_count, estimated_tokens, created_at
+            "SELECT id, conversation_id, label, message_count, estimated_tokens, created_at, restored_at
              FROM conversation_checkpoints
              WHERE conversation_id = ?1
              ORDER BY created_at DESC",
@@ -4987,6 +5058,7 @@ impl Database {
                 message_count: row.get(3)?,
                 estimated_tokens: row.get(4)?,
                 created_at: row.get(5)?,
+                restored_at: row.get(6)?,
             })
         })?;
         let mut results = Vec::new();
@@ -5005,7 +5077,7 @@ impl Database {
         checkpoint_id: &str,
     ) -> Result<Checkpoint, CoreError> {
         conn.query_row(
-            "SELECT id, conversation_id, label, message_count, estimated_tokens, created_at
+            "SELECT id, conversation_id, label, message_count, estimated_tokens, created_at, restored_at
              FROM conversation_checkpoints
              WHERE id = ?1",
             rusqlite::params![checkpoint_id],
@@ -5017,6 +5089,7 @@ impl Database {
                     message_count: row.get(3)?,
                     estimated_tokens: row.get(4)?,
                     created_at: row.get(5)?,
+                    restored_at: row.get(6)?,
                 })
             },
         )
@@ -5122,8 +5195,25 @@ impl Database {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let checkpoint = Self::read_checkpoint_header(&tx, checkpoint_id)?;
-        copy_checkpoint_messages(&tx, &checkpoint, &checkpoint.conversation_id)?;
-        invalidate_context_projection(&tx, &checkpoint.conversation_id)?;
+        if checkpoint.restored_at.is_none() {
+            let active = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_task_runs WHERE conversation_id=?1
+                    AND status IN ('queued','running','waiting_approval','awaiting_user_input','cancelling','paused'))
+                  OR EXISTS(SELECT 1 FROM conversation_turns WHERE conversation_id=?1 AND status='running')",
+                [&checkpoint.conversation_id], |r| r.get::<_,bool>(0),
+            )?;
+            if active {
+                return Err(CoreError::Conflict(
+                    "Cannot restore while a turn is active.".into(),
+                ));
+            }
+            copy_checkpoint_messages(&tx, &checkpoint, &checkpoint.conversation_id)?;
+            invalidate_context_projection(&tx, &checkpoint.conversation_id)?;
+            tx.execute(
+                "UPDATE conversation_checkpoints SET restored_at=datetime('now') WHERE id=?1",
+                [checkpoint_id],
+            )?;
+        }
         tx.commit()?;
         Self::read_messages(&conn, &checkpoint.conversation_id)
     }
@@ -8991,17 +9081,43 @@ mod tests {
         })
         .unwrap();
 
+        // A pre-migration archive has no original IDs. The live tail has
+        // durable references that must survive a restore and its replay.
+        db.conn()
+            .execute(
+                "UPDATE archived_messages SET original_message_id=NULL WHERE checkpoint_id=?1",
+                [&cp_id],
+            )
+            .unwrap();
+        db.conn().execute(
+            "INSERT INTO messages(id,conversation_id,role,content,sort_order) VALUES('tail',?1,'user','Follow-up',2)",
+            [&conv.id],
+        ).unwrap();
+        db.conn().execute(
+            "INSERT INTO conversation_turns(id,conversation_id,user_message_id,status,trace_json)
+             VALUES('kept-turn',?1,'tail','completed','[]')",
+            [&conv.id],
+        ).unwrap();
         let restored = db.restore_checkpoint_into_conversation(&cp_id).unwrap();
         assert_eq!(
             restored
                 .iter()
                 .map(|message| message.content.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Archived question", "Kept response"]
+            vec!["Archived question", "Kept response", "Follow-up"]
         );
         assert!(restored
             .iter()
             .all(|message| !is_compaction_summary(role_to_str(&message.role), &message.content)));
+        let replay = db.restore_checkpoint_into_conversation(&cp_id).unwrap();
+        assert!(restored
+            .iter()
+            .map(|m| &m.id)
+            .eq(replay.iter().map(|m| &m.id)));
+        assert_eq!(db.branch_checkpoint(&cp_id).unwrap().message_count, 3);
+        assert_eq!(db.conn().query_row(
+            "SELECT user_message_id FROM conversation_turns WHERE id='kept-turn' AND trace_json='[]'", [], |r| r.get::<_, String>(0),
+        ).unwrap(), "tail");
     }
 
     #[test]

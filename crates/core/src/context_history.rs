@@ -351,7 +351,8 @@ impl ContextHistoryArchive {
                 "Privacy settings changed before context archive commit".into(),
             ));
         }
-        conn.execute("INSERT INTO context_history_windows (id,conversation_id,turn_id,notes,source_digest,message_count) VALUES (?1,?2,?3,?4,?5,?6)",
+        conn.execute("INSERT INTO context_history_windows (id,conversation_id,turn_id,notes,source_digest,message_count,source_boundary_sort_order)
+            VALUES (?1,?2,?3,?4,?5,?6,(SELECT MAX(sort_order) FROM messages WHERE conversation_id=?2))",
             params![self.id,self.conversation_id,self.turn_id,self.notes,self.digest,self.items.len()])?;
         {
             let mut insert = conn.prepare("INSERT INTO context_history_items (window_id,ordinal,role,content,has_images) VALUES (?1,?2,?3,?4,?5)")?;
@@ -1297,6 +1298,17 @@ mod tests {
         )
         .unwrap();
         db.archive_context_history(&archive, &[]).unwrap();
+        db.conn().execute(
+            "INSERT INTO messages(id,conversation_id,role,content,sort_order) VALUES ('tail',?1,'user','retry',1)",
+            [&id],
+        ).unwrap();
+        db.conn()
+            .execute("UPDATE messages SET content='retried' WHERE id='tail'", [])
+            .unwrap();
+        db.conn()
+            .execute("DELETE FROM messages WHERE id='tail'", [])
+            .unwrap();
+        assert!(db.read_context_history(&id, &archive.id, 0, 0, 100).is_ok());
         db.conn()
             .execute(
                 "UPDATE messages SET content='new request' WHERE id='original'",

@@ -129,6 +129,10 @@ pub(crate) fn commit_context_checkpoint_cancellable(
             ));
         }
         archive.commit(&tx)?;
+        tx.execute(
+            "UPDATE context_history_windows SET compaction_id=?2, source_boundary_sort_order=?3 WHERE id=?1",
+            rusqlite::params![archive.id, input.operation_id, input.source_boundary_sort_order],
+        )?;
     }
 
     let source_message_ids_json = serde_json::to_string(&input.source_message_ids)?;
