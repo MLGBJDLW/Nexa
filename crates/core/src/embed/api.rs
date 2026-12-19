@@ -30,6 +30,7 @@ fn shared_http_client() -> Result<reqwest::blocking::Client, CoreError> {
         .name("nexa-embedding-http".into())
         .spawn(|| {
             reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(60))
                 .build()
         })?
@@ -453,24 +454,60 @@ impl ApiEmbedder {
         let response = request.send().map_err(|error| ApiFailure {
             retryable: error.is_timeout() || error.is_connect(),
             isolate_inputs: false,
-            error: CoreError::Embedding(format!("API request failed: {error}")),
+            error: CoreError::Embedding(format!("API request failed: {}", error.without_url())),
         })?;
         let status = response.status();
-        let mut bytes = Vec::new();
+        if !status.is_success() {
+            // Error bodies can echo source text or credentials. Do not read
+            // them or let a redirect resend documents to another endpoint.
+            let delay = crate::error::retry_after_secs(response.headers());
+            let code = status.as_u16();
+            let error = match code {
+                429 | 529 => CoreError::RateLimited {
+                    retry_after_secs: delay.unwrap_or(5),
+                },
+                _ => {
+                    let reason = match code {
+                        300..=399 => "Use the final embedding endpoint URL in Settings.",
+                        401 | 403 => "Check the embedding API key and account access.",
+                        404 => "Check the embedding endpoint and model ID.",
+                        400 | 422 => "Check the embedding model, input and vector dimensions.",
+                        413 => "The embedding provider rejected the input size.",
+                        _ => "The embedding provider rejected the request.",
+                    };
+                    CoreError::ProviderUnavailable {
+                        status: code,
+                        message: match delay {
+                            Some(seconds) => format!("{reason} Retry after {seconds}s."),
+                            None => reason.into(),
+                        },
+                    }
+                }
+            };
+            return Err(ApiFailure {
+                // Return explicit cooldowns to the caller. Do not block the
+                // indexing worker or issue short retries during the cooldown.
+                retryable: (code == 429 || status.is_server_error()) && delay.unwrap_or(0) == 0,
+                isolate_inputs: false,
+                error,
+            });
+        }
+        let too_large = || {
+            ApiFailure::from(CoreError::Embedding(
+                "Embedding response exceeds 16 MiB".into(),
+            ))
+        };
+        let length = response.content_length().unwrap_or(0);
+        if length > MAX_RESPONSE_BYTES {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::with_capacity(length as usize);
         response
             .take(MAX_RESPONSE_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| CoreError::Embedding(format!("API response read: {error}")))?;
         if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-            return Err(CoreError::Embedding("Embedding response exceeds 16 MiB".into()).into());
-        }
-        if !status.is_success() {
-            let detail: String = String::from_utf8_lossy(&bytes).chars().take(1000).collect();
-            return Err(ApiFailure {
-                retryable: status.as_u16() == 429 || status.is_server_error(),
-                isolate_inputs: false,
-                error: CoreError::Embedding(format!("API returned HTTP {status}: {detail}")),
-            });
+            return Err(too_large());
         }
         self.decode(&bytes, texts.len())
     }
@@ -1011,7 +1048,13 @@ mod tests {
         );
     }
 
-    fn server(responses: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<(String, Value)>>) {
+    type TestServer = (String, std::thread::JoinHandle<Vec<(String, Value)>>);
+
+    fn server(responses: Vec<Value>) -> TestServer {
+        server_with_status("200 OK", responses)
+    }
+
+    fn server_with_status(status: &'static str, responses: Vec<Value>) -> TestServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
@@ -1056,11 +1099,36 @@ mod tests {
                 };
                 requests.push((header, body));
                 let body = response.to_string();
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
             requests
         });
         (base, thread)
+    }
+
+    #[test]
+    fn embedding_errors_respect_cooldowns_and_never_echo_source_text() {
+        for (status, code) in [
+            ("307 Temporary Redirect\r\nLocation: /redirected", 307),
+            ("401 Unauthorized", 401),
+            ("429 Too Many Requests\r\nRetry-After: 23", 429),
+            ("503 Service Unavailable\r\nRetry-After: 23", 503),
+        ] {
+            let (base, peer) = server_with_status(status, vec![json!({"error":"private text"})]);
+            let failure = client(&base, "custom", 2)
+                .call_api(&["private text"], false)
+                .unwrap_err();
+            assert!(!failure.retryable);
+            assert!(!failure.error.to_string().contains("private text"));
+            match failure.error {
+                CoreError::RateLimited {
+                    retry_after_secs: 23,
+                } => assert_eq!(code, 429),
+                CoreError::ProviderUnavailable { status, .. } => assert_eq!(code, status),
+                other => panic!("Unexpected error: {other}"),
+            }
+            assert_eq!(peer.join().unwrap().len(), 1);
+        }
     }
 
     #[test]

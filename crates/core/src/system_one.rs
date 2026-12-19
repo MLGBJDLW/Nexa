@@ -625,22 +625,7 @@ async fn send(
         })?;
     let status = response.status();
     if matches!(status.as_u16(), 429 | 529) {
-        let retry_after_secs = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| {
-                value.parse().ok().or_else(|| {
-                    chrono::DateTime::parse_from_rfc2822(value)
-                        .ok()
-                        .map(|date| {
-                            (date.with_timezone(&chrono::Utc) - chrono::Utc::now())
-                                .num_seconds()
-                                .max(0) as u64
-                        })
-                })
-            })
-            .unwrap_or(5);
+        let retry_after_secs = crate::error::retry_after_secs(response.headers()).unwrap_or(5);
         return Err(CoreError::RateLimited { retry_after_secs });
     }
     if !status.is_success() {
