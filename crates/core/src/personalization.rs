@@ -59,187 +59,60 @@ const MEMORY_PROMPT_TOKEN_BUDGET: u32 = 200;
 const MEMORY_PROMPT_ITEM_MAX_CHARS: usize = 140;
 
 const PREFERENCE_PROMPT_TOKEN_BUDGET: u32 = 160;
-const PREFERENCE_TOPIC_MAX_CHARS: usize = 52;
 
-/// Build a concise preference summary from accumulated feedback data.
-/// Returns a Markdown section to be appended to the system prompt.
-/// If no meaningful feedback exists, returns an empty string.
-pub fn build_preference_summary(db: &Database) -> Result<String, CoreError> {
-    build_preference_summary_for_query(db, None)
-}
-
-/// Query-aware variant of `build_preference_summary`.
-/// Applies progressive disclosure so only compact and relevant preference
-/// hints are injected into the system prompt.
+/// Feedback changes search ranking by stable source identity. Only explicitly
+/// scoped, relevant source/type hints belong in the model prompt. Historical
+/// query text may contain personal data, so it never becomes an instruction.
 pub fn build_preference_summary_for_query(
     db: &Database,
-    user_query: Option<&str>,
+    source_scope: &[String],
+    user_query: &str,
 ) -> Result<String, CoreError> {
-    let (preferred_sources, avoided_sources, preferred_types, top_queries) = {
-        let conn = db.conn();
-        let total: i64 = conn.query_row("SELECT COUNT(*) FROM feedback", [], |row| row.get(0))?;
-        if total < 3 {
-            return Ok(String::new());
-        }
-
-        let mut stmt = conn.prepare(
-            "SELECT s.root_path, COUNT(*) as cnt
-             FROM feedback f
-             JOIN chunks c ON f.chunk_id = c.id
-             JOIN documents d ON c.document_id = d.id
-             JOIN sources s ON d.source_id = s.id
-             WHERE f.action IN ('upvote', 'pin')
-             GROUP BY s.root_path
-             ORDER BY cnt DESC
-             LIMIT 5",
-        )?;
-        let preferred_sources: Vec<(String, i64)> = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        let mut stmt2 = conn.prepare(
-            "SELECT s.root_path, COUNT(*) as cnt
-             FROM feedback f
-             JOIN chunks c ON f.chunk_id = c.id
-             JOIN documents d ON c.document_id = d.id
-             JOIN sources s ON d.source_id = s.id
-             WHERE f.action = 'downvote'
-             GROUP BY s.root_path
-             ORDER BY cnt DESC
-             LIMIT 3",
-        )?;
-        let avoided_sources: Vec<(String, i64)> = stmt2
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        let mut stmt3 = conn.prepare(
-            "SELECT d.mime_type, COUNT(*) as cnt
-             FROM feedback f
-             JOIN chunks c ON f.chunk_id = c.id
-             JOIN documents d ON c.document_id = d.id
-             WHERE f.action IN ('upvote', 'pin')
-             GROUP BY d.mime_type
-             ORDER BY cnt DESC
-             LIMIT 5",
-        )?;
-        let preferred_types: Vec<(String, i64)> = stmt3
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        let mut stmt4 = conn.prepare(
-            "SELECT query_text, COUNT(*) as cnt
-             FROM feedback
-             WHERE action IN ('upvote', 'pin')
-             GROUP BY query_text
-             ORDER BY cnt DESC
-             LIMIT 8",
-        )?;
-        let top_queries: Vec<(String, i64)> = stmt4
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        (
-            preferred_sources,
-            avoided_sources,
-            preferred_types,
-            top_queries,
-        )
-    };
-
-    let query_terms = extract_query_terms(user_query.unwrap_or(""));
-    let mut hints: Vec<String> = Vec::new();
-
-    let preferred_source_names: Vec<String> = preferred_sources
-        .iter()
-        .take(2)
-        .map(|(path, _)| extract_dir_name(path).to_string())
-        .collect();
-    if !preferred_source_names.is_empty() {
-        hints.push(format!(
-            "Prefer sources: {}",
-            preferred_source_names.join(", ")
-        ));
-    }
-
-    let avoided_source_names: Vec<String> = avoided_sources
-        .iter()
-        .take(2)
-        .map(|(path, _)| extract_dir_name(path).to_string())
-        .collect();
-    if !avoided_source_names.is_empty() {
-        hints.push(format!(
-            "Lower-confidence sources: {}",
-            avoided_source_names.join(", ")
-        ));
-    }
-
-    let preferred_mime_types: Vec<String> = preferred_types
-        .iter()
-        .take(3)
-        .map(|(mime, _)| compact_text(mime, 24))
-        .collect();
-    if !preferred_mime_types.is_empty() {
-        hints.push(format!(
-            "Preferred content types: {}",
-            preferred_mime_types.join(", ")
-        ));
-    }
-
-    if !top_queries.is_empty() {
-        let mut ranked_topics: Vec<(i32, usize, String)> = top_queries
-            .iter()
-            .enumerate()
-            .map(|(idx, (query, _))| {
-                (
-                    text_relevance_score(query, &query_terms),
-                    idx,
-                    compact_text(query, PREFERENCE_TOPIC_MAX_CHARS),
-                )
-            })
-            .collect();
-
-        if !query_terms.is_empty() {
-            ranked_topics.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        }
-
-        let mut topics = Vec::new();
-        for (score, _idx, topic) in &ranked_topics {
-            if !query_terms.is_empty() && *score <= 0 {
-                continue;
-            }
-            topics.push(topic.clone());
-            if topics.len() >= 2 {
-                break;
-            }
-        }
-
-        if topics.is_empty() {
-            topics.extend(
-                ranked_topics
-                    .iter()
-                    .take(1)
-                    .map(|(_, _, topic)| topic.clone()),
-            );
-        }
-
-        if !topics.is_empty() {
-            hints.push(format!("Successful past topics: {}", topics.join("; ")));
-        }
-    }
-
-    let bullets = budgeted_bullets(hints, PREFERENCE_PROMPT_TOKEN_BUDGET);
-    if bullets.is_empty() {
+    let terms = extract_query_terms(user_query);
+    if terms.is_empty() || source_scope.is_empty() {
         return Ok(String::new());
     }
-
-    Ok(format!(
-        "\n## User Preferences (progressive, from feedback)\n\n{}\n\nUse these only when relevant to the current request.",
-        bullets.join("\n")
-    ))
+    let conn = db.conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT s.root_path,d.mime_type,
+                SUM(CASE WHEN f.action IN ('upvote','pin') THEN 1 ELSE -1 END) AS score
+         FROM sources s JOIN documents d ON d.source_id=s.id
+         JOIN chunks c ON c.document_id=d.id JOIN feedback f ON f.chunk_id=c.id
+         WHERE s.id IN (SELECT value FROM json_each(?1))
+         GROUP BY s.id,d.mime_type HAVING count(*)>=3 AND score<>0
+         ORDER BY abs(score) DESC, s.id, d.mime_type LIMIT 12",
+    )?;
+    let privacy = crate::privacy::ChatPrivacyPolicy::load(&conn)?;
+    let rows = stmt.query_map([serde_json::to_string(source_scope)?], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut hints = Vec::new();
+    for row in rows {
+        let (path, mime, score) = row?;
+        let name = extract_dir_name(&path);
+        if text_relevance_score(name, &terms) == 0 && text_relevance_score(&mime, &terms) == 0 {
+            continue;
+        }
+        let strength = if score > 0 {
+            "Prefer"
+        } else {
+            "Lower confidence"
+        };
+        hints.push(privacy.redact_text(&format!("{strength}: {name} ({mime})")));
+    }
+    let bullets = budgeted_bullets(hints, PREFERENCE_PROMPT_TOKEN_BUDGET);
+    Ok(if bullets.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n## Source preferences from feedback\n\n{}",
+            bullets.join("\n")
+        )
+    })
 }
 
 /// Build a concise summary of user-authored long-term memories.
@@ -315,30 +188,33 @@ pub fn build_memory_summary_for_query(
     ))
 }
 
-/// Returns source root_paths that the user has positively engaged with (upvote/pin).
-/// Returns up to `limit` source paths ordered by engagement count.
-pub fn get_preferred_source_paths(db: &Database, limit: usize) -> Result<Vec<String>, CoreError> {
+/// Aggregate only the sources competing in the current retrieval scope.
+pub(crate) fn preferred_source_ids(
+    db: &Database,
+    scope: &[Uuid],
+    limit: usize,
+) -> Result<Vec<Uuid>, CoreError> {
     let conn = db.conn();
-    let mut stmt = conn.prepare(
-        "SELECT s.root_path, COUNT(*) as cnt
-         FROM feedback f
-         JOIN chunks c ON c.id = f.chunk_id
-         JOIN documents d ON c.document_id = d.id
-         JOIN sources s ON d.source_id = s.id
-         WHERE f.action IN ('upvote', 'pin')
-         GROUP BY s.root_path
-         ORDER BY cnt DESC
-         LIMIT ?1",
-    )?;
-    let rows = stmt.query_map(rusqlite::params![limit as i64], |row| {
-        let path: String = row.get(0)?;
-        Ok(path)
-    })?;
-    let mut paths = Vec::new();
-    for row in rows {
-        paths.push(row?);
+    if !crate::learning::permissions(&conn)?.personal_memory_reads {
+        return Ok(Vec::new());
     }
-    Ok(paths)
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.source_id FROM feedback f
+         JOIN chunks c ON c.id=f.chunk_id JOIN documents d ON c.document_id=d.id
+         WHERE f.action IN ('upvote','pin') AND d.source_id IN (SELECT value FROM json_each(?1))
+         GROUP BY d.source_id ORDER BY count(*) DESC,d.source_id LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(
+        rusqlite::params![serde_json::to_string(scope)?, limit],
+        |row| row.get::<_, String>(0),
+    )?;
+    let mut ids = Vec::new();
+    for row in rows {
+        if let Ok(id) = Uuid::parse_str(&row?) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 impl Database {
@@ -902,49 +778,42 @@ mod tests {
     }
 
     #[test]
-    fn test_get_preferred_source_paths() {
-        let db = Database::open_memory().expect("open_memory");
-
-        let chunks_a = setup_source_with_chunks(&db, "/home/user/notes");
-        let chunks_b = setup_source_with_chunks(&db, "/home/user/docs");
-
-        // 3 upvotes on source A, 1 on source B
-        for cid in &chunks_a {
-            db.add_feedback(cid, "query", FeedbackAction::Upvote)
+    fn feedback_stays_in_the_selected_source_even_with_identical_directory_names() {
+        let db = Database::open_memory().unwrap();
+        let a = setup_source_with_chunks(&db, "/a/docs");
+        let b = setup_source_with_chunks(&db, "/b/docs");
+        let source = |path: &str| {
+            let id: String = db
+                .conn()
+                .query_row("SELECT id FROM sources WHERE root_path=?1", [path], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            Uuid::parse_str(&id).unwrap()
+        };
+        let (a_id, b_id) = (source("/a/docs"), source("/b/docs"));
+        assert!(preferred_source_ids(&db, &[a_id, b_id], 5)
+            .unwrap()
+            .is_empty());
+        for query in ["private A", "private B", "private C"] {
+            db.add_feedback(&a[0], query, FeedbackAction::Upvote)
                 .unwrap();
         }
-        db.add_feedback(&chunks_a[0], "query2", FeedbackAction::Pin)
+        db.add_feedback(&b[0], "private", FeedbackAction::Downvote)
             .unwrap();
-        db.add_feedback(&chunks_b[0], "query", FeedbackAction::Upvote)
-            .unwrap();
-
-        let paths = get_preferred_source_paths(&db, 5).unwrap();
-        assert_eq!(paths.len(), 2);
-        assert_eq!(
-            paths[0], "/home/user/notes",
-            "source with most engagement should be first"
+        assert_eq!(preferred_source_ids(&db, &[a_id, b_id], 5).unwrap(), [a_id]);
+        assert!(preferred_source_ids(&db, &[b_id], 5).unwrap().is_empty());
+        let scope = [a_id.to_string()];
+        let hints = build_preference_summary_for_query(&db, &scope, "docs").unwrap();
+        assert!(hints.contains("docs") && !hints.contains("private"));
+        assert!(build_preference_summary_for_query(&db, &scope, "Mars")
+            .unwrap()
+            .is_empty());
+        assert!(
+            build_preference_summary_for_query(&db, &[b_id.to_string()], "docs")
+                .unwrap()
+                .is_empty()
         );
-        assert_eq!(paths[1], "/home/user/docs");
-    }
-
-    #[test]
-    fn test_get_preferred_source_paths_empty() {
-        let db = Database::open_memory().expect("open_memory");
-        let paths = get_preferred_source_paths(&db, 5).unwrap();
-        assert!(paths.is_empty());
-    }
-
-    #[test]
-    fn test_get_preferred_source_paths_excludes_downvotes() {
-        let db = Database::open_memory().expect("open_memory");
-        let chunks = setup_source_with_chunks(&db, "/home/user/bad");
-
-        // Only downvotes — should NOT appear
-        db.add_feedback(&chunks[0], "query", FeedbackAction::Downvote)
-            .unwrap();
-
-        let paths = get_preferred_source_paths(&db, 5).unwrap();
-        assert!(paths.is_empty());
     }
 
     #[test]

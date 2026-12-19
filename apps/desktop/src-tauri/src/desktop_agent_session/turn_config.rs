@@ -197,8 +197,12 @@ pub fn build_desktop_agent_turn_config(
         })
         .collect();
     let preference_section = if app_cfg.personal_memory_reads {
-        nexa_core::personalization::build_preference_summary_for_query(db, Some(message))
-            .unwrap_or_default()
+        nexa_core::personalization::build_preference_summary_for_query(
+            db,
+            &source_scope_ids,
+            message,
+        )
+        .unwrap_or_default()
     } else {
         String::new()
     };

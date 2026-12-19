@@ -1578,11 +1578,11 @@ fn apply_feedback_reranking(
     let recency_boosts = get_document_recency_boosts(db, &doc_ids)?;
 
     // Layer 4: Source preference
-    let preferred_sources = personalization::get_preferred_source_paths(db, 5).unwrap_or_default();
-    let preferred_names: Vec<String> = preferred_sources
-        .iter()
-        .map(|p| extract_source_name(p))
-        .collect();
+    let mut source_ids: Vec<_> = cards.iter().map(|card| card.source_id).collect();
+    source_ids.sort_unstable();
+    source_ids.dedup();
+    let preferred_sources =
+        personalization::preferred_source_ids(db, &source_ids, 5).unwrap_or_default();
 
     // Layer 5: Playbook citation boost
     let playbook_cited = get_playbook_cited_chunks(db, &chunk_ids)?;
@@ -1601,7 +1601,7 @@ fn apply_feedback_reranking(
         adj += recency_boosts.get(&doc_id).copied().unwrap_or(0.0);
 
         // Add source preference boost
-        if preferred_names.contains(&card.source_name) {
+        if preferred_sources.contains(&card.source_id) {
             adj += 0.05;
         }
 
