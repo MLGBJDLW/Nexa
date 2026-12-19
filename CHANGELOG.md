@@ -13,6 +13,18 @@
 
 * **catalog:** refresh provider routes and authorize Vercel tool continuations ([#683](https://github.com/MLGBJDLW/Nexa/issues/683)) ([1889ab0](https://github.com/MLGBJDLW/Nexa/commit/1889ab05cc12197ffc0f9b7ade2e2631a50ea44c))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 747789a102b09b517c27102367432616684e615d -->
+
+### What's Changed
+* chore(catalog): verify OpenRouter lifecycle and ACP registry changes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/683
+* feat(catalog): verify provider routes, reasoning, media and ACP distributions by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/684
+* feat(agent): improve screen control, mobile answers and memory reliability by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/686
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.20...nexa-monorepo-v0.22.21
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.20](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.19...nexa-monorepo-v0.22.20) (2026-12-14)
 
 ### Highlights
