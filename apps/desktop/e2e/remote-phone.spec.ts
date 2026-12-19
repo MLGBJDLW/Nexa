@@ -1705,6 +1705,25 @@ test("phone replays missing UTF-8 deltas and forwards explicit approvals, answer
     .toBe(true);
 });
 
+test.describe('phone question card', () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 480 } });
+  test('requires a deliberate answer and submits once by touch', async ({ page }) => {
+    const app = await fixture(page);
+    await page.goto('/phone.html#pair=123456&server=desktop-1');
+    await selectControl(page.getByLabel('Conversation', { exact: true }), 'chat-1');
+    app.requests();
+    app.emit('interactionRequested', {});
+    const submit = page.getByRole('button', { name: 'Submit answer', exact: true });
+    await expect(submit).toBeDisabled();
+    await page.getByText('Friday', { exact: true }).tap();
+    await expect(submit).toBeEnabled();
+    await submit.tap();
+    await expect.poll(() => app.counts().actions.filter(a => a.method === 'interactions.respond')
+      .map(a => a.params.input.answers)).toEqual([{ day: ['Friday'] }]);
+    await expect(submit).toHaveCount(0);
+  });
+});
+
 test("phone custom multi-choice answers preserve checked options through edits and clearing", async ({
   page,
 }) => {

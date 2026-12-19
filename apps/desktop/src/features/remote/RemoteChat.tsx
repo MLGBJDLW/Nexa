@@ -97,6 +97,8 @@ interface Question {
   options?: { label: string; description?: string }[];
 }
 interface Interaction {
+  required?: boolean;
+  kind?: string;
   interactionId: string;
   title: string;
   description?: string;
@@ -479,9 +481,6 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   }, [drawerOpen, messages, searchAnchor]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [interactions, setInteractions] = useState<Interaction[]>([]);
-  const [answers, setAnswers] = useState<
-    Record<string, Record<string, string[]>>
-  >({});
   const scope = useRef(0);
   const refreshRef = useRef<() => void>(() => {});
   const pendingSend = useRef<{
@@ -680,15 +679,18 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       readArchived();
       return () => { stopped = true; };
     }
+    let questionRevision = 0;
     const questions = async () => {
       const expectedRun = runId;
-      const [nextApprovals, nextInteractions] = await Promise.all([
+      const revision = ++questionRevision;
+      const [nextApprovals, nextInteractions] = await Promise.allSettled([
         client.approvalsFor?.<Approval[]>(conversationId) ?? client.rpc<Approval[]>('approvals.list'),
         client.rpc<Interaction[]>('interactions.list', { conversationId }),
       ]);
-      if (valid() && runId === expectedRun) {
-        setApprovals(nextApprovals.filter(item => item.runId === runId));
-        setInteractions(nextInteractions);
+      if (valid() && revision === questionRevision && runId === expectedRun) {
+        if (nextApprovals.status === 'fulfilled') setApprovals(nextApprovals.value.filter(item => item.runId === runId));
+        if (nextInteractions.status === 'fulfilled') setInteractions(nextInteractions.value);
+        if (nextApprovals.status === 'rejected' && nextInteractions.status === 'rejected') throw nextInteractions.reason;
       }
     };
     const apply = (event: RunEvent) => {
@@ -1535,119 +1537,16 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           </div>
         </section>
       ))}
-      {interactions.map((item) => (
-        <form
-          key={item.interactionId}
-          id={'attention-' + item.interactionId}
-          className="space-y-3 rounded-2xl border border-accent/30 p-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void act("interactions.respond", {
-              input: {
-                interactionId: item.interactionId,
-                resumeToken: item.resumeToken,
-                answers: answers[item.interactionId] || {},
-              },
-            });
-          }}
-        >
-          <h2 className="font-medium">{item.title}</h2>
-          {item.description && (
-            <p className="text-sm text-text-secondary">{item.description}</p>
-          )}
-          {item.questions.map((question) => (
-            <fieldset key={question.id} className="space-y-2">
-              <legend className="mb-2 text-sm">{question.question}</legend>
-              {question.options?.map((option) => (
-                <label
-                  key={option.label}
-                  className="flex items-start gap-2 text-sm"
-                >
-                  <input
-                    type={
-                      question.type === "multi_choice" ? "checkbox" : "radio"
-                    }
-                    name={question.id}
-                    checked={
-                      answers[item.interactionId]?.[question.id]?.includes(
-                        option.label,
-                      ) || false
-                    }
-                    onChange={(event) =>
-                      setAnswers((current) => {
-                        const existing =
-                          current[item.interactionId]?.[question.id] || [];
-                        const next =
-                          question.type === "multi_choice"
-                            ? event.target.checked
-                              ? [...existing, option.label]
-                              : existing.filter(
-                                  (value) => value !== option.label,
-                                )
-                            : [option.label];
-                        return {
-                          ...current,
-                          [item.interactionId]: {
-                            ...current[item.interactionId],
-                            [question.id]: next,
-                          },
-                        };
-                      })
-                    }
-                  />
-                  <span>
-                    {option.label}
-                    {option.description && (
-                      <small className="block text-text-secondary">
-                        {option.description}
-                      </small>
-                    )}
-                  </span>
-                </label>
-              ))}
-              <textarea
-                aria-label={question.question}
-                className={remoteField}
-                rows={question.type === "long" ? 3 : 1}
-                placeholder={t("remote.customAnswer")}
-                value={(answers[item.interactionId]?.[question.id] || [])
-                  .filter(
-                    (value) =>
-                      !question.options?.some(
-                        (option) => option.label === value,
-                      ),
-                  )
-                  .join("\n")}
-                onChange={(event) => {
-                  const custom = event.target.value;
-                  setAnswers((current) => {
-                    const selected =
-                      question.type === "multi_choice"
-                        ? (current[item.interactionId]?.[question.id] || []).filter(
-                            (value) =>
-                              question.options?.some(
-                                (option) => option.label === value,
-                              ),
-                          )
-                        : [];
-                    return {
-                      ...current,
-                      [item.interactionId]: {
-                        ...current[item.interactionId],
-                        [question.id]: [
-                          ...new Set([...selected, ...(custom ? [custom] : [])]),
-                        ],
-                      },
-                    };
-                  });
-                }}
-              />
-            </fieldset>
-          ))}
-          <button className={remoteButton} type="submit">
-            {t("remote.submit")}
-          </button>
-        </form>
+      {interactions.map(item => (
+        <PhoneQuestion key={item.interactionId} item={item} onSubmit={async answers => {
+          const current = scope.current;
+          await client.rpc('interactions.respond', { input: {
+            interactionId: item.interactionId, resumeToken: item.resumeToken, answers,
+          } });
+          if (scope.current !== current || selectedConversation.current !== conversationId) return;
+          setInteractions(items => items.filter(pending => pending.interactionId !== item.interactionId));
+          refreshRef.current();
+        }}/>
       ))}
       {!messages.length && !timeline.length && !loading && (
         <div className={mobile ? "native-chat-empty" : "py-8 text-center text-sm leading-7 text-text-secondary"}>
@@ -1805,4 +1704,86 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       {mobile && <p className="native-chat-caption">{draftProject ? t('project.newConversationHint', { name: draftProject.name }) : mobile.caption}</p>}
     </main>
   );
+}
+
+function PhoneQuestion({ item, onSubmit }: {
+  item: Interaction;
+  onSubmit: (answers: Record<string, string[]>) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [selected, setSelected] = useState<Record<string, string[]>>({});
+  const [custom, setCustom] = useState<Record<string, string>>({});
+  const [skipped, setSkipped] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const sending = useRef(false);
+  const answers = Object.fromEntries(item.questions.flatMap<[string, string[]]>(q => {
+    if (skipped.has(q.id)) return [[q.id, []]];
+    const text = custom[q.id]?.trim();
+    const values = [...new Set([...(selected[q.id] ?? []), ...(text ? [text] : [])])];
+    return values.length ? [[q.id, values]] : [];
+  }));
+  const ready = Object.keys(answers).length > 0 &&
+    (item.required === false || item.questions.every(q => Object.hasOwn(answers, q.id)));
+  const skip = (id: string, yes: boolean) => setSkipped(previous => {
+    const next = new Set(previous);
+    if (yes) next.add(id); else next.delete(id);
+    return next;
+  });
+  return <form id={'attention-' + item.interactionId} className="min-w-0 shrink-0 space-y-3 rounded-2xl border border-border bg-surface-1 p-4 [overflow-wrap:anywhere]"
+    aria-busy={busy} onSubmit={async event => {
+      event.preventDefault();
+      if (!ready || sending.current) return;
+      sending.current = true;
+      setBusy(true);
+      setFailure('');
+      try {
+        await onSubmit(answers);
+      } catch (error) {
+        setFailure(error instanceof Error ? error.message : String(error));
+        sending.current = false;
+        setBusy(false);
+      }
+    }}>
+    <h2 className="font-medium">{item.title}</h2>
+    {item.description && <p className="text-sm text-text-secondary">{item.description}</p>}
+    {item.questions.map(q => {
+      const multi = q.type === 'multi_choice';
+      const checked = selected[q.id] ?? [];
+      const omitted = skipped.has(q.id);
+      return <fieldset key={q.id} disabled={busy} className="min-w-0 space-y-2">
+        <legend className="mb-2 max-w-full text-sm">{q.question}</legend>
+        {q.options?.map(option => <label key={option.label}
+          className="flex min-h-11 cursor-pointer touch-manipulation items-center gap-3 rounded-xl bg-surface-2 px-3 py-2 text-sm">
+          <input className="size-5 shrink-0" type={multi ? 'checkbox' : 'radio'} name={item.interactionId + '-' + q.id}
+            checked={!omitted && checked.includes(option.label)}
+            onChange={event => {
+              const next = !multi ? [option.label] : event.currentTarget.checked
+                ? [...checked, option.label] : checked.filter(value => value !== option.label);
+              skip(q.id, false);
+              if (!multi) setCustom(prev => ({ ...prev, [q.id]: '' }));
+              setSelected(prev => ({ ...prev, [q.id]: next }));
+            }}/>
+          <span className="min-w-0">{option.label}
+            {option.description && <small className="block text-text-secondary">{option.description}</small>}
+          </span>
+        </label>)}
+        <textarea aria-label={q.question} className={remoteField + ' block min-h-11 text-base'}
+          rows={q.type === 'long' ? 3 : 1} placeholder={t('remote.customAnswer')}
+          value={omitted ? '' : custom[q.id] ?? ''} onChange={event => {
+            const text = event.currentTarget.value;
+            skip(q.id, false);
+            if (!multi) setSelected(prev => ({ ...prev, [q.id]: [] }));
+            setCustom(prev => ({ ...prev, [q.id]: text }));
+          }}/>
+        {item.kind === 'user_input' && q.type !== 'confirm' &&
+          <button type="button" className="min-h-11 text-sm text-text-secondary" aria-pressed={omitted}
+            onClick={() => skip(q.id, !omitted)}>{t(omitted ? 'chat.questionSkipped' : 'chat.questionSkip')}</button>}
+      </fieldset>;
+    })}
+    {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
+    <button className={remoteButton + ' min-h-11 w-full touch-manipulation'} type="submit" disabled={!ready || busy}>
+      {busy && <Loader2 size={16} className="animate-spin"/>}{t('remote.submit')}
+    </button>
+  </form>;
 }

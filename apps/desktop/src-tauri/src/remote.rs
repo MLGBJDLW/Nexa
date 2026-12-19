@@ -872,8 +872,12 @@ impl RemoteHost for DesktopHost {
                 .await.map_err(|e| e.to_string()).and_then(value),
             RespondInteraction { input } => {
                 let input = serde_json::from_value(input).map_err(|e| e.to_string())?;
-                state.db_executor.write(move |db| db.submit_interaction_response(&input))
-                    .await.map_err(|e| e.to_string()).and_then(|result| value(result.value))
+                let request = state.db_executor.write(move |db| db.paired_question_continuation(&input))
+                    .await.map_err(|e| e.to_string())?.value;
+                value(commands::agent_chat_cmd(
+                    app.state(), app.state(), app.state(), app.state(), app.state(), app.state(),
+                    app.clone(), request,
+                ).await?)
             }
             Approvals => {
                 let approvals = app.state::<ApprovalState>();

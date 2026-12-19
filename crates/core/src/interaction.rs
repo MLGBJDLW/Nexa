@@ -1589,6 +1589,81 @@ impl Database {
         self.get_interaction_request(interaction_id)
     }
 
+    /// Prepare the same continuation as the desktop question tray. The answer is
+    /// consumed only by the transaction that also resumes its original turn.
+    pub fn prepare_phone_answer(
+        &self,
+        input: &SubmitInteractionResponse,
+    ) -> Result<(ConversationMessage, crate::conversation::AgentTaskRun), CoreError> {
+        let request = self.get_interaction_request(&input.interaction_id)?;
+        let id = &request.conversation_id;
+        self.require_remote_conversation(id)?;
+        if !bool::from(
+            request
+                .resume_token
+                .as_bytes()
+                .ct_eq(input.resume_token.as_bytes()),
+        ) || request.kind != InteractionKind::UserInput
+            || self.get_conversation(id)?.archived_at.is_some()
+        {
+            return Err(CoreError::InvalidInput(
+                "This question is unavailable or stale.".into(),
+            ));
+        }
+        let run = self
+            .get_agent_task_run_by_turn(&request.turn_id)?
+            .filter(|run| run.conversation_id == *id && run.status == "awaiting_user_input")
+            .ok_or_else(|| {
+                CoreError::InvalidInput("The task is not waiting for an answer.".into())
+            })?;
+        if self.remote_latest_run(id)?.as_deref() != Some(&run.id) {
+            return Err(CoreError::InvalidInput(
+                "A newer turn replaced this question.".into(),
+            ));
+        }
+        let answers = validate_answers(&request, &input.answers)?;
+        let mut lines = Vec::new();
+        let mut items = Vec::new();
+        for q in &request.questions {
+            let Some(values) = answers.get(&q.id) else {
+                continue;
+            };
+            let answer = if values.is_empty() {
+                "(skipped)".to_owned()
+            } else {
+                values.join(", ")
+            };
+            lines.push(format!("{}\n{answer}", q.question));
+            items.push(serde_json::json!({"id":q.id, "question":q.question, "answers":values}));
+        }
+        if lines.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "Enter an answer before continuing.".into(),
+            ));
+        }
+        if request.status == InteractionStatus::Pending {
+            self.mark_interaction_presented(&request.interaction_id)?;
+        }
+        let message = ConversationMessage {
+            id: Uuid::new_v4().to_string(),
+            conversation_id: request.conversation_id,
+            role: Role::User,
+            content: lines.join("\n\n"),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+            artifacts: Some(serde_json::json!({
+                "kind":"questionResponse", "version":2, "interactionId":request.interaction_id,
+                "requestCallId":request.tool_call_id, "answers":items
+            })),
+            token_count: 0,
+            created_at: Utc::now().to_rfc3339(),
+            sort_order: 0,
+            thinking: None,
+            image_attachments: None,
+        };
+        Ok((message, run))
+    }
+
     pub fn submit_interaction_response(
         &self,
         input: &SubmitInteractionResponse,
@@ -2218,37 +2293,20 @@ mod tests {
             supplement.artifacts.as_ref().unwrap()["kind"],
             "interactionSupplement"
         );
-        fixture
-            .db
-            .mark_interaction_presented(&created.request.interaction_id)
-            .unwrap();
-        let mut answers = InteractionAnswers::new();
-        answers.insert("scope".into(), vec!["Repo".into()]);
-        let input = SubmitInteractionResponse {
+        let mut input = SubmitInteractionResponse {
             interaction_id: created.request.interaction_id.clone(),
-            resume_token: created.request.resume_token,
-            answers,
+            resume_token: "invalid".into(),
+            answers: InteractionAnswers::from([("scope".into(), vec!["Repo".into()])]),
         };
-        let response_message = ConversationMessage {
-            id: Uuid::new_v4().to_string(),
-            conversation_id: fixture.conversation_id.clone(),
-            role: Role::User,
-            content: "Which scope?\nRepo".into(),
-            tool_call_id: None,
-            tool_calls: Vec::new(),
-            artifacts: Some(serde_json::json!({
-                "kind": "questionResponse",
-                "version": 2,
-                "interactionId": created.request.interaction_id,
-                "requestCallId": "call-resume",
-                "answers": [{ "id": "scope", "question": "Which scope?", "answers": ["Repo"] }],
-            })),
-            token_count: 4,
-            created_at: String::new(),
-            sort_order: 0,
-            thinking: None,
-            image_attachments: None,
-        };
+        assert!(fixture.db.prepare_phone_answer(&input).is_err());
+        input.resume_token = created.request.resume_token;
+        let (response_message, run) = fixture.db.prepare_phone_answer(&input).unwrap();
+        assert_eq!(run.id, original_run.id);
+        assert!(response_message.content.contains("Repo"));
+        assert_eq!(
+            response_message.artifacts.as_ref().unwrap()["requestCallId"],
+            "call-resume"
+        );
         let launch = fixture
             .db
             .resume_agent_turn_with_interaction_response(
