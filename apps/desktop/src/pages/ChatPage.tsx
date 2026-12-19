@@ -1054,7 +1054,7 @@ export function ChatPage() {
     return () => window.removeEventListener('keydown', handler);
   }, [handleToggleBrowser]);
 
-  const [savedAgentConfigs, setSavedAgentConfigs] = useState<AgentConfig[]>([]);
+  const savedAgentConfigs = chat.savedAgentConfigs;
   const modelPickerRoute = JSON.stringify(chat.activeId ? [chat.activeId] : [null, location.key, initialProjectId]);
   const currentModelRoute = useRef(modelPickerRoute);
   currentModelRoute.current = modelPickerRoute;
@@ -1066,17 +1066,8 @@ export function ChatPage() {
   const agentConfigs = rememberedModels?.route === modelPickerRoute && rememberedModels.connections === savedAgentConfigs
     ? rememberedModels.configs : savedAgentConfigs;
   useEffect(() => {
-    let active = true;
-    let generation = 0;
-    const refresh = async () => {
-      const request = ++generation;
-      try { const configs = await api.listAgentConfigs(); if (active && request === generation) setSavedAgentConfigs(configs); }
-      catch { /* Keep the last confirmed model list during a transient read failure. */ }
-    };
-    void refresh();
-    const stop = api.onAgentConfigsChanged(() => void refresh());
-    return () => { active = false; stop(); };
-  }, []);
+    setRememberedModels(current => current?.route === modelPickerRoute && current.connections === savedAgentConfigs ? current : null);
+  }, [modelPickerRoute, savedAgentConfigs]);
   const selectedAgentConfig = chat.agentConfig;
   const manualCompactionAvailable = !selectedAgentConfig || !findProviderPreset(selectedAgentConfig)?.runtime;
   const selectedPersona = personas.find((persona) => persona.id === activePersonaId);

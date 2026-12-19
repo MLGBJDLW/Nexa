@@ -220,6 +220,7 @@ test.beforeEach(async ({ page }) => {
           return models;
         }
         case 'list_agent_configs_cmd':
+          (window as any).__configReads = ((window as any).__configReads ?? 0) + 1;
           if (localStorage.getItem('e2e-ollama')) return [...configs.map(clone), {
             ...configs[0], id: 'cfg-ollama', isDefault: false, provider: 'ollama', name: 'Local Ollama',
             baseUrl: 'http://127.0.0.1:11434', model: 'local-first',
@@ -410,7 +411,9 @@ test('another window cannot change the current conversation model after a backgr
   await page.goto('/chat/conv-model-switch');
   const model = page.getByTestId('agent-model-picker-trigger');
   await expect(model).toContainText('tiny-context');
+  expect(await page.evaluate(() => (window as any).__configReads)).toBe(1);
   await page.evaluate(() => (window as any).__changeModelInOtherWindow());
+  await expect.poll(() => page.evaluate(() => (window as any).__configReads)).toBe(2);
   await expect(model).toContainText('tiny-context');
   await page.getByTestId('chat-input-textarea').fill('Continue this conversation with its selected model.');
   await page.getByTestId('chat-send').click();

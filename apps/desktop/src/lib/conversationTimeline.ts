@@ -38,6 +38,11 @@ interface TimelinePort {
   protectedIds(): string[];
 }
 
+interface TimelineReads {
+  tail?: symbol;
+  details: Map<string, Promise<void>>;
+}
+
 type Update<T> = T | ((previous: T) => T);
 type TimelineMutation = { messages?: Update<ConversationMessage[]>; turns?: Update<ConversationTurn[]>; taskRuns?: Update<AgentTaskRun[]> };
 const EMPTY: TimelineSnapshot = { messages: [], turns: [], taskRuns: [], entries: [], oldestCursor: null, newestCursor: null, hasMoreBefore: false, hasMoreAfter: false, loadingOlder: false };
@@ -51,9 +56,7 @@ const apply = <T,>(previous: T, update: Update<T> | undefined): T => update === 
  * It never changes the durable conversation or the running agent's context. */
 export class ConversationTimeline {
   private readonly snapshots = new Map<string, TimelineSnapshot>();
-  private readonly generations = new Map<string, number>();
-  private readonly tailRequests = new Map<string, symbol>();
-  private readonly detailRequests = new Map<string, Promise<void>>();
+  private readonly reads = new Map<string, TimelineReads>();
   private readonly sizes = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
   private detailCommit = 0;
@@ -62,6 +65,17 @@ export class ConversationTimeline {
 
   get = (conversationId?: string | null): TimelineSnapshot => conversationId ? this.snapshots.get(conversationId) ?? EMPTY : EMPTY;
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
+
+  // Object identity fences late responses even when the same conversation
+  // reopens. No generation counters need to outlive evicted histories.
+  private readsFor(id: string): TimelineReads {
+    let reads = this.reads.get(id);
+    if (!reads) {
+      reads = { details: new Map() };
+      this.reads.set(id, reads);
+    }
+    return reads;
+  }
 
   mutate(conversationId: string, mutation: TimelineMutation): void {
     const previous = this.get(conversationId);
@@ -75,8 +89,7 @@ export class ConversationTimeline {
   }
 
   fence(conversationId: string): void {
-    this.generations.set(conversationId, this.generation(conversationId) + 1);
-    this.tailRequests.delete(conversationId);
+    this.reads.delete(conversationId);
     const previous = this.snapshots.get(conversationId);
     if (previous && (previous.loadingOlder || previous.entries.some(entry => entry.detailsLoading))) {
       // Abandoned requests cannot run their generation-guarded cleanup. The
@@ -90,64 +103,84 @@ export class ConversationTimeline {
     }
   }
 
+  private discard(id: string): boolean {
+    this.reads.delete(id);
+    this.sizes.delete(id);
+    return this.snapshots.delete(id);
+  }
+
   clear(conversationId: string): void {
-    this.generations.set(conversationId, this.generation(conversationId) + 1);
-    this.tailRequests.delete(conversationId);
-    this.snapshots.delete(conversationId);
-    this.sizes.delete(conversationId);
+    if (this.discard(conversationId)) this.notify();
+  }
+
+  clearMany(ids: Iterable<string>): void {
+    let changed = false;
+    for (const id of ids) if (this.discard(id)) changed = true;
+    if (changed) this.notify();
+  }
+
+  clearAll(): void {
+    this.reads.clear();
+    this.sizes.clear();
+    if (!this.snapshots.size) return;
+    this.snapshots.clear();
     this.notify();
   }
 
-  clearAll(): void { for (const id of new Set([...this.snapshots.keys(), ...this.generations.keys()])) this.clear(id); }
-
   async openTail(conversationId: string, anchorMessageId?: string | null): Promise<ConversationTimelinePage | null> {
     this.fence(conversationId);
-    const generation = this.generation(conversationId);
-    return this.readAndMergePage(conversationId, { anchorMessageId }, 'replace', () => this.generation(conversationId) === generation);
+    const owner = this.readsFor(conversationId);
+    const current = () => this.reads.get(conversationId) === owner;
+    try {
+      return await this.readAndMergePage(conversationId, { anchorMessageId }, 'replace', current);
+    } finally {
+      if (current() && !this.snapshots.has(conversationId)) this.reads.delete(conversationId);
+    }
   }
 
   async refreshTail(conversationId: string): Promise<ConversationTimelinePage | null> {
     const previous = this.get(conversationId);
     if (!previous.newestCursor || previous.hasMoreAfter) return this.openTail(conversationId);
-    const generation = this.generation(conversationId);
+    const owner = this.readsFor(conversationId);
     const token = Symbol();
-    this.tailRequests.set(conversationId, token);
+    owner.tail = token;
     try {
-      const page = await this.readAndMergePage(conversationId, { after: previous.newestCursor }, 'suffix', () => this.generation(conversationId) === generation && this.tailRequests.get(conversationId) === token);
+      const current = () => this.reads.get(conversationId) === owner && owner.tail === token;
+      const page = await this.readAndMergePage(conversationId, { after: previous.newestCursor }, 'suffix', current);
       if (!page) return null;
       // Retry/compaction may have retired the old cursor. Re-open a bounded tail,
       // never fall back to fetching all messages from the old endpoint.
-      if (!page.range) return this.openTail(conversationId);
+      if (!page.range) return current() ? this.openTail(conversationId) : null;
       return page;
     } finally {
-      if (this.tailRequests.get(conversationId) === token) this.tailRequests.delete(conversationId);
+      if (owner.tail === token) owner.tail = undefined;
     }
   }
 
   async loadBefore(conversationId: string): Promise<void> {
     const previous = this.get(conversationId);
     if (!previous.oldestCursor || !previous.hasMoreBefore || previous.loadingOlder) return;
-    const generation = this.generation(conversationId);
+    const owner = this.readsFor(conversationId);
+    const current = () => this.reads.get(conversationId) === owner;
     this.put(conversationId, { ...previous, loadingOlder: true }, false);
     try {
-      await this.readAndMergePage(conversationId, { before: previous.oldestCursor }, 'older', () => this.generation(conversationId) === generation);
+      await this.readAndMergePage(conversationId, { before: previous.oldestCursor }, 'older', current);
     } finally {
-      if (this.generation(conversationId) === generation) this.put(conversationId, { ...this.get(conversationId), loadingOlder: false }, false);
+      if (current() && this.get(conversationId).loadingOlder) this.put(conversationId, { ...this.get(conversationId), loadingOlder: false }, false);
     }
   }
 
   loadDetails(conversationId: string, anchorId: string): Promise<void> {
-    const generation = this.generation(conversationId);
-    const requestKey = `${conversationId}:${anchorId}:${generation}`;
-    const existing = this.detailRequests.get(requestKey);
-    if (existing) return existing;
     const entry = this.get(conversationId).entries.find(entry => entry.anchor.messageId === anchorId);
     if (!entry || entry.detailsLoaded) return Promise.resolve();
+    const owner = this.readsFor(conversationId);
+    const existing = owner.details.get(anchorId);
+    if (existing) return existing;
     this.updateEntry(conversationId, anchorId, { detailsLoading: true, detailError: null });
     const request = this.port.details(conversationId, anchorId).then(details => {
       const current = this.get(conversationId);
       const latest = current.entries.find(entry => entry.anchor.messageId === anchorId);
-      if (this.generation(conversationId) !== generation || !latest) return;
+      if (this.reads.get(conversationId) !== owner || !latest) return;
       // A completion can supersede the detail request. Keep the fresh summary
       // and let an explicit retry read that version, rather than restore old data.
       if (latest.detailRevision !== entry.detailRevision && latest.detailRevision !== details.detailRevision) return;
@@ -158,16 +191,16 @@ export class ConversationTimeline {
         entries: current.entries.map(item => item.anchor.messageId === anchorId ? { ...item, detailRevision: details.detailRevision, detailsLoaded: true, detailsLoading: false, detailError: null, detailRange: details.range, detailsCommittedAt: ++this.detailCommit } : item),
       });
     }).catch(error => {
-      if (this.generation(conversationId) === generation) this.updateEntry(conversationId, anchorId, { detailError: String(error) });
+      if (this.reads.get(conversationId) === owner) this.updateEntry(conversationId, anchorId, { detailError: String(error), detailsLoading: false });
     }).finally(() => {
-      if (this.detailRequests.get(requestKey) === request) this.detailRequests.delete(requestKey);
-      if (this.generation(conversationId) === generation) this.updateEntry(conversationId, anchorId, { detailsLoading: false });
+      owner.details.delete(anchorId);
+      if (this.reads.get(conversationId) === owner && this.get(conversationId).entries.some(item => item.anchor.messageId === anchorId && item.detailsLoading)) {
+        this.updateEntry(conversationId, anchorId, { detailsLoading: false });
+      }
     });
-    this.detailRequests.set(requestKey, request);
+    owner.details.set(anchorId, request);
     return request;
   }
-
-  private generation(id: string): number { return this.generations.get(id) ?? 0; }
 
   private async readAndMergePage(id: string, request: TimelinePageRequest, mode: 'replace' | 'older' | 'suffix', isCurrent: () => boolean): Promise<ConversationTimelinePage | null> {
     const startedAt = this.detailCommit;
@@ -211,7 +244,7 @@ export class ConversationTimeline {
       newestCursor: mode === 'older' ? previous.newestCursor : page.newestCursor,
       hasMoreBefore: mode === 'suffix' ? previous.hasMoreBefore : page.hasMoreBefore,
       hasMoreAfter: mode === 'older' ? previous.hasMoreAfter : page.hasMoreAfter,
-      loadingOlder: previous.loadingOlder,
+      loadingOlder: mode === 'older' ? false : previous.loadingOlder,
     });
   }
 
@@ -254,9 +287,7 @@ export class ConversationTimeline {
       if (this.snapshots.size <= 8 && bytes <= 96*1024*1024) break;
       if (protectedIds.has(candidate)) continue;
       bytes -= this.sizes.get(candidate) ?? 0;
-      this.snapshots.delete(candidate);
-      this.sizes.delete(candidate);
-      this.generations.set(candidate, this.generation(candidate)+1);
+      this.discard(candidate);
     }
     this.notify();
   }

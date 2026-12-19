@@ -344,6 +344,7 @@ export interface UseChatSessionReturn {
   loadingMsgs: boolean;
   loadingConfig: boolean;
   agentConfig: AgentConfig | null;
+  savedAgentConfigs: AgentConfig[];
   contextWindow: number;
   runtimeProfile: RuntimeProfile | null;
   lastUsage: UsageTotal | null;
@@ -481,11 +482,13 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   const knownStreamConversationsRef = useRef<Set<string>>(new Set());
   const conversationHydrationGenerationRef = useRef(0);
   const completionHydrationGenerationRef = useRef(0);
+  const completionOnOpen = useRef<{ id: string; result: Promise<void> } | null>(null);
+  const listRevision = useRef(0);
   // Suppress only the pre-compaction sample. A later runtime usage event is
   // authoritative even when a suspended run resumes without a composer send.
   const suppressedLiveUsageRef = useRef<Map<string, UsageTotal | null>>(new Map());
   const autoTitleInFlightRef = useRef<Set<string>>(new Set());
-  const systemPromptCacheRef = useRef<Record<string, string>>({});
+  const systemPromptCacheRef = useRef(new Map<string, string>());
   const activeAgentConfigRef = useRef<AgentConfig | null>(null);
   const conversationsRef = useRef(conversations);
   conversationsRef.current = conversations;
@@ -516,7 +519,9 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         conversationHydrationGenerationRef.current += 1;
         completionHydrationGenerationRef.current += 1;
         timeline.clearAll();
-      modelWrites.current.clear();
+        modelWrites.current.clear();
+        suppressedLiveUsageRef.current.clear();
+        systemPromptCacheRef.current.clear();
         const conversationId = activeIdRef.current;
         if (conversationId) void timeline.openTail(conversationId).catch(() => {});
       }),
@@ -573,15 +578,18 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
 
   /* ── Load conversations ─────────────────────────────────────────── */
   const loadConversations = useCallback(async () => {
+    const request = ++listRevision.current;
     try {
       const revision = modelWriteRevision.current;
-      const list = (await api.listConversations()).map(row => withLatestModel(row, revision));
+      const rows = await api.listConversations();
+      if (request !== listRevision.current) return;
+      const list = rows.map(row => withLatestModel(row, revision));
       list.sort((a, b) => appTimeMs(b.updatedAt) - appTimeMs(a.updatedAt));
       setConversations(list);
     } catch (e) {
-      toast.error(formatUserError(t('chat.loadError'), e));
+      if (request === listRevision.current) toast.error(formatUserError(t('chat.loadError'), e));
     } finally {
-      setLoadingConvos(false);
+      if (request === listRevision.current) setLoadingConvos(false);
     }
   }, [t, withLatestModel]);
 
@@ -598,20 +606,34 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     setConversations(current => current.map(conversation => conversation.id === activeId ? { ...conversation, ...updated } : conversation));
   }, [activeId]);
 
-  useEffect(() => { void loadConversations(); }, [loadConversations]);
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => { if (active) void loadConversations(); });
+    return () => { active = false; listRevision.current++; };
+  }, [loadConversations]);
 
   useEffect(() => {
     let active = true;
-    let generation = 0;
+    let reading = false;
+    let dirty = false;
     const refresh = async () => {
-      const request = ++generation;
+      if (!active) return;
+      if (reading) { dirty = true; return; }
+      reading = true;
       try {
-        const next = await api.listAgentConfigs();
-        if (active && request === generation) setConfigs(next);
-      } catch { /* Keep confirmed credentials during a transient read failure. */ }
-      finally { if (active && request === generation) setLoadingConfig(false); }
+        do {
+          dirty = false;
+          try {
+            const next = await api.listAgentConfigs();
+            if (active && !dirty) setConfigs(next);
+          } catch { /* Keep confirmed credentials during a transient read failure. */ }
+        } while (active && dirty);
+      } finally {
+        reading = false;
+        if (active) setLoadingConfig(false);
+      }
     };
-    void refresh();
+    queueMicrotask(() => { if (!reading) void refresh(); });
     const stop = api.onAgentConfigsChanged(() => void refresh());
     return () => { active = false; stop(); };
   }, []);
@@ -627,6 +649,24 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
 
   useEffect(() => { setDraftConfig(null); }, [activeId, initialProjectId, draftRouteKey]);
 
+  const applyConversationRead = useCallback((conv: Conversation, usage: UsageSnapshot | null) => {
+    if (activeIdRef.current === conv.id) {
+      setOpenedConversation(conv);
+      setUsageSnapshot(usage);
+      setCustomSystemPrompt(conv.systemPrompt ?? '');
+    }
+    setConversations(current => {
+      if (conv.archivedAt) return current.filter(item => item.id !== conv.id);
+      const index = current.findIndex(item => item.id === conv.id);
+      if (index < 0) return [conv, ...current];
+      const next = current.slice();
+      next[index] = { ...current[index], ...conv };
+      return next;
+    });
+    if (conv.systemPrompt) systemPromptCacheRef.current.set(conv.id, conv.systemPrompt);
+    else systemPromptCacheRef.current.delete(conv.id);
+  }, []);
+
   /* ── Load messages when conversation changes ────────────────────── */
   useEffect(() => {
     const generation = ++conversationHydrationGenerationRef.current;
@@ -641,7 +681,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     setOpenedConversation(
       conversationsRef.current.find((conversation) => conversation.id === activeId) ?? null,
     );
-    setCustomSystemPrompt(systemPromptCacheRef.current[activeId] ?? '');
+    setCustomSystemPrompt(systemPromptCacheRef.current.get(activeId) ?? '');
     setUsageSnapshot(null);
 
     const currentTimeline = timeline.get(activeId);
@@ -651,18 +691,18 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     }
     let cancelled = false;
     setLoadingMsgs(true);
-    void (async () => {
+    const opening = Promise.resolve().then(async () => {
+      if (cancelled || generation !== conversationHydrationGenerationRef.current) return;
       try {
         const revision = modelWriteRevision.current;
         const [page, durableUsage] = await Promise.all([
           timeline.openTail(activeId, externalAnchorMessageId),
-          api.getConversationUsageSnapshot(activeId),
+          api.getConversationUsageSnapshot(activeId).catch(() => null),
         ]);
         if (!page || cancelled || generation !== conversationHydrationGenerationRef.current) return;
         const conv = withLatestModel(page.conversation, revision);
         const agentTaskRuns = page.taskRuns;
-        setOpenedConversation(conv);
-        setUsageSnapshot(durableUsage);
+        applyConversationRead(conv, durableUsage);
         if (!streamHasVisiblePreview(activeId)) {
           void durableRunReconciler.reconcile({
             reason: 'hydration',
@@ -689,21 +729,6 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
             })
             .catch(() => undefined);
         }
-        setConversations((prev) => {
-          if (conv.archivedAt) {
-            return prev.filter((item) => item.id !== conv.id);
-          }
-          const existing = prev.find((item) => item.id === conv.id);
-          if (existing) {
-            return prev.map((item) => (item.id === conv.id ? { ...item, ...conv } : item));
-          }
-          return [conv, ...prev];
-        });
-        systemPromptCacheRef.current = {
-          ...systemPromptCacheRef.current,
-          [activeId]: conv.systemPrompt ?? '',
-        };
-        setCustomSystemPrompt(conv.systemPrompt ?? '');
       } catch {
         // A failed history read leaves the current conversation selection intact.
       } finally {
@@ -711,11 +736,17 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
           setLoadingMsgs(false);
         }
       }
-    })();
+    });
+    // A run may have finished while another conversation was open. Its first
+    // page and usage read already include the completion, including deep links.
+    if (!isStreaming && knownStreamConversationsRef.current.has(activeId)) {
+      completionOnOpen.current = { id: activeId, result: opening };
+    }
     return () => {
       cancelled = true;
+      if (completionOnOpen.current?.result === opening) completionOnOpen.current = null;
     };
-  }, [activeId, externalSystemPrompt, externalAnchorMessageId, timeline, withLatestModel]);
+  }, [activeId, externalSystemPrompt, externalAnchorMessageId, timeline, withLatestModel, applyConversationRead]);
 
   /* ── Reload messages when streaming completes ───────────────────── */
   useEffect(() => {
@@ -728,35 +759,15 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       : null;
     if (completedConversationId) {
       knownStreamConversationsRef.current.delete(completedConversationId);
-      // Re-fetch messages after agent is done.
+      const opening = completionOnOpen.current;
+      completionOnOpen.current = null;
       const revision = modelWriteRevision.current;
-      const refreshConversationPromise = Promise.all([
+      const refreshConversationPromise = opening?.id === completedConversationId ? opening.result : Promise.all([
         timeline.refreshTail(completedConversationId),
-        api.getConversationUsageSnapshot(completedConversationId),
+        api.getConversationUsageSnapshot(completedConversationId).catch(() => null),
       ]).then(([page, durableUsage]) => {
         if (page && !cancelled && generation === completionHydrationGenerationRef.current) {
-          const conv = withLatestModel(page.conversation, revision);
-          if (activeId === completedConversationId) {
-            setOpenedConversation(conv);
-            setUsageSnapshot(durableUsage);
-          }
-          setConversations((prev) => {
-            if (conv.archivedAt) {
-              return prev.filter((item) => item.id !== conv.id);
-            }
-            const existing = prev.find((item) => item.id === conv.id);
-            if (existing) {
-              return prev.map((item) => (item.id === conv.id ? { ...item, ...conv } : item));
-            }
-            return [conv, ...prev];
-          });
-          systemPromptCacheRef.current = {
-            ...systemPromptCacheRef.current,
-            [completedConversationId]: conv.systemPrompt ?? '',
-          };
-          if (activeId === completedConversationId) {
-            setCustomSystemPrompt(conv.systemPrompt ?? '');
-          }
+          applyConversationRead(withLatestModel(page.conversation, revision), durableUsage);
         }
       }).catch((e) => {
         console.error('Failed to refresh messages after streaming:', e);
@@ -810,7 +821,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       }
     }
     return () => { cancelled = true; };
-  }, [activeId, isStreaming, loadConversations, timeline, t, withLatestModel]);
+  }, [activeId, isStreaming, loadConversations, timeline, t, withLatestModel, applyConversationRead]);
 
   // Retire the live projection only after React has committed the durable
   // messages. Clearing it from the fetch callback can race the state commit
@@ -863,56 +874,60 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     lastUserMessageRef.current = null;
   }, []);
 
+  const clearDeleted = useCallback((ids: Set<string>) => {
+    listRevision.current++;
+    setLoadingConvos(false);
+    setConversations(previous => previous.filter(conv => !ids.has(conv.id)));
+    timeline.clearMany(ids);
+    for (const id of ids) {
+      modelWrites.current.delete(id);
+      knownStreamConversationsRef.current.delete(id);
+      suppressedLiveUsageRef.current.delete(id);
+      systemPromptCacheRef.current.delete(id);
+    }
+    if (activeIdRef.current && ids.has(activeIdRef.current)) {
+      setInternalConversationId(null);
+      setUsageSnapshot(null);
+      setDraftConfig(null);
+    }
+  }, [timeline]);
+
   const deleteConversation = useCallback(
     async (id: string) => {
       try {
         await api.deleteConversation(id);
-        setConversations((prev) => prev.filter((c) => c.id !== id));
-        timeline.clear(id);
-        modelWrites.current.delete(id);
-        delete systemPromptCacheRef.current[id];
-        if (activeId === id) {
-          setInternalConversationId(null);
-          setUsageSnapshot(null);
-          setDraftConfig(null);
-        }
+        clearDeleted(new Set([id]));
       } catch (e) {
         toast.error(formatUserError(t('chat.deleteError'), e));
       }
     },
-    [activeId, timeline, t],
+    [clearDeleted, t],
   );
 
   const deleteConversationsBatch = useCallback(
     async (ids: string[]) => {
       try {
         await api.deleteConversationsBatch(ids);
-        const idSet = new Set(ids);
-        setConversations((prev) => prev.filter((c) => !idSet.has(c.id)));
-        for (const id of ids) {
-          timeline.clear(id);
-          modelWrites.current.delete(id);
-          delete systemPromptCacheRef.current[id];
-        }
-        if (activeId && idSet.has(activeId)) {
-          setInternalConversationId(null);
-          setUsageSnapshot(null);
-          setDraftConfig(null);
-        }
+        clearDeleted(new Set(ids));
       } catch (e) {
         toast.error(formatUserError(t('chat.deleteError'), e));
       }
     },
-    [activeId, timeline, t],
+    [clearDeleted, t],
   );
 
   const deleteAllConversations = useCallback(async () => {
     try {
       await api.deleteAllConversations();
+      listRevision.current++;
+      setLoadingConvos(false);
       setConversations([]);
       setInternalConversationId(null);
       timeline.clearAll();
-      systemPromptCacheRef.current = {};
+      modelWrites.current.clear();
+      knownStreamConversationsRef.current.clear();
+      suppressedLiveUsageRef.current.clear();
+      systemPromptCacheRef.current.clear();
       setUsageSnapshot(null);
       setDraftConfig(null);
     } catch (e) {
@@ -937,10 +952,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   const setCustomSystemPromptForActiveConversation = useCallback((prompt: string) => {
     setCustomSystemPrompt(prompt);
     if (!activeId) return;
-    systemPromptCacheRef.current = {
-      ...systemPromptCacheRef.current,
-      [activeId]: prompt,
-    };
+    if (prompt) systemPromptCacheRef.current.set(activeId, prompt);
+    else systemPromptCacheRef.current.delete(activeId);
   }, [activeId]);
 
   const allocateConversation = useCallback(async (
@@ -1712,6 +1725,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     loadingMsgs,
     loadingConfig: loadingConfig || loadingConvos,
     agentConfig,
+    savedAgentConfigs: configs,
     contextWindow,
     generationMetrics,
     runtimeProfile,

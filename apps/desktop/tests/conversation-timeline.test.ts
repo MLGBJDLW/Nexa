@@ -191,6 +191,10 @@ async function main() {
   const clearing = new ConversationTimeline({ page: () => pendingPage.promise, details: async () => details(1), mergeLocalMessages: (_p,n) => n, protectedIds: () => [] });
   const opening = clearing.openTail('uncached'); clearing.clearAll(); pendingPage.resolve(page([1])); await opening;
   assert(clearing.get('uncached').messages.length === 0, 'delete-all fences an uncached in-flight first page');
+  const abandoned = clearing.openTail('uncached');
+  clearing.clearMany(['uncached']);
+  clearing.mutate('uncached', { messages: [message(2)] });
+  assert(await abandoned === null && clearing.get('uncached').messages[0].id === 'u2', 'reusing an ID cannot revive a discarded read');
   nextPage = page([3,4],5); await timeline.openTail('chat','a3');
   assert(JSON.stringify(requests[requests.length-1]) === JSON.stringify({ anchorMessageId: 'a3' }) && timeline.get('chat').hasMoreAfter, 'deep-link opens its bounded anchor page');
 
@@ -240,6 +244,11 @@ async function main() {
   const large = { ...message(1), content: 'a'.repeat(49 * 1024 * 1024) };
   cache.mutate('active', { messages: [large] });
   assert(cache.get('active').messages[0] === large && !cache.get('g').messages.length, 'a large active timeline evicts older unprotected timelines');
+  let clears = 0;
+  const unsubscribe = cache.subscribe(() => { clears++; });
+  cache.clearAll();
+  unsubscribe();
+  assert(clears === 1 && !cache.get('running').messages.length, 'clear-all publishes the empty cache once, including protected runs');
   await pageDetailRaces();
   console.log('conversation timeline contracts passed');
 }
