@@ -89,6 +89,11 @@ test('TTS model changes replace incompatible system voices and preserve private 
   const router = tts.TTS_PROVIDER_PRESETS.find(p => p.id === 'openrouter');
   const kokoro = tts.defaultTtsItem(router.models).id;
   assert.equal(tts.ttsVoiceForModel(router, kokoro), 'af_heart');
+  const voicesFor = model => router.voices.filter(voice => tts.ttsVoiceSupportsModel(voice, model)).map(voice => voice.id);
+  assert.ok(voicesFor('assemblyai/assemblyai-tts-1-1').includes('aai-hongbin'));
+  assert.ok(!voicesFor('assemblyai/assemblyai-tts-1').includes('aai-hongbin'));
+  assert.ok(voicesFor('deepgram/flux-tts').includes('flux-jiayi-en'));
+  assert.ok(!voicesFor('canopylabs/orpheus-3b-0.1-ft').includes('zoe'));
   const heygen = 'heygen/heygen-voice-1-turbo:free';
   assert.equal(router.voices.filter(v => tts.ttsVoiceSupportsModel(v, heygen)).length, 10);
   assert.deepEqual(tts.ttsOutputFormats(router, heygen), ['wav']);

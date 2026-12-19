@@ -231,13 +231,17 @@ async fn openrouter_speech_preserves_free_ids_and_returns_playable_audio() {
                 .to_ascii_lowercase()
                 .contains("authorization: bearer test"));
             assert_eq!(json["model"], model);
-            assert!(json.get("speed").is_none());
+            assert!(json.get("provider").is_none());
+            assert_eq!(
+                json.get("speed").is_some(),
+                model.starts_with("canopylabs/")
+            );
             if model.starts_with("fish-audio/") {
                 assert!(json.get("voice").is_none());
                 assert_eq!(json["response_format"], "mp3");
             } else if model.starts_with("canopylabs/") {
-                assert_eq!(json["voice"], "zoe");
-                assert_eq!(json["provider"], json!({"only":["together"]}));
+                assert_eq!(json["voice"], "tara");
+                assert_eq!(json["speed"], 1.25);
             } else {
                 assert_eq!(json["voice"], "nadine");
                 assert_eq!(json["response_format"], "pcm");
@@ -275,8 +279,8 @@ async fn openrouter_speech_preserves_free_ids_and_returns_playable_audio() {
         &config,
         "Hello",
         "canopylabs/orpheus-3b-0.1-ft",
-        "zoe",
-        1.0,
+        "tara",
+        1.25,
     )
     .await
     .unwrap();

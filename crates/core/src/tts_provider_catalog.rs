@@ -1,6 +1,6 @@
 //! Shared text-to-speech provider/model preset catalog and live voice discovery.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -77,8 +77,6 @@ pub struct TtsCatalogItem {
     pub voice_optional: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcm_sample_rate_hz: Option<u32>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub voice_providers: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -480,24 +478,25 @@ fn openrouter_catalog_voices(
     })?;
     let mut backends = Vec::new();
     for endpoint in endpoints {
-        let slug = endpoint["provider_slug"].as_str().ok_or_else(|| {
-            CoreError::Parse("OpenRouter speech directory lacks a provider slug.".into())
-        })?;
-        backends.push((slug, voice_values(endpoint)?));
+        if endpoint["provider_slug"].as_str().is_none_or(str::is_empty) {
+            return Err(CoreError::Parse(
+                "OpenRouter speech directory lacks a provider slug.".into(),
+            ));
+        }
+        backends.push(
+            voice_values(endpoint)?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<HashSet<_>>(),
+        );
     }
-    let curated = tts_catalog_model(config, model_id);
     let mut voices = Vec::new();
     for value in voice_values(model)? {
         let Some(id) = value.as_str().filter(|id| !id.trim().is_empty()) else {
             continue;
         };
-        // A voice available on just one backend needs the same provider pin as synthesis.
-        let pins = curated.and_then(|item| item.voice_providers.get(id));
-        let mut routed = backends
-            .iter()
-            .filter(|(slug, _)| pins.is_none_or(|pins| pins.iter().any(|pin| pin == slug)))
-            .peekable();
-        if routed.peek().is_some() && routed.all(|(_, ids)| ids.contains(value)) {
+        // The gateway can choose any serving backend for this model.
+        if !backends.is_empty() && backends.iter().all(|ids| ids.contains(id)) {
             voices.push(TtsVoiceCatalogEntry {
                 id: id.into(),
                 name: id.into(),
@@ -1040,7 +1039,7 @@ mod tests {
                 .iter()
                 .map(|v| v.id.as_str())
                 .collect::<Vec<_>>(),
-            ["zoe", "new-shared"]
+            ["new-shared"]
         );
         catalog["data"][1]["endpoints"] = json!([]);
         assert!(openrouter_catalog_voices(&catalog, &config)

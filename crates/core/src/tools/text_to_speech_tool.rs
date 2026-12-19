@@ -286,9 +286,6 @@ async fn synthesize_openai(
     if !voice.is_empty() || !router.is_some_and(|item| item.voice_optional) {
         body["voice"] = json!(voice);
     }
-    if let Some(providers) = router.and_then(|item| item.voice_providers.get(voice)) {
-        body["provider"] = json!({ "only": providers });
-    }
     if !router.is_some_and(|item| item.speed_range == Some([1.0, 1.0])) {
         body["speed"] = json!(speed);
     }
