@@ -546,14 +546,30 @@ fn best_graph_chunk_for_document(
 ) -> Result<Option<(String, f64)>, CoreError> {
     let conn = db.conn();
     let mut stmt = conn.prepare_cached(
-        "SELECT id, content, metadata_json, chunk_index
-         FROM chunks
-         WHERE document_id = ?1
-         ORDER BY chunk_index
-         LIMIT 16",
+        "WITH matching AS (
+             SELECT c.chunk_index FROM fts_chunks JOIN chunks c ON c.rowid=fts_chunks.rowid
+             WHERE c.document_id=?1 AND fts_chunks MATCH ?2 ORDER BY rank LIMIT 12
+         )
+         SELECT id, content, metadata_json, chunk_index FROM chunks
+         WHERE document_id=?1 AND (chunk_index < 2 OR chunk_index IN (
+             SELECT matching.chunk_index + delta FROM matching CROSS JOIN
+             (SELECT 0 AS delta UNION ALL SELECT 1 UNION ALL SELECT -1)
+         )) ORDER BY chunk_index",
     )?;
+    let terms = plan
+        .query_terms
+        .iter()
+        .chain(&doc.matched_entities)
+        .filter(|term| term.chars().any(char::is_alphanumeric))
+        .take(24)
+        .map(|term| crate::lexical::query(term))
+        .filter(|term| !term.is_empty())
+        .collect::<Vec<_>>();
+    if terms.is_empty() {
+        return Ok(None);
+    }
     let rows = stmt
-        .query_map(params![&doc.document_id], |row| {
+        .query_map(params![&doc.document_id, terms.join(" OR ")], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -566,15 +582,7 @@ fn best_graph_chunk_for_document(
     let mut best: Option<(String, f64, i64)> = None;
     for (chunk_id, content, metadata_json, chunk_index) in rows {
         let heading = parse_heading_path(&metadata_json).join(" ");
-        let haystack = format!(
-            "{} {} {} {} {}",
-            doc.title,
-            doc.path,
-            heading,
-            doc.matched_entities.join(" "),
-            content
-        )
-        .to_lowercase();
+        let haystack = format!("{heading} {content}").to_lowercase();
         let score = score_graph_chunk(&haystack, &plan.query_terms, &doc.matched_entities);
         match &best {
             Some((_, best_score, best_index))
