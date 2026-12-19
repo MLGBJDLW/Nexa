@@ -244,6 +244,68 @@ pub(crate) struct ConsumedInteractionResponse {
 const REQUEST_COLUMNS: &str =
     "id, conversation_id, turn_id, tool_call_id, kind, title, description, questions_json, required, status, risk_priority, queue_sequence, created_at, updated_at, expires_at, resume_token";
 
+// Correlated with interaction_requests. A run can suspend several times. An
+// older answer is a retry candidate only if every newer question already
+// existed when that answer was submitted (a sibling in the same batch).
+// Event ids, unlike timestamps, order transitions within the same second.
+const RECOVERABLE_ANSWER: &str = "
+  interaction_requests.status IN ('submitted','acknowledged')
+  AND interaction_requests.id = (
+    SELECT sibling.id FROM interaction_requests sibling
+    JOIN interaction_responses answer ON answer.interaction_id=sibling.id
+    JOIN messages message ON message.id=answer.response_message_id
+    WHERE sibling.conversation_id=interaction_requests.conversation_id
+      AND sibling.turn_id=interaction_requests.turn_id AND sibling.run_id=interaction_requests.run_id
+    ORDER BY message.sort_order DESC, answer.rowid DESC LIMIT 1
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM interaction_requests sibling
+    LEFT JOIN interaction_responses answer ON answer.interaction_id=sibling.id
+    WHERE sibling.conversation_id=interaction_requests.conversation_id
+      AND sibling.turn_id=interaction_requests.turn_id AND sibling.run_id=interaction_requests.run_id
+      AND sibling.id<>interaction_requests.id AND (
+        sibling.status IN ('pending','presented','partially_answered')
+        OR (sibling.status='submitted' AND answer.response_message_id IS NULL)
+        OR (sibling.queue_sequence>interaction_requests.queue_sequence AND NOT EXISTS (
+            SELECT 1 FROM interaction_events issued
+            JOIN interaction_events submitted ON submitted.id>issued.id
+            WHERE issued.interaction_id=sibling.id AND issued.from_status IS NULL
+              AND submitted.interaction_id=interaction_requests.id AND submitted.to_status='submitted'
+        ))
+      )
+  )";
+
+fn can_recover_answer(conn: &rusqlite::Connection, id: &str) -> Result<bool, CoreError> {
+    Ok(conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM interaction_requests WHERE id=?1 AND {RECOVERABLE_ANSWER})"),
+        [id], |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn question_unavailable(
+    conn: &rusqlite::Connection,
+    conversation_id: &str,
+    turn_id: &str,
+    run_id: &str,
+) -> Result<bool, CoreError> {
+    let failed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM interaction_requests
+          WHERE conversation_id=?1 AND turn_id=?2 AND run_id=?3 AND status IN ('failed','expired'))",
+        rusqlite::params![conversation_id, turn_id, run_id], |row| row.get(0),
+    )?;
+    if !failed || Database::agent_run_has_unresolved_interactions_on_connection(conn, run_id)? {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        &format!(
+            "SELECT NOT EXISTS(SELECT 1 FROM interaction_requests
+            WHERE conversation_id=?1 AND turn_id=?2 AND run_id=?3 AND {RECOVERABLE_ANSWER})"
+        ),
+        rusqlite::params![conversation_id, turn_id, run_id],
+        |row| row.get(0),
+    )?)
+}
+
 fn normalize_required_text(
     value: &str,
     field: &str,
@@ -846,6 +908,23 @@ impl Database {
         }
         let answers = validate_answers(&request, &input.answers)?;
         let answers_json = serde_json::to_string(&answers)?;
+        let (run_id, current_run_status) = tx.query_row(
+            "SELECT r.id, r.status FROM agent_task_runs r
+             JOIN interaction_requests i ON i.run_id=r.id
+             WHERE i.id=?1 AND r.conversation_id=i.conversation_id AND r.turn_id=i.turn_id",
+            [&input.interaction_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        // Both phone routes use the immutable interaction id as their launch
+        // key. The visible run may have changed since answer preparation.
+        if idempotency_key == input.interaction_id
+            && Self::remote_latest_run_on(&tx, &request.conversation_id)?.as_deref()
+                != Some(&run_id)
+        {
+            return Err(CoreError::InvalidInput(
+                "A newer turn replaced this question.".into(),
+            ));
+        }
         let existing_response = tx
             .query_row(
                 "SELECT id, answers_json, launch_idempotency_key, response_message_id
@@ -876,58 +955,14 @@ impl Database {
                         .to_string(),
                 ));
             }
-            let (run_id, mut run_status) = tx.query_row(
-                "SELECT i.run_id, r.status
-                 FROM interaction_requests i
-                 JOIN agent_task_runs r ON r.id = i.run_id
-                 WHERE i.id = ?1",
-                rusqlite::params![&input.interaction_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )?;
+            let mut run_status = current_run_status;
             let sort_order = tx.query_row(
                 "SELECT sort_order FROM messages WHERE id = ?1",
                 rusqlite::params![response_message_id],
                 |row| row.get::<_, i64>(0),
             )?;
-            let latest_response_message_id = tx
-                .query_row(
-                    "SELECT response.response_message_id
-                     FROM interaction_responses response
-                     JOIN interaction_requests sibling
-                       ON sibling.id = response.interaction_id
-                     JOIN messages message
-                       ON message.id = response.response_message_id
-                     WHERE sibling.run_id = ?1
-                       AND response.response_message_id IS NOT NULL
-                     ORDER BY message.sort_order DESC, response.rowid DESC
-                     LIMIT 1",
-                    rusqlite::params![&run_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            let active_siblings: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM interaction_requests
-                 WHERE run_id = ?1 AND id != ?2
-                   AND (
-                     status IN ('pending', 'presented', 'partially_answered')
-                     OR (
-                       status = 'submitted'
-                       AND EXISTS (
-                         SELECT 1 FROM interaction_responses response
-                         WHERE response.interaction_id = interaction_requests.id
-                           AND response.response_message_id IS NULL
-                       )
-                     )
-                   )",
-                rusqlite::params![&run_id, &input.interaction_id],
-                |row| row.get(0),
-            )?;
-            let recovering_interrupted_launch = matches!(
-                request.status,
-                InteractionStatus::Submitted | InteractionStatus::Acknowledged
-            ) && run_status == "awaiting_user_input"
-                && latest_response_message_id.as_deref() == Some(response_message_id.as_str())
-                && active_siblings == 0;
+            let recovering_interrupted_launch = run_status == "awaiting_user_input"
+                && can_recover_answer(&tx, &input.interaction_id)?;
             if recovering_interrupted_launch {
                 let turn_requeued = tx.execute(
                     "UPDATE conversation_turns
@@ -971,14 +1006,6 @@ impl Database {
             });
         }
 
-        let current_run_status: String = tx.query_row(
-            "SELECT r.status
-             FROM agent_task_runs r
-             JOIN interaction_requests i ON i.run_id = r.id
-             WHERE i.id = ?1",
-            rusqlite::params![&input.interaction_id],
-            |row| row.get(0),
-        )?;
         if current_run_status != "awaiting_user_input" {
             return Err(CoreError::InvalidInput(format!(
                 "Interaction {} cannot resume task from status {current_run_status}",
@@ -988,6 +1015,11 @@ impl Database {
 
         let (response_id, newly_consumed) =
             if let Some((response_id, persisted_answers, launch_key, None)) = existing_response {
+                if request.status != InteractionStatus::Submitted {
+                    return Err(CoreError::InvalidInput(
+                        "This answer is no longer active.".into(),
+                    ));
+                }
                 if persisted_answers != answers_json
                     || launch_key
                         .as_deref()
@@ -1043,29 +1075,7 @@ impl Database {
              WHERE id = ?1",
             rusqlite::params![&response_id, &idempotency_key, &message.id],
         )?;
-        let run_id: String = tx.query_row(
-            "SELECT run_id FROM interaction_requests WHERE id = ?1",
-            rusqlite::params![&input.interaction_id],
-            |row| row.get(0),
-        )?;
-        let active_siblings: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM interaction_requests
-             WHERE run_id = ?1 AND id != ?2
-               AND (
-                 status IN ('pending', 'presented', 'partially_answered')
-                 OR (
-                   status = 'submitted'
-                   AND EXISTS (
-                     SELECT 1 FROM interaction_responses response
-                     WHERE response.interaction_id = interaction_requests.id
-                       AND response.response_message_id IS NULL
-                   )
-                 )
-               )",
-            rusqlite::params![&run_id, &input.interaction_id],
-            |row| row.get(0),
-        )?;
-        if active_siblings > 0 {
+        if Self::agent_run_has_unresolved_interactions_on_connection(&tx, &run_id)? {
             tx.execute(
                 "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1",
                 rusqlite::params![&message.conversation_id],
@@ -1393,30 +1403,10 @@ impl Database {
                   )
                 )
                 OR (
-                  status IN ('submitted', 'acknowledged')
+                  {RECOVERABLE_ANSWER}
                   AND EXISTS (
                     SELECT 1 FROM agent_task_runs run
-                    WHERE run.id = interaction_requests.run_id
-                      AND run.status = 'awaiting_user_input'
-                      AND interaction_requests.id = (
-                        SELECT sibling.id FROM interaction_requests sibling
-                        JOIN interaction_responses response ON response.interaction_id = sibling.id
-                        JOIN messages message ON message.id = response.response_message_id
-                        WHERE sibling.run_id = run.id
-                        ORDER BY message.sort_order DESC, response.rowid DESC LIMIT 1
-                      )
-                      AND NOT EXISTS (
-                        SELECT 1 FROM interaction_requests sibling
-                        WHERE sibling.run_id = run.id AND sibling.id != interaction_requests.id
-                          AND (
-                            sibling.status IN ('pending', 'presented', 'partially_answered')
-                            OR (sibling.status = 'submitted' AND EXISTS (
-                              SELECT 1 FROM interaction_responses response
-                              WHERE response.interaction_id = sibling.id
-                                AND response.response_message_id IS NULL
-                            ))
-                          )
-                      )
+                    WHERE run.id=interaction_requests.run_id AND run.status='awaiting_user_input'
                   )
                 )
               )"
@@ -1734,6 +1724,18 @@ impl Database {
             return Err(CoreError::InvalidInput(
                 "A newer turn replaced this question.".into(),
             ));
+        }
+        if !request.status.is_active() {
+            let conn = self.conn();
+            let unlaunched = request.status == InteractionStatus::Submitted && conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM interaction_responses WHERE interaction_id=?1 AND response_message_id IS NULL)",
+                [&input.interaction_id], |row| row.get::<_, bool>(0),
+            )?;
+            if !unlaunched && !can_recover_answer(&conn, &input.interaction_id)? {
+                return Err(CoreError::InvalidInput(
+                    "This question is unavailable or stale.".into(),
+                ));
+            }
         }
         let answers = validate_answers(&request, &input.answers)?;
         let mut lines = Vec::new();
@@ -2587,6 +2589,32 @@ mod tests {
         let db = &fixture.db;
         let executor = crate::db_executor::DatabaseExecutor::new(db.clone(), 8).unwrap();
         let outboxes = AgentRunEventOutboxes::new(executor, std::sync::Arc::new(Delivery));
+        // The same turn can suspend repeatedly. An answer consumed before
+        // the new questions were issued cannot be used to bypass them.
+        let old = db
+            .create_interaction_request(&request_input(&fixture, "old"))
+            .unwrap()
+            .request;
+        db.suspend_agent_turn_for_interaction(&old.interaction_id)
+            .unwrap();
+        let input = SubmitInteractionResponse {
+            interaction_id: old.interaction_id,
+            resume_token: old.resume_token,
+            answers: InteractionAnswers::from([("scope".into(), vec!["App".into()])]),
+        };
+        let (answer, previous) = db.prepare_phone_answer(&input).unwrap();
+        db.resume_agent_turn_with_interaction_response(
+            &answer,
+            None,
+            None,
+            &input.interaction_id,
+            &input,
+        )
+        .unwrap();
+        db.mark_agent_task_run_started(&previous.id, "executing")
+            .unwrap();
+        db.acknowledge_submitted_interactions_for_run(&previous.id)
+            .unwrap();
         let first = db
             .create_interaction_request(&request_input(&fixture, "failed"))
             .unwrap()
@@ -2616,6 +2644,22 @@ mod tests {
                 [&second.interaction_id],
             )
             .unwrap();
+        assert!(db
+            .list_interaction_requests(None, false)
+            .unwrap()
+            .is_empty());
+        assert!(db.prepare_phone_answer(&input).is_err());
+        let retry = db
+            .resume_agent_turn_with_interaction_response(
+                &answer,
+                None,
+                None,
+                &input.interaction_id,
+                &input,
+            )
+            .unwrap();
+        assert!(retry.reused);
+        assert_eq!(retry.status, "awaiting_user_input");
         db.archive_conversation(&fixture.conversation_id).unwrap();
         outboxes
             .recover_after_restart_with_checkpoints()
@@ -2644,6 +2688,55 @@ mod tests {
             1
         );
         assert!(db.list_task_resume_checkpoints(&run.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn phone_answer_rechecks_current_run_and_unlaunched_response_inside_the_writer() {
+        for superseded in [true, false] {
+            let f = fixture();
+            let db = &f.db;
+            let q = db
+                .create_interaction_request(&request_input(&f, "delayed"))
+                .unwrap()
+                .request;
+            db.suspend_agent_turn_for_interaction(&q.interaction_id)
+                .unwrap();
+            let input = SubmitInteractionResponse {
+                interaction_id: q.interaction_id,
+                resume_token: q.resume_token,
+                answers: InteractionAnswers::from([("scope".into(), vec!["Repo".into()])]),
+            };
+            let (answer, original) = db.prepare_phone_answer(&input).unwrap();
+            if superseded {
+                let mut newer = answer.clone();
+                newer.id = "newer".into();
+                newer.artifacts = None;
+                newer.content = "Start over".into();
+                let launched = db
+                    .create_agent_turn_and_run(&newer, "New", None, None, "another")
+                    .unwrap();
+                db.finish_agent_task_run(&launched.run_id, "completed", None, None, None)
+                    .unwrap();
+            } else {
+                db.submit_interaction_response(&input).unwrap();
+                db.fail_interaction(&input.interaction_id).unwrap();
+            }
+            let count = db.get_messages(&f.conversation_id).unwrap().len();
+            assert!(db
+                .resume_agent_turn_with_interaction_response(
+                    &answer,
+                    None,
+                    None,
+                    &input.interaction_id,
+                    &input,
+                )
+                .is_err());
+            assert_eq!(
+                db.agent_task_run_status(&original.id).unwrap(),
+                "awaiting_user_input"
+            );
+            assert_eq!(db.get_messages(&f.conversation_id).unwrap().len(), count);
+        }
     }
 
     #[test]

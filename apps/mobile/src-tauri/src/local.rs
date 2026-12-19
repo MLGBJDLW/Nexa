@@ -487,7 +487,7 @@ impl LocalRuntime {
                 &message,
                 Some(&settings.provider_type),
                 Some(&settings.model),
-                &request_id,
+                &Database::phone_checkpoint_key(checkpoint),
                 checkpoint,
             )
         } else {

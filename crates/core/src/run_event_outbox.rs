@@ -556,24 +556,16 @@ fn build_startup_recovery_plan(database: &Database) -> Result<StartupRecoveryPla
     })
 }
 
-// Older phones could persist the suspension and lose its last question.
-// A submitted or acknowledged response can still be the durable retry owner,
-// so only an explicitly failed/expired set with no viable sibling is terminal.
 fn question_unavailable(
     connection: &rusqlite::Connection,
     run: &InterruptedRun,
 ) -> Result<bool, CoreError> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM interaction_requests
-            WHERE conversation_id=?1 AND turn_id=?2 AND run_id=?3
-            GROUP BY run_id
-            HAVING MAX(status IN ('failed','expired'))
-               AND MIN(status IN ('failed','expired','cancelled','superseded'))
-        )",
-        rusqlite::params![run.conversation_id, run.turn_id, run.run_id],
-        |row| row.get(0),
-    )?)
+    crate::interaction::question_unavailable(
+        connection,
+        &run.conversation_id,
+        &run.turn_id,
+        &run.run_id,
+    )
 }
 
 fn first_true_terminal(
