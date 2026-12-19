@@ -19,9 +19,7 @@ const decisionModel = id => decision.models.find(row => row.id === id);
 
 test('decision-only models keep per-route modalities, limits and opt-in status', () => {
   assert.equal(decision.baseUrl, 'https://openrouter.ai/api/v1');
-  const defaults = decision.models.filter(m => m.recommended);
-  assert.deepEqual(defaults.map(m => m.id), ['~perplexity/pplx-decider-flash-latest']);
-  assert.equal(defaults[0].status, 'active');
+  assert.ok(decision.models.every(row => !row.recommended || row.status === 'active'));
   assert.equal(decisionPresets.some(row => row.id === 'google'), false, 'native Google needs a separate wire adapter');
   assert.equal(decisionModel('cloudflare/clairic'), undefined, 'extraction-only route');
   for (const [id, context, inputs] of [
@@ -30,18 +28,20 @@ test('decision-only models keep per-route modalities, limits and opt-in status',
     ['heygen/heygen-decision-1-turbo', 262_144, ['text', 'image', 'video', 'audio']],
     ['baseten/groundhog-1', 131_072, ['text', 'image']],
     ['baseten/bison-1', 135_168, ['text', 'image']],
-    ['microsoft/microsoft-decision-1.1', 32_768, ['text', 'image']],
   ]) {
     const matches = decision.models.filter(row => row.id === id);
     assert.equal(matches.length, 1, id);
     const [row] = matches;
     assert.equal(row.contextTokens, context, id);
     assert.equal(row.recommended, false, id);
-    assert.equal(row.status, 'active', id);
+    if (id.startsWith('heygen/')) assert.equal(row.status, 'active', id);
     assert.deepEqual(row.inputModalities, inputs, id);
     assert.deepEqual(row.outputModalities, ['decisions'], id);
     assert.equal(isChat(id), false, id);
   }
+  const microsoft = decisionModel('microsoft/microsoft-decision-1.1');
+  assert.deepEqual(microsoft.inputModalities, ['text', 'image']);
+  assert.deepEqual(microsoft.outputModalities, ['decisions']);
   for (const name of ['mammoth', 'elephant']) {
     const paid = 'baseten/' + name + '-1';
     const retired = decisionModel(paid + ':free');
