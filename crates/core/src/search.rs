@@ -551,7 +551,9 @@ fn best_graph_chunk_for_document(
              WHERE c.document_id=?1 AND fts_chunks MATCH ?2 ORDER BY rank LIMIT 12
          )
          SELECT id, content, metadata_json, chunk_index FROM chunks
-         WHERE document_id=?1 AND (chunk_index < 2 OR chunk_index IN (
+         WHERE document_id=?1 AND (chunk_index IN (
+             SELECT chunk_index FROM chunks WHERE document_id=?1 ORDER BY chunk_index LIMIT 2
+         ) OR chunk_index IN (
              SELECT matching.chunk_index + delta FROM matching CROSS JOIN
              (SELECT 0 AS delta UNION ALL SELECT 1 UNION ALL SELECT -1)
          )) ORDER BY chunk_index",
