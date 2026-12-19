@@ -85,7 +85,7 @@ fn assignments(projection: &Projection, row: &str, update: bool, snapshots: bool
                 let retained_preview = if update && packed { format!("OLD.{preview_column}") } else { format!("{row}{preview_column}") };
                 format!("({column},{preview_column})=(WITH snapshot AS MATERIALIZED (SELECT CASE WHEN {unchanged} THEN NULL ELSE {safe} END AS json) SELECT CASE WHEN {unchanged} THEN {retained} ELSE {stored} END, CASE WHEN {unchanged} THEN {retained_preview} ELSE {preview_expression} END FROM snapshot)")
             } else {
-                let stored = if projection.name == "learned_success" {
+                let stored = if *column == "user_query" && projection.name == "learned_success" {
                     // Project before clipping so a sensitive value at the
                     // excerpt boundary cannot leak a partial match.
                     format!("substr({safe},1,{})", crate::learning::LEARNED_TEXT_MAX_CHARS)
@@ -306,7 +306,19 @@ pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreErr
         [serde_json::to_string(&super::PrivacyConfig::default())?],
     )?;
     for projection in PROJECTIONS {
-        install_projection(conn, projection)?;
+        // Preserve the original v148 installation and v168 bootstrap. Both
+        // upgrade paths replace this pair of triggers together in v186.
+        if projection.name == "learned_success" {
+            install_projection(
+                conn,
+                &Projection {
+                    fields: &[("response_summary", "text")],
+                    ..*projection
+                },
+            )?;
+        } else {
+            install_projection(conn, projection)?;
+        }
     }
     install_ledger_projection(conn)?;
     // Upgrade users whose policy is already enabled need the same backfill even
