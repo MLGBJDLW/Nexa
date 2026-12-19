@@ -155,6 +155,7 @@ const liveRouter = [
   { id: 'google/image-only', architecture: { output_modalities: ['image'] } },
   // These models have text metadata but require a voice session or produce a tool call only.
   { id: 'models/gemini-3.8-live-extended-thinking' },
+  { id: 'models/gemini-live-1' },
   { id: 'qwen-audio-3.1-live' },
   { id: 'qwen-audio-4.0-realtime-preview' },
   { id: 'qwen-audio-3.0-realtime-flash' },
@@ -409,7 +410,8 @@ for (const [provider, id, regions] of [
   assert.equal(helium.capabilities.reasoning.thinkingBudget.enabled, false);
   assert.deepEqual(helium.capabilities.reasoning.effortLevels, ['minimal', 'low', 'medium', 'high', 'xhigh']);
   assert.equal(helium.capabilities.reasoning.defaultEffort, undefined);
-  assert.ok(!models.some(model => ['google/gemini-helium:batch', '~google/gemini-helium-latest'].includes(model.id)));
+  assert.ok(!models.some(model => model.id === 'google/gemini-helium:batch'));
+  assert.equal(Boolean(models.find(model => model.id === '~google/gemini-helium-latest')), provider === 'openrouter');
 }
 assert.equal(orText('google/gemini-4-hydrogen').recommended, true);
 

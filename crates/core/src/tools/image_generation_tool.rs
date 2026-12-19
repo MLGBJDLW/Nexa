@@ -258,12 +258,16 @@ impl Tool for GenerateImageTool {
             let native_mask = runtime.provider == ImageProvider::OpenAi
                 && !openrouter
                 && is_gpt_image(&runtime.model);
+            let muse_edit = runtime.provider == ImageProvider::OpenAi
+                && is_meta_image_endpoint(&runtime.config)
+                && runtime.model == "muse-image-2.0";
             if !openrouter
+                && !muse_edit
                 && !native_mask
                 && runtime.provider != ImageProvider::Google
                 && runtime.provider != ImageProvider::Xai
             {
-                return Err(CoreError::InvalidInput("This image route does not support editing. Select a GPT Image, Gemini, xAI, or compatible OpenRouter image model in Settings.".into()));
+                return Err(CoreError::InvalidInput("This image route does not support editing. Select GPT Image, Muse Image 2, Gemini, xAI, or a compatible OpenRouter image model in Settings.".into()));
             }
             if !native_mask {
                 if let Some(guide) = args.input_guide.take() {
@@ -271,6 +275,11 @@ impl Tool for GenerateImageTool {
                     args.prompt = format!("{}\n\n{}", args.prompt, GUIDE_INSTRUCTION);
                 }
                 args.input_mask = None;
+            }
+            if muse_edit && args.input_references.len() > 10 {
+                return Err(CoreError::InvalidInput(
+                    "Muse Image 2 accepts at most ten input images.".into(),
+                ));
             }
         }
         let prompt_mode = args.effective_prompt_mode();
@@ -1699,6 +1708,10 @@ mod tests {
         assert_eq!(body["output_format"], "webp");
         assert!(body.get("background").is_none());
         assert!(body.get("quality").is_none());
+        let next = build_openai_images_body(&config, &args, "muse-image-2.0", "png");
+        assert_eq!(next["output_format"], "png");
+        assert_eq!(next["model"], "muse-image-2.0");
+        assert!(next.get("quality").is_none());
         args.background = Some("transparent".into());
         assert!(validate_image_options(
             &config,

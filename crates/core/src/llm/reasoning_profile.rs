@@ -75,6 +75,7 @@ pub enum ReasoningEffortMapping {
     DeepSeek,
     SiliconFlowDeepSeekFlash,
     ArkSeed,
+    ArkSeed22,
     ArkGlm,
     ArkDeepSeek,
     ArkGlm52,
@@ -246,6 +247,7 @@ impl ReasoningProfile {
         if matches!(
             self.effort_mapping,
             ReasoningEffortMapping::ArkSeed
+                | ReasoningEffortMapping::ArkSeed22
                 | ReasoningEffortMapping::ArkGlm52
                 | ReasoningEffortMapping::ArkDeepSeekV4
         ) && effort == Some(&ReasoningEffort::Minimal)
@@ -297,7 +299,7 @@ impl ReasoningProfile {
                 ReasoningEffort::Medium => ReasoningEffort::Medium,
                 _ => ReasoningEffort::High,
             },
-            ReasoningEffortMapping::ArkGlm => match effort {
+            ReasoningEffortMapping::ArkSeed22 | ReasoningEffortMapping::ArkGlm => match effort {
                 ReasoningEffort::None | ReasoningEffort::Minimal | ReasoningEffort::Low => {
                     ReasoningEffort::Low
                 }
@@ -945,10 +947,13 @@ pub fn resolve_reasoning_profile(
         return value;
     }
 
-    if is_minimax_public_endpoint(provider, base_url) && model.starts_with("minimax-m") {
+    if is_minimax_public_endpoint(provider, base_url)
+        && (model.starts_with("minimax-m") || model == "deepseek-flash")
+    {
         if matches!(
             model.as_str(),
-            "minimax-m4"
+            "deepseek-flash"
+                | "minimax-m4"
                 | "minimax-m4-highspeed"
                 | "minimax-m3.1-flash"
                 | "minimax-m3.1-flash-preview"
@@ -974,6 +979,12 @@ pub fn resolve_reasoning_profile(
             value.preserve_reasoning_history = true;
             value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;
             value.use_max_completion_tokens = true;
+            if model == "deepseek-flash" {
+                value.mode_control = ThinkingModeControl::ThinkingType;
+                value.default_enabled = Some(true);
+                value.default_effort = Some(ReasoningEffort::High);
+                value.omit_temperature_when_reasoning = true;
+            }
             // The API requires the separate reasoning_content field on tool turns.
             return value;
         }
@@ -998,7 +1009,9 @@ pub fn resolve_reasoning_profile(
     if is_doubao_public_endpoint(provider, base_url)
         && matches!(
             model.as_str(),
-            "doubao-seed-2-1-pro-260915"
+            "doubao-seed-2-2-turbo-261215"
+                | "coze-2-2-turbo-261215"
+                | "doubao-seed-2-1-pro-260915"
                 | "doubao-seed-2-1-pro-260628"
                 | "doubao-seed-2-1-lite-260915"
                 | "doubao-seed-2-1-turbo-260628"
@@ -1025,7 +1038,20 @@ pub fn resolve_reasoning_profile(
         value.preserve_reasoning_history = true;
         value.reasoning_history_encoding = ReasoningHistoryEncoding::ArkEncryptedContent;
         value.default_enabled = (model == "doubao-seed-2-1-turbo-260628").then_some(true);
-        if model == "doubao-seed-evolving" {
+        if matches!(
+            model.as_str(),
+            "doubao-seed-2-2-turbo-261215" | "coze-2-2-turbo-261215"
+        ) {
+            value.id = "ark-turbo22-thinking-v1".into();
+            value.effort_mapping = ReasoningEffortMapping::ArkSeed22;
+            value.accepted_efforts = vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::High,
+                ReasoningEffort::Max,
+            ];
+            value.default_enabled = Some(true);
+            value.use_max_completion_tokens = true;
+        } else if model == "doubao-seed-evolving" {
             if let Some((levels, default, _)) = catalog_reasoning_effort_policy(provider, &model) {
                 value.effort_mapping = ReasoningEffortMapping::Exact;
                 value.accepted_efforts = levels;
@@ -1073,6 +1099,8 @@ pub fn resolve_reasoning_profile(
                 | "deepseek-v4-1-flash-260910"
                 | "deepseek-v4-1-flash-261017"
                 | "deepseek-v4-1-flash-economy-261017"
+                | "deepseek-v4-1-flash-261214"
+                | "deepseek-v4-1-flash-economy-261214"
                 | "glm-5-2-260617"
                 | "deepseek-v4-pro-ga-260813"
                 | "deepseek-v4-flash-ga-260731"
@@ -1139,6 +1167,7 @@ pub fn resolve_reasoning_profile(
         value.default_enabled = Some(true);
         value.preserve_reasoning_history = true;
         value.omit_stop_when_reasoning = glm;
+        value.use_max_completion_tokens = model.starts_with("deepseek-v4-1-flash-");
         // These hosted models replay reasoning_content, not Seed ciphertext
         // and not the direct vendor's clear_thinking/preserve_thinking fields.
         return value;
@@ -1252,8 +1281,7 @@ pub fn resolve_reasoning_profile(
             (&accepted_efforts, default_effort),
             ReasoningBudgetField::None,
         );
-        // Meta documents `stop` as unsupported while Muse Spark reasons. The
-        // Contributor variants have their own accepted efforts in the catalog.
+        // Meta documents `stop` as unsupported while Muse Spark reasons.
         value.omit_stop_when_reasoning = true;
         return value;
     }
@@ -1373,7 +1401,10 @@ pub fn resolve_reasoning_profile(
         }
         if matches!(
             model.as_str(),
-            "moonshotai/kimi-k3" | "moonshotai/kimi-k3.1-pro"
+            "moonshotai/kimi-k3"
+                | "moonshotai/kimi-k3:tee"
+                | "~moonshotai/kimi-latest:tee"
+                | "moonshotai/kimi-k3.1-pro"
         ) {
             value.preserve_reasoning_history = true;
             value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;
@@ -1568,6 +1599,7 @@ pub fn resolve_reasoning_profile(
                     | "glm-5.2"
                     | "deepseek-v4.1-flash"
                     | "deepseek-v4.1-flash-1017"
+                    | "deepseek-v4.1-flash-1214"
                     | "deepseek-v4-pro"
                     | "deepseek-v4-pro-0813"
                     | "deepseek-v4-flash-0731"
@@ -1656,11 +1688,12 @@ pub fn resolve_reasoning_profile(
                     | "zhipu/glm-5.3-flashx"
                     | "stepfun/step-5-preview"
                     | "vanchin/deepseek-v4.1-flash"
+                    | "vanchin/deepseek-v4.1-flash-1214"
             ))
             || (qwen_payg
                 && matches!(
                     model.as_str(),
-                    "deepseek-v4.1-flash" | "deepseek-v4.1-flash-1017"
+                    "deepseek-v4.1-flash" | "deepseek-v4.1-flash-1017" | "deepseek-v4.1-flash-1214"
                 ))
         {
             let mandatory = model.starts_with("zhipu/");
@@ -1695,7 +1728,9 @@ pub fn resolve_reasoning_profile(
                         model.as_str(),
                         "deepseek-v4.1-flash"
                             | "deepseek-v4.1-flash-1017"
+                            | "deepseek-v4.1-flash-1214"
                             | "vanchin/deepseek-v4.1-flash"
+                            | "vanchin/deepseek-v4.1-flash-1214"
                     ) {
                         Some(ReasoningEffort::High)
                     } else {
@@ -2515,7 +2550,7 @@ mod tests {
             ReasoningApiStyle::OpenAiChatCompletions,
             "muse-spark-1.3-contributor",
         );
-        assert_eq!(contributor.mode_control, ThinkingModeControl::AlwaysOn);
+        assert_eq!(contributor.mode_control, ThinkingModeControl::Unsupported);
         assert!(!contributor.accepted_efforts.contains(&ReasoningEffort::Max));
 
         for endpoint in [
@@ -2891,7 +2926,7 @@ mod tests {
             ProviderType::OpenAi,
             Some("https://api.meta.ai/v1"),
             ReasoningApiStyle::OpenAiChatCompletions,
-            "muse-ember-1.0",
+            "muse-ember-1.1",
         );
         assert_eq!(ember.mode_control, ThinkingModeControl::AlwaysOn);
         assert_eq!(ember.default_effort, Some(ReasoningEffort::Max));

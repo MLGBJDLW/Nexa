@@ -150,7 +150,11 @@ fn gemini_implicit_cache_minimum(model: &str) -> Option<u32> {
     // message breakpoints. Keep its diagnostics and stable layout enabled.
     if matches!(
         normalized.as_str(),
-        "gemini-4-argon" | "gemini-4-carbon" | "gemini-4-hydrogen" | "gemini-4-neon"
+        "gemini-4-argon"
+            | "gemini-4-carbon"
+            | "gemini-4-hydrogen"
+            | "gemini-4-neon"
+            | "gemini-helium"
     ) || normalized.starts_with("gemini-3.")
     {
         Some(4_096)
@@ -469,6 +473,7 @@ mod tests {
             "gemini-4-hydrogen",
             "models/gemini-4-hydrogen",
             "models/gemini-4-neon",
+            "models/gemini-helium",
         ] {
             let argon = resolve_prompt_cache_profile(
                 ProviderType::Google,

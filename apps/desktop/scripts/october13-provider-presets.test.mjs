@@ -30,7 +30,7 @@ test('October additions retain native endpoint identity and exact reasoning poli
   assert.equal(step.descriptor.limits.contextTokens, 1_048_576);
   assert.equal(step.descriptor.limits.maxOutputTokens, 943_718);
   for (const [family, output, highestEffort] of [
-    ['carbon', 943718, 'high'], ['hydrogen', 943718, 'xhigh'], ['neon', 65536, 'xhigh'],
+    ['carbon', 943718, 'high'], ['hydrogen', 65536, 'xhigh'], ['helium', 65536, 'xhigh'], ['neon', 65536, 'xhigh'],
   ]) {
     const id = `~google/gemini-${family}-latest`;
     const alias = find({ provider: 'openrouter', model: id });
@@ -40,6 +40,11 @@ test('October additions retain native endpoint identity and exact reasoning poli
     assert.equal(alias.capabilities.reasoning.effortLevels.at(-1), highestEffort);
     assert.equal(find({ provider: 'google', model: id }), null);
   }
+  assert.equal(find({ provider: 'openrouter', model: '~google/gemini-hydrogen-latest' }).descriptor.lifecycle, 'legacy');
+  for (const id of ['z-ai/glm-4.5', 'z-ai/glm-4.5v', 'z-ai/glm-5-turbo', 'meta/muse-spark-1.3-contributor', 'meta/muse-spark-1.2-contributor']) {
+    assert.equal(isRemovedProviderModel('openrouter', id), true);
+  }
+  assert.equal(isRemovedProviderModel('zhipu', 'glm-5-turbo'), false);
   assert.equal(isRemovedProviderModel('openrouter', 'inclusionai/ling-3.0-flash-sante'), true);
   assert.equal(isRemovedProviderModel('openrouter', 'inclusionai/ling-3.0-flash-sante:free'), true);
   assert.equal(isRemovedProviderModel('openrouter', 'google/gemini-2.5-pro-preview-05-06'), true);

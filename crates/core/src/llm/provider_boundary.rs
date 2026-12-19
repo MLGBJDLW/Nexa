@@ -142,10 +142,11 @@ pub(super) fn is_meta_model_api_model(
         && crate::provider_catalog::find_provider_preset("open_ai", base_url).is_some_and(
             |preset| {
                 preset.id == "meta-model-api"
-                    && preset
-                        .models
-                        .iter()
-                        .any(|candidate| candidate.id.eq_ignore_ascii_case(model.trim()))
+                    && preset.models.iter().any(|candidate| {
+                        candidate.id.eq_ignore_ascii_case(model.trim())
+                            && candidate.status
+                                != Some(crate::provider_catalog::ModelLifecycleStatus::Removed)
+                    })
             },
         )
 }

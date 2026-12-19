@@ -1058,6 +1058,14 @@ pub(super) fn snapshot_from_models(
             descriptor.limits.context_tokens = Some(context);
         }
         if let Some(output) = model.max_output_tokens.filter(|output| *output > 0) {
+            // Vercel publishes Helium's combined long-decode window as max_tokens.
+            // The chat adapter sends one generation segment per request.
+            let output =
+                if preset_id == Some("vercel-ai-gateway") && model.id == "google/gemini-helium" {
+                    output.min(descriptor.limits.max_output_tokens.unwrap_or(output))
+                } else {
+                    output
+                };
             descriptor.limits.max_output_tokens = Some(output);
         }
         let declares_wire_effort = model.declares_wire_effort();
@@ -1376,6 +1384,24 @@ mod tests {
             assert_eq!(model.limits.max_output_tokens, Some(output), "{url}");
             match preset_id {
                 Some("vercel-ai-gateway") => {
+                    for (advertised, segment) in [(1_048_576, 65_536), (8_192, 8_192)] {
+                        let helium: RawModelEntry = serde_json::from_value(serde_json::json!({
+                            "id":"google/gemini-helium", "type":"language", "max_tokens":advertised
+                        }))
+                        .unwrap();
+                        let catalog = snapshot_from_models(
+                            &gateway,
+                            Some(&[helium.into_model(preset_id)]),
+                            None,
+                            None,
+                        );
+                        let selected = catalog
+                            .descriptors
+                            .iter()
+                            .find(|m| m.id == "google/gemini-helium")
+                            .unwrap();
+                        assert_eq!(selected.limits.max_output_tokens, Some(segment));
+                    }
                     assert!(model.capabilities.vision && model.capabilities.tool_calling);
                     assert!(!model.capabilities.structured_output);
                     let reasoning = model.capabilities.reasoning.as_ref().unwrap();

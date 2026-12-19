@@ -792,27 +792,7 @@ fn convert_tools(tools: &[ToolDefinition]) -> Vec<serde_json::Value> {
 /// Returns `true` if the model supports extended thinking (`thinking_config`).
 /// Gemini 2.5 uses token budgets; Gemini 3 and later use effort levels.
 fn supports_thinking(model: &str) -> bool {
-    // Normalise: "models/gemini-2.5-flash" → "gemini-2.5-flash"
-    let name = model
-        .strip_prefix("models/")
-        .unwrap_or(model)
-        .to_lowercase();
-
-    // Gemini 2.5 uses budgets; the unnumbered Helium uses thinking levels.
-    if name.contains("2.5") || name == "gemini-helium" {
-        return true;
-    }
-
-    // Forward-compat: any gemini-<major>. where major >= 3
-    if let Some(rest) = name.strip_prefix("gemini-") {
-        if let Some(major_str) = rest.split(['.', '-']).next() {
-            if let Ok(major) = major_str.parse::<u32>() {
-                return major >= 3;
-            }
-        }
-    }
-
-    false
+    model.contains("2.5") || uses_thinking_levels(model)
 }
 
 fn uses_thinking_levels(model: &str) -> bool {
@@ -821,14 +801,12 @@ fn uses_thinking_levels(model: &str) -> bool {
         .unwrap_or(model)
         .to_ascii_lowercase();
 
-    if name == "gemini-helium" {
-        return true;
-    }
-
-    name.strip_prefix("gemini-")
-        .and_then(|rest| rest.split(['.', '-']).next())
-        .and_then(|major| major.parse::<u32>().ok())
-        .is_some_and(|major| major >= 3)
+    name == "gemini-helium"
+        || name
+            .strip_prefix("gemini-")
+            .and_then(|rest| rest.split(['.', '-']).next())
+            .and_then(|major| major.parse::<u32>().ok())
+            .is_some_and(|major| major >= 3)
 }
 
 fn uses_latest_generation_contract(model: &str) -> bool {
@@ -837,7 +815,7 @@ fn uses_latest_generation_contract(model: &str) -> bool {
         .unwrap_or(model)
         .to_ascii_lowercase();
 
-    if name.starts_with("gemini-3.5-flash-lite") || name == "gemini-helium" {
+    if name == "gemini-helium" || name.starts_with("gemini-3.5-flash-lite") {
         return true;
     }
 
@@ -3454,6 +3432,7 @@ mod tests {
             (ReasoningEffort::XHigh, "xhigh"),
         ] {
             request.reasoning_effort = Some(effort);
+            request.thinking_budget = Some(8192);
             let config = build_request_body(&google_config(), &request, None, vec![])
                 .generation_config
                 .expect("Helium generation config");
@@ -3463,6 +3442,7 @@ mod tests {
             assert_eq!(config.temperature, None);
         }
         request.reasoning_effort = None;
+        request.thinking_budget = None;
         let config = build_request_body(&google_config(), &request, None, vec![])
             .generation_config
             .expect("Helium default generation config");

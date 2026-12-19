@@ -4647,6 +4647,7 @@ mod tests {
                 "glm-5.2",
                 "deepseek-v4.1-flash",
                 "deepseek-v4.1-flash-1017",
+                "deepseek-v4.1-flash-1214",
                 "deepseek-v4-pro",
                 "deepseek-v4-pro-0813",
                 "deepseek-v4-flash-0731",
@@ -4782,6 +4783,16 @@ mod tests {
                 ProviderType::OpenAi,
                 "https://ai-gateway.vercel.sh/v1",
                 "meta/muse-ember-1.1",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://ai-gateway.vercel.sh/v1",
+                "google/gemini-helium",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://api.minimax.io/v1",
+                "DeepSeek-Flash",
             ),
             (
                 ProviderType::Qwen,
@@ -4922,6 +4933,10 @@ mod tests {
         );
         for (model, default, mandatory) in [
             ("doubao-seed-2-1-turbo-260628", "high", false),
+            ("doubao-seed-2-2-turbo-261215", "high", false),
+            ("coze-2-2-turbo-261215", "high", false),
+            ("deepseek-v4-1-flash-261214", "high", false),
+            ("deepseek-v4-1-flash-economy-261214", "high", false),
             ("glm-5-4-261123", "max", true),
             ("glm-5-3-flash-260828", "max", true),
             ("kimi-k3-1-pro-261024", "max", true),
@@ -4948,7 +4963,11 @@ mod tests {
             .unwrap();
             assert_eq!(
                 wire["reasoning_effort"],
-                if mandatory { "max" } else { "high" }
+                if mandatory || model.ends_with("-261215") {
+                    "max"
+                } else {
+                    "high"
+                }
             );
             request.reasoning_enabled = Some(false);
             let wire = serde_json::to_value(build_request_body_with_config(
@@ -4974,13 +4993,17 @@ mod tests {
             .unwrap();
             assert_eq!(
                 wire["thinking"]["type"],
-                if model.starts_with("doubao-") {
+                if model.starts_with("doubao-") || model.starts_with("coze-") {
                     "disabled"
                 } else {
                     "enabled"
                 }
             );
-            if !model.starts_with("doubao-") {
+            if model.ends_with("-261214") || model.ends_with("-261215") {
+                assert_eq!(wire["max_completion_tokens"], 100);
+                assert!(wire.get("max_tokens").is_none());
+            }
+            if !model.starts_with("doubao-") && !model.starts_with("coze-") {
                 assert_eq!(wire["reasoning_effort"], "low");
             }
         }
@@ -5961,7 +5984,9 @@ mod tests {
             "ZHIPU/GLM-5.3-FlashX",
             "deepseek-v4.1-flash",
             "deepseek-v4.1-flash-1017",
+            "deepseek-v4.1-flash-1214",
             "vanchin/deepseek-v4.1-flash",
+            "vanchin/deepseek-v4.1-flash-1214",
             "stepfun/step-5-preview",
         ] {
             let mut request = endpoint_reasoning_request(model);
