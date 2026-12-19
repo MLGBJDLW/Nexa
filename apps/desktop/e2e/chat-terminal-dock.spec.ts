@@ -492,17 +492,49 @@ test('interactive terminal dock: close failures remain retryable and late exits 
   expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.starts)).toEqual([]);
 });
 
+async function reopenBeforeReplayCompletes(page: Page) {
+  // Hold the xterm completion callback while the new view accepts user keys.
+  await page.evaluate(async () => {
+    const path = '/src/components/chat/terminalEmulator.ts';
+    const { Terminal } = await import(/* @vite-ignore */ path);
+    const write = Terminal.prototype.write;
+    Terminal.prototype.write = function (data: string, callback?: () => void) {
+      if (!callback) return write.call(this, data);
+      Terminal.prototype.write = write;
+      // A saved cursor-position query must not send another reply to the PTY.
+      return write.call(this, data + '\x1b[6n', () => { (window as any).__finishTerminalReplay = callback; });
+    };
+  });
+  await page.keyboard.press('Control+KeyJ');
+  await expect(page.locator('.xterm')).toBeVisible();
+  await page.waitForFunction(() => typeof (window as any).__finishTerminalReplay === 'function');
+  await page.locator('.xterm-helper-textarea').focus();
+}
+
 for (const shortcut of ['Control+V', 'Control+Shift+V', 'Shift+Insert']) {
   test(`interactive terminal dock: ${shortcut} preserves bracketed multiline paste exactly once`, async ({ page }) => {
     await page.goto('/chat/conv-terminal-dock?terminalRace=paste-protocol');
     await page.getByRole('button', { name: 'Toggle terminal' }).click();
     await expect(page.getByText('Running', { exact: true })).toBeVisible();
     await expect(page.locator('.xterm-helper-textarea')).toBeVisible();
-    await page.locator('.xterm-helper-textarea').focus();
+    const duringReplay = shortcut === 'Control+V';
+    if (duringReplay) {
+      await page.keyboard.press('Control+KeyJ');
+      await expect(page.locator('.xterm')).toHaveCount(0);
+      await reopenBeforeReplayCompletes(page);
+    } else {
+      await page.locator('.xterm-helper-textarea').focus();
+    }
     await page.keyboard.press(shortcut);
+    if (duringReplay) {
+      await page.keyboard.press('Enter');
+      expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.writes)).toEqual([]);
+      await page.evaluate(() => (window as any).__finishTerminalReplay());
+    }
+    const pasted = '\x1b[200~echo first\recho second\recho 中文\x1b[201~';
     await expect.poll(() => page.evaluate(() => (window as unknown as {
       __terminalDiagnostics__: { writes: string[] };
-    }).__terminalDiagnostics__.writes)).toEqual(['\x1b[200~echo first\recho second\recho 中文\x1b[201~']);
+    }).__terminalDiagnostics__.writes)).toEqual(duringReplay ? [pasted, '\r'] : [pasted]);
   });
 }
 
@@ -688,10 +720,7 @@ test('opens an interactive terminal dock from the chat screen', async ({ page, c
   await expect(page.locator('.xterm')).toHaveCount(0);
   await expect(composer).toHaveAttribute('data-placement', 'bottom');
 
-  await page.keyboard.press('Control+KeyJ');
-  await expect(page.locator('.xterm')).toBeVisible();
-
-  await page.locator('.xterm-helper-textarea').focus();
+  await reopenBeforeReplayCompletes(page);
   await page.keyboard.press('Control+C');
 
   await expect.poll(async () => page.evaluate(() => {
@@ -699,7 +728,8 @@ test('opens an interactive terminal dock from the chat screen', async ({ page, c
       __terminalDiagnostics__: { writes: string[] };
     }).__terminalDiagnostics__;
     return diagnostics.writes;
-  })).toContain('\u0003');
+  })).toEqual(['\u0003']);
+  await page.evaluate(() => (window as any).__finishTerminalReplay());
 
   const starts = await page.evaluate(() => {
     const diagnostics = (window as unknown as {

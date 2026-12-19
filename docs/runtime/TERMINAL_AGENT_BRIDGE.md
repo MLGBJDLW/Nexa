@@ -17,8 +17,10 @@ process.
 - `Ctrl+J` or `Cmd+J` hides or shows the dock while the PTY keeps running.
 - The close button stops the selected terminal. Other sessions stay available.
   If stopping fails, the dock keeps the session available for another attempt.
-- Closing during startup or restoration targets the pending terminal. Input
-  and selection transfer become available after the selected PTY has rendered.
+- Closing during startup or restoration targets the pending terminal. When
+  switching PTYs, input and selection transfer wait for the new view. When
+  reopening the same PTY, keyboard interrupts work immediately. A paste waits
+  for terminal modes to be restored and stays ahead of a following Enter.
 
 This keeps familiar terminal semantics while making selected evidence easy to
 hand to the agent. Selection alone never submits a message.
