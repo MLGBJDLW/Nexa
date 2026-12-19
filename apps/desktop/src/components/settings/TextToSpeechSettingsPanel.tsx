@@ -81,6 +81,7 @@ export function TextToSpeechSettingsPanel({
   const [voiceSearch, setVoiceSearch] = useState('');
   const [voiceCatalogLoading, setVoiceCatalogLoading] = useState(false);
   const [voiceCatalogError, setVoiceCatalogError] = useState<string | null>(null);
+  const voiceRequestSequence = useRef(0);
   const [previewText, setPreviewText] = useState('Hello from Nexa.');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
@@ -116,9 +117,7 @@ export function TextToSpeechSettingsPanel({
   const previewIdentity = JSON.stringify([previewText, materializedConfig]);
   const previewIdentityRef = useRef(previewIdentity);
   previewIdentityRef.current = previewIdentity;
-  const [voiceCatalog, setVoiceCatalog] = useState<TtsVoiceCatalogSnapshot | null>(() =>
-    loadTtsVoiceCatalog(materializedConfig),
-  );
+  const [voiceCatalog, setVoiceCatalog] = useState<TtsVoiceCatalogSnapshot | null>(null);
   const configured = scopeActive && isTextToSpeechConfigured(materializedConfig);
   const matchingVoiceCatalog = voiceCatalog && ttsVoiceCatalogMatches(voiceCatalog, materializedConfig)
     ? voiceCatalog
@@ -136,10 +135,12 @@ export function TextToSpeechSettingsPanel({
   }, [catalogVoices, config.model, voiceSearch]);
 
   useEffect(() => {
-    setVoiceCatalog(loadTtsVoiceCatalog(materializedConfig));
+    setVoiceCatalog(expanded && !localProvider ? loadTtsVoiceCatalog(materializedConfig) : null);
+    setVoiceCatalogLoading(false);
     setVoiceSearch('');
     setVoiceCatalogError(null);
-  }, [config.apiStyle, config.baseUrl, config.model, config.provider, resolvedApiKey]);
+    return () => { voiceRequestSequence.current += 1; };
+  }, [expanded, localProvider, config.apiStyle, config.baseUrl, config.model, config.provider, config.connectionId, resolvedApiKey]);
 
   useEffect(() => {
     previewRequestSequence.current += 1;
@@ -187,6 +188,7 @@ export function TextToSpeechSettingsPanel({
   };
 
   const refreshVoiceCatalog = async () => {
+    const requestId = ++voiceRequestSequence.current;
     setVoiceCatalogLoading(true);
     setVoiceCatalogError(null);
     try {
@@ -194,12 +196,14 @@ export function TextToSpeechSettingsPanel({
         await refreshTtsVoiceCatalog(materializedConfig),
         materializedConfig,
       );
+      if (requestId !== voiceRequestSequence.current || !ttsVoiceCatalogMatches(snapshot, materializedConfig)) return;
       saveTtsVoiceCatalog(snapshot, materializedConfig);
       setVoiceCatalog(snapshot);
     } catch (error) {
+      if (requestId !== voiceRequestSequence.current) return;
       setVoiceCatalogError(error instanceof Error ? error.message : String(error));
     } finally {
-      setVoiceCatalogLoading(false);
+      if (requestId === voiceRequestSequence.current) setVoiceCatalogLoading(false);
     }
   };
 
