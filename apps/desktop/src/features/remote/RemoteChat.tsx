@@ -1724,7 +1724,7 @@ function PhoneQuestion({ item, onSubmit }: {
     return values.length ? [[q.id, values]] : [];
   }));
   const ready = Object.keys(answers).length > 0 &&
-    (item.required === false || item.questions.every(q => Object.hasOwn(answers, q.id)));
+    (item.required === false || item.questions.every(q => Object.prototype.hasOwnProperty.call(answers, q.id)));
   const skip = (id: string, yes: boolean) => setSkipped(previous => {
     const next = new Set(previous);
     if (yes) next.add(id); else next.delete(id);
