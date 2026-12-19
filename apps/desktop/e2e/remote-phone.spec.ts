@@ -59,6 +59,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let runStatus = 'running';
   const connectionReplies: Array<() => void> = [];
   let finalAnswer: string | null = null;
+  let interrupted: {text: string; continuation?: string} | null = null;
   let resumeCalls = 0;
   let currentRunId = "run-1";
   let approvalItems: any[] = [];
@@ -219,6 +220,15 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
               : { messageId:null, messageOrder:null, snippet:null }) }], next: null };
           break;
         case "chat.read":
+          if (interrupted && params.conversationId === 'chat-1') {
+            const rows = [
+              {id:'prompt', role:'user', content:'Review this report'},
+              ...(interrupted.continuation ? [{id:'response', role:'user', continuesTurn:true, content:interrupted.continuation}] : []),
+              {id:'stored', role:'assistant', content:interrupted.text},
+            ];
+            value = {messages:rows.map((row, sortOrder) => ({...row, sortOrder, totalChars:[...row.content].length})), beforeOrder:null};
+            break;
+          }
           if (params.conversationId === 'past' || (params.conversationId === searchableChat.id && params.beforeOrder === 6)) {
             const older = params.beforeOrder === 6;
             value = { messages: [{ id: older ? 'early' : 'latest', role:'assistant', intermediate:older,
@@ -286,7 +296,8 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
           }
           value = {
             run: runEvents.length
-              ? { id: currentRunId, status: runStatus, errorMessage: runStatus === 'cancelled' ? 'Request cancelled by user.' : null, finalMessageId: finalAnswer == null ? null : 'final-message' }
+              ? { id: currentRunId, status: runStatus, userMessageId: interrupted ? 'prompt' : undefined,
+                  errorMessage: runStatus === 'cancelled' ? 'Request cancelled by user.' : null, finalMessageId: finalAnswer == null ? null : 'final-message' }
               : null,
             events: runEvents.filter(
               (event) =>
@@ -524,8 +535,10 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     finishRun: (text: string | null, deliver = false) => {
       finalAnswer = text; runStatus = 'completed'; emit('done', { status: 'completed' }, deliver);
     },
-    cancelRun: () => {
-      runStatus = 'cancelled'; emit('error', { status:'cancelled', message:'Request cancelled by user.' });
+    interruptRun: (status: 'cancelled' | 'paused', text: string, continuation?: string) => {
+      interrupted = {text, continuation};
+      runStatus = status;
+      if (status === 'cancelled') emit('error', { status, message:'Request cancelled by user.' });
     },
     leaveLan: () => { lan = false; socket?.close({code:1001}); },
     connectedUrl: () => socket?.url(),
@@ -565,7 +578,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     nextRun: () => {
       currentRunId = "run-2";
       runEvents.length = 0;
-      eventSequence = 0; runStatus = 'running'; finalAnswer = null;
+      eventSequence = 0; runStatus = 'running'; finalAnswer = null; interrupted = null;
     },
     requests: (questionType = "single_choice", choices?: string[], status?: 'submitted' | 'acknowledged') => {
       if (status) runStatus = 'awaiting_user_input';
@@ -933,18 +946,36 @@ test('phone catches a missed completion without sending another message', async 
 test('phone presents user cancellation as stopped across live updates and reload', async ({ page }) => {
   const app = await fixture(page);
   app.enableRunStop();
+  await page.clock.install();
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   await selectControl(page.getByLabel('Conversation', { exact: true }), 'chat-1');
   app.emit('outputDelta', {blockId:'answer',channel:'answer',offset:0,delta:'Partial work'});
+  await expect(page.getByText('Partial work',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Stop',exact:true}).click();
   await expect.poll(() => app.counts().actions.find(action => action.method === 'chat.stop')?.params)
     .toEqual({conversationId:'chat-1',runId:'run-1'});
-  app.cancelRun();
+  app.interruptRun('cancelled', 'Partial work');
   await expect(page.getByText('Stopped',{exact:true})).toBeVisible();
+  await expect(page.locator('[data-message-id="stored"]')).toContainText('Partial work');
+  await expect(page.getByText('Partial work',{exact:true})).toHaveCount(1);
   await expect(page.getByText('Request cancelled by user.',{exact:true})).toHaveCount(0);
   await page.reload();
   await expect(page.getByText('Stopped',{exact:true})).toBeVisible();
   await expect(page.getByText('Request cancelled by user.',{exact:true})).toHaveCount(0);
+  await page.clock.runFor(120);
+  await expect(page.getByText('Partial work',{exact:true})).toHaveCount(1);
+
+  // A restart can retain a complete reply but only the first stream fragment.
+  app.nextRun();
+  app.emit('outputDelta', {blockId:'reply',channel:'answer',offset:0,delta:'Saved an'}, false);
+  app.interruptRun('paused', 'Saved answer received once.', 'Which scope?\nRepo');
+  await page.reload();
+  await expect(page.getByText('Paused',{exact:true})).toBeVisible();
+  await expect(page.getByText('Saved answer received once.',{exact:true})).toBeVisible();
+  await page.clock.runFor(120);
+  await expect(page.getByText('Saved an',{exact:true})).toHaveCount(0);
+  app.emit('outputSnapshot', {blockId:'reply',channel:'answer',text:'Different progress'});
+  await expect(page.getByText('Different progress',{exact:true})).toBeVisible();
 });
 
 test('phone replays durable events across missing ephemeral sequence numbers', async ({ page }) => {

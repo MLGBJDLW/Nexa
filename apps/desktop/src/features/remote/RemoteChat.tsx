@@ -1263,6 +1263,24 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     }
   }, [client, conversationId]);
   const lastMessage = messages[messages.length - 1];
+  const transcriptTimeline = useMemo(() => {
+    if (searchAnchor || archivePreview) return [];
+    // A stop or restart can persist the reply before the turn records its final
+    // ID. Retire only a lone replay prefix, leaving the run and its cursor intact.
+    if (!timelineRunId || !runUserId || runFinalId || !['paused', 'cancelled', 'failed', 'error', 'timed_out'].includes(runStatus)) return timeline;
+    const [preview] = timeline;
+    if (timeline.length !== 1 || preview.kind !== 'answer' || preview.truncated || !preview.text) return timeline;
+    if (lastMessage?.role !== 'assistant' || lastMessage.intermediate || lastMessage.toolCalls?.length
+      || !lastMessage.content.startsWith(preview.text) || remoteCharacterCount(lastMessage.content) !== lastMessage.totalChars) return timeline;
+    // Only steering or question responses may separate the saved answer from
+    // its original prompt. A missing prompt or another model step is ambiguous.
+    for (let index = messages.length - 2; index >= 0; index--) {
+      const message = messages[index];
+      if (message.role !== 'user') break;
+      if (!message.continuesTurn) return message.id === runUserId ? [] : timeline;
+    }
+    return timeline;
+  }, [archivePreview, lastMessage, messages, runFinalId, runStatus, runUserId, searchAnchor, timeline, timelineRunId]);
   const suggestions = useMemo(() => {
     if (running || (runStatus && runStatus !== 'completed') || lastMessage?.role !== 'assistant' ||
       lastMessage.intermediate || !lastMessage.content.trim() || (finalMessageId && lastMessage.id !== finalMessageId)) return null;
@@ -1405,7 +1423,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       <RemoteTranscript readWhole={readWhole}
         onRetry={running || sending || preparing || archivePreview || searchAnchor || !connectionId || !!draft || attachments.length ? undefined : text => void send(text)}
         onReuse={archivePreview || running ? undefined : reuseMessage}
-        messages={messages} focusMessageId={searchAnchor?.messageId} timeline={searchAnchor || archivePreview ? [] : timeline}
+        messages={messages} focusMessageId={searchAnchor?.messageId} timeline={transcriptTimeline}
         running={!archivePreview && !searchAnchor && running} finalMessageId={searchAnchor || archivePreview ? null : finalMessageId}
         runUserId={searchAnchor || archivePreview ? null : runUserId} runId={timelineRunId} answerRef={markReplyRead ? setRenderedReply : undefined}
         more={more} speak={client.nativeSpeech && !duplexActive ? speak : undefined} speakingId={speakingId} loadAttachment={loadAttachment}/>
