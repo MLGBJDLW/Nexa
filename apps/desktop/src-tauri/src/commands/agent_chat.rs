@@ -1254,16 +1254,16 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             };
             DesktopAgentBackend::Nexa(provider)
             };
-            let live_model_catalog = if let DesktopAgentBackend::Nexa(provider) = &backend {
+            let preflight = if let DesktopAgentBackend::Nexa(provider) = &backend {
                 tokio::select! {
                     biased;
                     _ = cancel_token_clone.cancelled() => return Err("Agent execution cancelled during initialization.".to_string()),
-                    result = provider.model_catalog_snapshot() => result.map_err(|error| error.to_string())?,
+                    result = provider.model_preflight(&effective_db_config.model, true) => result.map_err(|error| error.to_string())?,
                 }
-            } else { None };
-            let live_model = live_model_catalog.as_ref().and_then(|catalog| catalog.descriptors.iter().find(|model| model.id == effective_db_config.model));
-            let primary_native_vision_allowed = live_model.map(|model| model.capabilities.vision).unwrap_or(primary_native_vision_allowed)
+            } else { Default::default() };
+            let primary_native_vision_allowed = preflight.native_images.unwrap_or(primary_native_vision_allowed)
                 && fallback_native_vision_allowed;
+            let primary_routes_local = primary_routes_local && !preflight.requires_remote_policy;
             let has_input_images = attachments.as_ref().is_some_and(|attachments| {
                 attachments
                     .iter()
@@ -1324,19 +1324,9 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 db.validate_workflow_conversation(&definition, &conv_id).map_err(|error| error.to_string())?;
                 Some(definition.source_scope)
             } else { None };
-            let live_limits = match &backend {
-                DesktopAgentBackend::Nexa(provider) if provider_type_for_config(&effective_db_config) == ProviderType::Ollama => {
-                    tokio::select! {
-                        _ = cancel_token_clone.cancelled() => return Err("Agent execution cancelled during initialization.".to_string()),
-                        result = provider.model_limits(&effective_db_config.model, false) => result.map_err(|error| error.to_string())?,
-                    }
-                }
-                _ => live_model_catalog.as_ref().and_then(|catalog|
-                    nexa_core::llm::model_contract::ResolvedCatalogLimits::from_snapshot(catalog, &effective_db_config.model)),
-            };
             let desktop_turn_config =
                 build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
-                    live_limits,
+                    live_limits: preflight.limits,
                     source_scope_override: scheduled_source_scope.as_deref(),
                     db: &db_executor.read_handle(),
                     conversation: &conv,

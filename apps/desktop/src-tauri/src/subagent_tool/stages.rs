@@ -92,23 +92,18 @@ pub(super) async fn prepare_subagent_worker(
             })?,
         )
     };
-    let live_catalog = if let crate::desktop_agent_session::DesktopAgentBackend::Nexa(provider) =
+    let preflight = if let crate::desktop_agent_session::DesktopAgentBackend::Nexa(provider) =
         &provider
     {
         tokio::select! {
             biased;
             _ = worker_cancel_token.cancelled() => return Err(CoreError::Cancelled("Worker initialization cancelled".into())),
-            result = provider.model_catalog_snapshot() => result?,
+            result = provider.model_preflight(config.model.as_deref().unwrap_or_default(), true) => result?,
         }
     } else {
-        None
+        Default::default()
     };
-    let live_model = live_catalog.as_ref().and_then(|catalog| {
-        catalog
-            .descriptors
-            .iter()
-            .find(|model| Some(model.id.as_str()) == config.model.as_deref())
-    });
+    let live_model = preflight.limits.as_ref();
     let catalog_authoritative = live_model.is_some()
         || native_runtime.is_none()
             && config.model.as_deref().is_some_and(|model| {
@@ -126,7 +121,7 @@ pub(super) async fn prepare_subagent_worker(
         || config.model != runtime.base_config.model
         || provider_config.provider_type != runtime.provider_config.provider_type
         || provider_config.base_url != runtime.provider_config.base_url;
-    if changed_route || catalog_authoritative {
+    if changed_route || catalog_authoritative || preflight.native_images.is_some() {
         let selected_image_support = args
             .route
             .agent_config_id
@@ -151,8 +146,8 @@ pub(super) async fn prepare_subagent_worker(
         // Workers instantiate a direct provider, so the selected descriptor
         // applies independently of any fallback plan on the parent or preset.
         config.native_vision = Some(
-            live_model
-                .map(|model| model.capabilities.vision)
+            preflight
+                .native_images
                 .or(selected_image_support)
                 .unwrap_or_else(|| {
                     catalog_authoritative
@@ -168,7 +163,8 @@ pub(super) async fn prepare_subagent_worker(
     if let Some(policy) = &config.native_image_policy {
         config.native_vision = Some(policy.allows(
             config.native_vision.unwrap_or(false),
-            crate::desktop_agent_session::provider_config_is_local(&provider_config),
+            crate::desktop_agent_session::provider_config_is_local(&provider_config)
+                && !preflight.requires_remote_policy,
         ));
     }
     if native_runtime.is_none() {
@@ -227,16 +223,7 @@ pub(super) async fn prepare_subagent_worker(
             .and_then(|model| model_limits_from_catalog(effective_provider_type, model))
     });
     if let Some(model) = live_model {
-        config.resolved_catalog_limits =
-            Some(nexa_core::llm::model_contract::ResolvedCatalogLimits {
-                model_id: model.id.clone(),
-                provider_type: effective_provider_type,
-                endpoint_id: live_catalog
-                    .as_ref()
-                    .map(|catalog| catalog.endpoint_id.clone())
-                    .unwrap_or_default(),
-                limits: model.limits.clone(),
-            });
+        config.resolved_catalog_limits = Some(model.clone());
     }
     let mut delegation_limits = runtime.budget.limits().await;
     if runtime.base_config.delegation_limits_v2.is_none()

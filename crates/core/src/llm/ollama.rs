@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use super::catalog_response::{self, CatalogBudget};
@@ -128,6 +128,23 @@ struct OllamaResponseMessage {
 }
 
 impl OllamaResponse {
+    fn take_tool_calls(
+        &mut self,
+        offered: bool,
+    ) -> Result<Option<Vec<OllamaToolCallIn>>, CoreError> {
+        let calls = self
+            .message
+            .as_mut()
+            .and_then(|m| m.tool_calls.take())
+            .filter(|v| !v.is_empty());
+        if !offered && calls.is_some() {
+            return Err(CoreError::Llm(
+                "Ollama returned tool calls when no tools were offered to this model.".into(),
+            ));
+        }
+        Ok(calls)
+    }
+
     fn usage(&self) -> Option<Usage> {
         if self.prompt_eval_count.is_none() && self.eval_count.is_none() {
             return None;
@@ -193,6 +210,22 @@ struct OllamaModelEntry {
     name: String,
     digest: Option<String>,
     capabilities: Option<OllamaCapabilities>,
+    remote_host: Option<String>,
+    remote_model: Option<String>,
+}
+
+fn remote_metadata(host: Option<&str>, model: Option<&str>) -> bool {
+    [host, model]
+        .into_iter()
+        .flatten()
+        .any(|s| !s.trim().is_empty())
+}
+
+/// Current cloud selectors and older pulled cloud tags route through the
+/// local API even when /show returns no remote_host.
+fn is_cloud_model(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    model.ends_with(":cloud") || model.ends_with("-cloud")
 }
 
 #[derive(Clone, Deserialize)]
@@ -206,6 +239,10 @@ impl OllamaCapabilities {
 
     fn has(&self, name: &str) -> bool {
         self.0.iter().any(|value| value == name)
+    }
+
+    fn accepts_images(&self) -> bool {
+        self.has("completion") && self.has("vision")
     }
 
     fn allows_chat(&self) -> bool {
@@ -270,9 +307,14 @@ struct OllamaModelInfo {
     capabilities: Option<OllamaCapabilities>,
     serving_context: Option<u32>,
     configured_context: Option<u32>,
+    remote_inference: bool,
 }
 
 impl OllamaModelInfo {
+    fn requires_remote_policy(&self, model: &str) -> bool {
+        self.remote_inference || is_cloud_model(model) || self.capabilities.is_none()
+    }
+
     fn supports_thinking(&self) -> Option<bool> {
         self.capabilities.as_ref().map(|caps| caps.has("thinking"))
     }
@@ -288,12 +330,81 @@ impl OllamaModelInfo {
 struct CachedModelInfo {
     model: String,
     digest: Option<String>,
-    checked_at: std::time::Instant,
+    checked_at: Instant,
+    tags_checked: bool,
     info: OllamaModelInfo,
+}
+
+impl CachedModelInfo {
+    fn apply_tag(&mut self, tag: &OllamaModelEntry) {
+        self.digest.clone_from(&tag.digest);
+        self.tags_checked = true;
+        self.info.remote_inference |=
+            remote_metadata(tag.remote_host.as_deref(), tag.remote_model.as_deref());
+        if self.info.capabilities.is_none() {
+            self.info.capabilities = tag
+                .capabilities
+                .clone()
+                .filter(OllamaCapabilities::is_known);
+        }
+    }
+
+    fn matches(&self, model: &str) -> bool {
+        let ttl = if self.info.capabilities.is_some() {
+            120
+        } else {
+            10
+        };
+        same_ollama_model(&self.model, model)
+            && self.checked_at.elapsed() < Duration::from_secs(ttl)
+    }
+}
+
+enum ModelLookup<'a> {
+    Context,
+    Picker(&'a OllamaModelEntry),
+    Chat,
+}
+
+#[derive(Clone, Copy)]
+enum Allocation {
+    Unknown,
+    Cold,
+    Loaded(Option<u32>),
+}
+
+struct CachedAllocation {
+    model: String,
+    checked_at: Instant,
+    allocation: Allocation,
 }
 
 fn same_ollama_model(left: &str, right: &str) -> bool {
     left.strip_suffix(":latest").unwrap_or(left) == right.strip_suffix(":latest").unwrap_or(right)
+}
+
+fn selected_tag(tags: &[OllamaModelEntry], model: &str) -> Option<usize> {
+    tags.iter().position(|tag| tag.name == model).or_else(|| {
+        tags.iter()
+            .position(|tag| same_ollama_model(&tag.name, model))
+    })
+}
+
+fn permits_tools(model: &str, caps: Option<&OllamaCapabilities>) -> bool {
+    if let Some(caps) = caps {
+        return caps.has("tools");
+    }
+    // Legacy installations may have no capability API. Only an explicit
+    // negative on this exact built-in tag changes their existing behavior.
+    crate::provider_catalog::find_provider_preset("ollama", None)
+        .and_then(|preset| {
+            preset
+                .models
+                .iter()
+                .find(|row| same_ollama_model(&row.id, model))
+        })
+        .and_then(|row| row.supports_tools)
+        != Some(false)
 }
 
 impl OllamaThinkingControls {
@@ -425,6 +536,7 @@ fn build_request_body(
     request: &CompletionRequest,
     stream: bool,
     route: &RouteSnapshot,
+    tools_allowed: bool,
 ) -> OllamaRequest {
     let options = if request.temperature.is_some()
         || request.max_tokens.is_some()
@@ -456,7 +568,11 @@ fn build_request_body(
     OllamaRequest {
         model: request.model.clone(),
         messages,
-        tools: request.tools.as_ref().map(|t| convert_tools(t)),
+        tools: request
+            .tools
+            .as_deref()
+            .filter(|tools| tools_allowed && !tools.is_empty())
+            .map(convert_tools),
         stream,
         think: None,
         options,
@@ -480,6 +596,45 @@ fn parse_finish_reason(resp: &OllamaResponse, has_calls: bool) -> FinishReason {
 // NDJSON stream parser
 // ---------------------------------------------------------------------------
 
+// Like Ollama's native client, bound individual records rather than the stream.
+const MAX_NDJSON_RECORD_BYTES: usize = 8 * 1024 * 1024;
+
+fn decode_fragment(
+    partial: &mut Vec<u8>,
+    fragment: &[u8],
+) -> Result<Option<OllamaResponse>, CoreError> {
+    let complete = fragment.strip_suffix(b"\n");
+    let bytes = complete.unwrap_or(fragment);
+    if bytes.len() > MAX_NDJSON_RECORD_BYTES - partial.len() {
+        return Err(CoreError::Llm(format!(
+            "Ollama NDJSON record exceeds {MAX_NDJSON_RECORD_BYTES} bytes"
+        )));
+    }
+    if complete.is_none() {
+        partial.extend_from_slice(bytes);
+        return Ok(None);
+    }
+    // Most records arrive intact. Decode them directly from the HTTP chunk.
+    let line = if partial.is_empty() {
+        bytes
+    } else {
+        partial.extend_from_slice(bytes);
+        partial.as_slice()
+    };
+    let response = if line.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        Some(serde_json::from_slice(line).map_err(|error| {
+            CoreError::Llm(format!(
+                "Invalid Ollama NDJSON record at column {}",
+                error.column()
+            ))
+        })?)
+    };
+    partial.clear();
+    Ok(response)
+}
+
 /// Parse Ollama's NDJSON streaming response.
 ///
 /// Each line is a complete JSON object. The stream ends when `done: true` is received.
@@ -487,9 +642,10 @@ async fn parse_ollama_ndjson_stream(
     response: reqwest::Response,
     tx: mpsc::Sender<Result<StreamChunk, CoreError>>,
     stream_idle_timeout: Duration,
+    tools_offered: bool,
 ) -> Result<(), CoreError> {
     let mut byte_stream = response.bytes_stream();
-    let mut buffer = bytes::BytesMut::new();
+    let mut buffer = Vec::new();
     let mut in_think_block = false;
     // Buffer for detecting `<think>` / `</think>` tags that may be split across chunks.
     let mut tag_buffer = String::new();
@@ -498,17 +654,14 @@ async fn parse_ollama_ndjson_stream(
     let mut call_ids = std::collections::HashSet::new();
 
     loop {
-        // The retained prefix was already scanned for a newline. A large tool
-        // argument can span many HTTP chunks.
-        let mut scan_from = buffer.len();
-        match next_stream_item_with_idle_timeout(
+        let bytes = match next_stream_item_with_idle_timeout(
             &mut byte_stream,
             stream_idle_timeout,
             "Ollama NDJSON stream",
         )
         .await?
         {
-            Some(Ok(bytes)) => buffer.extend_from_slice(&bytes),
+            Some(Ok(bytes)) => bytes,
             Some(Err(error)) => {
                 return Err(CoreError::TransientLlm(format!(
                     "Stream read error: {}",
@@ -516,20 +669,16 @@ async fn parse_ollama_ndjson_stream(
                 )))
             }
             None if buffer.is_empty() => break,
-            None => buffer.extend_from_slice(b"\n"),
-        }
+            None => bytes::Bytes::from_static(b"\n"),
+        };
         // A proxy can split a UTF-8 codepoint across HTTP chunks. Decode
         // complete NDJSON records, including the final record without a LF.
-        while let Some(end) = buffer[scan_from..].iter().position(|byte| *byte == b'\n') {
-            let line = buffer.split_to(scan_from + end + 1);
-            scan_from = 0;
-            if line.iter().all(u8::is_ascii_whitespace) {
+        for fragment in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let Some(mut resp) = decode_fragment(&mut buffer, fragment)? else {
                 continue;
-            }
-            let mut resp: OllamaResponse = serde_json::from_slice(&line).map_err(|error| {
-                CoreError::Llm(format!("Invalid Ollama NDJSON record: {error}"))
-            })?;
+            };
 
+            let tool_calls = resp.take_tool_calls(tools_offered)?;
             let raw_delta = resp
                 .message
                 .as_ref()
@@ -554,7 +703,7 @@ async fn parse_ollama_ndjson_stream(
                     return Ok(());
                 }
             }
-            if let Some(tool_calls) = resp.message.as_mut().and_then(|m| m.tool_calls.take()) {
+            if let Some(tool_calls) = tool_calls {
                 for tc in tool_calls {
                     let index = call_ids.len() as u32;
                     let call = tc.into_request(&mut call_ids)?;
@@ -609,6 +758,8 @@ pub struct OllamaProvider {
     config: ProviderConfig,
     request_timeout: Option<Duration>,
     model_info: tokio::sync::Mutex<Option<CachedModelInfo>>,
+    allocation: tokio::sync::Mutex<Option<CachedAllocation>>,
+    local_image_model: std::sync::OnceLock<String>,
 }
 
 impl OllamaProvider {
@@ -622,6 +773,8 @@ impl OllamaProvider {
             config,
             request_timeout,
             model_info: Default::default(),
+            allocation: Default::default(),
+            local_image_model: Default::default(),
         })
     }
 
@@ -664,13 +817,10 @@ impl OllamaProvider {
         model: Option<&str>,
     ) -> Result<T, CoreError> {
         let client = self.transport.for_request()?.client();
-        let url = reqwest::Url::parse(&format!("{}/api/{resource}", self.base_url()))
-            .map_err(|_| CoreError::Llm("Invalid Ollama metadata URL".into()))?;
+        let url = format!("{}/api/{resource}", self.base_url());
         let request = match model {
-            Some(model) => client
-                .post(url.clone())
-                .json(&serde_json::json!({"model": model})),
-            None => client.get(url.clone()),
+            Some(model) => client.post(&url).json(&serde_json::json!({"model": model})),
+            None => client.get(&url),
         };
         let response = self
             .authenticated(request)
@@ -682,11 +832,6 @@ impl OllamaProvider {
             .send()
             .await
             .map_err(|e| super::transport::classify_http_error(&e, "Ollama discovery failed"))?;
-        if response.url() != &url {
-            return Err(CoreError::Llm(
-                "Ollama metadata redirected to another endpoint".into(),
-            ));
-        }
         CatalogBudget::default()
             .json(self.check_response(response).await?)
             .await
@@ -709,27 +854,22 @@ impl OllamaProvider {
         Ok(tags)
     }
 
-    async fn model_info(&self, model: &str, digest: Option<&str>) -> Option<OllamaModelInfo> {
-        let mut cached = self.model_info.lock().await;
-        if let Some(entry) = &*cached {
-            if same_ollama_model(&entry.model, model)
-                && digest.is_none_or(|d| entry.digest.as_deref() == Some(d))
-                && entry.checked_at.elapsed() < Duration::from_secs(120)
-            {
-                return Some(entry.info.clone());
-            }
-        }
-        // A replaced tag must not regain its old controls if /api/show fails.
-        *cached = None;
+    async fn show_model(&self, model: &str) -> Option<OllamaModelInfo> {
         #[derive(Deserialize)]
         struct Show {
             thinking: Option<serde_json::Value>,
             parameters: Option<String>,
             capabilities: Option<OllamaCapabilities>,
             serving_context_length: Option<u32>,
+            remote_host: Option<String>,
+            remote_model: Option<String>,
         }
         let show = self.metadata::<Show>("show", Some(model)).await.ok()?;
-        let info = OllamaModelInfo {
+        Some(OllamaModelInfo {
+            remote_inference: remote_metadata(
+                show.remote_host.as_deref(),
+                show.remote_model.as_deref(),
+            ),
             capabilities: show.capabilities.filter(OllamaCapabilities::is_known),
             serving_context: show.serving_context_length.filter(|n| *n > 0),
             thinking: show
@@ -744,14 +884,80 @@ impl OllamaProvider {
                     words.next()?.parse::<u32>().ok().filter(|n| *n > 0)
                 })
             }),
+        })
+    }
+
+    async fn model_info(&self, model: &str, lookup: ModelLookup<'_>) -> OllamaModelInfo {
+        let mut cached = self.model_info.lock().await;
+        let deadline = tokio::time::Instant::now() + METADATA_TIMEOUT;
+        let digest = match lookup {
+            ModelLookup::Picker(tag) => tag.digest.as_deref(),
+            _ => None,
         };
-        *cached = Some(CachedModelInfo {
-            model: model.into(),
-            digest: digest.map(str::to_owned),
-            checked_at: std::time::Instant::now(),
-            info: info.clone(),
-        });
-        Some(info)
+        if !cached.as_ref().is_some_and(|entry| {
+            entry.matches(model)
+                && (!matches!(lookup, ModelLookup::Picker(_))
+                    || digest.is_some_and(|d| entry.digest.as_deref() == Some(d)))
+        }) {
+            // Never resurrect a replaced tag's capabilities after a failed lookup.
+            let was_remote = cached.take().is_some_and(|entry| {
+                same_ollama_model(&entry.model, model)
+                    && entry.info.remote_inference
+                    && digest.is_none_or(|d| entry.digest.as_deref() == Some(d))
+            });
+            let mut info = self.show_model(model).await.unwrap_or_default();
+            info.remote_inference |= was_remote;
+            *cached = Some(CachedModelInfo {
+                model: model.into(),
+                digest: digest.map(str::to_owned),
+                checked_at: Instant::now(),
+                tags_checked: false,
+                info,
+            });
+        }
+        let entry = cached
+            .as_mut()
+            .expect("model metadata was just initialized");
+        // Most servers advertise capabilities in /show. Only fall back to the
+        // tag list for a missing declaration, once per selected model.
+        match lookup {
+            ModelLookup::Picker(tag) => entry.apply_tag(tag),
+            ModelLookup::Chat if entry.info.capabilities.is_none() && !entry.tags_checked => {
+                // A slow /show must not start another full timeout window.
+                if let Ok(Ok(tags)) = tokio::time::timeout_at(
+                    deadline,
+                    self.metadata::<OllamaTagsResponse>("tags", None),
+                )
+                .await
+                {
+                    if let Some(index) = selected_tag(&tags.models, model) {
+                        entry.apply_tag(&tags.models[index]);
+                    }
+                }
+                entry.tags_checked = true;
+            }
+            _ => {}
+        }
+        entry.info.clone()
+    }
+
+    fn accepts_images(&self, model: &str, info: &OllamaModelInfo) -> bool {
+        if crate::provider_catalog::is_dedicated_model_id(model) {
+            return false;
+        }
+        if let Some(caps) = &info.capabilities {
+            return caps.accepts_images();
+        }
+        // A familiar tag at a user-edited URL does not authorize sending pixels.
+        crate::provider_catalog::find_provider_preset("ollama", Some(self.base_url()))
+            .and_then(|preset| {
+                preset
+                    .models
+                    .iter()
+                    .find(|row| same_ollama_model(&row.id, model))
+            })
+            .and_then(|row| row.capabilities.as_ref()?.vision)
+            .unwrap_or(false)
     }
 
     async fn running_models(&self) -> Option<Vec<RunningModel>> {
@@ -766,26 +972,53 @@ impl OllamaProvider {
             .map(|list| list.models)
     }
 
+    // Keep only the selected allocation long enough to bridge desktop
+    // preflight and the executor's context check. A model load always refreshes.
+    async fn allocation(&self, model: &str, refresh: bool) -> Allocation {
+        let mut cached = self.allocation.lock().await;
+        if let Some(entry) = cached.as_ref().filter(|entry| {
+            !refresh
+                && same_ollama_model(&entry.model, model)
+                && entry.checked_at.elapsed() < METADATA_TIMEOUT
+        }) {
+            return entry.allocation;
+        }
+        let allocation = match self.running_models().await {
+            None => Allocation::Unknown,
+            Some(rows) => rows
+                .iter()
+                .find(|row| row.matches(model))
+                .map_or(Allocation::Cold, |row| Allocation::Loaded(row.capacity())),
+        };
+        *cached = Some(CachedAllocation {
+            model: model.to_owned(),
+            checked_at: Instant::now(),
+            allocation,
+        });
+        allocation
+    }
+
     async fn context_capacity(
         &self,
         model: &str,
         load_if_needed: bool,
     ) -> Result<Option<u32>, CoreError> {
-        let running = self.running_models().await;
-        let entry = running
-            .as_ref()
-            .and_then(|rows| rows.iter().find(|row| row.matches(model)));
-        if let Some(capacity) = entry.and_then(RunningModel::capacity) {
+        let allocation = self.allocation(model, false).await;
+        if let Allocation::Loaded(Some(capacity)) = allocation {
             return Ok(Some(capacity));
         }
-        let info = self.model_info(model, None).await.unwrap_or_default();
+        let info = self.model_info(model, ModelLookup::Context).await;
         // The server knows an explicitly configured slot before loading weights.
         // model_info.*.context_length only describes the training window.
         if let Some(capacity) = info.serving_context {
             return Ok(Some(capacity));
         }
         let configured = info.configured_context;
-        if !load_if_needed || running.is_none() || entry.is_some() {
+        if !load_if_needed
+            || !matches!(allocation, Allocation::Cold)
+            || info.remote_inference
+            || is_cloud_model(model)
+        {
             return Ok(configured);
         }
         // The actual allocation can depend on the server at load time.
@@ -803,15 +1036,10 @@ impl OllamaProvider {
             return Ok(configured);
         }
         self.check_response(response).await?;
-        Ok(self
-            .running_models()
-            .await
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|row| row.matches(model))
-                    .and_then(RunningModel::capacity)
-            })
-            .or(configured))
+        Ok(match self.allocation(model, true).await {
+            Allocation::Loaded(Some(capacity)) => Some(capacity),
+            _ => configured,
+        })
     }
 
     async fn chat_body(
@@ -819,7 +1047,50 @@ impl OllamaProvider {
         request: &CompletionRequest,
         stream: bool,
     ) -> Result<OllamaRequest, CoreError> {
-        let mut body = build_request_body(request, stream, &self.route_snapshot(request));
+        let images = request.messages.iter().any(Message::has_images);
+        let tools = request
+            .tools
+            .as_ref()
+            .is_some_and(|tools| !tools.is_empty());
+        let info = if images || tools {
+            Some(self.model_info(&request.model, ModelLookup::Chat).await)
+        } else {
+            None
+        };
+        if images
+            && info
+                .as_ref()
+                .is_none_or(|info| !self.accepts_images(&request.model, info))
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "The selected Ollama endpoint does not declare image input for '{}'.",
+                request.model
+            )));
+        }
+        if images
+            && self
+                .local_image_model
+                .get()
+                .is_some_and(|m| same_ollama_model(m, &request.model))
+            && info
+                .as_ref()
+                .is_some_and(|i| i.requires_remote_policy(&request.model))
+        {
+            return Err(CoreError::InvalidInput(
+                "The Ollama model no longer confirms local image processing. Start a new turn to review the route.".into(),
+            ));
+        }
+        let tools_allowed = tools
+            && permits_tools(
+                &request.model,
+                info.as_ref().and_then(|i| i.capabilities.as_ref()),
+            );
+        let mut body = build_request_body(
+            request,
+            stream,
+            &self.route_snapshot(request),
+            tools_allowed,
+        );
         if let Some(effort) = &request.reasoning_effort {
             let manual =
                 effort
@@ -835,10 +1106,10 @@ impl OllamaProvider {
             let key = manual
                 .as_ref()
                 .map_or_else(|| effort.to_string(), |v| v.key().to_owned());
-            let info = self
-                .model_info(&request.model, None)
-                .await
-                .unwrap_or_default();
+            let info = match info {
+                Some(info) => info,
+                None => self.model_info(&request.model, ModelLookup::Context).await,
+            };
             body.think = Some(
                 match info.thinking {
                     Some(controls) => controls.values.into_iter().find(|value| value.key() == key),
@@ -855,18 +1126,80 @@ impl OllamaProvider {
         &self,
         response: reqwest::Response,
     ) -> Result<reqwest::Response, CoreError> {
+        if response.status().is_redirection() {
+            return Err(CoreError::Llm(
+                "Ollama redirected the request. Configure the final server URL directly.".into(),
+            ));
+        }
         super::transport::check_chat_response(response, self.config.api_key.as_deref()).await
     }
 }
 
 #[async_trait]
 impl LlmProvider for OllamaProvider {
+    async fn model_catalog_snapshot(
+        &self,
+    ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
+        self.discover_picker_catalog(None).await
+    }
+
+    async fn model_preflight(
+        &self,
+        model: &str,
+        include_limits: bool,
+    ) -> Result<super::ModelPreflight, CoreError> {
+        if model.trim().is_empty() {
+            return Ok(super::ModelPreflight {
+                requires_remote_policy: true,
+                ..Default::default()
+            });
+        }
+        let info = self.model_info(model, ModelLookup::Chat);
+        let (info, limits) = if include_limits {
+            tokio::join!(info, self.model_limits(model, false))
+        } else {
+            (info.await, Ok(None))
+        };
+        let requires_remote_policy = info.requires_remote_policy(model);
+        if include_limits && !requires_remote_policy {
+            // A long-running turn may refresh metadata. Do not silently move
+            // from a local authorization to a cloud model under the same tag.
+            self.local_image_model.get_or_init(|| model.to_owned());
+        }
+        Ok(super::ModelPreflight {
+            limits: limits?,
+            native_images: Some(self.accepts_images(model, &info)),
+            requires_remote_policy,
+        })
+    }
+
+    fn permits_client_tools(&self, model: &str) -> bool {
+        let cached = self.model_info.try_lock().ok();
+        let caps = cached
+            .as_deref()
+            .and_then(Option::as_ref)
+            .filter(|entry| entry.matches(model))
+            .and_then(|entry| entry.info.capabilities.as_ref());
+        permits_tools(model, caps)
+    }
+
     async fn model_limits(
         &self,
         model: &str,
         load_if_needed: bool,
     ) -> Result<Option<super::model_contract::ResolvedCatalogLimits>, CoreError> {
-        let Some(context) = self.context_capacity(model, load_if_needed).await? else {
+        // Core-only turns can enter here without desktop preflight. Resolve
+        // tool support before the executor reserves prompt space for schemas.
+        let capacity = if load_if_needed {
+            let (_, capacity) = tokio::join!(
+                self.model_info(model, ModelLookup::Chat),
+                self.context_capacity(model, true),
+            );
+            capacity?
+        } else {
+            self.context_capacity(model, false).await?
+        };
+        let Some(context) = capacity else {
             return Ok(None);
         };
         Ok(Some(super::model_contract::ResolvedCatalogLimits {
@@ -917,20 +1250,15 @@ impl LlmProvider for OllamaProvider {
         let mut tags = self.chat_tags().await?;
         // /api/show returns templates and model metadata as well. Query the
         // chosen model only, and never mark an unlisted model as verified.
-        let listed = selected.and_then(|value| {
-            tags.iter().position(|tag| tag.name == value).or_else(|| {
-                tags.iter()
-                    .position(|tag| same_ollama_model(&tag.name, value))
-            })
-        });
+        let listed = selected.and_then(|value| selected_tag(&tags, value));
         let mut selected_info = None;
         if let (Some(id), Some(index)) = (selected, listed) {
             let tag = &mut tags[index];
             let (info, running) = tokio::join!(
-                self.model_info(&tag.name, tag.digest.as_deref()),
+                self.model_info(&tag.name, ModelLookup::Picker(tag)),
                 self.running_models()
             );
-            if let Some(caps) = info.as_ref().and_then(|info| info.capabilities.as_ref()) {
+            if let Some(caps) = &info.capabilities {
                 tag.capabilities = Some(caps.clone());
             }
             if tag
@@ -948,12 +1276,10 @@ impl LlmProvider for OllamaProvider {
                     .as_ref()
                     .and_then(|rows| rows.iter().find(|row| row.matches(id)))
                     .and_then(RunningModel::capacity)
-                    .or_else(|| {
-                        info.as_ref()
-                            .and_then(|i| i.serving_context.or(i.configured_context))
-                    })
+                    .or(info.serving_context)
+                    .or(info.configured_context)
                     .map(u64::from);
-                let reasoning = info.and_then(|info| info.reasoning_capability());
+                let reasoning = info.reasoning_capability();
                 selected_info = Some((id, context, reasoning));
             }
         }
@@ -977,7 +1303,7 @@ impl LlmProvider for OllamaProvider {
         );
         for descriptor in &mut catalog.descriptors {
             if let Some(caps) = capabilities.get(descriptor.id.as_str()) {
-                let vision = caps.has("vision");
+                let vision = caps.accepts_images();
                 descriptor.capabilities.vision = vision;
                 descriptor.capabilities.tool_calling = caps.has("tools");
                 descriptor.input_modalities = vec![ModelModality::Text];
@@ -988,7 +1314,7 @@ impl LlmProvider for OllamaProvider {
         }
         for entry in &mut catalog.models {
             if let Some(caps) = capabilities.get(entry.id.as_str()) {
-                let vision = caps.has("vision");
+                let vision = caps.accepts_images();
                 entry
                     .capabilities
                     .get_or_insert_with(Default::default)
@@ -1036,7 +1362,9 @@ impl LlmProvider for OllamaProvider {
         let transport = self.transport.for_request()?;
         let url = format!("{}/api/chat", self.base_url());
         let body = self.chat_body(request, false).await?;
+        let tools_offered = body.tools.is_some();
         let body_bytes = serialized_json_body(&body, "Ollama completion request")?;
+        drop(body);
 
         let response = with_request_timeout(
             self.authenticated(transport.client().post(&url))
@@ -1069,10 +1397,7 @@ impl LlmProvider for OllamaProvider {
             .or(tagged_thinking);
 
         let tool_calls = resp
-            .message
-            .as_mut()
-            .and_then(|m| m.tool_calls.take())
-            .filter(|calls| !calls.is_empty())
+            .take_tool_calls(tools_offered)?
             .map(|calls| {
                 let mut ids = std::collections::HashSet::with_capacity(calls.len());
                 calls
@@ -1103,7 +1428,9 @@ impl LlmProvider for OllamaProvider {
         let transport = self.transport.for_request()?;
         let url = format!("{}/api/chat", self.base_url());
         let body = self.chat_body(request, true).await?;
+        let tools_offered = body.tools.is_some();
         let body_bytes = serialized_json_body(&body, "Ollama stream request")?;
+        drop(body);
 
         let response = send_stream_start_request(
             self.authenticated(transport.client().post(&url))
@@ -1127,7 +1454,7 @@ impl LlmProvider for OllamaProvider {
             let result = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                result = parse_ollama_ndjson_stream(response, parser_tx, stream_idle_timeout) => result,
+                result = parse_ollama_ndjson_stream(response, parser_tx, stream_idle_timeout, tools_offered) => result,
             };
             if let Err(e) = result {
                 transport.record_transport_failure(&e);
@@ -1149,6 +1476,267 @@ impl LlmProvider for OllamaProvider {
         self.list_models().await?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn ollama_ndjson_bounds_partial_records_without_limiting_turn_length() {
+    let mut buffer = Vec::new();
+    let chunk = vec![b'x'; 64 * 1024];
+    for _ in 0..MAX_NDJSON_RECORD_BYTES / chunk.len() {
+        assert!(decode_fragment(&mut buffer, &chunk).unwrap().is_none());
+    }
+    for excess in [b"x".as_slice(), b"x\n"] {
+        assert!(
+            matches!(decode_fragment(&mut buffer, excess), Err(CoreError::Llm(message)) if message.contains("exceeds"))
+        );
+        assert_eq!(buffer.len(), MAX_NDJSON_RECORD_BYTES);
+    }
+    buffer.clear();
+    for _ in 0..2 {
+        assert!(decode_fragment(&mut buffer, b"{\"done\":")
+            .unwrap()
+            .is_none());
+        assert!(
+            decode_fragment(&mut buffer, b"true}\r\n")
+                .unwrap()
+                .unwrap()
+                .done
+        );
+        assert!(buffer.is_empty());
+    }
+    assert!(
+        matches!(decode_fragment(&mut buffer, b"{\"done\":\"bad payload\"}\n"),
+        Err(CoreError::Llm(message)) if !message.contains("bad payload"))
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ollama_preflight_reuses_selected_capabilities_and_allocation_on_the_wire() {
+    use futures::StreamExt;
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut paths = HashMap::new();
+        for _ in 0..11 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut line = Vec::new();
+            while line.last() != Some(&b'\n') {
+                line.push(socket.read_u8().await.unwrap());
+            }
+            let line = String::from_utf8(line).unwrap();
+            let path = line.split_whitespace().nth(1).unwrap();
+            *paths.entry(path.to_string()).or_insert(0) += 1;
+            let body = super::test_http::read_body(&mut socket).await.unwrap();
+            let request = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let result = match path {
+                "/list/api/tags" | "/a/api/tags" => json!({"models":[
+                    {"name":"team/atlas:4b","capabilities":["completion","tools"]},
+                    {"name":"team/atlas:latest","capabilities":["completion","vision"]},
+                    {"name":"private/unknown"}
+                ]}),
+                "/a/api/show" | "/b/api/show" => {
+                    assert_eq!(request, json!({"model":"team/atlas"}));
+                    if path.starts_with("/a/") {
+                        json!({"parameters":"num_ctx 16384"})
+                    } else {
+                        json!({"capabilities":["completion","tools"]})
+                    }
+                }
+                "/core/api/show" => json!({"capabilities":["completion"]}),
+                "/a/api/ps" | "/b/api/ps" | "/core/api/ps" => json!({"models":[
+                    {"name":"team/atlas:latest","context_length":4096}
+                ]}),
+                "/a/api/chat" => {
+                    assert_eq!(request["messages"][0]["images"], json!(["YWJj"]));
+                    assert!(request.get("tools").is_none());
+                    json!({"done":true,"message":{"content":"seen"}})
+                }
+                "/b/api/chat" => {
+                    assert!(request["messages"][0].get("images").is_none());
+                    assert_eq!(request["tools"][0]["function"]["name"], "get_weather");
+                    json!({"done":true,"message":{"content":"text"}})
+                }
+                _ => panic!("unexpected Ollama request {path}"),
+            };
+            let body = format!("{result}\n");
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(paths.len(), 10);
+        assert_eq!(paths["/a/api/chat"], 2);
+    });
+    let make_provider = |tenant| {
+        super::create_provider(ProviderConfig {
+            provider_type: super::ProviderType::Ollama,
+            base_url: Some(format!("http://{address}/{tenant}/v1")),
+            api_key: None,
+            org_id: None,
+            timeout_secs: Some(3),
+            streaming: Default::default(),
+        })
+        .unwrap()
+    };
+    let catalog = make_provider("list")
+        .model_catalog_snapshot()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(catalog
+        .descriptors
+        .iter()
+        .any(|row| row.id == "team/atlas:latest" && row.capabilities.vision));
+    let model = "team/atlas";
+    let mut message = Message::text(Role::User, "describe");
+    message.parts.push(ContentPart::Image {
+        media_type: "image/png".into(),
+        data: "YWJj".into(),
+    });
+    let mut request = CompletionRequest {
+        model: model.into(),
+        messages: vec![message],
+        tools: Some(vec![ToolDefinition {
+            name: "get_weather".into(),
+            description: "weather".into(),
+            parameters: json!({"type":"object"}),
+        }]),
+        ..Default::default()
+    };
+    let first = make_provider("a");
+    let selected = first.model_preflight(model, true).await.unwrap();
+    assert_eq!(selected.native_images, Some(true));
+    assert!(!selected.requires_remote_policy);
+    assert!(!first.permits_client_tools(model));
+    assert_eq!(selected.limits.unwrap().limits.context_tokens, Some(4096));
+    assert_eq!(
+        first
+            .model_limits(model, true)
+            .await
+            .unwrap()
+            .unwrap()
+            .limits
+            .context_tokens,
+        Some(4096)
+    );
+    assert_eq!(first.complete(&request).await.unwrap().content, "seen");
+    let mut stream = first.stream_events(&request).await.unwrap();
+    assert!(
+        matches!(stream.next().await, Some(ProviderStreamEvent::Chunk { chunk }) if chunk.delta == "seen")
+    );
+    let second = make_provider("b");
+    assert_eq!(
+        second
+            .model_preflight(model, true)
+            .await
+            .unwrap()
+            .native_images,
+        Some(false)
+    );
+    assert!(second.permits_client_tools(model));
+    assert!(matches!(
+        second.complete(&request).await,
+        Err(CoreError::InvalidInput(_))
+    ));
+    request.messages[0].parts.pop();
+    assert_eq!(second.complete(&request).await.unwrap().content, "text");
+    let core = make_provider("core");
+    assert!(core.model_limits(model, true).await.unwrap().is_some());
+    assert!(!core.permits_client_tools(model));
+    server.await.unwrap();
+    assert!(!permits_tools("molmoweb2", None));
+    assert!(!permits_tools("molmoweb2:latest", None));
+    assert!(permits_tools("private/molmoweb2:latest", None));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ollama_cloud_evidence_survives_aliases_and_missing_show_without_per_frame_requests() {
+    use serde_json::json;
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/tenant", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let vision = json!(["completion", "vision"]);
+        for (model, status, result) in [
+            (
+                "relay",
+                200,
+                json!({"capabilities":vision,"remote_host":"https://ollama.com"}),
+            ),
+            ("relay", 200, json!({"capabilities":vision})),
+            ("alias", 404, json!({"error":"show unavailable"})),
+            (
+                "",
+                200,
+                json!({"models":[{"name":"alias:latest","remote_model":"cloud-vlm","capabilities":vision}]}),
+            ),
+            ("vlm:cloud", 200, json!({"capabilities":vision})),
+            ("vlm:32b-cloud", 200, json!({"capabilities":vision})),
+            ("unknown", 503, json!({"error":"unavailable"})),
+            ("", 503, json!({"error":"unavailable"})),
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let bytes = super::test_http::read_body(&mut socket).await.unwrap();
+            if model.is_empty() {
+                assert!(bytes.is_empty());
+            } else {
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                    json!({"model":model})
+                );
+            }
+            let body = result.to_string();
+            socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    let provider = OllamaProvider::new(ProviderConfig {
+        provider_type: super::ProviderType::Ollama,
+        base_url: Some(base_url),
+        api_key: None,
+        org_id: None,
+        timeout_secs: Some(3),
+        streaming: Default::default(),
+    })
+    .unwrap();
+    for (index, model) in [
+        "relay",
+        "relay",
+        "alias",
+        "vlm:cloud",
+        "vlm:32b-cloud",
+        "unknown",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 1 {
+            provider
+                .model_info
+                .lock()
+                .await
+                .as_mut()
+                .unwrap()
+                .checked_at -= Duration::from_secs(121);
+        }
+        for _ in 0..3 {
+            let info = provider.model_preflight(model, false).await.unwrap();
+            assert!(info.requires_remote_policy, "{model}");
+            assert_eq!(info.native_images, Some(model != "unknown"));
+            assert!(info.limits.is_none());
+        }
+    }
+    server.await.unwrap();
 }
 
 #[cfg(test)]
@@ -1189,10 +1777,12 @@ async fn repair_native_tool_calls_survive_separate_ndjson_records_and_round_trip
         json!({"done":done,"done_reason":done.then_some("stop"),"message":{"role":"assistant","content":"","tool_calls":calls}}).to_string()
     };
     let bodies = [
+        json!({"capabilities":["completion","tools"]}).to_string(),
         [frame(json!([first]), false), frame(json!([second]), true)].join("\n"),
         frame(json!([first, second]), true),
         [frame(json!([second]), false), frame(json!([second]), true)].join("\n"),
         frame(json!([second, second]), true),
+        frame(json!([second]), true),
     ];
     let server = tokio::spawn(async move {
         for body in bodies {
@@ -1223,12 +1813,17 @@ async fn repair_native_tool_calls_survive_separate_ndjson_records_and_round_trip
         }
     });
     let provider = OllamaProvider::new(config.clone()).unwrap();
-    let request = crate::agent::AgentExecutor::normal_request_for_test(
+    let mut request = crate::agent::AgentExecutor::normal_request_for_test(
         Box::new(OllamaProvider::new(config).unwrap()),
         super::ProviderType::Ollama,
         "fixture",
         None,
     );
+    request.tools = Some(vec![ToolDefinition {
+        name: "read_file".into(),
+        description: "Read file".into(),
+        parameters: json!({"type":"object"}),
+    }]);
     let mut stream = provider.stream_events(&request).await.unwrap();
     let mut deltas = Vec::new();
     let mut finish = None;
@@ -1262,6 +1857,10 @@ async fn repair_native_tool_calls_survive_separate_ndjson_records_and_round_trip
     assert!(rejected);
     assert!(
         matches!(provider.complete(&request).await, Err(CoreError::StreamIncomplete(message)) if message.contains("duplicate tool call IDs"))
+    );
+    request.tools = None;
+    assert!(
+        matches!(provider.complete(&request).await, Err(CoreError::Llm(message)) if message.contains("no tools were offered"))
     );
     server.await.unwrap();
     assert_eq!(finish, Some(FinishReason::ToolCalls));
@@ -1407,9 +2006,8 @@ async fn cold_local_context_and_manual_thinking_are_scoped_to_the_http_endpoint(
     let model = "tenant/vision";
     assert!(local.model_limits(model, false).await.unwrap().is_none());
     let reasoning = local
-        .model_info(model, None)
+        .model_info(model, ModelLookup::Context)
         .await
-        .unwrap()
         .reasoning_capability()
         .unwrap();
     assert!(reasoning.effort_levels.is_empty());
@@ -1572,6 +2170,7 @@ async fn ollama_selected_model_uses_declared_typed_thinking_on_the_wire() {
         model: "my-local".into(),
         digest: Some("old".into()),
         checked_at: std::time::Instant::now(),
+        tags_checked: false,
         info: OllamaModelInfo::default(),
     });
     let snapshot = provider

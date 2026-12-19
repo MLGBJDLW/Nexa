@@ -1150,7 +1150,8 @@ impl AgentExecutor {
             .context_window_resolution()
             .and_then(|resolved| resolved.capacity_tokens)
             .or(self.config.context_window);
-        let tools_allowed_initially = turn_budget.can_dispatch_tool_round();
+        let tools_allowed_initially =
+            turn_budget.can_dispatch_tool_round() && self.provider.permits_client_tools(model);
         self.seed_prompt_cache_from_previous_turn(db, conversation_id, turn_id);
         let previous_tool_names = self.previous_cache_tool_names(model, &cache_profile);
         let cache_stable_tool_surface =
@@ -1891,7 +1892,7 @@ impl AgentExecutor {
             };
             if !steering_texts.is_empty() {
                 final_answer_hygiene_scope.observe_user_texts(&steering_texts);
-                if step_permit.allows_tools() {
+                if step_permit.allows_tools() && self.provider.permits_client_tools(model) {
                     self.expand_tool_defs_for_steering(
                         &mut tool_defs,
                         &steering_texts,
@@ -1950,7 +1951,9 @@ impl AgentExecutor {
             if workspace_isolation.is_some() {
                 WorkspaceIsolationRuntime::retain_safe_tool_definitions(&mut tool_defs);
             }
-            let suppress_tools_for_step = clean_final_retry_active || !step_permit.allows_tools();
+            let suppress_tools_for_step = clean_final_retry_active
+                || !step_permit.allows_tools()
+                || !self.provider.permits_client_tools(model);
             let effective_tool_defs =
                 effective_tool_surface(tool_defs.as_slice(), suppress_tools_for_step);
             // New tool documents and a newly selected fallback route must use
@@ -2587,7 +2590,7 @@ impl AgentExecutor {
                 OutputRecoveryDecision::Reject(failure) => Some(failure),
             };
 
-            if !step_permit.allows_tools()
+            if (!step_permit.allows_tools() || !self.provider.permits_client_tools(model))
                 && !tool_calls.is_empty()
                 && tool_round_rejection_cause.is_none()
             {
@@ -3010,7 +3013,7 @@ impl AgentExecutor {
                 };
                 if !steering_texts.is_empty() {
                     final_answer_hygiene_scope.observe_user_texts(&steering_texts);
-                    if step_permit.allows_tools() {
+                    if step_permit.allows_tools() && self.provider.permits_client_tools(model) {
                         self.expand_tool_defs_for_steering(
                             &mut tool_defs,
                             &steering_texts,
