@@ -1,4 +1,6 @@
 {
+  "memoryExpiry": "만료일",
+  "memoryNoExpiry": "만료일 삭제",
   "allConversations": "모든 대화",
   "createNew": "새 프로젝트",
   "name": "프로젝트 이름",

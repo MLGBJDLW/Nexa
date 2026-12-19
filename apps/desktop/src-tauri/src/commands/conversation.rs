@@ -180,7 +180,7 @@ pub async fn list_project_memories_cmd(
 ) -> Result<Vec<ProjectMemory>, String> {
     state
         .db_executor
-        .read(move |db| db.list_project_memories(&project_id))
+        .read(move |db| db.project_memories_for_review(&project_id, true))
         .await
         .map(|execution| execution.value)
         .map_err(|error| error.to_string())

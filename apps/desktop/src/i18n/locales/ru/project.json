@@ -1,4 +1,6 @@
 {
+  "memoryExpiry": "Действует до",
+  "memoryNoExpiry": "Убрать срок",
   "allConversations": "Все диалоги",
   "createNew": "Новый проект",
   "name": "Название проекта",

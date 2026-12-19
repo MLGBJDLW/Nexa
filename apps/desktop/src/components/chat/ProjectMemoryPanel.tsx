@@ -26,7 +26,14 @@ const KIND_OPTIONS: Array<{ value: string; labelKey: TranslationKey }> = [
   { value: 'preference', labelKey: 'project.memoryKindPreference' },
 ];
 
-const emptyDraft = { kind: 'note', title: '', content: '', pinned: false };
+const emptyDraft = { kind: 'note', title: '', content: '', pinned: false, expiresAt: null as string | null, conflictStatus: 'clear' };
+
+function localDateTime(value?: string | null) {
+  if (!value) return '';
+  const date = new Date(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
+  if (!Number.isFinite(date.getTime())) return '';
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
 
 export function ProjectMemoryPanel(props: ProjectMemoryPanelProps) {
   // Keep pending reads, edits and unsaved text scoped to the active project.
@@ -43,7 +50,7 @@ function ProjectMemoryEditor({ projectId, open, onClose }: ProjectMemoryPanelPro
   const [query, setQuery] = useState('');
   const request = useRef(0);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const { kind, title, content, pinned } = editing ?? draft;
+  const { kind, title, content, pinned, expiresAt, conflictStatus } = editing ?? draft;
   const change = (patch: Partial<typeof emptyDraft>) => {
     if (editing) setEditing({ ...editing, ...patch });
     else setDraft({ ...draft, ...patch });
@@ -95,13 +102,15 @@ function ProjectMemoryEditor({ projectId, open, onClose }: ProjectMemoryPanelPro
         setMemories(previous => previous.filter(memory => memory.id !== item.id));
         return;
       }
-      const input = { kind, title: title.trim(), content: content.trim(), pinned };
+      const input = { kind, title: title.trim(), content: content.trim(), pinned, ...(expiresAt && { expiresAt }) };
       const previous = memories.find(memory => memory.id === item?.id);
       const patch = previous ? {
         ...(kind !== previous.kind && {kind}),
         ...(input.title !== previous.title && {title: input.title}),
         ...(input.content !== previous.content && {content: input.content}),
         ...(pinned !== previous.pinned && {pinned}),
+        ...(expiresAt !== previous.expiresAt && {expiresAt}),
+        ...(conflictStatus !== previous.conflictStatus && {conflictStatus}),
       } : input;
       const result = item
         ? await api.updateProjectMemory(item.id, action === 'pin' ? {pinned: !item.pinned} : patch)
@@ -164,6 +173,18 @@ function ProjectMemoryEditor({ projectId, open, onClose }: ProjectMemoryPanelPro
             placeholder={t('project.memoryContentPlaceholder')}
             className="min-h-24 w-full resize-y rounded-md border border-border bg-surface-0 px-3 py-2 text-sm text-text-primary outline-none placeholder:text-text-tertiary focus:border-accent"
           />
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-secondary">
+            <label className="flex flex-wrap items-center gap-2">{t('project.memoryExpiry')}
+              <input type="datetime-local" disabled={busy} className="rounded border border-border bg-surface-0 px-2 py-1"
+                value={localDateTime(expiresAt)} onChange={e => {
+                  const date = new Date(e.currentTarget.value);
+                  change({expiresAt: Number.isFinite(date.getTime()) ? date.toISOString() : null});
+                }}/>
+            </label>
+            {expiresAt && <Button variant="ghost" size="sm" disabled={busy} onClick={() => change({expiresAt: null})}>{t('project.memoryNoExpiry')}</Button>}
+            {editing && ['conflicting', 'suspected'].includes(conflictStatus ?? '') &&
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => change({conflictStatus: 'resolved'})}>{t('chat.reviewStatus_resolved')}</Button>}
+          </div>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <label className="mr-auto flex items-center gap-2 text-xs text-text-secondary">
               <input
@@ -222,6 +243,9 @@ function ProjectMemoryEditor({ projectId, open, onClose }: ProjectMemoryPanelPro
                   <Badge variant={memory.pinned ? 'success' : 'default'}>{label}</Badge>
                   {(memory.conflictStatus === 'conflicting' || memory.conflictStatus === 'suspected') &&
                     <Badge variant="warning">{t('project.workspaceReviewNeeded')}</Badge>}
+                  {memory.expiresAt && <Badge variant={!localDateTime(memory.expiresAt) || Date.parse(memory.expiresAt) <= Date.now() ? 'warning' : 'default'}>
+                    {t('project.memoryExpiry')} · {localDateTime(memory.expiresAt).replace('T', ' ') || t('project.workspaceReviewNeeded')}
+                  </Badge>}
                   {memory.title && (
                     <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-primary">
                       {memory.title}

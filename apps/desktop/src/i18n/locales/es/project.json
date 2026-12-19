@@ -1,4 +1,6 @@
 {
+  "memoryExpiry": "Caduca",
+  "memoryNoExpiry": "Quitar caducidad",
   "allConversations": "Todas las conversaciones",
   "createNew": "Nuevo proyecto",
   "name": "Nombre del proyecto",

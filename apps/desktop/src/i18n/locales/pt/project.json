@@ -1,4 +1,6 @@
 {
+  "memoryExpiry": "Expira em",
+  "memoryNoExpiry": "Remover validade",
   "allConversations": "Todas as conversas",
   "createNew": "Novo projeto",
   "name": "Nome do projeto",

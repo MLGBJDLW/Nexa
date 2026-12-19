@@ -417,8 +417,14 @@ impl Database {
     ) -> Result<NarrativeEvidencePlan, CoreError> {
         let intent = classify_narrative_query(query);
         let terms = narrative_query_terms(query);
-        let mut claims = query_claims(self, project_id, &terms, limit.clamp(1, 30) * 3)?;
-        let mut events = query_events(self, project_id, &terms, limit.clamp(1, 30))?;
+        let as_of = query
+            .split(|c: char| !c.is_ascii_digit() && c != '-')
+            .find(|term| {
+                term.len() == 10 && chrono::NaiveDate::parse_from_str(term, "%Y-%m-%d").is_ok()
+            });
+        let at = as_of.unwrap_or("now");
+        let mut claims = query_claims(self, project_id, &terms, limit.clamp(1, 30) * 3, at)?;
+        let mut events = query_events(self, project_id, &terms, limit.clamp(1, 30), at)?;
         claims.sort_by(|left, right| {
             claim_relevance(right, &terms)
                 .cmp(&claim_relevance(left, &terms))
@@ -503,9 +509,10 @@ fn query_claims(
     project_id: &str,
     terms: &[String],
     limit: usize,
+    at: &str,
 ) -> Result<Vec<KnowledgeClaim>, CoreError> {
     let conn = db.conn();
-    let mut values = vec![Value::Text(project_id.to_string())];
+    let mut values = vec![Value::Text(project_id.to_string()), Value::Text(at.into())];
     let predicate = if terms.is_empty() {
         "1 = 1".to_string()
     } else {
@@ -523,7 +530,9 @@ fn query_claims(
     let sql = format!(
         "SELECT id, project_id, subject, predicate, object, claim_status, review_state,
                 confidence, valid_from, valid_to, provenance_json, created_at, updated_at
-         FROM knowledge_claims WHERE project_id = ? AND review_state <> 'rejected' AND {predicate}
+         FROM knowledge_claims WHERE project_id = ?1 AND review_state <> 'rejected'
+           AND (valid_from IS NULL OR julianday(valid_from) <= julianday(?2))
+           AND (valid_to IS NULL OR julianday(valid_to) > julianday(?2)) AND {predicate}
          ORDER BY updated_at DESC LIMIT ?"
     );
     let mut statement = conn.prepare(&sql)?;
@@ -541,9 +550,10 @@ fn query_events(
     project_id: &str,
     terms: &[String],
     limit: usize,
+    at: &str,
 ) -> Result<Vec<KnowledgeEvent>, CoreError> {
     let conn = db.conn();
-    let mut values = vec![Value::Text(project_id.to_string())];
+    let mut values = vec![Value::Text(project_id.to_string()), Value::Text(at.into())];
     let predicate = if terms.is_empty() {
         "1 = 1".to_string()
     } else {
@@ -561,7 +571,9 @@ fn query_events(
     let sql = format!(
         "SELECT id, project_id, event_kind, title, description, confidence, review_state,
                 valid_from, valid_to, provenance_json, created_at, updated_at
-         FROM knowledge_events WHERE project_id = ? AND review_state <> 'rejected' AND {predicate}
+         FROM knowledge_events WHERE project_id = ?1 AND review_state <> 'rejected'
+           AND (valid_from IS NULL OR julianday(valid_from) <= julianday(?2))
+           AND (valid_to IS NULL OR julianday(valid_to) > julianday(?2)) AND {predicate}
          ORDER BY COALESCE(valid_from, created_at) ASC LIMIT ?"
     );
     let mut statement = conn.prepare(&sql)?;
@@ -711,9 +723,11 @@ fn append_claims(lines: &mut Vec<String>, label: &str, claims: &[KnowledgeClaim]
     lines.push(format!("{label}:"));
     for claim in claims {
         lines.push(format!(
-            "- [{} / confidence {:.2}] {} (evidence: {})",
+            "- [{} / confidence {:.2} / valid {} to {}] {} (evidence: {})",
             claim.review_state,
             claim.confidence,
+            claim.valid_from.as_deref().unwrap_or("unbounded"),
+            claim.valid_to.as_deref().unwrap_or("unbounded"),
             claim.statement(),
             if claim.evidence_refs.is_empty() {
                 "none recorded".to_string()

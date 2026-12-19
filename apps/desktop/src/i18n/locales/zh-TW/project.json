@@ -1,4 +1,6 @@
 {
+  "memoryExpiry": "到期時間",
+  "memoryNoExpiry": "移除到期時間",
   "allConversations": "所有對話",
   "createNew": "新建專案",
   "name": "專案名稱",

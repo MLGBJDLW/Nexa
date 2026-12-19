@@ -1,4 +1,6 @@
 {
+  "memoryExpiry": "有効期限",
+  "memoryNoExpiry": "有効期限を解除",
   "allConversations": "すべての会話",
   "createNew": "新規プロジェクト",
   "name": "プロジェクト名",

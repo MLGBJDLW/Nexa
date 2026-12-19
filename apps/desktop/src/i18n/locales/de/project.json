@@ -1,4 +1,6 @@
 {
+  "memoryExpiry": "Läuft ab",
+  "memoryNoExpiry": "Ablaufdatum entfernen",
   "allConversations": "Alle Unterhaltungen",
   "createNew": "Neues Projekt",
   "name": "Projektname",
