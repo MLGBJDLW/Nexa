@@ -191,7 +191,11 @@ impl NativeLiveProtocol {
             _ if self.is_translation(model) => (&[], &[], false),
             Self::OpenAiRealtime if self.is_voice_only(model) => (GPT_LIVE, &[], true),
             Self::OpenAiRealtime => (OPENAI_REALTIME, &[], true),
-            Self::GeminiLive => (GEMINI, &[], model == "gemini-4-live"),
+            Self::GeminiLive => (
+                GEMINI,
+                &[],
+                matches!(model, "gemini-4-live" | "gemini-live-1"),
+            ),
             Self::QwenAudioLive => (AUDIO_LIVE, &[], false),
             Self::QwenRealtime if model.starts_with("qwen-audio-3.1-") => (AUDIO_31, &[], true),
             Self::QwenRealtime if model.starts_with("qwen-audio-3.0-") => (AUDIO_30, &[], true),
@@ -238,7 +242,7 @@ impl NativeLiveProtocol {
             }
             Self::GeminiLive => {
                 let key = &mut packet["setup"]["generationConfig"]["speechConfig"]["voiceConfig"];
-                *key = if model == "gemini-4-live"
+                *key = if matches!(model, "gemini-4-live" | "gemini-live-1")
                     && (voice.starts_with("voice_") || voice.starts_with("voicekey_"))
                 {
                     json!({"voice":voice})
