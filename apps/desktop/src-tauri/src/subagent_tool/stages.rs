@@ -496,7 +496,7 @@ pub(super) async fn prepare_subagent_worker(
     let selected_skill_query = format!(
         "{}\n{}",
         args.task,
-        args.context.clone().unwrap_or_default()
+        args.context.as_deref().unwrap_or_default()
     );
     let skill_index = runtime
         .skill_index
@@ -504,10 +504,15 @@ pub(super) async fn prepare_subagent_worker(
     let enabled_skills = if is_judge {
         Vec::new()
     } else {
-        nexa_core::skills::select_available_skills_from_pool(
-            filter_enabled_skills(&skill_index.skills, runtime.allowed_skill_ids.as_deref()),
-            &selected_skill_query,
-        )
+        let allowed =
+            filter_enabled_skills(&skill_index.skills, runtime.allowed_skill_ids.as_deref());
+        if native_runtime.is_some() {
+            // Isolated workers cannot activate a catalog entry with manage_skill.
+            // Rank before the handoff packet lists skill names as metadata.
+            nexa_core::skills::select_skills_from_pool(allowed, &selected_skill_query, 3)
+        } else {
+            nexa_core::skills::select_available_skills_from_pool(allowed, &selected_skill_query)
+        }
     };
     let applied_skill_refs = applied_skills(&enabled_skills);
     let skill_select_ms = instant_elapsed_ms(skill_select_started);
@@ -878,6 +883,19 @@ impl Drop for NativeWorkerTurnOwner {
     }
 }
 
+pub(super) fn native_worker_dependencies(
+    tools: ToolRegistry,
+    active_skills: Vec<Skill>,
+) -> crate::desktop_agent_session::DesktopAgentSessionDependencies {
+    crate::desktop_agent_session::DesktopAgentSessionDependencies {
+        delegation_runtime: None,
+        tools,
+        selected_skills: Vec::new(),
+        auto_loaded_skills: active_skills,
+        metrics: Default::default(),
+    }
+}
+
 pub(super) async fn execute_subagent_worker(
     input: SubagentExecutionInput<'_>,
     reservation: &mut crate::delegation_scheduler::WorkerBudgetReservation,
@@ -1047,14 +1065,7 @@ pub(super) async fn execute_subagent_worker(
                         kind,
                         external,
                         config,
-                        dependencies:
-                            crate::desktop_agent_session::DesktopAgentSessionDependencies {
-                                delegation_runtime: None,
-                                tools,
-                                selected_skills: enabled_skills,
-                                auto_loaded_skills: Vec::new(),
-                                metrics: Default::default(),
-                            },
+                        dependencies: native_worker_dependencies(tools, enabled_skills),
                         db: Arc::new(db.clone()),
                         conversation_id: child.id,
                         turn_id: child_turn.id.clone(),

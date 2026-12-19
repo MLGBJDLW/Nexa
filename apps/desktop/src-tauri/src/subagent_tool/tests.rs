@@ -504,9 +504,26 @@ async fn native_workers_inherit_the_official_runtime_without_api_credentials() {
         runtime.provider_config.api_key = None;
         runtime.base_config.model = Some("native-parent-model".into());
         runtime.set_tool_registry(ToolRegistry::new());
-        let args = serde_json::from_value(
-            serde_json::json!({"task":"Inspect the supplied evidence","model_policy":"fast"}),
-        )
+        runtime.allowed_skill_ids = Some((1..=4).map(|n| format!("audit-{n}")).collect());
+        runtime.skill_index.get_or_init(|| SkillIndexSnapshot {
+            generation: "worker-skills".into(),
+            skills: (0..=4)
+                .map(|n| {
+                    let id = format!("audit-{n}");
+                    serde_json::from_value::<Skill>(serde_json::json!({
+                        "id": id, "name": id, "canonicalName": id, "enabled": true,
+                        "content": format!("Procedure {n}"), "createdAt": "", "updatedAt": "",
+                    }))
+                    .unwrap()
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        });
+        let args = serde_json::from_value(serde_json::json!({
+            "task":"Inspect the supplied evidence with audit-0, audit-2, audit-3 and audit-4",
+            "context":"Use audit-1 for the independent check.",
+            "model_policy":"fast",
+        }))
         .unwrap();
         let worker =
             prepare_subagent_worker(&runtime, &db, vec![], &args, "native-inheritance", None)
@@ -520,6 +537,17 @@ async fn native_workers_inherit_the_official_runtime_without_api_credentials() {
         assert_eq!(worker.effective_model_budgets["provider"], kind.provider());
         assert!(
             matches!(worker.provider, crate::desktop_agent_session::DesktopAgentBackend::Runtime {kind: resolved,..} if resolved == kind)
+        );
+        let dependencies = native_worker_dependencies(worker.tools, worker.enabled_skills);
+        assert!(!dependencies.tools.contains("manage_skill"));
+        assert!(dependencies.selected_skills.is_empty());
+        assert_eq!(
+            dependencies
+                .auto_loaded_skills
+                .iter()
+                .map(|skill| skill.content.as_str())
+                .collect::<Vec<_>>(),
+            ["Procedure 1", "Procedure 2", "Procedure 3"]
         );
         runtime.base_config.max_tokens = Some(512);
         runtime.budget = SubagentBudgetController::new(&runtime.base_config);
