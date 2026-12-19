@@ -798,8 +798,8 @@ fn supports_thinking(model: &str) -> bool {
         .unwrap_or(model)
         .to_lowercase();
 
-    // Quick check: contains "2.5" (covers gemini-2.5-flash, gemini-2.5-pro, previews, etc.)
-    if name.contains("2.5") {
+    // Gemini 2.5 uses budgets; the unnumbered Helium uses thinking levels.
+    if name.contains("2.5") || name == "gemini-helium" {
         return true;
     }
 
@@ -821,6 +821,10 @@ fn uses_thinking_levels(model: &str) -> bool {
         .unwrap_or(model)
         .to_ascii_lowercase();
 
+    if name == "gemini-helium" {
+        return true;
+    }
+
     name.strip_prefix("gemini-")
         .and_then(|rest| rest.split(['.', '-']).next())
         .and_then(|major| major.parse::<u32>().ok())
@@ -833,7 +837,7 @@ fn uses_latest_generation_contract(model: &str) -> bool {
         .unwrap_or(model)
         .to_ascii_lowercase();
 
-    if name.starts_with("gemini-3.5-flash-lite") {
+    if name.starts_with("gemini-3.5-flash-lite") || name == "gemini-helium" {
         return true;
     }
 
@@ -872,7 +876,10 @@ fn normalize_thinking_level(model: &str, level: &ReasoningEffort) -> String {
         ReasoningEffort::Low => "low",
         ReasoningEffort::Medium => "medium",
         ReasoningEffort::XHigh | ReasoningEffort::Max | ReasoningEffort::Ultra
-            if matches!(normalized.as_str(), "gemini-4-hydrogen" | "gemini-4-neon") =>
+            if matches!(
+                normalized.as_str(),
+                "gemini-4-hydrogen" | "gemini-4-neon" | "gemini-helium"
+            ) =>
         {
             "xhigh"
         }
@@ -3438,6 +3445,30 @@ mod tests {
         assert_eq!(thinking.thinking_level.as_deref(), Some("xhigh"));
         assert_eq!(thinking.thinking_budget, None);
         assert_eq!(config.temperature, None);
+        request.model = "models/gemini-helium".into();
+        for (effort, expected) in [
+            (ReasoningEffort::Minimal, "minimal"),
+            (ReasoningEffort::Low, "low"),
+            (ReasoningEffort::Medium, "medium"),
+            (ReasoningEffort::High, "high"),
+            (ReasoningEffort::XHigh, "xhigh"),
+        ] {
+            request.reasoning_effort = Some(effort);
+            let config = build_request_body(&google_config(), &request, None, vec![])
+                .generation_config
+                .expect("Helium generation config");
+            let thinking = config.thinking_config.expect("Helium thinking config");
+            assert_eq!(thinking.thinking_level.as_deref(), Some(expected));
+            assert_eq!(thinking.thinking_budget, None);
+            assert_eq!(config.temperature, None);
+        }
+        request.reasoning_effort = None;
+        let config = build_request_body(&google_config(), &request, None, vec![])
+            .generation_config
+            .expect("Helium default generation config");
+        assert!(config.thinking_config.is_none());
+        assert_eq!(config.temperature, None);
+
         // Earlier Gemini 4 models do not accept Hydrogen's new level.
         assert_eq!(
             normalize_thinking_level("gemini-4-carbon", &ReasoningEffort::XHigh),
