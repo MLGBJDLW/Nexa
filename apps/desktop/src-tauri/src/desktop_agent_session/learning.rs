@@ -51,16 +51,6 @@ pub fn resolve_desktop_summarization_provider_config(
             candidates.retain(|candidate| candidate.id == model_matches[0]);
         }
     }
-    if candidates.len() > 1 {
-        let defaults = candidates
-            .iter()
-            .filter(|candidate| candidate.is_default)
-            .map(|candidate| candidate.id.clone())
-            .collect::<Vec<_>>();
-        if defaults.len() == 1 {
-            candidates.retain(|candidate| candidate.id == defaults[0]);
-        }
-    }
     if candidates.len() != 1 {
         return Err(format!(
             "Summarization provider '{provider_name}' matches multiple saved configurations; select a unique summarization model or keep summarization on the main provider"
@@ -96,6 +86,22 @@ pub fn desktop_memory_extraction_provider_config(db_config: &DbAgentConfig) -> P
     }
 }
 
+/// Retry one failed example per successful turn. Keep synchronous ONNX and
+/// HTTP work off the async executor and prevent a burst of upvotes starting
+/// an unbounded queue of model loads.
+pub(crate) fn schedule_feedback_index(db: Arc<Database>, project_id: Option<String>) {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let Ok(slot) = SLOTS.try_acquire() else {
+        return;
+    };
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        if db.index_feedback_example(project_id.as_deref()).is_err() {
+            warn!("Feedback indexing deferred until a later successful turn");
+        }
+    });
+}
+
 pub async fn run_desktop_agent_post_success_learning(
     request: DesktopAgentPostSuccessLearningRequest,
 ) {
@@ -105,7 +111,15 @@ pub async fn run_desktop_agent_post_success_learning(
         db_config,
     } = request;
 
-    let app_cfg = db.load_app_config().unwrap_or_default();
+    let Ok(app_cfg) = db.load_app_config() else {
+        warn!("Skipping background learning because permissions could not be loaded");
+        return;
+    };
+    if app_cfg.feedback_learning {
+        if let Ok(conversation) = db.get_conversation(&conversation_id) {
+            schedule_feedback_index(db.clone(), conversation.project_id);
+        }
+    }
     if app_cfg.auto_memory_extraction {
         let extraction_route = match resolve_desktop_summarization_provider_config(&db, &db_config)
         {

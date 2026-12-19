@@ -44,6 +44,7 @@ pub(crate) fn ranked_candidates(
         }
     }
 }
+pub(crate) use config::embedding_space;
 pub use config::{VectorSearchMode, VectorStoreConfig, VectorStoreProvider};
 pub use sync::{
     cancel_sync, notify_sync, resume_sync, start_background_sync, sync_vectors, VectorSyncReport,

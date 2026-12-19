@@ -868,132 +868,49 @@ pub async fn set_message_feedback_cmd(
     .map_err(|err| err.to_string())?
 }
 
-/// Create the learned-success row synchronously, then fire-and-forget a
-/// background task that (a) optionally LLM-distills the response via the
-/// configured summarization provider/model and (b) populates the embedding.
+/// Reserve a generation while the rating is current. A missing, legacy or
+/// ambiguous connection keeps the local excerpt and makes no summarizer call.
 fn spawn_learned_success_capture(
     db: Arc<Database>,
     assistant_message_id: String,
 ) -> Result<(), String> {
-    // Resolve the (user_query, response) pair on the caller thread so we
-    // can fail fast if the message disappeared.
-    let assistant = db
-        .get_message_role_and_content(&assistant_message_id)
-        .map_err(|e| e.to_string())?;
-    let Some((role, response_content)) = assistant else {
-        return Ok(());
-    };
-    if role != "assistant" {
-        return Ok(());
-    }
-
-    let Some((_, user_content)) = db
-        .find_preceding_user_message(&assistant_message_id)
+    let Some(capture) = db
+        .begin_feedback_capture(&assistant_message_id)
         .map_err(|e| e.to_string())?
     else {
-        // Orphan assistant message — nothing to learn from.
         return Ok(());
     };
-
-    if user_content.trim().is_empty() || response_content.trim().is_empty() {
-        return Ok(());
-    }
-
-    // Try to build a dedicated summarization provider from the default
-    // agent config. Falls back to char-truncation distillation if the
-    // config is missing or the provider can't be constructed.
-    let (summ_provider, summ_model, summ_provider_type): (
-        Option<Box<dyn nexa_core::llm::LlmProvider>>,
-        Option<String>,
-        Option<ProviderType>,
-    ) = match db.get_default_agent_config() {
-        Ok(Some(db_config)) => {
-            if let Some(ref summ_provider_name) = db_config.summarization_provider {
-                let provider_type =
-                    provider_type_for_parts(summ_provider_name, db_config.base_url.as_deref());
-                let summ_config = ProviderConfig {
-                    provider_type,
-                    api_key: Some(db_config.api_key.clone()),
-                    base_url: db_config.base_url.clone(),
-                    org_id: None,
-                    timeout_secs: None,
-                    streaming: db_config.provider_streaming,
-                };
-                match create_provider(summ_config) {
-                    Ok(p) => {
-                        let model = db_config
-                            .summarization_model
-                            .clone()
-                            .unwrap_or_else(|| db_config.model.clone());
-                        (Some(p), Some(model), Some(provider_type))
-                    }
-                    Err(e) => {
-                        warn!(
-                            "learned_success: summarization provider unavailable ({e}); using char truncation"
-                        );
-                        (None, None, None)
-                    }
-                }
-            } else {
-                (None, None, None)
-            }
+    let route = capture.connection_id.as_deref().and_then(|id| {
+        let conversation = db.get_conversation(&capture.conversation_id).ok()?;
+        if conversation.agent_config_id.as_deref() != Some(id) {
+            return None;
         }
-        Ok(None) => (None, None, None),
-        Err(e) => {
-            warn!("learned_success: failed to load agent config ({e}); using char truncation");
-            (None, None, None)
+        let config = db
+            .resolve_conversation_agent_config(&conversation, Some(id))
+            .ok()?;
+        if crate::agent_runtime::AgentRuntimeKind::from_provider(&config.provider).is_some() {
+            return None;
         }
-    };
-
-    let assistant_message_id_bg = assistant_message_id.clone();
-    let user_content_for_embed = nexa_core::learning::distill_text(
-        &user_content,
-        nexa_core::learning::LEARNED_TEXT_MAX_CHARS,
-    );
-    let db_bg = db.clone();
-
-    // Fire-and-forget: LLM distillation + insert + embedding computation.
-    tokio::spawn(async move {
-        let row_id = match nexa_core::learning::insert_learned_success_with_llm(
-            &db_bg,
-            &user_content,
-            &response_content,
-            &assistant_message_id_bg,
-            summ_provider.as_deref(),
-            summ_model.as_deref(),
-            summ_provider_type,
-        )
-        .await
-        {
-            Ok(id) => id,
-            Err(e) => {
-                warn!("learned_success insert failed: {e}");
-                return;
-            }
-        };
-
-        match db_bg.runtime_embedder_config() {
-            Ok(cfg) => match nexa_core::embed::create_embedder(&cfg) {
-                Ok(embedder) => {
-                    if embedder.dimensions() == 0 {
-                        return;
-                    }
-                    match embedder.embed(&user_content_for_embed) {
-                        Ok(vec) if !vec.iter().all(|&v| v == 0.0) => {
-                            if let Err(e) = db_bg.update_learned_success_embedding(&row_id, &vec) {
-                                warn!("learned_success embedding update failed: {e}");
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(e) => warn!("learned_success embedding compute failed: {e}"),
-                    }
-                }
-                Err(e) => warn!("learned_success embedder create failed: {e}"),
-            },
-            Err(e) => warn!("learned_success embedder config load failed: {e}"),
-        }
+        crate::desktop_agent_session::resolve_desktop_summarization_provider_config(&db, &config)
+            .ok()
+            .flatten()
     });
 
+    tokio::spawn(async move {
+        if let Some((config, _, model)) = route {
+            let provider_type = config.provider_type;
+            if let Ok(provider) = create_provider(config) {
+                if capture
+                    .summarize(&db, provider.as_ref(), &model, provider_type)
+                    .await
+                    .is_err()
+                {
+                    warn!("Feedback summary skipped. Keeping the local excerpt.");
+                }
+            }
+        }
+        crate::desktop_agent_session::schedule_feedback_index(db, capture.project_id);
+    });
     Ok(())
 }
 

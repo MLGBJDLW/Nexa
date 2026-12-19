@@ -151,9 +151,12 @@ pub fn build_desktop_agent_turn_config(
         nexa_core::conversation::build_collection_context_prompt_section(
             conversation.collection_context.as_ref(),
         );
-    let memory_section =
+    let memory_section = if app_cfg.personal_memory_reads {
         nexa_core::personalization::build_memory_summary_for_query(db, Some(message))
-            .unwrap_or_default();
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let project_memory_section = nexa_core::project_memory::build_project_memory_summary_for_query(
         db,
         conversation.project_id.as_deref(),
@@ -193,12 +196,24 @@ pub fn build_desktop_agent_turn_config(
             confidence: memory.confidence,
         })
         .collect();
-    let preference_section =
+    let preference_section = if app_cfg.personal_memory_reads {
         nexa_core::personalization::build_preference_summary_for_query(db, Some(message))
-            .unwrap_or_default();
-    let learned_section = nexa_core::learning::retrieve_similar_successes(db, message, 3)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let learned_section = if app_cfg.personal_memory_reads && app_cfg.feedback_learning {
+        nexa_core::learning::retrieve_similar_successes(
+            db,
+            conversation.project_id.as_deref(),
+            message,
+            3,
+        )
         .map(|hits| nexa_core::learning::build_learned_successes_section(&hits))
-        .unwrap_or_default();
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let scratchpad_section = if app_cfg.context_management_mode.uses_history() {
         // History handoffs must not reinject the old reasoning through notes.
         // The same scratchpad is archived and remains readable on demand.

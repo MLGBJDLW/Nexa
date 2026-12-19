@@ -1740,11 +1740,11 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
     });
     let elapsed = started.elapsed();
     let empty_calls = calls.load(Ordering::SeqCst);
-    db.add_message(&nexa_core::conversation::ConversationMessage {
-        id: "learning-fixture-message".into(),
+    let mut message = nexa_core::conversation::ConversationMessage {
+        id: "learning-root".into(),
         conversation_id: conversation.id.clone(),
-        role: nexa_core::llm::Role::Assistant,
-        content: "Learned answer".into(),
+        role: nexa_core::llm::Role::User,
+        content: "Synthetic query".into(),
         tool_call_id: None,
         tool_calls: vec![],
         artifacts: None,
@@ -1753,22 +1753,28 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
         sort_order: 0,
         thinking: None,
         image_attachments: None,
-    })
-    .unwrap();
-    let learned_id = db
-        .insert_learned_success(
-            "Synthetic query",
-            "Learned answer",
-            "learning-fixture-message",
-        )
+    };
+    db.add_message(&message).unwrap();
+    let turn = db
+        .create_conversation_turn(&conversation.id, &message.id, None)
         .unwrap();
+    message.id = "learning-fixture-message".into();
+    message.role = nexa_core::llm::Role::Assistant;
+    message.content = "Learned answer".into();
+    message.sort_order = 1;
+    db.add_message(&message).unwrap();
+    db.finalize_conversation_turn(&turn.id, "success", Some(&message.id), None)
+        .unwrap();
+    db.set_message_feedback(&message.id, &conversation.id, 1, None)
+        .unwrap();
+    db.begin_feedback_capture(&message.id).unwrap().unwrap();
     let unindexed =
-        nexa_core::learning::retrieve_similar_successes(&db, "Synthetic query", 3).unwrap();
+        nexa_core::learning::retrieve_similar_successes(&db, None, "Synthetic query", 3).unwrap();
     let unindexed_calls = calls.load(Ordering::SeqCst);
-    db.update_learned_success_embedding(&learned_id, &[1.0, 0.0, 0.0])
-        .unwrap();
+    assert!(db.index_feedback_example(None).unwrap());
+    assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
     let indexed =
-        nexa_core::learning::retrieve_similar_successes(&db, "Synthetic query", 3).unwrap();
+        nexa_core::learning::retrieve_similar_successes(&db, None, "Synthetic query", 3).unwrap();
     finished.store(true, Ordering::SeqCst);
     server.join().unwrap();
     eprintln!(
