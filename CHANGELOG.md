@@ -2,6 +2,15 @@
 
 ## [0.22.21](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.20...nexa-monorepo-v0.22.21) (2026-12-19)
 
+### Highlights
+
+- During Windows Computer Use, you can share the visible desktop alongside the active window. The Stop panel moves out of the way. Clicks target the verified window using the selected screenshot, including a zoomed detail or a display to the left of the primary monitor.
+- Answer a question from a paired phone to continue the same task. Retrying after a lost connection returns the existing result when the answer already went through.
+- The chat checklist appears when the agent creates a plan. File links, web sources and evidence references now share a quieter style with visible keyboard focus.
+- History search returns nearby excerpts and message IDs from the current project. Skip personal notes for a single turn, review memory sources, search older procedures and correct expired or disputed project notes. Removing a positive rating withdraws its learned example.
+- Review suggestion counts by type and compare recent results with or without a saved skill. Restore previously approved skill instructions as an editable draft.
+- Reopen long conversations without repeatedly summarizing the same history. The archive menu distinguishes recoverable branches from read-only model summaries.
+- Choose additional models for chat, media and real-time audio, including Gemini Helium, GPT-Live 1.2 audio and Deepgram Flux. Provider and regional access requirements still apply.
 
 ### Features
 
