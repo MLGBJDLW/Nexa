@@ -231,20 +231,19 @@ pub fn browser_acquire_control_cmd(
 }
 
 #[tauri::command]
-pub fn browser_close_tab_cmd(
+pub async fn browser_close_tab_cmd(
     state: State<'_, BrowserState>,
     session_id: String,
     tab_id: String,
-) -> Result<BrowserSessionInfo, String> {
-    state.acquire_control(&session_id, BrowserControlOwner::User)?;
-    state.close_tab(&session_id, &tab_id)
+) -> Result<Option<BrowserSessionInfo>, String> {
+    state.close_user_tab(&session_id, &tab_id).await
 }
 
 #[tauri::command]
-pub fn browser_close_session_cmd(
+pub async fn browser_close_session_cmd(
     state: State<'_, BrowserState>,
     session_id: String,
 ) -> Result<(), String> {
     state.acquire_control(&session_id, BrowserControlOwner::User)?;
-    state.close_session(&session_id)
+    state.close_session(&session_id).await
 }

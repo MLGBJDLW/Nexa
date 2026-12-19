@@ -345,6 +345,11 @@ test.beforeEach(async ({ page }) => {
           if (session.activeTabId === args.tabId) {
             session.activeTabId = session.tabs[0]?.id ?? '';
           }
+          if (!session.tabs.length) {
+            browserDiagnostics.closedSessions.push(session.id);
+            sessions.delete(session.id);
+            return null;
+          }
           normalizeTabs(session);
           return clone(session);
         }
@@ -460,6 +465,25 @@ test('expanded browser controls stay below the app titlebar and close only the b
   expect(await page.evaluate(() => (window as unknown as {
     __browserDiagnostics__: { closedSessions: string[] };
   }).__browserDiagnostics__.closedSessions)).toHaveLength(1);
+
+  // A cold WebView may still be launching when the user clicks the panel X.
+  await page.evaluate(() => {
+    (window as unknown as { __deferNextBrowserCreate__: () => void }).__deferNextBrowserCreate__();
+    window.dispatchEvent(new CustomEvent('nexa:open-browser-workspace', {
+      detail: { url: 'https://example.com' }, cancelable: true,
+    }));
+  });
+  await expect.poll(() => page.evaluate(() => (
+    window as unknown as { __deferredBrowserCreatePending__: () => boolean }
+  ).__deferredBrowserCreatePending__())).toBe(true);
+  await dock.getByRole('button', { name: 'Close Browser Workspace', exact: true }).click();
+  await expect(dock).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as { __resolveDeferredBrowserCreate__: () => void }).__resolveDeferredBrowserCreate__();
+  });
+  await expect.poll(() => page.evaluate(() => (window as unknown as {
+    __browserDiagnostics__: { closedSessions: string[] };
+  }).__browserDiagnostics__.closedSessions)).toEqual(['browser-session-1', 'browser-session-2']);
 });
 
 test('opens a shared Browser Workspace and attaches pointed page context', async ({ page }) => {
@@ -857,13 +881,13 @@ test('does not revive a closed session from a stale control result', async ({ pa
   await page.getByRole('button', { name: 'Close tab' }).click();
   await expect(page.getByTitle('Google')).toHaveCount(0);
   await page.getByRole('button', { name: 'New tab' }).click();
-  await expect(page.getByTitle('Google')).toHaveCount(2);
+  await expect(page.getByTitle('Google')).toHaveCount(1);
 
   await page.evaluate(() => {
     (window as unknown as { __resolveDeferredBrowserControl__: () => void }).__resolveDeferredBrowserControl__();
   });
   await page.waitForTimeout(100);
-  await expect(page.getByTitle('Google')).toHaveCount(2);
+  await expect(page.getByTitle('Google')).toHaveCount(1);
 });
 
 test('docks the global Browser Workspace beside non-chat content', async ({ page }) => {

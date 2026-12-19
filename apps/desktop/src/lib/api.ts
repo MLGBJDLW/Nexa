@@ -660,7 +660,7 @@ export const acquireBrowserControl = (sessionId: string, owner: 'user' | 'none')
   invoke<BrowserSessionInfo>('browser_acquire_control_cmd', { sessionId, owner });
 
 export const closeBrowserTab = (sessionId: string, tabId: string) =>
-  invoke<BrowserSessionInfo>('browser_close_tab_cmd', { sessionId, tabId });
+  invoke<BrowserSessionInfo | null>('browser_close_tab_cmd', { sessionId, tabId });
 
 export const closeBrowserSession = (sessionId: string) =>
   invoke<void>('browser_close_session_cmd', { sessionId });

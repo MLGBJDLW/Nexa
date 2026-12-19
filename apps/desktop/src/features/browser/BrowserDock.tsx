@@ -96,7 +96,7 @@ interface BrowserSessionRequestScope {
 }
 
 function storedWidth(): number {
-  const parsed = Number(localStorage.getItem(WIDTH_STORAGE_KEY));
+  const parsed = Number(localStorage.getItem(WIDTH_STORAGE_KEY) ?? DEFAULT_WIDTH);
   return Number.isFinite(parsed) ? Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, parsed)) : DEFAULT_WIDTH;
 }
 
@@ -128,7 +128,6 @@ export function BrowserDock({
 }: BrowserDockProps) {
   const { t } = useTranslation();
   const [storedSession, setSession] = useState<api.BrowserSessionInfo | null>(null);
-  const agentPreviewOpening = useRef(false);
   const [address, setAddress] = useState('');
   const [busy, setBusy] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
@@ -142,6 +141,9 @@ export function BrowserDock({
   const latestBoundsRef = useRef<api.BrowserBounds | null>(null);
   const pickTimerRef = useRef<number | null>(null);
   const sessionPromisesRef = useRef(new Map<string, Promise<api.BrowserSessionInfo | null>>());
+  const closingRef = useRef(new Map<string, Promise<void>>());
+  const closingTabRef = useRef(new Map<string, Promise<api.BrowserSessionInfo | null>>());
+  const previewLaunchRef = useRef(new Map<string, Promise<BrowserPreviewTarget>>());
   const sessionRequestGenerationRef = useRef(0);
   const refreshesRef = useRef(new Map<string, { dirty: boolean; promise: Promise<api.BrowserSessionInfo | null> }>());
   const conversationLifecycleRef = useRef({ conversationId, generation: 0 });
@@ -175,6 +177,12 @@ export function BrowserDock({
   const pendingPopupCountBySessionRef = useRef(new Map<string, number>());
   const popupLimitWarnedSessionsRef = useRef(new Set<string>());
   const effectiveFullScreen = fullScreen || narrowViewport;
+  const forgetSession = useCallback((id: string) => {
+    visibilityRevisionBySessionRef.current.delete(id);
+    popupLimitWarnedSessionsRef.current.delete(id);
+    pendingPopupCountBySessionRef.current.delete(id);
+    toast.dismiss(`browser-dialog-${id}`);
+  }, []);
 
   useEffect(() => {
     const query = window.matchMedia('(max-width: 959px)');
@@ -285,6 +293,7 @@ export function BrowserDock({
       !sessionScopeCanCommit(scope)
       || !next
       || next.conversationId !== scope.conversationId
+      || closingRef.current.has(scope.conversationId)
       || !next.visibilityRequested
     ) return;
     recordMinimumVisibilityRevision(next.id, next.visibilityRequestRevision);
@@ -359,12 +368,14 @@ export function BrowserDock({
 
   const ensureSession = useCallback(async (url?: string) => {
     if (!conversationId) return null;
+    const closing = closingRef.current.get(conversationId);
+    if (closing) await closing;
     const scope = beginSessionRequest(conversationId);
     if (!scope) return null;
     const existingPromise = sessionPromisesRef.current.get(conversationId);
     if (existingPromise) {
       const current = await existingPromise;
-      if (!sessionScopeOwnsCurrent(scope)) return null;
+      if (!sessionScopeOwnsCurrent(scope) || closingRef.current.has(conversationId)) return null;
       if (current?.conversationId === conversationId && url) {
         await api.openBrowserTab(current.id, url, openRef.current && !nativeBrowserOccluded() ? bounds() : null);
         if (!sessionScopeOwnsCurrent(scope)) return null;
@@ -400,7 +411,7 @@ export function BrowserDock({
     sessionPromisesRef.current.set(conversationId, pending);
     try {
       const current = await pending;
-      if (!sessionScopeOwnsCurrent(scope)) return null;
+      if (!sessionScopeOwnsCurrent(scope) || closingRef.current.has(conversationId)) return null;
       if (commitSession(scope, current)) recoverRequestedVisibility(scope, current);
       return current;
     } finally {
@@ -424,7 +435,7 @@ export function BrowserDock({
   useEffect(() => {
     if (!open || !conversationId) return;
     const targetConversationId = conversationId;
-    if (agentPreviewOpening.current) return;
+    if (previewLaunchRef.current.has(conversationId)) return;
     void ensureSession()
       .catch((error) => {
         if (conversationIdRef.current === targetConversationId) {
@@ -475,11 +486,16 @@ export function BrowserDock({
     if (!element) return;
     const observer = new ResizeObserver(scheduleVisibleBounds);
     let occluded = nativeBrowserOccluded();
+    let overlayFrame: number | null = null;
     const overlayObserver = new MutationObserver(() => {
-      const nextOccluded = nativeBrowserOccluded();
-      if (nextOccluded === occluded) return;
-      occluded = nextOccluded;
-      scheduleVisibleBounds();
+      if (overlayFrame !== null) return;
+      overlayFrame = window.requestAnimationFrame(() => {
+        overlayFrame = null;
+        const nextOccluded = nativeBrowserOccluded();
+        if (nextOccluded === occluded) return;
+        occluded = nextOccluded;
+        scheduleVisibleBounds();
+      });
     });
     const handleResize = scheduleVisibleBounds;
     observer.observe(element);
@@ -496,9 +512,11 @@ export function BrowserDock({
         visibilityGenerationRef.current += 1;
       }
       if (pendingFrame !== null) window.cancelAnimationFrame(pendingFrame);
+      if (overlayFrame !== null) window.cancelAnimationFrame(overlayFrame);
       observer.disconnect();
       overlayObserver.disconnect();
       window.removeEventListener('resize', handleResize);
+      if (!visibilityRevisionBySessionRef.current.has(scopedSessionId)) return;
       void api.setBrowserBounds(
         scopedSessionId,
         latestBoundsRef.current ?? { x: 0, y: 0, width: 1, height: 1 },
@@ -530,23 +548,27 @@ export function BrowserDock({
   useEffect(() => {
     if (!conversationId) return;
     return registerBrowserOpener(conversationId, async (request, signal) => {
-      agentPreviewOpening.current = 'agentPreviewRequestId' in request;
-      try {
-        if (signal.aborted) throw new Error('The browser preview was cancelled.');
-        onOpenChange(true);
-        if ('agentPreviewRequestId' in request) {
-          const target = await invoke<BrowserPreviewTarget>('open_agent_html_preview_cmd', { requestId: request.agentPreviewRequestId });
-          const current = await refresh();
-          if (signal.aborted || conversationIdRef.current !== conversationId) throw new Error('The browser preview was cancelled.');
-          if (current?.id !== target.sessionId || !current.tabs.some(tab => tab.id === target.tabId)) throw new Error('The browser preview target is no longer available.');
-          return target;
-        }
-        const opened = await ensureSession(request.url);
+      const closing = closingRef.current.get(conversationId);
+      if (closing) await closing;
+      if (signal.aborted) throw new Error('The browser preview was cancelled.');
+      onOpenChange(true);
+      if ('agentPreviewRequestId' in request) {
+        const launch = invoke<BrowserPreviewTarget>('open_agent_html_preview_cmd', { requestId: request.agentPreviewRequestId });
+        previewLaunchRef.current.set(conversationId, launch);
+        const target = await launch.finally(() => {
+          if (previewLaunchRef.current.get(conversationId) === launch) previewLaunchRef.current.delete(conversationId);
+        });
+        if (closingRef.current.has(conversationId)) throw new Error('The browser preview was closed.');
+        const current = await refresh();
         if (signal.aborted || conversationIdRef.current !== conversationId) throw new Error('The browser preview was cancelled.');
-        const tab = opened?.tabs.find(item => item.id === opened.activeTabId);
-        if (!opened || !tab) throw new Error('The browser did not create the requested tab.');
-        return { sessionId: opened.id, tabId: tab.id, readiness: 'presented' };
-      } finally { agentPreviewOpening.current = false; }
+        if (current?.id !== target.sessionId || !current.tabs.some(tab => tab.id === target.tabId)) throw new Error('The browser preview target is no longer available.');
+        return target;
+      }
+      const opened = await ensureSession(request.url);
+      if (signal.aborted || conversationIdRef.current !== conversationId) throw new Error('The browser preview was cancelled.');
+      const tab = opened?.tabs.find(item => item.id === opened.activeTabId);
+      if (!opened || !tab) throw new Error('The browser did not create the requested tab.');
+      return { sessionId: opened.id, tabId: tab.id, readiness: 'presented' };
     });
   }, [conversationId, ensureSession, onOpenChange, refresh]);
 
@@ -564,6 +586,7 @@ export function BrowserDock({
         : '';
       const currentConversationId = conversationIdRef.current;
 
+      if (event.payload.kind === 'sessionClosed') forgetSession(eventSessionId);
       if (event.payload.kind === 'workspaceCollapsed') {
         if (!currentConversationId || eventConversationId !== currentConversationId || eventSessionId !== sessionIdRef.current) return;
         const revision = Number(payload.minimumVisibilityRevision);
@@ -580,6 +603,7 @@ export function BrowserDock({
 
       if (event.payload.kind === 'sessionCreated' || event.payload.kind === 'workspaceVisibilityRequested') {
         if (!currentConversationId || eventConversationId !== currentConversationId) return;
+        if (closingRef.current.has(currentConversationId)) return;
         if (eventSessionId) {
           recordMinimumVisibilityRevision(eventSessionId, payload.minimumVisibilityRevision);
         }
@@ -699,6 +723,7 @@ export function BrowserDock({
   }, [
     beginSessionRequest,
     bounds,
+    forgetSession,
     recordMinimumVisibilityRevision,
     refresh,
     reportError,
@@ -753,7 +778,7 @@ export function BrowserDock({
         pickTimerRef.current = null;
       }
     };
-  }, [conversationId, currentTab?.id, session?.id]);
+  }, [conversationId, currentTab?.id, open, session?.id]);
 
   const artifactScopeIsCurrent = useCallback((scope: {
     conversationId: string;
@@ -815,133 +840,89 @@ export function BrowserDock({
   }, [address, withCurrentTab]);
 
   const addTab = useCallback(async () => {
-    const targetConversationId = conversationId;
-    if (!targetConversationId || session?.cleanupPending) return;
+    if (!conversationId || session?.cleanupPending) return;
     try {
-      const current = await ensureSession();
-      if (!current || conversationIdRef.current !== targetConversationId) return;
-      const scope = beginSessionRequest(targetConversationId, current.id);
-      if (!scope) return;
-      await api.openBrowserTab(
-        current.id,
-        'https://www.google.com',
-        openRef.current && !nativeBrowserOccluded() ? bounds() : null,
-      );
-      if (sessionScopeOwnsCurrent(scope)) await refresh();
+      // Creating a workspace already opens its first tab.
+      await ensureSession('https://www.google.com');
     } catch (error) {
-      if (conversationIdRef.current === targetConversationId) {
-        reportError(t('browser.openFailed'), error);
-      }
+      if (conversationIdRef.current === conversationId) reportError(t('browser.openFailed'), error);
     }
-  }, [
-    beginSessionRequest,
-    bounds,
-    conversationId,
-    ensureSession,
-    refresh,
-    reportError,
-    sessionScopeOwnsCurrent,
-    session?.cleanupPending,
-    t,
-  ]);
+  }, [conversationId, ensureSession, reportError, session?.cleanupPending, t]);
 
   const closeTab = useCallback(async (tabId: string) => {
-    if (!conversationId || !session) return;
+    if (!conversationId || !session || closingTabRef.current.has(session.id)) return;
     const scope = beginSessionRequest(conversationId, session.id);
     if (!scope) return;
-    let operationScope = scope;
+    const closing = api.closeBrowserTab(session.id, tabId);
+    closingTabRef.current.set(session.id, closing);
+    const generation = ++busyGenerationRef.current;
+    setBusy(true);
     try {
-      const next = await api.closeBrowserTab(session.id, tabId);
+      // Native code atomically checks for a concurrent tab before retiring
+      // the last tab's profile, even if we switch chats during this await.
+      const next = await closing;
+      if (!next) forgetSession(session.id);
       if (!sessionScopeOwnsCurrent(scope)) return;
-      if (next.tabs.length === 0) {
-        const verificationScope = beginSessionRequest(conversationId, session.id);
-        if (!verificationScope) return;
-        operationScope = verificationScope;
-        const latest = await api.activeBrowserSession(conversationId);
-        if (!sessionScopeCanCommit(verificationScope)) return;
-        if (latest && latest.id === session.id && latest.tabs.length > 0) {
-          commitSession(verificationScope, latest);
-          return;
-        }
-        if (!latest) {
-          commitSession(verificationScope, null);
-          return;
-        }
-        if (latest.id !== session.id) return;
-        if (!commitSession(verificationScope, latest)) return;
-        try {
-          await api.closeBrowserSession(session.id);
-          commitSession(verificationScope, null);
-        } catch (error) {
-          try {
-            const retained = await api.activeBrowserSession(conversationId);
-            if (retained?.id === session.id) {
-              commitSession(verificationScope, retained);
-            }
-          } catch {
-            // Preserve the close failure as the primary user-facing error. A
-            // later browser event/refresh can still reconcile the session.
-          }
-          throw error;
-        }
-      } else {
-        commitSession(scope, next);
+      if (next) commitSession(scope, next);
+      else {
+        const closedScope = beginSessionRequest(conversationId, session.id);
+        if (closedScope) commitSession(closedScope, null);
       }
     } catch (error) {
-      reportScopeError(operationScope, t('browser.actionFailed'), error);
+      if (sessionScopeOwnsCurrent(scope)) {
+        reportError(t('browser.actionFailed'), error);
+        void refresh().catch(() => undefined);
+      }
+    } finally {
+      closingTabRef.current.delete(session.id);
+      if (busyGenerationRef.current === generation) setBusy(false);
     }
-  }, [
-    beginSessionRequest,
-    commitSession,
-    conversationId,
-    reportScopeError,
-    session,
-    sessionScopeCanCommit,
-    sessionScopeOwnsCurrent,
-    t,
-  ]);
+  }, [beginSessionRequest, commitSession, conversationId, forgetSession, refresh, reportError, session, sessionScopeOwnsCurrent, t]);
 
   const closeSession = useCallback(async (hideWorkspace: boolean) => {
-    if (!conversationId || !session) {
-      if (hideWorkspace) onOpenChange(false);
-      return;
-    }
-    const scope = beginSessionRequest(conversationId, session.id);
+    if (hideWorkspace) onOpenChange(false);
+    if (!conversationId || closingRef.current.has(conversationId)) return;
+    const opening = sessionPromisesRef.current.get(conversationId);
+    const preview = previewLaunchRef.current.get(conversationId);
+    const tabClose = session && closingTabRef.current.get(session.id);
+    if (!session && !opening && !preview) return;
+    const scope = beginSessionRequest(conversationId, session?.id);
     if (!scope) return;
-    const busyGeneration = busyGenerationRef.current + 1;
-    busyGenerationRef.current = busyGeneration;
+    const generation = ++busyGenerationRef.current;
     setBusy(true);
     setLastError(null);
-    try {
-      await api.closeBrowserSession(session.id);
-      // sessionClosed may already have triggered a refresh. Finish the exact
-      // closed session without letting an older snapshot revive it, and never
-      // hide a different conversation or a replacement session.
-      if (conversationIdRef.current === conversationId
-        && conversationLifecycleRef.current.generation === scope.conversationGeneration
-        && (!sessionIdRef.current || sessionIdRef.current === session.id)) {
-        const closedScope = beginSessionRequest(conversationId);
-        if (closedScope && commitSession(closedScope, null)) {
-          if (hideWorkspace) onOpenChange(false);
-          else toast.success(t('browser.cleanupCompleted'));
-        }
+    // Capture exactly the launches in flight at the click. Looking up the
+    // conversation later could accidentally close a replacement session.
+    const closing = (async () => {
+      const created = await opening?.catch(() => null);
+      const target = await preview?.catch(() => null);
+      const id = session?.id ?? created?.id ?? target?.sessionId;
+      if (!id) return;
+      const alreadyClosed = tabClose && await tabClose.catch(() => session) === null;
+      if (!alreadyClosed) await api.closeBrowserSession(id);
+      forgetSession(id);
+      if (conversationLifecycleRef.current.generation !== scope.conversationGeneration
+        || (sessionIdRef.current && sessionIdRef.current !== id)) return;
+      const closedScope = beginSessionRequest(conversationId);
+      if (closedScope && commitSession(closedScope, null) && !hideWorkspace) {
+        toast.success(t('browser.cleanupCompleted'));
       }
+    })();
+    closingRef.current.set(conversationId, closing);
+    try {
+      await closing;
     } catch (error) {
-      reportScopeError(scope, t('browser.actionFailed'), error);
-      void refresh();
+      if (conversationLifecycleRef.current.generation !== scope.conversationGeneration) return;
+      reportError(t('browser.actionFailed'), error);
+      const retained = await refresh().catch(() => null);
+      if (retained && retained.id === session?.id && conversationIdRef.current === conversationId) {
+        onOpenChange(true);
+      }
     } finally {
-      if (busyGenerationRef.current === busyGeneration) setBusy(false);
+      closingRef.current.delete(conversationId);
+      if (busyGenerationRef.current === generation) setBusy(false);
     }
-  }, [
-    beginSessionRequest,
-    commitSession,
-    conversationId,
-    onOpenChange,
-    refresh,
-    reportScopeError,
-    session,
-    t,
-  ]);
+  }, [beginSessionRequest, commitSession, conversationId, forgetSession, onOpenChange, refresh, reportError, session, t]);
 
   const retryCloseSession = useCallback(() => closeSession(false), [closeSession]);
 
@@ -1060,24 +1041,11 @@ export function BrowserDock({
     }
   }, [beginSessionRequest, commitSession, conversationId, reportScopeError, session, t]);
 
+  const drag = useRef<{ pointer: number; startX: number; width: number } | null>(null);
   const resize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (effectiveFullScreen) return;
+    if (effectiveFullScreen || !event.isPrimary || event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    const startX = event.clientX;
-    const startWidth = width;
-    let finalWidth = startWidth;
-    const onMove = (moveEvent: PointerEvent) => {
-      const next = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + startX - moveEvent.clientX));
-      finalWidth = next;
-      setWidth(next);
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      localStorage.setItem(WIDTH_STORAGE_KEY, String(finalWidth));
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp, { once: true });
+    drag.current = { pointer: event.pointerId, startX: event.clientX, width };
   }, [effectiveFullScreen, width]);
 
   if (!open) return null;
@@ -1095,8 +1063,18 @@ export function BrowserDock({
           role="separator"
           aria-orientation="vertical"
           aria-label={t('browser.resize')}
-          className="absolute bottom-0 left-0 top-0 z-20 w-1.5 -translate-x-1/2 cursor-col-resize bg-transparent hover:bg-cyan-400/35"
+          className="absolute bottom-0 left-0 top-0 z-20 w-1.5 -translate-x-1/2 cursor-col-resize touch-none bg-transparent hover:bg-cyan-400/35"
           onPointerDown={resize}
+          onPointerMove={event => {
+            const current = drag.current;
+            if (current?.pointer !== event.pointerId || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            setWidth(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, current.width + current.startX - event.clientX)));
+          }}
+          onLostPointerCapture={event => {
+            if (drag.current?.pointer !== event.pointerId) return;
+            drag.current = null;
+            localStorage.setItem(WIDTH_STORAGE_KEY, String(width));
+          }}
         />
       )}
       <header className="shrink-0 border-b border-border/70 bg-[linear-gradient(110deg,rgba(8,47,73,.3),transparent_55%)] px-2.5 pb-2 pt-2" data-theme-density-surface="browser-header">
@@ -1156,7 +1134,7 @@ export function BrowserDock({
           {session?.tabs.map((tab) => (
             <div key={tab.id} className={`group flex h-7 min-w-24 max-w-40 items-center gap-1 rounded-md border px-2 text-[10px] motion-safe:transition-colors ${tab.active ? 'border-cyan-400/25 bg-cyan-400/10 text-text-primary' : 'border-transparent bg-surface-2/60 text-text-tertiary hover:bg-surface-3'}`}>
               <button type="button" aria-pressed={tab.active} onClick={() => void activateTab(tab.id)} className="min-w-0 flex-1 truncate text-left" title={shortTitle(tab)}>{shortTitle(tab)}</button>
-              <button type="button" onClick={() => void closeTab(tab.id)} className="opacity-0 transition-opacity group-hover:opacity-100" aria-label={t('browser.closeTab')}><X size={11} /></button>
+              <button type="button" onClick={() => void closeTab(tab.id)} className="grid h-6 w-6 shrink-0 place-items-center rounded opacity-70 transition-opacity hover:bg-surface-3 group-hover:opacity-100 focus-visible:opacity-100" aria-label={t('browser.closeTab')}><X size={12} /></button>
             </div>
           ))}
           <button type="button" disabled={busy || session?.cleanupPending} onClick={() => void addTab()} className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-text-tertiary hover:bg-surface-3 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40" aria-label={t('browser.newTab')}><Plus size={13} /></button>

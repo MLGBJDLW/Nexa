@@ -292,6 +292,11 @@ fn request_application_exit(app: &tauri::AppHandle) {
             }
         }
         agent_runtime::acp::shutdown();
+        // Give child webviews their message pump until native shutdown and
+        // temporary-profile cleanup complete. Exit retains a fallback path.
+        if let Some(browser) = app.try_state::<browser::BrowserState>() {
+            browser.close_all_sessions().await;
+        }
         app.exit(0);
     });
 }
@@ -1280,8 +1285,8 @@ fn main() {
             async browser::browser_take_pick_cmd(state, session_id, tab_id),
             async browser::browser_selected_text_cmd(state, session_id, tab_id),
             browser::browser_acquire_control_cmd,
-            browser::browser_close_tab_cmd,
-            browser::browser_close_session_cmd,
+            async browser::browser_close_tab_cmd(state, session_id, tab_id),
+            async browser::browser_close_session_cmd(state, session_id),
             // Model info
             commands::get_model_context_window_resolution,
             // Image attachment
@@ -1555,7 +1560,7 @@ fn main() {
                 remote.shutdown();
             }
             if let Some(browser_state) = app_handle.try_state::<browser::BrowserState>() {
-                browser_state.close_all_sessions();
+                tauri::async_runtime::block_on(browser_state.close_all_sessions());
             }
             if let Some(scheduler_state) = app_handle.try_state::<TaskOrchestratorSchedulerState>()
             {
