@@ -419,17 +419,19 @@ async fn run_configured_with_tools(
     connection: &mut pool::Connected,
     tools: Option<std::sync::Arc<nexa_core::agent::ExternalToolSession>>,
 ) -> Result<Message> {
-    let context = json!([
-        request.config.system_prompt,
-        request.config.volatile_system_sections,
+    // A warm-session comparison needs only identity. Do not retain a second
+    // unprojected copy of the parent's notes and selected skills in the pool.
+    let context = blake3::hash(&serde_json::to_vec(&(
+        &request.config.system_prompt,
+        &request.config.volatile_system_sections,
         request
             .dependencies
             .selected_skills
             .iter()
             .chain(&request.dependencies.auto_loaded_skills)
             .map(|skill| (&skill.id, &skill.content, skill.enabled))
-            .collect::<Vec<_>>()
-    ])
+            .collect::<Vec<_>>(),
+    ))?)
     .to_string();
     let warm = !connection.history.is_empty() && !connection.context.is_empty();
     let expects_reasoning = provider == "github_copilot_acp"
