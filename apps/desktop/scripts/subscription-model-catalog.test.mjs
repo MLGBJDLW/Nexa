@@ -78,6 +78,14 @@ test('account change rejects late results and never restores the old account cat
   cache.reconcileSubscriptionAccount('github_copilot', 'new', models);
   assert.equal(await cache.loadSubscriptionModels('github_copilot'), models);
   assert.equal(resolvers.length, 2, 'the authenticated account snapshot already listed the models');
+  cache.reconcileSubscriptionAccount('github_copilot', 'new');
+  assert.equal(await cache.loadSubscriptionModels('github_copilot'), models, 'a discovery failure is not a revocation');
+  const late = cache.loadSubscriptionModels('github_copilot', true);
+  const stale = assert.rejects(late, /account changed/);
+  cache.reconcileSubscriptionAccount('github_copilot', 'new', []);
+  resolvers[2](models);
+  await stale;
+  assert.equal((await cache.loadSubscriptionModels('github_copilot')).length, 0);
   cache.reconcileSubscriptionAccount('github_copilot', null);
   assert.equal(cache.getSubscriptionCatalogs().github_copilot, undefined);
 });

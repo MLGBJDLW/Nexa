@@ -1062,6 +1062,7 @@ export interface CopilotAccountSnapshot {
   errorCode: string | null;
   authenticated: boolean;
   entitlementVerified: boolean;
+  catalogRead?: boolean;
   authType: string | null;
   login: string | null;
   host: string | null;
@@ -1075,7 +1076,7 @@ export const getCopilotAccountSnapshot = async () => {
   const snapshot = await accountSnapshotRequest('github_copilot', () => invoke<CopilotAccountSnapshot>('get_copilot_account_snapshot_cmd'));
   if (snapshot.available) reconcileSubscriptionAccount('github_copilot',
     snapshot.authenticated ? `${snapshot.host}:${snapshot.login}` : null,
-    snapshot.entitlementVerified ? snapshot.models : undefined);
+    snapshot.catalogRead || snapshot.entitlementVerified ? snapshot.models : undefined);
   return snapshot;
 };
 

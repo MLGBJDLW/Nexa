@@ -39,7 +39,9 @@ export function reconcileSubscriptionAccount(provider: string, identity: string 
   accountIdentities.set(provider, identity);
   // Chat can discover models before anyone opens the account panel. That
   // first catalog has no verified owner, even if its TTL has not expired.
-  if (identity === null || previous !== identity) invalidateSubscriptionModels(provider);
+  // A successful empty inventory revokes stale choices, including those
+  // being resolved by an older refresh for the same account.
+  if (identity === null || previous !== identity || models?.length === 0) invalidateSubscriptionModels(provider);
   // A verified Copilot account read already contains the editor model list.
   // Reuse it without racing a separate, explicit model refresh.
   if (identity && models && !profiles.get(provider)?.pending.size) {
