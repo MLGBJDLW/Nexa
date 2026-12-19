@@ -333,6 +333,8 @@ export function KnowledgePage() {
     : 0;
   const latestDreamRun = dreamRuns[0] ?? null;
   const latestArtifactCount = getNumericStat(latestDreamRun?.statsJson, 'artifactsCreated');
+  const breakdown = latestDreamRun?.statsJson?.byKind;
+  const perKind = Array.isArray(breakdown) ? breakdown.filter(row => typeof row?.kind === 'string') : [];
   const learningStatus = getLearningStatus({
     compiling,
     compileProgressActive: Boolean(compileProgress),
@@ -572,6 +574,28 @@ export function KnowledgePage() {
                 />
                 <StatCard label={t('knowledge.dreamingArtifacts')} value={latestArtifactCount} />
               </div>
+              {perKind.length > 0 && (
+                <details className="rounded-lg border border-border bg-surface-1 p-3 text-xs text-text-secondary">
+                  <summary className="cursor-pointer font-medium text-text-primary">{t('knowledge.dreamingLatestRun')} · {t('knowledge.dreamingKindLabel')}</summary>
+                  <div className="mt-2 overflow-x-auto">
+                    <table className="w-full whitespace-nowrap text-right tabular-nums">
+                      <thead><tr>
+                        <th className="py-1 text-left">{t('knowledge.dreamingKindLabel')}</th>
+                        <th className="pl-3">{t('knowledge.dreamingConsidered')}</th>
+                        <th className="pl-3">{t('knowledge.dreamingArtifacts')}</th>
+                        <th className="pl-3">{artifactStatusLabel('applied')}</th>
+                        <th className="pl-3">{artifactStatusLabel('undone')}</th>
+                      </tr></thead>
+                      <tbody>{perKind.map(row => (
+                        <tr key={row.kind} className="border-t border-border">
+                          <td className="py-1.5 text-left">{artifactKindLabel(row.kind)}</td>
+                          {['considered', 'created', 'applied', 'undone'].map(key => <td key={key}>{getNumericStat(row, key)}</td>)}
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                </details>
+              )}
 
               {dreamLoading ? (
                 <div className="space-y-3">

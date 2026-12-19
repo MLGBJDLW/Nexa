@@ -1,4 +1,5 @@
 {
+  "dreamingConsidered": "候補",
   "extractTitle": "文書の項目を一括抽出",
   "extractSource": "索引済みソース",
   "extractPick": "結果から最大64件を選択し、プレビュー用に未使用の文書を1件以上残します。",
