@@ -1,4 +1,6 @@
 {
+  "skipPersonalMemory": "Pausar memória pessoal neste turno",
+  "skipPersonalMemoryHint": "Sem notas pessoais nem aprendizado por avaliações. O histórico e o contexto do projeto permanecem disponíveis.",
   "rewindUntracked": "Um comando foi executado sem uma cópia dos arquivos. Apenas os arquivos listados podem ser restaurados.",
   "rewindTrace": "Esta sessão salvou um registro das etapas. A nova conversa contém a solicitação original e os resultados anteriores a esta etapa.",
   "rewindStep": "Voltar ao ponto anterior a esta etapa",

@@ -1085,6 +1085,12 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             }
 
             let mut app_cfg = db.load_app_config().unwrap_or_default();
+            if db.turn_skips_personal_memory(&turn_id).unwrap_or(true) {
+                app_cfg.personal_memory_reads = false;
+                app_cfg.personal_memory_writes = false;
+                app_cfg.feedback_learning = false;
+                app_cfg.auto_memory_extraction = false;
+            }
             if let Some(approval_mode) = tool_approval_mode_override {
                 app_cfg.tool_approval_mode = approval_mode;
             }

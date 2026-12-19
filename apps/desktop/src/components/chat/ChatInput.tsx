@@ -435,6 +435,8 @@ export function ChatInput({
   const { t } = useTranslation();
   const [studio,setStudio] = useWorkspaceStudio(projectId);
   const [reviewDisclosure,setReviewDisclosure] = useState(false);
+  const [skipPersonalMemory, setSkipPersonalMemory] = useState(false);
+  useEffect(() => setSkipPersonalMemory(false), [conversationId]);
   const shouldReduceMotion = useReducedMotion();
   const draftKey = conversationDraftKey(conversationId, projectId);
 
@@ -1123,7 +1125,11 @@ export function ChatInput({
       : baseUserArtifacts;
     return {
       skillIds: slashResolution?.skillIds,
-      userArtifacts: reviewDisclosure && agentRuntime === 'api' ? { ...userArtifacts, reviewNextDisclosure: true } : userArtifacts,
+      userArtifacts: (reviewDisclosure || skipPersonalMemory) && agentRuntime === 'api' ? {
+        ...userArtifacts,
+        ...(reviewDisclosure && {reviewNextDisclosure: true}),
+        ...(skipPersonalMemory && {skipPersonalMemory: true}),
+      } : userArtifacts,
       executionMode,
       powerMode: nativeAgent ? 'standard' : powerMode,
       collaborationMode: agentRuntime === 'api' ? collaborationMode : 'direct',
@@ -1132,10 +1138,10 @@ export function ChatInput({
       customOrchestration: !nativeAgent && orchestrationProfile === "custom" ? customOrchestration : null,
       visionTurnOverride,
     };
-  }, [effectivePlanModeEnabled, activeGoalContext, agentRuntime, nativeAgent, reviewDisclosure, powerMode, collaborationMode, moaPreset, orchestrationProfile, customOrchestration, visionTurnOverride]);
+  }, [effectivePlanModeEnabled, activeGoalContext, agentRuntime, nativeAgent, reviewDisclosure, skipPersonalMemory, powerMode, collaborationMode, moaPreset, orchestrationProfile, customOrchestration, visionTurnOverride]);
   useImperativeHandle(voiceSendRef, () => async prompt => {
     const accepted = await onSend(prompt, undefined, optionsForSend(prompt, null));
-    if (accepted) setReviewDisclosure(false);
+    if (accepted) { setReviewDisclosure(false); setSkipPersonalMemory(false); }
     return accepted;
   }, [onSend, optionsForSend]);
 
@@ -1237,6 +1243,7 @@ export function ChatInput({
       );
       if (accepted) {
         setReviewDisclosure(false);
+        setSkipPersonalMemory(false);
         if (suggestion && followupSuggestions) setDismissedFollowupKey(followupSuggestions.key);
         clearDraft();
       }
@@ -2194,6 +2201,12 @@ export function ChatInput({
             {agentRuntime === 'api' && <label className="flex items-center gap-1.5 px-2 text-xs text-text-secondary">
               <input type="checkbox" checked={reviewDisclosure} onChange={event => setReviewDisclosure(event.target.checked)} />
               {t('evidence.reviewRequest')}
+            </label>}
+            {agentRuntime === 'api' && <label className="flex min-h-8 items-center gap-1.5 px-2 text-xs text-text-secondary"
+              title={t('chat.skipPersonalMemoryHint')}>
+              <input type="checkbox" checked={skipPersonalMemory} disabled={isStreaming || inputLocked}
+                onChange={event => setSkipPersonalMemory(event.target.checked)} />
+              {t('chat.skipPersonalMemory')}
             </label>}
             {!nativeAgent && workflowCatalogControl}
             <button type="button" disabled={inputLocked || (nativeAgent && !onOpenFleet)} className="flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-text-secondary hover:bg-surface-2" onClick={() => runAppCommand('chat.orchestrator')}><Users size={14}/>{t('workflows.orchestrator')}</button>

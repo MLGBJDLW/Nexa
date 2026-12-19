@@ -1,4 +1,6 @@
 {
+  "skipPersonalMemory": "本轮停用个人记忆",
+  "skipPersonalMemoryHint": "不读写个人笔记，不学习本轮反馈。对话历史和项目上下文仍可用。",
   "rewindUntracked": "这段记录里有命令运行时没有文件快照。可恢复的文件以清单为准。",
   "rewindTrace": "这个会话保存了步骤记录。新分支会带上原始请求和所选步骤之前已记录的工具结果。",
   "rewindStep": "回到此步骤之前",

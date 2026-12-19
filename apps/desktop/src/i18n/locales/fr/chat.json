@@ -1,4 +1,6 @@
 {
+  "skipPersonalMemory": "Suspendre la mémoire personnelle",
+  "skipPersonalMemoryHint": "Pour cette demande, ignorer les notes personnelles et les évaluations. Historique et contexte du projet restent disponibles.",
   "rewindUntracked": "Une commande a été exécutée sans instantané. Seuls les fichiers indiqués peuvent être restaurés.",
   "rewindTrace": "Cette session contient une trace des étapes. La nouvelle discussion reprend la demande initiale et les résultats enregistrés avant cette étape.",
   "rewindStep": "Revenir avant cette étape",

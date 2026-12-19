@@ -145,7 +145,7 @@ pub async fn run_desktop_agent_post_success_learning(
             schedule_feedback_index(db.clone(), conversation.project_id);
         }
     }
-    if app_cfg.auto_memory_extraction {
+    if app_cfg.auto_memory_extraction && !db.turn_skips_personal_memory(&turn_id).unwrap_or(true) {
         let extraction_route = match resolve_desktop_summarization_provider_config(&db, &db_config)
         {
             Ok(Some((config, _, model))) => Some((config, model)),

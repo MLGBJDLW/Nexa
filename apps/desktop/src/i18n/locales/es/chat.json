@@ -1,4 +1,6 @@
 {
+  "skipPersonalMemory": "Omitir memoria personal este turno",
+  "skipPersonalMemoryHint": "Sin notas personales ni aprendizaje por valoraciones. El historial y el contexto del proyecto siguen disponibles.",
   "rewindUntracked": "Se ejecutó un comando sin guardar una instantánea. Solo se pueden restaurar los archivos de la lista.",
   "rewindTrace": "Esta sesión guardó un registro de pasos. El nuevo chat incluye la solicitud original y los resultados registrados antes de este paso.",
   "rewindStep": "Volver al punto anterior a este paso",

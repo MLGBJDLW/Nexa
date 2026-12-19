@@ -336,6 +336,16 @@ impl FeedbackCapture {
 // ── Database methods ─────────────────────────────────────────────────
 
 impl Database {
+    /// Resolve on the user root so an interaction or checkpoint continuation
+    /// cannot implicitly opt the original request back into personalization.
+    pub fn turn_skips_personal_memory(&self, turn: &str) -> Result<bool, CoreError> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_turns t JOIN messages m ON m.id=t.user_message_id
+              WHERE t.id=?1 AND CASE WHEN json_valid(m.artifacts_json)
+               THEN json_extract(m.artifacts_json,'$.skipPersonalMemory')=1 ELSE 0 END)",
+            [turn], |r|r.get(0))?)
+    }
+
     /// Upsert message-level feedback for `message_id`.
     ///
     /// `rating = 0` clears the signal but keeps the row (so we preserve a
@@ -467,7 +477,8 @@ impl Database {
         }
         let Some((conversation_id, connection_id, project_id, root_id, query, response)) = tx.query_row(
             &format!(
-                "WITH roots AS NOT MATERIALIZED (SELECT id,conversation_id,content FROM messages WHERE {})
+                "WITH roots AS NOT MATERIALIZED (SELECT id,conversation_id,content FROM messages WHERE {}
+                     AND CASE WHEN json_valid(artifacts_json) THEN COALESCE(json_extract(artifacts_json,'$.skipPersonalMemory'),0)<>1 ELSE 1 END)
                  SELECT c.id, CASE WHEN r.provider=c.provider AND r.model=c.model AND json_valid(r.artifacts_json)
                      AND json_extract(r.artifacts_json,'$.runtimeSession.config.metadata.agentConfigId')=c.agent_config_id
                      THEN c.agent_config_id END, c.project_id, u.id, u.content, a.content
@@ -1176,6 +1187,23 @@ mod tests {
         let out = distill_text_llm(&provider, "mock-model", None, "already short", 500).await;
         assert_eq!(out, "already short");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn one_turn_without_personal_memory_does_not_become_a_feedback_example() {
+        let (db, c, u, a) = open_db_with_conv_and_msgs();
+        db.conn().execute("UPDATE messages SET artifacts_json=json_object('skipPersonalMemory',1) WHERE id=?1",[&u]).unwrap();
+        let turn: String = db
+            .conn()
+            .query_row(
+                "SELECT id FROM conversation_turns WHERE user_message_id=?1",
+                [u],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(db.turn_skips_personal_memory(&turn).unwrap());
+        db.set_message_feedback(&a, &c, 1, None).unwrap();
+        assert!(db.begin_feedback_capture(&a).unwrap().is_none());
     }
 
     #[test]

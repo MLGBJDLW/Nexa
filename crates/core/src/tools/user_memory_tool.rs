@@ -176,6 +176,13 @@ impl Tool for UserMemoryTool {
         let args: UserMemoryArgs = serde_json::from_str(arguments).map_err(|e| {
             CoreError::InvalidInput(format!("Invalid manage_user_memory arguments: {e}"))
         })?;
+        if let Some(turn) = turn_id {
+            if db.turn_skips_personal_memory(turn)? {
+                return Err(CoreError::InvalidInput(
+                    "Personal memory is off for this turn.".into(),
+                ));
+            }
+        }
         let action = args.action.trim();
         let read = || {
             let project = conversation_id

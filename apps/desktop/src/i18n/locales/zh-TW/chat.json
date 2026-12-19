@@ -1,4 +1,6 @@
 {
+  "skipPersonalMemory": "本輪停用個人記憶",
+  "skipPersonalMemoryHint": "不讀寫個人筆記，也不從本輪回饋學習。對話歷史和專案內容仍可用。",
   "rewindUntracked": "此範圍內有指令執行時沒有檔案快照。可還原的檔案以清單為準。",
   "rewindTrace": "此對話保存了步驟記錄。新分支會帶入原始請求及所選步驟之前記錄的工具結果。",
   "rewindStep": "回到此步驟之前",

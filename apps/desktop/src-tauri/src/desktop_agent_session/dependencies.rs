@@ -386,6 +386,14 @@ pub async fn build_desktop_agent_session_dependencies(
             tools.tool_names().len()
         );
     }
+    if !app_cfg.personal_memory_reads && !app_cfg.personal_memory_writes {
+        let names = tools
+            .tool_names()
+            .into_iter()
+            .filter(|name| name != "manage_user_memory")
+            .collect::<Vec<_>>();
+        tools = tools.filtered_for_execution(&names);
+    }
     tools = tools.with_workspace(workspace);
     if code_mode {
         nexa_core::tools::context_history_tool::ContextHistoryTool::enable_code_mode(&mut tools);

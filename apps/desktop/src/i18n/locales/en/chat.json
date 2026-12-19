@@ -1,4 +1,6 @@
 {
+  "skipPersonalMemory": "Skip personal memory this turn",
+  "skipPersonalMemoryHint": "Skip personal notes and feedback learning. Chat history and project context stay available.",
   "rewindUntracked": "A command in this range ran without a file snapshot. Only the listed files can be restored.",
   "rewindTrace": "This session saved a step trace. The new chat includes the original request and the results recorded before this step.",
   "rewindStep": "Rewind before this step",
