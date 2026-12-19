@@ -1,4 +1,7 @@
 {
+  "memoryImpact": "Beim Verschieben oder Löschen entfallen {derived} verknüpfte Einträge. {retained} bestätigte Projekteinträge bleiben erhalten.",
+  "memoryExpiry": "Läuft ab",
+  "memoryNoExpiry": "Ablaufdatum entfernen",
   "allConversations": "Alle Unterhaltungen",
   "createNew": "Neues Projekt",
   "name": "Projektname",

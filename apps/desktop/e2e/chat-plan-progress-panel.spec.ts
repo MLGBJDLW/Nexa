@@ -657,7 +657,7 @@ test.beforeEach(async ({ page }) => {
       conversationId: autoPlanOnlyConversation.id,
       title: 'Auto plan only task run',
       plan: {
-        routeKind: 'DirectResponse',
+        routeKind: 'FileOperation',
         version: 1,
         steps: [
           {
@@ -926,6 +926,7 @@ test('only the Plan capsule drags and snaps back', async ({ page }) => {
 
 test('lower plan progress panel ignores automatic task run plans', async ({ page }) => {
   await page.goto('/chat/conv-auto-plan-only');
+  await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
 
   await expect(page.getByTestId('task-board')).toHaveCount(0);
   await expect(page.getByText('Answer directly unless a tool is clearly needed for accuracy.')).toHaveCount(0);

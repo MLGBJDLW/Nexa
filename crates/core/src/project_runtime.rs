@@ -622,7 +622,10 @@ fn query_terms(query: &str) -> HashSet<String> {
         .split(|character: char| !character.is_alphanumeric() && character != '_')
         .map(str::trim)
         .filter(|term| term.chars().count() >= 2)
+        .filter(|term| term.len() <= 120)
         .map(str::to_string)
+        .take(16)
+        .chain(crate::lexical::han_keywords(query))
         .collect()
 }
 
@@ -895,17 +898,26 @@ impl Database {
         project_id: &str,
         limit: usize,
     ) -> Result<Vec<ConversationEpisode>, CoreError> {
+        self.project_episodes_matching(project_id, limit, None)
+    }
+
+    fn project_episodes_matching(
+        &self,
+        project_id: &str,
+        limit: usize,
+        pattern: Option<&str>,
+    ) -> Result<Vec<ConversationEpisode>, CoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare(
             "SELECT id, project_id, conversation_id, turn_id, run_id, summary, evidence_json,
                     created_at, updated_at
              FROM conversation_episodes
              WHERE project_id = ?1
-             ORDER BY created_at DESC, id DESC LIMIT ?2",
+             ORDER BY CASE WHEN ?3 IS NOT NULL THEN nexa_graph_match(?3, summary, NULL, NULL, NULL, NULL) ELSE 0 END DESC, created_at DESC, id DESC LIMIT ?2",
         )?;
         let rows = statement
             .query_map(
-                params![project_id, limit.clamp(1, 200) as i64],
+                params![project_id, limit.clamp(1, 200) as i64, pattern],
                 episode_from_row,
             )?
             .collect::<Result<Vec<_>, _>>()?;
@@ -917,18 +929,36 @@ impl Database {
         project_id: &str,
         limit: usize,
     ) -> Result<Vec<ProjectEvent>, CoreError> {
+        self.project_events_matching(project_id, limit, None, false)
+    }
+
+    fn project_events_matching(
+        &self,
+        project_id: &str,
+        limit: usize,
+        pattern: Option<&str>,
+        current_only: bool,
+    ) -> Result<Vec<ProjectEvent>, CoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare(
             "SELECT id, project_id, conversation_id, turn_id, event_type, title, summary,
                     provenance_json, confidence, review_state, valid_from, valid_to,
                     created_at, updated_at
              FROM project_events
-             WHERE project_id = ?1
-             ORDER BY created_at DESC, id DESC LIMIT ?2",
+             WHERE project_id = ?1 AND (NOT ?4 OR (
+               review_state NOT IN ('rejected','needs_review')
+               AND (valid_from IS NULL OR julianday(valid_from)<=julianday('now'))
+               AND (valid_to IS NULL OR julianday(valid_to)>julianday('now'))))
+             ORDER BY CASE WHEN ?3 IS NOT NULL THEN nexa_graph_match(?3, summary, title, NULL, NULL, NULL) ELSE 0 END DESC, created_at DESC, id DESC LIMIT ?2",
         )?;
         let rows = statement
             .query_map(
-                params![project_id, limit.clamp(1, 200) as i64],
+                params![
+                    project_id,
+                    limit.clamp(1, 200) as i64,
+                    pattern,
+                    current_only
+                ],
                 event_from_row,
             )?
             .collect::<Result<Vec<_>, _>>()?;
@@ -941,15 +971,25 @@ impl Database {
         kind: Option<ProjectWorkspaceItemKind>,
         limit: usize,
     ) -> Result<Vec<ProjectWorkspaceItem>, CoreError> {
+        self.project_workspace_items_matching(project_id, kind, limit, None)
+    }
+
+    fn project_workspace_items_matching(
+        &self,
+        project_id: &str,
+        kind: Option<ProjectWorkspaceItemKind>,
+        limit: usize,
+        pattern: Option<&str>,
+    ) -> Result<Vec<ProjectWorkspaceItem>, CoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare(
             "SELECT id, project_id, conversation_id, turn_id, run_id, item_kind, item_status,
                     title, summary, evidence_json, provenance_json, review_state,
                     created_at, updated_at
              FROM project_workspace_items
-             WHERE project_id = ?1 AND item_status <> 'superseded'
+             WHERE project_id = ?1 AND review_state NOT IN ('rejected','needs_review') AND item_status <> 'superseded'
                AND (?2 IS NULL OR item_kind = ?2)
-             ORDER BY CASE item_status
+             ORDER BY CASE WHEN ?4 IS NOT NULL THEN nexa_graph_match(?4, summary, title, NULL, NULL, NULL) ELSE 0 END DESC, CASE item_status
                         WHEN 'open' THEN 0
                         WHEN 'active' THEN 1
                         WHEN 'completed' THEN 2
@@ -961,7 +1001,7 @@ impl Database {
         let kind = kind.map(ProjectWorkspaceItemKind::as_str);
         let rows = statement
             .query_map(
-                params![project_id, kind, limit.clamp(1, 200) as i64],
+                params![project_id, kind, limit.clamp(1, 200) as i64, pattern],
                 workspace_item_from_row,
             )?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1014,6 +1054,24 @@ impl Database {
         Ok(rows)
     }
 
+    /// Count source-bound records without loading the user's messages or notes.
+    /// The same desktop menu is used for movement and permanent deletion.
+    pub fn conversation_memory_impact(&self, id: &str) -> Result<(u64, u64), CoreError> {
+        Ok(self.conn().query_row(
+            "WITH roots AS (SELECT id FROM messages WHERE conversation_id=?1),
+              items AS (SELECT review_state FROM project_workspace_items WHERE conversation_id=?1
+                        UNION ALL SELECT review_state FROM project_events WHERE conversation_id=?1)
+             SELECT (SELECT COUNT(*) FROM conversation_episodes WHERE conversation_id=?1)
+                  + (SELECT COUNT(*) FROM items WHERE review_state<>'accepted')
+                  + (SELECT COUNT(*) FROM user_memories WHERE origin_message_id IN roots)
+                  + (SELECT COUNT(*) FROM project_memories WHERE origin_message_id IN roots)
+                  + (SELECT COUNT(*) FROM agent_procedural_memories WHERE origin_message_id IN roots)
+                  + (SELECT COUNT(*) FROM learned_successes WHERE source_message_id IN roots),
+                    (SELECT COUNT(*) FROM items WHERE review_state='accepted')",
+            [id], |row| Ok((row.get(0)?,row.get(1)?)),
+        )?)
+    }
+
     pub fn get_project_workspace_snapshot(
         &self,
         project_id: &str,
@@ -1021,14 +1079,23 @@ impl Database {
     ) -> Result<ProjectWorkspaceSnapshot, CoreError> {
         let project = self.get_project(project_id)?;
         let terms = query_terms(query.unwrap_or_default());
-        let mut episodes = self.list_project_episodes(project_id, 40)?;
+        // Rank inside the authorized project before the recent-working-set
+        // cutoff. SQLite caches the compiled literal alternatives per query.
+        let pattern = (!terms.is_empty()).then(|| {
+            terms
+                .iter()
+                .map(|term| regex::escape(term))
+                .collect::<Vec<_>>()
+                .join("|")
+        });
+        let mut episodes = self.project_episodes_matching(project_id, 40, pattern.as_deref())?;
         episodes.sort_by(|left, right| {
             relevance(&right.summary, &terms)
                 .cmp(&relevance(&left.summary, &terms))
                 .then_with(|| right.created_at.cmp(&left.created_at))
         });
         episodes.truncate(MAX_BOOTSTRAP_EPISODES);
-        let mut events = self.list_project_events(project_id, 20)?;
+        let mut events = self.project_events_matching(project_id, 20, pattern.as_deref(), true)?;
         events.sort_by(|left, right| {
             let left_score = relevance(&format!("{} {}", left.title, left.summary), &terms);
             let right_score = relevance(&format!("{} {}", right.title, right.summary), &terms);
@@ -1037,35 +1104,41 @@ impl Database {
                 .then_with(|| right.created_at.cmp(&left.created_at))
         });
         events.truncate(MAX_BOOTSTRAP_EVENTS);
-        let decisions = self.list_project_workspace_items(
+        let decisions = self.project_workspace_items_matching(
             project_id,
             Some(ProjectWorkspaceItemKind::Decision),
             MAX_BOOTSTRAP_ITEMS_PER_KIND,
+            pattern.as_deref(),
         )?;
-        let constraints = self.list_project_workspace_items(
+        let constraints = self.project_workspace_items_matching(
             project_id,
             Some(ProjectWorkspaceItemKind::Constraint),
             MAX_BOOTSTRAP_ITEMS_PER_KIND,
+            pattern.as_deref(),
         )?;
-        let tasks = self.list_project_workspace_items(
+        let tasks = self.project_workspace_items_matching(
             project_id,
             Some(ProjectWorkspaceItemKind::Task),
             MAX_BOOTSTRAP_ITEMS_PER_KIND,
+            pattern.as_deref(),
         )?;
-        let artifacts = self.list_project_workspace_items(
+        let artifacts = self.project_workspace_items_matching(
             project_id,
             Some(ProjectWorkspaceItemKind::Artifact),
             MAX_BOOTSTRAP_ITEMS_PER_KIND,
+            pattern.as_deref(),
         )?;
-        let open_questions = self.list_project_workspace_items(
+        let open_questions = self.project_workspace_items_matching(
             project_id,
             Some(ProjectWorkspaceItemKind::OpenQuestion),
             MAX_BOOTSTRAP_ITEMS_PER_KIND,
+            pattern.as_deref(),
         )?;
-        let mut sources = self.list_project_workspace_items(
+        let mut sources = self.project_workspace_items_matching(
             project_id,
             Some(ProjectWorkspaceItemKind::Source),
             MAX_BOOTSTRAP_ITEMS_PER_KIND,
+            pattern.as_deref(),
         )?;
         let source_scope = project.source_scope.clone().unwrap_or_default();
         for source_id in &source_scope {
@@ -1172,6 +1245,15 @@ pub fn build_project_evidence_section(snapshot: &ProjectWorkspaceSnapshot) -> St
             episode.turn_id,
             episode.summary,
             episode.evidence.join(", ")
+        ));
+    }
+    for event in &snapshot.events {
+        lines.push(format!(
+            "- Event [{} / {}]: {} — {}",
+            event.id,
+            event.turn_id.as_deref().unwrap_or("project"),
+            event.title,
+            event.summary
         ));
     }
     append_workspace_items(&mut lines, "Task", &snapshot.tasks);
@@ -1378,6 +1460,27 @@ mod tests {
             )
             .unwrap();
         assert_eq!(superseded, 1);
+
+        // The third revision omits Decisions altogether. The timeline
+        // must retain that event even for a snapshot with no query terms.
+        db.record_project_turn_completion(
+            &conversation_id,
+            &turn_id,
+            "run-final",
+            "Delivered the release.",
+        )
+        .unwrap();
+        let history = db.list_project_events(&project_id, 100).unwrap();
+        let retired = history
+            .iter()
+            .find(|e| e.valid_to.is_some())
+            .expect("retired decision in timeline");
+        for query in [None, Some("append-safe")] {
+            let current = db
+                .get_project_workspace_snapshot(&project_id, query)
+                .unwrap();
+            assert!(!current.events.iter().any(|e| e.id == retired.id));
+        }
     }
 
     #[test]
@@ -1514,6 +1617,10 @@ mod tests {
             .unwrap();
         let turn_id = successful_turn(&db, &conversation_id);
 
+        assert_eq!(
+            db.conversation_memory_impact(&conversation_id).unwrap(),
+            (0, 0)
+        );
         db.move_conversation_to_project(&conversation_id, &destination.id)
             .unwrap();
         db.record_project_turn_completion(

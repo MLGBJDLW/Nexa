@@ -8,7 +8,8 @@ import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { Section, StatCard } from './SettingsSection';
 import { StorageUsageCard } from './StorageUsageCard';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Link } from 'react-router';
 
 interface FtsProgress {
   operation?: string | null;
@@ -25,6 +26,8 @@ interface DataPrivacySettingsTabProps {
   newRule: RedactRule;
   userMemories: UserMemory[];
   agentMemories: AgentProceduralMemory[];
+  agentMemoryQuery: string;
+  onAgentMemoryQueryChange: (value: string) => void;
   editingMemoryId: string | null;
   editingMemoryDraft: string;
   memoryLoading: boolean;
@@ -55,6 +58,8 @@ function memorySourceLabel(source: UserMemory['source'], t: ReturnType<typeof us
   switch (source) {
     case 'auto_extracted':
       return t('settings.memorySourceAuto');
+    case 'agent_tool':
+      return t('settings.memorySourceAgent');
     case 'dream':
       return t('settings.memorySourceDream');
     case 'imported':
@@ -67,6 +72,7 @@ function memorySourceLabel(source: UserMemory['source'], t: ReturnType<typeof us
 function memorySourceClass(source: UserMemory['source']): string {
   switch (source) {
     case 'auto_extracted':
+    case 'agent_tool':
       return 'text-[10px] border-accent/30 text-accent';
     case 'dream':
       return 'text-[10px] border-teal-500/30 text-teal-400';
@@ -105,6 +111,8 @@ export function DataPrivacySettingsTab({
   newRule,
   userMemories,
   agentMemories,
+  agentMemoryQuery,
+  onAgentMemoryQueryChange,
   editingMemoryId,
   editingMemoryDraft,
   memoryLoading,
@@ -131,6 +139,12 @@ export function DataPrivacySettingsTab({
   onSavePrivacy,
 }: DataPrivacySettingsTabProps) {
   const { t } = useTranslation();
+  const [memoryQuery, setMemoryQuery] = useState('');
+  const [memoryLimit, setMemoryLimit] = useState(25);
+  const query = memoryQuery.trim().toLocaleLowerCase();
+  const matchingMemories = userMemories.filter(memory =>
+    !query || memory.content.toLocaleLowerCase().includes(query)
+  );
 
   return (
     <>
@@ -344,14 +358,23 @@ export function DataPrivacySettingsTab({
             <div>
               <h3 className="mb-2 text-sm font-medium text-text-primary">{t('settings.memorySection')}</h3>
               <p className="mb-3 text-xs text-text-tertiary">{t('settings.memoryDescription')}</p>
-
-              <div className="space-y-2 mb-3">
-                {userMemories.length === 0 && (
+              <Input
+                type="search"
+                aria-label={t('settings.memorySection')}
+                placeholder={t('nav.search')}
+                value={memoryQuery}
+                onChange={event => {
+                  setMemoryQuery(event.target.value);
+                  setMemoryLimit(25);
+                }}
+              />
+              <div className="my-3 max-h-96 space-y-2 overflow-y-auto">
+                {matchingMemories.length === 0 && (
                   <div className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-text-tertiary">
                     {t('settings.memoryEmpty')}
                   </div>
                 )}
-                {userMemories.map((memory) => (
+                {matchingMemories.slice(0, memoryLimit).map((memory) => (
                   <div key={memory.id} className="flex items-start gap-2 rounded-md border border-border bg-surface-2 px-3 py-2">
                     {editingMemoryId === memory.id ? (
                       <div className="flex-1 space-y-2">
@@ -391,13 +414,26 @@ export function DataPrivacySettingsTab({
                     ) : (
                       <>
                         <div className="min-w-0 flex-1">
-                          <div className="mb-1 flex items-center gap-1.5">
+                          <div className="mb-1 flex flex-wrap items-center gap-1.5">
                             <Badge
                               variant="default"
                               className={memorySourceClass(memory.source)}
                             >
                               {memorySourceLabel(memory.source, t)}
                             </Badge>
+                            {memory.validUntil && (
+                              <span className="text-xs text-text-tertiary">
+                                {t('settings.memorySuperseded', { date: memory.validUntil.slice(0, 10) })}
+                              </span>
+                            )}
+                            {memory.originConversationId && memory.originMessageId && (
+                              <Link
+                                className="text-xs text-accent hover:underline"
+                                to={`/chat/${encodeURIComponent(memory.originConversationId)}?message=${encodeURIComponent(memory.originMessageId)}`}
+                              >
+                                {t('chat.openFullChat')}
+                              </Link>
+                            )}
                           </div>
                           <p className="text-sm text-text-primary whitespace-pre-wrap" style={{ overflowWrap: 'break-word' }}>
                             {memory.content}
@@ -407,7 +443,7 @@ export function DataPrivacySettingsTab({
                           <button
                             type="button"
                             onClick={() => onStartEditMemory(memory)}
-                            disabled={memoryLoading}
+                            disabled={memoryLoading || Boolean(memory.validUntil)}
                             className="mt-0.5 rounded p-1 text-text-tertiary hover:text-accent hover:bg-accent/10 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             aria-label={t('common.edit')}
                           >
@@ -427,6 +463,11 @@ export function DataPrivacySettingsTab({
                     )}
                   </div>
                 ))}
+                {matchingMemories.length > memoryLimit && (
+                  <Button variant="ghost" size="sm" onClick={() => setMemoryLimit(count => count + 25)}>
+                    {t('common.expand')} ({matchingMemories.length - memoryLimit})
+                  </Button>
+                )}
               </div>
 
               <div className="flex gap-2">
@@ -450,8 +491,14 @@ export function DataPrivacySettingsTab({
             <div>
               <h3 className="mb-2 text-sm font-medium text-text-primary">{t('settings.agentMemorySection')}</h3>
               <p className="mb-3 text-xs text-text-tertiary">{t('settings.agentMemoryDescription')}</p>
-
-              <div className="space-y-2">
+              <Input
+                type="search"
+                aria-label={t('settings.agentMemorySection')}
+                placeholder={t('nav.search')}
+                value={agentMemoryQuery}
+                onChange={event => onAgentMemoryQueryChange(event.target.value)}
+              />
+              <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">
                 {agentMemories.length === 0 && (
                   <div className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-text-tertiary">
                     {t('settings.agentMemoryEmpty')}

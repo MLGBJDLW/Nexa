@@ -641,6 +641,8 @@ fn normalized_terms(text: &str) -> Vec<String> {
         .filter(|term| term.chars().count() > 1)
         .map(|term| term.to_lowercase())
         .filter(|term| !stopwords.contains(term.as_str()))
+        .filter(|term| !term.chars().all(crate::lexical::is_han) || term.chars().count() <= 2)
+        .chain(crate::lexical::han_keywords(text))
         .collect();
     terms.sort();
     terms.dedup();

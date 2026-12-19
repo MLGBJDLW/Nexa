@@ -507,6 +507,9 @@ impl AgentExecutor {
         let mut stream_interrupted_by_steering: Option<AgentSteeringMessage> = None;
         let mut steering_closed = false;
 
+        let mut pending_procedures = (!self.config.procedural_memory_ids.is_empty()
+            && self.config.delegated_task.is_none())
+        .then_some(&self.config.procedural_memory_ids);
         let mut model_attempt = model_attempt::ModelAttempt::new(
             self.provider.as_ref(),
             current_request.clone(),
@@ -540,6 +543,20 @@ impl AgentExecutor {
                     );
                 }
                 let newly_bound = $first_for_sample || accepted_attempt.is_none() || sample_changed;
+                if newly_bound {
+                    if let (Some(chat), Some(turn), Some(ids)) =
+                        (conversation_id, turn_id, pending_procedures.take())
+                    {
+                        if let Err(error) = db.record_delivered_procedures(
+                            chat,
+                            turn,
+                            ids,
+                            &current_request.messages,
+                        ) {
+                            warn!("Could not record procedural memory delivery: {error}");
+                        }
+                    }
+                }
                 let previous_occupancy_route = accepted_attempt
                     .as_ref()
                     .map(|attempt| &attempt.route_snapshot)

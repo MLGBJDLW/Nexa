@@ -8,7 +8,7 @@ use tiktoken_rs::{bpe_for_model, bpe_for_tokenizer, tokenizer::Tokenizer};
 /// fallback. The old character heuristic drifted badly on JSON/tool-heavy
 /// prompts, so we prefer OpenAI-compatible tokenizers whenever possible and
 /// only fall back to the character heuristic when no tokenizer is available.
-fn heuristic_token_count(text: &str) -> u32 {
+pub(crate) fn heuristic_token_count(text: &str) -> u32 {
     if text.is_empty() {
         return 0;
     }

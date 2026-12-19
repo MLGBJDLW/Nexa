@@ -340,6 +340,8 @@ export function SkillEditor({ skill, onSave, onCancel, onDirtyChange }: SkillEdi
             tokens: String(tokenCount),
           })}
         </p>
+        {skill && !skill.builtin && <SkillRunComparison key={skill.id} id={skill.id}
+          canRestore={content === skill.content} onRestore={setContent}/>}
       </div>
 
       <div data-settings-actions className="flex items-center gap-2 pt-2 border-t border-border">
@@ -361,6 +363,43 @@ export function SkillEditor({ skill, onSave, onCancel, onDirtyChange }: SkillEdi
       </div>
     </div>
   );
+}
+
+function SkillRunComparison({ id, canRestore, onRestore }: {
+  id: string;
+  canRestore: boolean;
+  onRestore: (text: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [stats, setStats] = useState<api.SkillRunComparison>();
+  const [failed, setFailed] = useState(false);
+  const [pending, setPending] = useState(false);
+  const load = async () => {
+    if (pending || stats) return;
+    setPending(true);
+    setFailed(false);
+    try { setStats(await api.compareSkillRuns(id)); }
+    catch { setFailed(true); }
+    finally { setPending(false); }
+  };
+  return <details className="rounded-md border border-border px-3 py-2 text-xs text-text-secondary"
+    onToggle={event => { if (event.currentTarget.open) void load(); }}>
+    <summary className="cursor-pointer font-medium">{t('settings.skillCompare')}</summary>
+    {pending && <p className="mt-2">{t('common.loading')}</p>}
+    {failed && <button type="button" className="mt-2" onClick={load}>{t('common.retry')}</button>}
+    {stats && <div className="mt-2 space-y-1.5">
+      <p>{stats.rows.length ? t('settings.skillCompareHint') : t('settings.skillCompareEmpty')}</p>
+      {stats.rows.map(row => <p key={String(row.withSkill)} className="tabular-nums">
+        <strong>{t(row.withSkill ? 'settings.skillWith' : 'settings.skillWithout')}</strong>
+        {' · '}{t('settings.skillOutcomes', {
+          successes: String(row.completed), runs: String(row.sessions), tools: row.meanTools.toFixed(1),
+          tokens: Math.round(row.meanTokens).toLocaleString(), seconds: row.meanSeconds.toFixed(1),
+        })}
+      </p>)}
+      {stats.approvedText && canRestore && <Button variant="ghost" size="sm"
+        onClick={() => { if (stats.approvedText) onRestore(stats.approvedText); }}>{t('settings.skillRestoreDraft')}</Button>}
+    </div>}
+  </details>;
 }
 
 function FrontmatterBand({

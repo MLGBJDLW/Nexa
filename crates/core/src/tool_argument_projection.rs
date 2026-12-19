@@ -340,13 +340,18 @@ fn audit_safe_computer_control_arguments(arguments: &Value) -> Value {
             "coordinate_space",
             &[
                 "captured_image_pixels",
+                "desktop_pixels",
+                "detail_pixels",
                 "normalized_0_1",
                 "normalized_0_1000",
             ][..],
         ),
         ("button", &["left", "right", "middle"][..]),
         ("capture_mode", &["raw", "som"][..]),
-        ("approval_scope", &["action", "window_session"][..]),
+        (
+            "approval_scope",
+            &["action", "window_session", "window_screen_session"][..],
+        ),
         ("delivery", &["auto", "background", "foreground"][..]),
     ] {
         if let Some(value) = object.get(key) {

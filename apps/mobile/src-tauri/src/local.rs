@@ -57,6 +57,11 @@ pub struct TurnOptions {
     pub tool_approval_mode: ToolApprovalMode,
 }
 
+pub enum Continuation {
+    Checkpoint(String),
+    Answer(nexa_core::interaction::SubmitInteractionResponse),
+}
+
 impl TurnOptions {
     fn validate_attachments(&self) -> Result<(), String> {
         if self.attachments.len() > 8
@@ -224,7 +229,7 @@ impl LocalRuntime {
         conversation_id: Option<String>,
         mut text: String,
         request_id: String,
-        checkpoint_id: Option<String>,
+        continuation: Option<Continuation>,
         mut options: TurnOptions,
         scheduled: Option<schedules::ScheduledLaunch>,
     ) -> Result<Value, String> {
@@ -232,12 +237,23 @@ impl LocalRuntime {
             .as_ref()
             .map(|schedule| schedule.allowed_tools.clone());
         let mut workflow_run = scheduled.as_ref().map(|schedule| schedule.run_id.clone());
-        let resume_provider = if let Some(id) = &checkpoint_id {
-            let checkpoint = self.db.get_task_resume_checkpoint(id).map_err(err)?;
-            let run = self
-                .db
-                .get_agent_task_run(&checkpoint.run_id)
-                .map_err(err)?;
+        let mut response_message = None;
+        let resume_provider = if let Some(source) = &continuation {
+            let run = match source {
+                Continuation::Checkpoint(id) => {
+                    let checkpoint = self.db.get_task_resume_checkpoint(id).map_err(err)?;
+                    text = checkpoint.resume_prompt;
+                    self.db
+                        .get_agent_task_run(&checkpoint.run_id)
+                        .map_err(err)?
+                }
+                Continuation::Answer(input) => {
+                    let (message, run) = self.db.prepare_phone_answer(input).map_err(err)?;
+                    text = message.content.clone();
+                    response_message = Some(message);
+                    run
+                }
+            };
             if conversation_id.as_deref() != Some(&run.conversation_id) {
                 return Err("Checkpoint belongs to another conversation.".into());
             }
@@ -272,7 +288,6 @@ impl LocalRuntime {
                     )?;
                 workflow_run = Some(job.id);
             }
-            text = checkpoint.resume_prompt;
             run.provider
         } else {
             None
@@ -411,7 +426,7 @@ impl LocalRuntime {
             Some(&conversation.id),
         )
         .messages;
-        let message = ConversationMessage {
+        let message = response_message.unwrap_or(ConversationMessage {
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: conversation.id.clone(),
             role: Role::User,
@@ -430,8 +445,8 @@ impl LocalRuntime {
             thinking: None,
             image_attachments: (!options.attachments.is_empty())
                 .then(|| options.attachments.clone()),
-        };
-        if previous.is_some() {
+        });
+        if previous.is_some() && continuation.is_none() {
             // Re-enter the authoritative payload check, rather than merely
             // returning an old ID for a different message or provider.
             return serde_json::to_value(
@@ -459,7 +474,15 @@ impl LocalRuntime {
         let token = host.cancel_token();
         let first_foreground = !active.values().any(|turn| turn.foreground);
         let channel = host.begin(&token, first_foreground).await?;
-        let persisted = if let Some(checkpoint) = &checkpoint_id {
+        let persisted = if let Some(Continuation::Answer(input)) = &continuation {
+            self.db.resume_agent_turn_with_interaction_response(
+                &message,
+                Some(&settings.provider_type),
+                Some(&settings.model),
+                &request_id,
+                input,
+            )
+        } else if let Some(Continuation::Checkpoint(checkpoint)) = &continuation {
             self.db.resume_agent_turn_from_checkpoint(
                 &message,
                 Some(&settings.provider_type),
@@ -486,10 +509,10 @@ impl LocalRuntime {
         };
         let persisted = persisted.and_then(|launch| {
             if let Some(id) = &workflow_run {
-                if launch.reused {
+                if launch.reused || launch.status == "awaiting_user_input" {
                     return Ok(launch);
                 }
-                let binding = if checkpoint_id.is_some() {
+                let binding = if continuation.is_some() {
                     self.db.resume_bound_workflow_run(id, &launch.run_id)
                 } else {
                     self.db
@@ -516,7 +539,7 @@ impl LocalRuntime {
                 return Err(err(error));
             }
         };
-        if launch.reused {
+        if launch.reused || launch.status == "awaiting_user_input" {
             host.end(channel, first_foreground).await;
             return serde_json::to_value(launch).map_err(err);
         }

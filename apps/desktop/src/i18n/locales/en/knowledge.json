@@ -1,4 +1,5 @@
 {
+  "dreamingConsidered": "Candidates",
   "extractTitle": "Extract fields from documents",
   "extractSource": "Indexed source",
   "extractPick": "Select up to 64 result documents from this source. Reserve at least one document for preview.",

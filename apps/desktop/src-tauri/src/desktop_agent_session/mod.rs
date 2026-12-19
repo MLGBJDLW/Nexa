@@ -160,7 +160,6 @@ pub struct DesktopAgentTurnConfigRequest<'a> {
     pub source_scope_override: Option<&'a [String]>,
     pub db: &'a Database,
     pub conversation: &'a Conversation,
-    pub turn_id: &'a str,
     pub message: &'a str,
     pub persona_id: Option<&'a str>,
     pub explicit_skill_ids: &'a [String],
@@ -186,16 +185,7 @@ pub struct DesktopAgentTurnConfig {
 
 #[derive(Default)]
 pub struct DesktopAgentTurnConfigEffects {
-    memory_injections: Vec<DesktopMemoryInjectionEffect>,
     persona_update: Option<DesktopPersonaUpdateEffect>,
-}
-
-struct DesktopMemoryInjectionEffect {
-    memory_id: String,
-    conversation_id: String,
-    turn_id: String,
-    query: String,
-    confidence: f32,
 }
 
 struct DesktopPersonaUpdateEffect {
@@ -266,6 +256,7 @@ struct DesktopVisionProviderRoute {
 pub struct DesktopAgentPostSuccessLearningRequest {
     pub db: Arc<Database>,
     pub conversation_id: String,
+    pub turn_id: String,
     pub db_config: DbAgentConfig,
 }
 

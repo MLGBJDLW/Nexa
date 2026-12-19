@@ -1,4 +1,7 @@
 {
+  "memoryImpact": "Mover ou excluir a conversa remove {derived} registros vinculados e mantém {retained} itens confirmados do projeto.",
+  "memoryExpiry": "Expira em",
+  "memoryNoExpiry": "Remover validade",
   "allConversations": "Todas as conversas",
   "createNew": "Novo projeto",
   "name": "Nome do projeto",

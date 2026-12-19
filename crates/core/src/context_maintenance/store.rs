@@ -30,6 +30,54 @@ pub(crate) struct CompactionSnapshot {
     pub fresh_handoff_is_current: bool,
 }
 
+/// Menu metadata only. Do not copy summary text or retired history back to
+/// the UI when a source has been edited or removed.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointHistory {
+    pub archives: Vec<crate::conversation::Checkpoint>,
+    pub compactions: Vec<CompactionRecord>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionRecord {
+    pub generation: u64,
+    pub model: String,
+    pub tokens_before: u32,
+    pub tokens_after: u32,
+    pub created_at: String,
+}
+
+impl Database {
+    pub fn checkpoint_history(
+        &self,
+        conversation_id: &str,
+    ) -> Result<CheckpointHistory, CoreError> {
+        let archives = self.list_checkpoints(conversation_id)?;
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT checkpoint_generation, model, tokens_before, tokens_after, created_at
+             FROM context_compactions WHERE conversation_id=?1 ORDER BY checkpoint_generation DESC",
+        )?;
+        let compactions = statement
+            .query_map([conversation_id], |row| {
+                Ok(CompactionRecord {
+                    generation: row.get(0)?,
+                    model: row.get(1)?,
+                    tokens_before: row.get(2)?,
+                    tokens_after: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(CheckpointHistory {
+            archives,
+            compactions,
+        })
+    }
+}
+
 fn checkpoint_generations(
     conn: &rusqlite::Connection,
     conversation_id: &str,
@@ -83,6 +131,86 @@ fn model_history_messages(messages: Vec<ConversationMessage>) -> Vec<Conversatio
         .collect()
 }
 
+/// Bind an automatic summary to a complete canonical prefix *before* the
+/// provider await. A repaired transcript or an in-flight tool exchange need
+/// not map one-to-one to stored rows. Never infer a boundary from counts alone.
+pub(crate) fn prepare_automatic_summary(
+    database: &Database,
+    conversation_id: &str,
+    evicted: &[crate::llm::Message],
+    model: &str,
+    provider_type: Option<crate::llm::ProviderType>,
+) -> Result<Option<ContextCheckpointInput>, CoreError> {
+    let mut conn = database.conn();
+    let read = conn.transaction()?;
+    let (generation, _) = checkpoint_generations(&read, conversation_id)?;
+    let privacy = crate::privacy::ChatPrivacyPolicy::load(&read)?;
+    let prior = validated_checkpoint(&read, conversation_id)?;
+    let (previous, new_entries) = match prior.as_ref() {
+        Some(checkpoint) => {
+            // A history handoff retains a non-contiguous set of messages.
+            // It cannot be expanded into an ordinary summary prefix.
+            if checkpoint.source_message_ids.is_empty()
+                || checkpoint
+                    .summary
+                    .starts_with(crate::context_history::FRESH_HISTORY_HEADER)
+                || !evicted.first().is_some_and(|first| {
+                    first.role == Role::System && first.text_content() == checkpoint.summary
+                })
+            {
+                return Ok(None);
+            }
+            (checkpoint.source_message_ids.as_slice(), &evicted[1..])
+        }
+        None => (&[][..], evicted),
+    };
+    if new_entries.is_empty() {
+        return Ok(None);
+    }
+    let Some(source) = read_source_prefix(
+        &read,
+        conversation_id,
+        i64::MIN,
+        i64::MAX,
+        true,
+        Some(AutomaticPrefix {
+            previous,
+            new_entries,
+            privacy: &privacy,
+        }),
+    )?
+    else {
+        return Ok(None);
+    };
+    let boundary = source.end;
+    let operation = format!("auto-summary:{}", uuid::Uuid::new_v4());
+    Ok(Some(ContextCheckpointInput {
+        history_archive: None,
+        operation_id: operation.clone(),
+        conversation_id: conversation_id.into(),
+        idempotency_key: operation,
+        snapshot_high_watermark: boundary,
+        source_message_ids: source.ids,
+        source_start_sort_order: source.start,
+        source_boundary_sort_order: boundary,
+        source_digest: source.text_digest,
+        source_image_digest: source.image_digest,
+        expected_checkpoint_generation: generation,
+        summary: String::new(),
+        // Everything after the summarized prefix stays live, including
+        // retries that replace or remove a message from the current tail.
+        retained_tail_message_ids: Vec::new(),
+        retained_start_sort_order: boundary.saturating_add(1),
+        tokens_before: 0,
+        tokens_after: 0,
+        provider: provider_type_id(provider_type).into(),
+        provider_type,
+        model: model.into(),
+        // The executor already recorded the physical invocation.
+        usage: None,
+    }))
+}
+
 pub(crate) fn commit_context_checkpoint(
     database: &Database,
     input: &ContextCheckpointInput,
@@ -129,6 +257,10 @@ pub(crate) fn commit_context_checkpoint_cancellable(
             ));
         }
         archive.commit(&tx)?;
+        tx.execute(
+            "UPDATE context_history_windows SET compaction_id=?2, source_boundary_sort_order=?3 WHERE id=?1",
+            rusqlite::params![archive.id, input.operation_id, input.source_boundary_sort_order],
+        )?;
     }
 
     let source_message_ids_json = serde_json::to_string(&input.source_message_ids)?;
@@ -259,22 +391,55 @@ fn source_prefix_matches(
     if expected_ids.is_empty() || source_boundary_sort_order < source_start_sort_order {
         return Ok(false);
     }
-    // Image bytes are only needed for the transient commit fence. Loading an
-    // existing checkpoint keeps its original digest and avoids reading blobs.
-    let mut statement = conn.prepare(
+    let source = read_source_prefix(
+        conn,
+        conversation_id,
+        source_start_sort_order,
+        source_boundary_sort_order,
+        expected_image_digest.is_some(),
+        None,
+    )?;
+    Ok(source.is_some_and(|source| {
+        source.ids == expected_ids
+            && source.text_digest == expected_digest
+            && expected_image_digest.is_none_or(|expected| source.image_digest == expected)
+    }))
+}
+
+struct SourcePrefix {
+    ids: Vec<String>,
+    text_digest: String,
+    image_digest: String,
+    start: i64,
+    end: i64,
+}
+
+struct AutomaticPrefix<'a> {
+    previous: &'a [String],
+    new_entries: &'a [crate::llm::Message],
+    privacy: &'a crate::privacy::ChatPrivacyPolicy,
+}
+
+/// Stream one row at a time. Never rehydrate the entire conversation and its
+/// image blobs alongside the live input just to verify a compaction boundary.
+fn read_source_prefix(
+    conn: &rusqlite::Connection,
+    conversation_id: &str,
+    start: i64,
+    end: i64,
+    read_images: bool,
+    automatic: Option<AutomaticPrefix<'_>>,
+) -> Result<Option<SourcePrefix>, CoreError> {
+    let mut statement = conn.prepare(&format!(
         "SELECT id, sort_order, role, content, tool_call_id, tool_calls_json, artifacts_json,
-                CASE WHEN ?4 THEN (SELECT payload FROM chat_message_images WHERE message_id=messages.id) ELSE NULL END
+                CASE WHEN ?4 THEN (SELECT payload FROM chat_message_images WHERE message_id=messages.id) ELSE NULL END,
+                ({})
          FROM messages
          WHERE conversation_id = ?1 AND sort_order >= ?2 AND sort_order <= ?3
-         ORDER BY sort_order ASC",
-    )?;
+         ORDER BY sort_order ASC", crate::conversation::ROOT_PREDICATE
+    ))?;
     let rows = statement.query_map(
-        rusqlite::params![
-            conversation_id,
-            source_start_sort_order,
-            source_boundary_sort_order,
-            expected_image_digest.is_some()
-        ],
+        rusqlite::params![conversation_id, start, end, read_images],
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -285,10 +450,14 @@ fn source_prefix_matches(
                 row.get::<_, Option<String>>(5)?,
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, Option<String>>(7)?,
+                row.get::<_, bool>(8)?,
             ))
         },
     )?;
     let mut message_ids = Vec::new();
+    let mut first_order = 0;
+    let mut last_order = 0;
+    let mut reached_next_turn = false;
     let mut hash = blake3::Hasher::new();
     let mut image_hash = blake3::Hasher::new();
     for row in rows {
@@ -301,6 +470,7 @@ fn source_prefix_matches(
             tool_calls_json,
             artifacts_json,
             images_json,
+            starts_turn,
         ) = row?;
         let artifacts = artifacts_json
             .as_deref()
@@ -314,6 +484,43 @@ fn source_prefix_matches(
             .and_then(|value| value.get(LLM_CONTEXT_CONTENT_ARTIFACT_KEY))
             .and_then(serde_json::Value::as_str)
             .unwrap_or(&content);
+        if let Some(auto) = &automatic {
+            if message_ids.is_empty() && stored_role == Role::System {
+                continue;
+            }
+            if let Some(previous_id) = auto.previous.get(message_ids.len()) {
+                if *previous_id != id {
+                    return Ok(None);
+                }
+            } else if let Some(live) = auto
+                .new_entries
+                .get(message_ids.len() - auto.previous.len())
+            {
+                let mut expected = crate::llm::Message::text(stored_role, canonical_content);
+                expected.name = tool_call_id.clone();
+                expected.tool_calls = tool_calls_json
+                    .as_deref()
+                    .map(serde_json::from_str::<Vec<ToolCallRequest>>)
+                    .transpose()?
+                    .filter(|calls| !calls.is_empty());
+                auto.privacy
+                    .redact_context_messages(std::slice::from_mut(&mut expected));
+                if expected.role != live.role
+                    || expected.text_content() != live.text_content()
+                    || expected.name != live.name
+                    || expected.tool_calls != live.tool_calls
+                {
+                    return Ok(None);
+                }
+            } else {
+                reached_next_turn = starts_turn;
+                break;
+            }
+        }
+        if message_ids.is_empty() {
+            first_order = sort_order;
+        }
+        last_order = sort_order;
         hash_source_message(
             &mut hash,
             &id,
@@ -323,11 +530,11 @@ fn source_prefix_matches(
             tool_call_id.as_deref(),
             tool_calls_json.as_deref().unwrap_or("[]"),
         );
-        if expected_image_digest.is_some() {
+        if read_images {
             let images = match images_json {
                 Some(json) => match serde_json::from_str::<Vec<ImageAttachment>>(&json) {
                     Ok(images) => images,
-                    Err(_) => return Ok(false),
+                    Err(_) => return Ok(None),
                 },
                 None => Vec::new(),
             };
@@ -335,10 +542,16 @@ fn source_prefix_matches(
         }
         message_ids.push(id);
     }
-    Ok(message_ids == expected_ids
-        && hash.finalize().to_hex().to_string() == expected_digest
-        && expected_image_digest
-            .is_none_or(|expected| image_hash.finalize().to_hex().as_str() == expected))
+    if automatic.is_some() && !reached_next_turn {
+        return Ok(None);
+    }
+    Ok(Some(SourcePrefix {
+        ids: message_ids,
+        text_digest: hash.finalize().to_hex().to_string(),
+        image_digest: image_hash.finalize().to_hex().to_string(),
+        start: first_order,
+        end: last_order,
+    }))
 }
 
 #[derive(Debug)]
@@ -1412,6 +1625,10 @@ mod tests {
     #[test]
     fn checkpoint_survives_new_turn_context_preparation_and_unchanged_source() {
         let (database, conversation) = checkpoint_with_retained_request();
+        let history = database.checkpoint_history(&conversation).unwrap();
+        assert!(history.archives.is_empty());
+        assert_eq!(history.compactions.len(), 1);
+        assert_eq!(history.compactions[0].generation, 1);
         add_message(&database, &conversation, 3, Role::User);
         // Desktop startup performs this even for text-only new messages.
         database

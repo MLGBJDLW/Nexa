@@ -316,6 +316,9 @@ pub struct AgentConfig {
     /// Per-turn context that must not be mixed into the frozen system prompt.
     #[serde(default)]
     pub volatile_system_sections: Vec<String>,
+    /// Local selection metadata. Only IDs present in an accepted system message get receipts.
+    #[serde(skip)]
+    pub procedural_memory_ids: Vec<String>,
     /// Override model name (provider default used when `None`).
     pub model: Option<String>,
     /// Sampling temperature.
@@ -519,6 +522,7 @@ impl Default for AgentConfig {
             max_iterations: u32::MAX,
             system_prompt: default_system_prompt(),
             volatile_system_sections: Vec::new(),
+            procedural_memory_ids: Vec::new(),
             model: None,
             temperature: Some(0.3),
             // `None` keeps automatic response reserves local. Only a verified

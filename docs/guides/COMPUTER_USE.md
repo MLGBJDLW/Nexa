@@ -57,6 +57,23 @@ returns an inventory token. Observe that dialog before clicking one of its
 controls. When it closes, observe the identified owner to verify the outcome.
 Window grants expire with the current task.
 
+For continuous Windows assistance across applications, set
+`approval_scope: "window_screen_session"` on each window observation, wait
+or control request. In Ask mode this has its own approval. Previously granted
+window-only access cannot authorize it. The final window observation includes
+the visible desktop as a separate `desktop.jpg` when available. Only final
+frames are captured for this purpose. The Stop window remains available,
+moves clear of the target and requests Windows capture exclusion.
+
+The first attachment always uses the window coordinate system. Use
+`coordinate_space: "desktop_pixels"` only for the desktop attachment on that
+same window observation. The host maps its image dimensions to the physical
+virtual desktop, including negative display origins, and rejects points
+outside the current window. A standalone desktop overview carries no such
+input authority. For small controls, request `detail_region` and pass
+`detail_pixels` measured from the crop's top left. Do not add the crop
+offset manually. Both drag endpoints must use the same coordinate system.
+
 When input claims a frame, or a newer capture replaces it, the Windows
 observation store releases the control tree and the pixel samples used to
 guard input. An in-flight worker retains its own reference until it finishes.

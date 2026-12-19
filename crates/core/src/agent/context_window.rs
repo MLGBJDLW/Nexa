@@ -201,6 +201,8 @@ impl ContextReductionPlan {
             .fold(0, u32::saturating_add);
         let mut removed_cost = 0_u32;
         let mut selected = None;
+        let mut complete_prefix = None;
+        let mut protected_in_prefix = false;
         for index in prefix_end..last_boundary {
             let message = &messages[index];
             if let Some(calls) = &message.tool_calls {
@@ -212,19 +214,33 @@ impl ContextReductionPlan {
                 }
             }
             if protected[index] {
+                protected_in_prefix = true;
                 retained_cost = retained_cost.saturating_add(costs[index]);
             } else {
                 removed_cost = removed_cost.saturating_add(costs[index]);
             }
             let boundary = index + 1;
+            // Re-summarizing a previously restored checkpoint by itself
+            // would spend another request without advancing the source.
+            if active_request.is_none() && index == prefix_end && is_context_checkpoint(message) {
+                continue;
+            }
             if pending.is_empty() && messages[boundary].role != Role::Tool && removed_cost > 0 {
                 selected = Some(boundary);
-                if retained_cost.saturating_add(suffix[boundary]) <= target_tokens {
+                if active_request.is_none()
+                    && !protected_in_prefix
+                    && messages[boundary].is_user_request()
+                {
+                    complete_prefix = Some(boundary);
+                }
+                if retained_cost.saturating_add(suffix[boundary]) <= target_tokens
+                    && (active_request.is_some() || complete_prefix.is_some())
+                {
                     break;
                 }
             }
         }
-        let evict_end = selected?;
+        let evict_end = complete_prefix.or(selected)?;
         Some(Self {
             prefix_end,
             evict_end,
@@ -236,6 +252,10 @@ impl ContextReductionPlan {
 
     pub(super) fn evicted<'a>(&self, messages: &'a [Message]) -> &'a [Message] {
         &messages[self.prefix_end..self.evict_end]
+    }
+
+    pub(super) fn is_contiguous_prefix(&self) -> bool {
+        self.retained_before_cut.is_empty()
     }
 
     pub(super) fn replacement(&self, messages: &[Message], checkpoint: Message) -> Vec<Message> {

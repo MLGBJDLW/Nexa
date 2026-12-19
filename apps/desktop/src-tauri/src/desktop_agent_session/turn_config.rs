@@ -97,7 +97,7 @@ fn memory_context_section(
     )
 }
 
-pub fn build_desktop_agent_turn_config(
+pub async fn build_desktop_agent_turn_config(
     request: DesktopAgentTurnConfigRequest<'_>,
 ) -> DesktopAgentTurnConfig {
     let DesktopAgentTurnConfigRequest {
@@ -105,7 +105,6 @@ pub fn build_desktop_agent_turn_config(
         source_scope_override,
         db,
         conversation,
-        turn_id,
         message,
         persona_id,
         explicit_skill_ids,
@@ -151,9 +150,16 @@ pub fn build_desktop_agent_turn_config(
         nexa_core::conversation::build_collection_context_prompt_section(
             conversation.collection_context.as_ref(),
         );
-    let memory_section =
-        nexa_core::personalization::build_memory_summary_for_query(db, Some(message))
-            .unwrap_or_default();
+    let memory_section = if app_cfg.personal_memory_reads {
+        nexa_core::personalization::build_memory_summary_for_project(
+            db,
+            conversation.project_id.as_deref(),
+            message,
+        )
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let project_memory_section = nexa_core::project_memory::build_project_memory_summary_for_query(
         db,
         conversation.project_id.as_deref(),
@@ -179,26 +185,33 @@ pub fn build_desktop_agent_turn_config(
         .map(|plan| nexa_core::event_claim_graph::build_narrative_evidence_section(&plan))
         .unwrap_or_default();
     let procedural_memories =
-        nexa_core::evolution::procedural_memories_for_prompt(db, Some(message)).unwrap_or_default();
+        nexa_core::evolution::procedural_memories_for_prompt(db, &conversation.id, Some(message))
+            .unwrap_or_default();
     let agent_memory_section =
         nexa_core::evolution::render_procedural_memory_summary(&procedural_memories);
-    let memory_injections = procedural_memories
-        .into_iter()
-        .take(3)
-        .map(|memory| DesktopMemoryInjectionEffect {
-            memory_id: memory.id,
-            conversation_id: conversation.id.clone(),
-            turn_id: turn_id.to_string(),
-            query: message.to_string(),
-            confidence: memory.confidence,
-        })
-        .collect();
-    let preference_section =
-        nexa_core::personalization::build_preference_summary_for_query(db, Some(message))
-            .unwrap_or_default();
-    let learned_section = nexa_core::learning::retrieve_similar_successes(db, message, 3)
+    let preference_section = if app_cfg.personal_memory_reads {
+        nexa_core::personalization::build_preference_summary_for_query(
+            db,
+            &source_scope_ids,
+            message,
+        )
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let learned_section = if app_cfg.personal_memory_reads && app_cfg.feedback_learning {
+        nexa_core::learning::retrieve_similar_successes(
+            db,
+            conversation.project_id.as_deref(),
+            message,
+            3,
+        )
+        .await
         .map(|hits| nexa_core::learning::build_learned_successes_section(&hits))
-        .unwrap_or_default();
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let scratchpad_section = if app_cfg.context_management_mode.uses_history() {
         // History handoffs must not reinject the old reasoning through notes.
         // The same scratchpad is archived and remains readable on demand.
@@ -580,7 +593,7 @@ pub fn build_desktop_agent_turn_config(
             .add(item)
             .expect("desktop context contributors use stable unique ids");
     }
-    let context_pack = context_assembler.assemble();
+    let context_pack = context_assembler.assemble_for_model(&db_config.model);
     let system_prompt = context_pack
         .prompt_sections_for_stability(ContextItemStability::StablePrefix)
         .join("\n\n");
@@ -593,6 +606,7 @@ pub fn build_desktop_agent_turn_config(
         max_iterations: orchestration_policy.max_iterations,
         system_prompt,
         volatile_system_sections,
+        procedural_memory_ids: procedural_memories.into_iter().map(|m| m.id).collect(),
         delegated_task: None,
         model: Some(db_config.model.clone()),
         temperature: db_config.temperature.map(|t| t as f32),
@@ -671,10 +685,7 @@ pub fn build_desktop_agent_turn_config(
         source_scope_ids,
         pinned_skill_ids,
         context_pack,
-        effects: DesktopAgentTurnConfigEffects {
-            memory_injections,
-            persona_update,
-        },
+        effects: DesktopAgentTurnConfigEffects { persona_update },
     }
 }
 
@@ -682,18 +693,6 @@ pub fn apply_desktop_agent_turn_config_effects(
     db: &Database,
     effects: &DesktopAgentTurnConfigEffects,
 ) {
-    for effect in &effects.memory_injections {
-        if let Err(error) = db.record_memory_injection_event(
-            &effect.memory_id,
-            Some(&effect.conversation_id),
-            Some(&effect.turn_id),
-            &effect.query,
-            "agent_procedural_memory_prompt",
-            Some(effect.confidence),
-        ) {
-            warn!("Failed to record procedural memory injection: {error}");
-        }
-    }
     if let Some(effect) = &effects.persona_update {
         if let Err(error) =
             db.update_conversation_persona(&effect.conversation_id, effect.persona_id.as_deref())

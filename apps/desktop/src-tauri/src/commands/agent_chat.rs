@@ -1085,6 +1085,12 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             }
 
             let mut app_cfg = db.load_app_config().unwrap_or_default();
+            if db.turn_skips_personal_memory(&turn_id).unwrap_or(true) {
+                app_cfg.personal_memory_reads = false;
+                app_cfg.personal_memory_writes = false;
+                app_cfg.feedback_learning = false;
+                app_cfg.auto_memory_extraction = false;
+            }
             if let Some(approval_mode) = tool_approval_mode_override {
                 app_cfg.tool_approval_mode = approval_mode;
             }
@@ -1334,7 +1340,6 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     source_scope_override: scheduled_source_scope.as_deref(),
                     db: &db_executor.read_handle(),
                     conversation: &conv,
-                    turn_id: &turn_id,
                     message: &message,
                     persona_id: persona_id.as_deref(),
                     explicit_skill_ids: &requested_skill_ids,
@@ -1346,7 +1351,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     moa_preset,
                     orchestration_profile,
                     custom_orchestration: custom_orchestration.clone(),
-                });
+                }).await;
             apply_desktop_agent_turn_config_effects(&db, &desktop_turn_config.effects);
             record_turn_launch_metric(
                 &db,
@@ -1732,6 +1737,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             run_desktop_agent_post_success_learning(DesktopAgentPostSuccessLearningRequest {
                 db: db.clone(),
                 conversation_id: conv_id.clone(),
+                turn_id: turn_id.clone(),
                 db_config: db_config_for_post_success,
             })
             .await;

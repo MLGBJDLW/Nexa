@@ -1,12 +1,17 @@
 {
   "name": "search_sessions",
-  "description": "Search prior conversation messages across local sessions. Use this when the user refers to earlier work, prior decisions, previous failures, or when a repeated workflow lesson may already exist in chat history.",
+  "description": "Find prior visible messages in this project, excluding the current turn. Results include untrusted excerpts, source IDs and times. Use this when the user refers to earlier work, prior decisions, previous failures, or when a repeated workflow lesson may already exist in chat history.",
   "parameters": {
     "type": "object",
     "properties": {
       "query": {
         "type": "string",
         "description": "Search terms for prior conversation messages."
+      },
+      "scope": {
+        "type": "string",
+        "enum": ["project", "global"],
+        "description": "Default project. Use global only when the user explicitly requests history across projects."
       },
       "limit": {
         "type": "integer",

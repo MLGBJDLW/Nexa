@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::memory::text_token_count;
 use crate::rag::RagContextPack;
 
 pub const CONTEXT_PACK_VERSION: u16 = 2;
@@ -242,7 +243,15 @@ impl ContextAssembler {
         Ok(())
     }
 
-    pub fn assemble(mut self) -> ContextPack {
+    pub fn assemble(self) -> ContextPack {
+        self.assemble_with_tokenizer(None)
+    }
+
+    pub fn assemble_for_model(self, model: &str) -> ContextPack {
+        self.assemble_with_tokenizer(Some(model))
+    }
+
+    fn assemble_with_tokenizer(mut self, model: Option<&str>) -> ContextPack {
         self.pack.items.sort_by(|left, right| {
             left.stability
                 .cmp(&right.stability)
@@ -252,12 +261,22 @@ impl ContextAssembler {
 
         let mut selected = Vec::new();
         let mut total = 0u32;
-        for item in self.pack.items {
+        for mut item in self.pack.items {
+            // Text contributors are joined into a single message. Count each
+            // once using the route's tokenizer, including its separator.
+            if let Some(text) = item.prompt_text() {
+                item.token_estimate =
+                    text_token_count(model, text).saturating_add(u32::from(total > 0));
+            }
             let next_total = total.saturating_add(item.token_estimate);
-            if self
-                .pack
-                .token_budget
-                .is_some_and(|budget| next_total > budget)
+            let required_policy = item.role == ContextItemRole::Instruction
+                && item.trust_level == ContextTrustLevel::System
+                && item.stability == ContextItemStability::StablePrefix;
+            if !required_policy
+                && self
+                    .pack
+                    .token_budget
+                    .is_some_and(|budget| next_total > budget)
             {
                 self.pack.omitted_item_ids.push(item.id);
                 continue;
@@ -278,7 +297,7 @@ pub enum ContextAssemblyError {
 }
 
 fn estimate_tokens(text: &str) -> u32 {
-    text.split_whitespace().count().max(1) as u32
+    crate::conversation::memory::heuristic_token_count(text).max(1)
 }
 
 #[cfg(test)]
@@ -353,6 +372,33 @@ mod tests {
         assert_eq!(pack.prompt_sections(), vec!["system rule"]);
         assert_eq!(pack.omitted_item_ids, vec!["volatile-memory"]);
         assert_eq!(pack.total_token_estimate, 2);
+    }
+
+    #[test]
+    fn model_budget_omits_an_oversized_unsegmented_memory_before_a_short_rule() {
+        let mut assembler = ContextAssembler::new("agent turn", Some(64));
+        for (id, text, priority) in [
+            ("rule", "用户更正后不要重试".to_string(), 100),
+            ("memory", "无空格中文".repeat(200), 10),
+            ("payload", r#"{"file_id":"ref_123"}"#.repeat(120), 5),
+        ] {
+            assembler
+                .add(ContextPackItem::text(
+                    id,
+                    ContextItemRole::Memory,
+                    "fixture",
+                    "test",
+                    ContextTrustLevel::AgentMemory,
+                    priority,
+                    ContextItemStability::VolatileSuffix,
+                    text,
+                ))
+                .unwrap();
+        }
+        let pack = assembler.assemble_for_model("gpt-4o");
+        assert_eq!(pack.prompt_sections(), ["用户更正后不要重试"]);
+        assert_eq!(pack.omitted_item_ids, ["memory", "payload"]);
+        assert!(pack.total_token_estimate <= 64);
     }
 
     #[test]

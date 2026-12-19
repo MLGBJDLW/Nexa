@@ -417,8 +417,9 @@ impl Database {
     ) -> Result<NarrativeEvidencePlan, CoreError> {
         let intent = classify_narrative_query(query);
         let terms = narrative_query_terms(query);
-        let mut claims = query_claims(self, project_id, &terms, limit.clamp(1, 30) * 3)?;
-        let mut events = query_events(self, project_id, &terms, limit.clamp(1, 30))?;
+        let window = NarrativeWindow::for_query(query, intent);
+        let mut claims = query_claims(self, project_id, &terms, limit.clamp(1, 30) * 3, &window)?;
+        let mut events = query_events(self, project_id, &terms, limit.clamp(1, 30), &window)?;
         claims.sort_by(|left, right| {
             claim_relevance(right, &terms)
                 .cmp(&claim_relevance(left, &terms))
@@ -498,14 +499,85 @@ fn narrative_query_terms(query: &str) -> Vec<String> {
     terms.into_iter().take(16).collect()
 }
 
+/// Validity intervals are half-open. State questions select one instant,
+/// whereas chronological questions select everything overlapping the range.
+struct NarrativeWindow {
+    start: Option<String>,
+    end: Option<String>,
+    instant: bool,
+}
+
+impl NarrativeWindow {
+    fn for_query(query: &str, intent: NarrativeQueryIntent) -> Self {
+        let lower = query.to_lowercase();
+        let contains = |markers: &[&str]| markers.iter().any(|marker| lower.contains(marker));
+        let mut dates = lower
+            .split(|c: char| !c.is_ascii_digit() && c != '-')
+            .filter(|term| term.len() == 10)
+            .filter_map(|term| chrono::NaiveDate::parse_from_str(term, "%Y-%m-%d").ok());
+        let first = dates.next();
+        let range = |start: Option<chrono::NaiveDate>, end: Option<chrono::NaiveDate>| Self {
+            start: start.map(|d| d.to_string()),
+            end: end.map(|d| d.to_string()),
+            instant: false,
+        };
+        if let Some(date) = first {
+            if let Some(last) = dates.next() {
+                return range(Some(date.min(last)), date.max(last).succ_opt());
+            }
+            if contains(&["before ", "之前", "早于", "早於"]) {
+                return range(None, Some(date));
+            }
+            if contains(&["through ", "until ", "截至"]) {
+                return range(None, date.succ_opt());
+            }
+            if contains(&["after ", "之后", "之後", "晚于", "晚於"]) {
+                return range(date.succ_opt(), None);
+            }
+            if contains(&["since ", "from ", "以来", "以來"]) {
+                return range(Some(date), None);
+            }
+            if intent == NarrativeQueryIntent::Temporal && !contains(&["as of ", "当时", "當時"])
+            {
+                return range(Some(date), date.succ_opt());
+            }
+        } else if intent == NarrativeQueryIntent::Temporal
+            || contains(&["timeline", "history of ", "时间线", "時間線", "历史沿革"])
+        {
+            return range(None, None);
+        }
+        let at = first.map_or_else(|| "now".to_owned(), |d| d.to_string());
+        Self {
+            start: Some(at.clone()),
+            end: Some(at),
+            instant: true,
+        }
+    }
+
+    fn parameters(&self, project: &str) -> Vec<Value> {
+        vec![
+            Value::Text(project.into()),
+            self.start.clone().map_or(Value::Null, Value::Text),
+            self.end.clone().map_or(Value::Null, Value::Text),
+            Value::Integer(i64::from(self.instant)),
+        ]
+    }
+}
+
+const IN_NARRATIVE_WINDOW: &str = "
+    (valid_from IS NULL OR ?3 IS NULL OR julianday(valid_from) < julianday(?3)
+       OR (?4 AND julianday(valid_from) = julianday(?3)))
+    AND (valid_to IS NULL OR ?2 IS NULL OR julianday(valid_to) > julianday(?2))";
+
 fn query_claims(
     db: &Database,
     project_id: &str,
     terms: &[String],
     limit: usize,
+    window: &NarrativeWindow,
 ) -> Result<Vec<KnowledgeClaim>, CoreError> {
     let conn = db.conn();
-    let mut values = vec![Value::Text(project_id.to_string())];
+    let mut values = window.parameters(project_id);
     let predicate = if terms.is_empty() {
         "1 = 1".to_string()
     } else {
@@ -523,7 +595,8 @@ fn query_claims(
     let sql = format!(
         "SELECT id, project_id, subject, predicate, object, claim_status, review_state,
                 confidence, valid_from, valid_to, provenance_json, created_at, updated_at
-         FROM knowledge_claims WHERE project_id = ? AND review_state <> 'rejected' AND {predicate}
+         FROM knowledge_claims WHERE project_id = ?1 AND review_state <> 'rejected'
+           AND {IN_NARRATIVE_WINDOW} AND {predicate}
          ORDER BY updated_at DESC LIMIT ?"
     );
     let mut statement = conn.prepare(&sql)?;
@@ -541,9 +614,10 @@ fn query_events(
     project_id: &str,
     terms: &[String],
     limit: usize,
+    window: &NarrativeWindow,
 ) -> Result<Vec<KnowledgeEvent>, CoreError> {
     let conn = db.conn();
-    let mut values = vec![Value::Text(project_id.to_string())];
+    let mut values = window.parameters(project_id);
     let predicate = if terms.is_empty() {
         "1 = 1".to_string()
     } else {
@@ -561,7 +635,8 @@ fn query_events(
     let sql = format!(
         "SELECT id, project_id, event_kind, title, description, confidence, review_state,
                 valid_from, valid_to, provenance_json, created_at, updated_at
-         FROM knowledge_events WHERE project_id = ? AND review_state <> 'rejected' AND {predicate}
+         FROM knowledge_events WHERE project_id = ?1 AND review_state <> 'rejected'
+           AND {IN_NARRATIVE_WINDOW} AND {predicate}
          ORDER BY COALESCE(valid_from, created_at) ASC LIMIT ?"
     );
     let mut statement = conn.prepare(&sql)?;
@@ -711,9 +786,11 @@ fn append_claims(lines: &mut Vec<String>, label: &str, claims: &[KnowledgeClaim]
     lines.push(format!("{label}:"));
     for claim in claims {
         lines.push(format!(
-            "- [{} / confidence {:.2}] {} (evidence: {})",
+            "- [{} / confidence {:.2} / valid {} to {}] {} (evidence: {})",
             claim.review_state,
             claim.confidence,
+            claim.valid_from.as_deref().unwrap_or("unbounded"),
+            claim.valid_to.as_deref().unwrap_or("unbounded"),
             claim.statement(),
             if claim.evidence_refs.is_empty() {
                 "none recorded".to_string()
@@ -794,6 +871,47 @@ mod tests {
             classify_narrative_query("Show the timeline after launch"),
             NarrativeQueryIntent::Temporal
         );
+    }
+
+    #[test]
+    fn timelines_retain_historical_evidence_while_current_answers_ignore_it() {
+        let db = Database::open_memory().unwrap();
+        let id = project(&db);
+        let mut previous = claim("launch", "old target", "accepted");
+        previous.valid_from = Some("2025-01-01".into());
+        previous.valid_to = Some("2026-01-01".into());
+        db.create_knowledge_claim(Some(&id), &previous).unwrap();
+        db.create_knowledge_event(
+            Some(&id),
+            &CreateKnowledgeEventInput {
+                event_kind: "release".into(),
+                title: "launch".into(),
+                description: None,
+                review_state: Some("accepted".into()),
+                confidence: None,
+                valid_from: previous.valid_from.clone(),
+                valid_to: previous.valid_to.clone(),
+                provenance: None,
+                source_ref: None,
+                source_excerpt: None,
+            },
+        )
+        .unwrap();
+        for (query, count) in [
+            ("launch", 0),
+            ("launch as of 2025-01-01", 1),
+            ("launch as of 2026-01-01", 0),
+            ("launch timeline", 1),
+            ("launch timeline before 2026-01-01", 1),
+            ("launch before 2025-01-01", 0),
+            ("launch since 2026-01-01", 0),
+            ("launch timeline 2024-01-01 to 2025-02-12", 1),
+            ("launch 2026-01-01 之前", 1),
+        ] {
+            let plan = db.build_project_narrative_plan(&id, query, 10).unwrap();
+            assert_eq!(plan.event_sequence.len(), count, "{query}");
+            assert_eq!(plan.supporting_claims.len(), count, "{query}");
+        }
     }
 
     #[test]

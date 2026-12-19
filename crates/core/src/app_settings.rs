@@ -963,6 +963,18 @@ pub struct AppConfig {
     #[serde(default = "default_auto_memory_extraction")]
     pub auto_memory_extraction: bool,
 
+    /// Allow user notes and feedback preferences to be read by agents.
+    #[serde(default = "default_true")]
+    pub personal_memory_reads: bool,
+
+    /// Allow explicit agent tool changes to user notes, separately from extraction.
+    #[serde(default = "default_true")]
+    pub personal_memory_writes: bool,
+
+    /// Distill and retrieve examples from positively rated answers.
+    #[serde(default = "default_true")]
+    pub feedback_learning: bool,
+
     /// Whether successful complex turns should create pending skill proposals.
     /// Default: true. Proposals remain reviewed drafts until applied.
     #[serde(default = "default_auto_skill_learning")]
@@ -1163,6 +1175,9 @@ impl Default for AppConfig {
             default_shell: String::new(),
             tool_approval_mode: crate::approval::ToolApprovalMode::default(),
             auto_memory_extraction: true,
+            personal_memory_reads: true,
+            personal_memory_writes: true,
+            feedback_learning: true,
             auto_skill_learning: true,
             hf_mirror_base_url: default_hf_mirror_base_url(),
             ghproxy_base_url: default_ghproxy_base_url(),

@@ -71,39 +71,35 @@ impl AgentExecutor {
         provider: &dyn LlmProvider,
         model: &str,
         provider_type: Option<ProviderType>,
-        evicted: &[Message],
+        input: summarizer::SummaryInput,
         extractive_fallback: &str,
         actual_tokens_remaining: Option<u32>,
-    ) -> Result<(summarizer::SummarizationResult, u32), summarizer::SummarizationFailure> {
-        let per_attempt_reservation = summarizer::summarization_attempt_token_reservation(evicted);
+    ) -> Result<summarizer::SummarizationResult, summarizer::SummarizationFailure> {
+        let per_attempt_reservation = input.reservation;
         if per_attempt_reservation > 0
             && !summarization_fits_run_budget(per_attempt_reservation, actual_tokens_remaining)
         {
-            return Ok((
-                summarizer::SummarizationResult {
-                    summary: extractive_fallback.to_string(),
-                    usage: None,
-                    attempts: 0,
-                    control: summarizer::ControlledSummarization::ExtractiveFallback {
-                        reason: "cumulative_run_token_budget_insufficient".to_string(),
-                    },
+            return Ok(summarizer::SummarizationResult {
+                summary: extractive_fallback.to_string(),
+                usage: None,
+                attempts: 0,
+                control: summarizer::ControlledSummarization::ExtractiveFallback {
+                    reason: "cumulative_run_token_budget_insufficient".to_string(),
                 },
-                per_attempt_reservation,
-            ));
+            });
         }
 
-        let result = summarizer::summarize_evicted_messages_with_controls(
+        summarizer::summarize_prepared_with_controls(
             provider,
             model,
             provider_type,
-            evicted,
+            input,
             extractive_fallback,
             &self.cancel_token,
             std::time::Instant::now() + Duration::from_secs(75),
             summarizer::SummarizationControlPolicy::default(),
         )
-        .await?;
-        Ok((result, per_attempt_reservation))
+        .await
     }
 
     fn record_summarization_usage(
@@ -343,10 +339,21 @@ impl AgentExecutor {
         // aggressive reduction must still target the current input; otherwise
         // a large configured target can select only an existing checkpoint and
         // miss later old exchanges that could actually reduce the request.
-        let current_target = self
-            .context_usage_breakdown(model, messages, &[], None)
-            .total_tokens
-            / 2;
+        // Preserve the fixed system prefix when computing the reduction.
+        // Otherwise a large prefix can consume every eligible exchange on
+        // the first overflow, leaving the next retry only its own summary.
+        let metrics = self.context_metrics_snapshot(model, messages, &[]);
+        let current_target =
+            messages
+                .iter()
+                .zip(&metrics.messages)
+                .fold(0u32, |total, (message, cost)| {
+                    total.saturating_add(if message.role == Role::System {
+                        cost.cache_tokens
+                    } else {
+                        cost.cache_tokens / 2
+                    })
+                });
         let target = window
             .context_budget()
             .map(|budget| (budget as f32 * COMPACTION_TARGET_USAGE) as u32)
@@ -413,20 +420,44 @@ impl AgentExecutor {
         } else {
             self.config.provider_type
         };
+        let summary_window = if self.summarization_provider.is_none() && summ_model == model {
+            self.context_window_resolution()
+                .and_then(|r| r.capacity_tokens)
+                .or(self.config.context_window)
+        } else {
+            None
+        };
+        let input = summarizer::prepare_summary_input(summ_model, evicted, summary_window);
+        let per_attempt_reservation = input.reservation;
+        let checkpoint = match conversation_id {
+            Some(id)
+                if run.active_request.is_none()
+                    && plan.is_contiguous_prefix()
+                    && per_attempt_reservation > 0 =>
+            {
+                crate::context_maintenance::prepare_automatic_summary(
+                    db,
+                    id,
+                    evicted,
+                    summ_model,
+                    summ_provider_type,
+                )?
+            }
+            _ => None,
+        };
         let summarization = self
             .summarize_for_compaction(
                 summ_provider,
                 summ_model,
                 summ_provider_type,
-                evicted,
+                input,
                 &extractive_fallback,
                 actual_tokens_remaining,
             )
             .await;
-        let (result, per_attempt_reservation) = match summarization {
+        let result = match summarization {
             Ok(result) => result,
             Err(failure) => {
-                let reservation = summarizer::summarization_attempt_token_reservation(evicted);
                 self.record_unreported_summarization_failure(
                     SummarizationUsageContext {
                         db,
@@ -437,7 +468,7 @@ impl AgentExecutor {
                     },
                     evicted,
                     &failure,
-                    reservation,
+                    per_attempt_reservation,
                 );
                 return Err(failure.into());
             }
@@ -459,10 +490,9 @@ impl AgentExecutor {
         }
         let ledger_usage = summarization_ledger_usage(&result, per_attempt_reservation);
 
-        let next = plan.replacement(
-            messages,
-            reference_summary_message(&result.summary, evicted.len(), "safe context reduction"),
-        );
+        let summary =
+            reference_summary_message(&result.summary, evicted.len(), "safe context reduction");
+        let next = plan.replacement(messages, summary.clone());
         let before = self
             .context_usage_breakdown(model, messages, &[], None)
             .total_tokens;
@@ -476,6 +506,27 @@ impl AgentExecutor {
             return Err(CoreError::Cancelled(
                 "Context summary cancelled; working history retained".into(),
             ));
+        }
+        if let Some(mut checkpoint) = checkpoint.filter(|_| {
+            matches!(
+                result.control,
+                summarizer::ControlledSummarization::Abstractive
+            )
+        }) {
+            crate::privacy::runtime::ensure_invocation_current()?;
+            checkpoint.summary = summary.text_content();
+            checkpoint.tokens_before = before;
+            checkpoint.tokens_after = after;
+            if crate::context_maintenance::commit_context_checkpoint(
+                db,
+                &checkpoint,
+                &self.cancel_token,
+            )? == crate::context_maintenance::CommitOutcome::Superseded
+            {
+                return Err(CoreError::Cancelled(
+                    "Conversation changed during context summarization".into(),
+                ));
+            }
         }
         *messages = next;
         Ok((ledger_usage, true))

@@ -142,6 +142,58 @@ fn fresh_v168_matches_all_incremental_schema_and_seeds() {
 }
 
 #[test]
+fn learning_upgrade_preserves_ratings_and_applies_the_same_privacy_rules_as_fresh_installs() {
+    let before = FUTURE_MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "v186_memory_learning")
+        .unwrap();
+    for upgrade in [false, true] {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        if upgrade {
+            apply_migrations(&conn, &FUTURE_MIGRATIONS[..before], true).unwrap();
+        } else {
+            run_migrations(&conn).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO conversations(id,provider,model) VALUES('c','fixture','fixture');
+             INSERT INTO messages(id,conversation_id,role,content) VALUES('a','c','assistant','ok');
+             INSERT INTO user_memories(id,content) VALUES('manual','manual@example.org');
+             INSERT INTO message_feedback(id,message_id,conversation_id,rating) VALUES('f','a','c',1);",
+        ).unwrap();
+        if upgrade {
+            conn.execute("INSERT INTO learned_successes(id,user_query,response_summary,source_message_id,query_embedding)
+               VALUES('old','legacy@example.org','ok','a',x'0000803f')",[]).unwrap();
+        }
+        run_migrations(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO learned_successes(id,user_query,response_summary,source_message_id)
+            VALUES('new','ask@example.org','reply@example.org','a')",
+            [],
+        )
+        .unwrap();
+        let row: (String, String, String, i32) = conn
+            .query_row(
+                "SELECT l.user_query,l.response_summary,m.content,f.rating FROM learned_successes l
+             JOIN message_feedback f ON f.message_id=l.source_message_id
+             JOIN user_memories m ON m.id='manual' WHERE l.id='new'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            row,
+            (
+                "[EMAIL]".into(),
+                "[EMAIL]".into(),
+                "manual@example.org".into(),
+                1
+            )
+        );
+    }
+}
+
+#[test]
 fn markerless_existing_schema_preserves_user_rows_through_incrementals() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(V_INITIAL_CONSOLIDATED).unwrap();

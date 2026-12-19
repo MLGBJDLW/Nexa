@@ -64,6 +64,19 @@ pub fn list_skills_cmd(state: tauri::State<'_, AppState>) -> Result<Vec<Skill>, 
 }
 
 #[tauri::command]
+pub async fn compare_skill_runs_cmd(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<nexa_core::evolution::SkillComparison, String> {
+    state
+        .db_executor
+        .read(move |db| db.compare_skill_runs(&id))
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn save_skill_cmd(
     state: tauri::State<'_, AppState>,
     mut input: SaveSkillInput,

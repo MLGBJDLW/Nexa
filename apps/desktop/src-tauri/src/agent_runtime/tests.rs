@@ -207,30 +207,40 @@ fn subscription_prompt_preserves_one_kernel_and_the_active_routing_guidance() {
 
 #[test]
 fn subscription_input_and_history_obey_the_saved_privacy_policy() {
-    let (mut request, _rx, _, _) = fixture(AgentRuntimeKind::Codex, "test");
-    let mut privacy = request.db.load_privacy_config().unwrap();
-    privacy.enabled = true;
-    privacy.redact_patterns = vec![nexa_core::privacy::RedactRule {
-        name: "private marker".into(),
-        pattern: "private-marker-123".into(),
-        replacement: "[PRIVATE]".into(),
-    }];
-    request.db.save_privacy_config(&privacy).unwrap();
-    request.user_parts = vec![ContentPart::Text {
-        text: "Inspect private-marker-123".into(),
-    }];
-    request.history = vec![
-        Message::text(Role::User, "Earlier private-marker-123"),
-        Message::text(Role::Assistant, "Source private-marker-123"),
-        Message::text_with_name(Role::Tool, "private-marker-123", "stable-call-id"),
-    ];
-    let prepared = request.prepare(false).unwrap();
-    assert_eq!(prepared.prompt, "Inspect [PRIVATE]");
-    assert!(!prepared.system_prompt.contains("private-marker-123"));
-    assert_eq!(
-        redact_user_text("Steer private-marker-123", &prepared.privacy),
-        "Steer [PRIVATE]"
-    );
+    for kind in [
+        AgentRuntimeKind::Codex,
+        AgentRuntimeKind::Copilot,
+        AgentRuntimeKind::Acp("hermes".into()),
+    ] {
+        let (mut request, _rx, _, _) = fixture(kind, "test");
+        let mut privacy = request.db.load_privacy_config().unwrap();
+        privacy.enabled = true;
+        privacy.redact_patterns = vec![nexa_core::privacy::RedactRule {
+            name: "private marker".into(),
+            pattern: "private-marker-123".into(),
+            replacement: "[PRIVATE]".into(),
+        }];
+        request.db.save_privacy_config(&privacy).unwrap();
+        request.config.system_prompt = "Stable policy private-marker-123".into();
+        request.config.volatile_system_sections = vec!["Memory private-marker-123".into()];
+        request.user_parts = vec![ContentPart::Text {
+            text: "Inspect private-marker-123".into(),
+        }];
+        request.history = vec![
+            Message::text(Role::User, "Earlier private-marker-123"),
+            Message::text(Role::Assistant, "Source private-marker-123"),
+            Message::text_with_name(Role::Tool, "private-marker-123", "stable-call-id"),
+        ];
+        let prepared = request.prepare(false).unwrap();
+        assert_eq!(prepared.prompt, "Inspect [PRIVATE]");
+        assert!(prepared.system_prompt.contains("Stable policy [PRIVATE]"));
+        assert!(prepared.system_prompt.contains("Memory [PRIVATE]"));
+        assert!(!prepared.system_prompt.contains("private-marker-123"));
+        assert_eq!(
+            redact_user_text("Steer private-marker-123", &prepared.privacy),
+            "Steer [PRIVATE]"
+        );
+    }
 }
 #[async_trait::async_trait]
 impl Tool for NonceTool {

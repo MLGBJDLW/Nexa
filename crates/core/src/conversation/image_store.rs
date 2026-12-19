@@ -194,11 +194,12 @@ mod tests {
         };
         db.conn()
             .execute_batch(
-                "CREATE TEMP TRIGGER fail_checkpoint_restore BEFORE INSERT ON messages
+                "CREATE TEMP TRIGGER fail_checkpoint_restore BEFORE UPDATE OF restored_at ON conversation_checkpoints
              BEGIN SELECT RAISE(ABORT,'simulated restore failure'); END;",
             )
             .unwrap();
         assert!(db.restore_checkpoint_into_conversation(&second).is_err());
+        assert!(db.get_checkpoint(&second).unwrap().restored_at.is_none());
         assert_eq!(db.get_messages("a").unwrap()[0].id, "one");
         db.conn()
             .execute_batch("DROP TRIGGER fail_checkpoint_restore")

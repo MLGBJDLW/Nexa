@@ -1,4 +1,7 @@
 {
+  "memoryImpact": "Moving or deleting this chat removes {derived} linked records. Confirmed project items kept: {retained}.",
+  "memoryExpiry": "Expires",
+  "memoryNoExpiry": "Remove expiry",
   "allConversations": "All Conversations",
   "createNew": "New Project",
   "name": "Project Name",

@@ -42,6 +42,15 @@ pub(super) fn configure_appearance(accent: [u8; 3], reduced_motion: bool) {
 static STATUS_WINDOW: Mutex<Option<Arc<StatusOwner>>> = Mutex::new(None);
 
 pub(super) fn register_status_window_on_ui(window: u64, dispatch: Option<UiDispatch>) {
+    if window != 0 {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        };
+        // Prevent the stop surface from becoming part of the model's evidence.
+        let _ = unsafe {
+            SetWindowDisplayAffinity(HWND(window as usize as *mut _), WDA_EXCLUDEFROMCAPTURE)
+        };
+    }
     *STATUS_WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = (window != 0).then(|| {
         Arc::new(StatusOwner {
             id: window as usize,
@@ -81,7 +90,11 @@ impl StatusOwner {
             let mut title = [0u16; 64];
             let length = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
             if String::from_utf16_lossy(&title[..length]) == "Nexa Computer Use" {
-                task(hwnd);
+                // The WebView owner can have different DPI awareness from
+                // the input worker. Both must use screen physical pixels.
+                if let Ok(_pixels) = super::computer_use_tool::PhysicalPixels::enter() {
+                    task(hwnd);
+                }
             }
         };
         if thread == unsafe { GetCurrentThreadId() } {
@@ -119,6 +132,9 @@ pub(super) fn avoid_status_at(point: (i32, i32)) {
         .unwrap_or_else(|e| e.into_inner())
         .clone()
     else {
+        return;
+    };
+    let Ok(_pixels) = super::computer_use_tool::PhysicalPixels::enter() else {
         return;
     };
     if obstruction(HWND(owner.id as *mut _), point).is_none() {
@@ -292,6 +308,52 @@ pub(super) struct StatusGuard {
     scale: f64,
     marker: Option<FrameSurface>,
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+#[cfg(test)]
+pub(super) fn test_stop_overlay(point: ScreenPoint) -> impl Drop {
+    struct Overlay(HWND);
+    impl Drop for Overlay {
+        fn drop(&mut self) {
+            register_status_window(0);
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+    let handle = unsafe {
+        CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            w!("STATIC"),
+            w!("Nexa Computer Use"),
+            WS_POPUP,
+            point.0 - 90,
+            point.1 - 35,
+            180,
+            70,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .unwrap();
+    let overlay = Overlay(handle);
+    register_status_window(handle.0 as usize as u64);
+    unsafe {
+        SetWindowPos(
+            handle,
+            Some(HWND_TOPMOST),
+            point.0 - 90,
+            point.1 - 35,
+            180,
+            70,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    }
+    .unwrap();
+    assert!(obstruction(handle, point).is_some());
+    overlay
 }
 
 fn pointer_pixels(semantic: bool, scale: f64) -> Option<(i32, i32, ScreenPoint, Vec<u8>)> {
@@ -645,6 +707,7 @@ mod tests {
         use std::time::Duration;
         use windows::Win32::Foundation::RECT;
         use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOSIZE, SWP_NOZORDER};
+        let _pixels = super::super::computer_use_tool::PhysicalPixels::enter().unwrap();
         let handle = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,

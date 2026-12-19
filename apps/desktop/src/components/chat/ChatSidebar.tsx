@@ -412,6 +412,7 @@ function ConversationItem({
                       <Trash2 className="h-3.5 w-3.5" />
                       {t('common.delete')}
                     </button>
+                    <MemoryImpact conversationId={conv.id}/>
                   </div>
                 )}
               </div>
@@ -1054,6 +1055,7 @@ function ChatSidebarComponent({
               {t('project.removeFromProject')}
             </button>
           )}
+          <MemoryImpact key={moveMenuConvId} conversationId={moveMenuConvId}/>
         </div>,
         document.body,
       )}
@@ -1064,3 +1066,19 @@ function ChatSidebarComponent({
 
 export const ChatSidebar = memo(ChatSidebarComponent);
 ChatSidebar.displayName = 'ChatSidebar';
+
+function MemoryImpact({ conversationId }: { conversationId: string }) {
+  const { t } = useTranslation();
+  const [counts, setCounts] = useState<[number, number] | null>(null);
+  useEffect(() => {
+    let active = true;
+    void api.conversationMemoryImpact(conversationId).then(result => {
+      if (active && Array.isArray(result)) setCounts(result);
+    }).catch(() => setCounts(null));
+    return () => { active = false; };
+  }, [conversationId]);
+  if (!counts || !(counts[0] || counts[1])) return null;
+  return <p className="mt-1 whitespace-normal border-t border-border px-3 pt-2 text-[11px] leading-relaxed text-text-secondary">
+    {t('project.memoryImpact', { derived: String(counts[0]), retained: String(counts[1]) })}
+  </p>;
+}

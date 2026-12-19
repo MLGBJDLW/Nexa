@@ -45,6 +45,36 @@ fn bigrams(run: &str) -> Vec<String> {
     chars.windows(2).map(|pair| pair.iter().collect()).collect()
 }
 
+pub(crate) fn han_keywords(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for run in han_runs(text) {
+        for (a, b) in run.chars().zip(run.chars().skip(1)) {
+            let word = format!("{a}{b}");
+            if !matches!(
+                word.as_str(),
+                "如何"
+                    | "怎么"
+                    | "请问"
+                    | "什么"
+                    | "可以"
+                    | "需要"
+                    | "我们"
+                    | "是否"
+                    | "之前"
+                    | "这个"
+                    | "哪些"
+            ) && !words.contains(&word)
+            {
+                words.push(word);
+                if words.len() == 24 {
+                    return words;
+                }
+            }
+        }
+    }
+    words
+}
+
 pub(crate) fn index_text(text: &str) -> String {
     // unicode61 treats adjacent Han/Latin letters as one word. Separate script
     // boundaries so identifiers such as PKCE and AUTH-204 remain searchable in

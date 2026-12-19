@@ -508,7 +508,9 @@ async fn mobile_local(
                     input["conversationId"].as_str().map(str::to_owned),
                     string("message")?,
                     string("requestId")?,
-                    input["checkpointId"].as_str().map(str::to_owned),
+                    input["checkpointId"]
+                        .as_str()
+                        .map(|id| local::Continuation::Checkpoint(id.into())),
                     serde_json::from_value(
                         input.get("options").cloned().unwrap_or_else(|| json!({})),
                     )
@@ -547,13 +549,30 @@ async fn mobile_local(
             .map_err(|error| error.to_string())
             .and_then(|items| serde_json::to_value(items).map_err(|error| error.to_string())),
         "respondInteraction" => {
-            let response = serde_json::from_value(input).map_err(|e| e.to_string())?;
-            let stored = state
-                .db_executor
-                .write(move |db| db.submit_interaction_response(&response))
-                .await
+            let response: nexa_core::interaction::SubmitInteractionResponse =
+                serde_json::from_value(input).map_err(|e| e.to_string())?;
+            if let Some(receipt) = state
+                .db
+                .phone_answer_receipt(&response)
+                .map_err(|e| e.to_string())?
+            {
+                return serde_json::to_value(receipt).map_err(|e| e.to_string());
+            }
+            let request = state
+                .db
+                .get_interaction_request(&response.interaction_id)
                 .map_err(|e| e.to_string())?;
-            serde_json::to_value(stored.value).map_err(|e| e.to_string())
+            state
+                .start(
+                    local::host::RunHost::Foreground(app),
+                    Some(request.conversation_id),
+                    String::new(),
+                    response.interaction_id.clone(),
+                    Some(local::Continuation::Answer(response)),
+                    Default::default(),
+                    None,
+                )
+                .await
         }
         "approve" => {
             state

@@ -113,10 +113,10 @@ fn platform_error(context: &str, error: impl std::fmt::Display) -> CoreError {
 /// WGC and UI Automation report physical pixels. Pool threads can inherit
 /// a DPI-unaware host/test context, so scope every native input/capture to
 /// physical coordinates and restore the previous context on all exits.
-pub(super) struct PhysicalPixels(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+pub(in crate::tools) struct PhysicalPixels(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
 
 impl PhysicalPixels {
-    pub(super) fn enter() -> Result<Self, CoreError> {
+    pub(in crate::tools) fn enter() -> Result<Self, CoreError> {
         use windows::Win32::UI::HiDpi::{
             SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         };
@@ -1414,6 +1414,7 @@ fn capture_elements_for_pixels(
         None
     };
     Ok(CapturedWindow {
+        screen: None,
         detail,
         menu_images: Vec::new(),
         started_at,
@@ -2268,7 +2269,7 @@ fn move_cursor_frame(
         )));
     }
     let actual = cursor_position()?;
-    if actual.0.abs_diff(point.0) > 1 || actual.1.abs_diff(point.1) > 1 {
+    if actual != point {
         return Err(invalid(format!(
             "Windows moved the cursor to ({}, {}) instead of ({}, {}); refusing uncertain multi-display input.",
             actual.0, actual.1, point.0, point.1
@@ -2334,7 +2335,7 @@ fn approach_pointer(
 
 fn ensure_cursor_at(point: (i32, i32), context: &str) -> Result<(), CoreError> {
     let actual = cursor_position()?;
-    if actual.0.abs_diff(point.0) > 2 || actual.1.abs_diff(point.1) > 2 {
+    if actual != point {
         return Err(invalid(format!(
             "Cursor moved during {context}, indicating user takeover; no further input was sent."
         )));
@@ -2408,6 +2409,33 @@ fn image_point(
         ));
     }
     let (image_x, image_y) = match coordinate_space {
+        CoordinateSpace::DesktopPixels => {
+            let mapping = observed
+                .screen_mapping
+                .ok_or_else(|| invalid("No shared desktop is bound to this window observation."))?;
+            if !super::monitors::matches_display_bounds(mapping) {
+                return Err(invalid(
+                    "The desktop layout changed. Observe the screen again.",
+                ));
+            }
+            return mapping.project(x, y, current);
+        }
+        CoordinateSpace::DetailPixels => {
+            let region = observed
+                .detail_region
+                .ok_or_else(|| invalid("This observation has no detail image."))?;
+            if !(0.0..f64::from(region.width)).contains(&x)
+                || !(0.0..f64::from(region.height)).contains(&y)
+            {
+                return Err(invalid("Point is outside the observed detail image."));
+            }
+            let dx = region.x.saturating_add(x.floor() as u32);
+            let dy = region.y.saturating_add(y.floor() as u32);
+            if dx >= current.width || dy >= current.height {
+                return Err(invalid("Detail point is outside the verified window."));
+            }
+            return Ok((current.x + dx as i32, current.y + dy as i32));
+        }
         CoordinateSpace::CapturedImagePixels => {
             if !x.is_finite()
                 || !y.is_finite()
@@ -2439,17 +2467,23 @@ fn image_point(
             )
         }
     };
-    let native_x = if image_width <= 1 || native_image_width <= 1 {
-        0.0
-    } else {
-        image_x * native_image_width.saturating_sub(1) as f64 / image_width.saturating_sub(1) as f64
+    // The overview is resized from pixels, not a line between endpoints.
+    // Map each interior sample to the centre of its source footprint. Keep
+    // the outermost pixels directly addressable and never apply DPI twice.
+    let map_axis = |pixel: f64, image: u32, native: u32| {
+        if image <= 1 || native <= 1 || pixel == 0.0 {
+            return 0.0;
+        }
+        if pixel >= f64::from(image - 1) {
+            return f64::from(native - 1);
+        }
+        if matches!(coordinate_space, CoordinateSpace::Normalized(_)) {
+            return pixel * f64::from(native - 1) / f64::from(image - 1);
+        }
+        (pixel + 0.5) * f64::from(native) / f64::from(image) - 0.5
     };
-    let native_y = if image_height <= 1 || native_image_height <= 1 {
-        0.0
-    } else {
-        image_y * native_image_height.saturating_sub(1) as f64
-            / image_height.saturating_sub(1) as f64
-    };
+    let native_x = map_axis(image_x, image_width, native_image_width);
+    let native_y = map_axis(image_y, image_height, native_image_height);
     let local_x = native_x
         .round()
         .clamp(0.0, current.width.saturating_sub(1) as f64) as i32;
@@ -3551,6 +3585,10 @@ pub(super) fn control_window(
                     args.modifiers.as_deref().unwrap_or_default(),
                     commit_tracker,
                 ))?;
+                commit_tracker.result_as(
+                    PreCommitFailureKind::UserTakeover,
+                    ensure_cursor_at(target.point, "click delivery"),
+                )?;
                 if index + 1 < count {
                     thread::sleep(Duration::from_millis(75));
                     commit_tracker.result_as(PreCommitFailureKind::UserTakeover, ensure_target_foreground(&current).map_err(|error| {
@@ -4123,11 +4161,13 @@ $form.Add_Shown({
         thread::sleep(Duration::from_millis(100));
         let capture = capture_window(&target, CaptureOptions::pixels_only()).unwrap();
         let observed = ObservedWindow {
+            screen_mapping: None,
             snapshot: capture.snapshot.clone(),
             image_width: Some(capture.image_width),
             image_height: Some(capture.image_height),
             native_image_width: Some(capture.native_image_width),
             native_image_height: Some(capture.native_image_height),
+            detail_region: None,
             screenshot_signature: screenshot_signature(&capture.png),
             screenshot_guard: screenshot_guard(&capture.png),
             elements: vec![],
@@ -4180,7 +4220,7 @@ $form.Add_Shown({
         );
         let (x, y) = cursor_position().unwrap();
         assert!((x - point.x).abs() <= 1 && (y - point.y).abs() <= 1);
-        let event = std::fs::read_to_string(received).unwrap();
+        let event = std::fs::read_to_string(&received).unwrap();
         let (event_x, event_y) = event.split_once(',').unwrap();
         let (event_x, event_y) = (
             event_x.parse::<i32>().unwrap(),
@@ -4188,6 +4228,58 @@ $form.Add_Shown({
         );
         assert!(event_x.abs_diff(point.x) <= 1 && event_y.abs_diff(point.y) <= 1);
         eprintln!("Win32 physical pixels: target=({}, {}), OS pointer=({x}, {y}), MouseDown=({event_x}, {event_y})", point.x, point.y);
+
+        // Repeat on the same physical target with an actual non-activating
+        // Stop surface initially covering the hotspot. Feed the desktop
+        // transform, not the window image, through the full input worker.
+        {
+            // The first press changes the hover color. Start both trials
+            // outside the panel and sample only once MouseLeave has settled.
+            move_cursor_frame(
+                (target.x + 20, target.y + target.height as i32 - 20),
+                "overlay fixture setup",
+                &ControlCommitTracker::default(),
+            )
+            .unwrap();
+            thread::sleep(Duration::from_millis(100));
+            let _overlay =
+                crate::tools::computer_pointer_feedback::test_stop_overlay((point.x, point.y));
+            let frame = super::super::monitors::capture_desktop().unwrap();
+            let view = frame.mapping();
+            let screen_x = ((point.x - view.x) as f64 * f64::from(view.image_width)
+                / f64::from(view.width))
+            .floor();
+            let screen_y = ((point.y - view.y) as f64 * f64::from(view.image_height)
+                / f64::from(view.height))
+            .floor();
+            let expected = view.project(screen_x, screen_y, &after).unwrap();
+            let mut fresh = capture_window(&after, CaptureOptions::pixels_only()).unwrap();
+            fresh.screen = Some(super::super::ScreenContext {
+                mapping: view,
+                jpeg: frame.jpeg,
+            });
+            let observed = ObservedWindow::from_capture(&fresh);
+            let args: ControlArgs = serde_json::from_value(serde_json::json!({
+                "action":"click","observation_id":"native-screen-fixture","window_id":target.id,
+                "approval_scope":"window_screen_session","coordinate_space":"desktop_pixels",
+                "x":screen_x,"y":screen_y,
+            }))
+            .unwrap();
+            std::fs::write(&received, "").unwrap();
+            control_window(
+                ControlAction::Click,
+                &args,
+                &observed,
+                CaptureOptions::pixels_only(),
+                &ControlCommitTracker::default(),
+            )
+            .expect("desktop click under Stop surface");
+            let tapped = std::fs::read_to_string(&received).unwrap();
+            let cursor = cursor_position().unwrap();
+            eprintln!("Overlay on: expected={expected:?}, OS cursor={cursor:?}, actual MouseDown={tapped}");
+            assert_eq!(cursor, expected);
+            assert_eq!(tapped, format!("{},{}", expected.0, expected.1));
+        }
 
         let tree = capture_window(&after, CaptureOptions::from_control(&args).unwrap()).unwrap();
         let button = tree
@@ -4201,11 +4293,13 @@ $form.Add_Shown({
         }))
         .unwrap();
         let observed = ObservedWindow {
+            screen_mapping: None,
             snapshot: tree.snapshot.clone(),
             image_width: Some(tree.image_width),
             image_height: Some(tree.image_height),
             native_image_width: Some(tree.native_image_width),
             native_image_height: Some(tree.native_image_height),
+            detail_region: None,
             screenshot_signature: screenshot_signature(&tree.png),
             screenshot_guard: screenshot_guard(&tree.png),
             elements: tree.elements.clone(),
@@ -4640,11 +4734,13 @@ $window.ShowDialog() | Out-Null
         rescaled.dpi = 96;
         assert!(!same_capture_surface(&current, &rescaled));
         let observed = ObservedWindow {
+            screen_mapping: None,
             snapshot: current.clone(),
             image_width: Some(model_width),
             image_height: Some(model_height),
             native_image_width: Some(current.width),
             native_image_height: Some(current.height),
+            detail_region: None,
             screenshot_signature: None,
             screenshot_guard: None,
             elements: Vec::new(),
@@ -4671,6 +4767,33 @@ $window.ShowDialog() | Out-Null
             mapped(0.23, 0.75, CoordinateSpace::Normalized(1)).unwrap()
         );
         assert!(mapped(1001.0, 500.0, CoordinateSpace::Normalized(1000)).is_err());
+        assert_eq!(
+            mapped(12., 7., CoordinateSpace::CapturedImagePixels).unwrap(),
+            (current.x + 25, current.y + 15)
+        );
+        assert!(mapped(12., 7., CoordinateSpace::DetailPixels).is_err());
+        let mut cropped = observed;
+        cropped.detail_region = Some(super::super::DetailRegion {
+            x: 1190,
+            y: 211,
+            width: 54,
+            height: 31,
+        });
+        let detail = |x, y| {
+            image_point(
+                Some(x),
+                Some(y),
+                CoordinateSpace::DetailPixels,
+                &cropped,
+                &current,
+                "drag",
+            )
+        };
+        assert_eq!(
+            detail(12., 7.).unwrap(),
+            (current.x + 1202, current.y + 218)
+        );
+        assert!(detail(54., 0.).is_err() && detail(0., 31.).is_err());
         assert_eq!(
             point,
             (

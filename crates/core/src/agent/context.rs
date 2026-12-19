@@ -250,7 +250,9 @@ fn build_evicted_recap(evicted: &[&Message]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut total_chars: usize = 0;
 
-    for msg in evicted {
+    // A late correction supersedes an earlier preference. Fill the fallback
+    // from the newest turns, then restore chronology for the reader.
+    for msg in evicted.iter().rev() {
         if total_chars >= MAX_RECAP_CHARS {
             break;
         }
@@ -269,7 +271,7 @@ fn build_evicted_recap(evicted: &[&Message]) -> String {
                     format!("{}{}", label, truncate_text(&text, 100))
                 };
                 let line = format!("- User asked: {}", summary);
-                total_chars += line.len();
+                total_chars += line.chars().count() + 1;
                 parts.push(line);
             }
             Role::Assistant => {
@@ -284,7 +286,15 @@ fn build_evicted_recap(evicted: &[&Message]) -> String {
                     truncate_text(&text, 80)
                 };
                 let line = format!("- You answered: {}", summary);
-                total_chars += line.len();
+                total_chars += line.chars().count() + 1;
+                parts.push(line);
+            }
+            Role::System if super::context_window::is_context_checkpoint(msg) => {
+                let line = format!(
+                    "- Previous checkpoint: {}",
+                    truncate_text(&msg.text_content(), 200)
+                );
+                total_chars += line.chars().count() + 1;
                 parts.push(line);
             }
             _ => {} // Skip Tool and System messages.
@@ -295,6 +305,7 @@ fn build_evicted_recap(evicted: &[&Message]) -> String {
         return String::new();
     }
 
+    parts.reverse();
     format!(
         "## Earlier conversation context (summarized)\n\
          These topics were discussed earlier but trimmed for context space:\n{}",
@@ -788,22 +799,9 @@ fn combine_prompt_section_parts<'a>(sections: impl IntoIterator<Item = &'a str>)
     combined
 }
 
-/// Truncate text to `max_chars` on a word boundary, appending "..." if truncated.
+/// Retain both the subject and an exception or correction at the end.
 fn truncate_text(text: &str, max_chars: usize) -> String {
-    let clean = text.replace('\n', " ");
-    let clean = clean.trim();
-    if clean.len() <= max_chars {
-        return clean.to_string();
-    }
-    let safe_limit = clean
-        .char_indices()
-        .map(|(index, _)| index)
-        .take_while(|index| *index <= max_chars)
-        .last()
-        .unwrap_or(0);
-    let truncated = &clean[..safe_limit];
-    let cut = truncated.rfind(' ').unwrap_or(safe_limit);
-    format!("{}...", &clean[..cut])
+    crate::conversation::summarizer::excerpt(text.trim(), max_chars).replace('\n', " ")
 }
 
 #[cfg(test)]
@@ -1638,6 +1636,7 @@ mod tests {
         let text = format!("{}中文", "a".repeat(9));
         let truncated = truncate_text(&text, 10);
 
-        assert!(truncated.ends_with("..."));
+        assert_eq!(truncated.chars().count(), 10);
+        assert!(truncated.ends_with("中文"));
     }
 }

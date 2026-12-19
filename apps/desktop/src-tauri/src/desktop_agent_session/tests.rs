@@ -1096,8 +1096,8 @@ fn desktop_summarization_provider_config_requires_provider_override() {
     assert_eq!(model, "gpt-summary");
 }
 
-#[test]
-fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
+#[tokio::test]
+async fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
     use nexa_core::context_policy::{policy_snapshot, ModelContextPolicy};
     let db = Database::open_memory().unwrap();
     let mut config = test_agent_config();
@@ -1113,13 +1113,12 @@ fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
         })
         .unwrap();
     let app = AppConfig::default();
-    let build = || {
+    let build = || async {
         build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
             live_limits: None,
             source_scope_override: None,
             db: &db,
             conversation: &conversation,
-            turn_id: "policy-test",
             message: "Continue",
             persona_id: None,
             explicit_skill_ids: &[],
@@ -1132,8 +1131,9 @@ fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
             orchestration_profile: OrchestrationProfile::Balanced,
             custom_orchestration: None,
         })
+        .await
     };
-    let original = build();
+    let original = build().await;
     assert_eq!(
         original.context_window_resolution.capacity_tokens,
         Some(128_000)
@@ -1151,7 +1151,7 @@ fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
     )
     .unwrap();
     let preview = policy_snapshot(&db, &config).unwrap();
-    let updated = build();
+    let updated = build().await;
     assert_eq!(
         updated.context_window_resolution.capacity_tokens,
         Some(64_000)
@@ -1175,7 +1175,7 @@ fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
     )
     .unwrap();
     assert_eq!(
-        build().context_window_resolution.capacity_tokens,
+        build().await.context_window_resolution.capacity_tokens,
         Some(1_050_000)
     );
     // An already prepared turn keeps its immutable policy.
@@ -1193,6 +1193,37 @@ fn desktop_summarization_provider_config_rejects_cross_provider_credential_reuse
 
     assert!(error.contains("own saved provider configuration"));
     assert!(error.contains("never reused across providers"));
+
+    for (id, port) in [("summary-a", 48301), ("summary-b", 48302)] {
+        db.save_agent_config(
+            &serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "apiKey": id, "provider":"deep_seek",
+                "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                "model":id, "isDefault":id=="summary-a"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    assert!(resolve_desktop_summarization_provider_config(&db, &db_config).is_err());
+    db_config.summarization_model = Some("summary-b".into());
+    let (route, name, model) = resolve_desktop_summarization_provider_config(&db, &db_config)
+        .unwrap()
+        .unwrap();
+    assert_eq!(name, "summary-b");
+    assert_eq!(model, "summary-b");
+    assert_eq!(route.api_key.as_deref(), Some("summary-b"));
+    assert_eq!(route.base_url.as_deref(), Some("http://127.0.0.1:48302/v1"));
+    let mut gateway = db_config.clone();
+    gateway.provider = "open_ai".into();
+    gateway.base_url = Some("https://ai-gateway.vercel.sh/v1".into());
+    gateway.summarization_provider = Some("open_ai".into());
+    assert!(resolve_desktop_summarization_provider_config(&db, &gateway).is_err());
+    db_config.summarization_provider = Some("xai".into());
+    assert!(resolve_desktop_summarization_provider_config(&db, &db_config).is_err());
+    db_config.provider = "custom".into();
+    db_config.summarization_provider = Some("unknown".into());
+    assert!(resolve_desktop_summarization_provider_config(&db, &db_config).is_err());
 }
 
 #[test]
@@ -1202,24 +1233,24 @@ fn desktop_memory_extraction_provider_config_uses_summary_overrides() {
     db_config.model = "llama3".to_string();
     db_config.summarization_model = Some("gpt-summary".to_string());
 
-    let fallback = desktop_memory_extraction_provider_config(&db_config);
+    let fallback = desktop_provider_config(&db_config);
     assert_eq!(desktop_memory_extraction_model(&db_config), "gpt-summary");
     assert_eq!(fallback.provider_type, ProviderType::Ollama);
 
     db_config.summarization_provider = Some("open_ai".to_string());
-    let override_config = desktop_memory_extraction_provider_config(&db_config);
+    let override_config = desktop_provider_config(&db_config);
 
     assert_eq!(override_config.provider_type, ProviderType::Ollama);
     assert_eq!(override_config.api_key.as_deref(), Some("test-key"));
 
     db_config.base_url = Some("https://api.deepseek.com/v1".to_string());
-    let sniffed_config = desktop_memory_extraction_provider_config(&db_config);
+    let sniffed_config = desktop_provider_config(&db_config);
 
     assert_eq!(sniffed_config.provider_type, ProviderType::DeepSeek);
 }
 
-#[test]
-fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
+#[tokio::test]
+async fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
     let db = Database::open_memory().expect("open memory db");
     let project = db
         .create_project(&CreateProjectInput {
@@ -1276,7 +1307,6 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
             source_scope_override: None,
             db,
             conversation,
-            turn_id: "turn-current",
             message: "Use the prior result",
             persona_id: None,
             explicit_skill_ids: &[],
@@ -1292,6 +1322,7 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
     }
     let initial =
         build_desktop_agent_turn_config(request(&db, &conversation, &db_config, &app_cfg))
+            .await
             .executor_config;
     assert!(initial
         .system_prompt
@@ -1326,6 +1357,7 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
         &db_config,
         &app_cfg,
     ))
+    .await
     .executor_config;
     assert!(refreshed
         .system_prompt
@@ -1346,6 +1378,7 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
         &db_config,
         &app_cfg,
     ))
+    .await
     .executor_config;
     assert!(migrated
         .system_prompt
@@ -1361,6 +1394,7 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
         .expect("reload explicit prompt");
     let explicit_config =
         build_desktop_agent_turn_config(request(&db, &explicit, &db_config, &app_cfg))
+            .await
             .executor_config;
     assert!(explicit_config
         .system_prompt
@@ -1370,8 +1404,8 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
         .contains("Follow workspace instruction v2"));
 }
 
-#[test]
-fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
+#[tokio::test]
+async fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
     let db = Database::open_memory().expect("open memory db");
     let root = std::env::temp_dir().join(format!("nexa-turn-config-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&root).expect("create source root");
@@ -1420,7 +1454,6 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         source_scope_override: None,
         db: &db,
         conversation: &conversation,
-        turn_id: "turn-1",
         message: "Summarize runtime evidence",
         persona_id: None,
         explicit_skill_ids: &explicit_skill_ids,
@@ -1432,7 +1465,8 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         moa_preset: MoaPresetId::FastReview,
         orchestration_profile: OrchestrationProfile::Balanced,
         custom_orchestration: None,
-    });
+    })
+    .await;
 
     assert_eq!(turn_config.source_scope_ids, vec![source.id.clone()]);
     assert!(turn_config
@@ -1509,7 +1543,6 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         source_scope_override: None,
         db: &db,
         conversation: &conversation,
-        turn_id: "turn-2",
         message: "Verify a difficult cross-module change",
         persona_id: None,
         explicit_skill_ids: &[],
@@ -1522,6 +1555,7 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         orchestration_profile: OrchestrationProfile::Balanced,
         custom_orchestration: None,
     })
+    .await
     .executor_config;
     assert_eq!(nexus.max_iterations, 7);
     assert_eq!(nexus.reasoning_effort, Some(ReasoningEffort::Max));
@@ -1555,7 +1589,6 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         source_scope_override: None,
         db: &db,
         conversation: &conversation,
-        turn_id: "turn-nexus-auto",
         message: "Run a deep parallel review",
         persona_id: None,
         explicit_skill_ids: &[],
@@ -1568,6 +1601,7 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         orchestration_profile: OrchestrationProfile::Deep,
         custom_orchestration: None,
     })
+    .await
     .executor_config;
     assert_eq!(nexus_auto.subagent_max_calls_per_turn, None);
     assert_eq!(nexus_auto.subagent_token_budget, None);
@@ -1595,7 +1629,6 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         source_scope_override: None,
         db: &db,
         conversation: &conversation,
-        turn_id: "turn-3",
         message: "Apply a bounded custom orchestration policy",
         persona_id: None,
         explicit_skill_ids: &[],
@@ -1614,6 +1647,7 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
             ..Default::default()
         }),
     })
+    .await
     .executor_config;
     assert_eq!(custom.max_iterations, 48);
     assert_eq!(custom.subagent_max_parallel, Some(7));
@@ -1630,8 +1664,8 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-#[test]
-fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
+#[tokio::test]
+async fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
     use nexa_core::embed::{create_embedder, EmbedderConfig};
     use std::io::{BufRead, Read, Write};
     use std::sync::atomic::AtomicUsize;
@@ -1676,7 +1710,13 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
                     assert!(length < 64 * 1024);
                     let mut body = vec![0; length];
                     request.read_exact(&mut body).unwrap();
-                    serde_json::from_slice::<serde_json::Value>(&body).unwrap();
+                    let payload = serde_json::from_slice::<serde_json::Value>(&body)
+                        .unwrap()
+                        .to_string();
+                    if !payload.contains("fixture preflight") {
+                        assert!(payload.contains("[EMAIL]"));
+                        assert!(!payload.contains("private@example.org"));
+                    }
                     drop(request);
                     server_calls.fetch_add(1, Ordering::SeqCst);
                     std::thread::sleep(std::time::Duration::from_millis(250));
@@ -1700,10 +1740,15 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
     };
     // Establish that this exact HTTP fixture is reachable before using zero
     // requests as the regression signal. No environment/proxy mutation.
-    create_embedder(&config)
-        .unwrap()
-        .embed("fixture preflight")
-        .unwrap();
+    let preflight = config.clone();
+    tokio::task::spawn_blocking(move || {
+        create_embedder(&preflight)
+            .unwrap()
+            .embed("fixture preflight")
+            .unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
     let db = Database::open_memory().unwrap();
     db.save_embedder_config(&config).unwrap();
@@ -1725,7 +1770,6 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
         source_scope_override: None,
         db: &db,
         conversation: &conversation,
-        turn_id: "startup-test",
         message: "Synthetic query",
         persona_id: None,
         explicit_skill_ids: &[],
@@ -1737,14 +1781,15 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
         moa_preset: MoaPresetId::FastReview,
         orchestration_profile: OrchestrationProfile::Balanced,
         custom_orchestration: None,
-    });
+    })
+    .await;
     let elapsed = started.elapsed();
     let empty_calls = calls.load(Ordering::SeqCst);
-    db.add_message(&nexa_core::conversation::ConversationMessage {
-        id: "learning-fixture-message".into(),
+    let mut message = nexa_core::conversation::ConversationMessage {
+        id: "learning-root".into(),
         conversation_id: conversation.id.clone(),
-        role: nexa_core::llm::Role::Assistant,
-        content: "Learned answer".into(),
+        role: nexa_core::llm::Role::User,
+        content: "Synthetic query private@example.org".into(),
         tool_call_id: None,
         tool_calls: vec![],
         artifacts: None,
@@ -1753,22 +1798,42 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
         sort_order: 0,
         thinking: None,
         image_attachments: None,
-    })
-    .unwrap();
-    let learned_id = db
-        .insert_learned_success(
-            "Synthetic query",
-            "Learned answer",
-            "learning-fixture-message",
-        )
+    };
+    db.add_message(&message).unwrap();
+    let turn = db
+        .create_conversation_turn(&conversation.id, &message.id, None)
         .unwrap();
+    message.id = "learning-fixture-message".into();
+    message.role = nexa_core::llm::Role::Assistant;
+    message.content = "Learned answer".into();
+    message.sort_order = 1;
+    db.add_message(&message).unwrap();
+    db.finalize_conversation_turn(&turn.id, "success", Some(&message.id), None)
+        .unwrap();
+    db.set_message_feedback(&message.id, &conversation.id, 1, None)
+        .unwrap();
+    db.begin_feedback_capture(&message.id).unwrap().unwrap();
     let unindexed =
-        nexa_core::learning::retrieve_similar_successes(&db, "Synthetic query", 3).unwrap();
+        nexa_core::learning::retrieve_similar_successes(&db, None, "Synthetic query", 3)
+            .await
+            .unwrap();
     let unindexed_calls = calls.load(Ordering::SeqCst);
-    db.update_learned_success_embedding(&learned_id, &[1.0, 0.0, 0.0])
-        .unwrap();
-    let indexed =
-        nexa_core::learning::retrieve_similar_successes(&db, "Synthetic query", 3).unwrap();
+    let index_db = db.clone();
+    assert!(
+        tokio::task::spawn_blocking(move || index_db.index_feedback_example(None))
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
+    let indexed = nexa_core::learning::retrieve_similar_successes(
+        &db,
+        None,
+        "Synthetic query private@example.org",
+        3,
+    )
+    .await
+    .unwrap();
     finished.store(true, Ordering::SeqCst);
     server.join().unwrap();
     eprintln!(

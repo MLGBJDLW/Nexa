@@ -8,8 +8,7 @@ use serde::Deserialize;
 use crate::db::Database;
 use crate::error::CoreError;
 use crate::project_memory::{
-    rank_project_memories_for_query, CreateProjectMemoryInput, ProjectMemory,
-    UpdateProjectMemoryInput,
+    search_project_memories, CreateProjectMemoryInput, ProjectMemory, UpdateProjectMemoryInput,
 };
 
 use super::{Tool, ToolCategory, ToolDef, ToolResult};
@@ -97,10 +96,16 @@ fn format_memories(memories: &[ProjectMemory]) -> String {
                 format!("{}: {}", memory.kind, memory.title)
             };
             format!(
-                "- {} [{}{}]: {}",
+                "- {} [{}{}, {}, confidence {:.2}, expires {}]: {}",
                 memory.id,
                 label,
                 if memory.pinned { ", pinned" } else { "" },
+                match memory.conflict_status.as_str() {
+                    "conflicting" | "suspected" => "conflict, review only",
+                    other => other,
+                },
+                memory.confidence,
+                memory.expires_at.as_deref().unwrap_or("never"),
                 memory.content.replace('\n', " ")
             )
         })
@@ -175,7 +180,7 @@ impl Tool for ProjectMemoryTool {
             call_id,
             arguments,
             db,
-            source_scope: _source_scope,
+            turn_id,
             conversation_id,
             ..
         } = context;
@@ -188,19 +193,24 @@ impl Tool for ProjectMemoryTool {
         match action {
             "record" => {
                 let content = args.content.ok_or_else(|| missing("content", action))?;
-                let memory = db.create_project_memory(
-                    &project_id,
-                    &CreateProjectMemoryInput {
-                        kind: args.kind,
-                        title: args.title,
-                        content,
-                        pinned: args.pinned,
-                        source: Some("agent_tool".to_string()),
-                        confidence: args.confidence,
-                        expires_at: args.expires_at,
-                        conflict_status: args.conflict_status,
-                    },
-                )?;
+                let id =
+                    db.record_tool_memory(conversation_id, turn_id, Some(&project_id), |tx| {
+                        crate::db::Database::insert_project_memory(
+                            tx,
+                            &project_id,
+                            &CreateProjectMemoryInput {
+                                kind: args.kind,
+                                title: args.title,
+                                content,
+                                pinned: args.pinned,
+                                source: Some("agent_tool".to_string()),
+                                confidence: args.confidence,
+                                expires_at: args.expires_at,
+                                conflict_status: args.conflict_status,
+                            },
+                        )
+                    })?;
+                let memory = db.get_project_memory(&id)?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
                     content: format!("Project memory recorded: {}", memory.id),
@@ -214,7 +224,7 @@ impl Tool for ProjectMemoryTool {
             "search" => {
                 let query = args.query.ok_or_else(|| missing("query", action))?;
                 let memories = db.list_project_memories(&project_id)?;
-                let ranked = rank_project_memories_for_query(memories, &query);
+                let ranked = search_project_memories(memories, &query);
                 let selected: Vec<ProjectMemory> =
                     ranked.into_iter().take(clamp_limit(args.limit)).collect();
                 Ok(ToolResult {

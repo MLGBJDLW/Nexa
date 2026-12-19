@@ -346,6 +346,67 @@ errors fail, and only typed transient/transport failures use reconnect.
 
 ## Selectable context management
 
+### Memory access by runtime
+
+Nexa applies the current privacy policy when preparing chat history and
+memory sections for dispatch. The capabilities below describe Nexa's host.
+The selected model, package settings, execution mode, and approvals can
+further narrow the available tools.
+
+| Entry point | Context and history | Explicit memory writes | Automatic extraction and review |
+| --- | --- | --- | --- |
+| Desktop API chat and a paired phone using that chat | Selected user, project and procedural notes, scoped history, and the active context projection | User, project and procedural tools when enabled | Eligible successful turns with extraction enabled. Dreaming suggestions require separate review. |
+| Codex and Copilot subscription chats | Desktop sections and bounded reference history. The external runtime manages its live context. | Enabled Nexa host tools | No Nexa post-turn extraction. Review saved items in the desktop app. |
+| ACP chat | Desktop sections on initial delivery or change. A warm session can reuse delivered context. Native slash commands receive the command alone. | Enabled host tools if the ACP client connects to the Nexa bridge | No Nexa post-turn extraction. A native agent may run its own memory features. |
+| Live voice using direct tools | Bounded duplex history for an authorized conversation | User notes only | No desktop post-turn extraction or suggestion review in the direct tool set. |
+| Standalone phone chat | Local conversation projection and scoped context history | No desktop memory tools | No desktop post-turn extraction or suggestion review. |
+
+These paths share [desktop turn assembly](../../apps/desktop/src-tauri/src/desktop_agent_session/turn_config.rs)
+where applicable. See the [external runtime](../../apps/desktop/src-tauri/src/agent_runtime/mod.rs),
+[direct voice tools](../../apps/desktop/src-tauri/src/commands/live/direct.rs)
+and [standalone phone runtime](../../apps/mobile/src-tauri/src/local.rs) for the
+individual capability boundaries.
+
+In API chats, **Skip personal memory this turn** keeps the user's notes and
+feedback examples out of the next task. The root message carries the choice
+across a question or checkpoint continuation. The personal note tool and
+background extraction are disabled for that task. Project information, chat
+history, skills and the original messages remain available. This control does
+not erase the conversation.
+
+**Dreaming** shows counts from the latest planning pass by suggestion type.
+Candidates are the in-scope items considered within its budget. Suggestions
+count new review records. Applied and undone counts reflect retained review
+records, and a reversal can appear in both. The planner discovers project
+notes, entity merges, graph relations, health findings and knowledge gaps.
+User notes, procedures and skill edits can be reviewed when supplied through
+other supported paths. A conversation-triggered pass stays in that conversation.
+
+**Compare recent tasks** in a saved skill's editor reads the latest 256
+eligible traces after the skill was created. It compares tasks where the saved
+text was the sole skill selected for loading with tasks where no skill was
+selected. Groups require both conditions in the same project, model and route.
+The report shows completion counts, average tool calls, elapsed seconds and
+token use. Selection cannot prove the model followed the instructions. These
+observations cannot measure causal impact, billing or incorrect actions.
+No extra model call is made. A previous approved automatic proposal can
+supply draft text for review. Saving the draft is a separate user action.
+
+### Compaction and recovery
+
+The checkpoint menu shows saved archives and a read-only record of model
+compactions. Expanding a legacy archive preserves the live message IDs,
+turns and traces. Repeating the action leaves the restored transcript intact.
+Creating a branch remains available. Rewinding a tool action uses the step
+in the conversation and its own file history.
+
+For an automatic summary, Nexa checks the evicted text against the canonical
+prefix before dispatch. A completed summary of matching whole turns can be
+reused after restart. A provisional tool exchange, a repaired sequence without
+an exact match, or an extractive fallback stays local to the run. Per-entry
+and total summary input budgets include the first and last excerpts. The
+summary model determines the tokenizer used for admission and dispatch.
+
 **Settings → Appearance → Context management** selects `summary` (default)
 or `history` for new Nexa API turns and manual context maintenance. The setting
 is outside Advanced. Subscription runtimes continue to own their in-turn
@@ -379,7 +440,7 @@ cannot authorize dropping live history. Runtime handoff must reduce estimated
 input; an oversized retained request still produces an explicit context error.
 
 Step-lived controller prompts and tool-generated visual/document messages are
-archived as evidence rather than retained as human corrections. Delegated workers
+archived as evidence rather than retained as human corrections. Same-route workers
 read the same validated active projection on each admission; an independent
 model-keyed cache cannot reintroduce pre-fork history. Bounded handoff loading
 excludes archived tool payloads and provider replay state before materializing
@@ -661,6 +722,14 @@ only the task baton, selected evidence, and the bounded handoff payload; it does
 not clone the parent's entire transcript into the worker. A worker returns a
 structured result and evidence summary to the parent, which remains responsible
 for synthesis and user-visible completion.
+
+Workers keep the stable execution policy and receive a new task-specific
+prompt. The parent’s dynamic memory sections, preference examples and
+scratchpad stay with the parent. Choosing another saved connection, endpoint,
+runtime or model suppresses automatic transcript inheritance and removes
+private memory and history tools from the worker. Explicit handoff text and
+authorized evidence are still part of the task. A stored worker result can
+resume only when its route fingerprint matches the selected destination.
 
 Context capacity is resolved per provider route and model, not per display name.
 The default is `Auto`: use the verified shared-catalog capacity when the route is

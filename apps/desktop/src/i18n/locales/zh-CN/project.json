@@ -1,4 +1,7 @@
 {
+  "memoryImpact": "移动或删除此对话会清除 {derived} 条关联记录，保留 {retained} 条已确认的项目记录。",
+  "memoryExpiry": "到期时间",
+  "memoryNoExpiry": "取消到期时间",
   "allConversations": "全部对话",
   "createNew": "新建项目",
   "name": "项目名称",

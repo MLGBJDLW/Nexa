@@ -98,14 +98,15 @@ fn run_multi_query_search(
     let mut all_ranked: Vec<Vec<(String, f32)>> = Vec::new();
     let mut card_map: HashMap<String, EvidenceCard> = HashMap::new();
     let mut graph_reports = Vec::new();
-    let mut total_time_ms: u64 = 0;
+    let started = std::time::Instant::now();
+    let mut modes = Vec::new();
     let mut candidate_limit_reached = false;
     let query_count = queries.len();
     let per_query_limit = std::cmp::min(limit * 2, 20);
 
     for q in queries {
         let result = run_search_query(db, filters.clone(), q.clone(), per_query_limit, backend)?;
-        total_time_ms += result.search_time_ms;
+        modes.push(result.search_mode.clone());
         candidate_limit_reached |= result.candidate_limit_reached;
         if let Some(report) = result.graph_retrieval.clone() {
             graph_reports.push(report);
@@ -147,8 +148,12 @@ fn run_multi_query_search(
         total_matches: merged.len(),
         candidate_limit_reached,
         evidence_cards: cards,
-        search_time_ms: total_time_ms,
-        search_mode: format!("multi-query ({} queries, hybrid)", query_count),
+        search_time_ms: started.elapsed().as_millis() as u64,
+        search_mode: format!(
+            "multi-query ({} queries, {})",
+            query_count,
+            modes.join(", ")
+        ),
         graph_retrieval: graph_retrieval::merge_reports(queries.join(" | "), graph_reports),
         ranking,
     })

@@ -35,7 +35,7 @@ const PROJECTIONS: &[Projection] = &[
     Projection { name: "episode", table: "conversation_episodes", condition: "1", scope_columns: &[], fields: &[("summary","text"),("evidence_json","json")] },
     Projection { name: "project_event", table: "project_events", condition: "json_extract({row}provenance_json,'$.author')='assistant'", scope_columns: &["provenance_json"], fields: &[("title","text"),("summary","text"),("provenance_json","json")] },
     Projection { name: "project_item", table: "project_workspace_items", condition: "json_extract({row}provenance_json,'$.author')='assistant'", scope_columns: &["provenance_json"], fields: &[("title","unique_title"),("summary","text"),("evidence_json","json")] },
-    Projection { name: "learned_success", table: "learned_successes", condition: "1", scope_columns: &[], fields: &[("response_summary","text")] },
+    Projection { name: "learned_success", table: "learned_successes", condition: "1", scope_columns: &[], fields: &[("user_query","text"),("response_summary","text")] },
     Projection { name: "user_memory", table: "user_memories", condition: "{row}source!='manual'", scope_columns: &["source"], fields: &[("content","text")] },
     Projection { name: "project_memory", table: "project_memories", condition: "{row}source!='manual'", scope_columns: &["source"], fields: &[("title","text"),("content","text")] },
     Projection { name: "procedural_memory", table: "agent_procedural_memories", condition: "{row}source!='manual'", scope_columns: &["source"], fields: &[("title","text"),("content","text"),("tags_json","json")] },
@@ -85,7 +85,11 @@ fn assignments(projection: &Projection, row: &str, update: bool, snapshots: bool
                 let retained_preview = if update && packed { format!("OLD.{preview_column}") } else { format!("{row}{preview_column}") };
                 format!("({column},{preview_column})=(WITH snapshot AS MATERIALIZED (SELECT CASE WHEN {unchanged} THEN NULL ELSE {safe} END AS json) SELECT CASE WHEN {unchanged} THEN {retained} ELSE {stored} END, CASE WHEN {unchanged} THEN {retained_preview} ELSE {preview_expression} END FROM snapshot)")
             } else {
-                let stored = if live_pack {
+                let stored = if *column == "user_query" && projection.name == "learned_success" {
+                    // Project before clipping so a sensitive value at the
+                    // excerpt boundary cannot leak a partial match.
+                    format!("substr({safe},1,{})", crate::learning::LEARNED_TEXT_MAX_CHARS)
+                } else if live_pack {
                     format!("nexa_snapshot_pack_v1({safe})")
                 } else if packed && row.is_empty() {
                     // When an edited privacy policy reprojects the whole table,
@@ -236,6 +240,10 @@ pub(crate) fn install_journal_projections(conn: &Connection) -> Result<(), CoreE
     refresh_projections(conn, &["run_event", "activity_event"])
 }
 
+pub(crate) fn install_learning_projection(conn: &Connection) -> Result<(), CoreError> {
+    refresh_projections(conn, &["learned_success"])
+}
+
 fn refresh_projections(conn: &Connection, names: &[&str]) -> Result<(), CoreError> {
     for projection in PROJECTIONS
         .iter()
@@ -298,7 +306,19 @@ pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreErr
         [serde_json::to_string(&super::PrivacyConfig::default())?],
     )?;
     for projection in PROJECTIONS {
-        install_projection(conn, projection)?;
+        // Preserve the original v148 installation and v168 bootstrap. Both
+        // upgrade paths replace this pair of triggers together in v186.
+        if projection.name == "learned_success" {
+            install_projection(
+                conn,
+                &Projection {
+                    fields: &[("response_summary", "text")],
+                    ..*projection
+                },
+            )?;
+        } else {
+            install_projection(conn, projection)?;
+        }
     }
     install_ledger_projection(conn)?;
     // Upgrade users whose policy is already enabled need the same backfill even

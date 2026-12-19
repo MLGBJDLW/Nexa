@@ -1,4 +1,7 @@
 {
+  "memoryImpact": "移動或刪除此對話會清除 {derived} 筆關聯記錄，保留 {retained} 筆已確認的專案記錄。",
+  "memoryExpiry": "到期時間",
+  "memoryNoExpiry": "移除到期時間",
   "allConversations": "所有對話",
   "createNew": "新建專案",
   "name": "專案名稱",

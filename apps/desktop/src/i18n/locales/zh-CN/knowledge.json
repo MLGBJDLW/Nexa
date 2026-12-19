@@ -1,4 +1,5 @@
 {
+  "dreamingConsidered": "候选",
   "extractTitle": "批量提取文档字段",
   "extractSource": "已索引来源",
   "extractPick": "从此来源的结果中选择最多 64 份文档，至少留一份未标注样本用于预览。",

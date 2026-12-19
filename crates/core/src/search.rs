@@ -546,14 +546,32 @@ fn best_graph_chunk_for_document(
 ) -> Result<Option<(String, f64)>, CoreError> {
     let conn = db.conn();
     let mut stmt = conn.prepare_cached(
-        "SELECT id, content, metadata_json, chunk_index
-         FROM chunks
-         WHERE document_id = ?1
-         ORDER BY chunk_index
-         LIMIT 16",
+        "WITH matching AS (
+             SELECT c.chunk_index FROM fts_chunks JOIN chunks c ON c.rowid=fts_chunks.rowid
+             WHERE c.document_id=?1 AND fts_chunks MATCH ?2 ORDER BY rank LIMIT 12
+         )
+         SELECT id, content, metadata_json, chunk_index FROM chunks
+         WHERE document_id=?1 AND (chunk_index IN (
+             SELECT chunk_index FROM chunks WHERE document_id=?1 ORDER BY chunk_index LIMIT 2
+         ) OR chunk_index IN (
+             SELECT matching.chunk_index + delta FROM matching CROSS JOIN
+             (SELECT 0 AS delta UNION ALL SELECT 1 UNION ALL SELECT -1)
+         )) ORDER BY chunk_index",
     )?;
+    let terms = plan
+        .query_terms
+        .iter()
+        .chain(&doc.matched_entities)
+        .filter(|term| term.chars().any(char::is_alphanumeric))
+        .take(24)
+        .map(|term| crate::lexical::query(term))
+        .filter(|term| !term.is_empty())
+        .collect::<Vec<_>>();
+    if terms.is_empty() {
+        return Ok(None);
+    }
     let rows = stmt
-        .query_map(params![&doc.document_id], |row| {
+        .query_map(params![&doc.document_id, terms.join(" OR ")], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -566,15 +584,7 @@ fn best_graph_chunk_for_document(
     let mut best: Option<(String, f64, i64)> = None;
     for (chunk_id, content, metadata_json, chunk_index) in rows {
         let heading = parse_heading_path(&metadata_json).join(" ");
-        let haystack = format!(
-            "{} {} {} {} {}",
-            doc.title,
-            doc.path,
-            heading,
-            doc.matched_entities.join(" "),
-            content
-        )
-        .to_lowercase();
+        let haystack = format!("{heading} {content}").to_lowercase();
         let score = score_graph_chunk(&haystack, &plan.query_terms, &doc.matched_entities);
         match &best {
             Some((_, best_score, best_index))
@@ -1578,11 +1588,11 @@ fn apply_feedback_reranking(
     let recency_boosts = get_document_recency_boosts(db, &doc_ids)?;
 
     // Layer 4: Source preference
-    let preferred_sources = personalization::get_preferred_source_paths(db, 5).unwrap_or_default();
-    let preferred_names: Vec<String> = preferred_sources
-        .iter()
-        .map(|p| extract_source_name(p))
-        .collect();
+    let mut source_ids: Vec<_> = cards.iter().map(|card| card.source_id).collect();
+    source_ids.sort_unstable();
+    source_ids.dedup();
+    let preferred_sources =
+        personalization::preferred_source_ids(db, &source_ids, 5).unwrap_or_default();
 
     // Layer 5: Playbook citation boost
     let playbook_cited = get_playbook_cited_chunks(db, &chunk_ids)?;
@@ -1601,7 +1611,7 @@ fn apply_feedback_reranking(
         adj += recency_boosts.get(&doc_id).copied().unwrap_or(0.0);
 
         // Add source preference boost
-        if preferred_names.contains(&card.source_name) {
+        if preferred_sources.contains(&card.source_id) {
             adj += 0.05;
         }
 

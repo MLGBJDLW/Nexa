@@ -120,7 +120,7 @@ import type {
   ConversationStats,
   ConversationSearchResult,
   ImageAttachment,
-  Checkpoint,
+  CheckpointHistory,
   CheckpointBranch,
   FileCheckpoint,
   FileCheckpointRestore,
@@ -2033,6 +2033,9 @@ export const updateProjectMemory = (id: string, input: UpdateProjectMemoryInput)
 export const deleteProjectMemory = (id: string) =>
   invoke<void>('delete_project_memory_cmd', { id });
 
+export const conversationMemoryImpact = (conversationId: string) =>
+  invoke<[number, number]>('conversation_memory_impact_cmd', { conversationId });
+
 export const moveConversationToProject = (conversationId: string, projectId: string) =>
   invoke<void>('move_conversation_to_project_cmd', { conversationId, projectId });
 
@@ -2256,7 +2259,7 @@ export const searchConversations = (query: string, limit?: number) =>
 // ── Checkpoints ─────────────────────────────────────────────────────
 
 export const listCheckpoints = (conversationId: string) =>
-  invoke<Checkpoint[]>('list_checkpoints_cmd', { conversationId });
+  invoke<CheckpointHistory>('list_checkpoints_cmd', { conversationId });
 
 export const restoreCheckpoint = (checkpointId: string) =>
   invoke<ConversationMessage[]>('restore_checkpoint_cmd', { checkpointId });
@@ -2296,8 +2299,8 @@ export const updateUserMemory = (id: string, content: string) =>
 export const deleteUserMemory = (id: string) =>
   invoke<void>('delete_user_memory_cmd', { id });
 
-export const listAgentProceduralMemories = (limit = 20) =>
-  invoke<AgentProceduralMemory[]>('list_agent_procedural_memories_cmd', { limit });
+export const listAgentProceduralMemories = (limit = 20, query = '') =>
+  invoke<AgentProceduralMemory[]>('list_agent_procedural_memories_cmd', { limit, query });
 
 export const deleteAgentProceduralMemory = (id: string) =>
   invoke<void>('delete_agent_procedural_memory_cmd', { id });
@@ -2595,6 +2598,14 @@ export const cancelRealtimeTranscription = (sessionId: string) =>
   invoke<void>('cancel_realtime_transcription_cmd', { sessionId });
 
 // ── Skills ──────────────────────────────────────────────────────────────
+
+export interface SkillRunComparison {
+  rows: Array<{ withSkill: boolean; sessions: number; completed: number; meanTools: number; meanTokens: number; meanSeconds: number }>;
+  approvedText?: string | null;
+}
+
+export const compareSkillRuns = (id: string) =>
+  invoke<SkillRunComparison>('compare_skill_runs_cmd', { id });
 
 export const listSkills = () =>
   invoke<Skill[]>('list_skills_cmd');

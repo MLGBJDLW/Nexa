@@ -354,7 +354,23 @@ pub(super) fn evidence_signals_from_trace(items: &[PersistedTraceItem]) -> Evide
             continue;
         };
         let ok = tool_call.status == "done" && tool_call.is_error != Some(true);
-        if ok && is_evidence_oriented_tool(&tool_call.tool_name) {
+        let delivered = tool_call.tool_name != "search_sessions"
+            || tool_call
+                .artifacts
+                .as_ref()
+                .and_then(|a| a["results"].as_array())
+                .is_some_and(|hits| {
+                    hits.iter().any(|hit| {
+                        hit["messageId"].as_str().is_some_and(|id| {
+                            !id.is_empty()
+                                && tool_call
+                                    .content
+                                    .as_deref()
+                                    .is_some_and(|content| content.contains(id))
+                        })
+                    })
+                });
+        if ok && delivered && is_evidence_oriented_tool(&tool_call.tool_name) {
             successful_evidence_tool_calls += 1;
         }
         if ok && tool_call.tool_name == "record_verification" {
@@ -788,6 +804,26 @@ mod tests {
             "builtin-fiction-writing"
         );
         assert_eq!(merged["verification"]["overallStatus"], "passed");
+    }
+
+    #[test]
+    fn session_search_requires_a_delivered_hit_for_evidence() {
+        let mut hit = done_tool_with_artifacts(
+            "search_sessions",
+            Some(serde_json::json!({"results":[{"messageId":"marker1"}]})),
+        );
+        assert_eq!(
+            evidence_signals_from_trace(&[done_tool("search_sessions"), hit.clone()])
+                .successful_evidence_tool_calls,
+            0
+        );
+        if let PersistedTraceItem::Tool { tool_call } = &mut hit {
+            tool_call.content = Some("excerpt from marker1".into());
+        }
+        assert_eq!(
+            evidence_signals_from_trace(&[hit]).successful_evidence_tool_calls,
+            1
+        );
     }
 
     #[test]

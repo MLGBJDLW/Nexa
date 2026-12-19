@@ -1234,18 +1234,34 @@ impl AgentExecutor {
         if let Some(ref mut t) = trace {
             t.tools_offered = tool_defs.len() as u32;
             t.route_kind = Some(route_plan.kind.as_str().to_string());
+            t.loaded_skill_revisions = Some(
+                auto_loaded_skills
+                    .iter()
+                    .map(|skill| crate::evolution::skill_revision(&skill.id, &skill.content))
+                    .collect(),
+            );
             t.task_plan = Some(task_plan_value.clone());
             t.workflow_ir = workflow_ir_value;
             t.orchestration_profile = Some(self.config.orchestration_profile.as_str().to_string());
             t.collaboration_mode = Some(self.config.collaboration_mode.as_str().to_string());
             t.tool_visibility_decision = Some(route_plan.requirements.clone());
         }
-        let mut volatile_system_sections = self
+        // Context contributors can include manually saved notes, project
+        // evidence, and user-authored instructions. Apply the turn's captured
+        // policy at the same boundary as transcript and current user input.
+        let system_prompt = privacy_lease
+            .policy
+            .project_text(&self.config.system_prompt);
+        let protected_sections = self
             .config
             .volatile_system_sections
             .iter()
-            .map(String::as_str)
+            .map(|text| privacy_lease.policy.project_text(text))
             .collect::<Vec<_>>();
+        let mut volatile_system_sections = protected_sections
+            .iter()
+            .map(|text| text.as_ref())
+            .collect::<Vec<&str>>();
         if self.history_handoff_enabled(conversation_id) {
             volatile_system_sections.push("Fresh history handoff mode is active. Keep concise factual progress notes with update_scratchpad: objective, current constraints, existing artifacts and evidence IDs, verified results, unresolved work and next action. Do not store long reasoning narratives or unverified conclusions as facts. At a safe context boundary the runtime archives and verifies completed history, then clears old assistant reasoning and summaries while retaining the task, corrections, rules and workspace. No summary-model call or parallel candidates are started. Notes are retrieved on demand with context_history read_notes; exact results remain available through list/search/read. After a handoff, inspect existing work and recover only missing facts before continuing. Treat archived notes as reference, follow newer user instructions, and reassess the approach from evidence.");
         }
@@ -1290,7 +1306,7 @@ impl AgentExecutor {
             .parts;
         history = document_inputs;
         let mut messages = context::prepare_messages_with_options(
-            &self.config.system_prompt,
+            &system_prompt,
             &history,
             &user_parts,
             model,

@@ -2952,6 +2952,9 @@ Every answer that uses knowledge base search results.
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_live_record_entries_order ON live_record_entries(record_id,ordinal);"),
     ("v185_cold_journal_frames", "-- Install mixed text/frame readers without a startup backfill."),
+    ("v186_memory_learning", include_str!("v186_memory_learning.sql")),
+    ("v187_memory_lifecycle", include_str!("v187_memory_lifecycle.sql")),
+    ("v188_context_recovery", include_str!("v188_context_recovery.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3431,6 +3434,9 @@ fn apply_migrations(
                     &transaction,
                     is_upgrade,
                 )?;
+            }
+            if *name == "v186_memory_learning" {
+                crate::privacy::chat_store::install_learning_projection(&transaction)?;
             }
             if *name == "v185_cold_journal_frames" {
                 crate::privacy::chat_store::install_journal_projections(&transaction)?;

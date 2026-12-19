@@ -200,6 +200,7 @@ export function SettingsPage() {
   const [saveLoading, setSaveLoading] = useState(false);
   const [userMemories, setUserMemories] = useState<UserMemory[]>([]);
   const [agentMemories, setAgentMemories] = useState<AgentProceduralMemory[]>([]);
+  const [agentMemoryQuery, setAgentMemoryQuery] = useState('');
   const [newMemory, setNewMemory] = useState('');
   const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
   const [editingMemoryDraft, setEditingMemoryDraft] = useState('');
@@ -940,19 +941,29 @@ export function SettingsPage() {
     }
   }, []);
 
-  const loadAgentMemories = useCallback(async () => {
-    try {
-      const list = await api.listAgentProceduralMemories(20);
-      setAgentMemories(list);
-    } catch (e) {
-      console.error('Failed to load agent procedural memories:', e);
-    }
-  }, []);
+  useEffect(() => {
+    if (activeTab === 'data_privacy') void loadUserMemories();
+  }, [activeTab, loadUserMemories]);
 
   useEffect(() => {
-    loadUserMemories();
-    loadAgentMemories();
-  }, [loadAgentMemories, loadUserMemories]);
+    if (activeTab !== 'data_privacy' || agentMemoryLoading) return;
+    let current = true;
+    const query = agentMemoryQuery.trim();
+    const timer = window.setTimeout(() => {
+      void api.listAgentProceduralMemories(100, query).then(list => {
+        if (current) setAgentMemories(list);
+      }).catch(error => {
+        if (current) {
+          setAgentMemories([]);
+          toast.error(String(error));
+        }
+      });
+    }, query ? 200 : 0);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [activeTab, agentMemoryLoading, agentMemoryQuery]);
 
   const handleAddUserMemory = async () => {
     const trimmed = newMemory.trim();
@@ -1815,6 +1826,8 @@ export function SettingsPage() {
           newRule={newRule}
           userMemories={userMemories}
           agentMemories={agentMemories}
+          agentMemoryQuery={agentMemoryQuery}
+          onAgentMemoryQueryChange={setAgentMemoryQuery}
           editingMemoryId={editingMemoryId}
           editingMemoryDraft={editingMemoryDraft}
           memoryLoading={memoryLoading}

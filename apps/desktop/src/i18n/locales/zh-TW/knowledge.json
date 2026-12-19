@@ -1,4 +1,5 @@
 {
+  "dreamingConsidered": "候選",
   "extractTitle": "批次擷取文件欄位",
   "extractSource": "已索引來源",
   "extractPick": "從此來源的結果選擇最多 64 份文件，至少留一份未標註的文件供預覽。",

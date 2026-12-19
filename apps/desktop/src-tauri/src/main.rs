@@ -1060,6 +1060,7 @@ fn main() {
             async commands::create_project_memory_cmd(state, project_id, input),
             async commands::update_project_memory_cmd(state, id, input),
             async commands::delete_project_memory_cmd(state, id),
+            async commands::conversation_memory_impact_cmd(state, conversation_id),
             commands::move_conversation_to_project_cmd,
             async commands::remove_conversation_from_project_cmd(state, conversation_id),
             // Conversations
@@ -1182,7 +1183,7 @@ fn main() {
             async commands::create_user_memory_cmd(state, content),
             async commands::update_user_memory_cmd(state, id, content),
             async commands::delete_user_memory_cmd(state, id),
-            async commands::list_agent_procedural_memories_cmd(state, limit),
+            async commands::list_agent_procedural_memories_cmd(state, limit, query),
             async commands::delete_agent_procedural_memory_cmd(state, id),
             // Agent scratchpad
             async commands::get_agent_scratchpad_cmd(state, conversation_id),
@@ -1407,6 +1408,7 @@ fn main() {
             async commands::get_video_metadata_cmd(state, file_path),
             // Skills
             commands::list_skills_cmd,
+            async commands::compare_skill_runs_cmd(state, id),
             commands::get_user_extension_layout_cmd,
             commands::reload_user_skill_files_cmd,
             commands::save_skill_cmd,

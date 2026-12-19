@@ -239,7 +239,12 @@ impl AgentRuntimeTurnRequest {
         privacy_lease.policy.redact_context_messages(&mut history);
         let history_context = history_context(&history, &user_text)?;
         let prompt = redact_user_text(&user_text, &privacy);
-        let mut sections = self.config.volatile_system_sections.clone();
+        let mut sections = self
+            .config
+            .volatile_system_sections
+            .iter()
+            .map(|text| privacy_lease.policy.redact_text(text))
+            .collect::<Vec<_>>();
         if !history_context.is_empty() {
             sections.push(history_context);
         }
@@ -286,7 +291,7 @@ impl AgentRuntimeTurnRequest {
         // Desktop turn construction has already assembled the core prompt and
         // project instructions. Append native/runtime sections without wrapping
         // that entire kernel as a second conversation-level custom prompt.
-        let mut system_prompt = self.config.system_prompt.clone();
+        let mut system_prompt = privacy_lease.policy.redact_text(&self.config.system_prompt);
         sections.push(self.config.tool_approval_mode.prompt_guidance().into());
         sections.push(transcript.nexa_tools().routing_prompt().to_string());
         for section in sections.iter().filter(|section| !section.trim().is_empty()) {

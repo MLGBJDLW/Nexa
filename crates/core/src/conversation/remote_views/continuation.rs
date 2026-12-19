@@ -46,6 +46,50 @@ impl Database {
                 return Ok(None);
             }
         }
+        let Some(mut request) =
+            self.paired_run_request(&run, launch_key, Some(&checkpoint.state))?
+        else {
+            return Ok(None);
+        };
+        request.user_artifacts =
+            Some(json!({"kind":"checkpointContinuation","version":1,"checkpointId":checkpoint.id}));
+        request.resume_checkpoint_id = Some(checkpoint.id);
+        request.message = checkpoint.resume_prompt;
+        Ok(Some(request))
+    }
+
+    pub fn paired_question_continuation(
+        &self,
+        response: &crate::interaction::SubmitInteractionResponse,
+    ) -> Result<StartTurnRequest, CoreError> {
+        let (message, run) = self.prepare_phone_answer(response)?;
+        if self
+            .get_workflow_automation_run_for_task_run(&run.id)?
+            .is_some()
+        {
+            return Err(CoreError::InvalidInput(
+                "Continue this scheduled task on its host.".into(),
+            ));
+        }
+        let mut request = self
+            .paired_run_request(&run, response.interaction_id.clone(), None)?
+            .ok_or_else(|| {
+                CoreError::InvalidInput("The original model connection is unavailable.".into())
+            })?;
+        request.message = message.content;
+        request.user_artifacts = message.artifacts;
+        Ok(request)
+    }
+
+    fn paired_run_request(
+        &self,
+        run: &crate::conversation::AgentTaskRun,
+        launch_key: String,
+        state: Option<&Value>,
+    ) -> Result<Option<StartTurnRequest>, CoreError> {
+        let conversation = &run.conversation_id;
+        let run_id = run.id.as_str();
+        let chat = self.get_conversation(conversation)?;
         let Some(provider) = run.provider.as_deref() else {
             return Ok(None);
         };
@@ -57,11 +101,7 @@ impl Database {
             .artifacts
             .as_ref()
             .and_then(|a| a.pointer("/runtimeSession/config"))
-            .or_else(|| {
-                checkpoint
-                    .state
-                    .pointer("/run/artifacts/runtimeSession/config")
-            });
+            .or_else(|| state?.pointer("/run/artifacts/runtimeSession/config"));
         if let Some(snapshot) = runtime {
             if snapshot["conversationId"].as_str() != Some(conversation)
                 || snapshot["taskRunId"].as_str() != Some(run_id)
@@ -129,8 +169,7 @@ impl Database {
         }
         let request = json!({
             "conversationId":conversation, "agentConfigId":profile.id, "modelSelection":selection,
-            "idempotencyKey":launch_key, "resumeCheckpointId":checkpoint.id,
-            "message":checkpoint.resume_prompt, "userArtifacts":{"kind":"checkpointContinuation","version":1,"checkpointId":checkpoint.id},
+            "idempotencyKey":launch_key, "message":"",
             "personaId":chat.persona_id,
             "skillIds":runtime.and_then(|r|r.pointer("/skillContext/availableSkillIds")).cloned().unwrap_or_else(||json!([])),
             "executionMode":mode("executionMode", "/executionMode/mode", "normal"),

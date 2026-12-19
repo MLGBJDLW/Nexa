@@ -29,6 +29,8 @@ struct UserMemoryArgs {
     query: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default, rename = "includeHistory")]
+    include_history: bool,
 }
 
 fn missing(field: &str, action: &str) -> CoreError {
@@ -79,7 +81,23 @@ fn format_memories(memories: &[UserMemory]) -> String {
     }
     memories
         .iter()
-        .map(|memory| format!("- {}: {}", memory.id, memory.content.replace('\n', " ")))
+        .map(|memory| {
+            let history = memory
+                .valid_until
+                .as_ref()
+                .map(|until| format!(" [historical only, superseded {until}]"))
+                .unwrap_or_default();
+            let origin = memory
+                .origin_message_id
+                .as_ref()
+                .map(|id| format!(" [message {id}]"))
+                .unwrap_or_default();
+            format!(
+                "- {}{history}{origin}: {}",
+                memory.id,
+                memory.content.replace('\n', " ")
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -151,18 +169,35 @@ impl Tool for UserMemoryTool {
             call_id,
             arguments,
             db,
-            source_scope: _source_scope,
+            conversation_id,
+            turn_id,
             ..
         } = context;
         let args: UserMemoryArgs = serde_json::from_str(arguments).map_err(|e| {
             CoreError::InvalidInput(format!("Invalid manage_user_memory arguments: {e}"))
         })?;
+        if let Some(turn) = turn_id {
+            if db.turn_skips_personal_memory(turn)? {
+                return Err(CoreError::InvalidInput(
+                    "Personal memory is off for this turn.".into(),
+                ));
+            }
+        }
         let action = args.action.trim();
+        let read = || {
+            let project = conversation_id
+                .map(|id| db.get_conversation(id))
+                .transpose()?
+                .and_then(|c| c.project_id);
+            db.personal_memories_for_agent(project.as_deref(), args.include_history)
+        };
 
         match action {
             "record" => {
                 let content = args.content.ok_or_else(|| missing("content", action))?;
-                let memory = db.create_user_memory(&content)?;
+                let memory = db
+                    .agent_memory_change(conversation_id, turn_id, None, Some(&content))?
+                    .ok_or_else(|| missing("content", action))?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
                     content: format!("User memory recorded: {}", memory.id),
@@ -175,7 +210,7 @@ impl Tool for UserMemoryTool {
             }
             "search" => {
                 let query = args.query.ok_or_else(|| missing("query", action))?;
-                let memories = rank_memories(db.list_user_memories()?, &query);
+                let memories = rank_memories(read()?, &query);
                 let selected: Vec<UserMemory> =
                     memories.into_iter().take(clamp_limit(args.limit)).collect();
                 Ok(ToolResult {
@@ -189,11 +224,8 @@ impl Tool for UserMemoryTool {
                 })
             }
             "list" => {
-                let memories: Vec<UserMemory> = db
-                    .list_user_memories()?
-                    .into_iter()
-                    .take(clamp_limit(args.limit))
-                    .collect();
+                let memories: Vec<UserMemory> =
+                    read()?.into_iter().take(clamp_limit(args.limit)).collect();
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
                     content: format_memories(&memories),
@@ -207,7 +239,9 @@ impl Tool for UserMemoryTool {
             "update" => {
                 let id = args.id.ok_or_else(|| missing("id", action))?;
                 let content = args.content.ok_or_else(|| missing("content", action))?;
-                let memory = db.update_user_memory(&id, &content)?;
+                let memory = db
+                    .agent_memory_change(conversation_id, turn_id, Some(&id), Some(&content))?
+                    .ok_or_else(|| missing("content", action))?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
                     content: format!("User memory updated: {}", memory.id),
@@ -220,7 +254,7 @@ impl Tool for UserMemoryTool {
             }
             "delete" => {
                 let id = args.id.ok_or_else(|| missing("id", action))?;
-                db.delete_user_memory(&id)?;
+                db.agent_memory_change(conversation_id, turn_id, Some(&id), None)?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
                     content: format!("User memory deleted: {id}"),
@@ -268,6 +302,10 @@ mod tests {
             .await
             .unwrap();
         assert!(!result.is_error);
+        assert_eq!(
+            db.list_user_memories().unwrap()[0].source,
+            crate::personalization::MemorySource::AgentTool
+        );
 
         let search = serde_json::json!({
             "action": "search",

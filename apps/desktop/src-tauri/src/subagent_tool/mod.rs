@@ -360,6 +360,10 @@ impl DelegationRuntime {
                 run.get("sessionId").and_then(serde_json::Value::as_str) == Some(task_id)
             })?;
         let snapshot = SubagentSessionSnapshot {
+            route_fingerprint: run
+                .pointer("/contextSnapshot/routeFingerprint")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
             name: run
                 .get("name")
                 .and_then(serde_json::Value::as_str)
@@ -842,6 +846,8 @@ struct AppliedSkillRef {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SubagentSessionSnapshot {
+    #[serde(skip)]
+    route_fingerprint: Option<String>,
     name: Option<String>,
     task_id: String,
     last_run_id: String,

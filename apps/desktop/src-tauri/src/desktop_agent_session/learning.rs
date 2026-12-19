@@ -14,7 +14,42 @@ pub fn resolve_desktop_summarization_provider_config(
     };
 
     let requested_type = provider_type_for_parts(provider_name, None);
-    if requested_type == provider_type_for_config(db_config) {
+    // A transport adapter alone is not an identity. Unknown keys must
+    // never match a different custom or subscription connection.
+    let matches_provider = |candidate: &DbAgentConfig| {
+        if crate::agent_runtime::AgentRuntimeKind::from_provider(&candidate.provider).is_some()
+            || provider_type_for_config(candidate) != requested_type
+        {
+            return false;
+        }
+        let same_name = candidate.provider.eq_ignore_ascii_case(provider_name);
+        if requested_type == ProviderType::Custom {
+            return same_name;
+        }
+        if requested_type == ProviderType::OpenAi {
+            let requested = if matches!(
+                provider_name.to_ascii_lowercase().as_str(),
+                "openai" | "open_ai"
+            ) {
+                "openai"
+            } else {
+                provider_name
+            };
+            let key = if candidate.provider.eq_ignore_ascii_case("openai") {
+                "open_ai"
+            } else {
+                &candidate.provider
+            };
+            if let Some(preset) =
+                nexa_core::provider_catalog::display_preset_id(key, candidate.base_url.as_deref())
+            {
+                return preset.eq_ignore_ascii_case(requested);
+            }
+            return same_name || (requested == "openai" && key == "open_ai");
+        }
+        true
+    };
+    if matches_provider(db_config) {
         return Ok(Some((
             desktop_provider_config(db_config),
             db_config.name.clone(),
@@ -29,7 +64,7 @@ pub fn resolve_desktop_summarization_provider_config(
         .list_agent_configs()
         .map_err(|error| error.to_string())?
         .into_iter()
-        .filter(|candidate| provider_type_for_config(candidate) == requested_type)
+        .filter(matches_provider)
         .collect::<Vec<_>>();
     if candidates.is_empty() {
         return Err(format!(
@@ -49,16 +84,6 @@ pub fn resolve_desktop_summarization_provider_config(
             .collect::<Vec<_>>();
         if model_matches.len() == 1 {
             candidates.retain(|candidate| candidate.id == model_matches[0]);
-        }
-    }
-    if candidates.len() > 1 {
-        let defaults = candidates
-            .iter()
-            .filter(|candidate| candidate.is_default)
-            .map(|candidate| candidate.id.clone())
-            .collect::<Vec<_>>();
-        if defaults.len() == 1 {
-            candidates.retain(|candidate| candidate.id == defaults[0]);
         }
     }
     if candidates.len() != 1 {
@@ -85,15 +110,20 @@ pub fn desktop_memory_extraction_model(db_config: &DbAgentConfig) -> &str {
         .unwrap_or(&db_config.model)
 }
 
-pub fn desktop_memory_extraction_provider_config(db_config: &DbAgentConfig) -> ProviderConfig {
-    ProviderConfig {
-        provider_type: provider_type_for_config(db_config),
-        api_key: Some(db_config.api_key.clone()),
-        base_url: db_config.base_url.clone(),
-        org_id: None,
-        timeout_secs: None,
-        streaming: db_config.provider_streaming,
-    }
+/// Retry one failed example per successful turn. Keep synchronous ONNX and
+/// HTTP work off the async executor and prevent a burst of upvotes starting
+/// an unbounded queue of model loads.
+pub(crate) fn schedule_feedback_index(db: Arc<Database>, project_id: Option<String>) {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let Ok(slot) = SLOTS.try_acquire() else {
+        return;
+    };
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        if db.index_feedback_example(project_id.as_deref()).is_err() {
+            warn!("Feedback indexing deferred until a later successful turn");
+        }
+    });
 }
 
 pub async fn run_desktop_agent_post_success_learning(
@@ -102,16 +132,25 @@ pub async fn run_desktop_agent_post_success_learning(
     let DesktopAgentPostSuccessLearningRequest {
         db,
         conversation_id,
+        turn_id,
         db_config,
     } = request;
 
-    let app_cfg = db.load_app_config().unwrap_or_default();
-    if app_cfg.auto_memory_extraction {
+    let Ok(app_cfg) = db.load_app_config() else {
+        warn!("Skipping background learning because permissions could not be loaded");
+        return;
+    };
+    if app_cfg.feedback_learning {
+        if let Ok(conversation) = db.get_conversation(&conversation_id) {
+            schedule_feedback_index(db.clone(), conversation.project_id);
+        }
+    }
+    if app_cfg.auto_memory_extraction && !db.turn_skips_personal_memory(&turn_id).unwrap_or(true) {
         let extraction_route = match resolve_desktop_summarization_provider_config(&db, &db_config)
         {
             Ok(Some((config, _, model))) => Some((config, model)),
             Ok(None) => Some((
-                desktop_memory_extraction_provider_config(&db_config),
+                desktop_provider_config(&db_config),
                 desktop_memory_extraction_model(&db_config).to_string(),
             )),
             Err(error) => {
@@ -126,21 +165,19 @@ pub async fn run_desktop_agent_post_success_learning(
                     match nexa_core::personalization::auto_extract_and_save(
                         &db,
                         &conversation_id,
+                        &turn_id,
+                        &db_config.id,
                         extract_llm.as_ref(),
                         &extract_model,
                         Some(extract_provider_type),
                     )
                     .await
                     {
-                        Ok(n) if n > 0 => {
-                            info!(
-                                "Auto-extracted {n} memories from conversation {conversation_id}"
-                            );
-                        }
-                        Err(error) => {
-                            warn!("Auto memory extraction failed for {conversation_id}: {error}");
-                        }
-                        _ => {}
+                        Ok(report) => info!(
+                            "Automatic user memory extraction {} (saved {}, rejected {})",
+                            report.status, report.saved, report.rejected
+                        ),
+                        Err(_) => warn!("Automatic user memory extraction failed during storage"),
                     }
                 }
                 Err(error) => {

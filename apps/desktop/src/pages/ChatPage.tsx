@@ -832,6 +832,8 @@ export function ChatPage() {
               kind: 'chatSendContext',
               graphContext,
               slashCommand: inputOptions.userArtifacts,
+              ...(!Array.isArray(inputOptions.userArtifacts) && inputOptions.userArtifacts.skipPersonalMemory === true
+                ? { skipPersonalMemory: true } : {}),
               ...(typeof contextContent === 'string' ? { llmContextContent: contextContent } : {}),
             }
           : graphContext

@@ -19,7 +19,118 @@ pub struct HistorySearchPage {
     pub next: Option<[String; 2]>,
 }
 
+const VISIBLE_MESSAGE: &str = "m.role IN ('user','assistant')
+            AND coalesce(m.display_artifact_kind,'') NOT IN ('checkpointContinuation','replayableRuntimeContext','questionResponse')
+            AND (m.display_reasoning_candidate = 0 OR CASE WHEN json_valid(m.tool_calls_json) THEN json_array_length(m.tool_calls_json) ELSE 0 END > 0
+              OR coalesce((SELECT t.display_trace_flags FROM conversation_turns t
+                  WHERE t.conversation_id=m.conversation_id AND t.assistant_message_id=m.id ORDER BY t.created_at DESC,t.id DESC LIMIT 1),
+                  m.display_legacy_trace_flags,0) <> 1)";
+
+fn indexed_history_query(query: &str) -> bool {
+    query.chars().all(|ch| {
+        ch.is_whitespace() || ch.is_alphanumeric() && !crate::lexical::is_unsegmented_script(ch)
+    }) && query.split_whitespace().count() <= 32
+}
+
 impl Database {
+    pub fn search_conversations(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<super::ConversationSearchResult>, CoreError> {
+        self.search_prior_messages(query, limit, None, None, true)
+    }
+
+    /// Resolve scope before ranking. A missing turn anchor excludes the whole
+    /// current chat, so a question cannot become its own historical evidence.
+    pub(crate) fn search_prior_messages(
+        &self,
+        query: &str,
+        limit: usize,
+        current: Option<&str>,
+        turn: Option<&str>,
+        global: bool,
+    ) -> Result<Vec<super::ConversationSearchResult>, CoreError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(vec![]);
+        }
+        if query.chars().count() > 512 {
+            return Err(CoreError::InvalidInput(
+                "Use a short phrase for history search.".into(),
+            ));
+        }
+        let folded = query.to_lowercase();
+        let indexed = indexed_history_query(query);
+        let (join, predicate, rank, terms) = if indexed {
+            (
+                "JOIN fts_messages ON fts_messages.message_id=m.id",
+                "fts_messages MATCH :terms",
+                "bm25(fts_messages)",
+                query
+                    .split_whitespace()
+                    .map(|word| format!("\"{word}\"*"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        } else {
+            // A unicode61 token does not provide substring matching inside a
+            // Han sentence. Only this route uses a scoped literal timeline seek.
+            (
+                "",
+                if query.chars().any(|c| c.is_uppercase() || c.is_lowercase()) {
+                    "instr(nexa_lower(m.content),:terms)>0"
+                } else {
+                    "instr(m.content,:terms)>0"
+                },
+                "0.0",
+                folded.clone(),
+            )
+        };
+        let sql = format!("WITH scope AS (
+            SELECT c.id,c.title,c.project_id FROM conversations c
+            WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+              AND (:global OR EXISTS (SELECT 1 FROM conversations current
+                  WHERE current.id=:current AND current.project_id IS c.project_id)
+                  OR (:current IS NULL AND c.project_id IS NULL))
+            )
+            SELECT s.id,s.title,s.project_id,m.id,m.role,m.created_at,
+              substr(m.content,max(1,instr(nexa_lower(m.content),:needle)-60),:width),{rank} AS relevance
+            FROM scope s JOIN messages m ON m.conversation_id=s.id {join}
+            WHERE {VISIBLE_MESSAGE} AND {predicate}
+              AND (s.id IS NOT :current OR m.sort_order < (
+                SELECT root.sort_order FROM conversation_turns t JOIN messages root ON root.id=t.user_message_id
+                WHERE t.id=:turn AND t.conversation_id=s.id AND root.conversation_id=s.id))
+            ORDER BY relevance,m.created_at DESC,m.rowid DESC LIMIT :limit");
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let needle = if indexed {
+            folded.split_whitespace().next().unwrap_or(&folded)
+        } else {
+            &folded
+        };
+        let rows = stmt.query_map(
+            named_params! {
+                ":current":current, ":turn":turn, ":global":global, ":terms":terms,
+                ":needle":needle, ":width":240.max(needle.chars().count()+100) as i64,
+                ":limit":limit.clamp(1,50) as i64
+            },
+            |row| {
+                Ok(super::ConversationSearchResult {
+                    conversation_id: row.get(0)?,
+                    conversation_title: row.get(1)?,
+                    project_id: row.get(2)?,
+                    message_id: row.get(3)?,
+                    message_role: row.get(4)?,
+                    timestamp: row.get(5)?,
+                    message_preview: row.get(6)?,
+                    relevance_score: -row.get::<_, f64>(7)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// One visible message per conversation. Reuse the existing word index.
     /// unicode61 doesn't segment CJK or index punctuation, so those searches
     /// use literal substrings on visible message bodies.
@@ -36,16 +147,9 @@ impl Database {
                 next: None,
             });
         }
-        let indexed = query.chars().all(|ch| {
-            ch.is_whitespace() || ch.is_alphanumeric() && !crate::lexical::is_unsegmented_script(ch)
-        }) && query.split_whitespace().count() <= 32;
+        let indexed = indexed_history_query(query);
         let folded = query.to_lowercase();
-        let visible = "m.role IN ('user','assistant')
-            AND coalesce(m.display_artifact_kind,'') NOT IN ('checkpointContinuation','replayableRuntimeContext','questionResponse')
-            AND (m.display_reasoning_candidate = 0 OR CASE WHEN json_valid(m.tool_calls_json) THEN json_array_length(m.tool_calls_json) ELSE 0 END > 0
-              OR coalesce((SELECT t.display_trace_flags FROM conversation_turns t
-                  WHERE t.conversation_id=m.conversation_id AND t.assistant_message_id=m.id ORDER BY t.created_at DESC,t.id DESC LIMIT 1),
-                  m.display_legacy_trace_flags,0) <> 1)";
+        let visible = VISIBLE_MESSAGE;
         let (matches, lookup, terms) = if indexed {
             (
                 format!(", hits AS (

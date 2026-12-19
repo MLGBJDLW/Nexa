@@ -438,11 +438,13 @@ pub(crate) fn control_target_binding(
     allow(dead_code)
 )]
 struct ObservedWindow {
+    screen_mapping: Option<ScreenMapping>,
     snapshot: WindowSnapshot,
     image_width: Option<u32>,
     image_height: Option<u32>,
     native_image_width: Option<u32>,
     native_image_height: Option<u32>,
+    detail_region: Option<DetailRegion>,
     screenshot_signature: Option<Vec<u8>>,
     screenshot_guard: Option<ScreenshotGuard>,
     elements: Vec<UiElementSnapshot>,
@@ -452,10 +454,12 @@ impl ObservedWindow {
     fn from_inventory(snapshot: WindowSnapshot) -> Self {
         Self {
             snapshot,
+            screen_mapping: None,
             image_width: None,
             image_height: None,
             native_image_width: None,
             native_image_height: None,
+            detail_region: None,
             screenshot_signature: None,
             screenshot_guard: None,
             elements: Vec::new(),
@@ -465,10 +469,12 @@ impl ObservedWindow {
     fn from_capture(capture: &CapturedWindow) -> Self {
         Self {
             snapshot: capture.snapshot.clone(),
+            screen_mapping: capture.screen.as_ref().map(|s| s.mapping),
             image_width: Some(capture.image_width),
             image_height: Some(capture.image_height),
             native_image_width: Some(capture.native_image_width),
             native_image_height: Some(capture.native_image_height),
+            detail_region: capture.detail.as_ref().map(|(region, _)| *region),
             screenshot_signature: Some(capture.signature.clone()),
             screenshot_guard: Some(capture.guard.clone()),
             elements: capture
@@ -963,10 +969,12 @@ impl ObservationRecord {
             } else {
                 *window = Arc::new(ObservedWindow {
                     snapshot: window.snapshot.clone(),
+                    screen_mapping: None,
                     image_width: window.image_width,
                     image_height: window.image_height,
                     native_image_width: window.native_image_width,
                     native_image_height: window.native_image_height,
+                    detail_region: None,
                     screenshot_signature: window.screenshot_signature.clone(),
                     screenshot_guard: None,
                     elements: Vec::new(),
@@ -1223,6 +1231,78 @@ enum CaptureMode {
 enum DesktopApprovalScope {
     Action,
     WindowSession,
+    WindowScreenSession,
+}
+
+fn screen_notice(scope: Option<DesktopApprovalScope>) -> &'static str {
+    if scope == Some(DesktopApprovalScope::WindowScreenSession) {
+        " Also share the visible desktop across ALL monitors and applications with the model for this observation or post-action check. Input stays restricted to the verified window."
+    } else {
+        ""
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScreenMapping {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    image_width: i32,
+    image_height: i32,
+}
+
+impl ScreenMapping {
+    // Resolve a displayed image sample to one physical pixel. Do not clamp to
+    // the target window. A point on a different surface must be rejected.
+    fn project(self, x: f64, y: f64, target: &WindowSnapshot) -> Result<(i32, i32), CoreError> {
+        let axis = |point: f64, image: i32, origin: i32, size: i32| {
+            if size <= 0 || !(0.0..f64::from(image)).contains(&point) {
+                return None;
+            }
+            origin.checked_add(
+                ((point.floor() + 0.5) * f64::from(size) / f64::from(image)).floor() as i32,
+            )
+        };
+        let point = axis(x, self.image_width, self.x, self.width).zip(axis(
+            y,
+            self.image_height,
+            self.y,
+            self.height,
+        ));
+        point.filter(|&(x,y)| x>=target.x && y>=target.y && x.abs_diff(target.x)<target.width && y.abs_diff(target.y)<target.height)
+            .ok_or_else(|| CoreError::InvalidInput("Desktop point is outside this observed window. Observe the intended target before input.".into()))
+    }
+}
+
+#[derive(Debug)]
+struct ScreenContext {
+    mapping: ScreenMapping,
+    jpeg: Vec<u8>,
+}
+
+async fn shared_screen(scope: Option<DesktopApprovalScope>) -> Option<ScreenContext> {
+    if scope != Some(DesktopApprovalScope::WindowScreenSession) {
+        return None;
+    }
+    #[cfg(all(windows, feature = "desktop-control"))]
+    {
+        // Only final observations are shared, never wait probes, intermediate
+        // movement frames or background polling. A failed supplement must not
+        // invalidate a committed action or cause a second input attempt.
+        blocking(|| {
+            let frame = monitors::capture_desktop().map_err(CoreError::Internal)?;
+            Ok(ScreenContext {
+                mapping: frame.mapping(),
+                jpeg: frame.jpeg,
+            })
+        })
+        .await
+        .ok()
+    }
+    #[cfg(not(all(windows, feature = "desktop-control")))]
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1297,7 +1377,7 @@ pub(crate) fn bind_window_session_approval(
         return Ok(());
     }
     let (Some(conversation), Some(turn)) = (conversation_id, turn_id) else {
-        return if scope == Some("window_session") {
+        return if matches!(scope, Some("window_session" | "window_screen_session")) {
             Err(CoreError::InvalidInput(
                 "Window-session approval requires a conversation and active task".into(),
             ))
@@ -1336,7 +1416,11 @@ pub(crate) fn bind_window_session_approval(
         })
         .unwrap_or(target);
     let identity = serde_json::json!([
-        "window_with_owned_modal_v1",
+        if scope == Some("window_screen_session") {
+            "window_with_screen_v1"
+        } else {
+            "window_with_owned_modal_v1"
+        },
         conversation,
         turn,
         window.id,
@@ -1356,6 +1440,9 @@ pub(crate) fn bind_window_session_approval(
     request.permission_key = permission.permission_key();
     request.target_kind = permission.target_kind;
     request.target_value = permission.target_value;
+    if scope == Some("window_screen_session") {
+        request.append_scope_reason(" Session approval also includes desktop screenshots with all visible apps on subsequent screen-enabled calls.");
+    }
     request.append_scope_reason(&format!(
         " Choosing Allow for session authorizes this tool for window {} and its verified same-process modal dialogs during this task.",
         window.id
@@ -1652,7 +1739,10 @@ fn computer_observe_approval_message(
     args: &ObserveArgs,
     conversation_id: Option<&str>,
 ) -> Result<Option<String>, CoreError> {
-    if args.approval_scope == Some(DesktopApprovalScope::WindowSession) && conversation_id.is_none()
+    if matches!(
+        args.approval_scope,
+        Some(DesktopApprovalScope::WindowSession | DesktopApprovalScope::WindowScreenSession)
+    ) && conversation_id.is_none()
     {
         return Err(CoreError::InvalidInput(
             "Window-session approval requires a conversation".into(),
@@ -1674,10 +1764,10 @@ fn computer_observe_approval_message(
         args.window_id,
     )?;
     Ok(Some(format!(
-        "Allow a screenshot and accessibility text from verified app '{}' window '{}' (window {}) and its open menus to enter the configured model context? Screen content may be sensitive.",
+        "Allow a screenshot and accessibility text from verified app '{}' window '{}' (window {}) and its open menus to enter the configured model context? Screen content may be sensitive.{}",
         approval_label(&observed.snapshot.app_name),
         approval_label(&observed.snapshot.title),
-        observed.snapshot.id,
+        observed.snapshot.id, screen_notice(args.approval_scope),
     )))
 }
 
@@ -1711,10 +1801,10 @@ fn computer_observe_persistent_approval_message(
         args.window_id,
     )?;
     Ok(Some(format!(
-        "Allow a screenshot and accessibility text from verified app '{}' ({}, window {}) and its open menus to enter the configured model context? Screen content may be sensitive.",
+        "Allow a screenshot and accessibility text from verified app '{}' ({}, window {}) and its open menus to enter the configured model context? Screen content may be sensitive.{}",
         approval_label(&observed.snapshot.app_name),
         redacted_approval_text("window title", &observed.snapshot.title),
-        observed.snapshot.id,
+        observed.snapshot.id, screen_notice(args.approval_scope),
     )))
 }
 
@@ -1761,7 +1851,10 @@ fn computer_control_approval_message(
     args: &ControlArgs,
     conversation_id: Option<&str>,
 ) -> Result<String, CoreError> {
-    if args.approval_scope == Some(DesktopApprovalScope::WindowSession) && conversation_id.is_none()
+    if matches!(
+        args.approval_scope,
+        Some(DesktopApprovalScope::WindowSession | DesktopApprovalScope::WindowScreenSession)
+    ) && conversation_id.is_none()
     {
         return Err(CoreError::InvalidInput(
             "Window-session approval requires a conversation".into(),
@@ -1776,6 +1869,9 @@ fn computer_control_approval_message(
     )?;
     validate_observed_targets(args, action, &observed)?;
     let mut details = Vec::new();
+    if let Some(DesktopApprovalScope::WindowScreenSession) = args.approval_scope {
+        details.push(screen_notice(args.approval_scope).to_string());
+    }
     if let Some(element_id) = args.element_id.as_deref() {
         details.push(format!(
             "Target element: {}.",
@@ -1845,6 +1941,9 @@ fn computer_control_persistent_approval_message(
     )?;
     validate_observed_targets(args, action, &observed)?;
     let mut details = Vec::new();
+    if let Some(DesktopApprovalScope::WindowScreenSession) = args.approval_scope {
+        details.push(screen_notice(args.approval_scope).to_string());
+    }
     if let Some(element_id) = args.element_id.as_deref() {
         details.push(format!(
             "Target element: {}.",
@@ -1943,6 +2042,7 @@ impl DetailRegion {
 
 #[derive(Debug)]
 struct CapturedWindow {
+    screen: Option<ScreenContext>,
     detail: Option<(DetailRegion, Vec<u8>)>,
     menu_images: Vec<MenuImage>,
     started_at: Instant,
@@ -2596,13 +2696,19 @@ fn desktop_frame_output(frame: monitors::DesktopFrame) -> ToolOutput {
         "Captured the Windows desktop across {} active monitor(s) in one {} x {} image.",
         frame.monitors, frame.width, frame.height
     );
-    desktop_screenshot_output(
+    let mut output = desktop_screenshot_output(
         display_content,
         frame.width as u32,
         frame.height as u32,
         frame.jpeg,
         Some(frame.monitors as u32),
-    )
+    );
+    let bounds = serde_json::json!(frame.bounds);
+    output.llm_content.push_str(&format!(" Physical screen bounds: {bounds}. This overview is read-only. Obtain a fresh target window observation for input; do not reuse desktop image coordinates."));
+    if let Some(data) = output.data.as_mut() {
+        data["screenBoundsPhysical"] = bounds;
+    }
+    output
 }
 
 #[cfg(all(
@@ -2751,7 +2857,22 @@ fn screenshot_attachments(capture: &CapturedWindow) -> Vec<ToolOutputAttachment>
             data: serde_json::json!({"base64": STANDARD.encode(png)}),
         });
     }
+    if let Some(screen) = &capture.screen {
+        images.push(ToolOutputAttachment {
+            name: "desktop.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            data: serde_json::json!({"base64":STANDARD.encode(&screen.jpeg)}),
+        });
+    }
     images
+}
+
+fn desktop_image(capture: &CapturedWindow) -> Option<serde_json::Value> {
+    capture.screen.as_ref().map(|screen| serde_json::json!({
+        "attachment":"desktop.jpg","image":1+capture.menu_images.len()+usize::from(capture.detail.is_some()),
+        "coordinateSpace":"desktop_pixels","bounds":screen.mapping,
+        "input":"Only inside this same verified window. For another app obtain a new window observation."
+    }))
 }
 
 fn detail_image(capture: &CapturedWindow) -> Option<serde_json::Value> {
@@ -2759,7 +2880,7 @@ fn detail_image(capture: &CapturedWindow) -> Option<serde_json::Value> {
         "attachment":"window-detail.png",
         "nativePixelRegion":region,
         "nativeFrameSize":{"width":capture.native_image_width,"height":capture.native_image_height},
-        "coordinateSpace":"native_window_pixels"
+        "coordinateSpace":"detail_pixels", "width":region.width, "height":region.height
     }))
 }
 
@@ -2839,6 +2960,7 @@ fn capture_data(observation_id: &str, capture: &CapturedWindow) -> serde_json::V
         "semanticHash": semantic_hash,
         "stateFingerprint": state_fingerprint,
         "captureMode": if capture.annotated_png.is_some() { "som" } else { "raw" },
+        "desktopImage": desktop_image(capture),
         "detailImage": detail_image(capture),
         "menuImages": menu_images(capture),
         "elements": capture.elements,
@@ -2864,7 +2986,7 @@ fn capture_failure_result(call_id: &str, window_id: u64, error: CoreError) -> To
         } else {
             "computer_capture_unavailable"
         },
-        format!("Could not observe window {window_id}: {error}"),
+        format!("Could not observe window {window_id}: {error}. For visible screen context across apps, request a separately approved computer_use observe with target.kind=desktop. This read cannot verify input or authorize clicks."),
         serde_json::json!({
             "windowId": window_id,
             "recovery": "Refresh computer_use action=list_windows for the intended app. If its exact window still exists, ensure it is visible and restored, then observe with the fresh inventory token. Do not repeat an input action, switch to another window, or claim verification from this failed capture."
@@ -2876,6 +2998,17 @@ fn capture_failure_result(call_id: &str, window_id: u64, error: CoreError) -> To
 }
 
 fn semantic_observation_for_llm(observation_id: &str, capture: &CapturedWindow) -> String {
+    let mut coordinate_spaces = vec![
+        CAPTURED_IMAGE_COORDINATE_SPACE,
+        "normalized_0_1",
+        "normalized_0_1000",
+    ];
+    if capture.detail.is_some() {
+        coordinate_spaces.push("detail_pixels");
+    }
+    if capture.screen.is_some() {
+        coordinate_spaces.push("desktop_pixels");
+    }
     serde_json::to_string(&serde_json::json!({
         "schemaVersion": 2,
         "observationId": observation_id,
@@ -2890,7 +3023,9 @@ fn semantic_observation_for_llm(observation_id: &str, capture: &CapturedWindow) 
             "width": capture.image_width,
             "height": capture.image_height
         },
-        "coordinateSpaces": [CAPTURED_IMAGE_COORDINATE_SPACE, "normalized_0_1", "normalized_0_1000"],
+        "coordinateSpaces": coordinate_spaces,
+        "screenBoundsPhysical":{"x":capture.snapshot.x,"y":capture.snapshot.y,"width":capture.snapshot.width,"height":capture.snapshot.height},
+        "desktopImage": desktop_image(capture),
         "detailImage": detail_image(capture),
         "menuImages": menu_images(capture),
         "elements": capture.elements,
@@ -2912,6 +3047,8 @@ fn semantic_observation_for_llm(observation_id: &str, capture: &CapturedWindow) 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CoordinateSpace {
     CapturedImagePixels,
+    DetailPixels,
+    DesktopPixels,
     Normalized(u16),
 }
 
@@ -2924,6 +3061,8 @@ impl CoordinateSpace {
             .as_str()
         {
             CAPTURED_IMAGE_COORDINATE_SPACE => Ok(Self::CapturedImagePixels),
+            "detail_pixels" => Ok(Self::DetailPixels),
+            "desktop_pixels" => Ok(Self::DesktopPixels),
             "normalized_0_1" => Ok(Self::Normalized(1)),
             "normalized_0_1000" => Ok(Self::Normalized(1000)),
             other => Err(CoreError::InvalidInput(format!(
@@ -3517,6 +3656,18 @@ fn validate_observed_coordinates(
     let space = CoordinateSpace::parse(args.coordinate_space.as_deref())?;
     for (x, y) in [(args.x, args.y), (args.to_x, args.to_y)] {
         if let (Some(x), Some(y)) = (x, y) {
+            if space == CoordinateSpace::DesktopPixels {
+                observed
+                    .screen_mapping
+                    .ok_or_else(|| {
+                        CoreError::InvalidInput(
+                            "desktop_pixels requires this window's own screen-enabled observation."
+                                .into(),
+                        )
+                    })?
+                    .project(x, y, &observed.snapshot)?;
+                continue;
+            }
             let (width, height) =
                 observed
                     .image_width
@@ -3526,7 +3677,17 @@ fn validate_observed_coordinates(
                             "Coordinates require a captured-window observation".into(),
                         )
                     })?;
-            if space == CoordinateSpace::CapturedImagePixels
+            let (width, height) = if space == CoordinateSpace::DetailPixels {
+                let region = observed.detail_region.ok_or_else(|| {
+                    CoreError::InvalidInput(
+                        "detail_pixels requires the detail image from this observation.".into(),
+                    )
+                })?;
+                (region.width, region.height)
+            } else {
+                (width, height)
+            };
+            if !matches!(space, CoordinateSpace::Normalized(_))
                 && (x >= f64::from(width) || y >= f64::from(height))
             {
                 return Err(CoreError::InvalidInput(
@@ -3856,8 +4017,8 @@ impl Tool for ComputerObserveTool {
                     || action.eq_ignore_ascii_case("wait_for_change")
             })
         .then(|| {
-            "Allow this window's screenshot and accessibility text to enter the configured model context? Screen content may be sensitive."
-                .to_string()
+            let scope = args.get("approval_scope").and_then(|value| serde_json::from_value(value.clone()).ok());
+            format!("Allow this window's screenshot and accessibility text to enter the configured model context? Screen content may be sensitive.{}",screen_notice(scope))
         })
     }
 
@@ -4010,7 +4171,7 @@ impl Tool for ComputerObserveTool {
                     })?;
                     let observed = observed_window(conversation_id, observation_id, window_id)?;
                     let ocr = args.include_visual_text.then(|| db.load_ocr_config());
-                    let (capture, visual_text) = match blocking(move || {
+                    let (mut capture, visual_text) = match blocking(move || {
                         let capture =
                             platform::capture_window(&observed.snapshot, capture_options)?;
                         let hints = ocr.map(|config| {
@@ -4023,6 +4184,7 @@ impl Tool for ComputerObserveTool {
                         Ok(capture) => capture,
                         Err(error) => return Ok(capture_failure_result(call_id, window_id, error)),
                     };
+                    capture.screen = shared_screen(args.approval_scope).await;
                     let fresh_observation_id = remember_capture(conversation_id, &capture)?;
                     let data = capture_data(&fresh_observation_id, &capture);
                     let display_content = format!(
@@ -4088,7 +4250,7 @@ impl Tool for ComputerObserveTool {
                     ));
                     }
                     let (timeout, poll_interval) = window_wait_timing(&args, 3_000)?;
-                    let outcome = match wait_for_window_change(
+                    let mut outcome = match wait_for_window_change(
                         &observed,
                         timeout,
                         poll_interval,
@@ -4104,6 +4266,7 @@ impl Tool for ComputerObserveTool {
                         Ok(outcome) => outcome,
                         Err(error) => return Ok(capture_failure_result(call_id, window_id, error)),
                     };
+                    outcome.capture.screen = shared_screen(args.approval_scope).await;
                     let fresh_observation_id = remember_capture(conversation_id, &outcome.capture)?;
                     let mut data = capture_data(&fresh_observation_id, &outcome.capture);
                     if let Some(object) = data.as_object_mut() {
@@ -4219,8 +4382,11 @@ impl Tool for ComputerControlTool {
             .get("window_id")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
+        let scope = args
+            .get("approval_scope")
+            .and_then(|value| serde_json::from_value(value.clone()).ok());
         Some(format!(
-            "Allow one '{action}' action in observed window {window_id}? The exact app, title, element or coordinate is verified from the conversation-scoped observation before this prompt is shown."
+            "Allow one '{action}' action in observed window {window_id}? The exact app, title, element or coordinate is verified from the conversation-scoped observation before this prompt is shown.{}", screen_notice(scope)
         ))
     }
 
@@ -4337,6 +4503,7 @@ impl Tool for ComputerControlTool {
             )?;
             let conversation_id_owned = conversation_id.map(str::to_string);
             let window_id = args.window_id;
+            let approval_scope = args.approval_scope;
             let consumed_observation_id = args.observation_id.clone();
             let reason_summary = args.reason.as_ref().map(|reason| {
                 serde_json::json!({
@@ -4588,7 +4755,10 @@ impl Tool for ComputerControlTool {
             })
             .await;
             pending_worker.disarm();
-            let outcome = worker_result?;
+            let mut outcome = worker_result?;
+            if let Some(capture) = outcome.capture.as_mut() {
+                capture.screen = shared_screen(approval_scope).await;
+            }
 
             let (fresh_observation_id, capture_data_value, attachments) =
                 if let Some(capture) = outcome.capture.as_ref() {
@@ -4770,6 +4940,8 @@ impl Tool for ComputerControlTool {
 #[cfg(all(target_os = "windows", feature = "desktop-control"))]
 #[path = "computer_use_tool/windows.rs"]
 mod platform;
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(super) use platform::PhysicalPixels;
 
 #[cfg(not(all(target_os = "windows", feature = "desktop-control")))]
 mod platform {

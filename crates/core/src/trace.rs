@@ -65,6 +65,10 @@ pub struct AgentTrace {
     pub error_message: Option<String>,
     /// Which LLM model was used.
     pub model_id: String,
+    /// None means this trace predates skill comparison. An empty list
+    /// identifies an observed turn with no automatically loaded skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded_skill_revisions: Option<Vec<String>>,
     pub steps: Vec<TraceStep>,
 }
 
@@ -151,6 +155,7 @@ impl AgentTrace {
             outcome: TraceOutcome::Success,
             error_message: None,
             model_id: model_id.to_string(),
+            loaded_skill_revisions: None,
             steps: Vec::new(),
         }
     }
