@@ -42,13 +42,22 @@ BEGIN
         AND (source_boundary_sort_order IS NULL OR source_boundary_sort_order >= OLD.sort_order);
 END;
 CREATE TRIGGER invalidate_context_history_edit
-AFTER UPDATE OF content, role, tool_calls_json, tool_call_id, artifacts_json ON messages
+AFTER UPDATE OF content, role, tool_calls_json, tool_call_id ON messages
 WHEN OLD.content IS NOT NEW.content OR OLD.role IS NOT NEW.role
   OR OLD.tool_calls_json IS NOT NEW.tool_calls_json OR OLD.tool_call_id IS NOT NEW.tool_call_id
-  OR (OLD.artifacts_json IS NOT NEW.artifacts_json
-      AND EXISTS (SELECT 1 FROM context_history_windows WHERE conversation_id=OLD.conversation_id) AND
-      COALESCE(CASE WHEN json_valid(OLD.artifacts_json) THEN json_extract(OLD.artifacts_json,'$.llmContextContent') END, OLD.content)
-      IS NOT COALESCE(CASE WHEN json_valid(NEW.artifacts_json) THEN json_extract(NEW.artifacts_json,'$.llmContextContent') END, NEW.content))
+BEGIN
+    DELETE FROM context_history_windows WHERE conversation_id=OLD.conversation_id
+        AND (source_boundary_sort_order IS NULL OR source_boundary_sort_order >= OLD.sort_order);
+END;
+-- Inspect the replay text only when the artifact actually changes.
+CREATE TRIGGER invalidate_context_history_artifact AFTER UPDATE OF artifacts_json ON messages
+WHEN CASE
+    WHEN OLD.artifacts_json IS NEW.artifacts_json THEN 0
+    WHEN NOT EXISTS (SELECT 1 FROM context_history_windows WHERE conversation_id=OLD.conversation_id
+        AND (source_boundary_sort_order IS NULL OR source_boundary_sort_order >= OLD.sort_order)) THEN 0
+    ELSE COALESCE(CASE WHEN json_valid(OLD.artifacts_json) THEN json_extract(OLD.artifacts_json,'$.llmContextContent') END, OLD.content)
+      IS NOT COALESCE(CASE WHEN json_valid(NEW.artifacts_json) THEN json_extract(NEW.artifacts_json,'$.llmContextContent') END, NEW.content)
+END
 BEGIN
     DELETE FROM context_history_windows WHERE conversation_id=OLD.conversation_id
         AND (source_boundary_sort_order IS NULL OR source_boundary_sort_order >= OLD.sort_order);

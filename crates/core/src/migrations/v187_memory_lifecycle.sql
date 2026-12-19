@@ -64,19 +64,21 @@ BEGIN
     DELETE FROM dream_artifacts WHERE kind='project_memory_candidate'
       AND json_extract(origin_key,'$[2]')=OLD.id AND json_extract(origin_key,'$[0]')='conversation';
 END;
-CREATE TRIGGER forget_dream_text_after_edit AFTER UPDATE OF content ON messages
-WHEN OLD.role='user' AND NEW.content IS NOT OLD.content
-BEGIN
-    DELETE FROM dream_artifacts WHERE kind='project_memory_candidate'
-      AND json_extract(origin_key,'$[2]')=OLD.id AND json_extract(origin_key,'$[0]')='conversation'
-      AND status<>'applied';
-END;
 CREATE TRIGGER forget_dream_review_text BEFORE DELETE ON dream_artifacts
 BEGIN
     DELETE FROM dream_run_events WHERE run_id=OLD.run_id AND json_extract(payload_json,'$.artifactId')=OLD.id;
 END;
-DELETE FROM dream_artifacts WHERE kind='project_memory_candidate' AND json_extract(origin_key,'$[0]')='conversation'
+-- Retain legacy decisions, pinned source IDs and undo receipts. Purge the
+-- excerpts, including any text embedded in review events for lost sources.
+UPDATE dream_artifacts SET pinned_origin_key=origin_key, title=kind, summary='',payload_json='{}',evidence_json='[]',
+    status=CASE WHEN status='pending' THEN 'expired' ELSE status END
+WHERE kind='project_memory_candidate' AND json_extract(origin_key,'$[0]')='conversation'
     AND NOT EXISTS(SELECT 1 FROM messages WHERE id=json_extract(dream_artifacts.origin_key,'$[2]'));
+UPDATE dream_run_events SET summary=NULL
+WHERE event_type='artifact' AND json_valid(payload_json)
+    AND json_extract(payload_json,'$.artifactId') IN (
+        SELECT id FROM dream_artifacts WHERE kind='project_memory_candidate' AND summary=''
+    );
 UPDATE dream_artifacts SET pinned_origin_key=origin_key, title=kind, summary='',payload_json='{}',evidence_json='[]'
     WHERE status='rejected' AND kind='project_memory_candidate';
 
@@ -96,7 +98,12 @@ WHEN EXISTS(SELECT 1 FROM forgotten_conversations WHERE id=NEW.conversation_id)
 BEGIN SELECT RAISE(IGNORE); END;
 CREATE TRIGGER forget_conversation_learning BEFORE DELETE ON conversations
 BEGIN
-    INSERT OR IGNORE INTO forgotten_conversations VALUES(OLD.id);
+    -- An unused duplex allocation has never had a producer. Its rollback
+    -- must remain a single-row mutation, with no derived records.
+    INSERT OR IGNORE INTO forgotten_conversations
+        SELECT OLD.id WHERE EXISTS(SELECT 1 FROM messages WHERE conversation_id=OLD.id)
+           OR EXISTS(SELECT 1 FROM agent_traces WHERE conversation_id=OLD.id)
+           OR EXISTS(SELECT 1 FROM agent_scratchpad WHERE conversation_id=OLD.id);
     DELETE FROM agent_scratchpad WHERE conversation_id=OLD.id;
     DELETE FROM agent_traces WHERE conversation_id=OLD.id;
     DELETE FROM agent_evolution_events WHERE conversation_id=OLD.id;

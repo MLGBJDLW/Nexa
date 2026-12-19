@@ -76,15 +76,15 @@ CREATE TABLE IF NOT EXISTS app_config (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TRIGGER stop_learning_insert AFTER INSERT ON app_config WHEN NEW.key='app_config'
-    AND (json_extract(NEW.value,'$.autoMemoryExtraction')=0 OR json_extract(NEW.value,'$.feedbackLearning')=0)
+    AND json_valid(NEW.value) AND (json_extract(NEW.value,'$.autoMemoryExtraction')=0 OR json_extract(NEW.value,'$.feedbackLearning')=0)
 BEGIN
     UPDATE memory_extraction_turns SET outcome='withdrawn', claim_id=NULL, claim_until=NULL
     WHERE outcome='pending' AND json_extract(NEW.value,'$.autoMemoryExtraction')=0;
     DELETE FROM learned_successes WHERE json_extract(NEW.value,'$.feedbackLearning')=0;
 END;
 CREATE TRIGGER stop_learning_update AFTER UPDATE OF value ON app_config WHEN NEW.key='app_config'
-    AND ((json_extract(NEW.value,'$.autoMemoryExtraction')=0 AND COALESCE(json_extract(OLD.value,'$.autoMemoryExtraction'),1)=1)
-      OR (json_extract(NEW.value,'$.feedbackLearning')=0 AND COALESCE(json_extract(OLD.value,'$.feedbackLearning'),1)=1))
+    AND json_valid(NEW.value) AND ((json_extract(NEW.value,'$.autoMemoryExtraction')=0 AND COALESCE(CASE WHEN json_valid(OLD.value) THEN json_extract(OLD.value,'$.autoMemoryExtraction') END,1)=1)
+      OR (json_extract(NEW.value,'$.feedbackLearning')=0 AND COALESCE(CASE WHEN json_valid(OLD.value) THEN json_extract(OLD.value,'$.feedbackLearning') END,1)=1))
 BEGIN
     UPDATE memory_extraction_turns SET outcome='withdrawn', claim_id=NULL, claim_until=NULL
     WHERE outcome='pending' AND json_extract(NEW.value,'$.autoMemoryExtraction')=0;

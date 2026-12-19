@@ -2612,6 +2612,20 @@ impl Database {
              WHERE conversation_id = ?1 AND sort_order > ?2",
             rusqlite::params![&message.conversation_id, anchor_sort_order],
         )?;
+        // Only the edited root can own a prior review. Keep the JSON work
+        // off ordinary assistant and streaming content updates.
+        tx.execute(
+            "DELETE FROM dream_artifacts WHERE kind='project_memory_candidate'
+             AND status<>'applied' AND json_extract(origin_key,'$[0]')='conversation'
+             AND json_extract(origin_key,'$[2]')=?1
+             AND EXISTS (SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2
+                         AND role='user' AND content IS NOT ?3)",
+            rusqlite::params![
+                retry_from_user_message_id,
+                &message.conversation_id,
+                &message.content
+            ],
+        )?;
         tx.execute(
             "UPDATE messages
              SET content = ?3,

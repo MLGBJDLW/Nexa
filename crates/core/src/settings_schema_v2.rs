@@ -3477,12 +3477,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         crate::migrations::run_migrations(&conn).unwrap();
         conn.execute_batch(
-            "CREATE TABLE app_config (
-                 key TEXT PRIMARY KEY NOT NULL,
-                 value TEXT NOT NULL,
-                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-             );
-             INSERT INTO app_config (key, value) VALUES ('app_config', '{invalid');",
+            "INSERT INTO app_config (key, value) VALUES ('app_config', '{invalid');",
         )
         .unwrap();
 
