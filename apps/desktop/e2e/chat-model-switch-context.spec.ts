@@ -45,6 +45,11 @@ test.beforeEach(async ({ page }) => {
         updatedAt: nowIso,
       },
     };
+    if (localStorage.getItem('e2e-runtime-usage') === 'acp') {
+      Object.assign(conversations['conv-model-switch'], {
+        provider: 'hermes', agentConfigId: 'cfg-hermes', model: 'openai-codex:gpt-native',
+      });
+    }
 
     let configs = [
       {
@@ -310,7 +315,10 @@ test.beforeEach(async ({ page }) => {
         case 'get_conversation_usage_snapshot_cmd':
           return {
             ...(localStorage.getItem('e2e-generation-usage') ? { contextBreakdown: { totalTokens: 10000, segments: [], generation: { outputTokens: 140, requestDurationMs: 2000 } } } : {}),
-            ...(localStorage.getItem('e2e-runtime-usage') ? { contextBreakdown: { totalTokens: 10000, segments: [], contextWindow: 200000, runtimeProvider: 'github_copilot', runtimeModel: 'gpt-native' } } : {}),
+            ...(localStorage.getItem('e2e-runtime-usage') ? { contextBreakdown: { totalTokens: 10000, segments: [], contextWindow: 200000,
+              ...(localStorage.getItem('e2e-runtime-usage') === 'acp'
+                ? { runtimeProvider: 'hermes', runtimeModel: 'openai-codex:gpt-native' }
+                : { runtimeProvider: 'github_copilot', runtimeModel: 'gpt-native' }) } } : {}),
             source: 'provider',
             promptTokens: 10000,
             completionTokens: 250,
@@ -1220,9 +1228,16 @@ test('generation TPS resets when the selected model changes', async ({ page }) =
 });
 
 test('context occupancy keeps the recorded runtime after selecting another model', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('e2e-runtime-usage', '1'));
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('e2e-runtime-usage', 'acp'));
   await page.goto('/chat/conv-model-switch');
+  await expect(page.getByTestId('agent-provider-picker-trigger')).toHaveAttribute('title', 'My Hermes');
   await expect(page.getByRole('button', { name: /5% context used/ })).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__catalogCalls ?? [])).toEqual([]);
+  await page.getByTestId('agent-reasoning-picker-trigger').click();
+  await expect(page.getByTestId('agent-model-reasoning-ultra')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__catalogCalls)).toEqual(['hermes']);
+  await page.keyboard.press('Escape');
   await openProviderModels(page, 'cfg-codex');
   await page.getByTestId('agent-model-option-cfg-codex-gpt-native').click();
   await expect(page.getByRole('button', { name: /5% context used/ })).toBeVisible();

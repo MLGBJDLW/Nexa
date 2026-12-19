@@ -21,7 +21,7 @@ import { replaceRunUsage, sameUsageCounters } from './liveUsageAggregate';
 import { useGenerationMetrics } from './useGenerationMetrics';
 import { findProviderPreset } from './providerPresets';
 import { usesDiscoveredReasoning } from './reasoningControls';
-import { loadSubscriptionModels } from './subscriptionModelCatalog';
+import { getSubscriptionCatalogs, loadSubscriptionModels, runtimeCatalogKey } from './subscriptionModelCatalog';
 import { mergeCurrentTurnVisualEvidence, retainMessageVisualEvidence } from './toolVisualEvidence';
 import { useTranslation } from '../i18n';
 import type {
@@ -189,8 +189,12 @@ async function resolveContextWindowForConfig(
   if (!config) return { contextWindow: 0, authority: 'provider_managed' };
   const runtime = findProviderPreset(config)?.runtime;
   if (runtime) {
-    const models = await loadSubscriptionModels(config.provider, false, runtime === 'acp' ? config.id : undefined, config.model).catch(() => []);
-    const capacity = models.find(model => model.id === config.model)?.contextWindow;
+    // Restoring a conversation must never prepare an adapter or create an ACP
+    // session just to draw the meter. Native usage takes priority below.
+    const models = runtime === 'acp'
+      ? getSubscriptionCatalogs()[runtimeCatalogKey(config.provider, config.id)]?.models
+      : await loadSubscriptionModels(config.provider).catch(() => []);
+    const capacity = models?.find(model => model.id === config.model)?.contextWindow;
     return { contextWindow: typeof capacity === 'number' && Number.isSafeInteger(capacity) && capacity > 0 ? capacity : 0, authority: 'provider_managed' };
   }
   const policy = await api.getModelContextPolicy(config.id, config.model).catch(() => null);

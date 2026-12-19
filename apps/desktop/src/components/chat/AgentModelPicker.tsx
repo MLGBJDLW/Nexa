@@ -202,23 +202,20 @@ export function AgentModelPicker({
   useAppCommand({ id: 'chat.model', label: 'settings.defaultModel', keywords: '/model llm provider 模型 供应商', enabled: agentConfigs.length > 0, run: () => { setPendingProvider(null); setPickerStep('models'); setQuery(''); setOpen(true); } });
   const [budgetDraft, setBudgetDraft] = useState('');
   const subscriptionCatalogs = useSyncExternalStore(subscribeSubscriptionCatalogs, getSubscriptionCatalogs);
-  const acpConnection = open && pickerStep !== 'providers' ? activeConfigId : undefined;
-  const subscriptionProviderKey = JSON.stringify(agentConfigs.filter(config => {
-    const runtime = findPresetForConfig(config)?.runtime;
-    return runtime && (runtime !== 'acp' || config.id === acpConnection);
-  })
-    .map(config => findPresetForConfig(config)?.runtime === 'acp'
-      ? { provider: config.provider, agentConfigId: config.id, model: config.id === selectedConfig?.id ? selectedConfig.model : config.model }
-      : { provider: config.provider }));
+  const catalogConfigId = open && pickerStep !== 'providers' ? activeConfigId : undefined;
+  const searchProviders = open && pickerStep === 'providers' && !!query.trim();
   useEffect(() => {
-    // Warm configured runtimes before opening either picker. Reopening only
-    // revalidates expired data; subscribers share the same in-flight request.
-    for (const { provider, agentConfigId, model } of JSON.parse(subscriptionProviderKey) as { provider: string; agentConfigId?: string; model?: string }[]) {
-      // ACP discovery starts a local process. Defer it until the user opens
-      // the picker; never launch every installed agent on app startup.
-      void loadSubscriptionModels(provider, false, agentConfigId, model).catch(() => {});
+    if (!catalogConfigId && !searchProviders) return;
+    // Runtime discovery launches a process. Only global model searches need
+    // unselected subscriptions, and ACP always needs an explicit profile.
+    for (const config of agentConfigs) {
+      if (config.id !== catalogConfigId && !searchProviders) continue;
+      const runtime = findPresetForConfig(config)?.runtime;
+      if (!runtime || (runtime === 'acp' && searchProviders)) continue;
+      const model = config.id === selectedConfig?.id ? selectedConfig.model : config.model;
+      void loadSubscriptionModels(config.provider, false, runtime === 'acp' ? config.id : undefined, model).catch(() => {});
     }
-  }, [subscriptionProviderKey]);
+  }, [agentConfigs, catalogConfigId, searchProviders, selectedConfig?.id, selectedConfig?.model]);
   const subscriptionModels = useMemo(() => Object.fromEntries(Object.entries(subscriptionCatalogs)
     .filter(([, state]) => state.models !== null)
     .map(([catalogKey, state]) => [catalogKey, state.models!.map(model => {
@@ -394,8 +391,14 @@ export function AgentModelPicker({
     : t('settings.defaultModel');
   const selectedTiers = modelServiceTiers(selectedModelRow?.model);
   const selectedTier = selectedConfig?.serviceTier && selectedTiers?.includes(selectedConfig.serviceTier) ? selectedConfig.serviceTier : null;
+  const selectedRuntime = selectedConfig && findPresetForConfig(selectedConfig)?.runtime;
+  // A restored ACP conversation can open its controls on demand without first
+  // navigating through the model list. Keep the anchor while discovery runs.
+  const discoverControls = selectedConfig && selectedRuntime === 'acp'
+    && (!subscriptionCatalogs[runtimeCatalogKey(selectedConfig.provider, selectedConfig.id)]?.models
+      || (open && pickerStep === 'reasoning'));
   const canChangeReasoning = Boolean(selectedConfig && !selectedRetired &&
-    (!findPresetForConfig(selectedConfig)?.runtime || selectedModelRow?.reasoning || selectedTiers?.length));
+    (!selectedRuntime || discoverControls || selectedModelRow?.reasoning || selectedTiers?.length));
   useAppCommand({ id: 'chat.reasoning', label: 'settings.reasoningEffort', keywords: 'reasoning thinking 推理 思考', enabled: canChangeReasoning, run: () => {
     if (!selectedConfig) return;
     setPendingProvider(null);
@@ -1102,7 +1105,7 @@ export function AgentModelPicker({
                             </details>
                           : budgetEditor)}
                       </>
-                    ) : (
+                    ) : !activeCatalog?.loading && !activeCatalog?.error && (
                       <div className="px-2 py-8 text-center text-xs text-text-tertiary">
                         {t('settings.modelSearchNoResults')}
                       </div>
