@@ -1639,12 +1639,23 @@ fn checkpoint_branch_title(source_title: &str, checkpoint_label: &str) -> String
 // Conversation CRUD
 // ---------------------------------------------------------------------------
 
+/// Correlated with the conversation aliased as c. Delegated chats inherit
+/// their owner's archive state without modifying their own restore state.
+pub(crate) const CONVERSATION_IS_ARCHIVED: &str = "
+    (c.archived_at IS NOT NULL OR (c.parent_conversation_id IS NOT NULL AND EXISTS (
+        WITH RECURSIVE parents(id) AS (
+            SELECT c.parent_conversation_id UNION
+            SELECT p.parent_conversation_id FROM conversations p JOIN parents ON p.id=parents.id
+            WHERE p.parent_conversation_id IS NOT NULL)
+        SELECT 1 FROM conversations p JOIN parents ON p.id=parents.id WHERE p.archived_at IS NOT NULL
+    )))";
+
 pub(crate) fn ensure_conversation_writable(
     conn: &rusqlite::Connection,
     id: &str,
 ) -> Result<(), CoreError> {
     let archived: bool = conn.query_row(
-        "SELECT archived_at IS NOT NULL FROM conversations WHERE id=?1",
+        &format!("SELECT {CONVERSATION_IS_ARCHIVED} FROM conversations c WHERE c.id=?1"),
         [id],
         |row| row.get(0),
     )?;
@@ -1840,45 +1851,26 @@ impl Database {
 
     /// Archive a conversation without deleting its messages or related state.
     pub fn archive_conversation(&self, id: &str) -> Result<Conversation, CoreError> {
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE conversations
-             SET archived_at = datetime('now')
-             WHERE id = ?1 AND archived_at IS NULL",
-            rusqlite::params![id],
-        )?;
-        drop(conn);
-        if affected == 0 {
-            let conversation = self.get_conversation(id)?;
-            return Ok(conversation);
-        }
+        self.archive_conversations_batch(&[id.to_owned()])?;
         self.get_conversation(id)
     }
 
     /// Restore an archived conversation to the active conversation list.
     pub fn unarchive_conversation(&self, id: &str) -> Result<Conversation, CoreError> {
         let conn = self.conn();
-        let affected = conn.execute(
+        conn.execute(
             "UPDATE conversations
              SET archived_at = NULL, updated_at = datetime('now')
              WHERE id = ?1 AND archived_at IS NOT NULL",
             rusqlite::params![id],
         )?;
         drop(conn);
-        if affected == 0 {
-            let conversation = self.get_conversation(id)?;
-            return Ok(conversation);
-        }
         self.get_conversation(id)
     }
 
     /// Delete a conversation (messages are CASCADE-deleted).
     pub fn delete_conversation(&self, id: &str) -> Result<(), CoreError> {
-        let conn = self.conn();
-        let affected = conn.execute(
-            "DELETE FROM conversations WHERE id = ?1",
-            rusqlite::params![id],
-        )?;
+        let affected = self.delete_conversations_batch(&[id.to_owned()])?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Conversation {id}")));
         }
@@ -1952,7 +1944,11 @@ impl Database {
         }
         let ids = eligible;
         let mut affected = 0usize;
-        storage_management::ensure_idle(&transaction, &ids)?;
+        storage_management::ensure_idle(
+            &transaction,
+            &ids,
+            storage_management::StorageChange::Delete,
+        )?;
         for chunk in ids.chunks(CONVERSATION_DELETE_BIND_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!("DELETE FROM conversations WHERE id IN ({placeholders})");
@@ -1970,11 +1966,22 @@ impl Database {
     /// Archived conversations remain available for explicit management.
     /// Returns the number of deleted rows.
     pub fn delete_all_conversations(&self) -> Result<usize, CoreError> {
-        let conn = self.conn();
-        let affected = conn.execute(
+        let mut conn = self.conn();
+        let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids = transaction.prepare(
+            "SELECT id FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL",
+        )?.query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        storage_management::ensure_idle(
+            &transaction,
+            &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            storage_management::StorageChange::Delete,
+        )?;
+        let affected = transaction.execute(
             "DELETE FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL",
             [],
         )?;
+        transaction.commit()?;
         Ok(affected)
     }
 
@@ -7023,6 +7030,9 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("launch rejected"));
+        assert!(db.archive_conversation(&conversation.id).is_err());
+        db.finish_agent_task_run(&first.run_id, "failed", None, Some("launch failed"), None)
+            .unwrap();
         db.archive_conversation(&conversation.id).unwrap();
         let archived = db.create_agent_turn_with_route(
             &retried_message,

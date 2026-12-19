@@ -235,6 +235,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const selectConversation = (id: string, hit?: HistoryHit, transferDraft = false) => {
     const previous = draftOwner.current;
     if (id !== previous) {
+      setError('');
       draftOwner.current = id;
       // The first send promotes its draft to a durable ID. Ordinary navigation
       // restores the destination's draft without carrying a file into another chat.
@@ -330,7 +331,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [archivesOpen, setArchivesOpen] = useState(false);
   const [deleteArchivedIds, setDeleteArchivedIds] = useState<string[] | null>(null);
-  const [manageTarget, setManageTarget] = useState<{ item: Conversation; action: "archive" | "delete" } | null>(null);
+  const [manageTarget, setManageTarget] = useState<{ item: Conversation; action: "archive" | "delete"; error?: string } | null>(null);
   const destination = mobile?.notificationTarget;
   const onNotificationHandled = mobile?.onNotificationHandled;
   useEffect(() => {
@@ -951,19 +952,27 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   }
   async function manageConversation() {
     if (!manageTarget || managing) return;
+    const { item, action } = manageTarget;
     listGeneration.current++; archiveGeneration.current++;
-    setManaging(true); setError("");
+    setManaging(true);
+    setManageTarget({ item, action });
     try {
-      const method = manageTarget.action === 'delete' && client.archivedDeletionAvailable
-        ? 'chat.deleteArchived' : `chat.${manageTarget.action}`;
-      const count = await client.rpc<number>(method, { conversationId: manageTarget.item.id });
-      if (count !== 0 && selectedConversation.current === manageTarget.item.id) {
+      const method = action === 'delete' && client.archivedDeletionAvailable
+        ? 'chat.deleteArchived' : `chat.${action}`;
+      const count = await client.rpc<number>(method, { conversationId: item.id });
+      // Archiving is idempotent. A lost first reply can make the retry return
+      // zero even though this chat already left the active list.
+      if ((action === 'archive' || count > 0) && selectedConversation.current === item.id) {
         selectConversation(""); pendingSend.current = null;
         localStorage.removeItem(`nexa.remote.chat.${client.paired.manifest.serverId}`);
       }
-      if (count !== 0 && manageTarget.action === 'delete') discardDeletedDraft(manageTarget.item.id);
-      setManageTarget(null); await list(); if (archivesOpen) await listArchived();
-    } catch (error) { errorText(error); }
+      if (count > 0 && action === 'delete') discardDeletedDraft(item.id);
+      setManageTarget(null);
+      await Promise.all([list(), archivesOpen && listArchived()]).catch(errorText);
+    } catch (error) {
+      setManageTarget(current => current?.item.id === item.id && current.action === action
+        ? { item, action, error: nativeErrorDetail(error) } : current);
+    }
     finally { setManaging(false); }
   }
   async function ensureDuplexConversation(signal: AbortSignal, bind: (id: string) => void) {
@@ -1457,7 +1466,20 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           if (projectView?.selectedId) await projectView.move(item.id, projectView.selectedId);
           return item.id;
         }}/>}
-        <MobileDialog open={!!manageTarget} title={t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')} onClose={() => { if (!managing) setManageTarget(null); }}>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<p>{manageTarget?.item.title || t('remote.newChat')}</p><p className="mobile-section-hint">{t(manageTarget?.action === 'archive' ? 'remote.archiveChatHint' : 'remote.deleteChatHint')}</p><div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setManageTarget(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing} onClick={() => void manageConversation()}>{t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')}</button></div></MobileDialog>
+        <MobileDialog open={!!manageTarget} title={t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')}
+          onClose={() => { if (!managing) setManageTarget(null); }}>
+          {manageTarget?.error && <div role="alert" className="mobile-error">
+            {client.nativeSpeech ? <NativeError detail={manageTarget.error}/> : manageTarget.error}
+          </div>}
+          <p>{manageTarget?.item.title || t('remote.newChat')}</p>
+          <p className="mobile-section-hint">{t(manageTarget?.action === 'archive' ? 'remote.archiveChatHint' : 'remote.deleteChatHint')}</p>
+          <div className="mobile-confirm-actions">
+            <button disabled={managing} onClick={() => setManageTarget(null)}>{t('common.cancel')}</button>
+            <button className="mobile-primary" disabled={managing} onClick={() => void manageConversation()}>
+              {t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')}
+            </button>
+          </div>
+        </MobileDialog>
         <MobileDialog open={deleteArchivedIds !== null} title={t('chat.deleteAll')} onClose={() => { if (!managing) setDeleteArchivedIds(null); }}><p>{t('chat.archivedConversations')}</p><p className="mobile-section-hint">{t('chat.deleteAllConfirmDesc', { count: deleteArchivedIds?.length ?? 0 })}</p>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setDeleteArchivedIds(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing || !deleteArchivedIds?.length} onClick={() => void deleteArchived()}>{t('chat.deleteAll')}</button></div></MobileDialog>
         <MobileDialog open={modelOpen} title={t('remote.model')} onClose={() => setModelOpen(false)}><div className="mobile-model-controls">{providerControls}</div></MobileDialog>
       </> : <>{searchableHistory}{providerControls}</>}

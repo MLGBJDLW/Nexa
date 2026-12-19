@@ -1334,8 +1334,10 @@ pub async fn archive_conversation_cmd(
         return Err("Stop the running agent before archiving this conversation.".to_string());
     }
     state
-        .db
-        .archive_conversation(&id)
+        .db_executor
+        .write(move |db| db.archive_conversation(&id))
+        .await
+        .map(|execution| execution.value)
         .map_err(|e| e.to_string())
 }
 

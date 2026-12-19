@@ -301,9 +301,12 @@ impl Database {
         // Both branches seek by status/recency. A busy history must never
         // push an older pending approval out of the active set. The desktop
         // applies the exact hold durations within the 30 s settings maximum.
+        let archived = crate::conversation::CONVERSATION_IS_ARCHIVED;
         let mut statement = conn.prepare_cached(&format!(
             "{COMPANION_RUN_HEAD}
+             JOIN conversations c ON c.id = r.conversation_id
              WHERE (?1 IS NULL OR t.launch_project_id = ?1)
+               AND NOT {archived}
                AND r.id IN (
                    SELECT id FROM agent_task_runs
                    WHERE status IN ('queued', 'running', 'waiting_approval', 'awaiting_user_input',

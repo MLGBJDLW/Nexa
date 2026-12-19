@@ -61,6 +61,9 @@ export function renderMobileContinuity() {
   const actions: {method:string;params:any}[] = [];
   const listeners = new Set<(event:RemoteEnvelope)=>void>();
   let chats = [{id:'old',title:'Previous work',model:'model'}];
+  const failedRun = params.has('failed-chat')
+    ? { id: 'failed', status: 'failed', errorMessage: 'Previous question failed' } : null;
+  if (failedRun) localStorage.setItem('nexa.remote.chat.mobile-fixture', 'old');
   const projectsFixture = params.has('projects');
   const hostId = params.get('host');
   if (projectsFixture) {
@@ -223,7 +226,7 @@ export function renderMobileContinuity() {
         return {};
       }
       if (method==='chat.stop') { run.status='cancelled';emit('done',{status:'cancelled'});return {}; }
-      if (method==='chat.resume') return {run:params.conversationId==='created'?run:null,events:events.filter(event=>event.eventSeq>(params.afterSequence||0)),hasMore:false,nextSequence:events.length,durableHighWater:events.length};
+      if (method==='chat.resume') return {run:params.conversationId==='created'?run:failedRun,events:events.filter(event=>event.eventSeq>(params.afterSequence||0)),hasMore:false,nextSequence:events.length,durableHighWater:events.length};
       if (method==='chat.read') return {messages,beforeOrder:pagedActivity ? 10 : null};
       if (method==='chat.deleteArchived') {const previous=archived.length;archived=archived.filter(item=>item.id!==params.conversationId);return previous-archived.length;}
       if (method==='chat.archive'||method==='chat.delete') {if(method==='chat.archive') archived.push(...chats.filter(item=>item.id===params.conversationId)); chats=chats.filter(item=>item.id!==params.conversationId);if(method==='chat.delete') archived=archived.filter(item=>item.id!==params.conversationId);return 1;}

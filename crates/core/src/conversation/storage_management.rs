@@ -21,14 +21,32 @@ pub struct ConversationStoragePage {
     pub next: Option<ConversationStorageCursor>,
 }
 
-pub(super) fn ensure_idle(conn: &rusqlite::Connection, ids: &[&str]) -> Result<(), CoreError> {
+#[derive(Clone, Copy)]
+pub(super) enum StorageChange {
+    Archive,
+    Delete,
+}
+
+pub(super) fn ensure_idle(
+    conn: &rusqlite::Connection,
+    ids: &[&str],
+    change: StorageChange,
+) -> Result<(), CoreError> {
+    // A durable question suspends the executor. Archiving must preserve that
+    // barrier, including old questions that can no longer be answered. Only
+    // allow deletion of a suspended question after its owner was archived.
+    let waiting = match change {
+        StorageChange::Archive => "",
+        StorageChange::Delete => "OR (r.status = 'awaiting_user_input' AND NOT s.archived)",
+    };
     for chunk in ids.chunks(CONVERSATION_DELETE_BIND_CHUNK) {
         let placeholders = vec!["?"; chunk.len()].join(",");
-        let sql = format!("WITH RECURSIVE selected(id) AS (
-            SELECT id FROM conversations WHERE id IN ({placeholders}) UNION
-            SELECT c.id FROM conversations c JOIN selected s ON c.parent_conversation_id=s.id)
+        let sql = format!("WITH RECURSIVE selected(id, archived) AS (
+            SELECT id, archived_at IS NOT NULL FROM conversations WHERE id IN ({placeholders}) UNION
+            SELECT c.id, s.archived OR c.archived_at IS NOT NULL
+            FROM conversations c JOIN selected s ON c.parent_conversation_id=s.id)
             SELECT EXISTS(SELECT 1 FROM agent_task_runs r JOIN selected s ON r.conversation_id=s.id
-              WHERE r.status IN ('queued','running','waiting_approval','awaiting_user_input','cancelling'))");
+              WHERE r.status IN ('queued','running','waiting_approval','resuming','cancelling') {waiting})");
         let busy: bool = conn.query_row(&sql, rusqlite::params_from_iter(chunk.iter()), |row| {
             row.get(0)
         })?;
@@ -97,7 +115,7 @@ impl Database {
         }
         let mut conn = self.conn();
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure_idle(&transaction, &ids)?;
+        ensure_idle(&transaction, &ids, StorageChange::Archive)?;
         let mut changed = 0;
         for chunk in ids.chunks(CONVERSATION_DELETE_BIND_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(",");

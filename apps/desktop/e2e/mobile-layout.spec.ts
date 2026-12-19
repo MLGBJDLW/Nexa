@@ -182,7 +182,8 @@ test('phone TTS model changes replace incompatible preset voices and retain priv
 });
 
 test('left swipe offers archive without dismissing the history drawer',async({page})=>{
-  await page.setViewportSize({width:360,height:780});await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat');
+  await page.setViewportSize({width:360,height:780});await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&failed-chat');
+  await expect(page.getByRole('alert')).toContainText('Previous question failed');
   await page.locator('.mobile-app').getByRole('button',{name:'Conversation',exact:true}).click();
   const row=page.locator('.mobile-conversation-row').first();await row.hover();const box=(await row.boundingBox())!;
   await page.mouse.move(box.x+135,box.y+24);await page.mouse.down();await page.mouse.move(box.x+85,box.y+24,{steps:4});
@@ -194,6 +195,7 @@ test('left swipe offers archive without dismissing the history drawer',async({pa
   expect(full.width).toBeGreaterThan(initial.width);expect(full.color).not.toBe(initial.color);expect(full.scale).not.toBe(initial.scale);
   await page.mouse.up();
   await expect(page.getByRole('dialog',{name:'Archive',exact:true})).toBeVisible();
+  await expect(page.getByRole('dialog',{name:'Archive',exact:true}).getByRole('alert')).toHaveCount(0);
   await expect.poll(async () => (await reveal.boundingBox())!.width).toBeCloseTo(box.width, 0);
   // Capture rendered frames so an instant unmount cannot pass as a transition.
   const collapse = row.evaluate(element => new Promise<boolean>(resolve => {
@@ -212,6 +214,8 @@ test('left swipe offers archive without dismissing the history drawer',async({pa
   await expect(page.getByRole('dialog',{name:'Conversation',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Archive: Previous work',exact:true})).toHaveCount(0);
   expect(await collapse).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('Previous question failed')).toHaveCount(0);
 });
 
 

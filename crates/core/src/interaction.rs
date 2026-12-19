@@ -520,6 +520,7 @@ pub(crate) fn consume_interaction_response_in_transaction(
             "Interaction response belongs to a different conversation".to_string(),
         ));
     }
+    crate::conversation::ensure_conversation_writable(tx, &request.conversation_id)?;
     if !bool::from(
         request
             .resume_token
@@ -692,6 +693,7 @@ impl Database {
             )
             .optional()?
             .ok_or_else(|| CoreError::NotFound(format!("Interaction request {interaction_id}")))?;
+        crate::conversation::ensure_conversation_writable(&tx, &conversation_id)?;
         if !InteractionStatus::from_db(&request_status)?.is_active()
             || run_status != "awaiting_user_input"
         {
@@ -811,6 +813,9 @@ impl Database {
                 "Interaction response belongs to a different conversation".to_string(),
             ));
         }
+        // A phone can prepare an answer before another client archives the
+        // chat. Recheck under the same writer lock as the possible relaunch.
+        crate::conversation::ensure_conversation_writable(&tx, &request.conversation_id)?;
         if !bool::from(
             request
                 .resume_token
@@ -1323,10 +1328,14 @@ impl Database {
         let status_filter = if include_terminal {
             String::new()
         } else {
-            " AND EXISTS (
+            let archived = crate::conversation::CONVERSATION_IS_ARCHIVED;
+            format!(
+                " AND EXISTS (
                 SELECT 1 FROM agent_task_runs owner_run
+                JOIN conversations c ON c.id = owner_run.conversation_id
                 WHERE owner_run.id = interaction_requests.run_id
                   AND owner_run.status NOT IN ('completed', 'failed', 'cancelled', 'timed_out')
+                  AND NOT {archived}
               ) AND (
                 status IN ('pending', 'presented', 'partially_answered')
                 OR (
@@ -1365,7 +1374,7 @@ impl Database {
                   )
                 )
               )"
-            .to_string()
+            )
         };
         let (sql, params): (String, Vec<String>) = match conversation_id {
             Some(conversation_id) => (
@@ -2335,6 +2344,8 @@ mod tests {
     #[test]
     fn suspended_interaction_resumes_the_original_turn_exactly_once() {
         let fixture = fixture();
+        let ids = std::slice::from_ref(&fixture.conversation_id);
+        assert!(fixture.db.archive_conversations_batch(ids).is_err());
         let original_run = fixture
             .db
             .get_agent_task_run_by_turn(&fixture.turn_id)
@@ -2389,6 +2400,38 @@ mod tests {
         assert_eq!(
             response_message.artifacts.as_ref().unwrap()["requestCallId"],
             "call-resume"
+        );
+        // A failed phone submission used to strand the chat in the active
+        // drawer forever. A suspended question must survive archive + restore,
+        // including an answer prepared just before the archive committed.
+        assert_eq!(fixture.db.archive_conversations_batch(ids).unwrap(), 1);
+        assert!(fixture
+            .db
+            .list_interaction_requests(None, false)
+            .unwrap()
+            .is_empty());
+        assert!(fixture.db.prepare_phone_answer(&input).is_err());
+        assert!(fixture
+            .db
+            .resume_agent_turn_with_interaction_response(
+                &response_message,
+                Some("openai"),
+                Some("gpt-5"),
+                &input.interaction_id,
+                &input,
+            )
+            .is_err());
+        fixture
+            .db
+            .unarchive_conversation(&fixture.conversation_id)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .db
+                .list_interaction_requests(None, false)
+                .unwrap()
+                .len(),
+            1
         );
         let launch = fixture
             .db
