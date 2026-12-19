@@ -500,8 +500,8 @@ for (const [id, deadline] of [
   ['nace-ai/drex-max', '2026-12-19'], ['nace-ai/drex-max-finance', '2026-12-19'],
 ]) {
   const model = openRouterDecision.models.find(model => model.id === id);
-  assert.equal(model.status, deadline === '2026-12-15' ? 'removed' : 'deprecated');
-  if (model.status === 'removed') assert.equal(model.recommended, false);
+  assert.equal(model.status, 'removed');
+  assert.equal(model.recommended, false);
   assert.equal(model.deprecationDate, deadline);
   assert.equal(model.replacementModelId, undefined);
   assert.equal(orText(id), undefined);
