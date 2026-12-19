@@ -179,7 +179,13 @@ pub struct AgentRunStartupRecovery {
 #[derive(Debug)]
 struct StartupRecoveryPlan {
     recovery: AgentRunStartupRecovery,
-    interrupted: Vec<InterruptedRun>,
+    interrupted: Vec<(InterruptedRun, Interruption)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Interruption {
+    Restart,
+    QuestionUnavailable,
 }
 
 #[derive(Debug, Clone)]
@@ -342,11 +348,11 @@ impl AgentRunEventOutboxes {
             .value;
         let mut recovery = plan.recovery;
 
-        for interrupted in plan.interrupted {
+        for (interrupted, reason) in plan.interrupted {
             let outbox = self
                 .open(&interrupted.conversation_id, &interrupted.run_id)
                 .await?;
-            if checkpoint_chat {
+            if checkpoint_chat && reason == Interruption::Restart {
                 let run_id = interrupted.run_id.clone();
                 let can_checkpoint = self.inner.database.read(move |db| {
                     let run = db.get_agent_task_run(&run_id)?;
@@ -372,8 +378,8 @@ impl AgentRunEventOutboxes {
                     continue;
                 }
             }
-            let submitted = match outbox
-                .submit_wait(AgentRunEvent::terminal_status(
+            let terminal = match reason {
+                Interruption::Restart => AgentRunEvent::terminal_status(
                     &interrupted.run_id,
                     Some(&interrupted.turn_id),
                     0,
@@ -382,9 +388,17 @@ impl AgentRunEventOutboxes {
                     Some(&serde_json::json!({
                         "reason": "app_restart_interrupted",
                     })),
-                ))
-                .await
-            {
+                ),
+                Interruption::QuestionUnavailable => AgentRunEvent::terminal_error(
+                    &interrupted.run_id,
+                    Some(&interrupted.turn_id),
+                    0,
+                    "The previous question failed or expired. Send a new message to continue.",
+                    "failed",
+                    Some(&serde_json::json!({"reason": "question_unavailable"})),
+                ),
+            };
+            let submitted = match outbox.submit_wait(terminal).await {
                 Ok(()) => true,
                 Err(AgentRunEventSubmitError::AlreadyClosed) => false,
                 Err(error) => {
@@ -407,7 +421,10 @@ impl AgentRunEventOutboxes {
                 .write_control(move |database| converge_terminal_projection(database, &run_id))
                 .await?;
             if submitted {
-                recovery.cancelled_runs += 1;
+                match reason {
+                    Interruption::Restart => recovery.cancelled_runs += 1,
+                    Interruption::QuestionUnavailable => recovery.repaired_terminals += 1,
+                }
             }
         }
 
@@ -417,17 +434,17 @@ impl AgentRunEventOutboxes {
 
 fn build_startup_recovery_plan(database: &Database) -> Result<StartupRecoveryPlan, CoreError> {
     let mut connection = database.conn();
+    crate::interaction::expire_due_requests(&mut connection)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let candidates = {
         let mut statement = transaction.prepare(
             "SELECT task.conversation_id, task.turn_id, task.id, task.status, turn.status
              FROM agent_task_runs task
              JOIN conversation_turns turn ON turn.id = task.turn_id
-             WHERE task.status IN ('queued', 'running', 'waiting_approval', 'cancelling')
+             WHERE task.status IN ('queued', 'running', 'waiting_approval', 'cancelling', 'awaiting_user_input')
                 OR (task.status = 'paused' AND turn.status <> 'paused')
-                OR (task.status = 'awaiting_user_input' AND turn.status <> 'awaiting_user_input')
                 OR (
-                     task.status IN ('paused', 'awaiting_user_input')
+                     task.status = 'paused'
                      AND EXISTS (
                        SELECT 1 FROM agent_run_events terminal
                        WHERE terminal.run_id = task.id
@@ -452,6 +469,7 @@ fn build_startup_recovery_plan(database: &Database) -> Result<StartupRecoveryPla
                         run_id: row.get(2)?,
                     },
                     row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -460,7 +478,7 @@ fn build_startup_recovery_plan(database: &Database) -> Result<StartupRecoveryPla
 
     let mut recovery = AgentRunStartupRecovery::default();
     let mut interrupted = Vec::new();
-    for (candidate, task_status) in candidates {
+    for (candidate, task_status, turn_status) in candidates {
         if let Some(terminal) = first_true_terminal(&transaction, &candidate.run_id)? {
             if materialize_terminal_boundary(&transaction, &candidate, &terminal)? {
                 recovery.repaired_terminals += 1;
@@ -482,6 +500,15 @@ fn build_startup_recovery_plan(database: &Database) -> Result<StartupRecoveryPla
             continue;
         }
 
+        if task_status == "awaiting_user_input" {
+            if question_unavailable(&transaction, &candidate)? {
+                interrupted.push((candidate, Interruption::QuestionUnavailable));
+                continue;
+            }
+            if turn_status == "awaiting_user_input" {
+                continue;
+            }
+        }
         if let Some(suspension) = latest_resumable_boundary(&transaction, &candidate.run_id)? {
             // Older stop flows durably marked the task as cancelling before
             // they had a canonical Run Event for that intent. Never let an
@@ -507,13 +534,19 @@ fn build_startup_recovery_plan(database: &Database) -> Result<StartupRecoveryPla
                     |row| row.get(0),
                 )?;
             if !resumption_invalidated {
+                if suspension.phase == "awaiting_user_input"
+                    && question_unavailable(&transaction, &candidate)?
+                {
+                    interrupted.push((candidate, Interruption::QuestionUnavailable));
+                    continue;
+                }
                 materialize_suspension_boundary(&transaction, &candidate, &suspension)?;
                 recovery.restored_suspensions += 1;
                 continue;
             }
         }
 
-        interrupted.push(candidate);
+        interrupted.push((candidate, Interruption::Restart));
     }
 
     transaction.commit()?;
@@ -521,6 +554,26 @@ fn build_startup_recovery_plan(database: &Database) -> Result<StartupRecoveryPla
         recovery,
         interrupted,
     })
+}
+
+// Older phones could persist the suspension and lose its last question.
+// A submitted or acknowledged response can still be the durable retry owner,
+// so only an explicitly failed/expired set with no viable sibling is terminal.
+fn question_unavailable(
+    connection: &rusqlite::Connection,
+    run: &InterruptedRun,
+) -> Result<bool, CoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM interaction_requests
+            WHERE conversation_id=?1 AND turn_id=?2 AND run_id=?3
+            GROUP BY run_id
+            HAVING MAX(status IN ('failed','expired'))
+               AND MIN(status IN ('failed','expired','cancelled','superseded'))
+        )",
+        rusqlite::params![run.conversation_id, run.turn_id, run.run_id],
+        |row| row.get(0),
+    )?)
 }
 
 fn first_true_terminal(

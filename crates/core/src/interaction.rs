@@ -477,7 +477,25 @@ fn request_from_row(row: &Row<'_>) -> rusqlite::Result<InteractionRequest> {
     })
 }
 
+pub(crate) fn expiration_cutoff(conn: &rusqlite::Connection) -> Result<Option<String>, CoreError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT datetime('now') WHERE EXISTS (
+            SELECT 1 FROM interaction_requests
+            WHERE status IN ('pending', 'presented', 'partially_answered')
+              AND expires_at IS NOT NULL AND datetime(expires_at) <= datetime('now')
+        )",
+        )?
+        .query_row([], |row| row.get(0))
+        .optional()?)
+}
+
 pub(crate) fn expire_due_requests(conn: &mut rusqlite::Connection) -> Result<(), CoreError> {
+    let Some(cutoff) = expiration_cutoff(conn)? else {
+        return Ok(());
+    };
+    // Use one cutoff for both the lifecycle events and the transition. A
+    // deadline crossing between statements must not create an unlogged expiry.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "INSERT INTO interaction_events (interaction_id, from_status, to_status, reason)
@@ -485,16 +503,16 @@ pub(crate) fn expire_due_requests(conn: &mut rusqlite::Connection) -> Result<(),
          FROM interaction_requests
          WHERE status IN ('pending', 'presented', 'partially_answered')
            AND expires_at IS NOT NULL
-           AND datetime(expires_at) <= datetime('now')",
-        [],
+           AND datetime(expires_at) <= ?1",
+        [&cutoff],
     )?;
     tx.execute(
         "UPDATE interaction_requests
          SET status = 'expired', updated_at = datetime('now')
          WHERE status IN ('pending', 'presented', 'partially_answered')
            AND expires_at IS NOT NULL
-           AND datetime(expires_at) <= datetime('now')",
-        [],
+           AND datetime(expires_at) <= ?1",
+        [&cutoff],
     )?;
     tx.commit()?;
     Ok(())
@@ -1325,17 +1343,45 @@ impl Database {
     ) -> Result<Vec<InteractionRequest>, CoreError> {
         let mut conn = self.conn();
         expire_due_requests(&mut conn)?;
+        Self::interaction_queue(&conn, conversation_id, include_terminal, false)
+    }
+
+    pub(crate) fn phone_interaction_queue(
+        conn: &rusqlite::Connection,
+        conversation_id: Option<&str>,
+    ) -> Result<Vec<InteractionRequest>, CoreError> {
+        if let Some(id) = conversation_id {
+            crate::conversation::require_conversation_scope(conn, id, true)?;
+        }
+        Self::interaction_queue(conn, conversation_id, false, true)
+    }
+
+    fn interaction_queue(
+        conn: &rusqlite::Connection,
+        conversation_id: Option<&str>,
+        include_terminal: bool,
+        phone: bool,
+    ) -> Result<Vec<InteractionRequest>, CoreError> {
         let status_filter = if include_terminal {
             String::new()
         } else {
-            let archived = crate::conversation::CONVERSATION_IS_ARCHIVED;
+            // Match prepare_phone_answer: phones can only act on the latest
+            // run of a visible root chat, including in an unscoped inbox.
+            let visible = if phone {
+                "c.parent_conversation_id IS NULL AND c.archived_at IS NULL
+                 AND owner_run.id = (SELECT id FROM agent_task_runs WHERE conversation_id=c.id
+                    ORDER BY created_at DESC, rowid DESC LIMIT 1)"
+                    .to_owned()
+            } else {
+                format!("NOT {}", crate::conversation::CONVERSATION_IS_ARCHIVED)
+            };
             format!(
                 " AND EXISTS (
                 SELECT 1 FROM agent_task_runs owner_run
                 JOIN conversations c ON c.id = owner_run.conversation_id
                 WHERE owner_run.id = interaction_requests.run_id
                   AND owner_run.status NOT IN ('completed', 'failed', 'cancelled', 'timed_out')
-                  AND NOT {archived}
+                  AND {visible}
               ) AND (
                 status IN ('pending', 'presented', 'partially_answered')
                 OR (
@@ -1394,7 +1440,7 @@ impl Database {
                 Vec::new(),
             ),
         };
-        let mut statement = conn.prepare(&sql)?;
+        let mut statement = conn.prepare_cached(&sql)?;
         let rows =
             statement.query_map(rusqlite::params_from_iter(params.iter()), request_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -2527,6 +2573,77 @@ mod tests {
                 .status,
             InteractionStatus::Cancelled
         );
+    }
+
+    #[tokio::test]
+    async fn restart_repairs_a_stranded_question_only_after_the_last_viable_answer_is_gone() {
+        use crate::run_event_outbox::{AgentRunEventDelivery, AgentRunEventOutboxes};
+        struct Delivery;
+        impl AgentRunEventDelivery for Delivery {
+            fn deliver_run_event(&self, _: &str, _: &crate::agent_run::AgentRunEvent) {}
+            fn deliver_task_run_snapshot(&self, _: &str, _: crate::conversation::AgentTaskRun) {}
+        }
+        let fixture = fixture();
+        let db = &fixture.db;
+        let executor = crate::db_executor::DatabaseExecutor::new(db.clone(), 8).unwrap();
+        let outboxes = AgentRunEventOutboxes::new(executor, std::sync::Arc::new(Delivery));
+        let first = db
+            .create_interaction_request(&request_input(&fixture, "failed"))
+            .unwrap()
+            .request;
+        let second = db
+            .create_interaction_request(&request_input(&fixture, "viable"))
+            .unwrap()
+            .request;
+        db.suspend_agent_turn_for_interaction(&first.interaction_id)
+            .unwrap();
+        db.fail_interaction(&first.interaction_id).unwrap();
+        let run = db
+            .get_agent_task_run_by_turn(&fixture.turn_id)
+            .unwrap()
+            .unwrap();
+        outboxes
+            .recover_after_restart_with_checkpoints()
+            .await
+            .unwrap();
+        assert_eq!(
+            db.get_agent_task_run(&run.id).unwrap().status,
+            "awaiting_user_input"
+        );
+        db.conn()
+            .execute(
+                "UPDATE interaction_requests SET expires_at='2000-01-01T00:00:00Z' WHERE id=?1",
+                [&second.interaction_id],
+            )
+            .unwrap();
+        db.archive_conversation(&fixture.conversation_id).unwrap();
+        outboxes
+            .recover_after_restart_with_checkpoints()
+            .await
+            .unwrap();
+        assert_eq!(db.get_agent_task_run(&run.id).unwrap().status, "failed");
+        assert_eq!(
+            db.get_conversation_turn(&fixture.turn_id).unwrap().status,
+            "error"
+        );
+        assert!(db
+            .get_conversation(&fixture.conversation_id)
+            .unwrap()
+            .archived_at
+            .is_some());
+        outboxes
+            .recover_after_restart_with_checkpoints()
+            .await
+            .unwrap();
+        assert_eq!(
+            db.list_agent_run_events(&run.id)
+                .unwrap()
+                .iter()
+                .filter(|event| event.closes_run())
+                .count(),
+            1
+        );
+        assert!(db.list_task_resume_checkpoints(&run.id).unwrap().is_empty());
     }
 
     #[test]

@@ -178,6 +178,22 @@ async fn mobile_sync_connections(
     connections::synchronize(&app, &host_id).await
 }
 
+// Keep message/image projection and SQLite waits on the existing bounded
+// database lanes. A large history read must not occupy a phone agent worker.
+async fn chat_read(
+    state: &LocalRuntime,
+    read: impl FnOnce(&nexa_core::db::Database) -> Result<Value, nexa_core::error::CoreError>
+        + Send
+        + 'static,
+) -> Result<Value, String> {
+    state
+        .db_executor
+        .read(read)
+        .await
+        .map(|result| result.value)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn mobile_local(
     app: AppHandle,
@@ -326,10 +342,18 @@ async fn mobile_local(
             state.arm_schedule(&app).await;
             result
         }
-        "list" => state
-            .db
-            .remote_conversations(input["before"].as_str())
-            .map_err(|e| e.to_string()),
+        "list" | "archived" => {
+            let archived = action == "archived";
+            let before = input["before"].as_str().map(str::to_owned);
+            chat_read(state, move |db| {
+                if archived {
+                    db.remote_archived_conversations(before.as_deref())
+                } else {
+                    db.remote_conversations(before.as_deref())
+                }
+            })
+            .await
+        }
         "refineDraft" => {
             let mut config = connections::get(&app, Some(&string("connectionId")?)).await?;
             if let Some(selection) = serde_json::from_value::<
@@ -353,23 +377,13 @@ async fn mobile_local(
         }
         "fleet" => {
             let id = string("conversationId")?;
-            state
-                .db_executor
-                .read(move |db| db.remote_fleet(&id, true))
-                .await
-                .map(|result| result.value)
-                .map_err(|e| e.to_string())
+            chat_read(state, move |db| db.remote_fleet(&id, true)).await
         }
         "tasks" => {
             let today = input["scheduledToday"].as_bool().unwrap_or(false);
             let before =
                 serde_json::from_value(input["before"].clone()).map_err(|e| e.to_string())?;
-            state
-                .db_executor
-                .read(move |db| db.remote_task_page(before, today))
-                .await
-                .map(|result| result.value)
-                .map_err(|e| e.to_string())
+            chat_read(state, move |db| db.remote_task_page(before, today)).await
         }
         "search" => {
             let query = string("query")?;
@@ -383,100 +397,74 @@ async fn mobile_local(
                 .map(|read| json!(read.value))
                 .map_err(|e| e.to_string())
         }
-        "archived" => state
-            .db
-            .remote_archived_conversations(input["before"].as_str())
-            .map_err(|e| e.to_string()),
-        "restore" => {
+        "messages" => {
             let id = string("conversationId")?;
-            state
-                .db
-                .require_remote_conversation(&id)
-                .map_err(|e| e.to_string())?;
-            state
-                .db
-                .unarchive_conversation(&id)
-                .map_err(|e| e.to_string())?;
-            state.arm_schedule(&app).await;
-            Ok(Value::Null)
+            let before = input["beforeOrder"].as_i64();
+            chat_read(state, move |db| db.remote_messages(&id, before)).await
         }
-        "messages" => state
-            .db
-            .remote_messages(&string("conversationId")?, input["beforeOrder"].as_i64())
-            .map_err(|e| e.to_string()),
-        "attachment" => state
-            .db
-            .remote_message_attachment(
-                &string("conversationId")?,
-                &string("messageId")?,
-                input["index"]
-                    .as_u64()
-                    .and_then(|value| u32::try_from(value).ok())
-                    .ok_or("Invalid attachment index.")?,
-            )
-            .map_err(|error| error.to_string()),
-        "thinking" => state
-            .db
-            .remote_message_thinking(
-                &string("conversationId")?,
-                &string("messageId")?,
-                input["offset"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .try_into()
-                    .map_err(|_| "Invalid message offset.")?,
-            )
-            .map_err(|e| e.to_string()),
-        "message" => state
-            .db
-            .remote_message_text(
-                &string("conversationId")?,
-                &string("messageId")?,
-                input["offset"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .try_into()
-                    .map_err(|_| "Invalid message offset.")?,
-            )
-            .map_err(|e| e.to_string()),
+        "attachment" => {
+            let id = string("conversationId")?;
+            let message_id = string("messageId")?;
+            let index = input["index"]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or("Invalid attachment index.")?;
+            chat_read(state, move |db| {
+                db.remote_message_attachment(&id, &message_id, index)
+            })
+            .await
+        }
+        "thinking" | "message" => {
+            let id = string("conversationId")?;
+            let message_id = string("messageId")?;
+            let offset = input["offset"]
+                .as_u64()
+                .unwrap_or(0)
+                .try_into()
+                .map_err(|_| "Invalid message offset.")?;
+            let thinking = action == "thinking";
+            chat_read(state, move |db| {
+                if thinking {
+                    db.remote_message_thinking(&id, &message_id, offset)
+                } else {
+                    db.remote_message_text(&id, &message_id, offset)
+                }
+            })
+            .await
+        }
         "currentRun" => {
-            let page = state
-                .db
-                .remote_run_page(&string("conversationId")?, None, 0, None)
-                .map_err(|e| e.to_string())?;
-            let run = &page["run"];
-            let checkpoint = if run["status"] == "paused" {
-                state
-                    .db
-                    .latest_task_resume_checkpoint(run["id"].as_str().ok_or("Missing paused run.")?)
-                    .map_err(|e| e.to_string())?
-            } else {
-                None
-            };
-            Ok(
-                json!({"run":run,"checkpoint":checkpoint.map(|checkpoint|json!({"id":checkpoint.id}))}),
-            )
+            let id = string("conversationId")?;
+            chat_read(state, move |db| db.remote_current_run(&id)).await
         }
         "approvals" => state.approvals(&string("conversationId")?).await,
-        "deleteArchived" => state
-            .db
-            .delete_archived_conversations_batch(&[string("conversationId")?])
-            .map(|count| json!(count))
-            .map_err(|e| e.to_string()),
-        "archive" | "delete" => {
-            let ids = [string("conversationId")?];
-            state
-                .db
-                .require_remote_conversation(&ids[0])
+        "archive" | "restore" | "delete" | "deleteArchived" => {
+            let id = string("conversationId")?;
+            let operation = action.clone();
+            let result = state
+                .db_executor
+                .write(move |db| {
+                    // Archived deletion already fences parent ownership, restore
+                    // races and idempotent retries inside its transaction.
+                    if operation != "deleteArchived" {
+                        db.require_remote_conversation(&id)?;
+                    }
+                    let ids = std::slice::from_ref(&id);
+                    match operation.as_str() {
+                        "archive" => db.archive_conversations_batch(ids).map(|n| json!(n)),
+                        "restore" => db.unarchive_conversation(&id).map(|_| Value::Null),
+                        "deleteArchived" => db
+                            .delete_archived_conversations_batch(ids)
+                            .map(|n| json!(n)),
+                        "delete" => db.delete_conversations_batch(ids).map(|n| json!(n)),
+                        _ => unreachable!(),
+                    }
+                })
+                .await
                 .map_err(|e| e.to_string())?;
-            let result = if action == "archive" {
-                state.db.archive_conversations_batch(&ids)
-            } else {
-                state.db.delete_conversations_batch(&ids)
-            };
-            let count = result.map_err(|e| e.to_string())?;
-            state.arm_schedule(&app).await;
-            Ok(json!(count))
+            if action != "deleteArchived" {
+                state.arm_schedule(&app).await;
+            }
+            Ok(result.value)
         }
         "discardEmpty" => state
             .db
@@ -533,15 +521,16 @@ async fn mobile_local(
                 .await?;
             Ok(Value::Null)
         }
-        "events" => state
-            .db
-            .remote_run_page(
-                &string("conversationId")?,
-                input["runId"].as_str(),
-                input["afterSequence"].as_u64().unwrap_or(0),
-                input["durableHighWater"].as_u64(),
-            )
-            .map_err(|e| e.to_string()),
+        "events" => {
+            let id = string("conversationId")?;
+            let run = input["runId"].as_str().map(str::to_owned);
+            let after = input["afterSequence"].as_u64().unwrap_or(0);
+            let high_water = input["durableHighWater"].as_u64();
+            chat_read(state, move |db| {
+                db.remote_run_page(&id, run.as_deref(), after, high_water)
+            })
+            .await
+        }
         "interactions" => state
             .db_executor
             .remote_pending_interactions(input["conversationId"].as_str().map(str::to_owned))
