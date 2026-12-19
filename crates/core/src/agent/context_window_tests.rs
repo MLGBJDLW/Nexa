@@ -1007,7 +1007,39 @@ async fn history_compaction_publishes_its_current_budget_before_the_first_reques
         Message::text(Role::User, "Latest request"),
         Message::text(Role::Assistant, "Latest answer"),
     ];
-    let db = Database::open_memory().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("summary.db");
+    let db = Database::new(&path).unwrap();
+    let conversation = db
+        .create_conversation(&crate::conversation::CreateConversationInput {
+            provider: "open_ai".into(),
+            model: "gpt-4o".into(),
+            system_prompt: None,
+            collection_context: None,
+            project_id: None,
+            persona_id: None,
+        })
+        .unwrap();
+    let append = |db: &Database, index: usize, msg: &Message| {
+        db.add_message(&crate::conversation::ConversationMessage {
+            id: format!("entry-{index}"),
+            conversation_id: conversation.id.clone(),
+            role: msg.role.clone(),
+            content: msg.text_content(),
+            tool_call_id: None,
+            tool_calls: vec![],
+            artifacts: None,
+            token_count: 0,
+            created_at: String::new(),
+            sort_order: index as i64,
+            thinking: None,
+            image_attachments: None,
+        })
+        .unwrap();
+    };
+    for (index, msg) in history.iter().enumerate() {
+        append(&db, index, msg);
+    }
     let (tx, mut rx) = mpsc::channel(8);
     let (reduced, _) = executor
         .summarize_if_needed(
@@ -1017,7 +1049,7 @@ async fn history_compaction_publishes_its_current_budget_before_the_first_reques
             &tx,
             context_compaction::CompactionRunContext {
                 db: &db,
-                conversation_id: None,
+                conversation_id: Some(&conversation.id),
                 turn_id: None,
                 active_request: None,
             },
@@ -1050,6 +1082,60 @@ async fn history_compaction_publishes_its_current_budget_before_the_first_reques
     let budget = breakdown.budget.unwrap();
     assert_eq!(budget.capacity_tokens, 8_192);
     assert!(last_prompt_tokens > budget.compact_threshold);
+    drop(db);
+    let db = Database::new(&path).unwrap();
+    for turn in 0..3 {
+        append(
+            &db,
+            history.len() + turn * 2,
+            &Message::text(Role::User, "Continue"),
+        );
+        append(
+            &db,
+            history.len() + turn * 2 + 1,
+            &Message::text(Role::Assistant, "Done"),
+        );
+        let projection =
+            crate::context_maintenance::load_context_projection(&db, &conversation.id).unwrap();
+        assert!(projection.projected);
+        let replay = projection
+            .messages
+            .iter()
+            .map(crate::conversation::conversation_message_to_llm)
+            .collect::<Vec<_>>();
+        assert!(replay[0].text_content().contains("ACCEPTANCE_314159"));
+        assert!(!replay
+            .iter()
+            .any(|entry| entry.text_content().contains("earlier evidence")));
+        executor
+            .summarize_if_needed(
+                replay,
+                "gpt-4o",
+                512,
+                &tx,
+                context_compaction::CompactionRunContext {
+                    db: &db,
+                    conversation_id: Some(&conversation.id),
+                    turn_id: None,
+                    active_request: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(summaries.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        db.checkpoint_history(&conversation.id)
+            .unwrap()
+            .compactions
+            .len(),
+        1
+    );
+    assert_eq!(
+        db.get_messages(&conversation.id).unwrap().len(),
+        history.len() + 6
+    );
 }
 
 #[tokio::test]

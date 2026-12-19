@@ -418,6 +418,22 @@ impl AgentExecutor {
         };
         let input = summarizer::prepare_summary_input(summ_model, evicted, summary_window);
         let per_attempt_reservation = input.reservation;
+        let checkpoint = match conversation_id {
+            Some(id)
+                if run.active_request.is_none()
+                    && plan.is_contiguous_prefix()
+                    && per_attempt_reservation > 0 =>
+            {
+                crate::context_maintenance::prepare_automatic_summary(
+                    db,
+                    id,
+                    evicted,
+                    summ_model,
+                    summ_provider_type,
+                )?
+            }
+            _ => None,
+        };
         let summarization = self
             .summarize_for_compaction(
                 summ_provider,
@@ -463,10 +479,9 @@ impl AgentExecutor {
         }
         let ledger_usage = summarization_ledger_usage(&result, per_attempt_reservation);
 
-        let next = plan.replacement(
-            messages,
-            reference_summary_message(&result.summary, evicted.len(), "safe context reduction"),
-        );
+        let summary =
+            reference_summary_message(&result.summary, evicted.len(), "safe context reduction");
+        let next = plan.replacement(messages, summary.clone());
         let before = self
             .context_usage_breakdown(model, messages, &[], None)
             .total_tokens;
@@ -480,6 +495,27 @@ impl AgentExecutor {
             return Err(CoreError::Cancelled(
                 "Context summary cancelled; working history retained".into(),
             ));
+        }
+        if let Some(mut checkpoint) = checkpoint.filter(|_| {
+            matches!(
+                result.control,
+                summarizer::ControlledSummarization::Abstractive
+            )
+        }) {
+            crate::privacy::runtime::ensure_invocation_current()?;
+            checkpoint.summary = summary.text_content();
+            checkpoint.tokens_before = before;
+            checkpoint.tokens_after = after;
+            if crate::context_maintenance::commit_context_checkpoint(
+                db,
+                &checkpoint,
+                &self.cancel_token,
+            )? == crate::context_maintenance::CommitOutcome::Superseded
+            {
+                return Err(CoreError::Cancelled(
+                    "Conversation changed during context summarization".into(),
+                ));
+            }
         }
         *messages = next;
         Ok((ledger_usage, true))
