@@ -21,7 +21,6 @@ export interface PlanArtifact {
   kind: 'plan';
   title?: string | null;
   explanation?: string | null;
-  routeKind?: string | null;
   steps: PlanStepArtifact[];
   counts?: {
     total?: number;
@@ -101,9 +100,7 @@ function asNumber(value: unknown): number | null {
 function normalizePlanArtifact(value: unknown): PlanArtifact | null {
   const record = asRecord(value);
   if (!record || !Array.isArray(record.steps)) return null;
-  const isClassicPlan = record.kind === 'plan';
-  const isTypedTaskPlan = typeof record.routeKind === 'string' && typeof record.version === 'number';
-  if (!isClassicPlan && !isTypedTaskPlan) return null;
+  if (record.kind !== 'plan') return null;
 
   const steps: PlanStepArtifact[] = record.steps
     .map((step): PlanStepArtifact | null => {
@@ -127,7 +124,6 @@ function normalizePlanArtifact(value: unknown): PlanArtifact | null {
     kind: 'plan',
     title: typeof record.title === 'string' ? record.title : null,
     explanation: typeof record.explanation === 'string' ? record.explanation : null,
-    routeKind: typeof record.routeKind === 'string' ? record.routeKind : null,
     steps,
     counts: counts
       ? {
@@ -473,11 +469,9 @@ export function extractSubtaskArtifacts(value: unknown): SubtaskRunArtifact[] {
 export function findLatestPlanArtifact(
   messages: ConversationMessage[],
   toolCalls: ToolCallEvent[],
-  taskPlan?: unknown,
 ): PlanArtifact | null {
-  const taskRunPlan = extractPlanArtifact(taskPlan);
-  if (taskRunPlan) return taskRunPlan;
   for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
+    if (toolCalls[i].toolName.trim().toLowerCase() !== 'update_plan') continue;
     const artifact = extractPlanArtifact(toolCalls[i].artifacts);
     if (artifact) return artifact;
   }

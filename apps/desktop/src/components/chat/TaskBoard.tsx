@@ -8,7 +8,6 @@ import type {
 import type { ToolCallEvent } from '../../lib/streaming/protocol';
 import type { ActiveGoalContext } from '../../lib/goalContext';
 import {
-  extractPlanArtifact,
   findLatestPlanArtifact,
   findLatestSubtaskArtifacts,
   type SubtaskRunArtifact,
@@ -57,26 +56,23 @@ export const TaskBoard = memo(function TaskBoard({
 }: TaskBoardProps) {
   const { t } = useTranslation();
   const git = useGitWorkspace(conversationId, isStreaming, `${sourceRevision}:${messages.length}:${toolCalls.filter(call => call.status !== 'running').length}`);
-  const plan = useMemo(
-    () => findLatestUpdatePlanArtifact(messages, toolCalls)
-      ?? findLatestPlanArtifact(messages, toolCalls, taskRun?.plan),
-    [messages, taskRun?.plan, toolCalls],
-  );
+  const taskMessages = useMemo(() => {
+    const start = taskRun?.userMessageId ? messages.findIndex(message => message.id === taskRun.userMessageId) : -1;
+    return start > 0 ? messages.slice(start) : messages;
+  }, [messages, taskRun?.userMessageId]);
+  const visiblePlan = useMemo(() => findLatestPlanArtifact(taskMessages, toolCalls), [taskMessages, toolCalls]);
   const subtasks = useMemo(
     () => findLatestSubtaskArtifacts(
-      taskRun?.userMessageId && messages.some(message => message.id === taskRun.userMessageId)
-        ? messages.slice(messages.findIndex(message => message.id === taskRun.userMessageId))
-        : messages,
+      taskMessages,
       toolCalls,
       taskRun?.artifacts,
       taskEvents,
       isStreaming,
     ),
-    [messages, taskEvents, taskRun?.artifacts, taskRun?.userMessageId, toolCalls, isStreaming],
+    [taskMessages, taskEvents, taskRun?.artifacts, toolCalls, isStreaming],
   );
 
   const hasGitContext = git.checkedSources > 0 || git.issues.length > 0 || !!git.error;
-  const visiblePlan = plan?.routeKind === 'DirectResponse' ? null : plan;
   const workers = subtasks.map((task): SubtaskRunArtifact => {
     const live = subagentStatuses?.[task.rowId || task.lifecycleId || task.id];
     if (!live) return task;
@@ -110,41 +106,3 @@ export const TaskBoard = memo(function TaskBoard({
     </ChatWorkspaceDock>}
   </>;
 });
-
-function isUpdatePlanTool(toolName: string | null | undefined) {
-  return toolName?.trim().toLowerCase() === 'update_plan';
-}
-
-function findLatestUpdatePlanArtifact(
-  messages: ConversationMessage[],
-  toolCalls: ToolCallEvent[],
-) {
-  for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
-    const call = toolCalls[i];
-    if (!isUpdatePlanTool(call.toolName)) continue;
-    const artifact = extractPlanArtifact(call.artifacts);
-    if (artifact) return artifact;
-  }
-
-  const updatePlanCallIds = new Set<string>();
-  for (const message of messages) {
-    for (const call of message.toolCalls) {
-      if (isUpdatePlanTool(call.name)) {
-        updatePlanCallIds.add(call.id);
-      }
-    }
-  }
-
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
-    const hasUpdatePlanCall =
-      message.toolCalls.some(call => isUpdatePlanTool(call.name))
-      || (message.toolCallId ? updatePlanCallIds.has(message.toolCallId) : false);
-
-    if (!hasUpdatePlanCall) continue;
-    const artifact = extractPlanArtifact(message.artifacts);
-    if (artifact) return artifact;
-  }
-
-  return null;
-}
