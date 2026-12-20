@@ -2955,6 +2955,7 @@ Every answer that uses knowledge base search results.
     ("v186_memory_learning", include_str!("v186_memory_learning.sql")),
     ("v187_memory_lifecycle", include_str!("v187_memory_lifecycle.sql")),
     ("v188_context_recovery", include_str!("v188_context_recovery.sql")),
+    ("v189_document_entity_details", include_str!("v189_document_entity_details.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3500,6 +3501,31 @@ mod baseline_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_entity_details_preserve_legacy_mentions_without_inventing_types() {
+        let conn = Connection::open_in_memory().unwrap();
+        let before = FUTURE_MIGRATIONS
+            .iter()
+            .position(|(name, _)| *name == "v189_document_entity_details")
+            .unwrap();
+        apply_migrations(&conn, &FUTURE_MIGRATIONS[..before], true).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sources(id,kind,root_path) VALUES ('s','local_folder','/old');
+             INSERT INTO documents(id,source_id,path,modified_at,content_hash)
+             VALUES ('d','s','/old/doc','now','hash');
+             INSERT INTO entities(id,name,entity_type,first_seen_doc) VALUES ('e','Name','other','d');
+             INSERT INTO document_entities(document_id,entity_id,context_snippet) VALUES ('d','e','old quote');",
+        ).unwrap();
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap();
+        let intact: bool = conn.query_row(
+            "SELECT context_snippet='old quote' AND entity_subtype='' AND scoped_aliases_json='[]'
+             AND scoped_description='' FROM document_entities WHERE entity_id='e'",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert!(intact);
+    }
 
     #[test]
     fn dream_origins_upgrade_keeps_legacy_reviews_and_suppresses_seen_evidence() {

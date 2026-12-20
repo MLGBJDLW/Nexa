@@ -104,16 +104,153 @@ fn validate_output(output: &mut LlmCompileOutput, input: &str) -> Result<(), Cor
             && source.contains(&normalize_quote(&entity.context))
     });
     for entity in &mut output.entities {
+        entity
+            .aliases
+            .retain(|alias| !alias.trim().is_empty() && source.contains(&normalize_quote(alias)));
         entity.relations.retain(|relation| {
             relation.confidence.is_none_or(|confidence| {
                 confidence.is_finite() && (0.0..=1.0).contains(&confidence)
-            }) && relation.evidence.as_deref().is_some_and(|quote| {
-                !quote.trim().is_empty() && source.contains(&normalize_quote(quote))
-            })
+            }) && !graph_key(&relation.relation_type).is_empty()
+                && relation.evidence.as_deref().is_some_and(|quote| {
+                    !quote.trim().is_empty() && source.contains(&normalize_quote(quote))
+                })
         });
         entity.relations.truncate(50);
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct Mention {
+    subtype: String,
+    description: String,
+    context: String,
+    aliases: Vec<String>,
+    keys: HashSet<String>,
+}
+
+/// Resolve targets from the actual section. The global alias catalog can
+/// contain names from other sources and homonyms from other entity families.
+fn store_mentions(
+    transaction: &rusqlite::Transaction<'_>,
+    doc_id: &str,
+    outputs: &[(usize, LlmCompileOutput)],
+) -> Result<(usize, usize), CoreError> {
+    let mut mentions: HashMap<String, Mention> = HashMap::new();
+    let mut links: HashMap<(String, String, String), &LlmRelation> = HashMap::new();
+    for (_, output) in outputs {
+        let mut names = HashMap::new();
+        for (index, entity) in output.entities.iter().enumerate() {
+            for (_, name) in normalized_entity_aliases(&entity.name, &entity.aliases) {
+                names
+                    .entry(name)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(index));
+            }
+        }
+        let mut ids = Vec::with_capacity(output.entities.len());
+        for (index, entity) in output.entities.iter().enumerate() {
+            let (family, subtype) = compiled_entity_type(entity);
+            let aliases: Vec<_> = entity
+                .aliases
+                .iter()
+                .filter(|name| names.get(&normalize_entity_lookup_name(name)) == Some(&Some(index)))
+                .cloned()
+                .collect();
+            let value = upsert_entity_on(
+                transaction,
+                &entity.name,
+                &aliases,
+                &family,
+                &entity.description,
+                doc_id,
+            )?;
+            let mention = mentions.entry(value.id.clone()).or_default();
+            if mention.subtype.is_empty() {
+                mention.subtype = subtype;
+            }
+            if entity.description.len() > mention.description.len() {
+                mention.description.clone_from(&entity.description);
+            }
+            if mention.context.is_empty() {
+                mention.context.clone_from(&entity.context);
+            }
+            for (display, key) in normalized_entity_aliases(&entity.name, &aliases) {
+                if mention.keys.insert(key) {
+                    mention.aliases.push(display);
+                }
+            }
+            ids.push(value.id);
+        }
+        for (source, entity) in ids.iter().zip(&output.entities) {
+            for relation in &entity.relations {
+                let Some(Some(index)) = names.get(&normalize_entity_lookup_name(&relation.target))
+                else {
+                    continue;
+                };
+                let target = &ids[*index];
+                if source == target {
+                    continue;
+                }
+                let key = (
+                    source.clone(),
+                    target.clone(),
+                    normalize_relation_type(&relation.relation_type),
+                );
+                links
+                    .entry(key)
+                    .and_modify(|old| {
+                        if relation.confidence.unwrap_or(0.5) > old.confidence.unwrap_or(0.5) {
+                            *old = relation;
+                        }
+                    })
+                    .or_insert(relation);
+            }
+        }
+    }
+
+    // Update retained mentions in place. Deleting and reinserting every
+    // row would move first_seen_doc and recreate relation IDs on a cache hit.
+    let keep = serde_json::to_string(&mentions.keys().collect::<Vec<_>>())?;
+    transaction.execute(
+        "DELETE FROM document_entities WHERE document_id=?1 AND entity_id NOT IN (SELECT value FROM json_each(?2))",
+        params![doc_id, keep],
+    )?;
+    for (id, mention) in &mentions {
+        transaction.execute(
+            "INSERT INTO document_entities(document_id,entity_id,relevance,context_snippet,entity_subtype,scoped_aliases_json,scoped_description)
+             VALUES(?1,?2,1.0,?3,?4,?5,?6)
+             ON CONFLICT(document_id,entity_id) DO UPDATE SET relevance=excluded.relevance,
+                context_snippet=excluded.context_snippet,entity_subtype=excluded.entity_subtype,
+                scoped_aliases_json=excluded.scoped_aliases_json,scoped_description=excluded.scoped_description",
+            params![doc_id,id,mention.context,mention.subtype,serde_json::to_string(&mention.aliases)?,mention.description],
+        )?;
+    }
+    transaction.execute(
+        "UPDATE entities SET mention_count=(SELECT COUNT(*) FROM document_entities WHERE entity_id=entities.id)
+         WHERE id IN (SELECT value FROM json_each(?1))", [keep],
+    )?;
+    let retained = serde_json::to_string(&links.keys().collect::<Vec<_>>())?;
+    transaction.execute(
+        "DELETE FROM entity_link_support WHERE document_id=?1 AND (source_entity_id,target_entity_id,relation_type)
+         NOT IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?2))",
+        params![doc_id,retained],
+    )?;
+    for ((source, target, relation_type), relation) in &links {
+        upsert_entity_link_on(
+            transaction,
+            source,
+            target,
+            relation_type,
+            EntityLinkEvidence {
+                strength: relation.confidence.unwrap_or(0.5),
+                evidence_doc: Some(doc_id),
+                evidence_snippet: relation.evidence.as_deref(),
+                confidence: relation.confidence,
+            },
+        )?;
+    }
+    Ok((mentions.len(), links.len()))
 }
 
 fn route_key(route: &crate::llm::provider_turn::RouteSnapshot) -> Result<String, CoreError> {
@@ -253,14 +390,6 @@ pub(super) async fn compile_document(
             coverage,
         },
     )?;
-    transaction.execute(
-        "DELETE FROM document_entities WHERE document_id=?1",
-        [doc_id],
-    )?;
-    transaction.execute(
-        "DELETE FROM entity_link_support WHERE document_id=?1",
-        [doc_id],
-    )?;
     if summary.coverage.complete {
         store_summary_chunk_on(
             &transaction,
@@ -275,53 +404,13 @@ pub(super) async fn compile_document(
             [doc_id],
         )?;
     }
-    let mut entities = HashMap::new();
-    for entity in outputs.iter().flat_map(|(_, output)| &output.entities) {
-        let value = upsert_entity_on(
-            &transaction,
-            &entity.name,
-            &entity.aliases,
-            &parse_entity_type(&entity.entity_type),
-            &entity.description,
-            doc_id,
-        )?;
-        transaction.execute("INSERT INTO document_entities(document_id,entity_id,relevance,context_snippet) VALUES(?1,?2,1.0,?3) ON CONFLICT(document_id,entity_id) DO UPDATE SET context_snippet=excluded.context_snippet", params![doc_id,value.id,entity.context])?;
-        entities.insert(normalize_entity_lookup_name(&entity.name), value.id);
-    }
-    let mut links = HashSet::new();
-    for entity in outputs.iter().flat_map(|(_, output)| &output.entities) {
-        let Some(source) = entities.get(&normalize_entity_lookup_name(&entity.name)) else {
-            continue;
-        };
-        for relation in &entity.relations {
-            let Some(target) = entities.get(&normalize_entity_lookup_name(&relation.target)) else {
-                continue;
-            };
-            let relation_type = normalize_relation_type(&relation.relation_type);
-            if !links.insert((source.clone(), target.clone(), relation_type.clone())) {
-                continue;
-            }
-            upsert_entity_link_on(
-                &transaction,
-                source,
-                target,
-                &relation_type,
-                EntityLinkEvidence {
-                    strength: relation.confidence.unwrap_or(0.5),
-                    evidence_doc: Some(doc_id),
-                    evidence_snippet: relation.evidence.as_deref(),
-                    confidence: relation.confidence,
-                },
-            )?;
-        }
-    }
-    transaction.execute("UPDATE entities SET mention_count=(SELECT COUNT(*) FROM document_entities WHERE entity_id=entities.id) WHERE id IN (SELECT entity_id FROM document_entities WHERE document_id=?1)", [doc_id])?;
+    let (entities_found, links_created) = store_mentions(&transaction, doc_id, &outputs)?;
     transaction.commit()?;
     Ok(CompileResult {
         document_id: doc_id.into(),
         summary,
-        entities_found: entities.len(),
-        links_created: links.len(),
+        entities_found,
+        links_created,
         sections_compiled: compiled,
     })
 }
