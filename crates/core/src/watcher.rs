@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{
+    event::{ModifyKind, RenameMode},
+    Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+};
 use tracing::{info, warn};
 
 use crate::error::CoreError;
@@ -26,6 +29,22 @@ pub enum WatcherEventKind {
     Created,
     Modified,
     Removed,
+}
+
+fn event_kind(kind: EventKind, index: usize) -> Option<WatcherEventKind> {
+    match kind {
+        EventKind::Modify(ModifyKind::Name(RenameMode::From)) | EventKind::Remove(_) => {
+            Some(WatcherEventKind::Removed)
+        }
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if index == 0 => {
+            Some(WatcherEventKind::Removed)
+        }
+        EventKind::Modify(ModifyKind::Name(_)) | EventKind::Create(_) => {
+            Some(WatcherEventKind::Created)
+        }
+        EventKind::Modify(_) => Some(WatcherEventKind::Modified),
+        _ => None,
+    }
 }
 
 /// Route an event to every registered source containing it and normalize its
@@ -78,17 +97,11 @@ impl FileWatcher {
         let watcher = RecommendedWatcher::new(
             move |res: Result<notify::Event, notify::Error>| match res {
                 Ok(event) => {
-                    let kind = match event.kind {
-                        EventKind::Create(_) => Some(WatcherEventKind::Created),
-                        EventKind::Modify(_) => Some(WatcherEventKind::Modified),
-                        EventKind::Remove(_) => Some(WatcherEventKind::Removed),
-                        _ => None,
-                    };
-                    if let Some(kind) = kind {
-                        for path in event.paths {
+                    for (index, path) in event.paths.into_iter().enumerate() {
+                        if let Some(kind) = event_kind(event.kind, index) {
                             let evt = WatcherEvent {
                                 path: path.clone(),
-                                kind: kind.clone(),
+                                kind,
                             };
                             if tx.send(evt).is_err() {
                                 warn!(
@@ -136,6 +149,12 @@ mod tests {
 
     #[test]
     fn missing_alias_events_route_to_each_source_and_share_debounce_identity() {
+        let rename =
+            |mode, index| event_kind(EventKind::Modify(ModifyKind::Name(mode)), index).unwrap();
+        assert_eq!(rename(RenameMode::From, 0), WatcherEventKind::Removed);
+        assert_eq!(rename(RenameMode::Both, 0), WatcherEventKind::Removed);
+        assert_eq!(rename(RenameMode::Both, 1), WatcherEventKind::Created);
+        assert_eq!(rename(RenameMode::To, 0), WatcherEventKind::Created);
         let folder = tempfile::tempdir().unwrap();
         let actual = folder.path().join("actual");
         std::fs::create_dir_all(actual.join("inner")).unwrap();
