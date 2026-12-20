@@ -101,6 +101,7 @@ test.beforeEach(async ({ page }) => {
           ];
         case 'get_knowledge_graph_cmd':
           (window as unknown as { __lastGraphArgs?: Record<string, unknown> }).__lastGraphArgs = args;
+          if (args.pathPrefix === 'unavailable') throw new Error('Folder could not be read');
           return (
             window as unknown as {
               __knowledgeGraphMock?: unknown;
@@ -235,6 +236,13 @@ test('keeps topic and relationship icons vertically centered', async ({ page }) 
   const detailHeaderRow = detailHeading.locator('../..');
   const detailIcon = detailHeaderRow.locator('svg').first();
   await expectVerticallyCentered(detailIcon.locator('..'), detailIcon);
+  await page.getByRole('button', {name:'Zoom in'}).click();
+  await expect(page.getByRole('button', {name:'Reset zoom'})).toHaveText('150%');
+  await page.getByPlaceholder('e.g. novel/volume-1').fill('unavailable');
+  await expect(page.getByRole('alert').getByRole('button',{name:'Retry'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Use as Context'})).toHaveCount(0);
+  await page.getByPlaceholder('e.g. novel/volume-1').clear();
+  await expect(detailHeading).toBeVisible();
 });
 
 test('shows multi-relation bundles and stores bundled agent context', async ({ page }) => {

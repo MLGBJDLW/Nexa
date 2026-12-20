@@ -1,4 +1,8 @@
 {
+  "lookup": "搜索本地资料，或输入问题",
+  "scopeMissing": "当前来源不可用，请选择其他来源。",
+  "answerWithEvidence": "请检索选定的本地知识库来源，根据原文回答并标明引用的文件和段落。证据不足时，请说明哪些问题仍无法回答。",
+  "qualityHint": "检查过期资料、未整理的文档、重复主题和知识覆盖缺口。",
   "dreamingConsidered": "候选",
   "extractTitle": "批量提取文档字段",
   "extractSource": "已索引来源",

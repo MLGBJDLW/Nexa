@@ -1,4 +1,8 @@
 {
+  "lookup": "Quellen durchsuchen oder eine Frage stellen",
+  "scopeMissing": "Die ausgewählte Quelle ist nicht verfügbar. Bitte eine andere wählen.",
+  "answerWithEvidence": "Durchsuche die ausgewählten lokalen Wissensquellen. Nenne die Dateien und Textstellen, die die Antwort belegen, und weise auf offene Fragen hin.",
+  "qualityHint": "Auf veraltete oder nicht analysierte Dokumente, doppelte Themen und Wissenslücken prüfen.",
   "dreamingConsidered": "Kandidaten",
   "extractTitle": "Dokumentfelder extrahieren",
   "extractSource": "Indizierte Quelle",

@@ -1,4 +1,8 @@
 {
+  "lookup": "Search your sources or ask a question",
+  "scopeMissing": "The selected source is unavailable. Choose another source.",
+  "answerWithEvidence": "Search my selected local knowledge sources. Cite the supporting files and passages, and tell me what the evidence leaves unanswered.",
+  "qualityHint": "Check for outdated documents, missing analysis, duplicate topics and gaps in coverage.",
   "dreamingConsidered": "Candidates",
   "extractTitle": "Extract fields from documents",
   "extractSource": "Indexed source",

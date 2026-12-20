@@ -1,4 +1,8 @@
 {
+  "lookup": "Busca en tus fuentes o haz una pregunta",
+  "scopeMissing": "La fuente seleccionada no está disponible. Elige otra.",
+  "answerWithEvidence": "Busca en las fuentes locales seleccionadas. Cita los archivos y pasajes que respaldan la respuesta e indica qué preguntas quedan sin responder.",
+  "qualityHint": "Detecta documentos desactualizados o sin analizar, temas duplicados y lagunas de información.",
   "dreamingConsidered": "Candidatos",
   "extractTitle": "Extraer campos de documentos",
   "extractSource": "Fuente indexada",

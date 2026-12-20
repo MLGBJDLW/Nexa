@@ -1,4 +1,8 @@
 {
+  "lookup": "Pesquise nas suas fontes ou faça uma pergunta",
+  "scopeMissing": "A fonte selecionada não está disponível. Escolha outra.",
+  "answerWithEvidence": "Pesquise nas fontes locais selecionadas. Cite os arquivos e trechos que sustentam a resposta e indique o que as evidências não esclarecem.",
+  "qualityHint": "Verifique documentos desatualizados ou sem análise, assuntos duplicados e lacunas de cobertura.",
   "dreamingConsidered": "Candidatos",
   "extractTitle": "Extrair campos de documentos",
   "extractSource": "Fonte indexada",

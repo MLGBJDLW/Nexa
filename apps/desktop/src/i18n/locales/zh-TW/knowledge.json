@@ -1,4 +1,8 @@
 {
+  "lookup": "搜尋本機資料，或輸入問題",
+  "scopeMissing": "目前的來源無法使用，請選擇其他來源。",
+  "answerWithEvidence": "請檢索選定的本機知識庫來源，根據原文回答並標明引用的檔案和段落。證據不足時，請說明哪些問題仍無法回答。",
+  "qualityHint": "檢查過期資料、未整理的文件、重複主題和知識涵蓋缺口。",
   "dreamingConsidered": "候選",
   "extractTitle": "批次擷取文件欄位",
   "extractSource": "已索引來源",

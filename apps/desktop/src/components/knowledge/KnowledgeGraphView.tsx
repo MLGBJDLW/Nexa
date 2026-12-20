@@ -1,5 +1,6 @@
 import { ENTITY_CLUSTER_ANCHORS, VIEWBOX_WIDTH, VIEWBOX_HEIGHT, buildDegreeMap, sortNodesByImportance, computeLayout, type GraphMode, type PositionedNode } from './graphLayout';
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useDebounce } from '../../lib/useDebounce';
 import { NexaSelect } from '../ui/overlay';
 import { useNavigate } from 'react-router';
 import {
@@ -20,6 +21,8 @@ import {
   RotateCcw,
   Search,
   UserRound,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import * as api from '../../lib/api';
@@ -37,7 +40,6 @@ import { KnowledgeRelationList } from './KnowledgeRelationList';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Input } from '../ui/Input';
-import { CardSkeleton } from '../ui/Skeleton';
 import { formatUserError } from '../../lib/userError';
 import {
   GRAPH_AGENT_USAGE_EVENT,
@@ -407,6 +409,47 @@ function computeGraphViewBox(nodes: PositionedNode[], graphMode: GraphMode) {
   };
 }
 
+// Scroll the existing SVG so touch scrolling, keyboard focus and the SVG's
+// coordinate transform for dragging nodes all use the same viewport.
+function GraphViewport({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  const viewport = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  const center = useRef({x:0.5, y:0.5});
+  const resize = (scale: number) => {
+    const view = viewport.current;
+    if (!view) return;
+    center.current = {
+      x: (view.scrollLeft + view.clientWidth / 2) / view.scrollWidth,
+      y: (view.scrollTop + view.clientHeight / 2) / view.scrollHeight,
+    };
+    setZoom(Math.max(1, Math.min(4, scale)));
+  };
+  useLayoutEffect(() => {
+    const view = viewport.current;
+    if (!view) return;
+    view.scrollLeft = view.scrollWidth * center.current.x - view.clientWidth / 2;
+    view.scrollTop = view.scrollHeight * center.current.y - view.clientHeight / 2;
+  }, [zoom]);
+  return <div className="relative h-[562px] min-w-0" onKeyDown={event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === '+' || event.key === '=') resize(zoom + 0.5);
+    else if (event.key === '-') resize(zoom - 0.5);
+    else if (event.key === '0') resize(1);
+    else return;
+    event.preventDefault();
+  }}>
+    <div className="h-full overflow-auto" tabIndex={0} ref={viewport} aria-label={t('knowledge.relationshipGraph')}>
+      <div style={{width: zoom * 100 + '%', height: zoom * 100 + '%'}}>{children}</div>
+    </div>
+    <div className="absolute bottom-3 right-3 flex items-center rounded-lg border border-border bg-surface-0 shadow-sm">
+      <Button variant="ghost" iconOnly aria-label={t('preview.zoomOut')} icon={<ZoomOut size={16}/>} disabled={zoom <= 1} onClick={() => resize(zoom - 0.5)}/>
+      <Button variant="ghost" size="sm" aria-label={t('preview.resetZoom')} disabled={zoom === 1} onClick={() => resize(1)}>{zoom * 100}%</Button>
+      <Button variant="ghost" iconOnly aria-label={t('preview.zoomIn')} icon={<ZoomIn size={16}/>} disabled={zoom >= 4} onClick={() => resize(zoom + 0.5)}/>
+    </div>
+  </div>;
+}
+
 export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => void } = {}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -419,13 +462,19 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
     moved: boolean;
   } | null>(null);
   const suppressClickNodeRef = useRef<string | null>(null);
-  const [graph, setGraph] = useState<KnowledgeGraph | null>(null);
+  const [snapshot, setSnapshot] = useState<{scope: string; graph: KnowledgeGraph} | null>(null);
+  const [graphError, setGraphError] = useState('');
   const [sources, setSources] = useState<Source[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
   const [pathPrefix, setPathPrefix] = useState('');
   const [entityFilter, setEntityFilter] = useState<EntityFilter>('all');
   const [relationFilter, setRelationFilter] = useState('');
+  const delayedPath = useDebounce(pathPrefix.trim(), 220);
+  const waitingForInput = delayedPath !== pathPrefix.trim();
+  const scope = JSON.stringify([selectedSourceId, pathPrefix.trim(), entityFilter, relationFilter]);
+  // Never export or label old evidence with a newly selected source.
+  const graph = snapshot?.scope === scope ? snapshot.graph : null;
   const [searchText, setSearchText] = useState('');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedBundleId, setSelectedBundleId] = useState<string | null>(null);
@@ -435,6 +484,7 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
   const [maxVisibleNodes, setMaxVisibleNodes] = useState(DEFAULT_VISIBLE_NODE_BUDGET);
   const [manualNodePositions, setManualNodePositions] = useState<Record<string, { x: number; y: number }>>({});
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [hoveredNode, setHoveredNode] = useState<string | null>(null);
   const [agentUsage, setAgentUsage] = useState(() => readGraphAgentUsage());
   const [suggestedArtifacts, setSuggestedArtifacts] = useState<api.DreamArtifact[]>([]);
   const graphRequestRef = useRef(0);
@@ -450,6 +500,7 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
 
   const loadGraph = useCallback(async () => {
     const requestId = ++graphRequestRef.current;
+    setGraphError('');
     setLoading(true);
     try {
       const nextGraph = await api.getKnowledgeGraph({
@@ -460,7 +511,8 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
         relationTypes: relationFilter ? [relationFilter] : [],
       });
       if (requestId !== graphRequestRef.current) return;
-      setGraph(nextGraph);
+      setSnapshot({scope, graph:nextGraph});
+      setHoveredNode(null);
       setSelectedNodeId((current) => {
         if (current && nextGraph.nodes.some((node) => node.id === current)) return current;
         return pickDefaultNodeId(nextGraph.nodes, nextGraph.edges);
@@ -472,11 +524,14 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
         return null;
       });
     } catch (e) {
-      if (requestId === graphRequestRef.current) toast.error(formatUserError(t('knowledge.relationshipGraph'), e));
+      if (requestId === graphRequestRef.current) {
+        setSnapshot(null);
+        setGraphError(formatUserError(t('knowledge.relationshipGraph'), e));
+      }
     } finally {
       if (requestId === graphRequestRef.current) setLoading(false);
     }
-  }, [entityFilter, pathPrefix, relationFilter, selectedSourceId, t]);
+  }, [entityFilter, pathPrefix, relationFilter, scope, selectedSourceId, t]);
 
   const loadGraphSuggestions = useCallback(async () => {
     try {
@@ -494,9 +549,9 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
   }, [loadSources]);
 
   useEffect(() => {
-    void loadGraph();
+    if (!waitingForInput) void loadGraph();
     return () => { graphRequestRef.current += 1; };
-  }, [loadGraph]);
+  }, [loadGraph, waitingForInput]);
 
   useEffect(() => {
     void loadGraphSuggestions();
@@ -519,8 +574,9 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
   const anchorNodeId = selectedNodeId ?? bundleAnchorNodeId ?? pickDefaultNodeId(graph?.nodes ?? [], graph?.edges ?? []);
   const relationTypes = useMemo(() => {
     const values = new Set(graph?.edges.map((edge) => edge.relationType) ?? []);
+    if (relationFilter) values.add(relationFilter);
     return [...values].sort((a, b) => a.localeCompare(b));
-  }, [graph]);
+  }, [graph, relationFilter]);
 
   const visibleGraph = useMemo(
     () => buildVisibleGraph(graph, trimmedSearchText, graphMode, anchorNodeId, selectedBundleId, maxVisibleNodes),
@@ -529,6 +585,15 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
   const visibleNodes = visibleGraph.nodes;
   const visibleEdges = visibleGraph.edges;
   const visibleRelationBundles = useMemo(() => buildRelationBundles(visibleEdges), [visibleEdges]);
+  const neighbors = useMemo(() => {
+    if (!hoveredNode || !visibleNodes.some(node => node.id === hoveredNode)) return null;
+    const connected = new Set([hoveredNode]);
+    for (const edge of visibleEdges) {
+      if (edge.source === hoveredNode) connected.add(edge.target);
+      if (edge.target === hoveredNode) connected.add(edge.source);
+    }
+    return connected;
+  }, [hoveredNode, visibleEdges, visibleNodes]);
 
   const [layout, setLayout] = useState<{ graph: typeof visibleGraph; nodes: PositionedNode[] }>();
   useEffect(() => {
@@ -779,20 +844,10 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
     setManualNodePositions({});
   };
 
-  if (loading && !graph) {
-    return (
-      <div className="space-y-3">
-        <CardSkeleton />
-        <CardSkeleton />
-        <CardSkeleton />
-      </div>
-    );
-  }
-
   return (
     <div className="flex min-h-0 flex-col gap-4">
       <section className="rounded-lg border border-border bg-surface-1 p-3">
-        <div className="grid gap-3 lg:grid-cols-[minmax(180px,0.9fr)_minmax(180px,0.8fr)_minmax(220px,1fr)_auto]">
+        <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
           <label className="space-y-1.5">
             <span className="text-xs font-medium text-text-tertiary">{t('knowledge.sourceScope')}</span>
             <NexaSelect
@@ -836,7 +891,7 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
             </div>
           </div>
 
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap items-end gap-2">
             <Button
               variant="secondary"
               size="md"
@@ -848,16 +903,16 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
             <Button
               variant="primary"
               size="md"
-              loading={loading}
+              loading={loading || waitingForInput}
               icon={<RefreshCw size={15} />}
-              onClick={() => void loadGraph()}
+              onClick={() => { void loadSources(); void loadGraph(); void loadGraphSuggestions(); }}
             >
               {t('knowledge.refreshGraph')}
             </Button>
           </div>
         </div>
 
-        <div className="mt-3 grid gap-3 xl:grid-cols-[minmax(240px,1fr)_minmax(180px,0.55fr)_minmax(260px,0.75fr)_minmax(130px,0.35fr)]">
+        <div className="mt-3 grid items-end gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
           <Input
             icon={<Search size={15} />}
             placeholder={t('knowledge.searchGraph')}
@@ -913,9 +968,9 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
         </div>
       </section>
 
-      <div className="grid min-h-[620px] gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <section className="relative h-[620px] min-h-[620px] overflow-hidden rounded-lg border border-border bg-surface-1">
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
+      <div className="grid min-h-[620px] grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <section className="relative min-w-0 overflow-hidden rounded-lg border border-border bg-surface-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
             <div className="min-w-0">
               <div className="flex items-center gap-2 text-sm font-semibold text-text-primary">
                 <Network size={16} className="block shrink-0 text-accent" />
@@ -925,7 +980,7 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                 {graphScopeLabel}
               </p>
             </div>
-            <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+            <div className="flex min-w-0 flex-wrap gap-1.5">
               <Button variant={readingView ? 'primary' : 'secondary'} size="sm" icon={<BookOpen size={14} />} onClick={() => setReadingView((value) => !value)} aria-pressed={readingView}>
                 {t(readingView ? 'knowledge.mapView' : 'knowledge.readingView')}
               </Button>
@@ -962,14 +1017,15 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
             </div>
           </div>
 
-          {loading && (
+          {(loading || waitingForInput || (visibleNodes.length > 0 && !positionedNodes.length)) ? (
             <div className="absolute right-4 top-16 z-10 inline-flex items-center gap-2 rounded-md border border-border bg-surface-0 px-3 py-2 text-xs text-text-secondary shadow-md">
               <Loader2 size={14} className="block shrink-0 animate-spin text-accent" />
               {t('common.loading')}
             </div>
-          )}
-
-          {positionedNodes.length === 0 ? (
+          ) : graphError ? (
+            <div role="alert"><EmptyState icon={<Network size={30}/>} title={t('knowledge.relationshipGraph')}
+              description={graphError} action={{label:t('common.retry'), onClick:() => void loadGraph()}}/></div>
+          ) : positionedNodes.length === 0 ? (
             <EmptyState
               icon={<Network size={32} />}
               title={emptyGraphTitle}
@@ -983,7 +1039,7 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
           ) : readingView ? (
             <KnowledgeRelationList bundles={visibleRelationBundles} nodes={nodeById} selectedId={selectedBundleId} onSelect={handleSelectBundle} />
           ) : (
-            <div className="h-[562px]">
+            <GraphViewport>
               <svg
                 ref={graphSvgRef}
                 viewBox={`${graphViewBox.x} ${graphViewBox.y} ${graphViewBox.width} ${graphViewBox.height}`}
@@ -1189,7 +1245,9 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                         onKeyDown={(event) => {
                           if (event.key === 'Enter' || event.key === ' ') selectBundle();
                         }}
-                        className={`cursor-pointer outline-none transition-opacity ${selected || agentUsed ? 'opacity-100' : 'opacity-45'}`}
+                        className={`cursor-pointer outline-none transition-opacity ${neighbors
+                          ? bundle.source === hoveredNode || bundle.target === hoveredNode ? 'opacity-100' : 'opacity-20'
+                          : selected || agentUsed ? 'opacity-100' : 'opacity-45'}`}
                       >
                         {showExpandedRelations ? (
                           bundle.edges.map((edge, index) => {
@@ -1298,10 +1356,10 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                     const highlighted = selectedBundle
                       ? selectedBundleNodeIds.has(node.id)
                       : Boolean(graphMode === 'focus' && selectedNodeEdges.some((edge) => edge.source === node.id || edge.target === node.id));
-                    const muted = selectedBundle
+                    const muted = neighbors ? !neighbors.has(node.id) : selectedBundle
                       ? !selectedBundleNodeIds.has(node.id) && !agentUsed
                       : graphMode === 'focus' && selectedNode && !selected && !agentUsed && !highlighted;
-                    const showLabel = selected || agentUsed || highlighted || positionedNodes.length <= 36 || node.rank < (graphMode === 'focus' ? 16 : 10);
+                    const showLabel = selected || agentUsed || highlighted || neighbors?.has(node.id) || positionedNodes.length <= 36 || node.rank < (graphMode === 'focus' ? 16 : 10);
                     const label = truncateNodeLabel(node.label, selected ? 28 : 20);
                     const labelWidth = Math.min(168, Math.max(54, label.length * 7.5 + 20));
                     return (
@@ -1309,6 +1367,10 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                         key={node.id}
                         role="button"
                         tabIndex={0}
+                        onPointerEnter={event => { if (event.pointerType === 'mouse') setHoveredNode(node.id); }}
+                        onPointerLeave={() => setHoveredNode(null)}
+                        onFocus={() => setHoveredNode(node.id)}
+                        onBlur={() => setHoveredNode(null)}
                         onPointerDown={(event) => handleNodePointerDown(event, node.id)}
                         onClick={(event) => {
                           if (suppressClickNodeRef.current === node.id) {
@@ -1395,11 +1457,11 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                   })}
                 </g>
               </svg>
-            </div>
+            </GraphViewport>
           )}
         </section>
 
-        <aside className="min-h-[620px] rounded-lg border border-border bg-surface-1">
+        <aside className="min-w-0 rounded-lg border border-border bg-surface-1 [overflow-wrap:anywhere]">
           {selectedBundle ? (
             <RelationBundleDetail
               bundle={selectedBundle}
@@ -1452,6 +1514,7 @@ function NodeDetail({
   onAskAgent: () => void;
 }) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const Icon = entityIcon(node.entityType);
   const tone = entityTone(node.entityType);
   const tokenEstimate = graphContext?.tokenEstimate ?? null;
@@ -1491,6 +1554,10 @@ function NodeDetail({
             {t('knowledge.useAsContext')}
           </Button>
         </div>
+        <button type="button" className="mt-2 flex w-full items-center gap-2 py-2 text-left text-xs text-accent hover:underline"
+          onClick={() => navigate('/', {state:{query:node.label, sourceIds:graphContext?.sourceId ? [graphContext.sourceId] : []}})}>
+          <Search className="shrink-0" size={14}/>{t('nav.search')} · {node.label}
+        </button>
         {node.description && (
           <p className="mt-3 text-sm leading-6 text-text-secondary">{node.description}</p>
         )}
