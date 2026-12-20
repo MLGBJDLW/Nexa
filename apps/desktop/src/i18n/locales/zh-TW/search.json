@@ -50,7 +50,7 @@
   "clearHistory": "清除歷史",
   "knowledgeBase": "知識庫",
   "totalDocuments": "文件",
-  "totalChunks": "嵌入",
+  "totalChunks": "內容片段",
   "totalSources": "資料源",
   "viewSources": "管理資料源",
   "kbEmpty": "尚無索引內容",

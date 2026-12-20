@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { NexaSelect } from '../components/ui/overlay';
 import { useNavigate, useLocation } from 'react-router';
+import { listen } from '@tauri-apps/api/event';
+import { connectEventSubscriptions } from '../lib/eventSubscriptions';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
   Search,
@@ -46,7 +48,7 @@ import { Tooltip } from '../components/ui/Tooltip';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { useDebounce } from '../lib/useDebounce';
 import { getModelStatus } from '../lib/modelStatusCache';
-import { getSoftCollapseMotion, INSTANT_TRANSITION } from '../lib/uiMotion';
+import { getSoftCollapseMotion } from '../lib/uiMotion';
 import { formatUserError } from '../lib/userError';
 import { useTheme } from '../lib/ThemeProvider';
 import { ResearchWorkspace } from '../features/knowledge/ResearchWorkspace';
@@ -145,13 +147,20 @@ function buildRecallSearchQuery(input: {
 /* ------------------------------------------------------------------ */
 
 export function SearchPage() {
-  const initialWorkspace = useRef(searchWorkspace);
+  const location = useLocation();
+  const route = location.state as { query?: string; sourceIds?: string[] } | null;
+  const scoped = Array.isArray(route?.sourceIds);
+  const initialWorkspace = useRef(scoped || route?.query ? {
+    ...searchWorkspace,
+    query: route?.query ?? '',
+    filters: scoped ? {sourceIds: route!.sourceIds!, fileTypes: [], dateFrom: null, dateTo: null} : searchWorkspace.filters,
+    page: 1, scrollTop: 0,
+  } : searchWorkspace);
   const restoredPage = useRef<number | null>(initialWorkspace.current.page);
   const restoredScroll = useRef(initialWorkspace.current.scrollTop);
   const { content: themeContent } = useTheme();
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const location = useLocation();
   const shouldReduceMotion = useReducedMotion();
   // ── Core search state ──
   const [query, setQuery] = useState(initialWorkspace.current.query);
@@ -169,6 +178,8 @@ export function SearchPage() {
   // ── Filters ──
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [sources, setSources] = useState<Source[]>([]);
+  const [sourceError, setSourceError] = useState<string>();
+  const [reloadSources, setReloadSources] = useState(0);
   const [filters, setFilters] = useState<SearchFilters>(initialWorkspace.current.filters);
 
   const [recallClue, setRecallClue] = useState('');
@@ -196,7 +207,7 @@ export function SearchPage() {
   const searchGeneration = useRef(0);
   const lastRequestedKey = useRef<string | null>(null);
   const lastCompletedRanking = useRef<{ key: string; basis: string } | null>(null);
-  const searchKey = JSON.stringify([query.trim(), filters, searchMode]);
+  const searchKey = JSON.stringify([query.trim(), filters, searchMode, reloadSources]);
   const currentSearchKey = useRef(searchKey);
   currentSearchKey.current = searchKey;
   const initialSearchKey = useRef(searchKey);
@@ -223,16 +234,17 @@ export function SearchPage() {
   const [inputFocused, setInputFocused] = useState(false);
 
   // ── Debounced search ──────────────────────────────────────────────
-  const debouncedQuery = useDebounce(query, 400);
-  const isDebouncing = query !== debouncedQuery && query.trim().length >= 2;
+  const debouncedQuery = useDebounce(query, searchMode === 'fts' ? 220 : 400);
+  const isDebouncing = query !== debouncedQuery && !!query.trim();
 
   // ── Knowledge Base stats ──
   const [indexStats, setIndexStats] = useState<IndexStats | null>(null);
-  const [kbOpen, setKbOpen] = useState(false);
+  const [kbOpen, setKbOpen] = useState(true);
   const activeSearchSourceNames = useMemo(
-    () => sources
-      .filter((source) => filters.sourceIds.includes(source.id))
-      .map((source) => source.rootPath.split(/[/\\]/).pop() || source.rootPath),
+    () => filters.sourceIds.map(id => {
+      const source = sources.find(source => source.id === id);
+      return source?.rootPath.split(/[/\\]/).filter(Boolean).pop() || source?.rootPath || id;
+    }),
     [filters.sourceIds, sources],
   );
   const recallExamples = useMemo(
@@ -258,11 +270,12 @@ export function SearchPage() {
     });
   }, [navigate]);
 
+  useEffect(() => { if (activeTab === 'kb') inputRef.current?.focus(); }, [activeTab]);
+
   // Auto-focus + Ctrl/Cmd+K + Ctrl/Cmd+Shift+A shortcuts
   useEffect(() => {
-    inputRef.current?.focus();
-
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented || activeTab !== 'kb') return;
       if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
         e.preventDefault();
         inputRef.current?.focus();
@@ -270,12 +283,12 @@ export function SearchPage() {
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'a' || e.key === 'A')) {
         e.preventDefault();
-        openChatWithMessage(query, filters.sourceIds);
+        openChatWithMessage(query.trim() && query.trim() + '\n\n' + t('knowledge.answerWithEvidence'), filters.sourceIds);
       }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [filters.sourceIds, openChatWithMessage, query]);
+  }, [activeTab, filters.sourceIds, openChatWithMessage, query, t]);
 
   // ── Load recent queries on mount ──
   const loadRecentQueries = useCallback(async () => {
@@ -311,27 +324,42 @@ export function SearchPage() {
 
   const showDropdown = inputFocused && filteredRecent.length > 0 && !loading && !result;
 
-  // ── Auto-execute search from command palette ──────────────────────
+  // Source navigation starts a new scope, even when the previous search
+  // used a different date or file filter. Consume it once so Back restores
+  // the user's latest query and page. Keep the router's history metadata.
   useEffect(() => {
-    const incoming = (location.state as { query?: string } | null)?.query;
-    if (incoming) {
-      // Clear the state so refreshing / navigating back won't re-trigger
-      window.history.replaceState({}, '');
-      setQuery(incoming);
-      handleSearch(incoming);
+    if (!route?.query && !Array.isArray(route?.sourceIds)) return;
+    setActiveTab('kb');
+    if (Array.isArray(route.sourceIds)) {
+      setFilters({sourceIds: route.sourceIds, fileTypes: [], dateFrom: null, dateTo: null});
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.state]);
+    setQuery(route.query ?? '');
+    navigate(location.pathname + location.search, {replace:true, state:null});
+    inputRef.current?.focus();
+  }, [route, navigate, location.pathname, location.search]);
 
   // ── Load sources for filters ──
   useEffect(() => {
-    api.listSources().then(setSources).catch((e) => {
-      console.error('Failed to load sources for filters:', e);
-    });
-    api.getIndexStats().then(setIndexStats).catch((e) => {
-      console.error('Failed to load index stats:', e);
-    });
+    const connection = connectEventSubscriptions(
+      ['knowledge:source-changed','knowledge:source-removed'].map(name =>
+        active => listen(name, () => { if (active()) setReloadSources(n => n + 1); })),
+      () => {},
+    );
+    return connection.stop;
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    setSourceError(undefined);
+    void Promise.allSettled([api.listSources(), api.getIndexStats()]).then(([list, stats]) => {
+      if (!active) return;
+      if (list.status === 'fulfilled') setSources(list.value);
+      if (stats.status === 'fulfilled') setIndexStats(stats.value);
+      const error = [list, stats].find(value => value.status === 'rejected');
+      if (error?.status === 'rejected') setSourceError(formatUserError(t('search.knowledgeBase'), error.reason));
+    });
+    return () => { active = false; };
+  }, [reloadSources, t]);
 
   // ── Check embedding model status ──────────────────────────────────
   useEffect(() => {
@@ -352,7 +380,7 @@ export function SearchPage() {
   const handleSearch = useCallback(async (text?: string, page?: number) => {
     const q = (text ?? query).trim();
     if (!q) return;
-    const key = JSON.stringify([q, filters, searchMode]);
+    const key = JSON.stringify([q, filters, searchMode, reloadSources]);
     const generation = ++searchGeneration.current;
     lastRequestedKey.current = key;
     const isCurrent = () => generation === searchGeneration.current && key === currentSearchKey.current;
@@ -366,7 +394,7 @@ export function SearchPage() {
     const apiFilters = {
       ...filters,
       dateFrom: filters.dateFrom ? filters.dateFrom + "T00:00:00Z" : null,
-      dateTo: filters.dateTo ? filters.dateTo + "T23:59:59Z" : null,
+      dateTo: filters.dateTo ? filters.dateTo + "T23:59:59.999Z" : null,
     };
     try {
       // Resolve the saved default before calculating offsets. Re-entering Search
@@ -418,7 +446,7 @@ export function SearchPage() {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [filters, loadRecentQueries, query, searchMode, t]);
+  }, [filters, loadRecentQueries, query, searchMode, reloadSources, t]);
 
   // Invalidate immediately when the input changes, including during debounce.
   useEffect(() => {
@@ -438,7 +466,7 @@ export function SearchPage() {
   }, [searchKey]);
 
   useEffect(() => {
-    if (debouncedQuery.trim() !== query.trim() || query.trim().length < 2) return;
+    if (activeTab !== 'kb' || debouncedQuery.trim() !== query.trim() || !query.trim()) return;
     const timer = setTimeout(() => {
       if (lastRequestedKey.current !== searchKey) {
         void handleSearch(undefined, restoredPage.current ?? 1);
@@ -446,7 +474,7 @@ export function SearchPage() {
       }
     }, 0);
     return () => clearTimeout(timer);
-  }, [debouncedQuery, handleSearch, query, searchKey]);
+  }, [activeTab, debouncedQuery, handleSearch, query, searchKey]);
 
   useEffect(() => () => {
     searchGeneration.current += 1;
@@ -559,21 +587,14 @@ export function SearchPage() {
     filters.sourceIds.length + filters.fileTypes.length +
     (filters.dateFrom ? 1 : 0) + (filters.dateTo ? 1 : 0);
 
-  // ── Uncertainty detection ──
-  const showUncertainty =
-    result !== null &&
-    result.evidenceCards.length > 0 &&
-    result.evidenceCards.length < 3 &&
-    result.evidenceCards.every((c) => c.score < 1);
-
   // ── Render ──
   return (
     <div className="flex h-full">
       {/* ── Main search area ── */}
       <div className={`min-w-0 flex-1 ${shouldReduceMotion ? '' : 'transition-all duration-300'}`}>
-        <div className="mx-auto w-full max-w-5xl px-4 py-5 sm:px-6 sm:py-8">
+        <div className="mx-auto w-full max-w-[1240px] px-3 py-4 sm:px-6 sm:py-6">
       {/* ── Header ── */}
-      <div className="mb-8">
+      <div className="mb-4 flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h1 className="mb-1.5 text-lg font-semibold text-text-primary">{t('nav.search')}</h1>
         <p className="text-xs text-text-tertiary">
           {t('search.subtitle')}
@@ -583,350 +604,6 @@ export function SearchPage() {
         </p>
       </div>
 
-      {/* Primary search */}
-      <div className="mb-4">
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <div className="relative min-w-0 flex-1" ref={dropdownRef}>
-          <Input
-            ref={inputRef}
-            icon={<Search size={16} />}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                const trimmedQuery = query.trim();
-                if (!trimmedQuery) return;
-
-                handleSearch(trimmedQuery);
-              }
-            }}
-            onFocus={() => setInputFocused(true)}
-            onBlur={() => {
-              setTimeout(() => setInputFocused(false), 150);
-            }}
-            placeholder={t('search.placeholder')}
-            className={`h-11 ${isDebouncing ? `${shouldReduceMotion ? '' : 'animate-pulse '}!border-accent/50` : ''}`}
-          />
-
-          {showDropdown && (
-            <div
-              className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-lg border border-border bg-surface-1 shadow-lg"
-              data-theme-surface="overlay"
-              data-testid="recent-query-dropdown"
-            >
-              <div className="flex items-center justify-between px-3 py-2 border-b border-border">
-                <span className="flex items-center gap-1.5 text-[11px] font-medium text-text-tertiary">
-                  <Clock size={11} />
-                  {t('search.recentQueries')}
-                </span>
-                <button
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={clearRecentQueries}
-                  className="flex items-center gap-1 text-[11px] text-text-tertiary hover:text-text-secondary transition-colors"
-                >
-                  <Trash2 size={10} />
-                  {t('search.clearHistory')}
-                </button>
-              </div>
-              {filteredRecent.map((rq) => (
-                <button
-                  key={rq.id}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    setQuery(rq.queryText);
-                    handleSearch(rq.queryText);
-                    setInputFocused(false);
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-text-secondary hover:bg-surface-2 transition-colors duration-fast"
-                >
-                  <Clock size={11} className="shrink-0 text-text-tertiary" />
-                  <span className="truncate">{rq.queryText}</span>
-                  <span className="ml-auto shrink-0 text-[10px] text-text-tertiary">
-                    {t('search.resultSuffix', { count: rq.resultCount })}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-          </div>
-          <Button
-            onClick={() => handleSearch()}
-            loading={loading}
-            icon={<Search size={14} />}
-            size="lg"
-            className="w-full sm:w-auto"
-          >
-            {t('nav.search')}
-          </Button>
-          <Tooltip content={`${t('chat.askAi')} (Ctrl+Shift+A)`}>
-            <Button
-              variant="ghost"
-              size="lg"
-              icon={<BotMessageSquare size={16} />}
-              onClick={() => {
-                const msg = query.trim() || '';
-                openChatWithMessage(msg, filters.sourceIds);
-              }}
-              className="w-full shrink-0 sm:w-auto"
-            >
-              {t('chat.askAi')}
-            </Button>
-          </Tooltip>
-        </div>
-      </div>
-
-      {/* ── Knowledge Base Overview ── */}
-      {indexStats && (
-        <div className="mb-6 rounded-lg border border-border bg-surface-1 overflow-hidden">
-          <button
-            onClick={() => setKbOpen(!kbOpen)}
-            className="flex w-full items-center justify-between px-4 py-2.5 text-left hover:bg-surface-2 transition-colors duration-fast"
-          >
-            <div className="flex items-center gap-2">
-              <Database size={14} className="text-accent" />
-              <span className="text-xs font-semibold text-text-primary">{t('search.knowledgeBase')}</span>
-            </div>
-            <ChevronDown
-              size={14}
-              className={`text-text-tertiary ${shouldReduceMotion ? '' : 'transition-transform duration-200'} ${kbOpen ? '' : '-rotate-90'}`}
-            />
-          </button>
-          <AnimatePresence>
-            {kbOpen && (
-              <motion.div
-                {...getSoftCollapseMotion(!!shouldReduceMotion)}
-                className="overflow-hidden"
-              >
-                <div className="px-4 pb-3 pt-1">
-                  {/* Stat cards */}
-                  <div className="grid grid-cols-3 gap-3 mb-3">
-                    <div className="rounded-md border border-border bg-surface-2 px-3 py-2 text-center">
-                      <div className="flex items-center justify-center gap-1.5 mb-0.5">
-                        <FolderOpen size={12} className="text-accent" />
-                        <span className="text-[10px] font-medium text-text-tertiary">{t('search.totalSources')}</span>
-                      </div>
-                      <p className="text-lg font-bold text-text-primary">{indexStats.totalSources}</p>
-                    </div>
-                    <div className="rounded-md border border-border bg-surface-2 px-3 py-2 text-center">
-                      <div className="flex items-center justify-center gap-1.5 mb-0.5">
-                        <FileText size={12} className="text-accent" />
-                        <span className="text-[10px] font-medium text-text-tertiary">{t('search.totalDocuments')}</span>
-                      </div>
-                      <p className="text-lg font-bold text-text-primary">{indexStats.totalDocuments}</p>
-                    </div>
-                    <div className="rounded-md border border-border bg-surface-2 px-3 py-2 text-center">
-                      <div className="flex items-center justify-center gap-1.5 mb-0.5">
-                        <Layers size={12} className="text-accent" />
-                        <span className="text-[10px] font-medium text-text-tertiary">{t('search.totalChunks')}</span>
-                      </div>
-                      <p className="text-lg font-bold text-text-primary">{indexStats.totalChunks}</p>
-                    </div>
-                  </div>
-
-                  {/* Source list */}
-                  {sources.length > 0 ? (
-                    <div className="space-y-1">
-                      {sources.map((s) => (
-                        <div
-                          key={s.id}
-                          className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs hover:bg-surface-2 transition-colors duration-fast"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <FolderOpen size={12} className="text-text-tertiary shrink-0" />
-                            <span className="truncate text-text-secondary font-mono text-[11px]">
-                              {s.rootPath.split(/[/\\]/).pop()}
-                            </span>
-                          </div>
-                          <Badge variant="default" className="shrink-0 text-[10px]">
-                            {s.kind === 'local_folder' ? t('sources.addModal.kindFolder') : s.kind}
-                          </Badge>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-text-tertiary text-center py-2">
-                      {t('search.kbEmptyDesc')}
-                    </p>
-                  )}
-
-                  {/* Manage sources link */}
-                  <button
-                    onClick={() => navigate('/sources')}
-                    className="mt-2 flex items-center gap-1 text-[11px] text-accent hover:text-accent-hover transition-colors"
-                  >
-                    <ExternalLink size={10} />
-                    {t('search.viewSources')}
-                  </button>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      )}
-
-      <div className="mb-4 rounded-lg border border-border bg-surface-1">
-        <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Sparkles size={15} className="text-accent" />
-              <h2 className="text-sm font-semibold text-text-primary">
-                {t('search.recallTitle')}
-              </h2>
-            </div>
-            <p className="mt-1 text-xs text-text-tertiary">
-              {t('search.recallDesc')}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {filters.sourceIds.length > 0 && (
-              <span className="rounded-full border border-accent/25 bg-accent/10 px-2.5 py-1 text-[11px] text-accent">
-                {t('chat.knowledgeSources')}: {activeSearchSourceNames.join(', ')}
-              </span>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<ChevronDown size={13} className={`${shouldReduceMotion ? '' : 'transition-transform'} ${recallOpen ? 'rotate-180' : ''}`} />}
-              onClick={() => setRecallOpen((open) => !open)}
-            >
-              {recallOpen ? t('common.collapse') : t('common.expand')}
-            </Button>
-          </div>
-        </div>
-
-        <AnimatePresence initial={false}>
-        {recallOpen && (
-          <motion.div
-            {...getSoftCollapseMotion(!!shouldReduceMotion)}
-            className="overflow-hidden border-t border-border"
-          >
-        <div className="grid gap-3 p-4 md:grid-cols-2">
-          <div className="md:col-span-2">
-            <label className="mb-1.5 block text-[11px] font-medium text-text-tertiary">
-              {t('search.recallClues')}
-            </label>
-            <textarea
-              aria-label={t('search.recallClues')}
-              value={recallClue}
-              onChange={(e) => setRecallClue(e.target.value)}
-              placeholder={t('search.recallCluesPlaceholder')}
-              rows={3}
-              className="w-full rounded-lg border border-border bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-tertiary outline-none transition-colors hover:border-border-hover focus:border-accent"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium text-text-tertiary">
-              {t('search.recallWhere')}
-            </label>
-            <Input
-              aria-label={t('search.recallWhere')}
-              value={recallWhere}
-              onChange={(e) => setRecallWhere(e.target.value)}
-              placeholder={t('search.recallWherePlaceholder')}
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium text-text-tertiary">
-              {t('search.recallDateLabel')}
-            </label>
-            <Input
-              aria-label={t('search.recallDateLabel')}
-              value={recallDate}
-              onChange={(e) => setRecallDate(e.target.value)}
-              placeholder={t('search.recallDatePlaceholder')}
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium text-text-tertiary">
-              {t('search.fileTypeFilter')}
-            </label>
-            <NexaSelect
-              aria-label={t('search.fileTypeFilter')}
-              value={recallFileType}
-              onChange={(e) => setRecallFileType(e.target.value)}
-              className="h-11 w-full rounded-lg border border-border bg-surface-0 px-3 text-sm text-text-primary outline-none transition-colors hover:border-border-hover focus:border-accent"
-            >
-              <option value="">{t('search.allTypes')}</option>
-              {FILE_TYPE_OPTIONS.map((ft) => (
-                <option key={ft.value} value={t(ft.labelKey)}>
-                  {t(ft.labelKey)}
-                </option>
-              ))}
-            </NexaSelect>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium text-text-tertiary">
-              {t('search.recallExamples')}
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {recallExamples.map((example) => (
-                <button
-                  key={example}
-                  type="button"
-                  onClick={() => setRecallClue(example)}
-                  className="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-[11px] text-text-secondary transition-colors hover:bg-surface-3 hover:text-text-primary"
-                >
-                  {example}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2 px-4 pb-4">
-          <Button
-            onClick={handleRecallWithAi}
-            disabled={!recallClue.trim()}
-            icon={<BotMessageSquare size={14} />}
-          >
-            {t('search.recallWithAi')}
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={handleRecallSearch}
-            disabled={!recallClue.trim()}
-            icon={<Search size={14} />}
-          >
-            {t('search.recallSearch')}
-          </Button>
-        </div>
-          </motion.div>
-        )}
-        </AnimatePresence>
-      </div>
-
-      {/* ── Embedding model warning ── */}
-      {embeddingModelMissing && (
-        <div className="mb-4 flex items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3">
-          <AlertTriangle size={16} className="shrink-0 text-amber-500" />
-          <p className="flex-1 text-xs text-text-secondary">
-            {t('search.embeddingWarning')}
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => navigate('/settings')}
-          >
-            {t('search.embeddingWarningAction')}
-          </Button>
-        </div>
-      )}
-
-      {/* ── Tab bar: Knowledge Base / Conversations ── */}
-      {filters.sourceIds.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-1.5 text-[11px] text-text-secondary">
-          <span className="rounded-full border border-accent/25 bg-accent/10 px-2.5 py-1 text-accent">
-            {t('chat.knowledgeSources')}: {activeSearchSourceNames.join(', ')}
-          </span>
-          <span className="rounded-full border border-border bg-surface-1 px-2.5 py-1">
-            {t('chat.askAiScopedHint')}
-          </span>
-        </div>
-      )}
       <TabStrip role="group" aria-label={t('nav.search')} className="mb-4 flex items-center gap-1 border-b border-border" indicator="inset-x-0 bottom-0 h-0.5 rounded-full bg-accent">
         {([
           ['kb', Database, t('search.knowledgeBase')],
@@ -955,7 +632,7 @@ export function SearchPage() {
               setConvLoading(false);
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') handleConvSearch();
+              if (!e.nativeEvent.isComposing && e.key === 'Enter') handleConvSearch();
             }}
             placeholder={t('search.conversationsPlaceholder')}
             className="h-11"
@@ -1032,8 +709,116 @@ export function SearchPage() {
       /* ── Knowledge Base search tab ── */
       <div key="kb" className="nexa-tab-panel">
 
+      {/* Primary search */}
+      <div className="mb-4">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+          <div className="relative col-span-2 min-w-0 flex-1" ref={dropdownRef}>
+          <Input
+            ref={inputRef}
+            icon={<Search size={16} />}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'Escape') { setInputFocused(false); return; }
+              if (e.key === 'Enter') {
+                const trimmedQuery = query.trim();
+                if (!trimmedQuery) return;
+
+                handleSearch(trimmedQuery);
+              }
+            }}
+            onFocus={() => setInputFocused(true)}
+            onBlur={() => {
+              setTimeout(() => setInputFocused(false), 150);
+            }}
+            aria-label={t('search.placeholder')}
+            placeholder={t('search.placeholder')}
+            className={`h-11 ${isDebouncing ? `${shouldReduceMotion ? '' : 'animate-pulse '}!border-accent/50` : ''}`}
+          />
+
+          {showDropdown && (
+            <div
+              className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-lg border border-border bg-surface-1 shadow-lg"
+              data-theme-surface="overlay"
+              data-testid="recent-query-dropdown"
+            >
+              <div className="flex items-center justify-between px-3 py-2 border-b border-border">
+                <span className="flex items-center gap-1.5 text-[11px] font-medium text-text-tertiary">
+                  <Clock size={11} />
+                  {t('search.recentQueries')}
+                </span>
+                <button
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={clearRecentQueries}
+                  className="flex items-center gap-1 text-[11px] text-text-tertiary hover:text-text-secondary transition-colors"
+                >
+                  <Trash2 size={10} />
+                  {t('search.clearHistory')}
+                </button>
+              </div>
+              {filteredRecent.map((rq) => (
+                <button
+                  key={rq.id}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setQuery(rq.queryText);
+                    handleSearch(rq.queryText);
+                    setInputFocused(false);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-text-secondary hover:bg-surface-2 transition-colors duration-fast"
+                >
+                  <Clock size={11} className="shrink-0 text-text-tertiary" />
+                  <span className="truncate">{rq.queryText}</span>
+                  <span className="ml-auto shrink-0 text-[10px] text-text-tertiary">
+                    {t('search.resultSuffix', { count: rq.resultCount })}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          </div>
+          <Button
+            onClick={() => handleSearch()}
+            loading={loading}
+            icon={<Search size={14} />}
+            size="lg"
+            className="w-full sm:w-auto"
+          >
+            {t('nav.search')}
+          </Button>
+          <Tooltip content={`${t('chat.askAi')} (Ctrl+Shift+A)`}>
+            <Button
+              variant="ghost"
+              size="lg"
+              icon={<BotMessageSquare size={16} />}
+              onClick={() => {
+                const msg = query.trim() || '';
+                openChatWithMessage(msg && msg + '\n\n' + t('knowledge.answerWithEvidence'), filters.sourceIds);
+              }}
+              className="w-full shrink-0 sm:w-auto"
+            >
+              {t('chat.askAi')}
+            </Button>
+          </Tooltip>
+        </div>
+      </div>
+
+      <div className="grid min-w-0 items-start gap-x-6 gap-y-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
+      <section className="min-w-0" aria-label={t('search.results', {count: result?.totalMatches ?? 0})}>
+      {filters.sourceIds.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5 text-[11px] text-text-secondary">
+          {filters.sourceIds.map((id, index) => <button type="button" key={id} onClick={() => toggleSourceFilter(id)}
+            className="flex max-w-full items-center gap-1.5 rounded-full border border-accent/25 bg-accent/10 px-2.5 py-1 text-accent hover:bg-accent/20">
+            <span className="truncate">{t('chat.knowledgeSources')} · {activeSearchSourceNames[index]}</span><X size={12}/>
+          </button>)}
+          <span className="rounded-full border border-border bg-surface-1 px-2.5 py-1">
+            {t('chat.askAiScopedHint')}
+          </span>
+        </div>
+      )}
       {/* ── Mode toggle + filters row ── */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         {/* Pill toggle */}
         <TabStrip className="inline-flex rounded-full border border-border bg-surface-1 p-0.5" indicator="inset-0 rounded-full bg-accent shadow-sm">
           {(['fts', 'hybrid'] as const).map(mode => (
@@ -1223,9 +1008,6 @@ export function SearchPage() {
         </div>
       )}
 
-      <ResearchWorkspace cards={result && !loading ? result.evidenceCards : []} sourceIds={filters.sourceIds} />
-      <DecisionComparison onSearch={(usage) => { setQuery(usage); void handleSearch(usage); }} />
-
       {/* ── Results ── */}
       {result && !loading && (
         <>
@@ -1259,27 +1041,6 @@ export function SearchPage() {
             <p className="mt-1">{t(result.ranking.method === 'semantic_cross_encoder' ? 'knowledge.semanticRanking' : 'knowledge.ruleRanking')} · {result.ranking.candidates} · {result.ranking.elapsedMs} ms</p>
             {result.ranking.fallbackReason && <p role="status" className="mt-1 text-warning">{t('knowledge.rankingFallback')} {result.ranking.fallbackReason}</p>}
           </details>}
-          {/* Uncertainty banner */}
-          {showUncertainty && (
-            <motion.div
-              initial={shouldReduceMotion ? false : { opacity: 0, y: -8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={shouldReduceMotion ? INSTANT_TRANSITION : undefined}
-              className="mb-4 flex items-start gap-3 rounded-lg border border-warning/30 bg-warning/8 px-4 py-3"
-            >
-              <AlertTriangle
-                size={16}
-                className="mt-0.5 shrink-0 text-warning"
-              />
-              <div>
-                <p className="text-sm font-medium text-warning">{t('search.uncertainty')}</p>
-                <p className="mt-0.5 text-xs text-warning/70">
-                  {t('search.uncertaintyDesc')}
-                </p>
-              </div>
-            </motion.div>
-          )}
-
           {/* Pagination info */}
           {result.totalMatches > pageSize && (
             <div className="mb-3 text-xs text-text-tertiary">
@@ -1291,33 +1052,12 @@ export function SearchPage() {
             </div>
           )}
 
-          {/* Evidence cards with staggered animation */}
+          {/* Keep large pages immediately readable, without per-card launch delays. */}
           {result.evidenceCards.length > 0 ? (
             <>
-            <motion.div
-              className="space-y-3"
-              initial={shouldReduceMotion ? false : 'hidden'}
-              animate="visible"
-              variants={{
-                hidden: {},
-                visible: shouldReduceMotion ? {} : { transition: { staggerChildren: 0.06 } },
-              }}
-            >
+            <div className="space-y-3">
               {result.evidenceCards.map((card) => (
-                <motion.div
-                  key={card.chunkId}
-                  variants={shouldReduceMotion
-                    ? {
-                        hidden: { opacity: 1, y: 0 },
-                        visible: { opacity: 1, y: 0 },
-                      }
-                    : {
-                        hidden: { opacity: 0, y: 16 },
-                        visible: { opacity: 1, y: 0 },
-                      }}
-                  transition={shouldReduceMotion ? INSTANT_TRANSITION : { duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-                >
-                  <EvidenceCardComponent
+                  <EvidenceCardComponent key={card.chunkId}
                     card={card}
                     onFeedback={handleFeedback}
                     feedbackState={{
@@ -1328,9 +1068,8 @@ export function SearchPage() {
                     }}
                     onAskAbout={(message) => openChatWithMessage(message, filters.sourceIds.length ? filters.sourceIds : [card.sourceId], card)}
                   />
-                </motion.div>
               ))}
-            </motion.div>
+            </div>
             {/* Pagination controls */}
             {result.totalMatches > pageSize && (() => {
               const totalPages = Math.ceil(result.totalMatches / pageSize);
@@ -1371,24 +1110,6 @@ export function SearchPage() {
             </>
           ) : (
             <>
-              {/* Uncertainty banner for zero results */}
-              <motion.div
-                initial={shouldReduceMotion ? false : { opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={shouldReduceMotion ? INSTANT_TRANSITION : undefined}
-                className="mb-4 flex items-start gap-3 rounded-lg border border-warning/30 bg-warning/8 px-4 py-3"
-              >
-                <AlertTriangle
-                  size={16}
-                  className="mt-0.5 shrink-0 text-warning"
-                />
-                <div>
-                  <p className="text-sm font-medium text-warning">{t('search.uncertainty')}</p>
-                  <p className="mt-0.5 text-xs text-warning/70">
-                    {t('search.uncertaintyDesc')}
-                  </p>
-                </div>
-              </motion.div>
               <EmptyState
                 icon={<Search size={32} />}
                 title={t('search.noResults')}
@@ -1400,15 +1121,262 @@ export function SearchPage() {
       )}
 
       {/* ── Initial empty state ── */}
-      {!result && !loading && !searchError && (
+      {!result && !loading && !searchError && !isDebouncing && (
         <EmptyState
           icon={<Logo size={64} />}
-          title={themeContent.statusText || t('search.initialTitle')}
-          description={themeContent.tagline || t('search.initialDesc')}
+          title={indexStats?.totalDocuments === 0 ? t('search.kbEmpty') : themeContent.statusText || t('search.initialTitle')}
+          description={indexStats?.totalDocuments === 0 ? t('search.kbEmptyDesc') : themeContent.tagline || t('search.initialDesc')}
           quote={themeContent.quote}
         />
       )}
 
+      </section>
+      <aside className="min-w-0" aria-label={t('search.knowledgeBase')}>
+      {sourceError && <div role="alert" className="mb-3 break-words rounded-lg border border-warning/40 p-3 text-xs text-text-primary">
+        {sourceError} <button className="font-medium text-accent" onClick={() => setReloadSources(n => n + 1)}>{t('common.retry')}</button>
+      </div>}
+      {/* ── Knowledge Base Overview ── */}
+      {indexStats && (
+        <div className="mb-3 rounded-lg border border-border bg-surface-1 overflow-hidden">
+          <button
+            aria-expanded={kbOpen}
+            onClick={() => setKbOpen(!kbOpen)}
+            className="flex w-full items-center justify-between px-4 py-2.5 text-left hover:bg-surface-2 transition-colors duration-fast"
+          >
+            <div className="flex items-center gap-2">
+              <Database size={14} className="text-accent" />
+              <span className="text-xs font-semibold text-text-primary">{t('search.knowledgeBase')}</span>
+            </div>
+            <ChevronDown
+              size={14}
+              className={`text-text-tertiary ${shouldReduceMotion ? '' : 'transition-transform duration-200'} ${kbOpen ? '' : '-rotate-90'}`}
+            />
+          </button>
+          <AnimatePresence>
+            {kbOpen && (
+              <motion.div
+                {...getSoftCollapseMotion(!!shouldReduceMotion)}
+                className="overflow-hidden"
+              >
+                <div className="px-4 pb-3 pt-1">
+                  {/* Stat cards */}
+                  <div className="grid grid-cols-3 gap-1.5 mb-3">
+                    <div className="rounded-md border border-border bg-surface-2 px-1 py-2 text-center">
+                      <div className="flex flex-wrap items-center justify-center gap-1 mb-0.5">
+                        <FolderOpen size={12} className="text-accent" />
+                        <span className="text-[10px] font-medium text-text-tertiary">{t('search.totalSources')}</span>
+                      </div>
+                      <p className="text-lg font-bold text-text-primary">{indexStats.totalSources ?? sources.length}</p>
+                    </div>
+                    <div className="rounded-md border border-border bg-surface-2 px-1 py-2 text-center">
+                      <div className="flex flex-wrap items-center justify-center gap-1 mb-0.5">
+                        <FileText size={12} className="text-accent" />
+                        <span className="text-[10px] font-medium text-text-tertiary">{t('search.totalDocuments')}</span>
+                      </div>
+                      <p className="text-lg font-bold text-text-primary">{indexStats.totalDocuments}</p>
+                    </div>
+                    <div className="rounded-md border border-border bg-surface-2 px-1 py-2 text-center">
+                      <div className="flex flex-wrap items-center justify-center gap-1 mb-0.5">
+                        <Layers size={12} className="text-accent" />
+                        <span className="text-[10px] font-medium text-text-tertiary">{t('search.totalChunks')}</span>
+                      </div>
+                      <p className="text-lg font-bold text-text-primary">{indexStats.totalChunks}</p>
+                    </div>
+                  </div>
+
+                  {/* Source list */}
+                  {sources.length > 0 ? !filtersOpen && (
+                    <div className="max-h-52 space-y-1 overflow-y-auto">
+                      {sources.map((s) => (
+                        <button key={s.id} type="button" title={s.rootPath}
+                          aria-label={t('search.sourceFilter') + ' · ' + s.rootPath}
+                          aria-pressed={filters.sourceIds.includes(s.id)}
+                          onClick={() => toggleSourceFilter(s.id)}
+                          className="flex min-h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-xs text-text-secondary hover:bg-surface-2 aria-pressed:bg-accent/10 aria-pressed:text-accent">
+                          <FolderOpen size={14} className="shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">{s.rootPath.split(/[/\\]/).filter(Boolean).pop() || s.rootPath}</span>
+                          {filters.sourceIds.includes(s.id) && <X size={13} className="shrink-0"/>}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-text-tertiary text-center py-2">
+                      {t('search.kbEmptyDesc')}
+                    </p>
+                  )}
+
+                  {/* Manage sources link */}
+                  <button
+                    onClick={() => navigate('/sources')}
+                    className="mt-2 flex items-center gap-1 text-[11px] text-accent hover:text-accent-hover transition-colors"
+                  >
+                    <ExternalLink size={10} />
+                    {t('search.viewSources')}
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
+
+      <div className="mb-4 rounded-lg border border-border bg-surface-1">
+        <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Sparkles size={15} className="text-accent" />
+              <h2 className="text-sm font-semibold text-text-primary">
+                {t('search.recallTitle')}
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-text-tertiary">
+              {t('search.recallDesc')}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {filters.sourceIds.length > 0 && (
+              <span className="rounded-full border border-accent/25 bg-accent/10 px-2.5 py-1 text-[11px] text-accent">
+                {t('chat.knowledgeSources')}: {activeSearchSourceNames.join(', ')}
+              </span>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<ChevronDown size={13} className={`${shouldReduceMotion ? '' : 'transition-transform'} ${recallOpen ? 'rotate-180' : ''}`} />}
+              onClick={() => setRecallOpen((open) => !open)}
+            >
+              {recallOpen ? t('common.collapse') : t('common.expand')}
+            </Button>
+          </div>
+        </div>
+
+        <AnimatePresence initial={false}>
+        {recallOpen && (
+          <motion.div
+            {...getSoftCollapseMotion(!!shouldReduceMotion)}
+            className="overflow-hidden border-t border-border"
+          >
+        <div className="grid min-w-0 gap-3 p-4 md:grid-cols-2 xl:grid-cols-1">
+          <div className="md:col-span-2 xl:col-span-1">
+            <label className="mb-1.5 block text-[11px] font-medium text-text-tertiary">
+              {t('search.recallClues')}
+            </label>
+            <textarea
+              aria-label={t('search.recallClues')}
+              value={recallClue}
+              onChange={(e) => setRecallClue(e.target.value)}
+              placeholder={t('search.recallCluesPlaceholder')}
+              rows={3}
+              className="w-full rounded-lg border border-border bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-tertiary outline-none transition-colors hover:border-border-hover focus:border-accent"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-[11px] font-medium text-text-tertiary">
+              {t('search.recallWhere')}
+            </label>
+            <Input
+              aria-label={t('search.recallWhere')}
+              value={recallWhere}
+              onChange={(e) => setRecallWhere(e.target.value)}
+              placeholder={t('search.recallWherePlaceholder')}
+            />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-[11px] font-medium text-text-tertiary">
+              {t('search.recallDateLabel')}
+            </label>
+            <Input
+              aria-label={t('search.recallDateLabel')}
+              value={recallDate}
+              onChange={(e) => setRecallDate(e.target.value)}
+              placeholder={t('search.recallDatePlaceholder')}
+            />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-[11px] font-medium text-text-tertiary">
+              {t('search.fileTypeFilter')}
+            </label>
+            <NexaSelect
+              aria-label={t('search.fileTypeFilter')}
+              value={recallFileType}
+              onChange={(e) => setRecallFileType(e.target.value)}
+              className="h-11 w-full rounded-lg border border-border bg-surface-0 px-3 text-sm text-text-primary outline-none transition-colors hover:border-border-hover focus:border-accent"
+            >
+              <option value="">{t('search.allTypes')}</option>
+              {FILE_TYPE_OPTIONS.map((ft) => (
+                <option key={ft.value} value={t(ft.labelKey)}>
+                  {t(ft.labelKey)}
+                </option>
+              ))}
+            </NexaSelect>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-[11px] font-medium text-text-tertiary">
+              {t('search.recallExamples')}
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {recallExamples.map((example) => (
+                <button
+                  key={example}
+                  type="button"
+                  onClick={() => setRecallClue(example)}
+                  className="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-[11px] text-text-secondary transition-colors hover:bg-surface-3 hover:text-text-primary"
+                >
+                  {example}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2 px-4 pb-4">
+          <Button
+            onClick={handleRecallWithAi}
+            disabled={!recallClue.trim()}
+            icon={<BotMessageSquare size={14} />}
+          >
+            {t('search.recallWithAi')}
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={handleRecallSearch}
+            disabled={!recallClue.trim()}
+            icon={<Search size={14} />}
+          >
+            {t('search.recallSearch')}
+          </Button>
+        </div>
+          </motion.div>
+        )}
+        </AnimatePresence>
+      </div>
+
+      {/* ── Embedding model warning ── */}
+      {embeddingModelMissing && (
+        <div className="mb-4 flex items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+          <AlertTriangle size={16} className="shrink-0 text-amber-500" />
+          <p className="flex-1 text-xs text-text-secondary">
+            {t('search.embeddingWarning')}
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => navigate('/settings')}
+          >
+            {t('search.embeddingWarningAction')}
+          </Button>
+        </div>
+      )}
+
+      <ResearchWorkspace cards={result && !loading ? result.evidenceCards : []} sourceIds={filters.sourceIds} />
+      <DecisionComparison onSearch={(usage) => { setQuery(usage); void handleSearch(usage); }} />
+
+      </aside>
+      </div>
       </div>
       )}
 

@@ -50,7 +50,7 @@
   "clearHistory": "Clear history",
   "knowledgeBase": "Knowledge Base",
   "totalDocuments": "Documents",
-  "totalChunks": "Embeddings",
+  "totalChunks": "Passages",
   "totalSources": "Sources",
   "viewSources": "Manage sources",
   "kbEmpty": "No indexed content",

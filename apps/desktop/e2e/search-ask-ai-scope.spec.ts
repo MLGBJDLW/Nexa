@@ -323,7 +323,7 @@ test('carries active search source filters into chat scope when asking AI', asyn
   await page.goto('/');
 
   await page.locator('button').filter({ hasText: 'Filters' }).click();
-  await page.getByRole('button', { name: 'retries' }).click();
+  await page.getByRole('button', { name: 'retries', exact: true }).click();
   await page.getByPlaceholder('Search by keyword...').fill('Why did the retry guard fail?');
   await page.locator('button').filter({ hasText: 'Ask AI' }).click();
 
@@ -334,7 +334,7 @@ test('recall mode can hand vague clues into chat with the active source scope', 
   await page.goto('/');
 
   await page.locator('button').filter({ hasText: 'Filters' }).click();
-  await page.getByRole('button', { name: 'retries' }).click();
+  await page.getByRole('button', { name: 'retries', exact: true }).click();
   await page.getByText('Recall with vague clues').waitFor();
   await page.getByRole('button', { name: 'Expand' }).click();
   await page.getByLabel('What do you remember?').fill('Something about retry guards and timeout limits.');
@@ -363,7 +363,13 @@ async function installAuditSearch(page: import('@playwright/test').Page, manual 
         sourceId: scoped ? 'source-retries' : 'source-random', sourceName: scoped ? 'retries' : 'random',
         documentPath: `D:/notes/${scoped ? 'retries' : 'random'}/report.md`, documentTitle: title,
         content: 'Verified fixture source material with a readable detail that belongs to the selected document. This is synthetic audit data.',
-        headingPath: ['Overview'], chunkKind: 'text', chunkIndex: 0, score: 0.16, highlights: [],
+        headingPath: ['Overview'], chunkKind: 'text', chunkIndex: 0, score: 0.16,
+        highlights: [],
+        ...(query === 'new request' && {
+          content: 'Preface. '.repeat(60) + 'Delivery is due Friday.' + ' Appendix.'.repeat(45) + 'Reviewed Monday.',
+          snippet: 'Preface. Preface. …',
+          highlights: [{start:556,end:562,term:'Friday'}, {start:1022,end:1028,term:'Monday'}],
+        }),
         evidenceRef: { sourceId: scoped ? 'source-retries' : 'source-random', documentId: '22222222-2222-4222-8222-222222222222', revision: 'fixture-index-revision', documentHash: 'fixture-file-hash', blockId: '11111111-1111-4111-8111-111111111111', contentHash: 'fixture-block-hash', locator: { kind: 'text', byteStart: 0, byteEnd: 100, lineStart: 1, lineEnd: 2 }, extractionMethod: 'native', status: 'current' },
       }] };
       if (query === 'forced failure') throw new Error('Synthetic search failure');
@@ -387,6 +393,13 @@ test('late search responses cannot replace the current query', async ({ page }, 
   await expect(input).toHaveValue('new request');
   await expect(page.getByRole('button', { name: 'new request evidence random', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'old request evidence random', exact: true })).toHaveCount(0);
+  const card = page.getByRole('article').filter({hasText:'new request evidence'});
+  await expect(card.locator('mark')).toHaveText('Friday');
+  await card.getByRole('button',{name:'Next'}).click();
+  await expect(card.locator('mark')).toHaveText('Monday');
+  await card.getByRole('button',{name:'Show more'}).click();
+  await expect(card.locator('mark')).toHaveText(['Friday','Monday']);
+  await card.getByRole('button',{name:'Show less'}).click();
   await page.screenshot({ path: '.artifacts/kb-ui-audit-2026-10-03-race.png', fullPage: true });
   await testInfo.attach('search-calls', { body: JSON.stringify(await page.evaluate(() => (window as any).__kbAuditCalls), null, 2), contentType: 'application/json' });
 });
@@ -638,4 +651,83 @@ test('research failures cannot become source indexing retries', async ({page}) =
   await expect(page.getByText('research-failure-marker',{exact:false})).toHaveCount(0);
   await page.evaluate(() => (window as any).__emitKnowledgeFixture('knowledge:job',{id:'research-active',kind:'research',sourceId:null,status:'running',error:null,progress:{setId:'saved-research',current:1,total:6},revision:1,startedAt:new Date().toISOString(),finishedAt:null}));
   await expect(page.getByRole('button',{name:'Scan All',exact:true})).toBeEnabled();
+});
+test('source explorer pages folders, scopes chat, and isolates scan details', async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = window as any;
+    const invoke = host.__TAURI_INTERNALS__.invoke;
+    host.__sourceReads = [];
+    host.__TAURI_INTERNALS__.invoke = async (command: string, args: any = {}) => {
+      switch (command) {
+        case 'get_source_index_health':
+          return ['source-retries', 'source-random'].map(sourceId => ({
+            sourceId, documents: 999, chunks: 23467, keywordChunks: 23467, embeddedChunks: 21003,
+            compiledDocuments: 74, staleDocuments: 0, partialDocuments: 0, needsReparse: 0,
+            parseWarnings: 0, failedFiles: sourceId === 'source-retries' ? 7 : 0,
+          }));
+        case 'get_scan_errors_cmd':
+          host.__sourceReads.push(args.sourceId);
+          return Array.from({ length: 7 }, (_, i) => ({
+            sourceId: args.sourceId, path: 'D:/notes/retries/failed-' + i + '.docx',
+            errorMessage: 'Unsupported format', errorCount: 1, lastFailedAt: new Date().toISOString(),
+          }));
+        case 'list_source_tree_cmd': {
+          const nodes = Array.from({ length: args.offset ? 1 : args.limit }, (_, i) => {
+            const name = 'chapter-' + (args.offset + i) + '.md';
+            return { name, relativePath: name, path: name, kind: 'file', sizeBytes: 8450, indexed: true, chunkCount: 8 };
+          });
+          return { nodes, truncated: !args.offset };
+        }
+        default: return invoke(command, args);
+      }
+    };
+  });
+  await page.goto('/sources');
+  const first = page.getByRole('button', { name: 'chapter-0.md', exact: true });
+  await expect(first).toBeVisible();
+  await expect(page.getByTestId('source-health-source-retries')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__sourceReads)).toEqual([]);
+  await first.focus();
+  await first.press('End');
+  const loadMore = page.getByRole('button', { name: 'Load more' });
+  await expect(loadMore).toBeFocused();
+  await loadMore.click();
+  await page.getByPlaceholder('Filter loaded paths').fill('chapter-300');
+  await expect(page.getByRole('button', { name: 'chapter-300.md', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '7 scan errors' }).click();
+  await expect(page.getByText('D:/notes/retries/failed-6.docx')).toBeAttached();
+  expect(await page.evaluate(() => (window as any).__sourceReads)).toEqual(['source-retries']);
+  await page.getByPlaceholder('Ask about retries…').fill('What triggered the retry?');
+  await page.getByRole('button', { name: 'Ask AI about this' }).click();
+  await expect(page.getByText('scope-on', { exact: true })).toBeVisible();
+});
+
+test('knowledge lookup shows coverage and sends the chosen source with the question', async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const native = (window as any).__TAURI_INTERNALS__;
+    const invoke = native.invoke;
+    native.invoke = async (cmd:string, args:any) => {
+      if (cmd === 'get_compile_stats_cmd') return {totalDocs:4,compiledDocs:2,totalEntities:6,totalLinks:3};
+      if (cmd === 'get_source_index_health') return ['source-retries','source-random'].map(sourceId => ({
+        sourceId,documents:2,chunks:12,keywordChunks:12,embeddedChunks:7,compiledDocuments:1,
+        partialDocuments:0,staleDocuments:0,failedFiles:0,needsReparse:0,parseWarnings:0,
+      }));
+      return invoke(cmd,args);
+    };
+  });
+  await page.setViewportSize({width:760,height:710});
+  await page.goto('/knowledge');
+  await expect(page.getByText('14 / 24',{exact:true})).toBeVisible();
+  await page.getByRole('combobox',{name:'Source Scope'}).click();
+  await page.getByRole('option',{name:'D:/notes/retries'}).click();
+  await expect(page.getByText('7 / 12',{exact:true})).toBeVisible();
+  const query = page.getByRole('searchbox',{name:'Search your sources or ask a question'});
+  await query.fill('林');
+  await expect(page.locator('form').getByRole('button',{name:'Search',exact:true})).toBeEnabled();
+  await query.fill('Where does Lin live?');
+  expect(await query.evaluate(node => node.closest('form')!.scrollWidth - node.closest('form')!.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('knowledge-lookup.png')});
+  await page.getByRole('button',{name:'Ask Agent',exact:true}).click();
+  await expect(page.getByText('scope-on', {exact:true})).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__lastAgentArgs.message)).toMatch(/^Where does Lin live\?[\s\S]*Cite/);
 });

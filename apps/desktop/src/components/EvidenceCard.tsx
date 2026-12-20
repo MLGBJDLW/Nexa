@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { motion } from 'framer-motion';
+import { evidenceLocationLabel } from '../lib/evidenceLocation';
 import { toast } from 'sonner';
 import {
   ThumbsUp,
@@ -12,6 +12,8 @@ import {
   Hash,
   FolderOpen,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ExternalLink,
   BotMessageSquare,
@@ -49,7 +51,23 @@ interface Props {
 /*  Constants & helpers                                                */
 /* ------------------------------------------------------------------ */
 
-const TRUNCATE_LENGTH = 200;
+// Offsets are relative to the full UTF-16 block. The server's independently
+// trimmed snippet can omit every match in a long paragraph.
+const PREVIEW_LENGTH = 320;
+function passageWindow(text: string, matches: Highlight[], index: number, expanded: boolean) {
+  if (expanded || text.length <= PREVIEW_LENGTH) return { text, matches, clipped: false };
+  const focus = matches[index];
+  let start = Math.max(0, Math.min(text.length - PREVIEW_LENGTH, (focus?.start ?? 0) - 96));
+  let end = Math.min(text.length, Math.max(start + PREVIEW_LENGTH, focus?.end ?? 0));
+  const low = (i: number) => text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff;
+  if (low(start)) start--;
+  if (low(end)) end++;
+  const prefix = start ? '…' : '';
+  const visible = matches.filter(h => h.start < end && h.end > start).map(h => ({
+    ...h, start: Math.max(h.start, start) - start + prefix.length, end: Math.min(h.end, end) - start + prefix.length,
+  }));
+  return { text: prefix + text.slice(start, end) + (end < text.length ? '…' : ''), matches: visible, clipped: true };
+}
 
 const VIDEO_EXTS = ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.flv', '.wmv', '.m4v', '.mpeg', '.mpg'];
 const AUDIO_EXTS = ['.mp3', '.wav', '.flac', '.ogg', '.aac', '.m4a', '.wma', '.opus'];
@@ -104,10 +122,10 @@ function renderHighlights(content: string, highlights: Highlight[]) {
     parts.push(
       <mark
         key={`h-${i}`}
-        className="rounded-sm px-0.5 py-px"
+        className="rounded-sm border-b-2 border-accent/60 py-px font-medium"
         style={{
           backgroundColor: 'var(--color-accent-subtle)',
-          color: 'var(--color-accent-hover)',
+          color: 'var(--color-text-primary)',
         }}
       >
         {content.slice(h.start, h.end)}
@@ -123,19 +141,6 @@ function renderHighlights(content: string, highlights: Highlight[]) {
   return <>{parts}</>;
 }
 
-/* ------------------------------------------------------------------ */
-/*  Animation variants                                                 */
-/* ------------------------------------------------------------------ */
-
-const cardVariants = {
-  hidden: { opacity: 0, y: 12 },
-  visible: { opacity: 1, y: 0 },
-};
-
-/* ------------------------------------------------------------------ */
-/*  Component                                                          */
-/* ------------------------------------------------------------------ */
-
 export function EvidenceCardComponent({
   card,
   onFeedback,
@@ -147,23 +152,17 @@ export function EvidenceCardComponent({
   const { t } = useTranslation();
   const { remote, openFilePreview, openWebLink, openEvidence } = useFilePreview();
 
-  const previewText = card.snippet || card.content;
-  const needsTruncation = previewText.length > TRUNCATE_LENGTH;
-  const displayContent =
-    needsTruncation && !expanded
-      ? previewText.slice(0, TRUNCATE_LENGTH) + '…'
-      : previewText;
-
-  const visibleHighlights =
-    expanded || !needsTruncation
-      ? card.highlights
-      : card.highlights.filter((h) => h.end <= TRUNCATE_LENGTH);
-
+  const [match, setMatch] = useState(0);
+  const content = card.content || card.snippet || '';
+  const highlights = card.highlights.filter(h => h.start >= 0 && h.end > h.start && h.end <= content.length);
+  const selected = Math.min(match, Math.max(0, highlights.length - 1));
+  const preview = passageWindow(content, highlights, selected, expanded);
+  const locator = card.evidenceRef?.locator;
+  const location = locator && locator.kind !== 'unknown' ? evidenceLocationLabel(locator, t) : '';
   const isWebSource = isWebUrl(card.documentPath);
   const ext = isWebSource ? '' : fileExtension(card.documentPath);
   const dir = sourceDirectory(card.documentPath) || directoryPath(card.documentPath);
   const displayTitle = card.documentTitle || sourceBasename(card.documentPath);
-  const pct = Math.min(Math.max(card.score, 0), 1) * 100;
   const isVideo = !isWebSource && isVideoFile(card.documentPath);
   const isAudio = !isWebSource && isAudioFile(card.documentPath);
   const headingCtx = card.headingPath.length > 0 ? card.headingPath.join(' › ') : undefined;
@@ -191,18 +190,7 @@ export function EvidenceCardComponent({
 
   return (
     <>
-    <motion.div
-      variants={cardVariants}
-      initial="hidden"
-      animate="visible"
-      transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-      whileHover={{
-        boxShadow:
-          '0 4px 16px rgba(0,0,0,0.4), 0 0 20px var(--color-accent-subtle)',
-        borderColor: 'var(--color-border-hover)',
-      }}
-      className="rounded-lg border border-border bg-surface-2 p-4 transition-colors"
-    >
+    <article className="min-w-0 rounded-xl border border-border bg-surface-1 p-3 transition-colors focus-within:border-accent/50 hover:border-border-hover sm:p-4">
       {/* ── Header: filename + score ── */}
       <div className="mb-3 flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -222,52 +210,27 @@ export function EvidenceCardComponent({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="text-[11px] text-text-tertiary">{t('card.relevance')}</span>
-          <div className="flex items-center gap-1.5">
-            <div className="h-1.5 w-16 overflow-hidden rounded-full bg-surface-4">
-              <motion.div
-                className="h-full rounded-full"
-                style={{ backgroundColor: scoreColor(card.score) }}
-                initial={{ width: 0 }}
-                animate={{ width: `${pct}%` }}
-                transition={{
-                  duration: 0.6,
-                  ease: [0.16, 1, 0.3, 1],
-                  delay: 0.2,
-                }}
-              />
-            </div>
-            <span
-              className="font-mono text-xs font-semibold"
-              style={{ color: scoreColor(card.score) }}
-            >
-              {card.score.toFixed(2)}
-            </span>
-          </div>
-        </div>
+        <span className="shrink-0 font-mono text-[11px] tabular-nums" title={t('card.relevance')} style={{ color: scoreColor(card.score) }}>
+          <span className="sr-only">{t('card.relevance')} </span>{card.score.toFixed(2)}
+        </span>
       </div>
-
-      {/* ── Heading breadcrumb ── */}
-      {card.headingPath.length > 0 && (
-        <div className="mb-2 flex items-center gap-1 text-[11px] text-text-tertiary">
-          <Hash size={10} className="shrink-0" />
-          <span className="truncate">
-            {card.headingPath.join(' › ')}
-          </span>
-        </div>
-      )}
-
-      <div className="mb-3 border-t border-border" />
-
-      {/* ── Content snippet ── */}
-      <div className="whitespace-pre-wrap text-sm leading-relaxed text-text-secondary">
-        {renderHighlights(displayContent, visibleHighlights)}
+      <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary">
+        {location && <button onClick={handleOpenSource} className="max-w-full truncate font-medium text-accent hover:underline">{location}</button>}
+        {headingCtx && <span className="flex min-w-0 items-center gap-1"><Hash size={11} className="shrink-0"/><span className="truncate">{headingCtx}</span></span>}
+        {preview.clipped && highlights.length > 1 && <span className="ml-auto inline-flex items-center gap-1 tabular-nums">
+          <button type="button" className="rounded p-1 hover:bg-surface-2" aria-label={t('search.previous') + ' · ' + t('card.relevance')} onClick={() => setMatch((selected + highlights.length - 1) % highlights.length)}><ChevronLeft size={14}/></button>
+          <span aria-live="polite">{selected + 1} / {highlights.length}</span>
+          <button type="button" className="rounded p-1 hover:bg-surface-2" aria-label={t('search.next') + ' · ' + t('card.relevance')} onClick={() => setMatch((selected + 1) % highlights.length)}><ChevronRight size={14}/></button>
+        </span>}
+      </div>
+      <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-text-primary [overflow-wrap:anywhere]">
+        {renderHighlights(preview.text, preview.matches)}
       </div>
 
       {/* ── Expand / Collapse ── */}
-      {needsTruncation && (
+      {content.length > PREVIEW_LENGTH && (
         <button
+          aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
           className="mt-2 inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-accent transition-colors hover:text-accent-hover"
         >
@@ -288,9 +251,9 @@ export function EvidenceCardComponent({
       <div className="mt-3 mb-2 border-t border-border" />
 
       {/* ── Footer: metadata + feedback ── */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         {/* Metadata */}
-        <div className="flex min-w-0 items-center gap-2 text-text-tertiary">
+        <div className="flex min-w-0 basis-full items-center gap-2 text-text-secondary md:flex-1 md:basis-auto">
           <button
             onClick={() => {
               if (isWebSource) {
@@ -301,7 +264,7 @@ export function EvidenceCardComponent({
                 toast.error(t('card.fileNotFound')),
               );
             }}
-            className="flex cursor-pointer items-center gap-1 text-[11px] transition-colors hover:text-accent"
+            className="flex min-w-0 cursor-pointer items-center gap-1 text-[11px] transition-colors hover:text-accent"
             title={dir}
           >
             {isWebSource ? <ExternalLink size={11} className="shrink-0" /> : <FolderOpen size={11} className="shrink-0" />}
@@ -356,13 +319,11 @@ export function EvidenceCardComponent({
                     card.documentPath && `Path: ${card.documentPath}`,
                     heading && `Section: ${heading}`,
                   ].filter(Boolean).join('\n');
-                  const content = card.content.length > 1500
-                    ? card.content.slice(0, 1500) + '…'
-                    : card.content;
+                  const excerpt = content.length > 1500 ? passageWindow(content, highlights, selected, false).text : content;
                   onAskAbout(
                     t('chat.askAboutPrompt', { title }) +
                     (meta ? `\n\n${meta}` : '') +
-                    `\n\n> ${content}`
+                    `\n\n> ${excerpt}`
                   );
                 }}
                 className="cursor-pointer rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-accent/10 hover:text-accent"
@@ -432,7 +393,7 @@ export function EvidenceCardComponent({
           </div>
         )}
       </div>
-    </motion.div>
+    </article>
 
     {videoPreviewPath && (
       <VideoPreviewModal
