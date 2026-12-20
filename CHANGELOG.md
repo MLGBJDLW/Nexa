@@ -2,6 +2,14 @@
 
 ## [0.22.23](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.22...nexa-monorepo-v0.22.23) (2026-12-20)
 
+### Highlights
+
+- Search local files by exact filename or ask a question in Chinese. Jump between highlighted matches, expand the indexed passage, open its source location, or continue in Chat with the selected sources.
+- Browse large folders in pages. Check keyword, embedding and compilation coverage separately. Renames and filter changes now remove outdated index entries, and older scans cannot put them back.
+- Explore documents, tags, entities and typed connections together. Search the full scope, follow neighbors, and switch between the canvas and the relationship list. New compilations keep source-specific subtypes, aliases and directed relationships in the original language.
+- Read consecutive remarks from the same speaker together. Provisional captions update in place and each original segment keeps its timestamp, edits and bookmarks. Capture controls stay above the conversation.
+- Follow computer actions with a pointer that remains visible between steps and signals scrolling, clicking, dragging and typing. Desktop Companion and computer control load their windows on demand.
+- Select additional Ollama chat and embedding models, use updated OpenCode and Qwen Code adapters, and reset a paired phone conversation to its connection default.
 
 ### Features
 
