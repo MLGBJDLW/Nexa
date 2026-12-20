@@ -34,17 +34,20 @@ async function selectNexaOption(trigger: Locator, value: string) {
 }
 
 async function expectVerticallyCentered(container: Locator, icon: Locator) {
-  const iconElement = await icon.elementHandle();
-  if (!iconElement) throw new Error('Missing icon geometry');
-  try {
-    // Sample both rectangles in one frame and let entry motion settle; separate
-    // browser calls can measure opposite sides of the one-pixel tolerance.
-    await expect.poll(() => container.evaluate((element, icon) => {
-      const outer = element.getBoundingClientRect();
-      const inner = icon.getBoundingClientRect();
-      return Math.abs(outer.y + outer.height / 2 - inner.y - inner.height / 2);
-    }, iconElement)).toBeLessThanOrEqual(1);
-  } finally { await iconElement.dispose(); }
+  // Navigation and loading can replace the SVG. Resolve the current element
+  // on every attempt and measure both attached rectangles in the same frame.
+  await expect.poll(async () => {
+    const current = await icon.elementHandle();
+    if (!current) return Infinity;
+    try {
+      return await container.evaluate((element, glyph) => {
+        const outer = element.getBoundingClientRect();
+        const inner = glyph.getBoundingClientRect();
+        if (!glyph.isConnected || !inner.height || !outer.height) return Infinity;
+        return Math.abs(outer.y + outer.height / 2 - inner.y - inner.height / 2);
+      }, current);
+    } finally { await current.dispose(); }
+  }).toBeLessThanOrEqual(1);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -217,6 +220,8 @@ test('keeps topic and relationship icons vertically centered', async ({ page }) 
   await mapTab.click();
 
   const refreshButton = page.getByRole('button', { name: 'Refresh' });
+  await expect(page.getByRole('heading', { name: 'Aligned Topic' })).toBeVisible();
+  await expect(refreshButton).toBeEnabled();
   await expectVerticallyCentered(refreshButton, refreshButton.locator('svg'));
 
   const searchInput = page.getByPlaceholder('Search nodes...');
