@@ -37,10 +37,14 @@
       "entity_types": {
         "type": "array",
         "items": {
-          "type": "string",
-          "enum": ["person", "place", "organization", "event", "concept", "technology", "other"]
+          "type": "string"
         },
-        "description": "Optional entity type filter."
+        "description": "Optional broad types, such as person, place, organization, event, concept, technology or other."
+      },
+      "entity_subtypes": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Optional exact subtypes from the scoped graph. Use observed values such as research_method, contract or a source-language term. Older records may have no subtype."
       },
       "relation_types": {
         "type": "array",
