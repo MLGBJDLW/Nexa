@@ -27,8 +27,8 @@ type Speech = { entry: LiveEntry; row: ReturnType<typeof projectedSpeech>; index
 function turns(lines: Speech[]) {
   const groups: Speech[][] = [];
   for (const line of lines) {
-    const group = groups.at(-1);
-    const previous = group?.at(-1);
+    const group = groups[groups.length - 1];
+    const previous = group?.[group.length - 1];
     // Filtering out a different speaker must not turn two replies into one.
     if (group && previous && previous.index + 1 === line.index && previous.row.id === line.row.id) group.push(line);
     else groups.push([line]);

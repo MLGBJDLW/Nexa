@@ -802,7 +802,19 @@ async fn run_with_audio(
             let mut paused_stream = false;
             tokio::select! {
                 command = commands.recv() => match command {
-                    Some(RealtimeCommand::Append(bytes, received)) => audio.accept(&bytes, received, dialect, events).await?,
+                    Some(RealtimeCommand::Append(bytes, received)) => {
+                        let caught_up = audio.sent == audio.end;
+                        audio.accept(&bytes, received, dialect, events).await?;
+                        // A worklet and the socket timer have independent clocks.
+                        // If a packet just missed the tick, do not make Live wait
+                        // another full interval. Preserve transport pacing during
+                        // replay and never accelerate Tencent's 1:1 clock.
+                        if caught_up && events.live.is_some() && !tencent_v2 && pending_commit.is_none()
+                            && audio.end - audio.sent >= packet as u64
+                            && (audio.sent == 0 || last_packet.elapsed() >= recovery_interval(dialect)) {
+                            tick.reset_immediately();
+                        }
+                    }
                     Some(RealtimeCommand::Finish(response, updates)) => {
                         if pending_final.is_some() { let _ = response.send(Err("Realtime transcription is already finishing".into())); }
                         else { pending_final = Some(response); progress = updates; final_progress_at = Some(Instant::now()); }
