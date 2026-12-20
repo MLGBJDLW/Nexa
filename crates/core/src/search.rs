@@ -186,7 +186,8 @@ fn search_internal(
     let limit = search_result_limit(db, query.limit)?;
     // All pages rank the same bounded prefix before applying their offset.
     let internal_limit = SEARCH_CANDIDATE_LIMIT;
-    let terms = extract_terms(trimmed);
+    let question = QuestionTerms::parse(trimmed);
+    let terms = highlight_terms(trimmed, question.as_ref());
 
     // -- build dynamic SQL ------------------------------------------------
 
@@ -201,91 +202,18 @@ fn search_internal(
          WHERE fts_chunks MATCH ?1",
     );
 
-    let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-    param_values.push(Box::new(fts_query.clone()));
-    let mut param_idx: usize = 2;
-
-    let filters = &query.filters;
-
-    if !filters.source_ids.is_empty() {
-        let placeholders: Vec<String> = filters
-            .source_ids
-            .iter()
-            .enumerate()
-            .map(|(i, _)| format!("?{}", param_idx + i))
-            .collect();
-        sql.push_str(&format!(" AND d.source_id IN ({})", placeholders.join(",")));
-        for sid in &filters.source_ids {
-            param_values.push(Box::new(sid.to_string()));
-            param_idx += 1;
-        }
-    }
-
-    if !filters.document_ids.is_empty() {
-        let placeholders = filters
-            .document_ids
-            .iter()
-            .enumerate()
-            .map(|(i, _)| format!("?{}", param_idx + i))
-            .collect::<Vec<_>>();
-        sql.push_str(&format!(" AND d.id IN ({})", placeholders.join(",")));
-        for id in &filters.document_ids {
-            param_values.push(Box::new(id.to_string()));
-            param_idx += 1;
-        }
-    }
-
-    if !filters.file_types.is_empty() {
-        let all_mimes: Vec<String> = filters
-            .file_types
-            .iter()
-            .flat_map(file_type_to_mimes)
-            .collect();
-        let placeholders: Vec<String> = all_mimes
-            .iter()
-            .enumerate()
-            .map(|(i, _)| format!("?{}", param_idx + i))
-            .collect();
-        sql.push_str(&format!(" AND d.mime_type IN ({})", placeholders.join(",")));
-        for mime in all_mimes {
-            param_values.push(Box::new(mime));
-            param_idx += 1;
-        }
-    }
-
-    if let Some(ref from) = filters.date_from {
-        sql.push_str(&format!(
-            " AND julianday(d.indexed_at) >= julianday(?{})",
-            param_idx
-        ));
-        param_values.push(Box::new(from.to_rfc3339()));
-        param_idx += 1;
-    }
-
-    if let Some(ref to) = filters.date_to {
-        sql.push_str(&format!(
-            " AND julianday(d.indexed_at) <= julianday(?{})",
-            param_idx
-        ));
-        param_values.push(Box::new(to.to_rfc3339()));
-        param_idx += 1;
-    }
-
-    // FTS5 `rank` is negative BM25 — lower (more negative) = better match.
-    sql.push_str(" ORDER BY fts.rank, c.id");
-    sql.push_str(&format!(" LIMIT ?{}", param_idx));
-    param_values.push(Box::new((internal_limit + 1) as i64));
+    let mut values = vec![rusqlite::types::Value::Text(fts_query)];
+    append_document_filters(&mut sql, &mut values, &query.filters);
+    sql.push_str(" ORDER BY fts.rank, c.id LIMIT ?");
+    values.push(((internal_limit + 1) as i64).into());
 
     // -- execute ----------------------------------------------------------
 
-    let (cards, candidate_limit_reached) = {
+    let mut cards = {
         let conn = db.conn();
-        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-            param_values.iter().map(|p| p.as_ref()).collect();
         let mut stmt = conn.prepare_cached(&sql)?;
-
-        let mut cards: Vec<EvidenceCard> = stmt
-            .query_map(param_refs.as_slice(), |row| {
+        let mut read = |values: &[rusqlite::types::Value]| -> rusqlite::Result<Vec<EvidenceCard>> {
+            stmt.query_map(rusqlite::params_from_iter(values), |row| {
                 let chunk_id: String = row.get(0)?;
                 let document_id: String = row.get(1)?;
                 let content: String = row.get(2)?;
@@ -324,12 +252,36 @@ fn search_internal(
                     freshness_days: None,
                 })
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect()
+        };
+        let mut cards = read(&values)?;
+        // A natural question rarely occurs verbatim in the document. Keep
+        // strict phrase semantics for ordinary queries and only relax a miss.
+        if cards.is_empty() {
+            if let Some(question) = &question {
+                values[0] = question.fts().into();
+                cards = read(&values)?;
+                cards.retain(|card| question.supported_by(&card.content));
+            }
+        }
+        cards
+    };
 
-        let candidate_limit_reached = cards.len() > internal_limit;
-        cards.truncate(internal_limit);
-        (cards, candidate_limit_reached)
-    }; // conn dropped here
+    if looks_like_filename(trimmed) {
+        let mut files = named_document_cards(db, trimmed, &query.filters)?;
+        if !files.is_empty() {
+            let ids: HashSet<_> = files.iter().map(|card| card.chunk_id).collect();
+            cards.retain(|card| !ids.contains(&card.chunk_id));
+            let score = cards.first().map_or(1.0, |card| card.score * 1.25);
+            for file in &mut files {
+                file.score = score;
+            }
+            files.extend(cards);
+            cards = files;
+        }
+    }
+    let candidate_limit_reached = cards.len() > internal_limit;
+    cards.truncate(internal_limit);
 
     if apply_graph {
         return finalize_search_result(
@@ -354,6 +306,136 @@ fn search_internal(
         graph_retrieval: None,
         ranking: None,
     })
+}
+
+// Search the document path only for filename-shaped queries. The source,
+// document, MIME and date restrictions are applied before picking one real,
+// non-summary block per matching document, just as for content hits.
+fn looks_like_filename(text: &str) -> bool {
+    !text.contains(['/', '\\', '\n'])
+        && text.rsplit_once('.').is_some_and(|(base, ext)| {
+            !base.is_empty()
+                && (1..=10).contains(&ext.len())
+                && ext.bytes().all(|c| c.is_ascii_alphanumeric())
+                && ext.as_bytes()[0].is_ascii_alphabetic()
+        })
+}
+
+fn named_document_cards(
+    db: &Database,
+    name: &str,
+    filters: &SearchFilters,
+) -> Result<Vec<EvidenceCard>, CoreError> {
+    let mut sql = String::from(
+        "SELECT (SELECT c.id FROM chunks c WHERE c.document_id=d.id AND c.chunk_index>=0
+                 AND c.kind <> 'summary' ORDER BY c.chunk_index LIMIT 1) AS hit
+         FROM documents d WHERE substr('/' || replace(d.path, char(92), '/'), -length(?1)-1) = '/' || ?1 COLLATE NOCASE",
+    );
+    let mut values = vec![rusqlite::types::Value::Text(name.into())];
+    append_document_filters(&mut sql, &mut values, filters);
+    sql.push_str(" AND hit IS NOT NULL ORDER BY d.id LIMIT ?");
+    values.push(((SEARCH_CANDIDATE_LIMIT + 1) as i64).into());
+    let ids = {
+        let conn = db.conn();
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let ids = stmt
+            .query_map(rusqlite::params_from_iter(values), |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids
+    };
+    let mut cards =
+        current_evidence_cards(db, &ids.iter().map(String::as_str).collect::<Vec<_>>())?;
+    Ok(ids.iter().filter_map(|id| cards.remove(id)).collect())
+}
+
+struct QuestionTerms {
+    words: Vec<String>,
+    identifiers: Vec<String>,
+}
+
+impl QuestionTerms {
+    fn parse(input: &str) -> Option<Self> {
+        if !input.chars().any(crate::lexical::is_han)
+            || input.contains(['"', '“', '”', '*'])
+            || !(input.ends_with(['?', '？', '吗', '呢'])
+                || ["什么", "哪", "多少", "怎么", "如何", "何时", "是否", "请问"]
+                    .iter()
+                    .any(|word| input.contains(word)))
+        {
+            return None;
+        }
+        // Only the query projection changes. The original evidence, positions,
+        // feedback key and embedding input are never rewritten.
+        let mut subject = input.to_owned();
+        for noise in [
+            "请问",
+            "是多少",
+            "多少钱",
+            "多少",
+            "是什么",
+            "什么",
+            "何时",
+            "哪一天",
+            "哪些",
+            "哪个",
+            "哪里",
+            "如何",
+            "怎么",
+            "是否",
+            "可以",
+            "的",
+            "吗",
+            "呢",
+        ] {
+            subject = subject.replace(noise, " ");
+        }
+        let words = crate::lexical::han_keywords(&subject);
+        let identifiers: Vec<_> = subject
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '-' | '_' | '.'))
+            .map(|term| term.trim_matches(['-', '_', '.']))
+            .filter(|term| term.len() >= 2)
+            .take(6)
+            .map(str::to_lowercase)
+            .collect();
+        (!words.is_empty() || !identifiers.is_empty()).then_some(Self { words, identifiers })
+    }
+
+    fn fts(&self) -> String {
+        // Numeric codes and identifiers must survive query expansion intact.
+        if !self.identifiers.is_empty() {
+            self.identifiers
+                .iter()
+                .map(|word| build_fts_query(word))
+                .collect::<Vec<_>>()
+                .join(" AND ")
+        } else {
+            build_fts_query(&self.words.join(" "))
+        }
+    }
+
+    fn supported_by(&self, content: &str) -> bool {
+        if !self.identifiers.is_empty() {
+            let lower = content.to_ascii_lowercase();
+            return self.identifiers.iter().all(|id| lower.contains(id));
+        }
+        let minimum = self.words.len().div_ceil(4).max(2).min(self.words.len());
+        self.words
+            .iter()
+            .filter(|word| content.contains(word.as_str()))
+            .take(minimum)
+            .count()
+            >= minimum
+    }
+}
+
+fn highlight_terms(text: &str, question: Option<&QuestionTerms>) -> Vec<String> {
+    let mut terms = extract_terms(text);
+    if let Some(question) = question {
+        terms.extend(question.words.iter().chain(&question.identifiers).cloned());
+    }
+    terms
 }
 
 /// BM25 is corpus-dependent and RRF depends on the number of contributing
@@ -812,7 +894,7 @@ fn hybrid_search_packed(
 
     let user_limit = search_result_limit(db, query.limit)? as usize;
     let internal_limit = SEARCH_CANDIDATE_LIMIT;
-    let terms = extract_terms(trimmed);
+    let terms = highlight_terms(trimmed, QuestionTerms::parse(trimmed).as_ref());
 
     // Step 1: FTS5 search with larger internal limit.
     let fts_query = SearchQuery {
@@ -1075,7 +1157,7 @@ pub fn vector_search_top_k(
     vector_search_top_k_scoped(db, query_vec, model, k, min_sim, &SearchFilters::default())
 }
 
-fn append_vector_filters(
+fn append_document_filters(
     sql: &mut String,
     values: &mut Vec<rusqlite::types::Value>,
     filters: &SearchFilters,
@@ -1138,7 +1220,7 @@ pub(crate) fn scoped_chunk_ids(
         .join(",");
     let mut sql = format!("SELECT c.id FROM chunks c JOIN documents d ON d.id=c.document_id WHERE c.id IN ({placeholders})");
     let mut values: Vec<rusqlite::types::Value> = ids.iter().cloned().map(Into::into).collect();
-    append_vector_filters(&mut sql, &mut values, filters);
+    append_document_filters(&mut sql, &mut values, filters);
     let conn = db.conn();
     let mut statement = conn.prepare(&sql)?;
     let ids = statement
@@ -1273,7 +1355,7 @@ pub(crate) fn vector_search_top_k_scoped(
     let mut top_k = BinaryHeap::<VectorHit>::new();
     let mut values = vec![rusqlite::types::Value::Text(model.to_owned())];
     let mut filters_sql = String::new();
-    append_vector_filters(&mut filters_sql, &mut values, filters);
+    append_document_filters(&mut filters_sql, &mut values, filters);
     if let Some(hits) =
         quantized::indexed_search(db, model, &query, k, min_similarity, &filters_sql, &values)?
     {
@@ -1881,6 +1963,8 @@ mod tests {
         for text in [
             "报销标准",
             "住宿上限",
+            "员工每日住宿上限是多少？",
+            "ERR-429表示什么？",
             "差旅",
             "元",
             "retry_guard",
@@ -1895,6 +1979,30 @@ mod tests {
                 1,
                 "missing {text}"
             );
+        }
+        let filename = db
+            .conn()
+            .query_row("SELECT path FROM documents", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap();
+        let filename = filename.rsplit('/').next().unwrap();
+        for text in ["员工每日住宿上限是多少？", filename] {
+            let result = hybrid_search(&db, &query(text)).unwrap();
+            assert_eq!(result.evidence_cards[0].chunk_id.to_string(), chunk);
+            assert!(result.evidence_cards[0].evidence_ref.is_some());
+            let mut excluded = query(text);
+            excluded.filters.source_ids = vec![Uuid::new_v4()];
+            assert!(hybrid_search(&db, &excluded)
+                .unwrap()
+                .evidence_cards
+                .is_empty());
+        }
+        for text in ["员工海外年假是多少天？", "ERR-204表示什么？"] {
+            assert!(search_internal(&db, &query(text), false)
+                .unwrap()
+                .evidence_cards
+                .is_empty());
         }
         let mut scoped = query("报销标准");
         scoped.filters.source_ids = vec![Uuid::new_v4()];
