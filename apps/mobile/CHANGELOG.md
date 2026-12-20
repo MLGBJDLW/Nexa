@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.20](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.19...nexa-mobile-v0.6.20) (2026-12-20)
+
+
+### Features
+
+* **knowledge:** improve local answers, meeting captions, computer control and mobile model selection ([#692](https://github.com/MLGBJDLW/Nexa/issues/692)) ([15f6f1c](https://github.com/MLGBJDLW/Nexa/commit/15f6f1c64124e8f2b9c04d02379a4fec2e2176f9))
+
 ## [0.6.19](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.18...nexa-mobile-v0.6.19) (2026-12-19)
 
 ### Highlights
