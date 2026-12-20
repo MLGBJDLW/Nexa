@@ -134,10 +134,32 @@ pub fn build_plan(
     }
 
     let conn = db.conn();
-    let mut where_parts = vec![
-        "nexa_graph_match(?, e.name, e.description, de.context_snippet, d.title, d.path)"
-            .to_string(),
-    ];
+    // Globally merged entities can have a different canonical name and a
+    // longer description from a different source. Scope both matching and
+    // expansion to the same mentions as the requested documents.
+    let scoped = !filters.source_ids.is_empty()
+        || !filters.document_ids.is_empty()
+        || !filters.file_types.is_empty()
+        || filters.date_from.is_some()
+        || filters.date_to.is_some();
+    let (label, description, mentions) = if scoped {
+        (
+            "COALESCE(CASE WHEN json_valid(de.scoped_aliases_json) THEN
+                NULLIF(trim(json_extract(de.scoped_aliases_json,'$[0]')),'') END,e.name)",
+            "de.scoped_description",
+            "COUNT(*) OVER (PARTITION BY e.id)",
+        )
+    } else {
+        ("e.name", "e.description", "e.mention_count")
+    };
+    let metadata = format!(
+        "{description} || ' ' || de.entity_subtype || ' ' ||
+         CASE WHEN de.scoped_aliases_json!='[]' AND json_valid(de.scoped_aliases_json)
+           THEN de.scoped_aliases_json ELSE '' END"
+    );
+    let mut where_parts = vec![format!(
+        "nexa_graph_match(?, {label}, {metadata}, de.context_snippet, d.title, d.path)"
+    )];
     let alternatives = query_terms
         .iter()
         .map(|term| regex::escape(term))
@@ -199,16 +221,14 @@ pub fn build_plan(
     params.push(Value::Integer((row_limit + 1) as i64));
 
     let sql = format!(
-        "SELECT e.id, e.name, e.entity_type, e.description, e.mention_count,
+        "SELECT e.id, {label}, e.entity_type, {metadata}, {mentions} AS mentions,
                 d.id, COALESCE(d.title, d.path), d.path, d.source_id,
-                MAX(de.relevance) AS relevance,
-                MAX(de.context_snippet) AS context_snippet
+                de.relevance, de.context_snippet
          FROM entities e
          JOIN document_entities de ON de.entity_id = e.id
          JOIN documents d ON d.id = de.document_id
          WHERE {}
-         GROUP BY e.id, d.id
-         ORDER BY relevance DESC, e.mention_count DESC, d.modified_at DESC, e.id, d.id
+         ORDER BY de.relevance DESC, mentions DESC, d.modified_at DESC, e.id, d.id
          LIMIT ?",
         where_parts.join(" AND ")
     );
@@ -636,5 +656,28 @@ mod tests {
             .query_expansion_terms
             .iter()
             .any(|term| term == "Mobile Login"));
+
+        let scope = SearchFilters {
+            source_ids: vec![source.id.parse().unwrap()],
+            ..Default::default()
+        };
+        // Legacy mentions can still be located by their own context.
+        assert!(build_plan(&db, "PKCE", &scope, 5).unwrap().is_some());
+        db.conn().execute(
+            "UPDATE document_entities SET scoped_aliases_json='[\"Local Login\",\"LocalAlias\"]',
+                scoped_description='local access process',entity_subtype='policy' WHERE entity_id=?1",
+            [&entity.id],
+        ).unwrap();
+        assert!(build_plan(&db, "authentication", &scope, 5)
+            .unwrap()
+            .is_none());
+        for term in ["LocalAlias", "policy", "access"] {
+            let scoped = build_plan(&db, term, &scope, 5).unwrap().unwrap();
+            assert_eq!(scoped.entities[0].label, "Local Login");
+            assert!(!scoped
+                .query_expansion_terms
+                .iter()
+                .any(|label| label == "Mobile Login"));
+        }
     }
 }
