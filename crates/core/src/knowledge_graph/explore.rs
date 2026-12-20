@@ -48,10 +48,36 @@ struct Seed {
     subtypes: BTreeSet<String>,
     semantic: bool,
     matched: bool,
+    matched_terms: u8,
     names: Vec<String>,
     legacy_document: Option<usize>,
     documents: Vec<usize>,
     degree: usize,
+}
+
+// Agent search accepts natural-language input. Keep the literal explorer
+// query and named path endpoints separate from this tokenized search.
+fn search_terms(needle: &str) -> Vec<&str> {
+    let mut terms = Vec::new();
+    for word in needle.split(|ch: char| !ch.is_alphanumeric()) {
+        if word.chars().nth(1).is_some() && !terms.contains(&word) {
+            terms.push(word);
+            if terms.len() == u8::BITS as usize {
+                break;
+            }
+        }
+    }
+    terms
+}
+
+fn term_hits(lower: &str, terms: &[&str]) -> u8 {
+    terms.iter().enumerate().fold(0, |mask, (i, &term)| {
+        if lower.contains(term) {
+            mask | (1 << i)
+        } else {
+            mask
+        }
+    })
 }
 
 struct Link {
@@ -340,6 +366,7 @@ impl Catalog {
         conn: &Connection,
         query: &KnowledgeGraphQuery,
         needle: &str,
+        terms: &[&str],
         mixed: bool,
     ) -> Result<(), CoreError> {
         let (conditions, params) = scope(conn, query)?;
@@ -384,12 +411,17 @@ impl Catalog {
             let entity = self.seed(id, label, kind, true);
             let seed = &mut self.nodes[entity];
             if !needle.is_empty() {
-                seed.names
-                    .extend(local.iter().map(|name| name.to_lowercase()));
-                seed.matched |= local.iter().any(|v| v.to_lowercase().contains(needle))
-                    || row
-                        .get::<_, Option<String>>(6)?
-                        .is_some_and(|v| v.to_lowercase().contains(needle));
+                for value in local {
+                    let name = value.to_lowercase();
+                    seed.matched |= name.contains(needle);
+                    seed.matched_terms |= term_hits(&name, terms);
+                    seed.names.push(name);
+                }
+                if let Some(description) = row.get::<_, Option<String>>(6)? {
+                    let lower = description.to_lowercase();
+                    seed.matched |= lower.contains(needle);
+                    seed.matched_terms |= term_hits(&lower, terms);
+                }
             }
             if let Some(subtype) = row.get::<_, Option<String>>(4)?.filter(|s| !s.is_empty()) {
                 seed.subtypes.insert(subtype);
@@ -421,6 +453,7 @@ impl Catalog {
                 if let Some(id) = self.ids.get(&row.get::<_, String>(0)?) {
                     let alias = row.get::<_, String>(1)?.to_lowercase();
                     self.nodes[*id].matched |= alias.contains(needle);
+                    self.nodes[*id].matched_terms |= term_hits(&alias, terms);
                     self.nodes[*id].names.push(alias);
                 }
             }
@@ -507,6 +540,7 @@ impl Catalog {
                     || options.subtypes.iter().any(|t| node.subtypes.contains(t)))
                 && (needle.is_empty()
                     || node.matched
+                    || node.matched_terms != 0
                     || node.label.to_lowercase().contains(needle)
                     || node.kind.to_lowercase().contains(needle)
                     || node
@@ -538,6 +572,7 @@ impl Catalog {
             };
             (
                 quality,
+                std::cmp::Reverse(node.matched_terms.count_ones()),
                 std::cmp::Reverse(node.degree),
                 std::cmp::Reverse(node.documents.len()),
                 i,
@@ -808,7 +843,22 @@ impl Database {
         let tx = conn.unchecked_transaction()?;
         let mut catalog = Catalog::default();
         let needle = term.trim().to_lowercase();
-        catalog.load_entities(&tx, &query, &needle, false)?;
+        let search = !related && target.is_none();
+        let terms = if search {
+            search_terms(&needle)
+        } else {
+            Vec::new()
+        };
+        catalog.load_entities(&tx, &query, &needle, &terms, false)?;
+        if !terms.is_empty() {
+            for seed in &mut catalog.nodes {
+                seed.matched_terms |= term_hits(&seed.label.to_lowercase(), &terms)
+                    | term_hits(&seed.kind.to_lowercase(), &terms);
+                for subtype in &seed.subtypes {
+                    seed.matched_terms |= term_hits(&subtype.to_lowercase(), &terms);
+                }
+            }
+        }
         let allowed = |id: usize| {
             (query.entity_types.is_empty() || query.entity_types.contains(&catalog.nodes[id].kind))
                 && (subtypes.is_empty()
@@ -817,7 +867,7 @@ impl Database {
                         .any(|subtype| catalog.nodes[id].subtypes.contains(subtype)))
         };
         let mut ids = Vec::new();
-        if !related && target.is_none() {
+        if search {
             let options = GraphExploreOptions {
                 query: needle.clone(),
                 subtypes: subtypes.to_vec(),
@@ -855,7 +905,11 @@ impl Database {
             .into_iter()
             .map(|id| catalog.nodes[id].id.clone())
             .collect();
-        let graph = load_selected_graph(&tx, query, Some(&selected))?;
+        let mut graph = load_selected_graph(&tx, query, Some(&selected))?;
+        let order: HashMap<_, _> = selected.iter().enumerate().map(|(i, id)| (id, i)).collect();
+        graph
+            .nodes
+            .sort_by_key(|node| order.get(&node.id).copied().unwrap_or(usize::MAX));
         tx.commit()?;
         Ok(graph)
     }
@@ -873,7 +927,7 @@ impl Database {
             catalog.load_files(&tx, &query, &needle)?;
         }
         if options.layer != "documents" {
-            catalog.load_entities(&tx, &query, &needle, options.layer != "entities")?;
+            catalog.load_entities(&tx, &query, &needle, &[], options.layer != "entities")?;
         }
         let mut type_counts = BTreeMap::new();
         let mut subtype_counts = BTreeMap::<String, BTreeMap<String, usize>>::new();
@@ -933,6 +987,9 @@ mod tests {
                     CASE WHEN id='e300' THEN '["Rare","别名"]' ELSE '[]' END FROM entities;
             INSERT INTO document_entities(document_id,entity_id,entity_subtype,scoped_aliases_json)
                 VALUES ('p','e300','secret_kind','["Secret"]');
+            UPDATE document_entities SET scoped_description='Authentication using PKCE',
+                scoped_aliases_json='["OAuth","别名"]' WHERE entity_id='e300' AND document_id='a';
+            UPDATE document_entities SET scoped_description='OAuth client' WHERE entity_id='e001';
         "#).unwrap();
         let query = KnowledgeGraphQuery {
             source_id: Some("s".into()),
@@ -963,6 +1020,27 @@ mod tests {
             .graph_for_lookup(query.clone(), "别名", false, None, &["protocol".into()])
             .unwrap();
         assert_eq!(result.nodes[0].id, "e300");
+        let result = db
+            .graph_for_lookup(query.clone(), "OAuth PKCE", false, None, &[])
+            .unwrap();
+        assert_eq!(
+            result
+                .nodes
+                .iter()
+                .map(|n| n.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e300", "e001"]
+        );
+        let scoped = db
+            .graph_for_lookup(
+                query.clone(),
+                "secret PKCE",
+                false,
+                None,
+                &["service".into()],
+            )
+            .unwrap();
+        assert!(scoped.nodes.is_empty());
         assert!(rare.nodes.len() <= 23);
         assert!(rare.edges.iter().any(|e| e.relation_type == "mentions"));
         let focus = page(GraphExploreOptions {
