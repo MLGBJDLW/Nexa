@@ -53,6 +53,11 @@ impl PresentationGuard {
     pub fn new(webview: &Webview, id: &str) -> Self {
         Self(FeedbackScope::new(webview, id, "cancelPresentation"))
     }
+    /// Keep only a successfully settled cursor. Errors and abandoned futures
+    /// still use the original, operation-scoped cancellation path.
+    pub fn finish(mut self) {
+        self.0.cleanup = "finishPresentation";
+    }
     pub async fn wait_for_arrival(&self) -> bool {
         if self.0.wait("presentationStatus", "arrived").await.is_ok() {
             return true;

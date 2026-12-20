@@ -26,6 +26,7 @@ use super::policy::{
     normalize_browser_url, normalize_browser_url_candidate, validate_agent_network_url_with_permit,
     BrowserActionRisk, NavigationActor,
 };
+use super::presentation::PresentationGuard;
 use super::webview_host::{
     capture_webview_image, create_child_webview, dispatch_eval_json, dispatch_trusted_key,
     dispatch_trusted_pointer_click, eval_json, insert_trusted_text, trusted_key_input_match,
@@ -362,7 +363,13 @@ pub(super) fn screenshot_evidence_changed(before: Option<&str>, after: Option<&s
 pub type BrowserTabInfo = CoreBrowserTab;
 pub type BrowserSessionInfo = CoreBrowserSession;
 
+struct PointerOwner {
+    turn_id: String,
+    operation_id: String,
+}
+
 struct BrowserTab {
+    pointer: Option<PointerOwner>,
     load_revision: u64,
     id: String,
     webview: Webview,
@@ -550,6 +557,51 @@ impl Drop for InitializingSessionGuard {
             });
         }
     }
+}
+
+/// A tab can outlive its agent turn. Dispatch just the operation ID so a late
+/// terminal event can neither revoke input nor remove a newer turn's cursor.
+pub(crate) fn clear_finished_pointer(
+    app: &AppHandle,
+    conversation_id: &str,
+    event: &nexa_core::agent_run::AgentRunEvent,
+) {
+    use nexa_core::agent_run::{AgentRunEventKind, AgentRunPhase};
+    if !matches!(
+        event.kind,
+        AgentRunEventKind::Done | AgentRunEventKind::Error
+    ) && !matches!(
+        event.phase,
+        AgentRunPhase::Paused | AgentRunPhase::AwaitingUserInput
+    ) {
+        return;
+    }
+    let Some(state) = app.try_state::<BrowserState>() else {
+        return;
+    };
+    let state = state.inner().clone();
+    let conversation_id = conversation_id.to_owned();
+    let turn_id = event.turn_id.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Ok(mut runtime) = state.inner.lock() else {
+            return;
+        };
+        let mut cursors = Vec::new();
+        for session in runtime.sessions.values_mut() {
+            if session.conversation_id.as_deref() != Some(conversation_id.as_str()) {
+                continue;
+            }
+            for tab in session.tabs.values_mut() {
+                if let Some(pointer) = tab.pointer.take_if(|p| p.turn_id == turn_id) {
+                    cursors.push((tab.webview.clone(), pointer.operation_id));
+                }
+            }
+        }
+        drop(runtime);
+        for (webview, id) in cursors {
+            drop(PresentationGuard::new(&webview, &id));
+        }
+    });
 }
 
 impl BrowserState {
@@ -1335,6 +1387,7 @@ impl BrowserState {
                 session.tabs.insert(
                     tab_id.clone(),
                     BrowserTab {
+                        pointer: None,
                         load_revision: 0,
                         id: tab_id.clone(),
                         webview,
@@ -2084,6 +2137,7 @@ impl BrowserState {
             drop(runtime);
             for (webview, restricted) in dialogs {
                 super::dialogs::sync_mode(&webview, restricted);
+                invalidate_for_user_takeover(std::slice::from_ref(&webview));
             }
             state.emit(
                 "controlChanged",
@@ -2700,17 +2754,49 @@ impl BrowserState {
             request.action,
             &emit,
         );
-        let result = self.act_inner(request, &mut progress).await;
+        let presentation = PresentationGuard::new(
+            &self.webview(request.session_id, request.tab_id)?,
+            progress.operation_id(),
+        );
+        let result = self.act_inner(&request, &mut progress, &presentation).await;
         if result.is_err() {
             progress.update(BrowserOperationPhase::Failed, serde_json::json!({}));
+        } else if !request.system_pointer()
+            && self.retain_pointer(&request, progress.operation_id())
+        {
+            presentation.finish();
         }
         result
     }
 
+    fn retain_pointer(&self, request: &BrowserActRequest<'_>, operation_id: &str) -> bool {
+        let Ok(mut runtime) = self.inner.lock() else {
+            return false;
+        };
+        let Some(session) = runtime.sessions.get_mut(request.session_id) else {
+            return false;
+        };
+        if !session.workspace_visible
+            || session.active_tab_id.as_deref() != Some(request.tab_id)
+            || !matches!(session.control_lease.owner(), BrowserControlOwner::Agent { call_id } if call_id == request.call_id)
+        {
+            return false;
+        }
+        let Some(tab) = session.tabs.get_mut(request.tab_id) else {
+            return false;
+        };
+        tab.pointer = Some(PointerOwner {
+            turn_id: request.turn_id.unwrap_or_default().to_owned(),
+            operation_id: operation_id.to_owned(),
+        });
+        true
+    }
+
     async fn act_inner(
         &self,
-        request: BrowserActRequest<'_>,
+        request: &BrowserActRequest<'_>,
         progress: &mut BrowserOperationProgress<'_>,
+        presentation: &PresentationGuard,
     ) -> Result<BrowserActOutcome, String> {
         self.require_visible_focused_host_window()?;
         let session_id = request.session_id.to_owned();
@@ -2906,7 +2992,8 @@ impl BrowserState {
         let action_input = serde_json::to_string(&serde_json::json!({
             "action": request.action,
             "presentationId": progress.operation_id(),
-            "showCursor": request.delivery != BrowserInputDelivery::Foreground,
+            "showCursor": !request.system_pointer(),
+            "systemPointer": request.system_pointer(),
             "pointerAppearance": nexa_core::agent_pointer::browser_appearance(),
             "callId": request.call_id,
             "targetRef": expected.as_ref().map(|element| &element.element_ref),
@@ -2946,9 +3033,6 @@ impl BrowserState {
                 }).map(|e| e.name.chars().take(80).collect::<String>()),
             }),
         );
-        let webview = self.webview(request.session_id, request.tab_id)?;
-        let presentation =
-            super::presentation::PresentationGuard::new(&webview, progress.operation_id());
         let preview = self.dispatch_agent_action(
             request.session_id,
             request.tab_id,
@@ -3164,7 +3248,7 @@ impl BrowserState {
         ) {
             let verification_baseline = match self
                 .commit_trusted_webview_action(
-                    &request,
+                    request,
                     &observation,
                     expected.as_ref(),
                     &action_input,
@@ -3202,7 +3286,7 @@ impl BrowserState {
                     &observation.options,
                 )
                 .await?;
-            verify_requested_form_state(&request, &fresh_observation)?;
+            verify_requested_form_state(request, &fresh_observation)?;
             let effect_observed =
                 verification_baseline.observed_change(effect_observed, &fresh_observation);
             drop(navigation_permit_guard);
@@ -3290,7 +3374,7 @@ impl BrowserState {
                 &observation.options,
             )
             .await?;
-        verify_requested_form_state(&request, &fresh_observation)?;
+        verify_requested_form_state(request, &fresh_observation)?;
         let effect_observed = observation
             .verification_baseline()
             .observed_change(effect_observed, &fresh_observation);
@@ -5037,6 +5121,7 @@ pub enum BrowserInputDelivery {
 }
 
 pub struct BrowserActRequest<'a> {
+    pub turn_id: Option<&'a str>,
     pub delivery: BrowserInputDelivery,
     pub call_id: &'a str,
     pub session_id: &'a str,
@@ -5058,6 +5143,12 @@ pub struct BrowserActRequest<'a> {
     pub scroll_x: i64,
     pub scroll_y: i64,
     pub commit_tracker: BrowserActCommitTracker,
+}
+
+impl BrowserActRequest<'_> {
+    fn system_pointer(&self) -> bool {
+        cfg!(windows) && self.delivery == BrowserInputDelivery::Foreground
+    }
 }
 
 fn verify_requested_form_state(

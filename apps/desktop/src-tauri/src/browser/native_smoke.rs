@@ -387,8 +387,8 @@ fn run_html_pointer_fixture(foreground: bool) {
                 if interaction.as_ref().and_then(|i| i["pointerDelivery"].as_str()) != Some(expected_route) {
                     return Err(format!("Expected {expected_route} in the isolated WebView: {interaction:?}"));
                 }
-                let click = state.eval_action(&session.id,tab_id,"({clicks:window.fixtureClicks,point:window.fixtureClick,second:!!document.querySelector('[data-nexa-agent-cursor]')})").await?;
-                if click["clicks"]!=1 || click["point"]["trusted"]!=true || click["second"]!=false {
+                let click = state.eval_action(&session.id,tab_id,"({clicks:window.fixtureClicks,point:window.fixtureClick,cursors:document.querySelectorAll('[data-nexa-agent-cursor]').length})").await?;
+                if click["clicks"]!=1 || click["point"]["trusted"]!=true || click["cursors"]!=usize::from(!foreground) {
                     return Err(format!("The fixture did not receive exactly one trusted click: {click}"));
                 }
                 let point = (click["point"]["x"].as_f64().ok_or("missing clientX")?,click["point"]["y"].as_f64().ok_or("missing clientY")?);
@@ -421,6 +421,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                     let observed = state.observe(&session.id, tab_id, &call_id).await?;
                     let target = observed.elements.iter().find(|element| element.name == name).ok_or("Missing no-op form target")?;
                     let noop = state.act(BrowserActRequest {
+                        turn_id: Some("fixture"),
                     delivery: if foreground { BrowserInputDelivery::Foreground } else { BrowserInputDelivery::Background },
                         call_id: &call_id, session_id: &session.id, tab_id, observation_id: &observed.observation_id,
                         action, target_ref: Some(&target.element_ref), end_ref: None, point: None, end_point: None, text: None,
@@ -439,6 +440,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                     let editor = observed.elements.iter().find(|element| element.name == "Editor").ok_or("Missing editor")?;
                     let modifiers = if action == "press" { vec!["Control".to_string()] } else { vec![] };
                     let outcome = state.act(BrowserActRequest {
+                        turn_id: Some("fixture"),
                     delivery: if foreground { BrowserInputDelivery::Foreground } else { BrowserInputDelivery::Background },
                         call_id: &call_id, session_id: &session.id, tab_id, observation_id: &observed.observation_id,
                         action, target_ref: (action == "press").then_some(editor.element_ref.as_str()), end_ref: None,
@@ -550,6 +552,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                 state.eval_action(&session.id, tab_id, "(() => { const canvases = document.querySelectorAll('canvas'); canvases[0].style.top = '300px'; canvases[1].style.top = '150px'; return true; })()").await?;
                 let _fresh = state.observe(&session.id, tab_id, "coordinate-race").await?;
                 let stale_action = state.act(BrowserActRequest {
+                    turn_id: Some("fixture"),
                     delivery: if foreground { BrowserInputDelivery::Foreground } else { BrowserInputDelivery::Background },
                     call_id: "coordinate-race", session_id: &session.id, tab_id, observation_id: &stale.observation_id,
                     action: "click", target_ref: None, end_ref: None, point: Some(BrowserViewportPoint { x: 40.0, y: 170.0 }), end_point: None,

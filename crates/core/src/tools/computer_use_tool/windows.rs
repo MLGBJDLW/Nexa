@@ -1,3 +1,4 @@
+use super::super::computer_pointer_feedback::{PointerGlyph, StatusGuard};
 use super::{permits_semantic_click, ControlDelivery};
 use crate::browser_runtime::absolute_pointer_input;
 use std::ffi::c_void;
@@ -1446,6 +1447,30 @@ struct LiveElement {
 struct ResolvedPointerTarget {
     point: (i32, i32),
     live: Option<LiveElement>,
+}
+
+fn show_element_feedback(
+    status: &mut StatusGuard,
+    window: &WindowSnapshot,
+    element: Option<&UiElementSnapshot>,
+    glyph: PointerGlyph,
+) {
+    // Never move the physical cursor for semantic or keyboard input. Only
+    // decorate a visible point that still belongs to the intended window.
+    let point = element.and_then(|element| {
+        let bounds = &element.screen_bounds;
+        (bounds.width > 0 && bounds.height > 0).then(|| {
+            (
+                bounds.x.saturating_add((bounds.width / 2) as i32),
+                bounds.y.saturating_add((bounds.height / 2) as i32),
+            )
+        })
+    });
+    if let Some(location) = point.or_else(|| cursor_position().ok()) {
+        if unsafe { GetAncestor(window_at(location), GA_ROOT) } == hwnd(window.id) {
+            status.show_target(location, point.is_some(), glyph);
+        }
+    }
 }
 
 fn semantic_identity_matches(expected: &UiElementSnapshot, current: &UiElementSnapshot) -> bool {
@@ -3293,7 +3318,7 @@ pub(super) fn control_window(
         window_epoch,
         foreground,
     ))?;
-    let mut status = super::super::computer_pointer_feedback::StatusGuard::begin(current.id);
+    let mut status = StatusGuard::begin(current.id, commit_tracker.session_stopped.clone());
     commit_tracker.result(commit_tracker.ensure_running())?;
     use crate::observed_interaction::RequestedCondition;
     let mut condition = RequestedCondition::NotRequested;
@@ -3317,19 +3342,12 @@ pub(super) fn control_window(
                 resolve_live_element(&current, observed, expected),
             )?;
             commit_tracker.result(commit_tracker.ensure_running())?;
-            // Background automation leaves the physical pointer with the user.
-            // A marker belongs only on a visible element of the observed window.
-            let bounds = &live.snapshot.screen_bounds;
-            let point = (
-                bounds.x.saturating_add((bounds.width / 2) as i32),
-                bounds.y.saturating_add((bounds.height / 2) as i32),
+            show_element_feedback(
+                &mut status,
+                &current,
+                Some(&live.snapshot),
+                PointerGlyph::Click,
             );
-            if bounds.width > 0
-                && bounds.height > 0
-                && unsafe { GetAncestor(window_at(point), GA_ROOT) } == hwnd(current.id)
-            {
-                status.show_target(point, true);
-            }
             route = invoke_element(&live.element, &current, commit_tracker)?;
             format!(
                 "Invoked semantic element {element_id} in window {}.",
@@ -3376,6 +3394,12 @@ pub(super) fn control_window(
                 "collapse_pattern"
             };
             if before != desired {
+                show_element_feedback(
+                    &mut status,
+                    &current,
+                    Some(&live.snapshot),
+                    PointerGlyph::Click,
+                );
                 commit_tracker.result(commit_tracker.mark())?;
                 commit_tracker.delivered(
                     unsafe {
@@ -3415,6 +3439,12 @@ pub(super) fn control_window(
                 resolve_live_element(&current, observed, expected),
             )?;
             let text = args.text.as_deref().expect("validated text");
+            show_element_feedback(
+                &mut status,
+                &current,
+                Some(&live.snapshot),
+                PointerGlyph::Text,
+            );
             route = set_element_value(
                 &live.element,
                 &live.snapshot,
@@ -3472,7 +3502,7 @@ pub(super) fn control_window(
             if let Some(live) = target.live.as_ref() {
                 commit_tracker.result(ensure_point_matches_live_element(live, target.point))?;
             }
-            status.show_target(target.point, false);
+            status.show_target(target.point, false, PointerGlyph::Idle);
             format!("Moved the cursor inside window {}.", current.id)
         }
         ControlAction::Click if menu_item.is_some() => {
@@ -3525,7 +3555,7 @@ pub(super) fn control_window(
                 ensure_point_targets_window(target.point, &current),
             )?;
             let pixel_receiver = target.live.is_none().then(|| window_at(target.point));
-            status.show_target(target.point, false);
+            status.show_target(target.point, false, PointerGlyph::Click);
             commit_tracker.result(commit_tracker.mark())?;
             commit_tracker.result(approach_pointer(
                 target.point,
@@ -3667,6 +3697,7 @@ pub(super) fn control_window(
                     )?;
                 }
             }
+            status.show_target(from.point, false, PointerGlyph::Drag { held: true });
             commit_tracker.result(drag_mouse(
                 from.point,
                 to.point,
@@ -3676,7 +3707,7 @@ pub(super) fn control_window(
                 args.drag_duration_ms.unwrap_or(400),
                 commit_tracker,
             ))?;
-            status.show_target(to.point, false);
+            status.show_target(to.point, false, PointerGlyph::Drag { held: false });
             format!("Dragged inside window {}.", current.id)
         }
         ControlAction::Scroll => {
@@ -3738,6 +3769,11 @@ pub(super) fn control_window(
                 commit_tracker.result(ensure_point_matches_live_element(live, target.point))?;
             }
             commit_tracker.result(commit_tracker.ensure_running())?;
+            status.show_target(
+                target.point,
+                false,
+                PointerGlyph::Scroll(scroll_x, scroll_y),
+            );
             if scroll_y != 0 {
                 commit_tracker.result(commit_tracker.mark())?;
                 commit_tracker.result(send_scroll_steps(false, scroll_y, commit_tracker))?;
@@ -3826,6 +3862,15 @@ pub(super) fn control_window(
                 ensure_safe_keyboard_focus(&current, false),
             )?;
             let text = args.text.as_deref().expect("validated text");
+            show_element_feedback(
+                &mut status,
+                &current,
+                targeted_element
+                    .as_ref()
+                    .map(|live| &live.snapshot)
+                    .or_else(|| observed.elements.iter().find(|e| e.focused && !e.password)),
+                PointerGlyph::Text,
+            );
             commit_tracker.result(commit_tracker.mark())?;
             commit_tracker.result(type_text_checked(
                 text,
@@ -3853,6 +3898,12 @@ pub(super) fn control_window(
                 PreCommitFailureKind::UserTakeover,
                 ensure_target_foreground(&current),
             )?;
+            show_element_feedback(
+                &mut status,
+                &current,
+                observed.elements.iter().find(|e| e.focused && !e.password),
+                PointerGlyph::Key,
+            );
             commit_tracker.result(send_key_steps(&current, args, commit_tracker))?;
             format!("Sent an approved key sequence to window {}.", current.id)
         }

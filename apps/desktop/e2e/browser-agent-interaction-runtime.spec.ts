@@ -1437,6 +1437,7 @@ for (const { border, scale, shiftFrame } of [
 });
 
 test('Trusted wheel reaches the nested scroll area without surrendering browser control', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setContent('<body style="margin:0;height:2000px"><div style="height:200px;width:300px;overflow:auto"><div style="height:1500px">Nested content</div></div></body>');
   await page.addScriptTag({ content: runtimeSource });
   await page.addScriptTag({ content: takeoverSource });
@@ -1445,9 +1446,14 @@ test('Trusted wheel reaches the nested scroll area without surrendering browser 
     const observation = bridge.observe();
     const input = { ...observation, action: 'scroll', targetRef: '', point: { x: 100, y: 100 }, button: 'left', modifiers: [] };
     const target = bridge.resolvePointerTarget(input, input.point);
-    const prepared = bridge.prepareNativePointer({ ...input, targetRef: target.ref, expected: target });
+    const wheel = { ...input, presentationId: 'wheel', showCursor: true, scrollY: 240, targetRef: target.ref, expected: target };
+    bridge.previewAction(wheel);
+    const prepared = bridge.prepareNativePointer(wheel);
     return { targetRef: prepared.targetRef, targetContext: prepared.targetContext, userEpoch: observation.userEpoch };
   });
+  const cursor = page.locator('[data-nexa-agent-cursor]');
+  await expect(cursor).toHaveAttribute('data-nexa-direction', 'down');
+  await expect(cursor.locator('[data-nexa-action-badge]')).toBeVisible();
   expect(await page.evaluate(binding => (window as unknown as { __NEXA_TRUSTED_INPUT_GUARD__: TrustedInputGuard }).__NEXA_TRUSTED_INPUT_GUARD__.arm('playwright-takeover-token', 'wheel', { pointerDown: 0, keyDown: 0, input: 0, wheel: 1 }, { kind: 'wheel', x: 100, y: 100, deltaX: 0, deltaY: 240, ...binding }), binding)).toBe(true);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 100, y: 100, deltaX: 0, deltaY: 240 });
@@ -1455,6 +1461,27 @@ test('Trusted wheel reaches the nested scroll area without surrendering browser 
   expect(await page.evaluate(() => scrollY)).toBe(0);
   expect((await observe(page)).userEpoch).toBe(binding.userEpoch);
   expect(await page.evaluate(() => (window as unknown as { __NEXA_TRUSTED_INPUT_GUARD__: TrustedInputGuard }).__NEXA_TRUSTED_INPUT_GUARD__.disarm('playwright-takeover-token', 'wheel'))).toBe(true);
+  await page.evaluate(() => {
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    bridge.finishPresentation('wheel');
+  });
+  await expect(cursor).toHaveAttribute('data-nexa-action', 'idle');
+  await expect(cursor).toBeVisible();
+  await expect(cursor.locator('[data-nexa-action-badge]')).toHaveCount(0);
+  const directions = await page.evaluate(() => {
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    return [[0, -100], [-100, 0], [100, 0]].map(([scrollX, scrollY]) => {
+      const input = { ...bridge.observe(), action: 'scroll', targetRef: '', showCursor: true, presentationId: String(scrollX), button: 'left', modifiers: [], scrollX, scrollY };
+      bridge.previewAction(input);
+      bridge.finishPresentation('wheel');
+      bridge.cancelPresentation('wheel');
+      return document.querySelector<HTMLElement>('[data-nexa-agent-cursor]')?.dataset.nexaDirection;
+    });
+  });
+  expect(directions).toEqual(['up', 'left', 'right']);
+  await expect(cursor).toHaveCount(1);
+  await page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.invalidateForUserTakeover());
+  await expect(cursor).toHaveCount(0);
 });
 
 test('Trusted drag delivers real held-button pointer events to a canvas', async ({ page }) => {
@@ -1532,6 +1559,7 @@ interface BrowserBridge {
   observe(options?: Record<string, unknown>, captureCoordinates?: boolean): BrowserObservation;
   previewAction(input: BrowserActionInput): { durationMs: number; presentationId: string };
   presentationStatus(id: string): { id: string; status: string };
+  finishPresentation(id: string): boolean;
   cancelPresentation(id: string): boolean;
   beginCapture(id: string): { id: string };
   captureStatus(id: string): { id: string; status: string };

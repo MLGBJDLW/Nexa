@@ -132,8 +132,11 @@ pub fn configure_desktop_feedback(accent: [u8; 3], reduced_motion: bool) {
 }
 
 #[cfg(all(target_os = "windows", feature = "desktop-control"))]
-pub fn set_desktop_control_targets(targets: &[u64]) {
-    super::computer_pointer_feedback::set_control_targets(targets);
+pub fn set_desktop_control_targets(
+    targets: &[u64],
+    dispatch: impl Fn(Box<dyn FnOnce() + Send>) + Send + Sync + 'static,
+) {
+    super::computer_pointer_feedback::set_control_targets(targets, Arc::new(dispatch));
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]

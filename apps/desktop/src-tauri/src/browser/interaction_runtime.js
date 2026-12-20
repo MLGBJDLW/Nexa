@@ -66,8 +66,12 @@
       coordinateGrid = null;
       runtime.refs.clear();
       runtime.refIds = new WeakMap();
-      if (presentation) cancelPresentation(presentation.id);
-      lastCursorPoint = null;
+      // A settled cursor holds no target reference and can remain parked
+      // through an in-document route change. Pending gestures still expire.
+      if (!presentation?.finished) {
+        if (presentation) cancelPresentation(presentation.id);
+        lastCursorPoint = null;
+      }
     };
     if (view.navigation?.currentEntry) {
       view.navigation.addEventListener('currententrychange', invalidate);
@@ -416,7 +420,7 @@
       // including a document-wide clock above or below their row.
       const bounds = element.getBoundingClientRect();
       for (const sibling of [branch.previousElementSibling, branch.nextElementSibling]) {
-        if (!sibling) continue;
+        if (!sibling || feedbackNodes.has(sibling)) continue;
         const rect = sibling.getBoundingClientRect();
         if (rect.bottom > bounds.top && rect.top < bounds.bottom && rect.height <= Math.max(80, bounds.height * 3)) appendContext(sibling);
       }
@@ -708,6 +712,8 @@
   const cancelPresentation = (id) => {
     if (!presentation || presentation.id !== id) return false;
     presentation.status = 'cancelled';
+    presentation.finished = false;
+    clearTimeout(presentation.idleTimer);
     presentation.animation?.cancel();
     presentation.animation = null;
     presentation.dragEvents?.abort();
@@ -717,6 +723,31 @@
       feedbackNodes.delete(presentation.cursor);
       presentation.cursor = null;
     }
+    return true;
+  };
+  // A completed gesture releases all listeners and animation state. The last
+  // hotspot stays visible between calls, including while the agent thinks.
+  const finishPresentation = (id) => {
+    const current = presentation;
+    if (current?.id !== id || current.status !== 'arrived') return false;
+    current.finished = true;
+    current.animation = null;
+    current.dragEvents?.abort();
+    current.dragEvents = null;
+    const cursor = current.cursor;
+    if (!cursor) return true;
+    // Clicking a modal can close or unmount the cursor's containing block.
+    if (!cursor.isConnected || !cursor.getClientRects().length) {
+      (document.fullscreenElement || document.documentElement).appendChild(trackFeedback(cursor));
+      positionFeedback(cursor, cursor.firstElementChild, lastCursorPoint, cursorHotspot.x, cursorHotspot.y);
+    }
+    clearTimeout(current.idleTimer);
+    current.idleTimer = setTimeout(() => {
+      if (presentation !== current || current.status !== 'arrived') return;
+      cursor.dataset.nexaAction = 'idle';
+      delete cursor.dataset.nexaDirection;
+      cursor.querySelector('[data-nexa-action-badge]')?.remove();
+    }, 650);
     return true;
   };
   runtime.presentationStatus = (id) => ({ id, status: presentation?.id === id ? presentation.status : 'unavailable' });
@@ -741,7 +772,10 @@
     }
     return true;
   };
-  runtime.setPointerAppearance = (appearance) => { pointerAppearance = appearance; };
+  runtime.setPointerAppearance = (appearance) => {
+    pointerAppearance = appearance;
+    presentation?.cursor?.querySelector('[data-nexa-accent]')?.setAttribute('stroke', appearance.accent);
+  };
   const mouseButtonOf = (input) => ({ left: 0, middle: 1, right: 2 })[input.button] ?? 0;
   const pressedButtonsOf = (input) => ({ left: 1, middle: 4, right: 2 })[input.button] ?? 1;
   const pointerOptions = (input, point, detail = 1, pressed = false) => ({
@@ -787,6 +821,52 @@
   };
   // The painted arrow tip and every native dispatch share this CSS-pixel hotspot.
   const cursorHotspot = { x: 3, y: 2 };
+  // No labels, field values, URLs or key names enter the document. The badge
+  // is offset from the arrow, so every action uses the same exact hotspot.
+  const cursorIcons = {
+    click: 'M0 -6V-3 M-6 0H-3 M-4.3 -4.3L-2.3 -2.3 M0 0L5 2L3 3L2 5Z',
+    double_click: 'M-5 -2Q-4 -5 -1 -4T-2 0L-5 4H0 M2 -1L6 3M6 -1L2 3',
+    right_click: 'M-4 -1V-2A4 4 0 0 1 4 -2V2A4 4 0 0 1 -4 2Z M0 -6V-1H4 M2 -4V-2',
+    drag: 'M-6 0H6M0 -6V6M-4 -2L-6 0L-4 2M4 -2L6 0L4 2M-2 -4L0 -6L2 -4M-2 4L0 6L2 4',
+    type: 'M-3 -5H3 M0 -5V5 M-3 5H3',
+    press: 'M-6 -4H6V4H-6Z M-3 -1H-2 M0 -1H.1 M2 -1H3 M-3 1.5H3',
+    set_checked: 'M-5 0L-1 4L5 -4',
+    select: 'M-4 -4H4M-4 0H1M-4 4H-1M2 3L4 5L7 1',
+    hover: 'M-7 0Q0 -9 7 0Q0 9 -7 0ZM0 -1.5A1.5 1.5 0 1 0 .1 -1.5',
+    upload_files: 'M0 2V-6M-4 -2L0 -6L4 -2M-5 2V5H5V2',
+  };
+  const addActionBadge = (cursor, svg, input, point) => {
+    const action = input.action === 'click' && input.button === 'right' ? 'right_click' : input.action;
+    cursor.dataset.nexaAction = action;
+    if (action !== 'scroll' && !Object.hasOwn(cursorIcons, action)) return;
+    const badge = document.createElementNS(svg.namespaceURI, 'g');
+    badge.setAttribute('data-nexa-action-badge', '');
+    badge.style.cssText = 'pointer-events:none!important;stroke:#fff;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;fill:none';
+    const x = point.x + 36 > innerWidth ? -10 : 26;
+    const y = point.y + 35 > innerHeight ? -10 : 24;
+    badge.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
+    const disk = document.createElementNS(svg.namespaceURI, 'circle');
+    disk.setAttribute('r', '10');
+    disk.style.cssText = 'fill:#25272b;stroke:#fff;stroke-width:1.25;pointer-events:none!important';
+    badge.appendChild(disk);
+    const stroke = (d, opacity = 1) => {
+      const path = document.createElementNS(svg.namespaceURI, 'path');
+      path.setAttribute('d', d);
+      path.style.cssText = 'fill:none;stroke:#fff;pointer-events:none!important;opacity:' + opacity;
+      badge.appendChild(path);
+    };
+    if (action === 'scroll') {
+      const horizontal = Math.abs(input.scrollX || 0) > Math.abs(input.scrollY || 0);
+      const forward = (horizontal ? input.scrollX : input.scrollY) > 0;
+      cursor.dataset.nexaDirection = horizontal ? (forward ? 'right' : 'left') : (forward ? 'down' : 'up');
+      // A wheel hub and two chevrons. Emphasize the requested direction.
+      const angle = (horizontal ? -90 : 0) + (forward ? 0 : 180);
+      badge.setAttribute('transform', badge.getAttribute('transform') + ' rotate(' + angle + ')');
+      stroke('M-3 -3L0 -6L3 -3', .48);
+      stroke('M0 -.4V.4M-3 3L0 6L3 3');
+    } else stroke(cursorIcons[action]);
+    svg.appendChild(badge);
+  };
   const feedbackParent = (el, doc) => el?.closest('dialog[open], [popover]') || doc.fullscreenElement || doc.documentElement;
   const pulseAt = (el, point) => {
     const ownerDocument = el.ownerDocument || document;
@@ -876,15 +956,16 @@
     if (presentation) cancelPresentation(presentation.id);
     const current = presentation = { id: String(input.presentationId || ''), status: 'arrived' };
     let durationMs = 0;
-    if (input.showCursor && ['move','hover','click','double_click','drag','scroll','set_checked','select','type','press'].includes(input.action)) {
+    if ((input.showCursor || input.systemPointer) && ['move','hover','click','double_click','drag','scroll','set_checked','select','type','press','upload_files'].includes(input.action)) {
       const element = el;
       const bounds = element && viewportBoundsOf(element);
-      const point = input.point || (bounds && {
+      const point = input.point || (bounds?.width && bounds.height && {
         x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2,
-      });
+      }) || lastCursorPoint || { x: innerWidth / 2, y: innerHeight / 2 };
       if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
         const cursor = document.createElement('div');
-        cursor.dataset.nexaAgentCursor = '';
+        if (input.systemPointer) cursor.dataset.nexaSystemFeedback = '';
+        else cursor.dataset.nexaAgentCursor = '';
         cursor.setAttribute('aria-hidden', 'true');
         cursor.inert = true;
         cursor.style.cssText = 'all:initial;position:fixed;pointer-events:none;z-index:2147483647;left:0;top:0;width:24px;height:28px;transform-origin:0 0;filter:drop-shadow(0 1px 1px #0006);';
@@ -892,7 +973,7 @@
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('viewBox', '0 0 24 28');
         svg.setAttribute('focusable', 'false');
-        svg.style.cssText = 'display:block;width:100%;height:100%;pointer-events:none';
+        svg.style.cssText = 'display:block;width:100%;height:100%;overflow:visible;pointer-events:none!important';
         const tip = document.createElementNS(svg.namespaceURI, 'path');
         tip.setAttribute('d', 'M3 2 Q2 1.6 2 3 L3 24 Q3.2 26 5 24.8 L10.5 19.3 L18.5 18.5 Q20.6 18.2 19.1 16.5 L4.4 2.7 Q3.6 2 3 2 Z');
         tip.setAttribute('fill', '#fff');
@@ -900,11 +981,25 @@
         tip.setAttribute('stroke-linejoin', 'round');
         tip.setAttribute('stroke-width', '1.5');
         const accent = document.createElementNS(svg.namespaceURI, 'path');
+        accent.setAttribute('data-nexa-accent', '');
         accent.setAttribute('d', 'M5.5 9 L6 15');
         accent.setAttribute('stroke', pointerAppearance.accent);
         accent.setAttribute('stroke-width', '2');
         accent.setAttribute('stroke-linecap', 'round');
-        svg.append(tip, accent);
+        tip.style.setProperty('pointer-events', 'none', 'important');
+        accent.style.setProperty('pointer-events', 'none', 'important');
+        if (input.systemPointer) {
+          // Physical delivery owns the arrow. Show only a ring and action.
+          const ring = document.createElementNS(svg.namespaceURI, 'circle');
+          ring.setAttribute('cx', String(cursorHotspot.x));
+          ring.setAttribute('cy', String(cursorHotspot.y));
+          ring.setAttribute('r', '14');
+          ring.setAttribute('data-nexa-accent', '');
+          ring.setAttribute('stroke', pointerAppearance.accent);
+          ring.style.cssText = 'fill:none;stroke-width:2;pointer-events:none!important';
+          svg.appendChild(ring);
+        } else svg.append(tip, accent);
+        addActionBadge(cursor, svg, input, point);
         cursor.appendChild(svg);
         current.cursor = trackFeedback(cursor);
         feedbackParent(element?.ownerDocument === document ? element : null, document).appendChild(cursor);
@@ -930,7 +1025,7 @@
         const dx = from.x - point.x, dy = from.y - point.y;
         const reduced = pointerAppearance.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
         lastCursorPoint = point;
-        if (at && !reduced && !document.hidden && cursor.animate && (dx || dy)) {
+        if (at && !input.systemPointer && !reduced && !document.hidden && cursor.animate && (dx || dy)) {
           durationMs = Math.min(320, 140 + Math.hypot(dx, dy) * .18);
           current.status = 'pending';
           current.animation = cursor.animate([
@@ -1444,6 +1539,7 @@
     previewAction: (input) => runtime.previewAction(input),
     presentationStatus: (id) => runtime.presentationStatus(id),
     cancelPresentation: (id) => runtime.cancelPresentation(id),
+    finishPresentation: (id) => finishPresentation(id),
     beginCapture: (id) => runtime.beginCapture(id),
     captureStatus: (id) => runtime.captureStatus(id),
     endCapture: (id) => runtime.endCapture(id),
@@ -1460,6 +1556,10 @@
     cancelPick: () => runtime.cancelPick(),
     takeArtifact: () => runtime.takeArtifact(),
     selectedText: () => runtime.selectedText(),
+  });
+  addEventListener('pagehide', () => {
+    if (presentation) cancelPresentation(presentation.id);
+    lastCursorPoint = null;
   });
   watchNavigation(document);
   Object.defineProperty(window, '__NEXA_BROWSER_RUNTIME__', {

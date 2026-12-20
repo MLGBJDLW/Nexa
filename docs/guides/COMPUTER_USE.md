@@ -224,7 +224,14 @@ Choose pointer delivery according to what the target needs.
 | --- | --- | --- |
 | Built-in browser, ordinary page interaction | Nexa draws a white arrow with a charcoal outline and theme-colored mark inside the tab. The physical pointer stays with the user. | Use the default for links, forms and browser drags. Check the receipt for the actual delivery route. |
 | Windows control with a UI Automation action | Explicit background delivery invokes the control. A visible control gets the same drawn arrow at its location. An obscured control leaves the Stop banner as the activity indicator. | Choose this for a button or checkbox when the user wants to keep using the physical mouse. |
-| Windows foreground window | The system pointer approaches the verified location. A static, click-through ring marks the destination and disappears when the action ends. Physical intervention can stop the approach. | Use foreground delivery for hover-sensitive controls, native drags or a coordinate-based click. It is the default for native clicks. |
+| Windows foreground window | The system pointer approaches the verified location. A click-through ring marks the destination and yields when the user moves away. | Use foreground delivery for hover-sensitive controls, native drags or a coordinate-based click. It is the default for native clicks. |
+
+While the agent keeps control, the arrow or ring stays at the last visible target
+between actions. A short-lived badge shows the action, including a wheel with
+the active scroll direction highlighted, a four-way drag symbol, and distinct
+text and shortcut indicators. The badges never contain typed text or key names.
+Taking over, ending the turn or leaving the target document retires the marker.
+Browser screenshots temporarily hide feedback before capturing page pixels.
 
 Before a native click on an observed element, Nexa resolves its live location
 and verifies the control under that point. The next observation checks the result.
