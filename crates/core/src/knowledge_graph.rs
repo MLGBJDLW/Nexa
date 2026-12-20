@@ -1,5 +1,8 @@
 //! Knowledge graph — entity relationship network with traversal and clustering.
 
+mod explore;
+pub use explore::{GraphExploreOptions, GraphPage};
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
