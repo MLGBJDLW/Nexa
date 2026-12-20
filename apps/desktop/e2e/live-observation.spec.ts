@@ -589,6 +589,9 @@ test('releases media on provider failure and preserves capture across navigation
   await expect.poll(async()=>(await state(page)).tracks.some(track=>track==='live')).toBe(true);
   await page.getByRole('link',{name:'Knowledge',exact:true}).click();
   const audioBefore=(await state(page)).audio;
+  const background = page.getByRole('button',{name:'Return to Live',exact:true});
+  await expect(background).toBeVisible();
+  expect((await background.boundingBox())!.y).toBeLessThan(150);
   await expect.poll(async()=>(await state(page)).audio).toBeGreaterThan(audioBefore);
   expect((await state(page)).tracks.some(track=>track==='live')).toBe(true);
   await page.getByRole('button',{name:'Return to Live',exact:true}).click();
@@ -658,7 +661,10 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   });
   const lines = workspace.getByTestId('meeting-line');
   await expect(lines).toHaveCount(3);
-  await lines.first().getByRole('button',{name:/Edit/}).click();
+  const turns = workspace.getByTestId('meeting-turn');
+  await expect(turns).toHaveCount(2);
+  await expect(turns.first()).toContainText('Ship the release. On Friday.');
+  await turns.first().getByRole('button',{name:/Edit/}).click();
   const edit = workspace.getByTestId('meeting-edit');
   await expect(edit.getByRole('checkbox',{name:/Rename throughout/})).toBeChecked();
   await page.evaluate(() => {
@@ -670,23 +676,33 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await expect(edit.getByLabel('Transcript')).toHaveValue('Ship version 1.');
   await edit.getByLabel('Speaker name').fill('Mei');
   await edit.getByRole('button',{name:'Save',exact:true}).click();
-  await expect(lines.nth(1)).toContainText('Mei');
-  await expect(lines.last()).not.toContainText('Mei');
+  await expect(turns.first()).toContainText('Mei');
+  await expect(turns.last()).not.toContainText('Mei');
   await page.evaluate(() => {
     const w = window as any;
-    const entry = {id:'u4',role:'user',text:'Agreed.',speakerId:'1·1',complete:true,atMs:720};
+    const entry = {id:'u4',role:'user',text:'Agree',complete:false,atMs:720};
     w.__live.snapshot.entries.push(entry); w.__emitLive({type:'entry',entry});
   });
-  await expect(lines.nth(3)).toContainText('Mei');
+  await expect(lines.last()).toContainText('In progress');
+  await page.evaluate(() => {
+    const w = window as any;
+    const entry = Object.assign(w.__live.snapshot.entries[3], {text:'Agreed.', speakerId:'1·1', complete:true});
+    w.__emitLive({type:'entry',entry});
+  });
+  await expect(turns).toHaveCount(3);
+  await expect(turns.last()).toContainText('Mei');
+  await expect(lines.last()).toHaveText('Agreed.');
   const revise = async (words: string) => {
-    await lines.nth(1).getByRole('button', {name:/Edit/}).click();
+    await lines.nth(1).click();
+    await turns.first().getByRole('button', {name:/Edit/}).click();
     await edit.getByLabel('Transcript').fill(words);
     await edit.getByRole('button', {name:'Save',exact:true}).click();
     await expect(lines.nth(1)).toContainText(words);
   };
   await revise('On Monday.');
   await revise('On Friday.');
-  await lines.first().getByRole('button',{name:/Highlights/}).click();
+  await lines.first().click();
+  await turns.first().getByRole('button',{name:/Highlights/}).click();
   await page.evaluate(() => {
     const w = window as any;
     const entry = w.__live.snapshot.entries[0];
@@ -694,7 +710,7 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
     w.__emitLive({type:'entry',entry});
   });
   await expect(lines.first()).toContainText('Ship version 2.');
-  await expect(lines.first()).toContainText('Mei');
+  await expect(turns.first()).toContainText('Mei');
   await workspace.getByRole('button',{name:'Action items',exact:true}).click();
   await expect(workspace.getByRole('button',{name:'Action items',exact:true})).toHaveAttribute('aria-pressed','true');
   await page.evaluate(() => {
@@ -709,7 +725,7 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await expect(workspace.getByTestId('live-observation-panel')).not.toContainText('Original deadline');
   await expect(workspace.getByText(/Recordings on this device · 0:0[2-9]/)).toBeVisible();
   await workspace.getByRole('button',{name:'Mute microphone',exact:true}).click();
-  await lines.first().getByTitle('Play recording').click();
+  await turns.first().getByTitle('Play recording').click();
   await expect(workspace.getByRole('button',{name:'Pause playback'})).toBeVisible();
   await expect(workspace.getByRole('button',{name:'Delete recording'})).toHaveCount(0);
   await workspace.getByRole('button',{name:'Unmute microphone',exact:true}).click();
@@ -727,7 +743,7 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await expect(workspace.getByTestId('meeting-audio-library')).toBeVisible();
   await workspace.getByRole('button',{name:'Highlights',exact:true}).click();
   await expect(lines).toHaveCount(1);
-  await expect(lines.first()).toContainText('Mei');
+  await expect(turns.first()).toContainText('Mei');
   await workspace.getByRole('button',{name:'Summary',exact:true}).click();
   await workspace.getByRole('button',{name:'Generate from record'}).click();
   await expect(workspace.getByTestId('live-summary')).toContainText('Owner remains unconfirmed');
