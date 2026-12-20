@@ -322,8 +322,9 @@ test('shows multi-relation bundles and stores bundled agent context', async ({ p
 
   await page.getByRole('button', { name: 'Topics & Connections' }).click();
 
-  await expect(page.getByText('1 Bundles').first()).toBeVisible();
-  await expect(page.getByText('3 Relations').first()).toBeVisible();
+  const counts = page.locator('.kg-footer');
+  await expect(counts.getByText('1 Bundles', { exact: true })).toBeVisible();
+  await expect(counts.getByText('3/3 Relations', { exact: true })).toBeVisible();
 
   const bundle = page.getByRole('button', { name: /Lin.*Mirror City.*3 relations/i });
   await expect(bundle).toBeVisible();
