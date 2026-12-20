@@ -221,8 +221,10 @@ test.beforeEach(async ({ page }) => {
         case 'search':
         case 'hybrid_search':
           return {
-            hits: [],
-            total: 0,
+            query: String(args.queryText),
+            evidenceCards: [],
+            totalMatches: 0,
+            searchTimeMs: 1,
             searchMode: 'fts',
           };
         case 'search_conversations_cmd':

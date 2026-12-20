@@ -346,7 +346,8 @@ export function Layout() {
       </div>
 
       {/* Floating AI button */}
-      {!location.pathname.startsWith('/chat') && (
+      {!location.pathname.startsWith('/chat') &&
+        !(location.pathname === '/knowledge' && new URLSearchParams(location.search).get('tab') === 'map') && (
         <button
           onClick={() => navigate('/chat')}
           aria-label={t('chat.askAi')}

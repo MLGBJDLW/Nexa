@@ -274,9 +274,28 @@ tracking workflow, save its statements and export a tracked copy.
 
 ## Knowledge graph
 
-The Knowledge page and `query_knowledge_graph` expose a compiled entity and
-relationship index. Use it to locate relevant entities, relationship bundles,
-connection paths, and the documents worth reading next.
+Open **Knowledge → Topics & Connections** to explore a source or the whole
+library. The combined view includes files, sources, tags, and compiled
+entities. The Documents layer works immediately after indexing. The Topics
+layer focuses on semantic relationships. Filter by category, subtype, or
+relationship and search by name or alias. The matching set is computed
+before pagination. A page can include adjacent nodes of other types to show
+what a match connects to.
+
+Select a node to inspect its evidence, then explore its neighbors and use Back
+to restore the previous view. Zoom or pan the canvas to separate dense clusters.
+Read relationships lists the full set of edges returned for the page even
+when the canvas draws a subset for clarity.
+
+New compilations keep document-specific aliases, subtypes and directed
+predicates, including non-English terms. Earlier mentions can lack subtypes.
+An upgrade never sends existing documents to a model to fill those gaps.
+Older first-seen links are marked as historical clues. A source containing
+a file, an explicit Markdown link, two entities appearing together and a
+supported semantic assertion have different meanings. Markdown links are
+resolved only against indexed destinations inside the selected scope.
+The agent's `query_knowledge_graph` tool searches the semantic index and can
+filter by `entity_subtypes` before retrieving the original evidence.
 
 - Graph context is scoped by the conversation's sources. Explicit source
   filters must stay within that scope.
