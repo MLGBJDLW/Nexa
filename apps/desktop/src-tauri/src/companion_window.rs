@@ -26,6 +26,8 @@ pub struct CompanionWindowState {
 
 #[derive(Debug, Default)]
 struct CompanionWindowRuntime {
+    creating: bool,
+    generation: u64,
     renderer_ready: bool,
     settings: CompanionSettings,
     pending_show: bool,
@@ -278,7 +280,7 @@ pub fn apply_companion_settings(app: &AppHandle, settings: &CompanionSettings, s
     };
     let _ = app.emit("companion://settings-changed", settings);
     let Some(window) = app.get_webview_window(COMPANION_WINDOW_LABEL) else {
-        record_error(app, "Companion window is unavailable on this platform");
+        request_renderer(app);
         return;
     };
     if let Err(error) = apply_window_attributes(&window, settings, Some(&previous)) {
@@ -290,6 +292,11 @@ pub fn apply_companion_settings(app: &AppHandle, settings: &CompanionSettings, s
     {
         if let Err(error) = hide_companion(app) {
             record_error(app, error);
+        }
+        if !settings.enabled {
+            if let Err(error) = window.destroy() {
+                record_error(app, error.to_string());
+            }
         }
     } else if show_now {
         if let Err(error) = show_companion(app) {
@@ -308,6 +315,49 @@ pub fn create_companion_window(app: &AppHandle, settings: &CompanionSettings) {
             ..Default::default()
         }),
     });
+    request_renderer(app);
+}
+
+impl CompanionWindowRuntime {
+    fn needs_renderer(&self) -> bool {
+        self.settings.enabled
+            && (self.pending_show
+                || self.settings.display_mode == CompanionDisplayMode::DuringTasks)
+    }
+}
+
+fn request_renderer(app: &AppHandle) {
+    let Some(state) = app.try_state::<CompanionWindowState>() else {
+        return;
+    };
+    {
+        let Ok(mut runtime) = state.inner.lock() else {
+            return;
+        };
+        if runtime.creating || !runtime.needs_renderer() {
+            return;
+        }
+        runtime.creating = true;
+    }
+    // Building WebView2 in a synchronous command or a tray callback can
+    // deadlock the message pump. Never hold the settings lock while building.
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if app.get_webview_window(COMPANION_WINDOW_LABEL).is_none() {
+            if let Ok(settings) = load_settings(&app) {
+                if settings.enabled {
+                    build_renderer(&app, &settings);
+                }
+            }
+        }
+        let state = app.state::<CompanionWindowState>();
+        if let Ok(mut runtime) = state.inner.lock() {
+            runtime.creating = false;
+        };
+    });
+}
+
+fn build_renderer(app: &AppHandle, settings: &CompanionSettings) {
     let builder = WebviewWindowBuilder::new(
         app,
         COMPANION_WINDOW_LABEL,
@@ -331,7 +381,20 @@ pub fn create_companion_window(app: &AppHandle, settings: &CompanionSettings) {
 
     match builder.build() {
         Ok(window) => {
-            if let Err(error) = apply_window_attributes(&window, settings, None) {
+            let (settings, generation) = {
+                let state = app.state::<CompanionWindowState>();
+                let Ok(mut runtime) = state.inner.lock() else {
+                    return;
+                };
+                runtime.generation += 1;
+                runtime.last_error = None;
+                (runtime.settings.clone(), runtime.generation)
+            };
+            if !settings.enabled {
+                let _ = window.destroy();
+                return;
+            }
+            if let Err(error) = apply_window_attributes(&window, &settings, None) {
                 record_error(app, error);
             }
             let app_handle = app.clone();
@@ -339,8 +402,15 @@ pub fn create_companion_window(app: &AppHandle, settings: &CompanionSettings) {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(3));
                 loop {
                     interval.tick().await;
-                    let Ok(settings) = load_settings(&app_handle) else {
-                        continue;
+                    let settings = {
+                        let state = app_handle.state::<CompanionWindowState>();
+                        let Ok(runtime) = state.inner.lock() else {
+                            break;
+                        };
+                        if generation != runtime.generation || !runtime.settings.enabled {
+                            break;
+                        }
+                        runtime.settings.clone()
                     };
                     let Some(window) = app_handle.get_webview_window(COMPANION_WINDOW_LABEL) else {
                         break;
@@ -399,9 +469,7 @@ pub(crate) fn update_settings(
 }
 
 pub fn show_companion(app: &AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window(COMPANION_WINDOW_LABEL)
-        .ok_or("Companion window is unavailable")?;
+    let window = app.get_webview_window(COMPANION_WINDOW_LABEL);
     {
         let state = app
             .try_state::<CompanionWindowState>()
@@ -413,11 +481,17 @@ pub fn show_companion(app: &AppHandle) -> Result<(), String> {
         if !runtime.settings.enabled {
             return Err("Desktop Companion is disabled in Appearance settings".to_string());
         }
-        if !runtime.renderer_ready {
+        if window.is_none() || !runtime.renderer_ready {
+            runtime.renderer_ready = false;
             runtime.pending_show = true;
+            drop(runtime);
+            if window.is_none() {
+                request_renderer(app);
+            }
             return Ok(());
         }
     }
+    let window = window.ok_or("Companion window is unavailable")?;
     if window.is_visible().unwrap_or(false) {
         return Ok(());
     }
@@ -437,10 +511,9 @@ pub fn hide_companion(app: &AppHandle) -> Result<(), String> {
             runtime.pending_show = false;
         }
     }
-    app.get_webview_window(COMPANION_WINDOW_LABEL)
-        .ok_or_else(|| "Companion window is unavailable".to_string())?
-        .hide()
-        .map_err(|error| error.to_string())?;
+    if let Some(window) = app.get_webview_window(COMPANION_WINDOW_LABEL) {
+        window.hide().map_err(|error| error.to_string())?;
+    }
     let _ = app.emit("companion://visibility", false);
     Ok(())
 }
@@ -461,10 +534,10 @@ pub fn reset_companion_position(app: &AppHandle) -> Result<(), String> {
             settings.anchor = CompanionAnchor::BottomRight;
         }
     })?;
-    let window = app
-        .get_webview_window(COMPANION_WINDOW_LABEL)
-        .ok_or("Companion window is unavailable")?;
-    place_inside_work_area(&window, &settings)
+    if let Some(window) = app.get_webview_window(COMPANION_WINDOW_LABEL) {
+        place_inside_work_area(&window, &settings)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -501,10 +574,16 @@ pub fn hide_companion_cmd(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn toggle_companion_cmd(app: AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window(COMPANION_WINDOW_LABEL)
-        .ok_or_else(|| "Companion window is unavailable".to_string())?;
-    if window.is_visible().unwrap_or(false) {
+    let pending = app
+        .state::<CompanionWindowState>()
+        .inner
+        .lock()
+        .is_ok_and(|runtime| runtime.pending_show);
+    if pending
+        || app
+            .get_webview_window(COMPANION_WINDOW_LABEL)
+            .is_some_and(|window| window.is_visible().unwrap_or(false))
+    {
         hide_companion(&app)
     } else {
         show_companion(&app)
@@ -641,6 +720,23 @@ fn platform_limitations() -> Vec<&'static str> {
 mod tests {
     use super::*;
     use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize};
+
+    #[test]
+    fn only_pending_show_or_task_tracking_needs_a_companion_renderer() {
+        let mut runtime = CompanionWindowRuntime::default();
+        assert!(!runtime.needs_renderer());
+        runtime.settings.enabled = true;
+        assert!(!runtime.needs_renderer());
+        runtime.settings.display_mode = CompanionDisplayMode::Manual;
+        assert!(!runtime.needs_renderer());
+        runtime.pending_show = true;
+        assert!(runtime.needs_renderer());
+        runtime.pending_show = false;
+        runtime.settings.display_mode = CompanionDisplayMode::DuringTasks;
+        assert!(runtime.needs_renderer());
+        runtime.settings.enabled = false;
+        assert!(!runtime.needs_renderer());
+    }
 
     #[test]
     fn appearance_edits_preserve_manual_visibility() {
