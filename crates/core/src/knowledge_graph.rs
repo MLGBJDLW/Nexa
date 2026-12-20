@@ -10,17 +10,28 @@ use crate::compile::{parse_entity_type, Entity};
 use crate::db::Database;
 use crate::error::CoreError;
 
+// The primary key already guarantees one link per (entity, document). Keep
+// manual first-seen links without resurrecting stale compiled mentions or
+// copying a global description into the scope of a single document.
 const ENTITY_DOCUMENT_LINKS_CTE: &str = "WITH entity_document_links AS (
-    SELECT entity_id, document_id, MAX(relevance) AS relevance, MAX(context_snippet) AS context_snippet
-    FROM (
-        SELECT de.entity_id, de.document_id, de.relevance, de.context_snippet
-        FROM document_entities de
-        UNION ALL
-        SELECT e.id AS entity_id, e.first_seen_doc AS document_id, 1.0 AS relevance, e.description AS context_snippet
-        FROM entities e
-        WHERE e.first_seen_doc IS NOT NULL AND TRIM(e.first_seen_doc) <> ''
-    )
-    GROUP BY entity_id, document_id
+    SELECT de.entity_id, de.document_id, de.relevance, de.context_snippet,
+           de.scoped_description,
+           CASE WHEN json_valid(de.scoped_aliases_json) THEN de.scoped_aliases_json ELSE '[]' END AS scoped_aliases_json,
+           de.entity_subtype, 0 AS is_legacy
+    FROM document_entities de
+    UNION ALL
+    SELECT e.id, e.first_seen_doc, 1.0, '', '', '[]', '', 1
+    FROM entities e
+    WHERE e.first_seen_doc IS NOT NULL AND e.first_seen_doc <> ''
+      AND NOT EXISTS (SELECT 1 FROM document_entities de WHERE de.entity_id=e.id AND de.document_id=e.first_seen_doc)
+      AND (NOT EXISTS (
+          SELECT 1 FROM document_summaries ds JOIN documents d ON d.id=ds.document_id
+          WHERE ds.document_id=e.first_seen_doc AND ds.input_revision<>'' AND ds.input_revision<>d.index_revision
+      ) OR EXISTS (
+          SELECT 1 FROM entity_link_support support JOIN documents d ON d.id=support.document_id
+          WHERE d.id=e.first_seen_doc AND d.index_revision=support.revision
+            AND (support.source_entity_id=e.id OR support.target_entity_id=e.id)
+      ))
 )";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +78,8 @@ pub struct KnowledgeGraphNode {
     pub label: String,
     pub aliases: Vec<String>,
     pub entity_type: String,
+    #[serde(default)]
+    pub subtypes: Vec<String>,
     pub description: String,
     pub mention_count: i64,
     pub document_count: i64,
@@ -340,140 +353,195 @@ impl Database {
         &self,
         query: KnowledgeGraphQuery,
     ) -> Result<KnowledgeGraph, CoreError> {
-        use rusqlite::types::Value;
-
         let conn = self.conn();
-        let limit = query.limit.clamp(1, 250);
-        let source_ids = normalize_graph_source_ids(&query);
-        let source_roots = query_source_roots(&conn, &source_ids)?;
-        let source_root = if source_roots.len() == 1 {
-            source_roots.first().cloned()
-        } else {
-            None
-        };
-        let path_patterns =
-            scoped_path_patterns(source_root.as_deref(), query.path_prefix.as_deref());
+        let tx = conn.unchecked_transaction()?;
+        let graph = load_selected_graph(&tx, query, None)?;
+        tx.commit()?;
+        Ok(graph)
+    }
+}
 
-        // Manual relations remain usable after their last document is removed.
-        // Source/path predicates below still require an in-scope document.
-        let mut where_parts = vec!["(d.id IS NOT NULL OR EXISTS (
+/// Enrich the exact page chosen by the explorer in the same read snapshot.
+/// An empty selection is a real empty page, never an unfiltered query.
+pub(super) fn load_selected_graph(
+    conn: &rusqlite::Connection,
+    query: KnowledgeGraphQuery,
+    selected: Option<&[String]>,
+) -> Result<KnowledgeGraph, CoreError> {
+    use rusqlite::types::Value;
+    let limit = selected.map_or_else(|| query.limit.clamp(1, 250), <[String]>::len);
+    let source_ids = normalize_graph_source_ids(&query);
+    let source_roots = query_source_roots(conn, &source_ids)?;
+    let source_root = if source_roots.len() == 1 {
+        source_roots.first().cloned()
+    } else {
+        None
+    };
+    let path_patterns = scoped_path_patterns(source_root.as_deref(), query.path_prefix.as_deref());
+    let scoped = !source_ids.is_empty() || !path_patterns.is_empty();
+
+    // Only the global graph includes manual entities without a document.
+    // With source predicates, outer joins can force SQLite to cross every
+    // selected entity with every document before testing membership.
+    let join = if scoped { "JOIN" } else { "LEFT JOIN" };
+    let mut where_parts = Vec::new();
+    if !scoped {
+        where_parts.push(
+            "(d.id IS NOT NULL OR EXISTS (
                 SELECT 1 FROM entity_links manual
                 WHERE manual.evidence_doc_id IS NULL
                   AND (manual.source_entity_id=e.id OR manual.target_entity_id=e.id)
             ))"
-        .to_owned()];
-        let mut params: Vec<Value> = Vec::new();
-        if !source_ids.is_empty() {
-            where_parts.push(format!(
-                "d.source_id IN ({})",
-                repeat_placeholders(source_ids.len())
-            ));
-            params.extend(source_ids.iter().map(|value| Value::Text(value.clone())));
-        }
-        push_path_filter(&mut where_parts, &mut params, "d.path", &path_patterns);
-        if !query.entity_types.is_empty() {
-            let placeholders = repeat_placeholders(query.entity_types.len());
-            where_parts.push(format!("e.entity_type IN ({placeholders})"));
-            params.extend(
-                query
-                    .entity_types
-                    .iter()
-                    .map(|value| Value::Text(value.clone())),
-            );
-        }
+            .to_owned(),
+        );
+    }
+    let mut params: Vec<Value> = Vec::new();
+    if let Some(ids) = selected {
+        where_parts.push("e.id IN (SELECT value FROM json_each(?))".into());
+        params.push(Value::Text(serde_json::to_string(ids)?));
+    }
+    if !source_ids.is_empty() {
+        where_parts.push(format!(
+            "d.source_id IN ({})",
+            repeat_placeholders(source_ids.len())
+        ));
+        params.extend(source_ids.iter().map(|value| Value::Text(value.clone())));
+    }
+    push_path_filter(&mut where_parts, &mut params, "d.path", &path_patterns);
+    if !query.entity_types.is_empty() {
+        let placeholders = repeat_placeholders(query.entity_types.len());
+        where_parts.push(format!("e.entity_type IN ({placeholders})"));
+        params.extend(
+            query
+                .entity_types
+                .iter()
+                .map(|value| Value::Text(value.clone())),
+        );
+    }
 
-        let where_sql = if where_parts.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", where_parts.join(" AND "))
-        };
+    let where_sql = format!("WHERE {}", where_parts.join(" AND "));
 
-        let sql = format!(
-            "{ENTITY_DOCUMENT_LINKS_CTE}
-             SELECT e.id, e.name, e.entity_type, e.description, e.first_seen_doc, e.mention_count,
-                    COUNT(DISTINCT d.id) AS document_count
+    let metadata = if scoped {
+        "COALESCE(MIN(NULLIF(trim(json_extract(edl.scoped_aliases_json,'$[0]')),'')),e.name) AS label,
+             e.entity_type,
+             COALESCE(MAX(NULLIF(trim(edl.scoped_description),'')),MAX(edl.context_snippet),''),
+             COALESCE(MAX(CASE WHEN e.first_seen_doc=d.id THEN d.id END), MIN(d.id)),
+             COUNT(d.id) AS mentions"
+    } else {
+        "e.name AS label, e.entity_type, e.description, e.first_seen_doc, e.mention_count AS mentions"
+    };
+    let sql = format!(
+        "{ENTITY_DOCUMENT_LINKS_CTE}
+             SELECT e.id, {metadata}, COUNT(d.id) AS document_count,
+                    json_group_array(DISTINCT trim(edl.entity_subtype))
+                      FILTER (WHERE trim(edl.entity_subtype)<>'')
              FROM entities e
-             LEFT JOIN entity_document_links edl ON e.id = edl.entity_id
-             LEFT JOIN documents d ON d.id = edl.document_id
+             {join} entity_document_links edl ON e.id = edl.entity_id
+             {join} documents d ON d.id = edl.document_id
              {where_sql}
              GROUP BY e.id
-             ORDER BY document_count DESC, e.mention_count DESC, e.name COLLATE NOCASE
+             ORDER BY document_count DESC, mentions DESC, label COLLATE NOCASE, e.id
              LIMIT ?",
-        );
-        params.push(Value::Integer(limit as i64));
+    );
+    params.push(Value::Integer(limit as i64));
 
-        let mut stmt = conn.prepare(&sql)?;
-        let mut nodes: Vec<KnowledgeGraphNode> = stmt
-            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
-                Ok(KnowledgeGraphNode {
-                    id: row.get(0)?,
-                    label: row.get(1)?,
-                    aliases: Vec::new(),
-                    entity_type: row.get(2)?,
-                    description: row.get(3)?,
-                    first_seen_doc: row.get(4)?,
-                    mention_count: row.get(5)?,
-                    document_count: row.get(6)?,
-                    link_count: 0,
-                    documents: Vec::new(),
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare(&sql)?;
+    let mut nodes: Vec<KnowledgeGraphNode> = stmt
+        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+            let mut subtypes: Vec<String> =
+                serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default();
+            subtypes.sort_unstable();
+            Ok(KnowledgeGraphNode {
+                id: row.get(0)?,
+                label: row.get(1)?,
+                aliases: Vec::new(),
+                entity_type: row.get(2)?,
+                subtypes,
+                description: row.get(3)?,
+                first_seen_doc: row.get(4)?,
+                mention_count: row.get(5)?,
+                document_count: row.get(6)?,
+                link_count: 0,
+                documents: Vec::new(),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
 
-        let node_ids: Vec<String> = nodes.iter().map(|node| node.id.clone()).collect();
-        let edges = if node_ids.is_empty() {
-            Vec::new()
+    let node_ids: Vec<String> = nodes.iter().map(|node| node.id.clone()).collect();
+    let edges = if node_ids.is_empty() {
+        Vec::new()
+    } else {
+        let mut documents =
+            query_entity_documents(conn, &node_ids, &source_ids, &path_patterns, 5)?;
+        let mut aliases = if scoped {
+            query_scoped_aliases(conn, &node_ids, &source_ids, &path_patterns)?
         } else {
-            let mut documents =
-                query_entity_documents(&conn, &node_ids, &source_ids, &path_patterns, 5)?;
-            let mut aliases = query_entity_aliases(&conn, &node_ids, 8)?;
-            for node in &mut nodes {
-                node.documents = documents.remove(&node.id).unwrap_or_default();
-                node.aliases = aliases.remove(&node.id).unwrap_or_default();
-            }
-            let mut graph_edges = query_graph_edges(
-                &conn,
+            query_entity_aliases(conn, &node_ids, 8)?
+        };
+        for node in &mut nodes {
+            node.documents = documents.remove(&node.id).unwrap_or_default();
+            node.aliases = aliases.remove(&node.id).unwrap_or_default();
+            node.aliases
+                .retain(|alias| !alias.eq_ignore_ascii_case(&node.label));
+            node.aliases.truncate(8);
+        }
+        let add_pairs = relation_filter_allows_cooccurrence(&query.relation_types);
+        let threshold = query.min_strength.unwrap_or_default();
+        let mut graph_edges = query_graph_edges(
+            conn,
+            &node_ids,
+            &source_ids,
+            &path_patterns,
+            if add_pairs {
+                &[]
+            } else {
+                &query.relation_types
+            },
+            if add_pairs { 0.0 } else { threshold },
+        )?;
+        if add_pairs {
+            // Any in-scope explicit assertion suppresses a synthetic
+            // co-occurrence, including assertions hidden by the UI filter.
+            let pairs = query_cooccurrence_edges(
+                conn,
                 &node_ids,
                 &source_ids,
                 &path_patterns,
-                &query.relation_types,
-                query.min_strength.unwrap_or(0.0),
+                threshold,
+                &graph_edges,
             )?;
-            if relation_filter_allows_cooccurrence(&query.relation_types) {
-                graph_edges.extend(query_cooccurrence_edges(
-                    &conn,
-                    &node_ids,
-                    &source_ids,
-                    &path_patterns,
-                    query.min_strength.unwrap_or(0.0),
-                )?);
-            }
-            graph_edges
-        };
-
-        let mut degrees = HashMap::new();
-        for edge in &edges {
-            *degrees.entry(&edge.source).or_default() += 1;
-            if edge.source != edge.target {
-                *degrees.entry(&edge.target).or_default() += 1;
-            }
+            graph_edges.retain(|edge| {
+                edge.strength >= threshold
+                    && (query.relation_types.is_empty()
+                        || query.relation_types.contains(&edge.relation_type))
+            });
+            graph_edges.extend(pairs);
         }
-        for node in &mut nodes {
-            node.link_count = degrees.get(&node.id).copied().unwrap_or_default();
+        graph_edges
+    };
+
+    let mut degrees = HashMap::new();
+    for edge in &edges {
+        *degrees.entry(&edge.source).or_default() += 1;
+        if edge.source != edge.target {
+            *degrees.entry(&edge.target).or_default() += 1;
         }
-
-        let scope_label = graph_scope_label(&source_ids, query.path_prefix.as_deref());
-        let total_nodes = nodes.len();
-        let total_edges = edges.len();
-
-        Ok(KnowledgeGraph {
-            nodes,
-            edges,
-            total_nodes,
-            total_edges,
-            scope_label,
-        })
     }
+    for node in &mut nodes {
+        node.link_count = degrees.get(&node.id).copied().unwrap_or_default();
+    }
+
+    let scope_label = graph_scope_label(&source_ids, query.path_prefix.as_deref());
+    let total_nodes = nodes.len();
+    let total_edges = edges.len();
+
+    Ok(KnowledgeGraph {
+        nodes,
+        edges,
+        total_nodes,
+        total_edges,
+        scope_label,
+    })
 }
 
 fn repeat_placeholders(count: usize) -> String {
@@ -540,52 +608,27 @@ fn graph_scope_label(source_ids: &[String], path_prefix: Option<&str>) -> Option
 }
 
 fn scoped_path_patterns(source_root: Option<&str>, path_prefix: Option<&str>) -> Vec<String> {
-    let Some(prefix) = path_prefix.map(str::trim) else {
+    let Some(prefix) = path_prefix.map(str::trim).filter(|value| !value.is_empty()) else {
         return Vec::new();
     };
-    if prefix.is_empty() {
-        return Vec::new();
+    let normalized = prefix.replace('\\', "/");
+    let normalized = normalized.trim_end_matches('/').trim_start_matches("./");
+    if normalized.is_empty() || normalized.split('/').any(|part| part == "..") {
+        // Never turn an invalid scope into an unfiltered graph.
+        return vec![String::new()];
     }
-
-    let variants = path_prefix_variants(prefix);
-    let mut patterns = Vec::new();
-    if let Some(root) = source_root {
-        for variant in &variants {
-            let absolute = std::path::Path::new(root)
-                .join(variant)
-                .to_string_lossy()
-                .to_string();
-            push_like_pattern(&mut patterns, &absolute);
+    let mut roots = vec![normalized.to_owned()];
+    if !absolute_graph_path(normalized) {
+        if let Some(root) = source_root {
+            let root = root.replace('\\', "/");
+            roots.push(format!("{}/{normalized}", root.trim_end_matches('/')));
         }
     }
-    for variant in variants {
-        push_like_pattern(&mut patterns, &variant);
-        push_like_pattern(&mut patterns, &format!("%/{variant}"));
-        push_like_pattern(&mut patterns, &format!("%\\{variant}"));
-    }
-    patterns
+    roots
 }
 
-fn path_prefix_variants(prefix: &str) -> Vec<String> {
-    let normalized = prefix.trim_matches(['/', '\\']);
-    let slash = normalized.replace('\\', "/");
-    let backslash = slash.replace('/', "\\");
-    let mut variants = vec![slash, backslash];
-    variants.retain(|value| !value.is_empty());
-    variants.sort();
-    variants.dedup();
-    variants
-}
-
-fn push_like_pattern(patterns: &mut Vec<String>, value: &str) {
-    let trimmed = value.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
-        return;
-    }
-    let pattern = format!("{trimmed}%");
-    if !patterns.contains(&pattern) {
-        patterns.push(pattern);
-    }
+fn absolute_graph_path(path: &str) -> bool {
+    path.starts_with('/') || path.as_bytes().get(1..3) == Some(b":/")
 }
 
 fn push_path_filter(
@@ -594,21 +637,31 @@ fn push_path_filter(
     column: &str,
     path_patterns: &[String],
 ) {
-    if path_patterns.is_empty() {
+    use rusqlite::types::Value;
+    let Some(prefix) = path_patterns.first() else {
+        return;
+    };
+    if prefix.is_empty() {
+        where_parts.push("0".into());
         return;
     }
-
-    let clauses = path_patterns
-        .iter()
-        .map(|_| format!("{column} LIKE ?"))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    where_parts.push(format!("({clauses})"));
-    params.extend(
-        path_patterns
-            .iter()
-            .map(|pattern| rusqlite::types::Value::Text(pattern.clone())),
-    );
+    // Compare literal path components. LIKE would expand '%' and '_', and a
+    // bare prefix would leak adjacent directories such as notes-private.
+    let path = format!("replace({column},char(92),'/') || '/'");
+    let mut predicates = Vec::new();
+    for pattern in path_patterns {
+        predicates.push(format!("instr({path},?)=1"));
+        params.push(Value::Text(format!("{pattern}/")));
+    }
+    if path_patterns.len() == 1 && !absolute_graph_path(prefix) {
+        let table = column.strip_suffix(".path").expect("document path column");
+        predicates.push(format!(
+            "instr({path},(SELECT rtrim(replace(s.root_path,char(92),'/'),'/') || '/' || ?
+            FROM sources s WHERE s.id={table}.source_id))=1"
+        ));
+        params.push(Value::Text(format!("{prefix}/")));
+    }
+    where_parts.push(format!("({})", predicates.join(" OR ")));
 }
 
 fn relation_filter_allows_cooccurrence(relation_types: &[String]) -> bool {
@@ -644,13 +697,15 @@ fn query_entity_documents(
 
     let sql = format!(
         "{ENTITY_DOCUMENT_LINKS_CTE}, ranked AS (
-            SELECT edl.entity_id, d.id, COALESCE(d.title, d.path) AS title, d.path, d.source_id,
+            SELECT edl.entity_id, d.id,
                    row_number() OVER (PARTITION BY edl.entity_id
                        ORDER BY edl.relevance DESC, d.modified_at DESC, d.id) AS rank
             FROM entity_document_links edl JOIN documents d ON d.id = edl.document_id
             WHERE {}
          )
-         SELECT entity_id, id, title, path, source_id FROM ranked WHERE rank <= ? ORDER BY entity_id, rank",
+         SELECT ranked.entity_id, d.id, COALESCE(d.title,d.path), d.path, d.source_id
+         FROM ranked JOIN documents d ON d.id=ranked.id
+         WHERE rank <= ? ORDER BY entity_id, rank",
         where_parts.join(" AND "),
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -668,6 +723,41 @@ fn query_entity_documents(
             });
     }
     Ok(documents)
+}
+
+fn query_scoped_aliases(
+    conn: &rusqlite::Connection,
+    entity_ids: &[String],
+    source_ids: &[String],
+    path_patterns: &[String],
+) -> Result<HashMap<String, Vec<String>>, CoreError> {
+    use rusqlite::types::Value;
+    let mut predicates = vec!["de.entity_id IN (SELECT value FROM json_each(?))".to_owned()];
+    let mut params = vec![Value::Text(serde_json::to_string(entity_ids)?)];
+    if !source_ids.is_empty() {
+        predicates.push("d.source_id IN (SELECT value FROM json_each(?))".to_owned());
+        params.push(Value::Text(serde_json::to_string(source_ids)?));
+    }
+    push_path_filter(&mut predicates, &mut params, "d.path", path_patterns);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT de.entity_id, trim(a.value)
+         FROM document_entities de JOIN documents d ON d.id=de.document_id
+         CROSS JOIN json_each(CASE WHEN json_valid(de.scoped_aliases_json) THEN de.scoped_aliases_json ELSE '[]' END) a
+         WHERE {} AND a.type='text' AND trim(a.value)<>''
+         GROUP BY de.entity_id, trim(a.value) COLLATE NOCASE
+         ORDER BY de.entity_id, MIN(a.key), trim(a.value) COLLATE NOCASE",
+        predicates.join(" AND ")
+    ))?;
+    let mut aliases = HashMap::<String, Vec<String>>::new();
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    while let Some(row) = rows.next()? {
+        let names = aliases.entry(row.get(0)?).or_default();
+        // Include the primary name until the final scoped label is chosen.
+        if names.len() < 9 {
+            names.push(row.get(1)?);
+        }
+    }
+    Ok(aliases)
 }
 
 fn query_entity_aliases(
@@ -713,124 +803,145 @@ fn query_cooccurrence_edges(
     source_ids: &[String],
     path_patterns: &[String],
     min_strength: f64,
+    explicit: &[KnowledgeGraphEdge],
 ) -> Result<Vec<KnowledgeGraphEdge>, CoreError> {
     use rusqlite::types::Value;
+    use std::rc::Rc;
 
-    if node_ids.len() < 2 {
+    let n = node_ids.len();
+    if n < 2 || min_strength > 1. {
         return Ok(Vec::new());
     }
+    let mut ids: Vec<_> = node_ids.iter().map(String::as_str).collect();
+    ids.sort_unstable();
+    let positions: HashMap<_, _> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
 
-    let mut scope_where_parts = Vec::new();
-    let mut params: Vec<Value> = Vec::new();
-    if !source_ids.is_empty() {
-        scope_where_parts.push(format!(
-            "d.source_id IN ({})",
-            repeat_placeholders(source_ids.len())
-        ));
-        params.extend(source_ids.iter().map(|value| Value::Text(value.clone())));
+    struct Evidence {
+        id: String,
+        title: String,
+        path: String,
     }
-    push_path_filter(&mut scope_where_parts, &mut params, "d.path", path_patterns);
+    #[derive(Default)]
+    struct Pair {
+        explicit: bool,
+        legacy: bool,
+        count: i64,
+        samples: Vec<Rc<Evidence>>,
+    }
+    // The table is bounded by the selected page, independent of the number
+    // of documents. Avoid materializing a SQL self-join and concatenating an
+    // entire library's titles for every pair before LIMIT.
+    let mut pairs = Vec::new();
+    pairs.resize_with(n * n, Pair::default);
+    for edge in explicit {
+        let a = positions[edge.source.as_str()];
+        let b = positions[edge.target.as_str()];
+        pairs[a.min(b) * n + a.max(b)].explicit = true;
+    }
 
-    let scope_where_sql = if scope_where_parts.is_empty() {
-        String::new()
-    } else {
-        format!("WHERE {}", scope_where_parts.join(" AND "))
-    };
-    let unscoped_manual_relation = if source_ids.is_empty() && path_patterns.is_empty() {
-        "OR (els.document_id IS NULL AND el.evidence_doc_id IS NULL)"
-    } else {
-        ""
-    };
-
-    let node_placeholders = repeat_placeholders(node_ids.len());
-    params.extend(node_ids.iter().map(|id| Value::Text(id.clone())));
-    params.extend(node_ids.iter().map(|id| Value::Text(id.clone())));
-    params.push(Value::Real(min_strength));
-    let edge_limit = (node_ids.len().saturating_mul(3)).clamp(1, 300);
-    params.push(Value::Integer(edge_limit as i64));
-
-    let sql = format!(
-        "{ENTITY_DOCUMENT_LINKS_CTE},
-         scoped_documents AS (
-            SELECT d.id, d.title, d.path, d.index_revision
-            FROM documents d
-            {scope_where_sql}
-         ),
-         scoped_links AS (
-            SELECT edl.entity_id, edl.document_id, COALESCE(d.title, d.path) AS evidence_title
-            FROM entity_document_links edl
-            JOIN scoped_documents d ON d.id = edl.document_id
-         ),
-         pairs AS (
-            SELECT
-                a.entity_id AS source,
-                b.entity_id AS target,
-                COUNT(DISTINCT a.document_id) AS shared_documents,
-                MIN(a.document_id) AS evidence_doc_id,
-                GROUP_CONCAT(a.evidence_title, char(31)) AS evidence_titles
-            FROM scoped_links a
-            JOIN scoped_links b ON a.document_id = b.document_id AND a.entity_id < b.entity_id
-            WHERE a.entity_id IN ({node_placeholders})
-              AND b.entity_id IN ({node_placeholders})
-              AND NOT EXISTS (
-                SELECT 1
-                FROM entity_links el
-                LEFT JOIN entity_link_support els
-                  ON els.source_entity_id = el.source_entity_id
-                 AND els.target_entity_id = el.target_entity_id
-                 AND els.relation_type = el.relation_type
-                LEFT JOIN scoped_documents ed
-                  ON ed.id = els.document_id AND ed.index_revision = els.revision
-                WHERE ((el.source_entity_id = a.entity_id AND el.target_entity_id = b.entity_id)
-                   OR (el.source_entity_id = b.entity_id AND el.target_entity_id = a.entity_id))
-                  AND (ed.id IS NOT NULL {unscoped_manual_relation})
-              )
-            GROUP BY a.entity_id, b.entity_id
-         ),
-         scored_pairs AS (
-            SELECT
-                'co:' || source || ':' || target AS id,
-                source,
-                target,
-                'co_occurs' AS relation_type,
-                CASE
-                    WHEN shared_documents >= 5 THEN 1.0
-                    ELSE 0.35 + (shared_documents * 0.15)
-                END AS strength,
-                evidence_doc_id,
-                shared_documents,
-                evidence_titles
-            FROM pairs
-         )
-         SELECT sp.id, sp.source, sp.target, sp.relation_type, sp.strength,
-                sp.evidence_doc_id, d.title, d.path, sp.shared_documents, sp.evidence_titles
-         FROM scored_pairs sp
-         LEFT JOIN documents d ON d.id = sp.evidence_doc_id
-         WHERE sp.strength >= ?
-         ORDER BY sp.shared_documents DESC, sp.strength DESC, sp.source, sp.target
-         LIMIT ?",
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
-            Ok(KnowledgeGraphEdge {
+    let mut filters = vec!["edl.entity_id IN (SELECT value FROM json_each(?))".to_owned()];
+    let mut params = vec![Value::Text(serde_json::to_string(node_ids)?)];
+    if !source_ids.is_empty() {
+        filters.push("d.source_id IN (SELECT value FROM json_each(?))".to_owned());
+        params.push(Value::Text(serde_json::to_string(source_ids)?));
+    }
+    push_path_filter(&mut filters, &mut params, "d.path", path_patterns);
+    let mut stmt = conn.prepare(&format!(
+        "{ENTITY_DOCUMENT_LINKS_CTE}
+         SELECT edl.document_id, COALESCE(d.title,d.path), d.path,
+                json_group_array(json_array(edl.entity_id,edl.is_legacy))
+         FROM entity_document_links edl JOIN documents d ON d.id=edl.document_id
+         WHERE {} GROUP BY edl.document_id HAVING COUNT(*)>=2 ORDER BY edl.document_id",
+        filters.join(" AND ")
+    ))?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    let mut masks = vec![0u64; n];
+    let mut legacy = vec![0u64; n];
+    let mut docs = Vec::with_capacity(64);
+    loop {
+        // Pack up to 64 documents per word. One intersection gives the
+        // exact count for a pair across the block, even in a dense graph.
+        while docs.len() < 64 {
+            let Some(row) = rows.next()? else { break };
+            let members: String = row.get(3)?;
+            for (id, historical) in serde_json::from_str::<Vec<(String, u8)>>(&members)? {
+                let index = positions[id.as_str()];
+                masks[index] |= 1 << docs.len();
+                if historical != 0 {
+                    legacy[index] |= 1 << docs.len();
+                }
+            }
+            docs.push(Rc::new(Evidence {
                 id: row.get(0)?,
-                source: row.get(1)?,
-                target: row.get(2)?,
-                relation_type: row.get(3)?,
-                strength: row.get(4)?,
-                confidence: None,
-                evidence_doc_id: row.get(5)?,
-                evidence_title: row.get(6)?,
-                evidence_path: row.get(7)?,
-                evidence_snippet: None,
-                evidence_count: row.get(8)?,
-                evidence_titles: parse_evidence_titles(row.get(9)?),
-                evidence_source: "cooccurrence".to_string(),
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+                title: row.get(1)?,
+                path: row.get(2)?,
+            }));
+        }
+        if docs.is_empty() {
+            break;
+        }
+        for (a, &left) in masks.iter().enumerate() {
+            if left == 0 {
+                continue;
+            }
+            for (b, &right) in masks.iter().enumerate().skip(a + 1) {
+                let mut bits = left & right;
+                if bits == 0 {
+                    continue;
+                }
+                let pair = &mut pairs[a * n + b];
+                if pair.explicit {
+                    continue;
+                }
+                pair.legacy |= (legacy[a] | legacy[b]) & bits != 0;
+                pair.count += i64::from(bits.count_ones());
+                while bits != 0 && pair.samples.len() < 5 {
+                    pair.samples
+                        .push(Rc::clone(&docs[bits.trailing_zeros() as usize]));
+                    bits &= bits - 1;
+                }
+            }
+        }
+        masks.fill(0);
+        legacy.fill(0);
+        docs.clear();
+    }
+    let mut ranked: Vec<_> = pairs
+        .into_iter()
+        .enumerate()
+        .filter(|(_, p)| p.count > 0)
+        .collect();
+    ranked.sort_unstable_by_key(|(index, p)| (std::cmp::Reverse(p.count), *index));
+    let mut edges = Vec::new();
+    for (index, pair) in ranked.into_iter().take((n * 3).min(300)) {
+        let strength = (0.35 + pair.count as f64 * 0.15).min(1.);
+        if strength < min_strength {
+            break;
+        }
+        let (source, target) = (ids[index / n], ids[index % n]);
+        let first = &pair.samples[0];
+        edges.push(KnowledgeGraphEdge {
+            id: format!("co:{source}:{target}"),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            relation_type: "co_occurs".into(),
+            strength,
+            confidence: None,
+            evidence_doc_id: Some(first.id.clone()),
+            evidence_title: Some(first.title.clone()),
+            evidence_path: Some(first.path.clone()),
+            evidence_snippet: None,
+            evidence_count: pair.count,
+            evidence_titles: pair.samples.iter().map(|doc| doc.title.clone()).collect(),
+            evidence_source: if pair.legacy {
+                "legacy_cooccurrence"
+            } else {
+                "cooccurrence"
+            }
+            .into(),
+        });
+    }
+    Ok(edges)
 }
 
 #[cfg(test)]
@@ -1022,6 +1133,52 @@ mod tests {
             "out-of-scope strength must not pass the filter"
         );
         assert!(filtered.nodes.iter().all(|node| node.link_count == 0));
+    }
+
+    #[test]
+    fn scoped_pages_use_literal_folder_names_and_local_metadata() {
+        let f = scoped_relation_fixture();
+        let hero = f.db.find_entity_by_name("Lin").unwrap();
+        let city = f.db.find_entity_by_name("Mirror City").unwrap();
+        let folder = f._directories[0].path();
+        let conn = f.db.conn();
+        for (id, relative) in [
+            (&f.folder_doc, "a_%/book.md"),
+            (&f.local_doc, "ax1/book.md"),
+            (&f.cooccurrence_doc, "a_%private/book.md"),
+        ] {
+            conn.execute(
+                "UPDATE documents SET path=?1 WHERE id=?2",
+                rusqlite::params![folder.join(relative).to_string_lossy(), id],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "UPDATE entities SET description='foreign detail',mention_count=47 WHERE id=?1",
+            [&hero.id],
+        )
+        .unwrap();
+        conn.execute("UPDATE document_entities SET scoped_description='local detail',scoped_aliases_json='[\"Local name\",\"Local alias\"]',entity_subtype='local role' WHERE entity_id=?1 AND document_id=?2",rusqlite::params![hero.id,f.folder_doc]).unwrap();
+        let query = KnowledgeGraphQuery {
+            source_ids: vec![f.source_id.clone(), f.other_source_id.clone()],
+            path_prefix: Some("a_%".into()),
+            limit: 1,
+            ..Default::default()
+        };
+        assert!(load_selected_graph(&conn, query.clone(), Some(&[]))
+            .unwrap()
+            .nodes
+            .is_empty());
+        let graph = load_selected_graph(&conn, query, Some(&[hero.id.clone(), city.id])).unwrap();
+        assert_eq!((graph.nodes.len(), graph.edges.len()), (2, 1));
+        let local = graph.nodes.iter().find(|n| n.id == hero.id).unwrap();
+        assert_eq!(local.label, "Local name");
+        assert_eq!(local.aliases, ["Local alias"]);
+        assert_eq!(local.subtypes, ["local role"]);
+        assert_eq!(local.description, "local detail");
+        assert_eq!(local.first_seen_doc.as_ref(), Some(&f.folder_doc));
+        assert_eq!((local.document_count, local.mention_count), (1, 1));
+        assert_eq!(graph.edges[0].evidence_doc_id.as_ref(), Some(&f.folder_doc));
     }
 
     #[test]
@@ -1404,6 +1561,7 @@ mod tests {
         assert!(graph.nodes.iter().all(|node| node.document_count == 1));
         assert!(graph.nodes.iter().all(|node| node.documents.len() == 1));
         assert_eq!(graph.edges[0].relation_type, "co_occurs");
+        assert_eq!(graph.edges[0].evidence_source, "legacy_cooccurrence");
         assert_eq!(
             graph.edges[0].evidence_doc_id.as_deref(),
             Some(doc.as_str())
@@ -1476,17 +1634,12 @@ fn query_graph_edges(
 ) -> Result<Vec<KnowledgeGraphEdge>, CoreError> {
     use rusqlite::types::Value;
 
-    let source_placeholders = repeat_placeholders(node_ids.len());
-    let target_placeholders = repeat_placeholders(node_ids.len());
     let mut where_parts = vec![
-        format!("el.source_entity_id IN ({source_placeholders})"),
-        format!("el.target_entity_id IN ({target_placeholders})"),
         "((els.document_id IS NOT NULL AND els.revision = ed.index_revision)
           OR (els.document_id IS NULL AND el.evidence_doc_id IS NULL))"
             .to_string(),
     ];
-    let mut params: Vec<Value> = node_ids.iter().map(|id| Value::Text(id.clone())).collect();
-    params.extend(node_ids.iter().map(|id| Value::Text(id.clone())));
+    let mut params = vec![Value::Text(serde_json::to_string(node_ids)?)];
 
     if !source_ids.is_empty() {
         where_parts.push(format!(
@@ -1510,12 +1663,13 @@ fn query_graph_edges(
     params.push(Value::Real(min_strength));
 
     let sql = format!(
-        "WITH evidence_candidates AS (
+        "WITH selected AS (SELECT value FROM json_each(?)), evidence_candidates AS (
             SELECT source_entity_id,target_entity_id,relation_type,document_id,revision,strength,snippet,confidence
             FROM entity_link_support
+            WHERE source_entity_id IN selected AND target_entity_id IN selected
             UNION ALL
             SELECT source_entity_id,target_entity_id,relation_type,NULL,NULL,strength,evidence_snippet,confidence
-            FROM entity_links WHERE evidence_doc_id IS NULL
+            FROM entity_links WHERE evidence_doc_id IS NULL AND source_entity_id IN selected AND target_entity_id IN selected
          ), scoped_edges AS (
             SELECT el.id, el.source_entity_id, el.target_entity_id, el.relation_type,
                    COALESCE(els.strength, el.strength) AS strength,
@@ -1524,9 +1678,11 @@ fn query_graph_edges(
                    CASE WHEN els.document_id IS NULL THEN el.confidence ELSE els.confidence END AS confidence,
                    ROW_NUMBER() OVER (PARTITION BY el.id ORDER BY COALESCE(els.strength, el.strength) DESC, els.document_id) AS evidence_rank,
                    COUNT(els.document_id) OVER (PARTITION BY el.id) AS evidence_count,
-                   GROUP_CONCAT(COALESCE(ed.title, ed.path), char(31)) OVER (PARTITION BY el.id) AS evidence_titles
+                   GROUP_CONCAT(COALESCE(ed.title, ed.path), char(31)) OVER (
+                       PARTITION BY el.id ORDER BY els.strength DESC, els.document_id
+                       ROWS BETWEEN CURRENT ROW AND 4 FOLLOWING) AS evidence_titles
             FROM entity_links el
-            LEFT JOIN evidence_candidates els
+            JOIN evidence_candidates els
               ON els.source_entity_id = el.source_entity_id
              AND els.target_entity_id = el.target_entity_id
              AND els.relation_type = el.relation_type
