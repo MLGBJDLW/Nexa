@@ -50,7 +50,7 @@
   "clearHistory": "Effacer l'historique",
   "knowledgeBase": "Base de connaissances",
   "totalDocuments": "Documents",
-  "totalChunks": "Embeddings",
+  "totalChunks": "Passages",
   "totalSources": "Sources",
   "viewSources": "Gérer les sources",
   "kbEmpty": "Aucun contenu indexé",

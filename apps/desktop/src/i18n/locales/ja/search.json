@@ -50,7 +50,7 @@
   "clearHistory": "履歴をクリア",
   "knowledgeBase": "ナレッジベース",
   "totalDocuments": "ドキュメント",
-  "totalChunks": "埋め込み",
+  "totalChunks": "テキスト断片",
   "totalSources": "ソース",
   "viewSources": "ソース管理",
   "kbEmpty": "インデックスされたコンテンツなし",

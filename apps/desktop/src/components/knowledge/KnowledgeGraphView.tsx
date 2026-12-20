@@ -1,25 +1,16 @@
-import { ENTITY_CLUSTER_ANCHORS, VIEWBOX_WIDTH, VIEWBOX_HEIGHT, buildDegreeMap, sortNodesByImportance, computeLayout, type GraphMode, type PositionedNode } from './graphLayout';
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { placeLabels, VIEWBOX_WIDTH, VIEWBOX_HEIGHT, buildDegreeMap, sortNodesByImportance, computeLayout, type GraphMode, type PositionedNode } from './graphLayout';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { GraphViewport } from './GraphViewport';
+import { useGraphPage } from './useGraphPage';
+import { GraphFilters } from './GraphFilters';
+import { nodeKind, entityTypeLabel, relationLabel, isIndexKind, evidenceKind } from './graphCatalog';
+import { OverlayProvider } from '../ui/overlay/OverlayProvider';
 import { NexaSelect } from '../ui/overlay';
 import { useNavigate } from 'react-router';
 import {
-  BookOpen,
-  Building2,
-  CalendarClock,
-  CircleDot,
-  ArrowLeftRight,
-  Filter,
-  GitFork,
-  Landmark,
-  Loader2,
-  MapPin,
-  MessageSquare,
-  Network,
-  PlusCircle,
-  RefreshCw,
-  RotateCcw,
-  Search,
-  UserRound,
+  BookOpen, CircleDot, ArrowLeftRight, GitFork, Loader2, MessageSquare, Network, PlusCircle, Search,
+  ArrowLeft, ChevronLeft, ChevronRight, Rows3, Waypoints,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import * as api from '../../lib/api';
@@ -30,14 +21,11 @@ import type {
   KnowledgeGraphNode,
 } from '../../types/knowledge';
 import { useTranslation, type TranslationKey } from '../../i18n';
-import { Badge } from '../ui/Badge';
 import { FileBadge } from '../ui/FileBadge';
 import { CollectPassage } from '../../features/knowledge/CollectPassage';
 import { KnowledgeRelationList } from './KnowledgeRelationList';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
-import { Input } from '../ui/Input';
-import { CardSkeleton } from '../ui/Skeleton';
 import { formatUserError } from '../../lib/userError';
 import {
   GRAPH_AGENT_USAGE_EVENT,
@@ -57,7 +45,6 @@ import {
   type RelationDirection,
 } from '../../lib/knowledgeGraphRelations';
 
-type EntityFilter = 'all' | 'person' | 'place' | 'organization' | 'event' | 'concept' | 'technology' | 'other';
 type Translate = ReturnType<typeof useTranslation>['t'];
 
 type SuggestedGraphArtifact = {
@@ -70,26 +57,6 @@ type SuggestedGraphArtifact = {
   confidence: number;
 };
 
-const ENTITY_FILTERS: EntityFilter[] = ['all', 'person', 'place', 'organization', 'event', 'concept', 'technology', 'other'];
-const ENTITY_FILTER_LABEL_KEYS: Record<EntityFilter, TranslationKey> = {
-  all: 'knowledge.entityFilter.all',
-  person: 'knowledge.entityFilter.person',
-  place: 'knowledge.entityFilter.place',
-  organization: 'knowledge.entityFilter.organization',
-  event: 'knowledge.entityFilter.event',
-  concept: 'knowledge.entityFilter.concept',
-  technology: 'knowledge.entityFilter.technology',
-  other: 'knowledge.entityFilter.other',
-};
-const ENTITY_TYPE_LABEL_KEYS: Record<string, TranslationKey> = {
-  person: 'knowledge.entityTypeLabel.person',
-  place: 'knowledge.entityTypeLabel.place',
-  organization: 'knowledge.entityTypeLabel.organization',
-  event: 'knowledge.entityTypeLabel.event',
-  concept: 'knowledge.entityTypeLabel.concept',
-  technology: 'knowledge.entityTypeLabel.technology',
-  other: 'knowledge.entityTypeLabel.other',
-};
 const RELATION_CATEGORY_LABEL_KEYS: Record<RelationCategory, TranslationKey> = {
   conflict: 'knowledge.relationCategory.conflict',
   causal: 'knowledge.relationCategory.causal',
@@ -108,24 +75,10 @@ const GRAPH_MODE_LABEL_KEYS: Record<GraphMode, TranslationKey> = {
   overview: 'knowledge.graphMode.overview',
   atlas: 'knowledge.graphMode.atlas',
 };
-const RELATION_TYPE_LABEL_KEYS: Record<string, TranslationKey> = {
-  co_occurs: 'knowledge.relationType.coOccurs',
-};
-const GRAPH_FETCH_LIMIT = 220;
-const DEFAULT_VISIBLE_NODE_BUDGET = 40;
-const NODE_BUDGET_OPTIONS = [40, 60, 100, 160];
+const NODE_BUDGET_OPTIONS = [40, 100, 160, 250];
 const DEFAULT_GRAPH_VIEWBOX = { x: 0, y: 0, width: VIEWBOX_WIDTH, height: VIEWBOX_HEIGHT };
 const DRAG_MOVE_THRESHOLD = 3;
 
-const ENTITY_TONE: Record<string, { fill: string; stroke: string; text: string; solid: string; strokeColor: string }> = {
-  person: { fill: 'fill-danger/15', stroke: 'stroke-danger', text: 'text-danger', solid: 'var(--color-danger)', strokeColor: 'var(--color-danger)' },
-  place: { fill: 'fill-info/15', stroke: 'stroke-info', text: 'text-info', solid: 'var(--color-accent)', strokeColor: 'var(--color-accent)' },
-  organization: { fill: 'fill-warning/15', stroke: 'stroke-warning', text: 'text-warning', solid: 'var(--color-warning)', strokeColor: 'var(--color-warning)' },
-  event: { fill: 'fill-danger/15', stroke: 'stroke-danger', text: 'text-danger', solid: 'var(--color-danger)', strokeColor: 'var(--color-danger)' },
-  concept: { fill: 'fill-info/15', stroke: 'stroke-info', text: 'text-info', solid: 'var(--color-info)', strokeColor: 'var(--color-info)' },
-  technology: { fill: 'fill-info/15', stroke: 'stroke-info', text: 'text-info', solid: 'var(--color-info)', strokeColor: 'var(--color-info)' },
-  other: { fill: 'fill-surface-3', stroke: 'stroke-text-tertiary', text: 'text-text-secondary', solid: 'var(--color-text-secondary)', strokeColor: 'var(--color-text-tertiary)' },
-};
 const RELATION_CATEGORY_STYLE: Record<RelationCategory, {
   id: RelationCategory;
   text: string;
@@ -141,37 +94,8 @@ const RELATION_CATEGORY_STYLE: Record<RelationCategory, {
   general: { id: 'general', text: 'text-text-secondary', color: 'var(--color-text-tertiary)', badge: 'default' },
 };
 
-function entityIcon(entityType: string) {
-  switch (entityType) {
-    case 'person': return UserRound;
-    case 'place': return MapPin;
-    case 'organization': return Building2;
-    case 'event': return CalendarClock;
-    case 'concept': return CircleDot;
-    case 'technology': return GitFork;
-    default: return Landmark;
-  }
-}
-
-function entityTone(entityType: string) {
-  return ENTITY_TONE[entityType] ?? ENTITY_TONE.other;
-}
-
-function entityFilterLabel(filter: EntityFilter, t: Translate) {
-  return t(ENTITY_FILTER_LABEL_KEYS[filter]);
-}
-
 function graphModeLabel(mode: GraphMode, t: Translate) {
   return t(GRAPH_MODE_LABEL_KEYS[mode]);
-}
-
-function entityTypeLabel(entityType: string, t: Translate) {
-  return t(ENTITY_TYPE_LABEL_KEYS[entityType] ?? 'knowledge.entityTypeLabel.other');
-}
-
-function relationLabel(value: string, t: Translate) {
-  const key = RELATION_TYPE_LABEL_KEYS[value];
-  return key ? t(key) : value.replace(/_/g, ' ');
 }
 
 function relationCategoryLabel(category: RelationCategory, t: Translate) {
@@ -250,19 +174,6 @@ function collectNeighborIds(edges: KnowledgeGraphEdge[], ids: Set<string>) {
   return neighbors;
 }
 
-function limitOrderedIds(orderedIds: string[], requiredIds: Set<string>, budget: number) {
-  const uniqueRequired = [...requiredIds].filter((id, index, ids) => ids.indexOf(id) === index);
-  const result = [...uniqueRequired];
-  const seen = new Set(result);
-  for (const id of orderedIds) {
-    if (seen.has(id)) continue;
-    if (result.length >= budget) break;
-    result.push(id);
-    seen.add(id);
-  }
-  return result;
-}
-
 function buildVisibleGraph(
   graph: KnowledgeGraph | null,
   searchText: string,
@@ -272,6 +183,8 @@ function buildVisibleGraph(
   maxVisibleNodes: number,
 ) {
   const nodes = graph?.nodes ?? [];
+  // Native pages already include the scoped neighbors of each exact match.
+  if (graph?.matchedNodeIds) return {nodes, edges:graph.edges, hiddenNodeCount:0};
   const edges = graph?.edges ?? [];
   const query = searchText.trim().toLowerCase();
   const degree = buildDegreeMap(edges);
@@ -286,6 +199,7 @@ function buildVisibleGraph(
 
   let orderedIds: string[] = [];
   if (query) {
+    requiredIds.clear();
     const matchedIds = new Set(nodes.filter((node) => nodeMatchesSearch(node, query)).map((node) => node.id));
     const neighborIds = collectNeighborIds(edges, matchedIds);
     orderedIds = [
@@ -300,32 +214,11 @@ function buildVisibleGraph(
       ...rankedNodes.filter((node) => firstHop.has(node.id)).map((node) => node.id),
       ...rankedNodes.filter((node) => secondHop.has(node.id) && !requiredIds.has(node.id)).map((node) => node.id),
     ];
-    if (orderedIds.length < Math.min(8, maxVisibleNodes)) {
-      orderedIds.push(...rankedNodes.map((node) => node.id));
-    }
-  } else if (graphMode === 'overview') {
-    const buckets = new Map<string, KnowledgeGraphNode[]>();
-    for (const node of rankedNodes) {
-      const bucket = node.entityType in ENTITY_CLUSTER_ANCHORS ? node.entityType : 'other';
-      buckets.set(bucket, [...(buckets.get(bucket) ?? []), node]);
-    }
-    const bucketOrder = Object.keys(ENTITY_CLUSTER_ANCHORS);
-    let added = true;
-    while (added) {
-      added = false;
-      for (const bucket of bucketOrder) {
-        const next = buckets.get(bucket)?.shift();
-        if (!next) continue;
-        orderedIds.push(next.id);
-        added = true;
-      }
-    }
   } else {
     orderedIds = rankedNodes.map((node) => node.id);
   }
-
-  const candidateIds = [...new Set(orderedIds.filter((id) => nodeById.has(id)))];
-  const limitedIds = limitOrderedIds(candidateIds, requiredIds, maxVisibleNodes);
+  const candidateIds = [...new Set([...requiredIds, ...orderedIds.filter(id => nodeById.has(id))])];
+  const limitedIds = candidateIds.slice(0, maxVisibleNodes);
   const visibleNodeIds = new Set(limitedIds);
   const visibleNodes = limitedIds.map((id) => nodeById.get(id)).filter((node): node is KnowledgeGraphNode => Boolean(node));
   const visibleEdges = edges.filter((edge) => visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target));
@@ -335,10 +228,6 @@ function buildVisibleGraph(
     edges: visibleEdges,
     hiddenNodeCount: Math.max(0, candidateIds.length - visibleNodes.length),
   };
-}
-
-function truncateNodeLabel(label: string, maxLength: number) {
-  return label.length > maxLength ? `${label.slice(0, maxLength - 1)}...` : label;
 }
 
 function manualNodePositionKey(graphMode: GraphMode, nodeId: string) {
@@ -357,12 +246,15 @@ function edgePath(source: PositionedNode, target: PositionedNode, offset = 0) {
   const nx = -dy / length;
   const ny = dx / length;
   const curve = Math.min(80, Math.max(-80, dx * 0.08));
-  const sx = source.x + nx * offset * 0.35;
-  const sy = source.y + ny * offset * 0.35;
-  const tx = target.x + nx * offset * 0.35;
-  const ty = target.y + ny * offset * 0.35;
   const cx = (source.x + target.x) / 2 - dy * 0.08 + nx * offset;
   const cy = (source.y + target.y) / 2 + curve + ny * offset;
+  // Leave room for arrowheads outside the node fill.
+  const startLength = Math.hypot(cx - source.x, cy - source.y) || 1;
+  const endLength = Math.hypot(cx - target.x, cy - target.y) || 1;
+  const sx = source.x + (cx - source.x) * (source.radius + 2) / startLength;
+  const sy = source.y + (cy - source.y) * (source.radius + 2) / startLength;
+  const tx = target.x + (cx - target.x) * (target.radius + 3) / endLength;
+  const ty = target.y + (cy - target.y) * (target.radius + 3) / endLength;
   return `M ${sx} ${sy} Q ${cx} ${cy} ${tx} ${ty}`;
 }
 
@@ -407,7 +299,22 @@ function computeGraphViewBox(nodes: PositionedNode[], graphMode: GraphMode) {
   };
 }
 
-export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => void } = {}) {
+function Fullscreen({children, close}: {children:ReactNode; close:() => void}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const { t } = useTranslation();
+  useLayoutEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return createPortal(<dialog className="kg-fullscreen" ref={dialog} aria-label={t('knowledge.relationshipGraph')}
+    onClickCapture={event => { if ((event.target as Element).closest('.file-badge-shell')) requestAnimationFrame(close); }}
+    onCancel={event => { event.preventDefault(); close(); }}>
+    <OverlayProvider local>{children}</OverlayProvider>
+  </dialog>, document.body);
+}
+
+export function KnowledgeGraphView({ onOpenInsights, revision }: { onOpenInsights?: () => void; revision?: string } = {}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const graphSvgRef = useRef<SVGSVGElement | null>(null);
@@ -419,26 +326,22 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
     moved: boolean;
   } | null>(null);
   const suppressClickNodeRef = useRef<string | null>(null);
-  const [graph, setGraph] = useState<KnowledgeGraph | null>(null);
+  const page = useGraphPage(revision);
+  const { options, graph, error: graphError, loading, reload: loadGraph } = page;
+  const { sourceId:selectedSourceId, pathPrefix, type:entityFilter, relation:relationFilter, query:searchText,
+    mode:graphMode, limit:maxVisibleNodes, focusId, offset } = options;
   const [sources, setSources] = useState<Source[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedSourceId, setSelectedSourceId] = useState<string>('');
-  const [pathPrefix, setPathPrefix] = useState('');
-  const [entityFilter, setEntityFilter] = useState<EntityFilter>('all');
-  const [relationFilter, setRelationFilter] = useState('');
-  const [searchText, setSearchText] = useState('');
+  const [fullscreen, setFullscreen] = useState(false);
+  const [inspector, setInspector] = useState(true);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedBundleId, setSelectedBundleId] = useState<string | null>(null);
   const [showExpandedRelations, setShowExpandedRelations] = useState(false);
   const [readingView, setReadingView] = useState(false);
-  const [graphMode, setGraphMode] = useState<GraphMode>('overview');
-  const [maxVisibleNodes, setMaxVisibleNodes] = useState(DEFAULT_VISIBLE_NODE_BUDGET);
   const [manualNodePositions, setManualNodePositions] = useState<Record<string, { x: number; y: number }>>({});
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [hoveredNode, setHoveredNode] = useState<string | null>(null);
   const [agentUsage, setAgentUsage] = useState(() => readGraphAgentUsage());
   const [suggestedArtifacts, setSuggestedArtifacts] = useState<api.DreamArtifact[]>([]);
-  const graphRequestRef = useRef(0);
-
   const loadSources = useCallback(async () => {
     try {
       const nextSources = await api.listSources();
@@ -447,36 +350,6 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
       toast.error(formatUserError(t('knowledge.sources'), e));
     }
   }, [t]);
-
-  const loadGraph = useCallback(async () => {
-    const requestId = ++graphRequestRef.current;
-    setLoading(true);
-    try {
-      const nextGraph = await api.getKnowledgeGraph({
-        limit: GRAPH_FETCH_LIMIT,
-        sourceId: selectedSourceId || null,
-        pathPrefix: pathPrefix.trim() || null,
-        entityTypes: entityFilter === 'all' ? [] : [entityFilter],
-        relationTypes: relationFilter ? [relationFilter] : [],
-      });
-      if (requestId !== graphRequestRef.current) return;
-      setGraph(nextGraph);
-      setSelectedNodeId((current) => {
-        if (current && nextGraph.nodes.some((node) => node.id === current)) return current;
-        return pickDefaultNodeId(nextGraph.nodes, nextGraph.edges);
-      });
-      setSelectedBundleId((current) => {
-        if (current && nextGraph.edges.some((edge) => `${edge.source}::${edge.target}` === current || `${edge.target}::${edge.source}` === current)) {
-          return current;
-        }
-        return null;
-      });
-    } catch (e) {
-      if (requestId === graphRequestRef.current) toast.error(formatUserError(t('knowledge.relationshipGraph'), e));
-    } finally {
-      if (requestId === graphRequestRef.current) setLoading(false);
-    }
-  }, [entityFilter, pathPrefix, relationFilter, selectedSourceId, t]);
 
   const loadGraphSuggestions = useCallback(async () => {
     try {
@@ -494,10 +367,11 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
   }, [loadSources]);
 
   useEffect(() => {
-    void loadGraph();
-    return () => { graphRequestRef.current += 1; };
-  }, [loadGraph]);
-
+    setHoveredNode(null);
+    setSelectedNodeId(focusId || graph?.matchedNodeIds?.[0] || null);
+    setSelectedBundleId(null);
+    setManualNodePositions({});
+  }, [focusId, graph]);
   useEffect(() => {
     void loadGraphSuggestions();
   }, [loadGraphSuggestions]);
@@ -516,24 +390,31 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
   const trimmedPathPrefix = pathPrefix.trim();
   const trimmedSearchText = searchText.trim();
   const bundleAnchorNodeId = selectedBundleId?.split('::')[0] ?? null;
-  const anchorNodeId = selectedNodeId ?? bundleAnchorNodeId ?? pickDefaultNodeId(graph?.nodes ?? [], graph?.edges ?? []);
-  const relationTypes = useMemo(() => {
-    const values = new Set(graph?.edges.map((edge) => edge.relationType) ?? []);
-    return [...values].sort((a, b) => a.localeCompare(b));
-  }, [graph]);
-
+  const anchorNodeId = focusId || selectedNodeId || bundleAnchorNodeId || graph?.matchedNodeIds?.[0] || pickDefaultNodeId(graph?.nodes ?? [], graph?.edges ?? []);
+  const legacyAnchor = graph?.matchedNodeIds ? null : anchorNodeId;
+  const legacyBundle = graph?.matchedNodeIds ? null : selectedBundleId;
   const visibleGraph = useMemo(
-    () => buildVisibleGraph(graph, trimmedSearchText, graphMode, anchorNodeId, selectedBundleId, maxVisibleNodes),
-    [anchorNodeId, graph, graphMode, maxVisibleNodes, selectedBundleId, trimmedSearchText],
+    () => buildVisibleGraph(graph, trimmedSearchText, graphMode, legacyAnchor, legacyBundle, maxVisibleNodes),
+    [legacyAnchor, graph, graphMode, maxVisibleNodes, legacyBundle, trimmedSearchText],
   );
   const visibleNodes = visibleGraph.nodes;
   const visibleEdges = visibleGraph.edges;
   const visibleRelationBundles = useMemo(() => buildRelationBundles(visibleEdges), [visibleEdges]);
+  const neighbors = useMemo(() => {
+    if (!hoveredNode || !visibleNodes.some(node => node.id === hoveredNode)) return null;
+    const connected = new Set([hoveredNode]);
+    for (const edge of visibleEdges) {
+      if (edge.source === hoveredNode) connected.add(edge.target);
+      if (edge.target === hoveredNode) connected.add(edge.source);
+    }
+    return connected;
+  }, [hoveredNode, visibleEdges, visibleNodes]);
 
+  const layoutAnchor = graphMode === 'focus' ? anchorNodeId : null;
   const [layout, setLayout] = useState<{ graph: typeof visibleGraph; nodes: PositionedNode[] }>();
   useEffect(() => {
     if (!visibleNodes.length) return;
-    const args: Parameters<typeof computeLayout> = [visibleNodes, visibleEdges, graphMode, anchorNodeId];
+    const args: Parameters<typeof computeLayout> = [visibleNodes, visibleEdges, graphMode, layoutAnchor];
     let worker: Worker | undefined;
     const fallback = () => setLayout({ graph: visibleGraph, nodes: computeLayout(...args) });
     try {
@@ -546,7 +427,7 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
       worker.postMessage(args);
     } catch { fallback(); }
     return () => { worker?.terminate(); };
-  }, [anchorNodeId, graphMode, visibleEdges, visibleNodes, visibleGraph]);
+  }, [layoutAnchor, graphMode, visibleEdges, visibleNodes, visibleGraph]);
   const computedLayout = layout?.graph === visibleGraph ? layout.nodes : [];
   const positionedNodes = useMemo(
     () => computedLayout.map((node) => {
@@ -577,14 +458,16 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
   );
   const selectedNode = useMemo(() => {
     if (selectedBundleId) return null;
-    if (!selectedNodeId) return positionedNodes[0] ?? null;
+    if (!selectedNodeId) return nodeById.get(anchorNodeId ?? '') ?? positionedNodes[0] ?? null;
     return nodeById.get(selectedNodeId) ?? positionedNodes[0] ?? null;
-  }, [nodeById, positionedNodes, selectedBundleId, selectedNodeId]);
+  }, [nodeById, positionedNodes, selectedBundleId, selectedNodeId, anchorNodeId]);
   const selectedBundle = selectedBundleId ? bundleById.get(selectedBundleId) ?? null : null;
   const selectedNodeEdges = useMemo(() => {
     if (!selectedNode) return [];
     return visibleEdges.filter((edge) => edge.source === selectedNode.id || edge.target === selectedNode.id);
   }, [selectedNode, visibleEdges]);
+  const selectedNeighbors = useMemo(() => new Set(selectedNodeEdges.flatMap(edge =>
+    [edge.source, edge.target])), [selectedNodeEdges]);
   const selectedNodeBundles = useMemo(() => {
     if (!selectedNode) return [];
     return visibleRelationBundles.filter((bundle) => bundle.source === selectedNode.id || bundle.target === selectedNode.id);
@@ -595,6 +478,7 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
   }, [selectedBundle]);
   const selectedGraphContext = useMemo(() => {
     if (selectedBundle) {
+      if (selectedBundle.edges.some(edge => edge.evidenceSource === 'index' || edge.evidenceSource?.startsWith('legacy_'))) return null;
       const anchor = nodeById.get(selectedBundle.source) ?? nodeById.get(selectedBundle.target) ?? null;
       if (!anchor) return null;
       const sourceLabel = nodeLabelById.get(selectedBundle.source) ?? selectedBundle.source;
@@ -611,14 +495,14 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
         focusLabel: `${sourceLabel} ${relationArrow(selectedBundle.direction)} ${targetLabel}`,
       });
     }
-    if (!selectedNode) return null;
+    if (!selectedNode || selectedNode.legacy || isIndexKind(selectedNode.entityType)) return null;
     return buildGraphAgentContext({
       sourceId: selectedSourceId || null,
       sourceLabel: selectedSource ? shortPath(selectedSource.rootPath) : null,
       pathPrefix: trimmedPathPrefix || null,
       scopeLabel: graph?.scopeLabel ?? null,
       node: selectedNode,
-      edges: graph?.edges.filter((edge) => edge.source === selectedNode.id || edge.target === selectedNode.id) ?? [],
+      edges: graph?.edges.filter((edge) => edge.evidenceSource !== 'index' && !edge.evidenceSource?.startsWith('legacy_') && (edge.source === selectedNode.id || edge.target === selectedNode.id)) ?? [],
       nodeLabelById,
     });
   }, [graph, nodeById, nodeLabelById, selectedBundle, selectedNode, selectedSource, selectedSourceId, trimmedPathPrefix]);
@@ -640,7 +524,7 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
     return ids;
   }, [agentUsage, agentUsedEdgeIds, visibleRelationBundles]);
   const hasActiveGraphFilters = Boolean(
-    selectedSourceId || trimmedPathPrefix || entityFilter !== 'all' || relationFilter || trimmedSearchText,
+    selectedSourceId || trimmedPathPrefix || entityFilter || focusId || options.layer !== 'all' || relationFilter || trimmedSearchText,
   );
   const totalGraphNodes = graph?.totalNodes ?? graph?.nodes.length ?? 0;
   const totalGraphEdges = graph?.totalEdges ?? graph?.edges.length ?? 0;
@@ -677,21 +561,13 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
     });
   }, [navigate, persistSelectedGraphContext]);
 
-  const handleSelectNode = useCallback((nodeId: string) => {
-    setSelectedNodeId(nodeId);
-    setSelectedBundleId(null);
-    if (graphMode !== 'focus') {
-      setGraphMode('focus');
-    }
-  }, [graphMode]);
-
-  const handleSelectBundle = useCallback((bundleId: string) => {
-    setSelectedBundleId(bundleId);
-    setSelectedNodeId(null);
-    if (graphMode !== 'focus') {
-      setGraphMode('focus');
-    }
-  }, [graphMode]);
+  const handleSelectNode = (id:string) => {
+    setSelectedNodeId(id); setSelectedBundleId(null); setInspector(true);
+    page.focus(id);
+  };
+  const handleSelectBundle = (bundleId:string) => {
+    setSelectedBundleId(bundleId); setSelectedNodeId(null); setInspector(true);
+  };
 
   const dragFrame = useRef<number | null>(null);
   const pendingPoint = useRef<{ key: string; x: number; y: number } | null>(null);
@@ -767,233 +643,88 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
     setDraggingNodeId(null);
   }, [applyDrag]);
 
+  // Dense co-occurrence cliques can contain tens of thousands of paths. Keep
+  // local spokes and every selected connection. Reading view lists all bundles.
+  const dense = visibleEdges.length > visibleNodes.length * 4;
+  const matchesOnPage = useMemo(() => new Set(graph?.matchedNodeIds ?? []), [graph]);
+  const canvasBundles = useMemo(() => {
+    if (!dense) return visibleRelationBundles;
+    const active = trimmedSearchText || entityFilter || relationFilter;
+    const rank = (bundle: KnowledgeGraphRelationBundle) =>
+      Number(matchesOnPage.has(bundle.source)) + Number(matchesOnPage.has(bundle.target));
+    const ordered = active ? [...visibleRelationBundles].sort((a,b) => rank(b) - rank(a)) : visibleRelationBundles;
+    const sampled = new Map<string,number>();
+    return ordered.filter(bundle => {
+      const a = sampled.get(bundle.source) ?? 0, b = sampled.get(bundle.target) ?? 0;
+      const focal = selectedNode?.id;
+      if (a >= 2 && b >= 2 && bundle.id !== selectedBundleId && !agentUsedBundleIds.has(bundle.id)
+        && bundle.source !== focal && bundle.target !== focal) return false;
+      sampled.set(bundle.source, a + 1); sampled.set(bundle.target, b + 1);
+      return true;
+    });
+  }, [dense, visibleRelationBundles, selectedNode?.id, selectedBundleId, agentUsedBundleIds, matchesOnPage, trimmedSearchText, entityFilter, relationFilter]);
+  const drawnEdges = readingView ? visibleEdges.length : canvasBundles.reduce((count,bundle) => count + bundle.edges.length,0);
+  const highlighted = useMemo(() => {
+    const ids = new Set(agentUsedNodeIds);
+    if (trimmedSearchText || entityFilter) for (const id of matchesOnPage) ids.add(id);
+    if (selectedNeighbors.size < 20) for (const id of selectedNeighbors) ids.add(id);
+    if (neighbors) for (const id of neighbors) ids.add(id);
+    if (selectedBundle) { ids.add(selectedBundle.source); ids.add(selectedBundle.target); }
+    return ids;
+  }, [agentUsedNodeIds, trimmedSearchText, entityFilter, matchesOnPage, neighbors, selectedBundle, selectedNeighbors]);
+  const labels = useMemo(() => placeLabels(positionedNodes, selectedNode?.id ?? null, hoveredNode, highlighted, graphViewBox),
+    [positionedNodes, selectedNode, hoveredNode, highlighted, graphViewBox]);
+  const matches = graph?.matchedNodes ?? totalGraphNodes;
+  const matchEnd = Math.min(matches, offset + maxVisibleNodes);
   const resetFilters = () => {
-    setSelectedSourceId('');
-    setPathPrefix('');
-    setEntityFilter('all');
-    setRelationFilter('');
-    setSearchText('');
-    setSelectedBundleId(null);
-    setGraphMode('overview');
-    setMaxVisibleNodes(DEFAULT_VISIBLE_NODE_BUDGET);
-    setManualNodePositions({});
+    page.reset(); setSelectedNodeId(null); setSelectedBundleId(null); setManualNodePositions({});
+    setReadingView(false); setShowExpandedRelations(false);
   };
-
-  if (loading && !graph) {
-    return (
-      <div className="space-y-3">
-        <CardSkeleton />
-        <CardSkeleton />
-        <CardSkeleton />
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex min-h-0 flex-col gap-4">
-      <section className="rounded-lg border border-border bg-surface-1 p-3">
-        <div className="grid gap-3 lg:grid-cols-[minmax(180px,0.9fr)_minmax(180px,0.8fr)_minmax(220px,1fr)_auto]">
-          <label className="space-y-1.5">
-            <span className="text-xs font-medium text-text-tertiary">{t('knowledge.sourceScope')}</span>
-            <NexaSelect
-              value={selectedSourceId}
-              onChange={(event) => setSelectedSourceId(event.target.value)}
-              className="h-10 w-full rounded-md border border-border bg-surface-0 px-3 text-sm text-text-primary outline-none transition-colors hover:border-border-hover focus:border-accent"
-            >
-              <option value="">{t('knowledge.allSources')}</option>
-              {sources.map((source) => (
-                <option key={source.id} value={source.id}>{shortPath(source.rootPath)}</option>
-              ))}
-            </NexaSelect>
-          </label>
-
-          <label className="space-y-1.5">
-            <span className="text-xs font-medium text-text-tertiary">{t('knowledge.folderPrefix')}</span>
-            <Input
-              value={pathPrefix}
-              onChange={(event) => setPathPrefix(event.target.value)}
-              placeholder={t('knowledge.folderPrefixPlaceholder')}
-            />
-          </label>
-
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium text-text-tertiary">{t('knowledge.focusType')}</span>
-            <div className="flex min-h-10 flex-wrap items-center gap-1 rounded-md border border-border bg-surface-0 px-1.5 py-1.5">
-              {ENTITY_FILTERS.map((filter) => (
-                <button
-                  key={filter}
-                  type="button"
-                  onClick={() => setEntityFilter(filter)}
-                  className={`h-7 shrink-0 rounded-md px-2 text-xs transition-colors ${
-                    entityFilter === filter
-                      ? 'bg-accent-subtle text-accent-hover'
-                      : 'text-text-tertiary hover:bg-surface-2 hover:text-text-primary'
-                  }`}
-                >
-                  {entityFilterLabel(filter, t)}
-                </button>
-              ))}
+  const setMode = (mode:GraphMode) => page.changeMode(mode, selectedNode?.id ?? selectedBundle?.source);
+  const content = (
+    <div className="kg-workspace" data-inspector={inspector} data-dense={dense}>
+      <GraphFilters options={options} refine={page.refine} graph={page.catalog} sources={sources} loading={loading}
+        refresh={() => { void loadSources(); void loadGraph(); void loadGraphSuggestions(); }}
+        reset={resetFilters} fullscreen={fullscreen} toggleFullscreen={() => setFullscreen(current => !current)}
+        inspector={inspector} toggleInspector={() => setInspector(current => !current)}/>
+      <div className="kg-layout">
+        <section className="kg-scene">
+          <header className="kg-scene-head">
+            {page.canGoBack && <Button variant="ghost" size="sm" aria-label={t('browser.back')}
+              icon={<ArrowLeft size={15}/>} onClick={page.back}>{t('browser.back')}</Button>}
+            <div className="kg-title" title={graphScopeLabel}>
+              <Network size={16} className="block shrink-0 text-accent"/>
+              {t('knowledge.relationshipGraph')}
             </div>
-          </div>
-
-          <div className="flex items-end gap-2">
-            <Button
-              variant="secondary"
-              size="md"
-              icon={<RotateCcw size={15} />}
-              onClick={resetFilters}
-            >
-              {t('knowledge.reset')}
-            </Button>
-            <Button
-              variant="primary"
-              size="md"
-              loading={loading}
-              icon={<RefreshCw size={15} />}
-              onClick={() => void loadGraph()}
-            >
-              {t('knowledge.refreshGraph')}
-            </Button>
-          </div>
-        </div>
-
-        <div className="mt-3 grid gap-3 xl:grid-cols-[minmax(240px,1fr)_minmax(180px,0.55fr)_minmax(260px,0.75fr)_minmax(130px,0.35fr)]">
-          <Input
-            icon={<Search size={15} />}
-            placeholder={t('knowledge.searchGraph')}
-            value={searchText}
-            onChange={(event) => setSearchText(event.target.value)}
-          />
-          <label className="relative h-10">
-            <Filter size={15} className="pointer-events-none absolute left-3 top-1/2 block shrink-0 -translate-y-1/2 text-text-tertiary" />
-            <NexaSelect
-              value={relationFilter}
-              onChange={(event) => setRelationFilter(event.target.value)}
-              className="h-10 w-full rounded-md border border-border bg-surface-0 py-0 pl-10 pr-3 text-sm text-text-primary outline-none transition-colors hover:border-border-hover focus:border-accent"
-            >
-              <option value="">{t('knowledge.allRelations')}</option>
-              {relationTypes.map((relation) => (
-                <option key={relation} value={relation}>{relationLabel(relation, t)}</option>
-              ))}
-            </NexaSelect>
-          </label>
-
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium text-text-tertiary">{t('knowledge.graphViewMode')}</span>
-            <div className="flex h-10 items-center gap-1 rounded-md border border-border bg-surface-0 px-1.5">
-              {(['focus', 'overview', 'atlas'] as GraphMode[]).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setGraphMode(mode)}
-                  className={`h-7 min-w-0 flex-1 rounded-md px-2 text-xs transition-colors ${
-                    graphMode === mode
-                      ? 'bg-accent-subtle text-accent-hover'
-                      : 'text-text-tertiary hover:bg-surface-2 hover:text-text-primary'
-                  }`}
-                >
-                  {graphModeLabel(mode, t)}
-                </button>
-              ))}
+            <div className="kg-switch" role="group" aria-label={t('knowledge.graphViewMode')}>
+              {(['focus', 'overview', 'atlas'] as GraphMode[]).map(mode => <button key={mode} type="button"
+                aria-pressed={graphMode === mode} className={graphMode === mode ? 'bg-accent-subtle' : ''}
+                disabled={mode === 'focus' && !selectedNode && !selectedBundle}
+                onClick={() => setMode(mode)}>{graphModeLabel(mode,t)}</button>)}
             </div>
-          </div>
-
-          <label className="space-y-1.5">
-            <span className="text-xs font-medium text-text-tertiary">{t('knowledge.visibleBudget')}</span>
-            <NexaSelect
-              value={maxVisibleNodes}
-              onChange={(event) => setMaxVisibleNodes(Number(event.target.value))}
-              className="h-10 w-full rounded-md border border-border bg-surface-0 px-3 text-sm text-text-primary outline-none transition-colors hover:border-border-hover focus:border-accent"
-            >
-              {NODE_BUDGET_OPTIONS.map((value) => (
-                <option key={value} value={value}>{value}</option>
-              ))}
-            </NexaSelect>
-          </label>
-        </div>
-      </section>
-
-      <div className="grid min-h-[620px] gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <section className="relative h-[620px] min-h-[620px] overflow-hidden rounded-lg border border-border bg-surface-1">
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-sm font-semibold text-text-primary">
-                <Network size={16} className="block shrink-0 text-accent" />
-                {t('knowledge.relationshipGraph')}
-              </div>
-              <p className="mt-0.5 truncate text-xs text-text-tertiary">
-                {graphScopeLabel}
-              </p>
+            <div className="kg-tools">
+              <Button variant={readingView ? 'secondary' : 'ghost'} size="sm"
+                icon={<Rows3 size={15}/>} onClick={() => setReadingView(value => !value)}
+                aria-pressed={readingView}>{t(readingView ? 'knowledge.mapView' : 'knowledge.readingView')}</Button>
+              {!readingView && <Button variant="ghost" size="sm" iconOnly
+                title={t(showExpandedRelations ? 'knowledge.bundleRelations' : 'knowledge.expandRelations')}
+                aria-label={t(showExpandedRelations ? 'knowledge.bundleRelations' : 'knowledge.expandRelations')}
+                aria-pressed={showExpandedRelations} icon={<Waypoints size={16}/>}
+                onClick={() => setShowExpandedRelations(value => !value)}/>}
             </div>
-            <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
-              <Button variant={readingView ? 'primary' : 'secondary'} size="sm" icon={<BookOpen size={14} />} onClick={() => setReadingView((value) => !value)} aria-pressed={readingView}>
-                {t(readingView ? 'knowledge.mapView' : 'knowledge.readingView')}
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<GitFork size={14} />}
-                onClick={() => setShowExpandedRelations((value) => !value)}
-              >
-                {showExpandedRelations ? t('knowledge.bundleRelations') : t('knowledge.expandRelations')}
-              </Button>
-              {agentUsage && agentUsedNodeIds.size > 0 && (
-                <Badge variant="warning">
-                  {t('knowledge.agentUsedPath')}: {agentUsedNodeIds.size}
-                </Badge>
-              )}
-              {hiddenNodeCount > 0 && (
-                <Badge variant="warning">{hiddenNodeCount} {t('knowledge.hiddenNodes')}</Badge>
-              )}
-              {visibleSuggestedGraphArtifacts.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onOpenInsights}
-                  className="inline-flex items-center rounded-md border border-accent/25 bg-accent/10 px-2 py-1 text-xs font-medium text-accent transition-colors hover:bg-accent/15"
-                >
-                  {visibleSuggestedGraphArtifacts.length} {t('knowledge.graphSuggestions')}
-                </button>
-              )}
-              <Badge variant="info">
-                {visibleNodes.length}/{totalGraphNodes || visibleNodes.length} {t('knowledge.nodes')}
-              </Badge>
-              <Badge variant="success">{visibleRelationBundles.length} {t('knowledge.relationBundles')}</Badge>
-              <Badge variant="default">{visibleEdges.length}/{totalGraphEdges || visibleEdges.length} {t('knowledge.edges')}</Badge>
-            </div>
-          </div>
-
-          {loading && (
-            <div className="absolute right-4 top-16 z-10 inline-flex items-center gap-2 rounded-md border border-border bg-surface-0 px-3 py-2 text-xs text-text-secondary shadow-md">
-              <Loader2 size={14} className="block shrink-0 animate-spin text-accent" />
-              {t('common.loading')}
-            </div>
-          )}
-
-          {positionedNodes.length === 0 ? (
-            <EmptyState
-              icon={<Network size={32} />}
-              title={emptyGraphTitle}
-              description={emptyGraphDescription}
-              action={
-                hasActiveGraphFilters
-                  ? { label: t('knowledge.clearGraphFilters'), onClick: resetFilters }
-                  : undefined
-              }
-            />
+          </header>
+          {loading || (visibleNodes.length > 0 && !positionedNodes.length) ? (
+            <div className="kg-centered" role="status"><Loader2 size={18} className="animate-spin text-accent"/>{t('common.loading')}</div>
+          ) : graphError ? (
+            <div role="alert"><EmptyState icon={<Network size={30}/>} title={t('knowledge.relationshipGraph')}
+              description={graphError} action={{label:t('common.retry'), onClick:() => void loadGraph()}}/></div>
+          ) : positionedNodes.length === 0 ? (
+            <EmptyState icon={<Network size={32}/>} title={emptyGraphTitle} description={emptyGraphDescription}
+              action={hasActiveGraphFilters ? { label: t('knowledge.clearGraphFilters'), onClick:resetFilters } : undefined}/>
           ) : readingView ? (
             <KnowledgeRelationList bundles={visibleRelationBundles} nodes={nodeById} selectedId={selectedBundleId} onSelect={handleSelectBundle} />
           ) : (
-            <div className="h-[562px]">
-              <svg
-                ref={graphSvgRef}
-                viewBox={`${graphViewBox.x} ${graphViewBox.y} ${graphViewBox.width} ${graphViewBox.height}`}
-                role="img"
-                aria-label={t('knowledge.relationshipGraph')}
-                className="h-full w-full"
-                onPointerMove={handleGraphPointerMove}
-                onPointerUp={finishGraphDrag}
-                onPointerCancel={finishGraphDrag}
-              >
+            <GraphViewport key={page.key + graphMode} svgRef={graphSvgRef} bounds={graphViewBox} onMove={handleGraphPointerMove} onFinish={finishGraphDrag}>
                 <defs>
                   <radialGradient id="knowledge-canvas-glow" cx="50%" cy="48%" r="62%">
                     <stop offset="0%" stopColor="var(--graph-canvas-glow-center)" />
@@ -1066,46 +797,11 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                     </marker>
                   ))}
                 </defs>
-                <rect
-                  x={graphViewBox.x}
-                  y={graphViewBox.y}
-                  width={graphViewBox.width}
-                  height={graphViewBox.height}
-                  className="fill-surface-1"
-                />
-                <rect
-                  x={graphViewBox.x}
-                  y={graphViewBox.y}
-                  width={graphViewBox.width}
-                  height={graphViewBox.height}
-                  fill="url(#knowledge-canvas-glow)"
-                  className="pointer-events-none"
-                />
-                <g className="opacity-24">
-                  {Array.from({ length: 9 }).map((_, index) => (
-                    <line
-                      key={`v-${index}`}
-                      x1={120 + index * 96}
-                      y1={64}
-                      x2={120 + index * 96}
-                      y2={VIEWBOX_HEIGHT - 64}
-                      className="stroke-border"
-                      strokeWidth="1"
-                    />
-                  ))}
-                  {Array.from({ length: 5 }).map((_, index) => (
-                    <line
-                      key={`h-${index}`}
-                      x1={80}
-                      y1={110 + index * 96}
-                      x2={VIEWBOX_WIDTH - 80}
-                      y2={110 + index * 96}
-                      className="stroke-border"
-                      strokeWidth="1"
-                    />
-                  ))}
-                </g>
-
+                <rect x="-2000" y="-2000" width="5000" height="5000" fill="url(#knowledge-canvas-glow)" className="pointer-events-none"/>
+                <pattern id="kg-dots" width="23" height="23" patternUnits="userSpaceOnUse">
+                  <circle cx="6" cy="6" r="0.95" fill="var(--color-text-tertiary)" opacity="0.19"/>
+                </pattern>
+                <rect x="-2000" y="-2000" width="5000" height="5000" fill="url(#kg-dots)" className="pointer-events-none"/>
                 {visibleSuggestedGraphArtifacts.length > 0 && (
                   <g>
                     {visibleSuggestedGraphArtifacts.map((artifact) => {
@@ -1159,23 +855,26 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                 )}
 
                 <g>
-                  {visibleRelationBundles.map((bundle, bundleIndex) => {
+                  {canvasBundles.map((bundle, bundleIndex) => {
                     const source = nodeById.get(bundle.source);
                     const target = nodeById.get(bundle.target);
                     if (!source || !target) return null;
                     const style = RELATION_CATEGORY_STYLE[bundle.category];
                     const directlySelected = selectedBundle?.id === bundle.id;
                     const connectedToSelectedNode = Boolean(selectedNode && (bundle.source === selectedNode.id || bundle.target === selectedNode.id));
-                    const selected = directlySelected || Boolean(graphMode === 'focus' && connectedToSelectedNode);
+                    const neighboring = hoveredNode ? bundle.source === hoveredNode || bundle.target === hoveredNode : connectedToSelectedNode;
+                    const selected = directlySelected || neighboring;
                     const agentUsed = agentUsedBundleIds.has(bundle.id);
                     const midpoint = bundleMidpoint(source, target);
-                    const bundleLabel = `${source.label} ${target.label}, ${bundle.relationCount} relations`;
+                    const bundleLabel = `${source.label} ${relationArrow(bundle.direction)} ${target.label}, ${bundle.relationCount} ${t('knowledge.edges').toLowerCase()}`;
                     const path = edgePath(source, target);
-                    const showRelationBadge = bundle.relationCount > 1 || directlySelected || agentUsed;
-                    const pulsing = directlySelected || agentUsed || Boolean(graphMode === 'focus' && connectedToSelectedNode);
+                    const showRelationBadge = directlySelected || (canvasBundles.length < 30 && (agentUsed || bundle.relationCount > 1));
+                    const pulsing = directlySelected || (canvasBundles.length < 32 && (agentUsed || neighboring));
                     const bundleWaveDuration = directlySelected || agentUsed ? '2.6s' : '3.4s';
                     const bundleWaveBegin = `${(bundleIndex % 7) * 0.42}s`;
-                    const bundleDash = bundle.edges.every((edge) => edge.evidenceSource === 'cooccurrence') ? '3 5' : style.dash;
+                    const bundleDash = bundle.edges.every(edge => edge.evidenceSource?.startsWith('legacy_')) ? '1 4'
+                      : bundle.edges.every(edge => edge.evidenceSource === 'cooccurrence') ? '3 5'
+                        : bundle.edges.every(edge => edge.evidenceSource === 'index') ? undefined : style.dash;
                     const selectBundle = () => {
                       handleSelectBundle(bundle.id);
                     };
@@ -1189,8 +888,12 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                         onKeyDown={(event) => {
                           if (event.key === 'Enter' || event.key === ' ') selectBundle();
                         }}
-                        className={`cursor-pointer outline-none transition-opacity ${selected || agentUsed ? 'opacity-100' : 'opacity-45'}`}
+                        className={`cursor-pointer outline-none transition-opacity ${neighbors
+                          ? bundle.source === hoveredNode || bundle.target === hoveredNode ? 'opacity-100' : 'opacity-20'
+                          : selected || agentUsed ? 'opacity-100' : 'opacity-80'}`}
                       >
+                        <title>{bundleLabel} · {bundle.relationTypes.map(kind => relationLabel(kind,t)).join(', ')}</title>
+                        <path d={path} fill="none" stroke="transparent" strokeWidth={8} pointerEvents="stroke"/>
                         {showExpandedRelations ? (
                           bundle.edges.map((edge, index) => {
                             const edgeSource = nodeById.get(edge.source);
@@ -1198,10 +901,10 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                             if (!edgeSource || !edgeTarget) return null;
                             const edgeStyle = RELATION_CATEGORY_STYLE[relationCategory([edge.relationType])];
                             const expandedPath = edgePath(edgeSource, edgeTarget, relationOffset(index, bundle.edges.length));
-                            const edgePulsing = selected || agentUsedEdgeIds.has(edge.id);
+                            const edgePulsing = directlySelected || (canvasBundles.length < 32 && (selected || agentUsedEdgeIds.has(edge.id)));
                             const edgeWaveDuration = directlySelected || agentUsedEdgeIds.has(edge.id) ? '2.6s' : '3.4s';
                             const edgeWaveBegin = `${(index % 6) * 0.42}s`;
-                            const dash = edge.evidenceSource === 'cooccurrence' ? '3 5' : edgeStyle.dash;
+                            const dash = (edge.evidenceSource === 'cooccurrence' || edge.evidenceSource?.startsWith('legacy_')) ? '3 5' : edgeStyle.dash;
                             return (
                               <g key={edge.id}>
                                 <path
@@ -1210,7 +913,7 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                                   className="kg-edge-line"
                                   stroke={agentUsedEdgeIds.has(edge.id) ? 'var(--color-warning)' : edgeStyle.color}
                                   strokeWidth={selected ? 1.25 : agentUsedEdgeIds.has(edge.id) ? 1.15 : 0.9}
-                                  opacity={selected || agentUsedEdgeIds.has(edge.id) ? 0.82 : 0.58}
+                                  opacity={selected || agentUsedEdgeIds.has(edge.id) ? 0.95 : 0.76}
                                   strokeDasharray={dash}
                                   markerEnd={isUndirectedRelationType(edge.relationType) ? undefined : `url(#knowledge-edge-arrow-${edgeStyle.id})`}
                                 />
@@ -1241,9 +944,9 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                               d={path}
                               fill="none"
                               className="kg-edge-line"
-                              stroke={agentUsed ? 'var(--color-warning)' : style.color}
-                              strokeWidth={selected ? 1.25 : agentUsed ? 1.15 : bundle.relationCount > 1 ? 1 : 0.85}
-                              opacity={selected || agentUsed ? 0.84 : 0.56}
+                              stroke={agentUsed ? 'var(--color-warning)' : selected ? 'var(--color-accent)' : style.color}
+                              strokeWidth={selected ? 1.6 : agentUsed ? 1.4 : 0.8 + Math.min(1, bundle.strongestStrength) * 0.45}
+                              opacity={selected || agentUsed ? 0.93 : dense ? 0.44 : 0.74}
                               strokeDasharray={bundleDash}
                               markerStart={bundle.direction === 'bidirectional' ? `url(#knowledge-edge-arrow-${style.id})` : undefined}
                               markerEnd={bundle.direction !== 'undirected' ? `url(#knowledge-edge-arrow-${style.id})` : undefined}
@@ -1292,23 +995,25 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
 
                 <g>
                   {positionedNodes.map((node) => {
-                    const tone = entityTone(node.entityType);
+                    const kind = nodeKind(node.entityType);
                     const selected = selectedNode?.id === node.id;
                     const agentUsed = agentUsedNodeIds.has(node.id);
-                    const highlighted = selectedBundle
-                      ? selectedBundleNodeIds.has(node.id)
-                      : Boolean(graphMode === 'focus' && selectedNodeEdges.some((edge) => edge.source === node.id || edge.target === node.id));
-                    const muted = selectedBundle
-                      ? !selectedBundleNodeIds.has(node.id) && !agentUsed
-                      : graphMode === 'focus' && selectedNode && !selected && !agentUsed && !highlighted;
-                    const showLabel = selected || agentUsed || highlighted || positionedNodes.length <= 36 || node.rank < (graphMode === 'focus' ? 16 : 10);
-                    const label = truncateNodeLabel(node.label, selected ? 28 : 20);
-                    const labelWidth = Math.min(168, Math.max(54, label.length * 7.5 + 20));
+                    const muted = neighbors ? !neighbors.has(node.id)
+                      : selectedBundle ? !selectedBundleNodeIds.has(node.id) && !agentUsed : false;
+                    const r = node.radius;
+                    const adjacent = neighbors ? neighbors.has(node.id) : selectedNeighbors.has(node.id);
+                    const match = (trimmedSearchText || entityFilter || relationFilter) && matchesOnPage.has(node.id);
+                    const core = { fill:kind.color, stroke:adjacent ? 'var(--color-text-primary)' : match ? 'var(--color-accent)' : kind.color, className:'kg-node-core',
+                      strokeDasharray:node.legacy ? '2 2' : undefined, fillOpacity:node.legacy ? 0.32 : 0.96, opacity:muted ? 0.72 : 0.94, strokeWidth:selected || match ? 2 : 1.15 };
                     return (
                       <g
                         key={node.id}
                         role="button"
                         tabIndex={0}
+                        onPointerEnter={event => { if (event.pointerType === 'mouse') setHoveredNode(node.id); }}
+                        onPointerLeave={() => setHoveredNode(null)}
+                        onFocus={() => setHoveredNode(node.id)}
+                        onBlur={() => setHoveredNode(null)}
                         onPointerDown={(event) => handleNodePointerDown(event, node.id)}
                         onClick={(event) => {
                           if (suppressClickNodeRef.current === node.id) {
@@ -1328,11 +1033,11 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                         className={`kg-node outline-none transition-opacity ${draggingNodeId === node.id ? 'cursor-grabbing' : 'cursor-grab'} ${muted ? 'opacity-38' : 'opacity-100'}`}
                         style={{ touchAction: 'none' }}
                       >
-                        <title>{node.label}</title>
+                        <title>{node.label} · {entityTypeLabel(node.entityType,t)}{node.subtype && ' · ' + node.subtype}</title>
                         <circle
                           cx={node.x}
                           cy={node.y}
-                          r={Math.max(22, node.radius + 12)}
+                          r={Math.max(positionedNodes.length > 80 ? 12 : 20, node.radius + 7)}
                           className="kg-node-hit fill-transparent"
                         />
                         <circle
@@ -1346,75 +1051,78 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
                         >
                           {(selected || agentUsed) && (
                             <>
-                              <animate attributeName="r" values={`${node.radius + 3};${node.radius + 9};${node.radius + 3}`} dur="2.8s" repeatCount="indefinite" />
                               <animate attributeName="opacity" values="0.72;0.16;0.72" dur="2.8s" repeatCount="indefinite" />
                             </>
                           )}
                         </circle>
-                        <circle
-                          cx={node.x}
-                          cy={node.y}
-                          r={node.radius}
-                          fill={tone.solid}
-                          stroke={tone.strokeColor}
-                          className="kg-node-core"
-                          opacity={muted ? 0.72 : 0.94}
-                          strokeWidth={selected ? 2.1 : 1.15}
-                        />
-                        {showLabel && (
-                          <g className="pointer-events-none" transform={`translate(${node.x - labelWidth / 2} ${node.y - node.radius - 26})`}>
-                            <rect
-                              width={labelWidth}
-                              height={graphMode === 'focus' ? 25 : 21}
-                              rx={graphMode === 'focus' ? 8 : 6}
-                              className="kg-label-chip"
-                              opacity={1}
-                            />
-                            <text
-                              x={labelWidth / 2}
-                              y={graphMode === 'focus' ? 17 : 14}
-                              textAnchor="middle"
-                              className={`${graphMode === 'focus' ? 'text-[12px]' : 'text-[10px]'} fill-text-primary font-semibold`}
-                            >
-                              {label}
-                            </text>
-                          </g>
-                        )}
-                        {(selected || agentUsed) && (
-                          <text
-                            x={node.x}
-                            y={node.y + node.radius + 17}
-                            textAnchor="middle"
-                            className="pointer-events-none fill-text-tertiary text-[10px]"
-                          >
-                            {node.documentCount} / {node.degree}
-                          </text>
-                        )}
+                        {kind.shape === 'hexagon' ? <path {...core} transform={`translate(${node.x} ${node.y})`}
+                          d={`M0 ${-r} L${r} ${-r/2} L${r} ${r/2} L0 ${r} L${-r} ${r/2} L${-r} ${-r/2} Z`}/>
+                        : kind.shape === 'diamond' ? <rect {...core} x={node.x-r*0.75} y={node.y-r*0.75} width={r*1.5}
+                          height={r*1.5} rx={1.5} transform={`rotate(45 ${node.x} ${node.y})`}/>
+                        : kind.shape === 'square' ? <path {...core} transform={`translate(${node.x} ${node.y})`}
+                          d={`M${-r*.8} ${-r} H${r*.24} L${r*.8} ${-r*.45} V${r} H${-r*.8} Z`} strokeLinejoin="round"/>
+                        : <circle {...core} cx={node.x} cy={node.y} r={r}/>}
                       </g>
                     );
                   })}
                 </g>
-              </svg>
-            </div>
+                {[...labels].map(([id,label]) =>
+                  <g key={id} data-kg-label transform={`translate(${label.x} ${label.y})`} className="cursor-pointer"
+                    onClick={() => handleSelectNode(id)} opacity={neighbors && !neighbors.has(id) ? 0.55 : 1}>
+                    <rect width={label.width} height={label.height} rx={6} className="kg-label-chip"/>
+                    <text x={label.width/2} y="14.5" textAnchor="middle"
+                      className="fill-text-primary text-[11px] font-semibold">{label.text}</text>
+                  </g>
+                )}
+            </GraphViewport>
           )}
+          <footer className="kg-footer">
+            <div className="kg-counts">
+              <span>{visibleNodes.length}/{totalGraphNodes} {t('knowledge.nodes')}</span>
+              {hiddenNodeCount > 0 && <span>{hiddenNodeCount} {t('knowledge.hiddenNodes')}</span>}
+              <span>{!readingView && canvasBundles.length < visibleRelationBundles.length && canvasBundles.length + '/'}{visibleRelationBundles.length} {t('knowledge.relationBundles')}</span>
+              <span>{drawnEdges}/{totalGraphEdges} {t('knowledge.edges')}</span>
+              {agentUsedNodeIds.size > 0 && <span>{t('knowledge.agentUsedPath')} · {agentUsedNodeIds.size}</span>}
+              {visibleSuggestedGraphArtifacts.length > 0 && <button type="button" className="text-accent" onClick={onOpenInsights}>
+                {visibleSuggestedGraphArtifacts.length} {t('knowledge.graphSuggestions')}
+              </button>}
+            </div>
+            <div className="kg-paging">
+              <NexaSelect value={maxVisibleNodes} aria-label={t('knowledge.visibleBudget')} title={t('knowledge.visibleBudget')}
+                onChange={event => page.page(0, Number(event.target.value))}>
+                {NODE_BUDGET_OPTIONS.map(value => <option key={value} value={value}>{value}</option>)}
+              </NexaSelect>
+              {!!(offset || graph?.hasMore || graph?.matchedNodes != null) && <>
+                <Button variant="ghost" size="sm" iconOnly aria-label={t('search.previous')} icon={<ChevronLeft size={15}/>}
+                  disabled={loading || !offset} onClick={() => page.page(offset - maxVisibleNodes)}/>
+                <span role="status" aria-label={t('search.results', {count:matches})}>
+                  {matches ? offset + 1 : 0}–{matchEnd} / {matches}
+                </span>
+                <Button variant="ghost" size="sm" iconOnly aria-label={t('search.next')} icon={<ChevronRight size={15}/>}
+                  disabled={loading || !graph?.hasMore} onClick={() => page.page(offset + maxVisibleNodes)}/>
+              </>}
+            </div>
+          </footer>
         </section>
-
-        <aside className="min-h-[620px] rounded-lg border border-border bg-surface-1">
+        {inspector && <aside className="kg-inspector" aria-label={t('knowledge.details')}>
           {selectedBundle ? (
-            <RelationBundleDetail
+            <RelationBundleDetail key={selectedBundle.id}
               bundle={selectedBundle}
               nodeById={nodeById}
               graphContext={selectedGraphContext}
+              onFollow={handleSelectNode}
               onUseAsContext={handleUseAsContext}
               onAskAgent={handleAskAgent}
             />
           ) : selectedNode ? (
-            <NodeDetail
+            <NodeDetail key={selectedNode.id} scopeId={selectedSourceId} focused={!!focusId}
               node={selectedNode}
               edges={selectedNodeEdges}
               bundles={selectedNodeBundles}
               nodeById={nodeById}
               onSelectBundle={handleSelectBundle}
+              onFollow={handleSelectNode}
+              onFocus={() => handleSelectNode(selectedNode.id)}
               graphContext={selectedGraphContext}
               onUseAsContext={handleUseAsContext}
               onAskAgent={handleAskAgent}
@@ -1426,340 +1134,146 @@ export function KnowledgeGraphView({ onOpenInsights }: { onOpenInsights?: () => 
               description={t('knowledge.noNodeSelectedDescription')}
             />
           )}
-        </aside>
+        </aside>}
       </div>
     </div>
   );
+  return fullscreen ? <Fullscreen close={() => setFullscreen(false)}>{content}</Fullscreen> : content;
 }
 
-function NodeDetail({
-  node,
-  edges,
-  bundles,
-  nodeById,
-  onSelectBundle,
-  graphContext,
-  onUseAsContext,
-  onAskAgent,
-}: {
+
+interface InspectorProps {
+  nodeById: Map<string, PositionedNode>;
+  onFollow: (id:string) => void;
+  graphContext: GraphAgentContext | null;
+  onUseAsContext: () => void;
+  onAskAgent: () => void;
+}
+
+function ContextActions({ graphContext, onAskAgent, onUseAsContext }: InspectorProps) {
+  const {t} = useTranslation();
+  if (!graphContext) return null;
+  const estimate = graphContext.tokenEstimate;
+  return <>
+    <div className="kg-context-actions">
+      <Button size="sm" icon={<MessageSquare size={13}/>} onClick={onAskAgent}>{t('knowledge.askAgent')}</Button>
+      <Button variant="secondary" size="sm" icon={<PlusCircle size={13}/>} onClick={onUseAsContext}>{t('knowledge.useAsContext')}</Button>
+    </div>
+    <details className="kg-estimate">
+      <summary>{t('knowledge.tokenEstimate')} · {estimate.savedPctEstimate}% {t('knowledge.tokenSavings')}</summary>
+      {t('knowledge.graphIndex')} {formatCompactChars(estimate.graphIndexChars)} · {t('knowledge.rawEvidenceEstimate')} {formatCompactChars(estimate.rawRetrievalCharsEstimate)}
+    </details>
+  </>;
+}
+
+function NodeDetail({ node, edges, bundles, onSelectBundle, onFocus, focused, scopeId, ...props }: InspectorProps & {
   node: PositionedNode;
   edges: KnowledgeGraphEdge[];
   bundles: KnowledgeGraphRelationBundle[];
-  nodeById: Map<string, PositionedNode>;
-  onSelectBundle: (bundleId: string) => void;
-  graphContext: GraphAgentContext | null;
-  onUseAsContext: () => void;
-  onAskAgent: () => void;
+  onSelectBundle: (id:string) => void;
+  onFocus: () => void;
+  focused: boolean;
+  scopeId: string;
 }) {
   const { t } = useTranslation();
-  const Icon = entityIcon(node.entityType);
-  const tone = entityTone(node.entityType);
-  const tokenEstimate = graphContext?.tokenEstimate ?? null;
-
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="border-b border-border p-4">
-        <div className="flex items-start gap-3">
-          <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-0 leading-none ${tone.text}`}>
-            <Icon size={20} className="block shrink-0" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h3 className="line-clamp-2 text-base font-semibold text-text-primary">{node.label}</h3>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              <Badge variant="info">{entityTypeLabel(node.entityType, t)}</Badge>
-              <Badge variant="default">{node.documentCount} {t('knowledge.documents')}</Badge>
-              <Badge variant="success">{bundles.length} {t('knowledge.relationBundles')}</Badge>
-              <Badge variant="default">{edges.length} {t('knowledge.edges')}</Badge>
-            </div>
-          </div>
-        </div>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <Button
-            variant="primary"
-            size="sm"
-            icon={<MessageSquare size={14} />}
-            onClick={onAskAgent}
-          >
-            {t('knowledge.askAgent')}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={<PlusCircle size={14} />}
-            onClick={onUseAsContext}
-          >
-            {t('knowledge.useAsContext')}
-          </Button>
-        </div>
-        {node.description && (
-          <p className="mt-3 text-sm leading-6 text-text-secondary">{node.description}</p>
-        )}
-        {node.aliases && node.aliases.length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {node.aliases.slice(0, 8).map((alias) => (
-              <span key={alias} className="rounded bg-surface-0 px-2 py-1 text-[11px] text-text-tertiary">
-                {alias}
-              </span>
-            ))}
-          </div>
-        )}
-        {tokenEstimate && (
-          <div className="mt-3 rounded-md border border-border bg-surface-0 p-2">
-            <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-text-tertiary">
-              {t('knowledge.tokenEstimate')}
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="min-w-0 rounded-md bg-surface-1 px-2 py-1.5">
-                <div className="text-xs font-semibold text-text-primary">
-                  {formatCompactChars(tokenEstimate.graphIndexChars)}
-                </div>
-                <div className="truncate text-[10px] text-text-tertiary">{t('knowledge.graphIndex')}</div>
-              </div>
-              <div className="min-w-0 rounded-md bg-surface-1 px-2 py-1.5">
-                <div className="text-xs font-semibold text-text-primary">
-                  {formatCompactChars(tokenEstimate.rawRetrievalCharsEstimate)}
-                </div>
-                <div className="truncate text-[10px] text-text-tertiary">{t('knowledge.rawEvidenceEstimate')}</div>
-              </div>
-              <div className="min-w-0 rounded-md bg-success/10 px-2 py-1.5">
-                <div className="text-xs font-semibold text-success">
-                  {tokenEstimate.savedPctEstimate}%
-                </div>
-                <div className="truncate text-[10px] text-success">{t('knowledge.tokenSavings')}</div>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <section>
-          <div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-text-tertiary">
-            <BookOpen size={13} className="block shrink-0" />
-            {t('knowledge.evidenceDocuments')}
-          </div>
-          <div className="space-y-2">
-            {node.documents.length === 0 ? (
-              <p className="rounded-md border border-dashed border-border px-3 py-4 text-sm text-text-tertiary">
-                {t('knowledge.noEvidenceDocuments')}
-              </p>
-            ) : (
-              node.documents.map((doc) => (
-                <div key={doc.documentId} className="rounded-md border border-border bg-surface-0 px-3 py-2">
-                  <div className="line-clamp-1 text-sm font-medium text-text-primary">{doc.title}</div>
-                  <div className="mt-1"><FileBadge path={doc.path} /></div>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-
-        <section className="mt-5">
-          <div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-text-tertiary">
-            <GitFork size={13} className="block shrink-0" />
-            {t('knowledge.connectedRelations')}
-          </div>
-          <div className="space-y-2">
-            {bundles.length === 0 ? (
-              <p className="rounded-md border border-dashed border-border px-3 py-4 text-sm text-text-tertiary">
-                {t('knowledge.noRelations')}
-              </p>
-            ) : (
-              bundles.map((bundle) => {
-                const otherId = bundle.source === node.id ? bundle.target : bundle.source;
-                const other = nodeById.get(otherId);
-                const style = RELATION_CATEGORY_STYLE[bundle.category];
-                return (
-                  <button
-                    key={bundle.id}
-                    type="button"
-                    onClick={() => onSelectBundle(bundle.id)}
-                    className="w-full rounded-md border border-border bg-surface-0 px-3 py-2 text-left transition-colors hover:border-border-hover hover:bg-surface-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-medium text-text-primary">
-                          <span className="mr-2 text-accent">{bundle.direction === 'directed' && bundle.target === node.id ? '←' : relationArrow(bundle.direction)}</span>{other?.label ?? otherId}
-                        </div>
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {bundle.relationTypes.slice(0, 3).map((type) => (
-                            <span key={type} className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-text-tertiary">
-                              {relationLabel(type, t)}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 flex-col items-end gap-1">
-                        <Badge variant={style.badge}>{bundle.relationCount} {t('knowledge.edges')}</Badge>
-                        <span className="text-[10px] text-text-tertiary">{bundle.strongestStrength.toFixed(1)}</span>
-                      </div>
-                    </div>
-                    {bundle.evidenceTitles.length > 0 ? (
-                      <div className="mt-2 truncate text-[11px] text-text-tertiary">
-                        {bundle.evidenceTitles[0]}
-                      </div>
-                    ) : null}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </section>
+  const navigate = useNavigate();
+  const {icon:Icon,color} = nodeKind(node.entityType);
+  const sourceId = scopeId || (node.entityType === 'source' ? node.id.slice(7) :
+    node.entityType === 'document' ? node.documents[0]?.sourceId : null);
+  const subtypes = node.subtypes?.length ? node.subtypes : node.subtype ? [node.subtype] : [];
+  return <>
+    <div className="kg-detail-title">
+      <div style={{color}}><Icon size={19} className="block"/></div>
+      <div className="min-w-0">
+        <h3>{node.label}</h3>
+        <p>{entityTypeLabel(node.entityType,t)}{subtypes.length > 0 && ' · ' + subtypes.join(' · ')}</p>
       </div>
     </div>
-  );
+    <div className="kg-metrics">
+      <span>{node.documentCount} {t('knowledge.documents')}</span>
+      <span>{bundles.length} {t('knowledge.relationBundles')}</span>
+      <span>{edges.length} {t('knowledge.edges')}</span>
+    </div>
+    {node.legacy && <p className="kg-caution">{t('knowledge.legacyHint')}</p>}
+    {node.description && <p className="kg-description">{node.description}</p>}
+    {!!node.aliases?.length && <p className="kg-secondary">{node.aliases.join(' · ')}</p>}
+    <div className="kg-context-actions">
+      {!focused && <Button variant="secondary" size="sm" icon={<Network size={13}/>} onClick={onFocus}>{t('knowledge.neighbors')}</Button>}
+      <Button variant="ghost" size="sm" icon={<Search size={13}/>}
+        onClick={() => navigate('/', {state:{query:node.entityType === 'source' ? '' : node.label, sourceIds:sourceId ? [sourceId] : []}})}>
+        {t('nav.search')}
+      </Button>
+    </div>
+    <ContextActions {...props}/>
+    <section>
+      <h4><BookOpen size={14}/>{t(node.legacy ? 'knowledge.legacyLink' : 'knowledge.evidenceDocuments')}</h4>
+      {!node.documents.length && <p className="kg-secondary">{t('knowledge.noEvidenceDocuments')}</p>}
+      {node.documents.map(doc => <div key={doc.documentId} className="kg-file">
+        <FileBadge path={doc.path}/>
+        <span title={doc.path}>{shortPath(doc.path) || doc.title}</span>
+      </div>)}
+    </section>
+    <section>
+      <h4><GitFork size={14}/>{t('knowledge.connectedRelations')}</h4>
+      {!bundles.length && <p className="kg-secondary">{t('knowledge.noRelations')}</p>}
+      {bundles.map(bundle => {
+        const incoming = bundle.target === node.id;
+        const otherId = incoming ? bundle.source : bundle.target;
+        const other = props.nodeById.get(otherId);
+        const arrow = bundle.direction === 'directed' && incoming ? '←' : relationArrow(bundle.direction);
+        return <div key={bundle.id} className="kg-link">
+          <button type="button" onClick={() => onSelectBundle(bundle.id)}>
+            <span>{arrow} {other?.label ?? otherId}</span>
+            <small>{bundle.relationTypes.map(type => relationLabel(type,t)).join(' · ')}</small>
+          </button>
+          <button type="button" title={t('knowledge.neighbors')} aria-label={t('knowledge.neighbors') + ' · ' + (other?.label ?? otherId)}
+            onClick={() => props.onFollow(otherId)}><ChevronRight size={16}/></button>
+        </div>;
+      })}
+    </section>
+  </>;
 }
 
-function RelationBundleDetail({
-  bundle,
-  nodeById,
-  graphContext,
-  onUseAsContext,
-  onAskAgent,
-}: {
-  bundle: KnowledgeGraphRelationBundle;
-  nodeById: Map<string, PositionedNode>;
-  graphContext: GraphAgentContext | null;
-  onUseAsContext: () => void;
-  onAskAgent: () => void;
-}) {
-  const { t } = useTranslation();
-  const source = nodeById.get(bundle.source);
-  const target = nodeById.get(bundle.target);
-  const style = RELATION_CATEGORY_STYLE[bundle.category];
-  const tokenEstimate = graphContext?.tokenEstimate ?? null;
-
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="border-b border-border p-4">
-        <div className="flex items-start gap-3">
-          <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-0 leading-none ${style.text}`}>
-            <ArrowLeftRight size={20} className="block shrink-0" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-xs font-semibold uppercase tracking-[0.12em] text-text-tertiary">
-              {t('knowledge.relationshipBundle')}
-            </div>
-            <h3 className="mt-1 line-clamp-2 text-base font-semibold text-text-primary">
-              {source?.label ?? bundle.source} <span className="text-accent">{relationArrow(bundle.direction)}</span> {target?.label ?? bundle.target}
-            </h3>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              <Badge variant={style.badge}>{relationCategoryLabel(bundle.category, t)}</Badge>
-              <Badge variant="default">{relationDirectionLabel(bundle.direction, t)}</Badge>
-              <Badge variant="info">{bundle.relationCount} {t('knowledge.edges')}</Badge>
-            </div>
-          </div>
-        </div>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <Button
-            variant="primary"
-            size="sm"
-            icon={<MessageSquare size={14} />}
-            onClick={onAskAgent}
-          >
-            {t('knowledge.askAgent')}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={<PlusCircle size={14} />}
-            onClick={onUseAsContext}
-          >
-            {t('knowledge.useAsContext')}
-          </Button>
-        </div>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <div className="rounded-md border border-border bg-surface-0 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-[0.12em] text-text-tertiary">{t('knowledge.strongestStrength')}</div>
-            <div className="mt-1 text-sm font-semibold text-text-primary">{bundle.strongestStrength.toFixed(2)}</div>
-          </div>
-          <div className="rounded-md border border-border bg-surface-0 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-[0.12em] text-text-tertiary">{t('knowledge.averageStrength')}</div>
-            <div className="mt-1 text-sm font-semibold text-text-primary">{bundle.averageStrength.toFixed(2)}</div>
-          </div>
-        </div>
-        {tokenEstimate && (
-          <div className="mt-3 rounded-md border border-border bg-surface-0 p-2">
-            <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-text-tertiary">
-              {t('knowledge.tokenEstimate')}
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="min-w-0 rounded-md bg-surface-1 px-2 py-1.5">
-                <div className="text-xs font-semibold text-text-primary">
-                  {formatCompactChars(tokenEstimate.graphIndexChars)}
-                </div>
-                <div className="truncate text-[10px] text-text-tertiary">{t('knowledge.graphIndex')}</div>
-              </div>
-              <div className="min-w-0 rounded-md bg-surface-1 px-2 py-1.5">
-                <div className="text-xs font-semibold text-text-primary">
-                  {formatCompactChars(tokenEstimate.rawRetrievalCharsEstimate)}
-                </div>
-                <div className="truncate text-[10px] text-text-tertiary">{t('knowledge.rawEvidenceEstimate')}</div>
-              </div>
-              <div className="min-w-0 rounded-md bg-success/10 px-2 py-1.5">
-                <div className="text-xs font-semibold text-success">
-                  {tokenEstimate.savedPctEstimate}%
-                </div>
-                <div className="truncate text-[10px] text-success">{t('knowledge.tokenSavings')}</div>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <section>
-          <div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-text-tertiary">
-            <GitFork size={13} className="block shrink-0" />
-            {t('knowledge.relationsInBundle')}
-          </div>
-          <div className="space-y-2">
-            {bundle.edges.map((edge) => {
-              const edgeSource = nodeById.get(edge.source);
-              const edgeTarget = nodeById.get(edge.target);
-              const evidenceTitle = edge.evidenceTitle || edge.evidenceTitles?.[0] || (edge.evidencePath ? shortPath(edge.evidencePath) : null);
-              const evidenceSource = t(edge.evidenceSource === 'cooccurrence' ? 'knowledge.sharedEvidence' : 'knowledge.explicitEvidence');
-              return (
-                <div key={edge.id} className="rounded-md border border-border bg-surface-0 px-3 py-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-text-primary">
-                        {edgeSource?.label ?? edge.source} {isUndirectedRelationType(edge.relationType) ? '—' : '→'} {edgeTarget?.label ?? edge.target}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-tertiary">
-                        <span>{relationLabel(edge.relationType, t)}</span>
-                        <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px]">{evidenceSource}</span>
-                        {edge.evidenceCount ? (
-                          <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px]">{edge.evidenceCount} {t('knowledge.evidenceDocuments')}</span>
-                        ) : null}
-                        {typeof edge.confidence === 'number' ? (
-                          <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px]">{Math.round(edge.confidence * 100)}%</span>
-                        ) : null}
-                      </div>
-                    </div>
-                    <Badge variant="default">{edge.strength.toFixed(1)}</Badge>
-                  </div>
-                  {evidenceTitle ? (
-                    <div className="mt-2 truncate text-[11px] text-text-tertiary">
-                      {evidenceTitle}
-                    </div>
-                  ) : null}
-                  {(edge.evidencePath || edge.evidenceDocId) && <div className="mt-2 flex items-center gap-2">
-                    {edge.evidencePath && <FileBadge path={edge.evidencePath} />}
-                    <CollectPassage documentId={edge.evidenceDocId ?? undefined} path={edge.evidencePath ?? undefined}
-                      quote={edge.evidenceSnippet ?? undefined} />
-                  </div>}
-                  {edge.evidenceSnippet ? (
-                    <div className="mt-2 line-clamp-2 rounded bg-surface-2 px-2 py-1.5 text-[11px] leading-5 text-text-secondary">
-                      {edge.evidenceSnippet}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        </section>
+function RelationBundleDetail({ bundle, ...props }: InspectorProps & {bundle:KnowledgeGraphRelationBundle}) {
+  const {t} = useTranslation();
+  const source = props.nodeById.get(bundle.source);
+  const target = props.nodeById.get(bundle.target);
+  return <>
+    <div className="kg-detail-title">
+      <div><ArrowLeftRight size={18}/></div>
+      <div>
+        <p>{t('knowledge.relationshipBundle')}</p>
+        <h3>
+          <button type="button" onClick={() => props.onFollow(bundle.source)}>{source?.label ?? bundle.source}</button>
+          {' '}<span className="text-accent">{relationArrow(bundle.direction)}</span>{' '}
+          <button type="button" onClick={() => props.onFollow(bundle.target)}>{target?.label ?? bundle.target}</button>
+        </h3>
       </div>
     </div>
-  );
+    <div className="kg-metrics">
+      <span>{relationDirectionLabel(bundle.direction,t)}</span>
+      <span>{relationCategoryLabel(bundle.category,t)}</span>
+      <span>{bundle.relationCount} {t('knowledge.edges')}</span>
+    </div>
+    <ContextActions {...props}/>
+    <section>
+      <h4><GitFork size={14}/>{t('knowledge.relationsInBundle')}</h4>
+      {bundle.edges.map(edge => {
+        const legacy = edge.evidenceSource?.startsWith('legacy_');
+        return <article key={edge.id} className="kg-relation">
+          <div>{props.nodeById.get(edge.source)?.label ?? edge.source} <b>{relationLabel(edge.relationType,t)}</b>
+            {' '}{isUndirectedRelationType(edge.relationType) ? '—' : '→'} {props.nodeById.get(edge.target)?.label ?? edge.target}</div>
+          <p className="kg-secondary">{t(evidenceKind(edge))}
+            {typeof edge.confidence === 'number' && ' · ' + Math.round(edge.confidence * 100) + '%'}
+            {!!edge.evidenceCount && ' · ' + edge.evidenceCount + ' ' + t('knowledge.documents')}
+          </p>
+          {legacy && <p className="kg-caution">{t('knowledge.legacyHint')}</p>}
+          {edge.evidenceSnippet && <blockquote>{edge.evidenceSnippet}</blockquote>}
+          {edge.evidencePath ? <FileBadge path={edge.evidencePath}/> : <span>{edge.evidenceTitle || edge.evidenceTitles?.[0]}</span>}
+          {!legacy && (edge.evidenceDocId || edge.evidencePath) && <CollectPassage documentId={edge.evidenceDocId ?? undefined}
+            path={edge.evidencePath ?? undefined} quote={edge.evidenceSnippet ?? undefined}/>}
+        </article>;
+      })}
+    </section>
+  </>;
 }

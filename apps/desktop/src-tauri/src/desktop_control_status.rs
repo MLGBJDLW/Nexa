@@ -1,6 +1,9 @@
 //! A non-activating desktop indicator projected from committed tool events.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Mutex,
+};
 
 use nexa_core::agent_run::{AgentRunEvent, AgentRunEventKind, AgentRunPhase};
 use serde::Serialize;
@@ -241,7 +244,11 @@ impl Projection {
 }
 
 #[derive(Default)]
-pub struct DesktopControlStatusState(Mutex<Projection>);
+pub struct DesktopControlStatusState {
+    projection: Mutex<Projection>,
+    creating: AtomicBool,
+    visibility_epoch: AtomicU64,
+}
 
 fn top_center(
     area: &PhysicalRect<i32, u32>,
@@ -316,8 +323,9 @@ fn place_status(window: &tauri::WebviewWindow, window_id: Option<u64>, visible: 
 
 pub fn initialize(app: &AppHandle) {
     app.manage(DesktopControlStatusState::default());
-    // The renderer is warmed while hidden. Showing it never takes focus from
-    // the approved target and no per-token event opens another WebView.
+}
+
+fn build_status_window(app: &AppHandle) -> bool {
     match WebviewWindowBuilder::new(
         app,
         WINDOW_LABEL,
@@ -349,12 +357,17 @@ pub fn initialize(app: &AppHandle) {
             }
             #[cfg(not(target_os = "windows"))]
             let _ = window;
+            true
         }
-        Err(error) => log::warn!("Could not create computer-use status window: {error}"),
+        Err(error) => {
+            log::warn!("Could not create computer-use status window: {error}");
+            false
+        }
     }
 }
 
 pub fn observe_committed_event(app: &AppHandle, conversation_id: &str, event: &AgentRunEvent) {
+    crate::browser::state::clear_finished_pointer(app, conversation_id, event);
     if matches!(
         event.kind,
         AgentRunEventKind::Done | AgentRunEventKind::Error
@@ -381,7 +394,7 @@ pub fn observe_committed_event(app: &AppHandle, conversation_id: &str, event: &A
         return;
     };
     let changed = state
-        .0
+        .projection
         .lock()
         .map(|mut state| state.apply(conversation_id, event))
         .unwrap_or(false);
@@ -396,23 +409,52 @@ fn publish_status(app: &AppHandle) {
     // Never create/show native windows or wait on the main thread from the
     // durable outbox writer. Read the newest projection when the UI runs.
     if let Err(error) = app.run_on_main_thread(move || {
-        let Some(window) = handle.get_webview_window(WINDOW_LABEL) else {
+        let Some(state) = handle.try_state::<DesktopControlStatusState>() else {
             return;
         };
         let activities = snapshot(&handle);
         #[cfg(target_os = "windows")]
-        nexa_core::tools::computer_use_tool::set_desktop_control_targets(
-            &activities
-                .iter()
-                .map(|activity| activity.window_id.unwrap_or_default())
-                .collect::<Vec<_>>(),
-        );
-        let _ = window.emit(EVENT_NAME, &activities);
+        {
+            let ui = handle.clone();
+            nexa_core::tools::computer_use_tool::set_desktop_control_targets(
+                &activities
+                    .iter()
+                    .map(|activity| activity.window_id.unwrap_or_default())
+                    .collect::<Vec<_>>(),
+                move |task| {
+                    let _ = ui.run_on_main_thread(task);
+                },
+            );
+        }
+        if state.creating.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(window) = handle.get_webview_window(WINDOW_LABEL) else {
+            // WebView2 creation can deadlock inside a synchronous UI callback.
+            // Coalesce all updates until registration has finished, then read
+            // the current projection, including any Stop received during load.
+            if !activities.is_empty() && !state.creating.swap(true, Ordering::AcqRel) {
+                let app = handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let created = build_status_window(&app);
+                    app.state::<DesktopControlStatusState>()
+                        .creating
+                        .store(false, Ordering::Release);
+                    if created {
+                        publish_status(&app);
+                    }
+                });
+            }
+            return;
+        };
+        let _ = window.emit_to(WINDOW_LABEL, EVENT_NAME, &activities);
         let visible = window.is_visible().unwrap_or(false);
+        let epoch = state.visibility_epoch.fetch_add(1, Ordering::Relaxed) + 1;
         if activities.is_empty() {
             if visible {
                 let _ = window.hide();
             }
+            retire_idle_status(handle.clone(), epoch);
         } else {
             place_status(
                 &window,
@@ -428,9 +470,31 @@ fn publish_status(app: &AppHandle) {
     }
 }
 
+fn retire_idle_status(app: AppHandle, epoch: u64) {
+    tauri::async_runtime::spawn(async move {
+        // Reuse the same renderer across consecutive tools and short pauses.
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let ui = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = ui.state::<DesktopControlStatusState>();
+            if state.visibility_epoch.load(Ordering::Relaxed) != epoch || !snapshot(&ui).is_empty()
+            {
+                return;
+            }
+            if let Some(window) = ui.get_webview_window(WINDOW_LABEL) {
+                #[cfg(target_os = "windows")]
+                nexa_core::tools::computer_use_tool::register_desktop_status_window(0);
+                if let Err(error) = window.destroy() {
+                    log::warn!("Could not release idle computer-use window: {error}");
+                }
+            }
+        });
+    });
+}
+
 fn snapshot(app: &AppHandle) -> Vec<DesktopControlActivity> {
     app.try_state::<DesktopControlStatusState>()
-        .and_then(|state| state.0.lock().ok().map(|state| state.snapshot()))
+        .and_then(|state| state.projection.lock().ok().map(|state| state.snapshot()))
         .unwrap_or_default()
 }
 
@@ -470,7 +534,7 @@ pub async fn stop_desktop_control_cmd(
     let state = app.state::<DesktopControlStatusState>();
     {
         let mut projection = state
-            .0
+            .projection
             .lock()
             .map_err(|_| "Computer Use status is unavailable")?;
         let Some(activity) = projection

@@ -331,6 +331,10 @@ export function Layout() {
       </aside>
 
       {/* Main content */}
+      <div className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col">
+      <div id="workspace-capture-controls" className="flex shrink-0 flex-wrap items-center justify-end gap-x-4 border-b border-border/60 bg-surface-1 px-2 empty:hidden">
+        <RemoteScreenStatus />
+      </div>
       <main
         className="relative z-10 flex-1 min-w-0 min-h-0 overflow-y-auto"
         data-theme-surface={mainThemeSurface}
@@ -338,11 +342,12 @@ export function Layout() {
       >
         <Outlet />
         <LiveSessionHost />
-        <RemoteScreenStatus />
       </main>
+      </div>
 
       {/* Floating AI button */}
-      {!location.pathname.startsWith('/chat') && (
+      {!location.pathname.startsWith('/chat') &&
+        !(location.pathname === '/knowledge' && new URLSearchParams(location.search).get('tab') === 'map') && (
         <button
           onClick={() => navigate('/chat')}
           aria-label={t('chat.askAi')}

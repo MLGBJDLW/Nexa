@@ -1207,6 +1207,7 @@ impl Tool for NativeBrowserSessionTool {
                 let action_result = self
                     .state
                     .act(BrowserActRequest {
+                        turn_id: context.turn_id,
                         delivery: args.delivery,
                         call_id: context.call_id,
                         session_id,

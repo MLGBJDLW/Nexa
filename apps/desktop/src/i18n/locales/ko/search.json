@@ -50,7 +50,7 @@
   "clearHistory": "기록 삭제",
   "knowledgeBase": "지식 베이스",
   "totalDocuments": "문서",
-  "totalChunks": "임베딩",
+  "totalChunks": "텍스트 조각",
   "totalSources": "소스",
   "viewSources": "소스 관리",
   "kbEmpty": "인덱스된 콘텐츠 없음",

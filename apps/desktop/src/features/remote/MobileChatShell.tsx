@@ -5,6 +5,8 @@ import { useTranslation } from '../../i18n';
 import { OverlayProvider } from '../../components/ui/overlay/OverlayProvider';
 import type { ChatProjectStore } from './useMobileChatProjects';
 import type { ReadCapturePhoto } from './fieldNotePhotos';
+import type { ChatConnection } from './remoteChatModel';
+import type { TurnModelSelection } from '../models/modelChoices';
 
 export function MobileChatHeader({ center, onMenu, onNew, disabled }: { center: ReactNode; onMenu: () => void; onNew?: () => void; disabled?: boolean }) {
   const { t } = useTranslation();
@@ -110,6 +112,7 @@ export interface MobileChatPresentation {
   drawerFooter: ReactNode;
   caption: string;
   onConfigure: () => void;
+  setPhoneDefault?: (account: ChatConnection, selection: TurnModelSelection) => Promise<void>;
   onConfigureDuplex?: () => void;
   onFiles: () => void;
 }

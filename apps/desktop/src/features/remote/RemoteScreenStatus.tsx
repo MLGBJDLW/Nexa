@@ -22,7 +22,7 @@ export function RemoteScreenStatus() {
     return () => { disposed = true; unlisten?.(); };
   }, []);
   if (!shares.length) return null;
-  return <div role="status" className="fixed right-4 top-4 z-50 flex max-w-[calc(100vw-6rem)] flex-wrap items-center gap-2 rounded-xl border border-accent/40 bg-surface-1 p-3 text-xs shadow-xl">
+  return <div role="status" className="flex min-w-0 flex-wrap items-center gap-2 py-1 text-xs">
     <span className="h-2 w-2 rounded-full bg-accent motion-safe:animate-pulse"/><Link to="/remote">{t('remote.screenSharing')}</Link>
     <button className={remoteButton} onClick={() => void Promise.allSettled(shares.map(share => invoke('remote_screen_share_cmd',{deviceId:share.deviceId,sessionId:share.sessionId,source:null,control:false}))).then(() => invoke<ScreenShareStatus[]>('remote_screen_status_cmd')).then(value => setShares(Array.isArray(value) ? value : [])).catch(() => {})}>{t('remote.screenStop')}</button>
   </div>;

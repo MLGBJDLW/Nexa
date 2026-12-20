@@ -107,6 +107,8 @@ struct LlmEntity {
     #[serde(default)]
     aliases: Vec<String>,
     entity_type: String,
+    #[serde(default, alias = "subtype", alias = "entitySubtype")]
+    entity_subtype: Option<String>,
     description: String,
     context: String,
     #[serde(default)]
@@ -125,7 +127,7 @@ struct LlmRelation {
 
 // Bump when request semantics, output validation, or aggregation rules change.
 // Prompt edits are additionally included verbatim in the persisted cache key.
-const COMPILE_CONTRACT_VERSION: u32 = 3;
+const COMPILE_CONTRACT_VERSION: u32 = 4;
 const COMPILE_SYSTEM_PROMPT: &str = include_str!("../prompts/compile.md");
 const COMPILE_INPUT_CHAR_BUDGET: usize = 12_000;
 
@@ -155,27 +157,23 @@ fn normalize_entity_display_name(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn graph_key(value: &str) -> String {
+    // Preserve non-Latin predicates and combining marks. Use the same
+    // separator as existing snake_case keys so old relation filters work.
+    static SEPARATOR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    SEPARATOR
+        .get_or_init(|| regex::Regex::new(r"[^\p{L}\p{N}\p{M}]+").expect("valid graph key"))
+        .replace_all(value, "_")
+        .trim_matches('_')
+        .to_lowercase()
+}
+
 fn normalize_relation_type(relation_type: &str) -> String {
-    let normalized = relation_type
-        .trim()
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() {
-                ch.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    let collapsed = normalized
-        .split('_')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("_");
-    if collapsed.is_empty() {
+    let key = graph_key(relation_type);
+    if key.is_empty() {
         "related_to".to_string()
     } else {
-        collapsed
+        key
     }
 }
 
@@ -272,6 +270,55 @@ pub fn parse_entity_type(s: &str) -> EntityType {
     }
 }
 
+/// Keep the legacy seven families for consumers of Entity. The input
+/// taxonomy belongs to a document mention, never to the global identity.
+fn compiled_entity_type(entity: &LlmEntity) -> (EntityType, String) {
+    let key = graph_key(&entity.entity_type);
+    let family = match key.as_str() {
+        "people" | "人物" | "人名" | "个人" | "個人" => EntityType::Person,
+        "organisation" | "company" | "institution" | "机构" | "機構" | "组织" | "組織" | "公司" => {
+            EntityType::Organization
+        }
+        "location" | "地点" | "地點" | "地名" => EntityType::Place,
+        "事件" | "活动" | "活動" => EntityType::Event,
+        "tech" | "software" | "技术" | "技術" => EntityType::Technology,
+        "概念" => EntityType::Concept,
+        _ => parse_entity_type(&key),
+    };
+    let mut subtype = entity
+        .entity_subtype
+        .as_deref()
+        .map(graph_key)
+        .unwrap_or_default();
+    if subtype == entity_type_key(&family)
+        || matches!(
+            subtype.as_str(),
+            "other" | "null" | "unknown" | "其他" | "其它"
+        )
+    {
+        subtype.clear();
+    }
+    // A provider may put its domain vocabulary in the family field.
+    // Preserve both levels when it also supplies a more specific subtype.
+    let custom = family == EntityType::Other
+        && !matches!(
+            key.as_str(),
+            "" | "other" | "null" | "unknown" | "其他" | "其它"
+        );
+    if custom && !subtype.is_empty() && key != subtype {
+        subtype = format!("{key}/{subtype}");
+    } else if subtype.is_empty()
+        && (custom
+            || matches!(
+                key.as_str(),
+                "company" | "institution" | "公司" | "software"
+            ))
+    {
+        subtype = key;
+    }
+    (family, subtype)
+}
+
 fn entity_type_key(entity_type: &EntityType) -> &'static str {
     match entity_type {
         EntityType::Concept => "concept",
@@ -319,12 +366,15 @@ fn find_entity_by_aliases(
 ) -> Result<Option<Entity>, CoreError> {
     for (_, normalized_alias) in aliases {
         let found = conn.query_row(
-            "SELECT DISTINCT e.id, e.name, e.entity_type, e.description, e.first_seen_doc, e.mention_count, e.created_at
-             FROM entities e
-             LEFT JOIN entity_aliases ea ON ea.entity_id = e.id
-             WHERE e.entity_type = ?2
-               AND (ea.normalized_alias = ?1 OR lower(trim(e.name)) = ?1)
-             ORDER BY e.mention_count DESC, e.name COLLATE NOCASE
+            "WITH candidates AS (
+               SELECT id, 0 AS priority FROM entities WHERE entity_type=?2 AND lower(trim(name))=?1
+               UNION ALL
+               SELECT MIN(entity_id), 1 FROM entity_aliases WHERE entity_type=?2 AND normalized_alias=?1
+               GROUP BY normalized_alias HAVING COUNT(*)=1
+             )
+             SELECT e.id, e.name, e.entity_type, e.description, e.first_seen_doc, e.mention_count, e.created_at
+             FROM candidates c JOIN entities e ON e.id=c.id
+             ORDER BY c.priority, e.mention_count DESC, e.id
              LIMIT 1",
             rusqlite::params![normalized_alias, entity_type],
             entity_from_row,
@@ -1460,6 +1510,88 @@ mod tests {
         assert_eq!(snippet, "PKCE protects OAuth login");
         assert!((confidence - 0.92).abs() < f64::EPSILON);
     }
+    #[tokio::test]
+    async fn compiled_types_aliases_and_directed_predicates_follow_their_documents() {
+        let db = Database::open_memory().unwrap();
+        let quote = "北风研究院（北风）维护星图（地图集）。";
+        let first = insert_compile_doc(&db, quote);
+        let second = insert_compile_doc(&db, "北风负责实施。");
+        let provider = StaticLlmProvider { content: serde_json::json!({
+            "summary":quote, "tags":[], "key_points":[], "entities":[
+                {"name":"北风研究院","aliases":["北风","不存在的别名"],"entity_type":"机构","entity_subtype":"研究院",
+                 "description":"研究院","context":quote,"relations":[
+                     {"target":"地图集","relation_type":"维护","evidence":quote,"confidence":0.9},
+                     {"target":"星图","relation_type":"维护","evidence":quote,"confidence":0.6},
+                     {"target":"北风","relation_type":"维护","evidence":quote}
+                 ]},
+                {"name":"星图","aliases":["地图集"],"entity_type":"Spatial Dataset","description":"图集","context":quote}
+            ]
+        }).to_string() };
+        let relation = || {
+            db.conn().query_row(
+            "SELECT el.id FROM entity_links el
+             JOIN entities a ON a.id=el.source_entity_id JOIN entities b ON b.id=el.target_entity_id
+             WHERE a.name='北风研究院' AND b.name='星图' AND el.relation_type='维护' AND el.confidence=0.9",
+            [], |row| row.get::<_, String>(0),
+        ).unwrap()
+        };
+        let result = compile_document(&db, &first, &provider, "fixture", None)
+            .await
+            .unwrap();
+        assert_eq!((result.entities_found, result.links_created), (2, 1));
+        let id = relation();
+        let repeated = compile_document(&db, &first, &provider, "fixture", None)
+            .await
+            .unwrap();
+        assert_eq!(repeated.sections_compiled, 0);
+        assert_eq!(relation(), id);
+        let other = StaticLlmProvider { content: serde_json::json!({
+            "summary":"北风负责实施。","tags":[],"key_points":[],"entities":[
+                {"name":"北风","entity_type":"organization","subtype":"供应商","description":"负责实施","context":"北风负责实施。"}
+            ]
+        }).to_string() };
+        compile_document(&db, &second, &other, "fixture", None)
+            .await
+            .unwrap();
+        let mention = |document: &str, name: &str| {
+            db.conn().query_row(
+            "SELECT e.entity_type,de.entity_subtype,de.scoped_aliases_json,de.scoped_description
+             FROM document_entities de JOIN entities e ON e.id=de.entity_id WHERE de.document_id=?1 AND e.name=?2",
+            [document,name], |row| Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?,
+                row.get::<_,String>(2)?,row.get::<_,String>(3)?)),
+        ).unwrap()
+        };
+        assert_eq!(mention(&first, "星图").1, "spatial_dataset");
+        assert_eq!(
+            mention(&first, "北风研究院"),
+            (
+                "organization".into(),
+                "研究院".into(),
+                r#"["北风研究院","北风"]"#.into(),
+                "研究院".into()
+            )
+        );
+        assert_eq!(
+            mention(&second, "北风研究院"),
+            (
+                "organization".into(),
+                "供应商".into(),
+                r#"["北风"]"#.into(),
+                "负责实施".into()
+            )
+        );
+        db.conn()
+            .execute(
+                "UPDATE documents SET content_hash='changed' WHERE id=?1",
+                [&first],
+            )
+            .unwrap();
+        let remaining = db.find_entity_by_name("北风").unwrap();
+        assert_eq!(remaining.first_seen_doc.as_deref(), Some(second.as_str()));
+        assert_eq!(remaining.mention_count, 1);
+        assert!(db.get_entity_links(&remaining.id).unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn a_relation_keeps_other_document_support_after_one_revision_changes() {
         let db = Database::open_memory().unwrap();

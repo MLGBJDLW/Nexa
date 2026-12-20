@@ -13,9 +13,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, SetWindowPos, UpdateLayeredWindow, HWND_TOPMOST,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, ULW_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetAncestor, GetCursorPos, KillTimer, SetTimer, SetWindowPos,
+    UpdateLayeredWindow, WindowFromPoint, GA_ROOT, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    ULW_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 
 type ScreenPoint = (i32, i32);
@@ -40,6 +41,8 @@ pub(super) fn configure_appearance(accent: [u8; 3], reduced_motion: bool) {
 }
 
 static STATUS_WINDOW: Mutex<Option<Arc<StatusOwner>>> = Mutex::new(None);
+// The native frame is available before the on-demand Stop WebView is ready.
+static CONTROL_UI: Mutex<Option<UiDispatch>> = Mutex::new(None);
 
 pub(super) fn register_status_window_on_ui(window: u64, dispatch: Option<UiDispatch>) {
     if window != 0 {
@@ -206,6 +209,8 @@ thread_local! { static FEEDBACK: RefCell<Option<Arc<StatusAction>>> = const { Re
 
 #[derive(Default)]
 struct FrameState {
+    targets: Vec<u64>,
+    pointer: Option<ActivePointer>,
     signature: Vec<(i32, i32, i32, i32, u32)>,
     accent: [u8; 3],
     surfaces: Vec<FrameSurface>,
@@ -216,7 +221,9 @@ thread_local! { static FRAMES: RefCell<FrameState> = RefCell::new(FrameState::de
 /// Called on the desktop main thread from the same projection as the Stop
 /// surface. Four thin, click-through native surfaces leave the desktop center
 /// untouched, without another full-screen WebView or a polling animation.
-pub(super) fn set_control_targets(targets: &[u64]) {
+pub(super) fn set_control_targets(targets: &[u64], dispatch: UiDispatch) {
+    *CONTROL_UI.lock().unwrap_or_else(|e| e.into_inner()) =
+        (!targets.is_empty()).then_some(dispatch);
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
@@ -245,6 +252,13 @@ pub(super) fn set_control_targets(targets: &[u64]) {
     let color = accent();
     FRAMES.with(|frames| {
         let mut frames = frames.borrow_mut();
+        frames.targets.clear();
+        frames.targets.extend_from_slice(targets);
+        if frames.pointer.as_ref().is_some_and(|p| {
+            !targets.contains(&p.marker.target) || p.marker.stopped.load(Ordering::Acquire)
+        }) {
+            frames.pointer = None;
+        }
         if frames.signature == signature && frames.accent == color {
             return;
         }
@@ -305,6 +319,8 @@ fn frame_pixels(width: i32, height: i32, edge: u8, accent: [u8; 3]) -> Vec<u8> {
 }
 
 pub(super) struct StatusGuard {
+    target: u64,
+    stopped: Arc<AtomicBool>,
     scale: f64,
     marker: Option<FrameSurface>,
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -407,9 +423,242 @@ fn pointer_pixels(semantic: bool, scale: f64) -> Option<(i32, i32, ScreenPoint, 
     Some((width as i32, height as i32, hotspot, pixels))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PointerGlyph {
+    Idle,
+    Click,
+    Drag { held: bool },
+    Scroll(i32, i32),
+    Text,
+    Key,
+}
+
+impl PointerGlyph {
+    // Signed-distance strokes inside a 20-DIP disk. Positive wheel deltas
+    // mean right/down in both Nexa input APIs, before Win32 conversion.
+    fn ink(self, x: f64, y: f64) -> f64 {
+        let stroke = |d: f64| (1.4 - d.abs()).clamp(0., 1.);
+        let chevron = |x: f64, y: f64| {
+            stroke((x.abs() + y - 6.) * std::f64::consts::FRAC_1_SQRT_2)
+                * (4. - x.abs()).clamp(0., 1.)
+        };
+        let (a, b) = (x.abs(), y.abs());
+        match self {
+            Self::Idle => 0.,
+            Self::Click => stroke(x.hypot(y) - 5.).max((2. - x.hypot(y)).clamp(0., 1.)),
+            Self::Drag { .. } => {
+                stroke(a.min(b)).max(chevron(a.min(b), a.max(b))) * (7. - a.max(b)).clamp(0., 1.)
+            }
+            Self::Scroll(dx, dy) => {
+                let (x, y) = if dx.unsigned_abs() > dy.unsigned_abs() {
+                    (y, x * f64::from(dx.signum()))
+                } else {
+                    (x, y * f64::from(dy.signum()))
+                };
+                chevron(x, y)
+                    .max(chevron(x, -y) * 0.45)
+                    .max(stroke(x.hypot(y)))
+            }
+            Self::Text => {
+                stroke(a).max(stroke(b - 5.)) * (4. - a).clamp(0., 1.) * (6. - b).clamp(0., 1.)
+            }
+            Self::Key => stroke((a - 6.).max(b - 4.))
+                .max(stroke(y - 1.5) * (4. - a).clamp(0., 1.))
+                .max(stroke((a - 3.).abs().min(a).hypot(y + 1.5))),
+        }
+    }
+}
+
+struct PointerMarker {
+    target: u64,
+    point: ScreenPoint,
+    semantic: bool,
+    scale: f64,
+    stopped: Arc<AtomicBool>,
+    glyph: PointerGlyph,
+}
+
+impl PointerMarker {
+    fn visible(&self) -> bool {
+        let (x, y) = self.point;
+        !self.stopped.load(Ordering::Acquire)
+            && unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }.0 as usize as u64
+                == self.target
+    }
+
+    fn draw(&self) -> Option<FrameSurface> {
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        let scale = self.scale;
+        let (width, height, hotspot, base) = pointer_pixels(self.semantic, scale)?;
+        let (x, y) = self.point;
+        if self.glyph == PointerGlyph::Idle {
+            return FrameSurface::create_surface(
+                width,
+                height,
+                (x - hotspot.0, y - hotspot.1),
+                &base,
+            )
+            .ok();
+        }
+        // A small independent badge leaves the pointer's hotspot untouched.
+        // Flip it inward at display edges, including on negative-origin monitors.
+        let mut monitor = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let screen = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+        let _ = unsafe { GetMonitorInfoW(screen, &mut monitor) };
+        let size = (70. * scale).round() as i32;
+        let center = size / 2;
+        let mut pixels = vec![0; (size * size * 4) as usize];
+        for row in 0..height {
+            let start = (4 * ((center - hotspot.1 + row) * size + center - hotspot.0)) as usize;
+            let source = (4 * row * width) as usize;
+            let len = width as usize * 4;
+            pixels[start..start + len].copy_from_slice(&base[source..source + len]);
+        }
+        let offset = (22. * scale).round() as i32;
+        let cx = center
+            + if x + center > monitor.rcMonitor.right {
+                -offset
+            } else {
+                offset
+            };
+        let cy = center
+            + if y + center > monitor.rcMonitor.bottom {
+                -offset
+            } else {
+                offset
+            };
+        let radius = (11. * scale).ceil() as i32;
+        for j in cy - radius..=cy + radius {
+            for i in cx - radius..=cx + radius {
+                let dx = f64::from(i - cx) / scale;
+                let dy = f64::from(j - cy) / scale;
+                let r = dx.hypot(dy);
+                let alpha = (10.5 - r).clamp(0., 1.);
+                if alpha == 0. {
+                    continue;
+                }
+                let ink = (r - 8.5).clamp(0., 1.).max(self.glyph.ink(dx, dy));
+                let channel = |dark: f64| ((dark + (255. - dark) * ink) * alpha) as u8;
+                let index = (4 * (j * size + i)) as usize;
+                pixels[index..index + 4].copy_from_slice(&[
+                    channel(43.),
+                    channel(39.),
+                    channel(37.),
+                    (alpha * 255.) as u8,
+                ]);
+            }
+        }
+        FrameSurface::create_surface(size, size, (x - center, y - center), &pixels).ok()
+    }
+}
+
+struct ActivePointer {
+    marker: PointerMarker,
+    surface: FrameSurface,
+    started: std::time::Instant,
+    timer: usize,
+}
+
+impl ActivePointer {
+    fn show(marker: PointerMarker) -> Option<Self> {
+        if !marker.visible() {
+            return None;
+        }
+        let surface = marker.draw()?;
+        // A low-rate visibility check only while a marker exists. Nothing is
+        // painted on idle ticks and no worker or renderer is kept alive.
+        let interval = if matches!(marker.glyph, PointerGlyph::Drag { held: true }) {
+            32
+        } else {
+            250
+        };
+        let timer = unsafe { SetTimer(None, 0, interval, Some(check_pointer)) };
+        (timer != 0).then(|| Self {
+            marker,
+            surface,
+            started: std::time::Instant::now(),
+            timer,
+        })
+    }
+
+    fn refresh(&mut self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOSIZE, SWP_NOZORDER};
+        let mut point = POINT::default();
+        if !self.marker.semantic && unsafe { GetCursorPos(&mut point) }.is_err() {
+            return false;
+        }
+        // Follow the actual OS drag only while the injected button is held.
+        // Moving a tiny layered window reuses the existing bitmap.
+        if matches!(self.marker.glyph, PointerGlyph::Drag { held: true }) {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+            if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0 {
+                self.marker.point = (point.x, point.y);
+                return self.marker.visible()
+                    && unsafe {
+                        SetWindowPos(
+                            self.surface.handle,
+                            None,
+                            point.x - self.surface.width / 2,
+                            point.y - self.surface.height / 2,
+                            0,
+                            0,
+                            SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                        )
+                    }
+                    .is_ok();
+            }
+            return false;
+        }
+        if !self.marker.visible() {
+            return false;
+        }
+        if self.started.elapsed() < std::time::Duration::from_millis(900) {
+            return true;
+        }
+        if !self.marker.semantic && self.marker.point != (point.x, point.y) {
+            return false;
+        }
+        if self.marker.glyph != PointerGlyph::Idle {
+            self.marker.glyph = PointerGlyph::Idle;
+            let Some(surface) = self.marker.draw() else {
+                return false;
+            };
+            self.surface = surface;
+        }
+        true
+    }
+}
+
+impl Drop for ActivePointer {
+    fn drop(&mut self) {
+        let _ = unsafe { KillTimer(None, self.timer) };
+    }
+}
+
+unsafe extern "system" fn check_pointer(_: HWND, _: u32, timer: usize, _: u32) {
+    let Ok(_pixels) = super::computer_use_tool::PhysicalPixels::enter() else {
+        return;
+    };
+    let _ = FRAMES.try_with(|state| {
+        let Ok(mut frames) = state.try_borrow_mut() else {
+            return;
+        };
+        if let Some(pointer) = &mut frames.pointer {
+            if pointer.timer == timer && !pointer.refresh() {
+                frames.pointer = None;
+            }
+        }
+    });
+}
+
 impl StatusGuard {
-    pub(super) fn begin(target: u64) -> Self {
-        let dpi = unsafe { GetDpiForWindow(HWND(target as usize as *mut _)) }.max(96);
+    pub(super) fn begin(target: u64, stopped: Arc<AtomicBool>) -> Self {
+        let dpi = unsafe { GetDpiForWindow(HWND(target as usize as *mut _)) }.clamp(96, 768);
         FEEDBACK.with_borrow_mut(|state| {
             *state = Some(Arc::new(StatusAction {
                 scale: f64::from(dpi) / 96.0,
@@ -419,21 +668,46 @@ impl StatusGuard {
             }));
         });
         Self {
+            target,
+            stopped,
             scale: f64::from(dpi) / 96.0,
             marker: None,
             _thread: std::marker::PhantomData,
         }
     }
 
-    pub(super) fn show_target(&mut self, point: ScreenPoint, semantic: bool) {
-        if let Some((w, h, hotspot, pixels)) = pointer_pixels(semantic, self.scale) {
-            self.marker = FrameSurface::create_surface(
-                w,
-                h,
-                (point.0 - hotspot.0, point.1 - hotspot.1),
-                &pixels,
-            )
-            .ok();
+    pub(super) fn show_target(&mut self, point: ScreenPoint, semantic: bool, glyph: PointerGlyph) {
+        let marker = PointerMarker {
+            target: self.target,
+            point,
+            semantic,
+            scale: self.scale,
+            stopped: self.stopped.clone(),
+            glyph,
+        };
+        let dispatch = CONTROL_UI.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(dispatch) = dispatch {
+            // Layered windows must be created and destroyed on their owning
+            // thread. A slow renderer must never hold up native input.
+            dispatch(Box::new(move || {
+                let Ok(_pixels) = super::computer_use_tool::PhysicalPixels::enter() else {
+                    return;
+                };
+                FRAMES.with(|state| {
+                    let Ok(mut frames) = state.try_borrow_mut() else {
+                        return;
+                    };
+                    if frames.targets.contains(&marker.target)
+                        && !marker.stopped.load(Ordering::Acquire)
+                    {
+                        frames.pointer = ActivePointer::show(marker);
+                    }
+                });
+            }));
+        } else {
+            // Standalone callers without a desktop UI loop only own the
+            // marker for the lifetime of their worker.
+            self.marker = marker.draw();
         }
     }
 }
@@ -665,9 +939,9 @@ mod tests {
         let mut point = POINT::default();
         unsafe { GetCursorPos(&mut point) }.unwrap();
         let hit = unsafe { WindowFromPoint(point) };
-        let mut feedback = StatusGuard::begin(foreground.0 as usize as u64);
+        let mut feedback = StatusGuard::begin(foreground.0 as usize as u64, Arc::default());
         for semantic in [true, false] {
-            feedback.show_target((point.x, point.y), semantic);
+            feedback.show_target((point.x, point.y), semantic, PointerGlyph::Click);
             let marker = feedback
                 .marker
                 .as_ref()
@@ -680,7 +954,12 @@ mod tests {
         let marker = feedback.marker.as_ref().unwrap().handle;
         drop(feedback);
         assert!(!unsafe { IsWindow(Some(marker)) }.as_bool());
-        set_control_targets(&[foreground.0 as usize as u64]);
+        let target = unsafe { GetAncestor(hit, GA_ROOT) }.0 as usize as u64;
+        let (post, ui) = mpsc::channel();
+        let dispatch: UiDispatch = Arc::new(move |task| {
+            post.send(task).unwrap();
+        });
+        set_control_targets(&[target], dispatch.clone());
         let handles = FRAMES.with(|frames| {
             frames
                 .borrow()
@@ -695,7 +974,28 @@ mod tests {
             .all(|handle| unsafe { IsWindowVisible(*handle) }.as_bool()));
         assert_eq!(unsafe { GetForegroundWindow() }, foreground);
         assert_eq!(unsafe { WindowFromPoint(point) }, hit);
-        set_control_targets(&[]);
+        // Process the queued marker after the worker has already returned.
+        // The owner keeps it through idle and removes it with the frame.
+        std::thread::spawn(move || {
+            let mut action = StatusGuard::begin(target, Arc::default());
+            action.show_target((point.x, point.y), true, PointerGlyph::Scroll(0, 1));
+        })
+        .join()
+        .unwrap();
+        ui.recv_timeout(std::time::Duration::from_secs(2)).unwrap()();
+        let pointer = FRAMES.with_borrow_mut(|frames| {
+            let marker = frames.pointer.as_mut().expect("persistent UI marker");
+            assert!(unsafe { IsWindowVisible(marker.surface.handle) }.as_bool());
+            marker.started -= std::time::Duration::from_secs(1);
+            assert!(marker.refresh());
+            assert!(marker.marker.glyph == PointerGlyph::Idle);
+            marker.surface.handle
+        });
+        assert!(unsafe { IsWindowVisible(pointer) }.as_bool());
+        assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+        assert_eq!(unsafe { WindowFromPoint(point) }, hit);
+        set_control_targets(&[], dispatch);
+        assert!(!unsafe { IsWindow(Some(pointer)) }.as_bool());
         assert!(handles
             .iter()
             .all(|handle| !unsafe { IsWindow(Some(*handle)) }.as_bool()));
@@ -764,7 +1064,7 @@ mod tests {
             let (release, wait) = mpsc::channel();
             let (returned, finished_move) = mpsc::channel();
             let worker = std::thread::spawn(move || {
-                let _action = StatusGuard::begin(id);
+                let _action = StatusGuard::begin(id, Arc::default());
                 avoid_status_at((original.0 + 1, original.1 + 1));
                 returned.send(()).unwrap();
                 wait.recv().unwrap();
@@ -850,7 +1150,7 @@ mod tests {
         let mut original = RECT::default();
         unsafe { GetWindowRect(handle, &mut original) }.unwrap();
         {
-            let _feedback = StatusGuard::begin(foreground.0 as usize as u64);
+            let _feedback = StatusGuard::begin(foreground.0 as usize as u64, Arc::default());
             // Unregistered windows are never moved, even with the same title.
             avoid_status_at((point.x, point.y));
             let mut current = RECT::default();

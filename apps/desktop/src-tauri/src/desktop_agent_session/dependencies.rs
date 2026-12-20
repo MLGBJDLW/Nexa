@@ -106,6 +106,7 @@ pub async fn build_desktop_agent_session_dependencies(
     request: DesktopAgentSessionDependencyRequest<'_>,
 ) -> Result<DesktopAgentSessionDependencies, String> {
     let DesktopAgentSessionDependencyRequest {
+        app_handle,
         app_cfg,
         phone_host,
         media_generation,
@@ -285,6 +286,32 @@ pub async fn build_desktop_agent_session_dependencies(
     tools.register(Box::new(
         nexa_core::tools::phone_control_tool::PhoneControlTool(phone_host),
     ));
+    if tools.get("manage_source").is_some() {
+        let app = app_handle.clone();
+        tools = tools.without_names(&["manage_source"]);
+        tools.register(Box::new(nexa_core::tools::manage_source_tool::ManageSourceTool::with_host(
+            move |id, scan| {
+                use tauri::Manager;
+                let event = if scan { "knowledge:source-changed" } else { "knowledge:source-removed" };
+                crate::app_events::emit_app_event(&app, event, id);
+                let mut status = crate::commands::sync_source_watch(&app, id)
+                    .err()
+                    .map(|error| format!("Watch update failed. {error} "))
+                    .unwrap_or_default();
+                if scan {
+                    let handle = app.clone();
+                    let id = id.to_owned();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = crate::commands::scan_source(handle.state(), handle.clone(), id).await {
+                            warn!("Could not index a registered source: {error}");
+                        }
+                    });
+                    status.push_str("Scan scheduled. Check progress in Sources before relying on search results.");
+                }
+                status
+            },
+        )));
+    }
     tools = tools.without_names(&["browser_session"]);
     tools.register(Box::new(NativeBrowserSessionTool::new(browser_state)));
     tools = tools.without_names(&["open_in_nexa"]);

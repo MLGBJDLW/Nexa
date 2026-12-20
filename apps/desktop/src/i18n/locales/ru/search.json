@@ -50,7 +50,7 @@
   "clearHistory": "Очистить историю",
   "knowledgeBase": "База знаний",
   "totalDocuments": "Документы",
-  "totalChunks": "Эмбеддинги",
+  "totalChunks": "Фрагменты",
   "totalSources": "Источники",
   "viewSources": "Управление источниками",
   "kbEmpty": "Нет индексированного контента",

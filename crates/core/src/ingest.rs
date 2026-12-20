@@ -16,6 +16,7 @@ use tracing::{debug, info, warn};
 use crate::db::Database;
 pub use crate::embedding_job::{EmbedResult, ScanProgress};
 use crate::error::CoreError;
+use crate::models::Source;
 use crate::parse::hash_file_content;
 #[cfg(test)]
 use crate::parse::parse_file;
@@ -24,10 +25,12 @@ use crate::parse::{
     ParsedDocument,
 };
 use crate::privacy::{self, PrivacyConfig};
+use crate::sources::ensure_source_scope;
 
 pub const NATIVE_PARSER_PROFILE: &str = "native-v5";
 pub(crate) const LOCATED_PARSER_PROFILE: &str = "native-v6";
-pub(crate) const LOCATED_MIME_TYPES: [&str; 2] = [
+pub(crate) const LOCATED_MIME_TYPES: [&str; 3] = [
+    "text/markdown",
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 ];
@@ -255,7 +258,103 @@ fn apply_privacy(
             redactor.redact(value)
         });
     }
+    if parsed.mime_type == "text/markdown" {
+        // Extract only from the redacted body. Frontmatter keys are always
+        // lowercased, so legacy frontmatter cannot supply the version marker.
+        parsed
+            .metadata
+            .insert("nexaInternalLinksVersion".into(), "1".into());
+        parsed.metadata.insert(
+            "nexa_internal_links".into(),
+            serde_json::to_string(&markdown_links(&parsed.chunks))?,
+        );
+    }
     Ok(())
+}
+
+/// Relative Markdown destinations and Wiki links are navigation hints, not
+/// evidence. Read each chunk body once without re-reading the original file.
+fn markdown_links(chunks: &[ParsedChunk]) -> Vec<String> {
+    static LINKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?x)
+            (?P<ticks>\x60+)
+            | \[\[(?P<wiki>[^\[\]\r\n]+)\]\]
+            | \[[^\[\]\r\n]*\]\(\s*
+              (?:<(?P<angle>[^>\r\n]+)>|(?P<inline>(?:[^\s()<>]|\([^()\r\n]*\))+))
+              (?:\s+["'][^"'\r\n]*["'])?\s*\)"#,
+        )
+        .expect("Markdown navigation links")
+    });
+    let mut fence = None;
+    let mut ticks = 0;
+    let mut links = Vec::new();
+    let mut seen = HashSet::new();
+    for chunk in chunks {
+        let body = chunk.content.get(chunk.overlap_start..).unwrap_or_default();
+        for line in body.lines() {
+            let text = line.trim_start_matches([' ', '\t', '>']);
+            let marker = text.as_bytes().first().copied().unwrap_or_default();
+            let width = text.bytes().take_while(|&b| b == marker).count();
+            if let Some((open, len)) = fence {
+                if open == marker && width >= len && text[width..].trim().is_empty() {
+                    fence = None;
+                }
+                continue;
+            }
+            if matches!(marker, b'\x60' | b'~') && width >= 3 {
+                fence = Some((marker, width));
+                ticks = 0;
+                continue;
+            }
+            if line.starts_with("    ") || line.starts_with('\t') {
+                continue;
+            }
+            for captures in LINKS.captures_iter(line) {
+                let start = captures.get(0).expect("whole match").start();
+                if line[..start].ends_with('\\') {
+                    continue;
+                }
+                if let Some(code) = captures.name("ticks") {
+                    if ticks == 0 {
+                        ticks = code.len();
+                    } else if code.len() == ticks {
+                        ticks = 0;
+                    }
+                    continue;
+                }
+                if ticks != 0 || line[..start].ends_with('!') {
+                    continue;
+                }
+                let destination = captures
+                    .name("wiki")
+                    .or_else(|| captures.name("angle"))
+                    .or_else(|| captures.name("inline"))
+                    .expect("link destination");
+                let value = destination
+                    .as_str()
+                    .split(['#', '?', '|'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim();
+                if value.is_empty()
+                    || value.starts_with(['/', '\\', '~'])
+                    || value.contains([':', '[', ']'])
+                    || value.chars().any(char::is_control)
+                {
+                    continue;
+                }
+                let target = value.replace('\\', "/");
+                if detect_mime_type(Path::new(&target)).starts_with("image/") {
+                    continue;
+                }
+                if seen.insert(target.clone()) {
+                    links.push(target);
+                }
+            }
+        }
+    }
+    links
 }
 
 fn validate_privacy_at_commit(
@@ -801,7 +900,7 @@ fn scan_source_inner(
         {
             flush_scan_documents(
                 db,
-                source_id,
+                &source,
                 &mut new_docs,
                 &mut update_docs,
                 &mut file_identities,
@@ -812,30 +911,42 @@ fn scan_source_inner(
     }
     flush_scan_documents(
         db,
-        source_id,
+        &source,
         &mut new_docs,
         &mut update_docs,
         &mut file_identities,
         &mut result,
     )?;
 
+    // Never interpret an unmounted or unreadable source as wholesale removal.
+    ensure_source_scope(&db.conn(), &source)?;
+    fs::read_dir(root)?;
     // Exclusion changes also apply to files already removed from the live index.
     let scope_paths = db.knowledge_scope_paths(source_id)?;
     for doc_path in &scope_paths {
         let existing_path = Path::new(doc_path);
+        // Reuse the scope check for files successfully classified in this
+        // scan. Check existence again in case one was removed during parsing.
+        let exists = existing_path.try_exists()?;
+        if exists && checked_paths.contains(existing_path) {
+            continue;
+        }
         let relative = relative_source_path(root, existing_path);
+        if exists && relative.is_none() {
+            // A transient access error is not evidence of a scope change.
+            fs::canonicalize(root)?;
+            fs::canonicalize(existing_path)?;
+        }
         let excluded = relative.as_ref().is_none_or(|relative| {
             (has_includes && !include_set.is_match(relative)) || exclude_set.is_match(relative)
         });
-        if excluded
-            || is_code_source_file(existing_path)
-            || (!checked_paths.contains(existing_path) && is_unhandled_binary_file(existing_path))
+        if excluded || is_code_source_file(existing_path) || is_unhandled_binary_file(existing_path)
         {
             info!(
                 "Purging unsupported document from knowledge source: {}",
                 doc_path
             );
-            match db.forget_document_in_source(source_id, doc_path) {
+            match db.forget_scanned_document(&source, doc_path) {
                 Ok(true) => result.files_purged += 1,
                 Ok(false) => {
                     debug!("Unsupported document already removed: {}", doc_path);
@@ -846,13 +957,18 @@ fn scan_source_inner(
                     result.errors.push(msg);
                 }
             }
-        } else if !existing_path.exists() {
+        } else if !exists {
+            if !root.is_dir() {
+                return Err(CoreError::InvalidInput(
+                    "Source became unavailable during scan".into(),
+                ));
+            }
             info!(
                 "Purging stale document (file removed from disk): {}",
                 doc_path
             );
             match db.delete_document_with_scan_privacy(
-                source_id,
+                &source,
                 doc_path,
                 privacy_cfg,
                 &stored_fingerprint,
@@ -920,7 +1036,7 @@ fn scan_source_inner(
         result.files_purged
     );
 
-    db.record_source_scan(&result)?;
+    db.record_source_scan(&source, &result)?;
     Ok(result)
 }
 
@@ -936,26 +1052,33 @@ fn scan_document_bytes(doc: &ParsedDocument) -> usize {
 
 fn flush_scan_documents(
     db: &Database,
-    source_id: &str,
+    source: &Source,
     new_docs: &mut Vec<ParsedDocument>,
     updates: &mut Vec<(String, ParsedDocument)>,
     file_identities: &mut Vec<ScanFileIdentity>,
     result: &mut IngestResult,
 ) -> Result<(), CoreError> {
-    if !new_docs.is_empty() {
-        let counts = commit_new_documents(db, source_id, new_docs)?;
-        result.files_added += counts.inserted;
-        result.files_updated += counts.updated;
-        result.files_skipped += counts.unchanged;
-        new_docs.clear();
+    if new_docs.is_empty() && updates.is_empty() && file_identities.is_empty() {
+        return Ok(());
     }
-    if !updates.is_empty() {
-        result.files_updated += batch_update_documents(db, updates)?;
-        updates.clear();
+    let source_id = &source.id;
+    let mut conn = db.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ensure_source_scope(&tx, source)?;
+    for parsed in new_docs.drain(..) {
+        match commit_new_document(&tx, source_id, &parsed)?.1 {
+            DocumentCommit::Inserted => result.files_added += 1,
+            DocumentCommit::Updated => result.files_updated += 1,
+            DocumentCommit::Unchanged => result.files_skipped += 1,
+        }
+    }
+    for (doc_id, parsed) in updates.drain(..) {
+        replace_document_revision(&tx, &doc_id, &parsed)?;
+        result.files_updated += 1;
     }
     if !file_identities.is_empty() {
         let records = serde_json::to_string(file_identities)?;
-        db.conn().execute(
+        tx.execute(
             "WITH revisions AS MATERIALIZED (
                 SELECT d.rowid AS id, d.content_hash || (j.value->>'identity') AS signature
                 FROM json_each(?1) AS j CROSS JOIN documents AS d
@@ -968,6 +1091,7 @@ fn flush_scan_documents(
         )?;
         file_identities.clear();
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -1200,18 +1324,25 @@ impl Database {
     ) -> Result<bool, CoreError> {
         let config = self.load_privacy_config()?;
         let fingerprint = privacy::config_fingerprint(&config)?;
-        self.delete_document_with_scan_privacy(source_id, path, &config, &fingerprint)
+        self.delete_document_with_scan_privacy(
+            &self.get_source(source_id)?,
+            path,
+            &config,
+            &fingerprint,
+        )
     }
 
     fn delete_document_with_scan_privacy(
         &self,
-        source_id: &str,
+        source: &Source,
         path: &str,
         config: &PrivacyConfig,
         stored_fingerprint: &str,
     ) -> Result<bool, CoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        ensure_source_scope(&tx, source)?;
+        let source_id = &source.id;
         if stored_fingerprint != privacy::config_fingerprint(&privacy::load_config_on(&tx)?)? {
             return Err(CoreError::Conflict(
                 "Privacy settings changed before removal; retry the source scan".into(),
@@ -1238,8 +1369,14 @@ impl Database {
         source_id: &str,
         path: &str,
     ) -> Result<bool, CoreError> {
+        self.forget_scanned_document(&self.get_source(source_id)?, path)
+    }
+
+    fn forget_scanned_document(&self, source: &Source, path: &str) -> Result<bool, CoreError> {
         let mut conn = self.conn();
         let transaction = conn.transaction()?;
+        ensure_source_scope(&transaction, source)?;
+        let source_id = &source.id;
         // Resolve identity before deleting: revisions may retain a different
         // path spelling, and deleted files may only have archive/research rows.
         let aliases = source_document_path_aliases(&transaction, source_id, path)?;
@@ -1394,13 +1531,26 @@ fn replace_document_revision(
     parsed: &ParsedDocument,
 ) -> Result<(), CoreError> {
     validate_privacy_at_commit(tx, parsed)?;
+    let metadata_json = parsed_metadata_json(parsed)?;
+    // A v5 Markdown document whose indexed bytes and locators still agree
+    // needs only its navigation metadata. Preserve citations and embeddings.
+    if parsed.mime_type == "text/markdown" && parsed.metadata.contains_key("nexaInternalLinksVersion")
+        && tx.execute(
+            "UPDATE documents SET metadata=?1 WHERE id=?2 AND mime_type='text/markdown'
+             AND content_hash=?3 AND json_extract(metadata,'$.parser_profile')=?4
+             AND json_extract(metadata,'$.parsed_hash')=json_extract(?1,'$.parsed_hash')
+             AND json_extract(metadata,'$.ingestion_fingerprint')=json_extract(?1,'$.ingestion_fingerprint')",
+            params![&metadata_json, doc_id, &parsed.content_hash, NATIVE_PARSER_PROFILE],
+        )? == 1
+    {
+        return Ok(());
+    }
 
     // Delete old chunks — FTS triggers fire automatically.
     tx.execute("DELETE FROM chunks WHERE document_id = ?1", params![doc_id])?;
     revoke_changed_redaction_history(tx, doc_id, parsed)?;
 
     // Update the document record.
-    let metadata_json = parsed_metadata_json(parsed)?;
     tx.execute(
         "UPDATE documents
          SET mime_type = ?1, file_size = ?2, modified_at = datetime('now'),
@@ -1794,7 +1944,7 @@ fn ingest_file(
     if (!source.include_globs.is_empty() && !includes.is_match(&relative))
         || build_glob_set(&excludes)?.is_match(&relative)
     {
-        db.forget_document_in_source(source_id, &path.to_string_lossy())?;
+        db.forget_scanned_document(&source, &path.to_string_lossy())?;
         return Err(CoreError::InvalidInput(
             "File is excluded by source or privacy rules".into(),
         ));
@@ -1806,7 +1956,7 @@ fn ingest_file(
             path.display()
         );
         let path_str = path.to_string_lossy();
-        let _ = db.forget_document_in_source(source_id, path_str.as_ref())?;
+        let _ = db.forget_scanned_document(&source, path_str.as_ref())?;
         return Ok(IngestFileResult::Unchanged);
     }
 
@@ -1869,7 +2019,7 @@ fn ingest_file(
             path.display()
         );
         db.clear_scan_error(source_id, &path_str)?;
-        db.forget_document_in_source(source_id, &path_str)?;
+        db.forget_scanned_document(&source, &path_str)?;
         return Ok(IngestFileResult::Unchanged);
     }
     let input = match ScanInput::read(path) {
@@ -1933,8 +2083,10 @@ fn ingest_file(
     // Clear any previous scan error on success.
     let _ = db.clear_scan_error(source_id, &path_str);
 
-    // Check if the document already exists.
-    match existing_document {
+    let mut conn = db.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ensure_source_scope(&tx, &source)?;
+    let outcome = match existing_document {
         Some(existing) => {
             if !force
                 && existing.content_hash == parsed.content_hash
@@ -1948,19 +2100,24 @@ fn ingest_file(
                         .unwrap_or_default()
             {
                 debug!("Single-file ingest: unchanged {}", parsed.file_path);
-                Ok(IngestFileResult::Unchanged)
+                IngestFileResult::Unchanged
             } else {
                 debug!("Single-file ingest: updating {}", parsed.file_path);
-                db.update_document(&existing.id, &parsed)?;
-                Ok(IngestFileResult::Updated)
+                replace_document_revision(&tx, &existing.id, &parsed)?;
+                IngestFileResult::Updated
             }
         }
         None => {
             debug!("Single-file ingest: adding {}", parsed.file_path);
-            db.insert_document(source_id, &parsed)?;
-            Ok(IngestFileResult::Added)
+            match commit_new_document(&tx, source_id, &parsed)?.1 {
+                DocumentCommit::Inserted => IngestFileResult::Added,
+                DocumentCommit::Updated => IngestFileResult::Updated,
+                DocumentCommit::Unchanged => IngestFileResult::Unchanged,
+            }
         }
-    }
+    };
+    tx.commit()?;
+    Ok(outcome)
 }
 
 /// Bounded path spellings shared by identity lookup and explicit revocation.
@@ -2043,9 +2200,11 @@ fn document_ids_for_aliases(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Match configured and canonical source roots, including after the leaf is
-/// removed. This is shared by ingestion identity and watcher event routing.
-pub fn relative_source_path(root: &Path, path: &Path) -> Option<String> {
+/// Compare already-indexed paths without performing filesystem I/O under
+/// the source update transaction. Canonicalize the root once before locking.
+pub(crate) struct SourceRoots([String; 2]);
+
+impl SourceRoots {
     fn normalized(path: &Path) -> String {
         let value = path.to_string_lossy().replace('\\', "/");
         if let Some(rest) = value.strip_prefix("//?/UNC/") {
@@ -2054,6 +2213,102 @@ pub fn relative_source_path(root: &Path, path: &Path) -> Option<String> {
             value.strip_prefix("//?/").unwrap_or(&value).to_string()
         }
     }
+    pub(crate) fn new(root: &Path) -> Self {
+        Self([
+            Self::normalized(root),
+            std::fs::canonicalize(root)
+                .ok()
+                .map(|value| Self::normalized(&value))
+                .unwrap_or_default(),
+        ])
+    }
+    fn relative(&self, path: &Path) -> Option<String> {
+        let path = Self::normalized(path);
+        for root in &self.0 {
+            if root.is_empty() {
+                continue;
+            }
+            let root = root.trim_end_matches('/');
+            let Some(prefix) = path.get(..root.len()) else {
+                continue;
+            };
+            if !(if cfg!(windows) {
+                prefix.eq_ignore_ascii_case(root)
+            } else {
+                prefix == root
+            }) {
+                continue;
+            }
+            let Some(relative) = path
+                .get(root.len()..)
+                .and_then(|value| value.strip_prefix('/'))
+            else {
+                continue;
+            };
+            if relative.split('/').any(|segment| segment == "..") {
+                continue;
+            }
+            return Some(relative.to_string());
+        }
+        None
+    }
+}
+
+/// Revoke only identities outside the newly approved root and globs. The
+/// document delete triggers archive chunks, so archive cleanup must run last.
+pub(crate) fn revoke_out_of_scope(
+    tx: &rusqlite::Transaction<'_>,
+    source_id: &str,
+    roots: &SourceRoots,
+    include: &GlobSet,
+    exclude: &GlobSet,
+) -> Result<(), CoreError> {
+    let mut statement = tx.prepare(
+        "SELECT path,id,1 FROM documents WHERE source_id=?1
+         UNION SELECT document_path,document_id,0 FROM evidence_snapshots WHERE source_id=?1
+         UNION SELECT path,document_id,0 FROM research_documents WHERE source_id=?1
+         UNION SELECT path,NULL,0 FROM scan_errors WHERE source_id=?1",
+    )?;
+    let mut rows = statement.query([source_id])?;
+    let mut current = Vec::<String>::new();
+    let mut history = HashSet::<String>::new();
+    let mut errors = Vec::<String>::new();
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        if roots.relative(Path::new(&path)).is_some_and(|relative| {
+            (include.is_empty() || include.is_match(&relative)) && !exclude.is_match(&relative)
+        }) {
+            continue;
+        }
+        if let Some(id) = row.get::<_, Option<String>>(1)? {
+            if row.get::<_, bool>(2)? {
+                current.push(id.clone());
+            }
+            history.insert(id);
+        } else {
+            errors.push(path);
+        }
+    }
+    if !current.is_empty() {
+        tx.execute(
+            "DELETE FROM documents WHERE source_id=?1 AND id IN (SELECT value FROM json_each(?2))",
+            params![source_id, serde_json::to_string(&current)?],
+        )?;
+    }
+    if !history.is_empty() {
+        let ids = serde_json::to_string(&history)?;
+        tx.execute("DELETE FROM evidence_snapshots WHERE source_id=?1 AND document_id IN (SELECT value FROM json_each(?2))", params![source_id, ids])?;
+        tx.execute("DELETE FROM research_documents WHERE source_id=?1 AND document_id IN (SELECT value FROM json_each(?2))", params![source_id, ids])?;
+    }
+    if !errors.is_empty() {
+        tx.execute("DELETE FROM scan_errors WHERE source_id=?1 AND path IN (SELECT value FROM json_each(?2))", params![source_id, serde_json::to_string(&errors)?])?;
+    }
+    Ok(())
+}
+
+/// Match configured and canonical source roots, including after the leaf is
+/// removed. This is shared by ingestion identity and watcher event routing.
+pub fn relative_source_path(root: &Path, path: &Path) -> Option<String> {
     if path.exists() {
         let canonical_root = std::fs::canonicalize(root).ok()?;
         let canonical_path = std::fs::canonicalize(path).ok()?;
@@ -2062,47 +2317,21 @@ pub fn relative_source_path(root: &Path, path: &Path) -> Option<String> {
             .ok()
             .map(|relative| relative.to_string_lossy().replace('\\', "/"));
     }
-    let roots = [
-        normalized(root),
-        std::fs::canonicalize(root)
-            .ok()
-            .map(|value| normalized(&value))
-            .unwrap_or_default(),
-    ];
-    let path = normalized(path);
-    for root in roots {
-        if root.is_empty() {
-            continue;
-        }
-        let root = root.trim_end_matches('/');
-        let Some(prefix) = path.get(..root.len()) else {
-            continue;
-        };
-        if !(if cfg!(windows) {
-            prefix.eq_ignore_ascii_case(root)
-        } else {
-            prefix == root
-        }) {
-            continue;
-        }
-        let Some(relative) = path
-            .get(root.len()..)
-            .and_then(|value| value.strip_prefix('/'))
-        else {
-            continue;
-        };
-        if relative.split('/').any(|segment| segment == "..") {
-            continue;
-        }
-        return Some(relative.to_string());
-    }
-    None
+    SourceRoots::new(root).relative(path)
 }
 
 /// Recursively walk a directory, collecting all file paths (sorted).
 fn walk_directory(root: &Path, excluded_subtrees: &GlobSet) -> Result<Vec<PathBuf>, CoreError> {
+    walk_subtree(root, root, excluded_subtrees)
+}
+
+fn walk_subtree(
+    root: &Path,
+    start: &Path,
+    excluded_subtrees: &GlobSet,
+) -> Result<Vec<PathBuf>, CoreError> {
     let mut files = Vec::new();
-    let mut directories = vec![root.to_path_buf()];
+    let mut directories = vec![start.to_path_buf()];
     while let Some(directory) = directories.pop() {
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
@@ -2124,6 +2353,134 @@ fn walk_directory(root: &Path, excluded_subtrees: &GlobSet) -> Result<Vec<PathBu
     }
     files.sort();
     Ok(files)
+}
+
+/// Resolve the final filesystem state after debounce. A move may be delivered
+/// as a pair, two independent events, or only a directory notification.
+/// Expand only the affected subtrees, using the source/path index for removals.
+pub fn watched_files<'a>(
+    db: &Database,
+    source_id: &str,
+    paths: impl Iterator<Item = &'a PathBuf>,
+) -> Result<Vec<PathBuf>, CoreError> {
+    let source = db.get_source(source_id)?;
+    if !source.watch_enabled {
+        return Ok(Vec::new());
+    }
+    let root = Path::new(&source.root_path);
+    fs::read_dir(root)?;
+    let privacy = db.load_privacy_config()?;
+    let excludes = source
+        .exclude_globs
+        .iter()
+        .chain(&privacy.exclude_patterns)
+        .filter(|glob| glob.ends_with("/**"))
+        .cloned()
+        .collect::<Vec<_>>();
+    let subtrees = build_glob_set(&excludes)?;
+    let mut files = std::collections::BTreeSet::new();
+    let mut expanded = HashSet::<PathBuf>::new();
+    let mut paths = paths.collect::<Vec<_>>();
+    paths.sort_unstable();
+    for path in paths {
+        if path.ancestors().any(|p| expanded.contains(p)) {
+            continue;
+        }
+        let Some(relative) = relative_source_path(root, path) else {
+            continue;
+        };
+        if relative.is_empty() {
+            continue;
+        }
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => {
+                files.insert(path.clone());
+                continue;
+            }
+            Ok(meta) if meta.is_dir() => {
+                if !subtrees.is_match(format!("{relative}/")) && path.starts_with(root) {
+                    match walk_subtree(root, path, &subtrees) {
+                        Ok(children) => files.extend(children),
+                        Err(error) => {
+                            warn!(
+                                "Could not inspect moved directory {}: {error}",
+                                path.display()
+                            );
+                            continue;
+                        }
+                    }
+                } else {
+                    continue;
+                }
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                warn!("Could not inspect watched path {}: {error}", path.display());
+                continue;
+            }
+        }
+        // A replacement directory may contain fewer children than the old
+        // one. Include its indexed descendants as well as its live files.
+        let conn = db.conn();
+        let aliases = source_document_path_aliases(&conn, source_id, &path.to_string_lossy())?;
+        let mut statement = conn.prepare_cached(
+            "SELECT path FROM documents WHERE source_id=?1 AND path=?2
+             UNION ALL SELECT path FROM documents WHERE source_id=?1 AND path>=?3 AND path<?4
+             UNION ALL SELECT path FROM scan_errors WHERE source_id=?1 AND path=?2
+             UNION ALL SELECT path FROM scan_errors WHERE source_id=?1 AND path>=?3 AND path<?4",
+        )?;
+        for alias in aliases {
+            // Use a binary prefix range; folder names can contain SQL wildcards.
+            let (separator, upper) = if cfg!(windows) && alias.contains('\\') {
+                ('\\', ']')
+            } else {
+                ('/', '0')
+            };
+            let rows = statement.query_map(
+                params![
+                    source_id,
+                    &alias,
+                    format!("{alias}{separator}"),
+                    format!("{alias}{upper}")
+                ],
+                |row| row.get::<_, String>(0),
+            )?;
+            for found in rows {
+                files.insert(PathBuf::from(found?));
+            }
+        }
+        expanded.insert(path.clone());
+    }
+    Ok(files.into_iter().collect())
+}
+
+/// A delayed removal must never delete an atomic save or purge a disconnected
+/// volume. None means that an existing live document was actually removed.
+pub fn reconcile_watched_file(
+    db: &Database,
+    source_id: &str,
+    path: &Path,
+) -> Result<Option<IngestFileResult>, CoreError> {
+    let source = db.get_source(source_id)?;
+    let root = Path::new(&source.root_path);
+    if !source.watch_enabled || relative_source_path(root, path).is_none() {
+        return Ok(Some(IngestFileResult::Unchanged));
+    }
+    if path.try_exists()? {
+        return ingest_single_file(db, source_id, path).map(Some);
+    }
+    fs::read_dir(root)?;
+    let config = db.load_privacy_config()?;
+    let path_str = path.to_string_lossy();
+    let removed = db.delete_document_with_scan_privacy(
+        &source,
+        &path_str,
+        &config,
+        &privacy::config_fingerprint(&config)?,
+    )?;
+    db.clear_scan_error(source_id, &path_str)?;
+    Ok((!removed).then_some(IngestFileResult::Unchanged))
 }
 
 // ---------------------------------------------------------------------------
@@ -2377,6 +2734,125 @@ mod tests {
     }
 
     #[test]
+    fn markdown_navigation_uses_only_indexable_links_and_preserves_v5_revisions() {
+        let db = test_db();
+        let folder = TempDir::new().unwrap();
+        let file = folder.path().join("links.md");
+        let source = create_test_source(&db, folder.path(), vec![], vec![]);
+        fs::write(
+            &file,
+            "---\nnexa_internal_links: forged.md\nparser_profile: bogus\n---\n\
+            [doc](../dir/a%20b.md#anchor) [[另一页|别名]] [duplicate](../dir/a%20b.md)\n\
+            [url](https://example.org) ![logo](logo.png) ![[picture.jpg]] [local](/private.md)\n\
+            \x60[code](inline.md)\x60\n~~~\n[[fenced]]\n~~~\n[secret](alice@example.com)",
+        )
+        .unwrap();
+        scan_source(&db, &source).unwrap();
+        let read = || {
+            db.conn().query_row("SELECT index_revision,json_extract(metadata,'$.nexa_internal_links'),json_extract(metadata,'$.nexaInternalLinksVersion') FROM documents WHERE source_id=?1", [&source], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?))).unwrap()
+        };
+        let before = read();
+        assert_eq!(before.1, r#"["../dir/a%20b.md","另一页"]"#);
+        assert_eq!(before.2, "1");
+        db.conn().execute("UPDATE documents SET metadata=json_remove(json_set(metadata,'$.parser_profile','native-v5'),'$.nexa_internal_links','$.nexaInternalLinksVersion')",[]).unwrap();
+        scan_source(&db, &source).unwrap();
+        assert_eq!(before, read());
+        assert_eq!(scan_source(&db, &source).unwrap().files_skipped, 1);
+    }
+
+    #[test]
+    fn source_edits_revoke_omitted_documents_and_reject_in_flight_scans() {
+        use crate::sources::UpdateSourceInput;
+        let db = test_db();
+        let folder = TempDir::new().unwrap();
+        let old = folder.path().join("secret.md");
+        let keep = folder.path().join("keep.md");
+        fs::write(&old, "needle first revision").unwrap();
+        fs::write(&keep, "public record").unwrap();
+        let id = create_test_source(&db, folder.path(), vec![], vec![]);
+        scan_source(&db, &id).unwrap();
+        let reference = source_reference(&db, &id);
+        fs::write(&old, "needle second revision").unwrap();
+        scan_source(&db, &id).unwrap();
+        let pending = folder.path().join("pending.md");
+        fs::write(&pending, "should not enter the index").unwrap();
+        let interrupted = scan_source_with_progress(&db, &id, |progress| {
+            if progress.current == 0 {
+                db.update_source(
+                    &id,
+                    UpdateSourceInput {
+                        root_path: None,
+                        include_globs: Some(vec!["keep.md".into()]),
+                        exclude_globs: None,
+                        watch_enabled: None,
+                    },
+                )
+                .unwrap();
+            }
+        });
+        assert!(matches!(interrupted, Err(CoreError::Conflict(_))));
+        assert!(crate::search::resolve_evidence_ref(&db, &reference).is_err());
+        assert_eq!(db.get_index_stats().unwrap().total_documents, 1);
+        assert!(db
+            .get_document_in_source(&id, &keep.to_string_lossy())
+            .unwrap()
+            .is_some());
+        assert!(db.source_index_health().unwrap()[0].last_scan.is_none());
+        let replacement = TempDir::new().unwrap();
+        db.update_source(
+            &id,
+            UpdateSourceInput {
+                root_path: Some(replacement.path().to_string_lossy().into()),
+                include_globs: None,
+                exclude_globs: None,
+                watch_enabled: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(db.get_index_stats().unwrap().total_documents, 0);
+        assert!(db.integrity_check().unwrap());
+    }
+
+    #[test]
+    fn watcher_reconciles_moved_subtrees_and_preserves_an_offline_source() {
+        let db = test_db();
+        let folder = TempDir::new().unwrap();
+        let root = folder.path().join("watched");
+        let original = root.join("draft_%");
+        let renamed = root.join("approved");
+        fs::create_dir_all(&original).unwrap();
+        fs::write(original.join("letter.md"), "letter").unwrap();
+        fs::write(root.join("draft_%other.md"), "unrelated").unwrap();
+        let id = db
+            .add_source(CreateSourceInput {
+                root_path: root.to_string_lossy().into(),
+                include_globs: vec![],
+                exclude_globs: vec![],
+                watch_enabled: true,
+            })
+            .unwrap()
+            .id;
+        scan_source(&db, &id).unwrap();
+        fs::rename(&original, &renamed).unwrap();
+        let moved = renamed.join("letter.md");
+        let events = [&original, &renamed, &moved];
+        let files = watched_files(&db, &id, events.into_iter()).unwrap();
+        assert_eq!(files.len(), 2);
+        for path in files {
+            reconcile_watched_file(&db, &id, &path).unwrap();
+        }
+        assert_eq!(db.get_index_stats().unwrap().total_documents, 2);
+        assert!(db
+            .get_document_in_source(&id, &moved.to_string_lossy())
+            .unwrap()
+            .is_some());
+        fs::rename(&root, folder.path().join("offline")).unwrap();
+        assert!(reconcile_watched_file(&db, &id, &moved).is_err());
+        assert!(scan_source(&db, &id).is_err());
+        assert_eq!(db.get_index_stats().unwrap().total_documents, 2);
+    }
+
+    #[test]
     fn scan_privacy_removal_revokes_alias_history_by_identity() {
         use crate::search::resolve_evidence_ref;
         let folder = TempDir::new().unwrap();
@@ -2405,14 +2881,15 @@ mod tests {
         db.conn().execute("UPDATE evidence_snapshots SET document_path='old-root/removed.md' WHERE document_id=?1", [original.document_id.to_string()]).unwrap();
         fs::remove_file(&file).unwrap();
         let strict = PrivacyConfig::default();
+        let scope = db.get_source(&source).unwrap();
         assert!(matches!(
-            db.delete_document_with_scan_privacy(&source, &canonical, &strict, "stale-policy"),
+            db.delete_document_with_scan_privacy(&scope, &canonical, &strict, "stale-policy"),
             Err(CoreError::Conflict(_))
         ));
         assert!(resolve_evidence_ref(&db, &current).is_ok());
         assert!(db
             .delete_document_with_scan_privacy(
-                &source,
+                &scope,
                 &canonical,
                 &strict,
                 &privacy::config_fingerprint(&disabled).unwrap()
@@ -2435,7 +2912,7 @@ mod tests {
         assert!(resolve_evidence_ref(&db, &archived).is_ok());
         assert!(!db
             .delete_document_with_scan_privacy(
-                &source,
+                &scope,
                 &canonical,
                 &strict,
                 &privacy::config_fingerprint(&disabled).unwrap()

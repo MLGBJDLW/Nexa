@@ -17,6 +17,15 @@ Pair with Desktop 0.18 or later to share saved cloud model connections and API
 keys in both directions. Phone settings can also add independent connections.
 Each device keeps its own selected model, tools, history and workspace.
 
+Tap the model beside the message box to change the next turn. Tap **Default
+Model** to restore the device's default connection and reasoning settings. In
+**This phone**, **Set as Default** also saves the selection for new phone chats.
+The default model picker in phone settings makes the same local choice without
+editing the shared connection. Use **Edit** to change the shared profile.
+
+In **Web search**, select a saved DeepSeek account once to prioritize Search
+& Fetch in Nexa Router. The linked account is marked after saving.
+
 After a reply, tap the composer once to enter the next message, including text
 composed with a phonetic keyboard. Opening a new conversation from the header
 or drawer also puts the keyboard in the new draft. Undo stays within that draft.

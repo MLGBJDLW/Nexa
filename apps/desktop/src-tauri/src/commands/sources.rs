@@ -134,15 +134,17 @@ pub async fn list_source_tree_cmd(
     relative_path: Option<String>,
     depth: Option<usize>,
     limit: Option<usize>,
+    offset: Option<usize>,
 ) -> Result<SourceTree, String> {
     let db = state.db_executor.read_handle();
     tokio::task::spawn_blocking(move || {
-        nexa_core::source_tree::list_source_tree(
+        nexa_core::source_tree::list_source_tree_page(
             &db,
             &source_id,
             relative_path.as_deref(),
             depth,
             limit,
+            offset.unwrap_or_default(),
         )
         .map_err(|e| e.to_string())
     })
@@ -151,78 +153,52 @@ pub async fn list_source_tree_cmd(
 }
 
 #[tauri::command]
-pub fn update_source(
-    state: tauri::State<'_, AppState>,
-    watcher_state: tauri::State<'_, WatcherState>,
+pub async fn update_source(
+    app: AppHandle,
     source_id: String,
     root_path: Option<String>,
     include_globs: Option<Vec<String>>,
     exclude_globs: Option<Vec<String>>,
     watch_enabled: Option<bool>,
 ) -> Result<Source, String> {
-    let previous = state.db.get_source(&source_id).map_err(|e| e.to_string())?;
-    let input = UpdateSourceInput {
-        root_path,
-        include_globs,
-        exclude_globs,
-        watch_enabled,
-    };
-    let updated = state
-        .db
-        .update_source(&source_id, input)
-        .map_err(|e| e.to_string())?;
-    watcher_state.revision.fetch_add(1, Ordering::AcqRel);
-
-    let root_changed = previous.root_path != updated.root_path;
-    let watch_changed = previous.watch_enabled != updated.watch_enabled;
-    if root_changed || watch_changed {
-        let was_watched = {
-            let mut watched = watcher_state.watched.lock().map_err(|e| e.to_string())?;
-            watched.remove(&source_id).is_some()
+    tokio::task::spawn_blocking(move || {
+        let input = UpdateSourceInput {
+            root_path,
+            include_globs,
+            exclude_globs,
+            watch_enabled,
         };
-        if was_watched {
-            let mut watcher = watcher_state.watcher.lock().map_err(|e| e.to_string())?;
-            let _ = watcher.unwatch(std::path::Path::new(&previous.root_path));
+        let updated = app
+            .state::<AppState>()
+            .db
+            .update_source(&source_id, input)
+            .map_err(|e| e.to_string())?;
+        // Watch availability is reported separately from the durable settings.
+        // A failed watch can be retried without repeating a committed scope edit.
+        if let Err(error) = sync_source_watch(&app, &source_id) {
+            warn!("Could not synchronize source watch {source_id}: {error}");
         }
-        if updated.watch_enabled {
-            {
-                let mut watcher = watcher_state.watcher.lock().map_err(|e| e.to_string())?;
-                watcher
-                    .watch(std::path::Path::new(&updated.root_path))
-                    .map_err(|e| e.to_string())?;
-            }
-            let mut watched = watcher_state.watched.lock().map_err(|e| e.to_string())?;
-            watched.insert(source_id.clone(), updated.root_path.clone());
-        }
-    }
-
-    Ok(updated)
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn delete_source(
-    app_handle: AppHandle,
-    state: tauri::State<'_, AppState>,
-    watcher_state: tauri::State<'_, WatcherState>,
-    source_id: String,
-) -> Result<(), String> {
-    let previous = state.db.get_source(&source_id).map_err(|e| e.to_string())?;
-    state
-        .db
-        .delete_source(&source_id)
-        .map_err(|e| e.to_string())?;
-    emit_app_event(&app_handle, "knowledge:source-removed", &source_id);
-    watcher_state.revision.fetch_add(1, Ordering::AcqRel);
-
-    let was_watched = {
-        let mut watched = watcher_state.watched.lock().map_err(|e| e.to_string())?;
-        watched.remove(&source_id).is_some()
-    };
-    if was_watched {
-        let mut watcher = watcher_state.watcher.lock().map_err(|e| e.to_string())?;
-        let _ = watcher.unwatch(std::path::Path::new(&previous.root_path));
-    }
-    Ok(())
+pub async fn delete_source(app: AppHandle, source_id: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        app.state::<AppState>()
+            .db
+            .delete_source(&source_id)
+            .map_err(|e| e.to_string())?;
+        emit_app_event(&app, "knowledge:source-removed", &source_id);
+        if let Err(error) = sync_source_watch(&app, &source_id) {
+            warn!("Could not remove source watch {source_id}: {error}");
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ── Ingest Commands ─────────────────────────────────────────────────────

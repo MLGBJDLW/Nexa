@@ -1,6 +1,6 @@
 import { useWorkspaceStudio } from '../lib/useWorkspaceStudio';
 import { useActiveProject } from '../components/chat/ProjectSwitcher';
-import { lazy, Suspense, useState, useEffect, useCallback, type ReactNode } from 'react';
+import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { motion } from 'framer-motion';
 import {
@@ -41,6 +41,8 @@ import { CardSkeleton } from '../components/ui/Skeleton';
 import { EmptyState } from '../components/ui/EmptyState';
 import { formatUserError } from '../lib/userError';
 import { KnowledgeGraphView } from '../components/knowledge/KnowledgeGraphView';
+import { KnowledgeLookup } from '../components/knowledge/KnowledgeLookup';
+import { NexaSelect } from '../components/ui/overlay';
 
 /* ── Constants ─────────────────────────────────────────────────────── */
 
@@ -57,7 +59,7 @@ interface DreamArtifactDraft {
 
 const listContainer = {
   hidden: {},
-  show: { transition: { staggerChildren: 0.06 } },
+  show: { transition: { staggerChildren: 0.008 } },
 };
 
 const listItem = {
@@ -101,9 +103,16 @@ export function KnowledgePage() {
   // Compile state
   const [stats, setStats] = useState<CompileStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(true);
+  const [statsError, setStatsError] = useState('');
+  const statsRequest = useRef(0);
+  const [refresh, setRefresh] = useState(0);
   const [compilePending, setCompiling] = useState(false);
   const progress = useProgress();
   const compileJob = progress.knowledgeJobs.find((job) => job.kind === 'compile');
+  // Refresh once on completion, including scans and compiles started on other pages.
+  const indexRevision = progress.knowledgeJobs
+    .filter(job => job.status !== 'running' && job.kind !== 'research')
+    .map(job => job.id + '/' + job.revision).join(',') + '/' + refresh;
   const compiling = compilePending || compileJob?.status === 'running';
   const compileProgress = compileJob?.status === 'running' ? {
     current: compileJob.progress.current ?? 0, total: compileJob.progress.total ?? 0,
@@ -115,11 +124,20 @@ export function KnowledgePage() {
   // Health state
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
+  const [healthError, setHealthError] = useState('');
+  const [severity, setSeverity] = useState<Severity | ''>('');
+  const [visibleIssues, setVisibleIssues] = useState(40);
 
   // Dreaming / Insights state
   const [dreamRuns, setDreamRuns] = useState<api.DreamRun[]>([]);
   const [dreamArtifacts, setDreamArtifacts] = useState<api.DreamArtifact[]>([]);
   const [dreamLoading, setDreamLoading] = useState(false);
+  const [dreamRevision, setDreamRevision] = useState(0);
+  const [dreamError, setDreamError] = useState('');
+  const [pendingCount, setPendingCount] = useState(0);
+  const [artifactFilter, setArtifactFilter] = useState('');
+  const [artifactLimit, setArtifactLimit] = useState(50);
+  const dreamRequest = useRef(0);
   const [dreamStarting, setDreamStarting] = useState(false);
   const [artifactActionId, setArtifactActionId] = useState<string | null>(null);
   const [editingArtifactId, setEditingArtifactId] = useState<string | null>(null);
@@ -128,14 +146,16 @@ export function KnowledgePage() {
   /* ── Data fetchers ─────────────────────────────────────────────── */
 
   const loadStats = useCallback(async () => {
+    const request = ++statsRequest.current;
     setStatsLoading(true);
+    setStatsError('');
     try {
       const s = await api.getCompileStats();
-      setStats(s);
+      if (request === statsRequest.current) setStats(s);
     } catch (e) {
-      toast.error(formatUserError(t('knowledge.compileStats'), e));
+      if (request === statsRequest.current) setStatsError(formatUserError(t('knowledge.compileStats'), e));
     } finally {
-      setStatsLoading(false);
+      if (request === statsRequest.current) setStatsLoading(false);
     }
   }, [t]);
 
@@ -147,43 +167,53 @@ export function KnowledgePage() {
       setCompileResults(results);
       const partial = results.some((result) => result.summary.coverage && !result.summary.coverage.complete);
       toast.success(partial ? t('knowledge.compilePartial') : `${t('knowledge.compiledDocs')}: ${results.length}`);
-      await loadStats();
     } catch (e) {
       toast.error(formatUserError(t('knowledge.compilePending'), e));
     } finally {
       setCompiling(false);
       progressStore.update('compileProgress', null);
-      void loadStats();
     }
-  }, [loadStats, t]);
+  }, [t]);
 
   const handleHealthCheck = useCallback(async () => {
     setHealthLoading(true);
+    setHealthError('');
     try {
       const report = await api.runKnowledgeHealthCheck();
       setHealthReport(report);
+      setSeverity(''); setVisibleIssues(40);
     } catch (e) {
-      toast.error(formatUserError(t('knowledge.healthCheck'), e));
+      setHealthError(formatUserError(t('knowledge.healthCheck'), e));
     } finally {
       setHealthLoading(false);
     }
   }, [t]);
 
+  const showInsights = activeTab === 'insights';
   const loadDreaming = useCallback(async () => {
+    const request = ++dreamRequest.current;
     setDreamLoading(true);
+    setDreamError('');
     try {
-      const [runs, artifacts] = await Promise.all([
-        api.listDreamRuns(5),
-        api.listDreamArtifacts({ limit: 50 }),
+      // A recent history page may contain no pending items even when an older
+      // suggestion is waiting. Query the queue separately and lazily load history.
+      const [runs, pending, artifacts] = await Promise.all([
+        api.listDreamRuns(1),
+        api.listDreamArtifacts({ status: 'pending', limit: showInsights ? Math.max(51, artifactLimit) : 1 }),
+        showInsights && artifactFilter !== 'pending'
+          ? api.listDreamArtifacts({ status: artifactFilter || undefined, limit: artifactLimit }) : null,
       ]);
+      if (request !== dreamRequest.current) return;
       setDreamRuns(Array.isArray(runs) ? runs : []);
-      setDreamArtifacts(Array.isArray(artifacts) ? artifacts : []);
+      const queue = Array.isArray(pending) ? pending : [];
+      setPendingCount(queue.length);
+      setDreamArtifacts(showInsights ? (artifacts ?? queue).slice(0, artifactLimit) : []);
     } catch (e) {
-      toast.error(formatUserError(t('knowledge.dreamingLoad'), e));
+      if (request === dreamRequest.current) setDreamError(formatUserError(t('knowledge.dreamingLoad'), e));
     } finally {
-      setDreamLoading(false);
+      if (request === dreamRequest.current) setDreamLoading(false);
     }
-  }, [t]);
+  }, [t, showInsights, artifactFilter, artifactLimit]);
 
   const handleStartDream = useCallback(async () => {
     setDreamStarting(true);
@@ -193,13 +223,13 @@ export function KnowledgePage() {
         scopeJson: { surface: 'knowledge.insights' },
       });
       toast.success(t('knowledge.dreamingStarted'));
-      await loadDreaming();
+      setDreamRevision(current => current + 1);
     } catch (e) {
       toast.error(formatUserError(t('knowledge.dreamingStart'), e));
     } finally {
       setDreamStarting(false);
     }
-  }, [loadDreaming, t]);
+  }, [t]);
 
   const handleArtifactAction = useCallback(async (artifact: api.DreamArtifact, action: 'apply' | 'reject' | 'undo') => {
     setArtifactActionId(artifact.id);
@@ -214,13 +244,13 @@ export function KnowledgePage() {
         await api.undoDreamArtifact(artifact.id);
         toast.success(t('knowledge.dreamingUndone'));
       }
-      await loadDreaming();
+      setDreamRevision(current => current + 1);
     } catch (e) {
       toast.error(formatUserError(t(action === 'apply' ? 'knowledge.dreamingApply' : action === 'reject' ? 'knowledge.dreamingReject' : 'knowledge.dreamingUndo'), e));
     } finally {
       setArtifactActionId(null);
     }
-  }, [loadDreaming, t]);
+  }, [t]);
 
   const beginArtifactEdit = useCallback((artifact: api.DreamArtifact) => {
     setEditingArtifactId(artifact.id);
@@ -261,13 +291,13 @@ export function KnowledgePage() {
       });
       toast.success(t('knowledge.dreamingUpdated'));
       cancelArtifactEdit();
-      await loadDreaming();
+      setDreamRevision(current => current + 1);
     } catch (e) {
       toast.error(formatUserError(t('knowledge.dreamingEdit'), e));
     } finally {
       setArtifactActionId(null);
     }
-  }, [artifactDraft, cancelArtifactEdit, loadDreaming, t]);
+  }, [artifactDraft, cancelArtifactEdit, t]);
 
   const askAboutArtifact = useCallback((artifact: api.DreamArtifact) => {
     const payload = formatArtifactJson(artifact.payloadJson);
@@ -297,24 +327,26 @@ export function KnowledgePage() {
   /* ── Load data on tab change ───────────────────────────────────── */
 
   useEffect(() => {
-    if (activeTab === 'compile') loadStats();
-    if (activeTab === 'insights') loadDreaming();
-  }, [activeTab, loadDreaming, loadStats]);
+    if (activeTab === 'compile' && !compilePending) void loadStats();
+    return () => { statsRequest.current++; };
+  }, [activeTab, compilePending, indexRevision, loadStats]);
 
   useEffect(() => {
     void loadDreaming();
-  }, [loadDreaming]);
+    return () => { dreamRequest.current++; };
+  }, [loadDreaming, dreamRevision]);
 
   /* ── Grouped health issues ─────────────────────────────────────── */
 
-  const allIssues: HealthIssue[] = healthReport
+  const allIssues: HealthIssue[] = useMemo(() => healthReport
     ? [
         ...(healthReport.staleDocuments ?? []),
         ...(healthReport.orphanDocuments ?? []),
         ...(healthReport.lowCoverageEntities ?? []),
         ...(healthReport.duplicateCandidates ?? []),
       ]
-    : [];
+    : [], [healthReport]);
+  const filteredIssues = useMemo(() => severity ? allIssues.filter(issue => issue.severity === severity) : allIssues, [allIssues, severity]);
 
   /* ── Tab buttons ───────────────────────────────────────────────── */
 
@@ -329,7 +361,7 @@ export function KnowledgePage() {
   /* ── Progress percentage ───────────────────────────────────────── */
 
   const progressPct = stats && stats.totalDocs > 0
-    ? Math.round((stats.compiledDocs / stats.totalDocs) * 100)
+    ? Math.min(100, Math.round((stats.compiledDocs / stats.totalDocs) * 100))
     : 0;
   const latestDreamRun = dreamRuns[0] ?? null;
   const latestArtifactCount = getNumericStat(latestDreamRun?.statsJson, 'artifactsCreated');
@@ -337,10 +369,10 @@ export function KnowledgePage() {
   const perKind = Array.isArray(breakdown) ? breakdown.filter(row => typeof row?.kind === 'string') : [];
   const learningStatus = getLearningStatus({
     compiling,
-    compileProgressActive: Boolean(compileProgress),
+    compileProgressActive: progress.knowledgeJobs.some(job => job.status === 'running' && job.kind !== 'research'),
     dreamStarting,
     latestDreamRun,
-    pendingArtifactCount: dreamArtifacts.filter((artifact) => artifact.status === 'pending').length,
+    pendingArtifactCount: pendingCount,
   });
 
   const artifactKindLabel = useCallback((kind: string) => {
@@ -364,37 +396,41 @@ export function KnowledgePage() {
       case 'rejected': return t('knowledge.dreamingStatus.rejected');
       case 'expired': return t('knowledge.dreamingStatus.expired');
       case 'undone': return t('knowledge.dreamingStatus.undone');
+      case 'running': return t('remote.runRunning');
+      case 'completed': return t('remote.runCompleted');
+      case 'cancelled': return t('remote.runCancelled');
+      case 'failed': return t('remote.runFailed');
       default: return status;
     }
   }, [t]);
-  const pendingArtifactCount = learningStatus.pendingArtifactCount;
+  const pendingArtifactCount = pendingCount > 50 ? '50+' : pendingCount;
 
   return (
-    <div className="flex h-full flex-col min-h-0">
+    <div className="flex h-full min-w-0 flex-col min-h-0">
       {/* Header */}
-      <div className="flex items-center justify-between px-6 py-4 border-b border-border shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-6 border-b border-border shrink-0">
         <div className="flex items-center gap-2.5">
           <Brain size={20} className="block shrink-0 text-accent" />
           <h2 className="text-base font-semibold text-text-primary">{t('knowledge.title')}</h2>
         </div>
         <button
           type="button"
-          onClick={() => setActiveTab('insights')}
+          onClick={() => setActiveTab(learningStatus.labelKey === 'knowledge.learningStatus.indexing' ? 'compile' : 'insights')}
           className="flex items-center gap-2 rounded-md border border-border bg-surface-1 px-3 py-1.5 text-xs text-text-secondary transition-colors hover:border-border-hover hover:bg-surface-2 hover:text-text-primary"
         >
-          <span className={`h-2 w-2 rounded-full ${learningStatus.dotClass}`} />
-          <span>{t(learningStatus.labelKey)}</span>
+          <span className={`h-2 w-2 rounded-full ${dreamError && !compiling ? 'bg-danger' : learningStatus.dotClass}`} />
+          <span>{t(dreamError && !compiling ? 'knowledge.learningStatus.error' : learningStatus.labelKey)}</span>
         </button>
       </div>
 
       {/* Tabs */}
-      <TabStrip className="flex flex-wrap gap-1 px-3 pt-3 shrink-0 sm:px-6" indicator="inset-0 rounded-md bg-accent-subtle">
+      <TabStrip className="flex gap-1 overflow-x-auto px-3 pt-3 shrink-0 sm:px-6" indicator="inset-0 rounded-md bg-accent-subtle">
         {tabs.map(({ key, label, icon: Icon }) => (
           <TabButton
             key={key}
             selected={activeTab === key}
             onClick={() => setActiveTab(key)}
-            className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-md
+            className={`flex shrink-0 items-center gap-1.5 px-3 py-2 text-sm rounded-md
               ${activeTab === key
                 ? 'text-accent-hover font-medium'
                 : 'text-text-secondary hover:bg-surface-2 hover:text-text-primary'
@@ -407,59 +443,61 @@ export function KnowledgePage() {
       </TabStrip>
 
       {/* Content */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
+      <div className={`flex-1 min-h-0 min-w-0 overflow-y-auto ${activeTab === 'map' ? 'p-3' : 'px-3 sm:px-6 py-4'}`}>
         <div key={activeTab} className="nexa-tab-panel h-full">
           {activeTab === 'collections' && <Suspense fallback={<CardSkeleton />}><CollectionsPage /></Suspense>}
           {activeTab === 'compile' && (
-            <div>
-              {statsLoading ? (
+            <div className="mx-auto max-w-5xl space-y-5">
+              <KnowledgeLookup revision={indexRevision}/>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-text-primary">{t('knowledge.compileStats')} · {t('knowledge.allSources')}</h3>
+                <Button variant="ghost" icon={<RefreshCw size={14}/>} loading={statsLoading}
+                  onClick={() => setRefresh(value => value + 1)}>{t('knowledge.refreshGraph')}</Button>
+              </div>
+              {statsError && <LoadFailure message={statsError} retry={loadStats}/>}
+              {statsLoading && !stats ? (
                 <div className="space-y-3">
                   <CardSkeleton />
                   <CardSkeleton />
                 </div>
               ) : stats ? (
-                <div className="space-y-5">
+                <div className="space-y-4">
                   {/* Stats cards */}
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-surface-1 p-4 sm:grid-cols-4">
                     <StatCard label={t('knowledge.totalDocs')} value={stats.totalDocs} />
                     <StatCard label={t('knowledge.compiledDocs')} value={stats.compiledDocs} />
                     <StatCard label={t('knowledge.totalEntities')} value={stats.totalEntities} />
                     <StatCard label={t('knowledge.totalLinks')} value={stats.totalLinks} />
                   </div>
 
-                  {/* Progress bar */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs text-text-secondary">
-                      <span>{stats.compiledDocs} / {stats.totalDocs}</span>
-                      <span>{progressPct}%</span>
+                  <div className="flex flex-wrap items-center gap-4">
+                  <div className="min-w-0 flex-[1_1_15rem] space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs text-text-secondary">
+                      <span>{t('knowledge.compiledDocs')} · {stats.compiledDocs} / {stats.totalDocs}</span>
+                      <span className="tabular-nums">{progressPct}%</span>
                     </div>
-                    <div className="h-2 rounded-full bg-surface-3 overflow-hidden">
-                      <motion.div
-                        className="h-full rounded-full bg-accent"
-                        initial={{ width: 0 }}
-                        animate={{ width: `${progressPct}%` }}
-                        transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-                      />
+                    <div role="progressbar" aria-label={t('knowledge.compiledDocs')} aria-valuenow={progressPct}
+                      className="h-1.5 rounded-full bg-surface-3 overflow-hidden">
+                      <div className="h-full rounded-full bg-accent transition-[width] motion-reduce:transition-none" style={{width: progressPct + '%'}}/>
                     </div>
                   </div>
-
-                  {/* Compile button */}
                   <Button
                     variant="primary"
                     size="md"
                     loading={compiling}
                     icon={<RefreshCw size={15} />}
                     onClick={handleCompile}
-                    disabled={compiling || stats.compiledDocs >= stats.totalDocs}
+                    disabled={compiling || statsLoading || !!statsError || stats.compiledDocs >= stats.totalDocs}
                   >
                     {compiling ? t('knowledge.compiling') : t('knowledge.compilePending')}
                   </Button>
+                  </div>
 
                   {/* Compile progress detail */}
                   {compiling && compileProgress && compileProgress.total > 0 && (
                     <div className="p-3 rounded-lg bg-surface-2 border border-border space-y-2">
-                      <div className="flex items-center justify-between text-xs text-text-secondary">
-                        <span className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center justify-between text-xs text-text-secondary">
+                        <span className="flex flex-wrap items-center gap-1.5">
                           {compileProgress.phase === 'error' ? (
                             <AlertTriangle size={12} className="block shrink-0 text-danger" />
                           ) : compileProgress.phase === 'timeout' ? (
@@ -499,7 +537,7 @@ export function KnowledgePage() {
                     </div>
                   )}
 
-                  <p className="text-xs text-text-tertiary">{t('knowledge.compileBudget')}</p>
+                  {stats.compiledDocs < stats.totalDocs && <p className="text-xs text-text-tertiary">{t('knowledge.compileBudget')}</p>}
                   {compileJob && (compileJob.status === 'failed' || compileJob.status === 'interrupted') && <div role="alert" className="rounded-lg border border-warning/30 p-3 text-xs text-warning">{compileJob.error === 'runtime_interrupted' ? t('sources.jobInterrupted') : compileJob.error} <button disabled={compiling} onClick={() => void handleCompile()}>{t('common.retry')}</button></div>}
                   {/* Recent compile results */}
                   {compileResults.length > 0 && (
@@ -513,15 +551,17 @@ export function KnowledgePage() {
                         <motion.div
                           key={r.documentId}
                           variants={listItem}
-                          className="flex items-center justify-between p-3 rounded-lg border border-border bg-surface-1"
+                          className="space-y-2 p-3 rounded-lg border border-border bg-surface-1"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             {r.summary.coverage && !r.summary.coverage.complete ? <AlertTriangle size={14} className="block shrink-0 text-warning" /> : <CheckCircle2 size={14} className="block shrink-0 text-success" />}
-                            <span className="text-sm text-text-primary truncate">
-                              {t('knowledge.documents')} {r.documentId.slice(0, 8)}
+                            <span className="text-sm text-text-primary break-words min-w-0">
+                              {r.summary.summary || t('knowledge.documents') + ' ' + r.documentId.slice(0, 8)}
                             </span>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {[...new Set(r.summary.tags)].map(tag => <button type="button" key={tag} className="break-all text-xs text-accent hover:underline"
+                              onClick={() => navigate('/', { state: { query:tag, sourceIds:[] } })}>#{tag}</button>)}
                             {r.summary.coverage && <Badge variant={r.summary.coverage.complete ? 'success' : 'warning'}>{t('knowledge.sectionCoverage', { current: r.summary.coverage.completedSections, total: r.summary.coverage.totalSections })}</Badge>}
                             <Badge variant="info">{r.entitiesFound} {t('knowledge.totalEntities')}</Badge>
                             <Badge variant="default">{r.linksCreated} {t('knowledge.totalLinks')}</Badge>
@@ -536,23 +576,26 @@ export function KnowledgePage() {
           )}
 
           {activeTab === 'map' && (
-            <div className="min-h-0">
-              <KnowledgeGraphView onOpenInsights={() => setActiveTab('insights')} />
+            <div className="h-full min-h-0">
+              <KnowledgeGraphView revision={indexRevision} onOpenInsights={() => setActiveTab('insights')} />
             </div>
           )}
 
           {activeTab === 'insights' && (
             <div className="space-y-4">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-2">
-                  <Badge variant="accent" icon={<Sparkles size={11} />}>
-                    {t('knowledge.dreamingReviewQueue')}
-                  </Badge>
-                  {latestDreamRun && (
-                    <Badge variant={runStatusVariant(latestDreamRun.status)}>
-                      {latestDreamRun.status}
-                    </Badge>
-                  )}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <NexaSelect aria-label={t('knowledge.dreamingReviewQueue')} value={artifactFilter}
+                    disabled={dreamStarting || artifactActionId !== null || !!editingArtifactId}
+                    className="h-9 min-w-0 rounded-md border border-border bg-surface-1 px-3 text-xs"
+                    onChange={event => { setArtifactFilter(event.target.value); setArtifactLimit(50); }}>
+                    <option value="">{t('knowledge.entityFilter.all')}</option>
+                    {['pending','applied','rejected','undone','expired'].map(status =>
+                      <option key={status} value={status}>{artifactStatusLabel(status)}</option>)}
+                  </NexaSelect>
+                  <Button variant="ghost" icon={<RefreshCw size={14}/>} loading={dreamLoading}
+                    disabled={dreamStarting || artifactActionId !== null || !!editingArtifactId}
+                    onClick={() => void loadDreaming()}>{t('knowledge.refreshGraph')}</Button>
                 </div>
                 <Button
                   variant="secondary"
@@ -560,17 +603,18 @@ export function KnowledgePage() {
                   loading={dreamStarting}
                   icon={<Lightbulb size={15} />}
                   onClick={handleStartDream}
-                  disabled={dreamStarting}
+                  disabled={dreamStarting || dreamLoading || latestDreamRun?.status === 'running' || !!editingArtifactId || artifactActionId !== null}
                 >
                   {dreamStarting ? t('knowledge.dreamingRunning') : t('knowledge.dreamingStart')}
                 </Button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {dreamError && <LoadFailure message={dreamError} retry={loadDreaming}/>}
+              <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-surface-1 p-4 sm:grid-cols-3">
                 <StatCard label={t('knowledge.dreamingPending')} value={pendingArtifactCount} />
                 <StatCard
                   label={t('knowledge.dreamingLatestRun')}
-                  value={latestDreamRun ? artifactStatusLabel(latestDreamRun.status) : '—'}
+                  value={latestDreamRun ? <Badge variant={runStatusVariant(latestDreamRun.status)}>{artifactStatusLabel(latestDreamRun.status)}</Badge> : '—'}
                 />
                 <StatCard label={t('knowledge.dreamingArtifacts')} value={latestArtifactCount} />
               </div>
@@ -602,11 +646,11 @@ export function KnowledgePage() {
                   <CardSkeleton />
                   <CardSkeleton />
                 </div>
-              ) : dreamArtifacts.length === 0 ? (
+              ) : dreamError ? null : dreamArtifacts.length === 0 ? (
                 <EmptyState
                   icon={<Sparkles size={32} />}
-                  title={t('knowledge.dreamingEmptyTitle')}
-                  description={t('knowledge.dreamingEmptyDescription')}
+                  title={t(artifactFilter ? 'search.noResults' : 'knowledge.dreamingEmptyTitle')}
+                  description={artifactFilter ? artifactStatusLabel(artifactFilter) : t('knowledge.dreamingEmptyDescription')}
                 />
               ) : (
                 <motion.div
@@ -692,8 +736,8 @@ export function KnowledgePage() {
                         </div>
                       ) : (
                         <>
-                          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                            <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 flex-[1_1_20rem] space-y-1 [overflow-wrap:anywhere]">
                               <div className="flex flex-wrap items-center gap-2">
                                 <Badge variant={artifactKindVariant(artifact.kind)}>
                                   {artifactKindLabel(artifact.kind)}
@@ -708,7 +752,7 @@ export function KnowledgePage() {
                               <h3 className="text-sm font-medium text-text-primary">{artifact.title}</h3>
                               <p className="text-xs text-text-secondary leading-relaxed">{artifact.summary}</p>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex flex-wrap items-center gap-2">
                               {artifact.status === 'pending' && (
                                 <>
                                   <Button
@@ -717,7 +761,7 @@ export function KnowledgePage() {
                                     loading={artifactActionId === artifact.id}
                                     icon={<Check size={13} />}
                                     onClick={() => handleArtifactAction(artifact, 'apply')}
-                                    disabled={artifactActionId !== null}
+                                    disabled={artifactActionId !== null || !!editingArtifactId || dreamStarting}
                                   >
                                     {t('knowledge.dreamingApply')}
                                   </Button>
@@ -725,7 +769,7 @@ export function KnowledgePage() {
                                     variant="ghost"
                                     size="sm"
                                     onClick={() => beginArtifactEdit(artifact)}
-                                    disabled={artifactActionId !== null}
+                                    disabled={artifactActionId !== null || !!editingArtifactId || dreamStarting}
                                   >
                                     {t('knowledge.dreamingEdit')}
                                   </Button>
@@ -734,7 +778,7 @@ export function KnowledgePage() {
                                     size="sm"
                                     icon={<MessageSquare size={13} />}
                                     onClick={() => askAboutArtifact(artifact)}
-                                    disabled={artifactActionId !== null}
+                                    disabled={artifactActionId !== null || !!editingArtifactId || dreamStarting}
                                   >
                                     {t('knowledge.dreamingAsk')}
                                   </Button>
@@ -743,7 +787,7 @@ export function KnowledgePage() {
                                     size="sm"
                                     icon={<X size={13} />}
                                     onClick={() => handleArtifactAction(artifact, 'reject')}
-                                    disabled={artifactActionId !== null}
+                                    disabled={artifactActionId !== null || !!editingArtifactId || dreamStarting}
                                   >
                                     {t('knowledge.dreamingReject')}
                                   </Button>
@@ -756,7 +800,7 @@ export function KnowledgePage() {
                                   loading={artifactActionId === artifact.id}
                                   icon={<RotateCcw size={13} />}
                                   onClick={() => handleArtifactAction(artifact, 'undo')}
-                                  disabled={artifactActionId !== null}
+                                  disabled={artifactActionId !== null || !!editingArtifactId || dreamStarting}
                                 >
                                   {t('knowledge.dreamingUndo')}
                                 </Button>
@@ -780,12 +824,19 @@ export function KnowledgePage() {
                   ))}
                 </motion.div>
               )}
+              {!dreamLoading && !dreamError && dreamArtifacts.length === artifactLimit && artifactLimit < 200 &&
+                <Button variant="secondary" disabled={!!editingArtifactId || !!artifactActionId || dreamStarting}
+                  onClick={() => setArtifactLimit(current => current + 50)}>{t('taskCenter.loadMore')}</Button>}
             </div>
           )}
 
           {activeTab === 'health' && (
             <div className="space-y-4">
-              {/* Run check button */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-[1_1_16rem] space-y-1">
+                <p className="text-sm text-text-secondary">{t('knowledge.qualityHint')}</p>
+                {healthReport && <p className="text-xs text-text-tertiary">{t('update.lastChecked', {time:new Date(healthReport.checkedAt).toLocaleString()})}</p>}
+              </div>
               <Button
                 variant="secondary"
                 size="md"
@@ -796,18 +847,29 @@ export function KnowledgePage() {
               >
                 {healthLoading ? t('knowledge.checking') : t('knowledge.runCheck')}
               </Button>
-
+              </div>
+              {healthError && <LoadFailure message={healthError} retry={handleHealthCheck}/>}
+              {healthReport && !healthError && !healthLoading && !!allIssues.length && <div className="flex flex-wrap gap-2">
+                {(['', 'critical','warning','info'] as const).map(level => {
+                  const count = level ? allIssues.filter(issue => issue.severity === level).length : allIssues.length;
+                  return count > 0 && <button type="button" key={level} aria-pressed={severity === level}
+                    className="rounded-md px-3 py-2 text-xs text-text-secondary hover:bg-surface-2 aria-pressed:bg-accent-subtle aria-pressed:text-accent"
+                    onClick={() => { setSeverity(level); setVisibleIssues(40); }}>
+                    {level ? t(`knowledge.${level}`) : t('knowledge.entityFilter.all')} · {count}
+                  </button>;
+                })}
+              </div>}
               {healthLoading ? (
                 <div className="space-y-3">
                   <CardSkeleton />
                   <CardSkeleton />
                 </div>
-              ) : healthReport ? (
+              ) : healthReport && !healthError ? (
                 allIssues.length === 0 ? (
                   <EmptyState
                     icon={<CheckCircle2 size={32} />}
                     title={t('knowledge.noIssues')}
-                    description={t('knowledge.runCheck')}
+                    description=""
                   />
                 ) : (
                   <motion.div
@@ -816,13 +878,13 @@ export function KnowledgePage() {
                     animate="show"
                     className="space-y-2"
                   >
-                    {allIssues.map((issue) => (
+                    {filteredIssues.slice(0,visibleIssues).map((issue) => (
                       <motion.div
                         key={issue.id}
                         variants={listItem}
-                        className="p-3 rounded-lg border border-border bg-surface-1 space-y-1.5"
+                        className="p-3 rounded-lg border border-border bg-surface-1 space-y-1.5 [overflow-wrap:anywhere]"
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {checkTypeIcon(issue.checkType)}
                           <Badge variant={severityVariant(issue.severity)}>
                             {t(`knowledge.${issue.severity}`)}
@@ -840,6 +902,7 @@ export function KnowledgePage() {
                         )}
                       </motion.div>
                     ))}
+                    {filteredIssues.length > visibleIssues && <Button variant="secondary" onClick={() => setVisibleIssues(current => current + 40)}>{t('taskCenter.loadMore')}</Button>}
                   </motion.div>
                 )
               ) : null}
@@ -853,11 +916,20 @@ export function KnowledgePage() {
 
 /* ── Stat Card ─────────────────────────────────────────────────────── */
 
+function LoadFailure({ message, retry }: { message: string; retry: () => void }) {
+  const { t } = useTranslation();
+  return <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-warning/30 p-3 text-xs text-warning">
+    <AlertTriangle size={14}/><span className="min-w-0 flex-1 break-words">{message}</span>
+    <Button size="sm" variant="secondary" onClick={retry}>{t('common.retry')}</Button>
+  </div>;
+}
+
 function StatCard({ label, value }: { label: string; value: ReactNode }) {
+  const { locale } = useTranslation();
   return (
-    <div className="p-3 rounded-lg border border-border bg-surface-1">
-      <p className="text-xs text-text-tertiary mb-1">{label}</p>
-      <p className="text-lg font-semibold text-text-primary">{value}</p>
+    <div className="min-w-0">
+      <p className="text-xs text-text-secondary mb-1">{label}</p>
+      <p className="text-lg font-semibold tabular-nums text-text-primary break-words">{typeof value === 'number' ? value.toLocaleString(locale) : value}</p>
     </div>
   );
 }

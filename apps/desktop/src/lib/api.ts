@@ -361,11 +361,13 @@ export const listSourceTree = (
   relativePath?: string,
   depth?: number,
   limit?: number,
+  offset = 0,
 ) => invoke<SourceTree>('list_source_tree_cmd', {
   sourceId,
   relativePath: relativePath ?? null,
   depth: depth ?? null,
   limit: limit ?? null,
+  offset,
 });
 
 export const updateSource = (
@@ -2844,6 +2846,7 @@ export const getKnowledgeMap = (limit?: number) =>
 
 export const getKnowledgeGraph = (filters?: KnowledgeGraphFilters) =>
   invoke<KnowledgeGraph>('get_knowledge_graph_cmd', {
+    explore: filters?.explore,
     limit: filters?.limit ?? 80,
     sourceId: filters?.sourceId ?? null,
     pathPrefix: filters?.pathPrefix ?? null,

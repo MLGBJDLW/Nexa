@@ -29,7 +29,7 @@ import type { RemoteChatClient } from "./remoteClient";
 import { remoteButton, remoteField } from "./remoteUi";
 import { ConnectionModelPicker } from '../models/ConnectionModelPicker';
 import type { TurnModelSelection } from '../models/modelChoices';
-import { readChatModelDraft, resolveChatModel, type ChatConnection as Connection, type ChatConversation as Conversation, type ChatModelRoute } from './remoteChatModel';
+import { modelDefaults, readChatModelDraft, resolveChatModel, sameModelChoice, type ChatConnection as Connection, type ChatConversation as Conversation, type ChatModelRoute } from './remoteChatModel';
 import { RemoteVoiceInput } from './RemoteVoiceInput';
 import { ComposerDuplexProvider, DuplexCallButton, DuplexMicrophone } from '../live/ChatDuplexControl';
 import type { LiveTransport } from '../live/liveTransport';
@@ -121,6 +121,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const [fleetOpen, setFleetOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
+  const [savingDefault, setSavingDefault] = useState(false);
+  const [defaultError, setDefaultError] = useState('');
   const [optionsOpen, setOptionsOpen] = useState(false);
   const optionsTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -177,27 +179,38 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const modelDraft = useMemo(() => readChatModelDraft(routeKey), [routeKey, modelRevision]);
   const { connectionId, modelSelection } = resolveChatModel(connections, conversationId, opened || chat?.agentConfigId ? chat : undefined, modelDraft);
   const selectedConnection = connections.find(item => item.id === connectionId);
+  const defaultConnection = connections.find(item => item.isDefault) ?? connections[0];
+  const usingDefault = !!defaultConnection && defaultConnection.id === connectionId &&
+    (!modelSelection || sameModelChoice(modelSelection, modelDefaults(defaultConnection)));
   useEffect(() => {
     if (!modelDraft || !chat?.modelSelection || chat.agentConfigId !== modelDraft.connectionId || !connectionId) return;
-    const choice = modelDraft.modelSelection;
-    const confirmed = choice ? choice.model === chat.modelSelection.model &&
-      choice.reasoningEffort === chat.modelSelection.reasoningEffort &&
-      (choice.serviceTier ?? null) === (chat.modelSelection.serviceTier ?? null) &&
-      choice.thinkingBudget === chat.modelSelection.thinkingBudget &&
-      (choice.reasoningEnabled == null || choice.reasoningEnabled === chat.modelSelection.reasoningEnabled)
-      : modelDraft.submitted && chat.model === connections.find(item => item.id === connectionId)?.model;
-    if (confirmed && JSON.stringify(readChatModelDraft(routeKey)) === JSON.stringify(modelDraft)) {
+    if (modelSelection && sameModelChoice(modelSelection, chat.modelSelection) &&
+        JSON.stringify(readChatModelDraft(routeKey)) === JSON.stringify(modelDraft)) {
       localStorage.removeItem(routeKey);
       setModelRevision(current => current + 1);
     }
-  }, [chat, connectionId, connections, modelDraft, routeKey]);
+  }, [chat, connectionId, modelSelection, modelDraft, routeKey]);
   function storeRoute(id: string, route: ChatModelRoute | null) {
     if (route) localStorage.setItem(modelDraftKey(id), JSON.stringify(route));
     else localStorage.removeItem(modelDraftKey(id));
     setModelRevision(current => current + 1);
   }
   function chooseRoute(id: string, selection: TurnModelSelection | null) {
-    storeRoute(conversationId, { connectionId: id, provider: connections.find(item => item.id === id)?.provider, modelSelection: selection });
+    const account = connections.find(item => item.id === id);
+    if (!account) return;
+    setDefaultError('');
+    // A blank chat follows the current device default until explicitly overridden.
+    storeRoute(conversationId, !conversationId && !selection && id === defaultConnection?.id ? null : {
+      connectionId: id, provider: account.provider, modelSelection: selection ?? modelDefaults(account),
+    });
+  }
+  async function makeDefault() {
+    if (!mobile?.setPhoneDefault || !selectedConnection || !modelSelection?.model.trim() || savingDefault) return;
+    setDefaultError(''); setSavingDefault(true);
+    try {
+      await mobile.setPhoneDefault(selectedConnection, modelSelection);
+    } catch (cause) { setDefaultError(nativeErrorDetail(cause)); }
+    finally { setSavingDefault(false); }
   }
   function rememberCreated(item: Conversation) {
     // Hosts predating conversation model metadata need the phone's route after reload.
@@ -551,17 +564,19 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   );
   useEffect(() => {
     let active = true;
-    const refresh = () => Promise.all([client.rpc<Connection[]>("connections.list"), list()])
-      .then(([items]) => {
-        if (active) {
-          setConnections(items);
-        }
-      })
-      .catch(errorText)
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    void refresh();
+    let revision = 0;
+    const refreshConnections = async () => {
+      const request = ++revision;
+      try {
+        const items = await client.rpc<Connection[]>('connections.list');
+        if (!active || request !== revision) return;
+        setConnections(items);
+        if (request > 1) setCatalogRevision(value => value + 1);
+      } catch (error) { if (active && request === revision) errorText(error); }
+    };
+    void Promise.all([refreshConnections(), list()]).catch(errorText).finally(() => {
+      if (active) setLoading(false);
+    });
     const unsubscribe = client.subscribe(event => {
       if (
         (event.event === 'live:duplex-preference-changed' || event.event === 'connections:changed' ||
@@ -570,7 +585,11 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       ) {
         window.dispatchEvent(new Event('nexa:duplex-preference-changed'));
       }
-      if (event.event === 'connections:changed') { setCatalogRevision(value=>value+1); void refresh(); }
+      if (event.event === 'connections:changed') {
+        if (event.payload?.defaultChanged && !selectedConversation.current &&
+            !draftRef.current.trim() && !attachmentsRef.current.length) storeRoute('', null);
+        void refreshConnections();
+      }
       if (event.event === 'conversations:changed') {
         listGeneration.current++; archiveGeneration.current++; setArchived([]); setArchivedCursor(null);
         if (event.payload?.ids?.includes(selectedConversation.current) && event.payload?.action !== 'restore') {
@@ -1115,9 +1134,6 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         attachments: encodedAttachments,
         ...request.settings,
       });
-      if (modelDraft && id === conversationId && !modelDraft.modelSelection && readChatModelDraft(routeKey)?.connectionId === connectionId) {
-        storeRoute(id, { ...modelDraft, submitted: true });
-      }
       if (pendingSend.current === request) pendingSend.current = null;
       if (selectedConversation.current === id) {
         setSelectedHit(null); followOutput.current = true;
@@ -1315,11 +1331,25 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     </select>
   </label>;
   const providerControls = <>
+      {defaultConnection && <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">
+        <button type="button" className="flex min-h-11 min-w-0 flex-1 flex-col justify-center text-left text-accent disabled:text-text-secondary"
+          disabled={sending || savingDefault || usingDefault} onClick={() => chooseRoute(defaultConnection.id, null)}>
+          <span>{t('settings.defaultModel')}</span>
+          <span className="w-full truncate">{defaultConnection.name} · {defaultConnection.model}</span>
+        </button>
+        {mobile?.setPhoneDefault && !usingDefault && selectedConnection && <button type="button"
+          className="min-h-11 rounded-xl bg-surface-1 px-3 text-accent"
+          disabled={sending || savingDefault || !modelSelection?.model.trim()} onClick={() => void makeDefault()}>
+          {savingDefault ? <Loader2 size={16} className="animate-spin"/> : t('settings.setDefault')}
+        </button>}
+      </div>}
+      {defaultError && <div className="mobile-error" role="alert"><NativeError detail={defaultError}/></div>}
       {connections.length > 0 && (mobile ? (
-        <NexaCombobox ariaLabel={t('remote.providerConnection')} className={remoteField} value={connectionId} disabled={sending}
+        <NexaCombobox ariaLabel={t('remote.providerConnection')} className={remoteField} value={connectionId} disabled={sending || savingDefault}
+          placeholder={t('remote.providerConnection')}
           onValueChange={id => chooseRoute(id, null)}
           options={connections.map(item => ({
-            value: item.id, label: item.name, description: item.model, badge: <ProviderIcon {...iconRoute(item)} size="sm"/>,
+            value: item.id, label: item.name, description: item.isDefault ? t('settings.providerDefaultSummary', { name: item.model }) : item.model, badge: <ProviderIcon {...iconRoute(item)} size="sm"/>,
           }))}
           searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')}/>
       ) : (
@@ -1332,8 +1362,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           </select>
         </div>
       ))}
-      {client.modelPickerAvailable !== false && <ConnectionModelPicker key={catalogRevision} connectionId={connectionId} externalAgent={selectedConnection?.externalAgent} {...(selectedConnection ? iconRoute(selectedConnection) : {})} defaultModel={selectedConnection?.model || ''}
-        value={modelSelection ?? selectedConnection?.defaultSelection ?? null} onChange={selection => chooseRoute(connectionId, selection)} load={client.models} label={t('remote.model')} disabled={sending || !connectionId} allowServiceTiers />}
+      {client.modelPickerAvailable !== false && <ConnectionModelPicker key={JSON.stringify([connectionId,catalogRevision])} connectionId={connectionId} externalAgent={selectedConnection?.externalAgent} {...(selectedConnection ? iconRoute(selectedConnection) : {})} defaultModel={selectedConnection?.model || ''}
+        value={modelSelection} onChange={selection => chooseRoute(connectionId, selection)} load={client.models} label={t(mobile ? 'settings.model' : 'remote.model')} disabled={sending || savingDefault || !connectionId} allowServiceTiers />}
     </>;
   const conversationControls = <>
       <div className="flex gap-2">
@@ -1722,7 +1752,10 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
             </button>
             <button type="button" className="mobile-model-chip" aria-haspopup="dialog" aria-expanded={modelOpen}
               title={modelSelection?.model || selectedConnection?.model || t('remote.model')}
-              onClick={() => client.modelPickerAvailable === false ? mobile.onConfigure() : setModelOpen(true)}>
+              onClick={() => {
+                if (client.modelPickerAvailable === false || (mobile.setPhoneDefault && !loading && !connections.length)) return mobile.onConfigure();
+                setDefaultError(''); setModelOpen(true);
+              }}>
               {selectedConnection && <ProviderIcon {...iconRoute(selectedConnection)} size="xs"/>}
               <span className="min-w-0 truncate">{modelSelection?.model || selectedConnection?.model || t('remote.model')}</span>
               <ChevronDown size={14}/>

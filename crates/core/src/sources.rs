@@ -9,6 +9,34 @@ use crate::db::Database;
 use crate::error::CoreError;
 use crate::models::Source;
 
+/// A scan may parse outside a DB transaction for minutes. Check the actual
+/// rules at commit time, not the seconds-resolution source timestamp.
+pub(crate) fn ensure_source_scope(
+    conn: &rusqlite::Connection,
+    source: &Source,
+) -> Result<(), CoreError> {
+    let current = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM sources WHERE id=?1 AND root_path=?2
+         AND json(include_globs)=json(?3) AND json(exclude_globs)=json(?4))",
+        )?
+        .query_row(
+            params![
+                &source.id,
+                &source.root_path,
+                serde_json::to_string(&source.include_globs)?,
+                serde_json::to_string(&source.exclude_globs)?
+            ],
+            |row| row.get::<_, bool>(0),
+        )?;
+    if !current {
+        return Err(CoreError::Conflict(
+            "Source scope changed during indexing. Scan the current source again.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Input for creating a new source.
 pub struct CreateSourceInput {
     pub root_path: String,
@@ -143,50 +171,67 @@ impl Database {
         // Ensure the source exists first.
         let existing = self.get_source(id)?;
 
-        let previous_root_path = existing.root_path.clone();
         let root_path = input
             .root_path
-            .unwrap_or_else(|| previous_root_path.clone());
-        let include_globs = input.include_globs.unwrap_or(existing.include_globs);
-        let exclude_globs = input.exclude_globs.unwrap_or(existing.exclude_globs);
+            .unwrap_or_else(|| existing.root_path.clone());
+        let include_globs = input
+            .include_globs
+            .unwrap_or_else(|| existing.include_globs.clone());
+        let exclude_globs = input
+            .exclude_globs
+            .unwrap_or_else(|| existing.exclude_globs.clone());
         let watch_enabled = input.watch_enabled.unwrap_or(existing.watch_enabled);
+        let scope_changed = root_path != existing.root_path
+            || include_globs != existing.include_globs
+            || exclude_globs != existing.exclude_globs;
 
         let path = Path::new(&root_path);
-        if !path.exists() {
+        // An offline directory must still be possible to stop watching.
+        if (scope_changed || watch_enabled) && !path.is_dir() {
             return Err(CoreError::InvalidInput(format!(
-                "Path does not exist: {}",
+                "Path is unavailable or not a directory: {}",
                 root_path
             )));
         }
-        if !path.is_dir() {
-            return Err(CoreError::InvalidInput(format!(
-                "Path is not a directory: {}",
-                root_path
-            )));
-        }
-        if root_path != previous_root_path && self.source_exists_for_path(&root_path)? {
+        if root_path != existing.root_path && self.source_exists_for_path(&root_path)? {
             return Err(CoreError::InvalidInput(format!(
                 "Source already registered for path: {}",
                 root_path
             )));
         }
 
-        validate_globs(&include_globs)?;
-        validate_globs(&exclude_globs)?;
-
         let include_json = serde_json::to_string(&include_globs)?;
         let exclude_json = serde_json::to_string(&exclude_globs)?;
-        let watch_int: i32 = if watch_enabled { 1 } else { 0 };
 
-        let conn = self.conn();
-        conn.execute(
+        let scope = if scope_changed {
+            std::fs::read_dir(path)?;
+            Some((
+                crate::ingest::SourceRoots::new(path),
+                crate::ingest::build_glob_set(&include_globs)?,
+                crate::ingest::build_glob_set(&exclude_globs)?,
+            ))
+        } else {
+            None
+        };
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure_source_scope(&tx, &existing)?;
+        tx.execute(
             "UPDATE sources
-             SET root_path = ?1, include_globs = ?2, exclude_globs = ?3, watch_enabled = ?4, updated_at = datetime('now')
+             SET root_path = ?1, include_globs = ?2, exclude_globs = ?3, watch_enabled = COALESCE(?4,watch_enabled), updated_at = datetime('now')
              WHERE id = ?5",
-            params![&root_path, &include_json, &exclude_json, watch_int, id],
+            params![&root_path, &include_json, &exclude_json, input.watch_enabled, id],
         )?;
 
+        if let Some((roots, includes, excludes)) = scope {
+            crate::ingest::revoke_out_of_scope(&tx, id, &roots, &includes, &excludes)?;
+            tx.execute("DELETE FROM source_index_state WHERE source_id=?1", [id])?;
+        }
+        tx.commit()?;
         drop(conn);
+        if scope_changed {
+            crate::vector_store::notify_sync();
+        }
         self.get_source(id)
     }
 

@@ -105,9 +105,14 @@ impl Database {
 
     pub(crate) fn record_source_scan(
         &self,
+        source: &crate::models::Source,
         result: &crate::ingest::IngestResult,
     ) -> Result<(), CoreError> {
-        self.conn().execute("INSERT INTO source_index_state(source_id,result_json) VALUES(?1,?2) ON CONFLICT(source_id) DO UPDATE SET result_json=excluded.result_json,scanned_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", rusqlite::params![result.source_id,serde_json::to_string(result)?])?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        crate::sources::ensure_source_scope(&tx, source)?;
+        tx.execute("INSERT INTO source_index_state(source_id,result_json) VALUES(?1,?2) ON CONFLICT(source_id) DO UPDATE SET result_json=excluded.result_json,scanned_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", rusqlite::params![result.source_id,serde_json::to_string(result)?])?;
+        tx.commit()?;
         Ok(())
     }
     /// Drop and recreate FTS5 content from the `chunks` table.

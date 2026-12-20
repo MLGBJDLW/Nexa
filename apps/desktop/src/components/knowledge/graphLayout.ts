@@ -17,17 +17,6 @@ export const VIEWBOX_HEIGHT = 620;
 const CENTER_X = VIEWBOX_WIDTH / 2;
 const CENTER_Y = VIEWBOX_HEIGHT / 2;
 
-export const ENTITY_CLUSTER_ANCHORS: Record<string, { x: number; y: number }> = {
-  person: { x: 255, y: 185 },
-  place: { x: 740, y: 190 },
-  organization: { x: 270, y: 450 },
-  event: { x: 735, y: 455 },
-  concept: { x: 505, y: 318 },
-  technology: { x: 510, y: 130 },
-  other: { x: 510, y: 515 },
-};
-
-
 export function buildDegreeMap(edges: KnowledgeGraphEdge[]) {
   const degree = new Map<string, number>();
   for (const edge of edges) {
@@ -71,7 +60,6 @@ export function computeLayout(
   const sorted = sortNodesByImportance(nodes, degree);
   const rankById = new Map(sorted.map((node, index) => [node.id, index]));
   const bucketCounts = new Map<string, number>();
-  const centerBias = graphMode === 'focus' ? 0.18 : 1;
   const focusAnchorId =
     graphMode === 'focus' && anchorNodeId && nodes.some((node) => node.id === anchorNodeId)
       ? anchorNodeId
@@ -90,10 +78,25 @@ export function computeLayout(
   const focusPrimaryRank = new Map(focusPrimaryNodes.map((node, index) => [node.id, index]));
   const focusSecondaryRank = new Map(focusSecondaryNodes.map((node, index) => [node.id, index]));
   const layoutTargets = new Map<string, { x: number; y: number }>();
+  // Place real types around the largest group. Atlas separates subtypes too.
+  const clusterKey = (node: KnowledgeGraphNode) => graphMode === 'atlas'
+    ? JSON.stringify([node.entityType, node.subtype ?? '']) : node.entityType;
+  const sizes = new Map<string, number>();
+  for (const node of sorted) {
+    const key = clusterKey(node);
+    sizes.set(key, (sizes.get(key) ?? 0) + 1);
+  }
+  const clusters = [...sizes.keys()].sort((a,b) => sizes.get(b)! - sizes.get(a)! || a.localeCompare(b));
+  const anchors = new Map(clusters.map((key, index) => {
+    const angle = ((index - 1) * 2 * Math.PI) / Math.min(9, Math.max(1, clusters.length - 1)) - Math.PI * 0.65 + Math.floor(index / 10) * 0.42;
+    const distance = index === 0 ? 0 : index <= 9 ? 1 : 0.62;
+    return [key, { x:CENTER_X + Math.cos(angle) * distance * 406, y:CENTER_Y + Math.sin(angle) * distance * 230 }];
+  }));
 
   const layout = sorted.map((node): PositionedNode => {
     const nodeDegree = degree.get(node.id) ?? 0;
-    const nodeRadius = Math.min(15, 5.5 + Math.sqrt(Math.max(1, node.mentionCount + nodeDegree * 2)) * 1.1);
+    const nodeRadius = Math.min(16, 5.5 + Math.sqrt(Math.max(1, node.mentionCount + nodeDegree * 2)) * 1.1)
+      * (nodes.length > 160 ? 0.64 : nodes.length > 76 ? 0.78 : 1);
     const baseNode = {
       ...node,
       radius: nodeRadius,
@@ -123,15 +126,15 @@ export function computeLayout(
       return { ...baseNode, x, y };
     }
 
-    const cluster = node.entityType in ENTITY_CLUSTER_ANCHORS ? node.entityType : 'other';
-    const anchor = ENTITY_CLUSTER_ANCHORS[cluster];
+    const cluster = clusterKey(node);
+    const anchor = anchors.get(cluster)!;
     const bucketIndex = bucketCounts.get(cluster) ?? 0;
     bucketCounts.set(cluster, bucketIndex + 1);
     const seed = hashNumber(node.id);
     const angle = ((seed % 3600) / 3600) * Math.PI * 2 + bucketIndex * 0.82;
     const spiral = 24 + Math.sqrt(bucketIndex + 1) * 34;
-    const anchorX = CENTER_X + (anchor.x - CENTER_X) * centerBias;
-    const anchorY = CENTER_Y + (anchor.y - CENTER_Y) * centerBias;
+    const anchorX = anchor.x;
+    const anchorY = anchor.y;
     const x = anchorX + Math.cos(angle) * spiral;
     const y = anchorY + Math.sin(angle) * spiral * 0.72;
     layoutTargets.set(node.id, { x: anchorX, y: anchorY });
@@ -152,7 +155,7 @@ export function computeLayout(
       return { sourceIndex, targetIndex, strength: Math.max(0.35, edge.strength) };
     })
     .filter((link): link is { sourceIndex: number; targetIndex: number; strength: number } => Boolean(link));
-  const iterations = graphMode === 'focus' ? 82 : 96;
+  const iterations = layout.length > 160 ? 54 : graphMode === 'focus' ? 82 : 96;
 
   for (let iteration = 0; iteration < iterations; iteration += 1) {
     for (let i = 0; i < layout.length; i += 1) {
@@ -161,7 +164,7 @@ export function computeLayout(
         const b = layout[j];
         const dx = b.x - a.x;
         const dy = b.y - a.y;
-        const distance = Math.hypot(dx, dy) || 1;
+        const distance = Math.sqrt(dx * dx + dy * dy) || 1;
         const minDistance = a.radius + b.radius + (graphMode === 'focus' ? 28 : 20);
         const nx = dx / distance;
         const ny = dy / distance;
@@ -189,7 +192,8 @@ export function computeLayout(
       const dy = target.y - source.y;
       const distance = Math.hypot(dx, dy) || 1;
       const desired = graphMode === 'focus' ? 148 : 172;
-      const pull = (distance - desired) * 0.008 * link.strength;
+      const weight = Math.max(1, Math.sqrt(Math.max(source.degree, target.degree) / 5));
+      const pull = (distance - desired) * 0.008 * link.strength / weight;
       const nx = dx / distance;
       const ny = dy / distance;
       source.x += nx * pull;
@@ -199,12 +203,7 @@ export function computeLayout(
     }
 
     for (const node of layout) {
-      const cluster = node.entityType in ENTITY_CLUSTER_ANCHORS ? node.entityType : 'other';
-      const anchor = ENTITY_CLUSTER_ANCHORS[cluster];
-      const target = layoutTargets.get(node.id) ?? {
-        x: CENTER_X + (anchor.x - CENTER_X) * centerBias,
-        y: CENTER_Y + (anchor.y - CENTER_Y) * centerBias,
-      };
+      const target = layoutTargets.get(node.id)!;
       const pull = graphMode === 'focus' ? 0.024 : graphMode === 'atlas' ? 0.009 : 0.014;
       node.x += (target.x - node.x) * pull;
       node.y += (target.y - node.y) * pull;
@@ -215,5 +214,73 @@ export function computeLayout(
     }
   }
 
+  // Links pull hubs together. Resolve any remaining collisions once the
+  // springs have settled, including between square file nodes.
+  for (let pass = 0; pass < 24; pass++) {
+    let moved = false;
+    for (let i = 0; i < layout.length; i++) {
+      const left = layout[i];
+      for (let j = i + 1; j < layout.length; j++) {
+        const right = layout[j];
+        const dx = right.x - left.x, dy = right.y - left.y;
+        const spacing = left.radius + right.radius + (layout.length > 240 ? 10 : 15);
+        if (dx * dx + dy * dy >= spacing * spacing) continue;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+        const shift = (spacing - distance) / 2;
+        const x = distance ? dx * shift / distance : shift;
+        const y = distance ? dy * shift / distance : 0;
+        left.x -= x; left.y -= y; right.x += x; right.y += y;
+        if (shift > 0.1) moved = true;
+      }
+      const margin = left.radius + 38;
+      left.x = Math.min(VIEWBOX_WIDTH - margin, Math.max(margin,left.x));
+      left.y = Math.min(VIEWBOX_HEIGHT - margin, Math.max(margin,left.y));
+    }
+    if (!moved) break;
+  }
   return layout.sort((a, b) => a.importance - b.importance);
+}
+
+type LabelBox = { x:number; y:number; width:number; height:number };
+
+/** Reserve space for nodes before placing labels. Prefer search hits and the
+ * selected neighborhood; never hide the inspected node behind another label. */
+export function placeLabels(nodes: PositionedNode[], focus: string | null, hovered: string | null,
+  emphasized: Set<string>, bounds: LabelBox) {
+  const labels = new Map<string, LabelBox & {text:string}>();
+  const occupied: LabelBox[] = nodes.map(node => ({
+    x: node.x - node.radius, y: node.y - node.radius, width: 2 * node.radius, height: 2 * node.radius,
+  }));
+  const priority = (node: PositionedNode) => node.id === hovered ? 0 : node.id === focus ? 1 : emphasized.has(node.id) ? 2 : 3;
+  const candidates = [...nodes].sort((a,b) => priority(a) - priority(b) || a.rank - b.rank);
+  for (const node of candidates) {
+    const important = priority(node) <= 1;
+    if (!important && nodes.length > 40 && labels.size >= Math.max(14, Math.floor(bounds.width * bounds.height / 17000))) break;
+    let width = 14;
+    let text = '';
+    for (const character of node.label) {
+      const advance = /[^\u0000-\u00ff]/.test(character) ? 12 : /[A-ZWM]/.test(character) ? 8.6 : 6.6;
+      if (width + advance > (important ? 198 : 144)) { text += '…'; width += 12; break; }
+      width += advance; text += character;
+    }
+    const height = 21;
+    const spacing = node.radius + 6;
+    const choices = [
+      [node.x - width / 2, node.y - height - spacing],
+      [node.x + spacing, node.y - height / 2],
+      [node.x - spacing - width, node.y - height / 2],
+      [node.x - width / 2, node.y + spacing],
+    ];
+    const position = choices.find(([x,y]) => x >= bounds.x && y >= bounds.y &&
+      x + width <= bounds.x + bounds.width && y + height <= bounds.y + bounds.height &&
+      !occupied.some(box => x + width + 2 > box.x && x < box.x + box.width + 2 &&
+        y + height + 2 > box.y && y < box.y + box.height + 2));
+    if (!position && !important) continue;
+    const [left, top] = position ?? choices[0];
+    const box = {x: Math.max(bounds.x, Math.min(left, bounds.x + bounds.width - width)),
+      y: Math.max(bounds.y, top), width, height, text};
+    labels.set(node.id, box);
+    occupied.push(box);
+  }
+  return labels;
 }

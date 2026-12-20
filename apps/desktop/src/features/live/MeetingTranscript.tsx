@@ -22,10 +22,36 @@ export function projectedSpeech(entry: LiveEntry, notes: MeetingNotes, speaker: 
   return { id, name, marked: !!edit?.marked, text: edit?.text ?? entry.text };
 }
 
-export function meetingLine(entry: LiveEntry, notes: MeetingNotes, speaker: string, partial: string) {
-  const row = projectedSpeech(entry, notes, speaker);
-  return '[' + stamp(entry.atMs) + (entry.complete ? '' : ' · ' + partial) + '] ' +
-    (row.marked ? '★ ' : '') + (row.name ? row.name + ' · ' : '') + row.text;
+type Speech = { entry: LiveEntry; row: ReturnType<typeof projectedSpeech>; index: number };
+
+function turns(lines: Speech[]) {
+  const groups: Speech[][] = [];
+  for (const line of lines) {
+    const group = groups[groups.length - 1];
+    const previous = group?.[group.length - 1];
+    // Filtering out a different speaker must not turn two replies into one.
+    if (group && previous && previous.index + 1 === line.index && previous.row.id === line.row.id) group.push(line);
+    else groups.push([line]);
+  }
+  return groups;
+}
+
+function separator(previous: string | undefined, text: string) {
+  if (!previous || /\s$/u.test(previous) || /^[\s\p{P}]/u.test(text)) return '';
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}，。！？、]$/u.test(previous)
+    || /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? '' : ' ';
+}
+
+function turnText(group: Speech[], partial: string) {
+  const {entry, row} = group[0];
+  return '[' + stamp(entry.atMs) + '] ' + (row.name ? row.name + ' · ' : '') +
+    group.map(({entry, row}, i) => separator(group[i-1]?.row.text, row.text) +
+      (row.marked ? '★ ' : '') + (entry.complete ? '' : '[' + partial + '] ') + row.text).join('');
+}
+
+export function meetingLines(entries: LiveEntry[], notes: MeetingNotes, speaker: string, partial: string) {
+  return turns(entries.map((entry, index) => ({entry, index, row: projectedSpeech(entry, notes, speaker)})))
+    .map(group => turnText(group, partial));
 }
 
 export interface MeetingEditor {
@@ -118,6 +144,7 @@ export const MeetingTranscript = memo(function MeetingTranscript({entries, edito
   const [query, setQuery] = useState('');
   const [markedOnly, setMarkedOnly] = useState(false);
   const [editing, setEditing] = useState<LiveEntry>();
+  const [selected, setSelected] = useState<string>();
   const [limit, setLimit] = useState(60);
   const { notes } = editor;
   const scroller = useRef<HTMLDivElement>(null);
@@ -131,12 +158,12 @@ export const MeetingTranscript = memo(function MeetingTranscript({entries, edito
     const people = new Map(Object.entries(notes.people).filter(([id]) => !notes.aliases?.[id]));
     let marked = 0;
     const search = query.trim().toLocaleLowerCase();
-    const filtered = entries.flatMap(entry => {
+    const filtered = entries.flatMap((entry, index) => {
       const row = projectedSpeech(entry, notes, t('live.speaker'));
       if (row.id) people.set(row.id, row.name);
       if (row.marked) marked++;
       if ((markedOnly && !row.marked) || (search && !(row.name + ' ' + row.text).toLocaleLowerCase().includes(search))) return [];
-      return [{entry, row}];
+      return [{entry, row, index}];
     });
     return {people, filtered, marked, speakerLabels: entries.some(e => e.speakerId?.startsWith('local-')) ? 'live.localDiarization' as const : 'live.labelsBeta' as const};
   }, [entries, notes, query, markedOnly, t]);
@@ -144,7 +171,7 @@ export const MeetingTranscript = memo(function MeetingTranscript({entries, edito
   const visible = filtered.slice(-limit);
   if (editing && !visible.some(({entry}) => entry.id === editing.id)) {
     const entry = entries.find(item => item.id === editing.id) ?? editing;
-    visible.unshift({entry, row:projectedSpeech(entry,notes,t('live.speaker'))});
+    visible.unshift({entry, row:projectedSpeech(entry,notes,t('live.speaker')), index:-2});
   }
   const toggle = (id: string) => {
     const edit = notes.edits[id];
@@ -155,7 +182,7 @@ export const MeetingTranscript = memo(function MeetingTranscript({entries, edito
       <Mic size={16} className="text-accent"/><h2>{t('live.transcriptTitle')}</h2>
       <span className="mr-auto text-xs tabular-nums text-text-tertiary">{entries.length}</span>
       {editor.undo && <button type="button" className={panelButton} disabled={editor.busy || !!editing} onClick={editor.undo}><Undo2 size={15}/>{t('common.undo')}</button>}
-      <CopyTextButton text={filtered.map(({entry}) => meetingLine(entry,notes,t('live.speaker'),t('live.partial'))).join('\n\n')} label={t('citation.copy') + ' · ' + t('live.transcriptTitle')}/>
+      <CopyTextButton text={turns(filtered).map(group => turnText(group,t('live.partial'))).join('\n\n')} label={t('citation.copy') + ' · ' + t('live.transcriptTitle')}/>
     </header>
     <div className="flex items-center gap-2 px-3 pt-3">
       <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-surface-0 px-2.5 text-text-tertiary">
@@ -171,7 +198,10 @@ export const MeetingTranscript = memo(function MeetingTranscript({entries, edito
       <div ref={body} className="divide-y divide-border/60">
         {filtered.length > limit && <button type="button" className={panelButton + ' w-full'} onClick={() => setLimit(n => n + 60)}>{t('live.earlier')} · {filtered.length-limit}</button>}
         {!visible.length && <p className="p-3 text-sm text-text-tertiary">{t(entries.length ? 'live.noMatches' : 'live.speechEmpty')}</p>}
-        {visible.map(({entry, row}) => <article key={entry.id} className="space-y-1 py-2" data-testid="meeting-line">
+        {turns(visible).map(group => {
+          const {entry, row} = group.find(line => line.entry.id === (editing?.id ?? selected)) ?? group[0];
+          const active = editing?.id === entry.id;
+          return <article key={active ? 'editing:' + entry.id : group[0].entry.id} className="space-y-1 py-2" data-testid="meeting-turn">
           <div className="flex items-center gap-1">
             {editor.seek ? <button type="button" className={panelButton + ' !px-1 tabular-nums'} title={t('live.audioPlay')} onClick={() => editor.seek?.(entry.atMs)}><Headphones size={14}/>{stamp(entry.atMs)}</button>
               : <time className="px-1 text-xs tabular-nums text-text-tertiary">{stamp(entry.atMs)}</time>}
@@ -184,9 +214,30 @@ export const MeetingTranscript = memo(function MeetingTranscript({entries, edito
               <Bookmark size={16} fill={row.marked ? 'currentColor' : 'none'}/>
             </button>
           </div>
-          {editing?.id === entry.id ? <EditSpeech entry={entry} entries={entries} editor={editor} people={people} close={() => setEditing(undefined)}/> :
-            <p className="whitespace-pre-wrap break-words px-1 text-sm leading-relaxed">{!entry.complete && <span className="mr-2 text-xs text-text-tertiary">{t('live.partial')}</span>}{row.text}</p>}
-        </article>)}
+          <p className="whitespace-pre-wrap break-words px-1 text-sm leading-relaxed">
+            {group.map(({entry: part, row: speech}, i) => {
+              const chosen = part.id === (editing?.id ?? selected);
+              return <span key={part.id}>{separator(group[i-1]?.row.text, speech.text)}
+                <span role="button" tabIndex={editing ? -1 : 0} data-testid="meeting-line" aria-pressed={chosen}
+                  title={stamp(part.atMs) + ' · ' + t('common.edit')}
+                  className={'cursor-pointer rounded-sm hover:bg-accent/10 focus-visible:outline-accent ' +
+                    (chosen ? 'bg-accent/15 ' : speech.marked ? 'bg-warning/15 ' : '') +
+                    (part.complete ? '' : 'text-text-secondary decoration-accent/60 underline decoration-dotted underline-offset-4')}
+                  onClick={() => { if (!editing && !window.getSelection()?.toString()) setSelected(part.id); }}
+                  onKeyDown={e => {
+                    if (!editing && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setSelected(part.id); }
+                  }}>
+                  {speech.marked && <Bookmark size={12} fill="currentColor" className="mr-1 inline text-accent"/>}
+                  {!part.complete && <span className="mr-1.5 inline-flex items-center gap-1 text-xs text-accent">
+                    <span className="size-1.5 rounded-full bg-current motion-safe:animate-pulse"/>{t('live.partial')}
+                  </span>}{speech.text}
+                </span>
+              </span>;
+            })}
+          </p>
+          {active && <EditSpeech entry={entry} entries={entries} editor={editor} people={people} close={() => setEditing(undefined)}/>}
+        </article>;
+        })}
       </div>
     </div>
   </section>;

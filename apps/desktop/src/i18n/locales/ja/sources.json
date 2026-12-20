@@ -1,4 +1,12 @@
 {
+  "askFolder": "「{name}」について質問…",
+  "searchFolder": "このフォルダーを検索",
+  "filterSources": "ソースを絞り込む",
+  "filterFiles": "読み込み済みのパスを絞り込む",
+  "details": "詳細",
+  "loadMore": "さらに読み込む",
+  "scanHint": "このフォルダーをスキャンすると、条件に合うファイルを検索できます。",
+  "watchFailed": "監視が停止しています。監視ボタンで再試行してください。",
   "indexStatusUnavailable": "インデックスの状態を取得できません。",
   "indexedDocuments": "{count} 件の文書",
   "lastScanFiles": "前回のスキャン：{count} ファイル",

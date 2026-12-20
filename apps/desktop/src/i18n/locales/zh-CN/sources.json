@@ -1,4 +1,12 @@
 {
+  "askFolder": "向「{name}」提问…",
+  "searchFolder": "搜索此目录",
+  "filterSources": "筛选数据源",
+  "filterFiles": "筛选已加载的路径",
+  "details": "详情",
+  "loadMore": "加载更多",
+  "scanHint": "扫描此目录后，即可搜索符合条件的文件。",
+  "watchFailed": "文件监听未启动，点击「监听」重试。",
   "indexStatusUnavailable": "暂时无法读取索引状态。",
   "indexedDocuments": "{count} 份文档",
   "lastScanFiles": "最近扫描：{count} 个文件",

@@ -32,6 +32,7 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
   const [revision, setRevision] = useState(0);
   const lastRefresh = useRef(0);
   const [custom, setCustom] = useState(false);
+  const [typing, setTyping] = useState<string | null>(null);
   const model = value?.model ?? defaultModel;
   const choices = catalog?.connectionId === connectionId ? catalog.models : [];
   const selected = choices.find(item => item.id === model);
@@ -84,8 +85,13 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
     <div className="flex items-end gap-2">
       <label className="min-w-0 flex-1 space-y-1.5 text-xs font-medium text-text-secondary">
         <span>{label}</span>
-        {custom ? <input className={field} aria-label={label} value={model} maxLength={512} disabled={disabled}
-          onChange={event => changeModel(event.target.value)} /> :
+        {custom ? <input className={field} aria-label={label} value={typing ?? model} maxLength={512} disabled={disabled}
+          autoCapitalize="none" autoCorrect="off" spellCheck={false} onBlur={() => setTyping(null)}
+          onChange={event => {
+            const input = event.target.value;
+            setTyping(input);
+            if (input.trim()) changeModel(input.trim());
+          }} /> :
           <NexaCombobox className={field} ariaLabel={label} value={model} disabled={disabled || !connectionId} onValueChange={changeModel}
             searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')}
             placeholder={model || t('settings.defaultModel')}

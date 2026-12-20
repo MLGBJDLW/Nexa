@@ -1247,6 +1247,9 @@ test("remote Chat and Live choose provider models independently of saved desktop
   const chats = page.getByLabel('Conversation', { exact:true });
   await selectControl(chats, 'chat-1');
   await expect(page.getByTestId('service-tiers')).toHaveCount(0);
+  await selectControl(page.getByLabel('Model connection', { exact:true }), 'qwen-plus');
+  await page.getByRole('button', {name:/Default Model.*qwen-vl/}).click();
+  await expect(page.getByLabel('Model connection', { exact:true })).toContainText('Qwen VL');
   await selectControl(page.getByLabel('Model connection', { exact:true }), 'gpt-6.3-astra');
   await page.getByRole('button', { name: 'Fast', exact: true }).click();
   await page.getByRole('button', { name: 'Intensity slider', exact: true }).click();

@@ -3,16 +3,16 @@
 #[cfg(test)]
 use crate::db::Database;
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use async_trait::async_trait;
 use serde::Deserialize;
 
 use crate::error::CoreError;
-use crate::knowledge_graph::{
-    KnowledgeGraph, KnowledgeGraphEdge, KnowledgeGraphNode, KnowledgeGraphQuery,
-};
+#[cfg(test)]
+use crate::knowledge_graph::KnowledgeGraphEdge;
+use crate::knowledge_graph::{KnowledgeGraph, KnowledgeGraphQuery};
 
 use super::{scope_is_active, Tool, ToolCategory, ToolDef, ToolOutput, ToolResult, TrustBoundary};
 
@@ -36,6 +36,8 @@ struct KnowledgeGraphArgs {
     path_prefix: Option<String>,
     #[serde(default)]
     entity_types: Vec<String>,
+    #[serde(default)]
+    entity_subtypes: Vec<String>,
     #[serde(default)]
     relation_types: Vec<String>,
     #[serde(default)]
@@ -114,17 +116,23 @@ impl Tool for KnowledgeGraphTool {
         tokio::task::spawn_blocking(move || {
             let db = db.read_only_lane()?;
             let limit = args.limit.clamp(1, 80);
+            let filters = KnowledgeGraphQuery {
+                limit,
+                source_ids: effective_sources.clone(),
+                path_prefix: normalize_optional(args.path_prefix.as_deref()),
+                entity_types: normalize_list(&args.entity_types),
+                relation_types: normalize_list(&args.relation_types),
+                min_strength: args.min_strength,
+                ..KnowledgeGraphQuery::default()
+            };
+            let subtypes = normalize_list(&args.entity_subtypes);
             match args.action.as_str() {
                 "context" | "map" => {
-                    let graph = db.get_knowledge_graph(KnowledgeGraphQuery {
-                        limit,
-                        source_ids: effective_sources.clone(),
-                        path_prefix: normalize_optional(args.path_prefix.as_deref()),
-                        entity_types: normalize_list(&args.entity_types),
-                        relation_types: normalize_list(&args.relation_types),
-                        min_strength: args.min_strength,
-                        ..KnowledgeGraphQuery::default()
-                    })?;
+                    let graph=if subtypes.is_empty() {
+                        db.get_knowledge_graph(filters)?
+                    } else {
+                        db.graph_for_lookup(filters,"",false,None,&subtypes)?
+                    };
                     Ok(graph_tool_result(
                         &call_id,
                         &graph,
@@ -148,16 +156,7 @@ impl Tool for KnowledgeGraphTool {
                             "Error: query or entity_name is required for 'search'.",
                         ));
                     }
-                    let graph = db.get_knowledge_graph(KnowledgeGraphQuery {
-                        limit: 250,
-                        source_ids: effective_sources.clone(),
-                        path_prefix: normalize_optional(args.path_prefix.as_deref()),
-                        entity_types: normalize_list(&args.entity_types),
-                        relation_types: normalize_list(&args.relation_types),
-                        min_strength: args.min_strength,
-                        ..KnowledgeGraphQuery::default()
-                    })?;
-                    let filtered = filter_graph_by_query(&graph, query, limit);
+                    let filtered = db.graph_for_lookup(filters, query, false, None, &subtypes)?;
                     Ok(graph_tool_result(
                         &call_id,
                         &filtered,
@@ -174,16 +173,7 @@ impl Tool for KnowledgeGraphTool {
                             "Error: entity_name is required for 'related'.",
                         ));
                     }
-                    let graph = db.get_knowledge_graph(KnowledgeGraphQuery {
-                        limit: 250,
-                        source_ids: effective_sources.clone(),
-                        path_prefix: normalize_optional(args.path_prefix.as_deref()),
-                        entity_types: normalize_list(&args.entity_types),
-                        relation_types: normalize_list(&args.relation_types),
-                        min_strength: args.min_strength,
-                        ..KnowledgeGraphQuery::default()
-                    })?;
-                    let related = related_graph_slice(&graph, name, limit);
+                    let related = db.graph_for_lookup(filters, name, true, None, &subtypes)?;
                     Ok(graph_tool_result(
                         &call_id,
                         &related,
@@ -201,16 +191,7 @@ impl Tool for KnowledgeGraphTool {
                             "Error: both entity_name and target_name are required for 'path'.",
                         ));
                     }
-                    let graph = db.get_knowledge_graph(KnowledgeGraphQuery {
-                        limit: 250,
-                        source_ids: effective_sources.clone(),
-                        path_prefix: normalize_optional(args.path_prefix.as_deref()),
-                        entity_types: normalize_list(&args.entity_types),
-                        relation_types: normalize_list(&args.relation_types),
-                        min_strength: args.min_strength,
-                        ..KnowledgeGraphQuery::default()
-                    })?;
-                    let path_graph = path_graph_slice(&graph, from_name, to_name);
+                    let path_graph = db.graph_for_lookup(filters, from_name, false, Some(to_name), &subtypes)?;
                     Ok(graph_tool_result(
                         &call_id,
                         &path_graph,
@@ -351,6 +332,7 @@ fn graph_used_nodes(graph: &KnowledgeGraph) -> Vec<serde_json::Value> {
                 "label": &node.label,
                 "aliases": &node.aliases,
                 "entityType": &node.entity_type,
+                "subtypes": &node.subtypes,
                 "description": &node.description,
                 "documentCount": node.document_count,
                 "mentionCount": node.mention_count,
@@ -504,9 +486,14 @@ fn format_graph_llm_context(graph: &KnowledgeGraph, view: &GraphView<'_>) -> Str
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!(
-            "- {} [{}] docs:{} mentions:{} links:{}{}{}{}",
+            "- {} [{}{}] docs:{} mentions:{} links:{}{}{}{}",
             node.label,
             node.entity_type,
+            if node.subtypes.is_empty() {
+                String::new()
+            } else {
+                format!(" / {}", node.subtypes.join(", "))
+            },
             node.document_count,
             node.mention_count,
             node.link_count,
@@ -845,186 +832,6 @@ fn relation_category(relation_types: &[String]) -> &'static str {
 fn relation_matches(value: &str, needles: &[&str]) -> bool {
     let normalized = value.to_ascii_lowercase();
     needles.iter().any(|needle| normalized.contains(needle))
-}
-
-fn filter_graph_by_query(graph: &KnowledgeGraph, query: &str, limit: usize) -> KnowledgeGraph {
-    let terms = query_terms(query);
-    if terms.is_empty() {
-        return graph.clone();
-    }
-
-    let mut selected_ids = HashSet::new();
-    for node in &graph.nodes {
-        let haystack = format!(
-            "{} {} {}",
-            node.label.to_lowercase(),
-            node.entity_type.to_lowercase(),
-            node.description.to_lowercase()
-        );
-        if terms.iter().any(|term| haystack.contains(term)) {
-            selected_ids.insert(node.id.clone());
-        }
-        if selected_ids.len() >= limit {
-            break;
-        }
-    }
-    slice_graph(graph, &selected_ids)
-}
-
-fn related_graph_slice(graph: &KnowledgeGraph, name: &str, limit: usize) -> KnowledgeGraph {
-    let Some(seed) = find_node_by_label(graph, name) else {
-        return KnowledgeGraph {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            total_nodes: 0,
-            total_edges: 0,
-            scope_label: graph.scope_label.clone(),
-        };
-    };
-
-    let mut selected_ids = HashSet::from([seed.id.clone()]);
-    for edge in &graph.edges {
-        if edge.source == seed.id {
-            selected_ids.insert(edge.target.clone());
-        } else if edge.target == seed.id {
-            selected_ids.insert(edge.source.clone());
-        }
-        if selected_ids.len() >= limit {
-            break;
-        }
-    }
-    slice_graph(graph, &selected_ids)
-}
-
-fn path_graph_slice(graph: &KnowledgeGraph, from_name: &str, to_name: &str) -> KnowledgeGraph {
-    let Some(from) = find_node_by_label(graph, from_name) else {
-        return empty_scoped_graph(graph);
-    };
-    let Some(to) = find_node_by_label(graph, to_name) else {
-        return empty_scoped_graph(graph);
-    };
-    let Some(path_ids) = shortest_path_ids(graph, &from.id, &to.id, false)
-        .or_else(|| shortest_path_ids(graph, &from.id, &to.id, true))
-    else {
-        return empty_scoped_graph(graph);
-    };
-    let selected_ids: HashSet<String> = path_ids.into_iter().collect();
-    slice_graph(graph, &selected_ids)
-}
-
-fn empty_scoped_graph(graph: &KnowledgeGraph) -> KnowledgeGraph {
-    KnowledgeGraph {
-        nodes: Vec::new(),
-        edges: Vec::new(),
-        total_nodes: 0,
-        total_edges: 0,
-        scope_label: graph.scope_label.clone(),
-    }
-}
-
-fn find_node_by_label<'a>(graph: &'a KnowledgeGraph, name: &str) -> Option<&'a KnowledgeGraphNode> {
-    let needle = name.trim().to_lowercase();
-    graph
-        .nodes
-        .iter()
-        .find(|node| node.label.to_lowercase() == needle || alias_matches(node, &needle, true))
-        .or_else(|| {
-            graph.nodes.iter().find(|node| {
-                node.label.to_lowercase().contains(&needle) || alias_matches(node, &needle, false)
-            })
-        })
-}
-
-fn alias_matches(node: &KnowledgeGraphNode, needle: &str, exact: bool) -> bool {
-    node.aliases.iter().any(|alias| {
-        let alias = alias.to_lowercase();
-        if exact {
-            alias == needle
-        } else {
-            alias.contains(needle)
-        }
-    })
-}
-
-fn shortest_path_ids(
-    graph: &KnowledgeGraph,
-    from: &str,
-    to: &str,
-    include_cooccurrence: bool,
-) -> Option<Vec<String>> {
-    let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
-    for edge in &graph.edges {
-        if !include_cooccurrence && is_cooccurrence_edge(edge) {
-            continue;
-        }
-        adjacency
-            .entry(edge.source.as_str())
-            .or_default()
-            .push(edge.target.as_str());
-        adjacency
-            .entry(edge.target.as_str())
-            .or_default()
-            .push(edge.source.as_str());
-    }
-
-    let mut queue = VecDeque::from([from]);
-    let mut previous: HashMap<&str, &str> = HashMap::new();
-    let mut seen = HashSet::from([from]);
-    while let Some(current) = queue.pop_front() {
-        if current == to {
-            let mut path = vec![to.to_string()];
-            let mut cursor = to;
-            while let Some(prev) = previous.get(cursor) {
-                path.push((*prev).to_string());
-                cursor = prev;
-            }
-            path.reverse();
-            return Some(path);
-        }
-        for next in adjacency.get(current).into_iter().flatten() {
-            if seen.insert(*next) {
-                previous.insert(next, current);
-                queue.push_back(next);
-            }
-        }
-    }
-    None
-}
-
-fn is_cooccurrence_edge(edge: &KnowledgeGraphEdge) -> bool {
-    edge.evidence_source == "cooccurrence" || edge.relation_type == "co_occurs"
-}
-
-fn slice_graph(graph: &KnowledgeGraph, selected_ids: &HashSet<String>) -> KnowledgeGraph {
-    let nodes: Vec<KnowledgeGraphNode> = graph
-        .nodes
-        .iter()
-        .filter(|node| selected_ids.contains(&node.id))
-        .cloned()
-        .collect();
-    let edges: Vec<KnowledgeGraphEdge> = graph
-        .edges
-        .iter()
-        .filter(|edge| selected_ids.contains(&edge.source) && selected_ids.contains(&edge.target))
-        .cloned()
-        .collect();
-    KnowledgeGraph {
-        total_nodes: nodes.len(),
-        total_edges: edges.len(),
-        scope_label: graph.scope_label.clone(),
-        nodes,
-        edges,
-    }
-}
-
-fn query_terms(query: &str) -> Vec<String> {
-    query
-        .split(|c: char| !c.is_alphanumeric())
-        .map(str::trim)
-        .filter(|term| term.chars().count() >= 2)
-        .map(str::to_lowercase)
-        .take(8)
-        .collect()
 }
 
 fn simple_error(call_id: &str, content: &str) -> ToolResult {

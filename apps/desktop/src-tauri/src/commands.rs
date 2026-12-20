@@ -312,9 +312,6 @@ pub struct WatcherState {
     pub watcher: Mutex<FileWatcher>,
     /// Map of source_id → root_path for actively watched sources.
     pub watched: Mutex<HashMap<String, String>>,
-    /// Incremented after every foreground database mutation so background
-    /// startup registration cannot apply a stale database snapshot.
-    pub revision: AtomicU64,
 }
 
 /// Info about a watched source, returned to the frontend.
@@ -396,7 +393,6 @@ pub fn init_watcher(
     let watcher_state = WatcherState {
         watcher: Mutex::new(file_watcher),
         watched: Mutex::new(HashMap::new()),
-        revision: AtomicU64::new(0),
     };
     app_handle.manage(watcher_state);
 
@@ -414,41 +410,9 @@ pub fn init_watcher(
         if let Some(app_state) = handle.try_state::<AppState>() {
             match app_state.db.list_sources() {
                 Ok(sources) => {
-                    if let Some(state) = handle.try_state::<WatcherState>() {
-                        for snapshot in sources.into_iter().filter(|source| source.watch_enabled) {
-                            loop {
-                                let revision = state.revision.load(Ordering::Acquire);
-                                let current = match app_state.db.get_source(&snapshot.id) {
-                                    Ok(source) => source,
-                                    Err(error) => {
-                                        warn!(
-                                            "Failed to refresh watched source {}: {error}",
-                                            snapshot.id
-                                        );
-                                        break;
-                                    }
-                                };
-                                if !current.watch_enabled || !Path::new(&current.root_path).exists()
-                                {
-                                    break;
-                                }
-                                let mut watcher = state.watcher.lock().unwrap();
-                                let mut watched = state.watched.lock().unwrap();
-                                if state.revision.load(Ordering::Acquire) != revision {
-                                    drop(watched);
-                                    drop(watcher);
-                                    continue;
-                                }
-                                if watched.get(&current.id) == Some(&current.root_path) {
-                                    break;
-                                }
-                                if let Err(e) = watcher.watch(Path::new(&current.root_path)) {
-                                    warn!("Failed to watch {}: {e}", current.root_path);
-                                } else {
-                                    watched.insert(current.id, current.root_path);
-                                }
-                                break;
-                            }
+                    for source in sources.into_iter().filter(|source| source.watch_enabled) {
+                        if let Err(e) = sync_source_watch(&handle, &source.id) {
+                            warn!("Failed to watch {}: {e}", source.root_path);
                         }
                     }
                 }
@@ -465,6 +429,13 @@ pub fn init_watcher(
         loop {
             match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(event) => {
+                    // Ignore ordinary directory timestamp churn. Directory creation
+                    // and rename events still expand their newly visible children.
+                    if event.kind == nexa_core::watcher::WatcherEventKind::Modified
+                        && event.path.is_dir()
+                    {
+                        continue;
+                    }
                     // Resolve each independent source before debounce so event
                     // path aliases cannot split its changed/removed identity.
                     let ws = match handle.try_state::<WatcherState>() {
@@ -531,29 +502,24 @@ fn process_source_change_job(app_handle: &tauri::AppHandle, permit: BackgroundWo
         None => return,
     };
     let job = permit.job().clone();
-    for removed in &job.removed_paths {
-        if let Err(error) = permit.wait_for_foreground() {
-            warn!("Background source cleanup stopped: {error}");
+    let paths = match ingest::watched_files(
+        &app_state.db,
+        &job.source_id,
+        job.changed_paths.iter().chain(&job.removed_paths),
+    ) {
+        Ok(paths) => paths,
+        Err(error) => {
+            warn!(
+                "Could not reconcile watched source {}: {error}",
+                job.source_id
+            );
             return;
         }
-        let _scan_guard = app_state
-            .scan_lock
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let path_str = removed.to_string_lossy();
-        match app_state
-            .db
-            .delete_document_in_source(&job.source_id, &path_str)
-        {
-            Ok(true) => info!("Removed document for deleted file: {path_str}"),
-            Ok(false) => {}
-            Err(error) => warn!("Failed to remove document for {path_str}: {error}"),
-        }
-    }
-
+    };
     let mut files_added = 0usize;
     let mut files_updated = 0usize;
-    for path in &job.changed_paths {
+    let mut files_removed = 0usize;
+    for path in &paths {
         if let Err(error) = permit.wait_for_foreground() {
             warn!("Background source ingestion stopped: {error}");
             return;
@@ -562,10 +528,11 @@ fn process_source_change_job(app_handle: &tauri::AppHandle, permit: BackgroundWo
             .scan_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        match ingest::ingest_single_file(&app_state.db, &job.source_id, path) {
-            Ok(ingest::IngestFileResult::Added) => files_added += 1,
-            Ok(ingest::IngestFileResult::Updated) => files_updated += 1,
-            Ok(ingest::IngestFileResult::Unchanged) => {}
+        match ingest::reconcile_watched_file(&app_state.db, &job.source_id, path) {
+            Ok(Some(ingest::IngestFileResult::Added)) => files_added += 1,
+            Ok(Some(ingest::IngestFileResult::Updated)) => files_updated += 1,
+            Ok(Some(ingest::IngestFileResult::Unchanged)) => {}
+            Ok(None) => files_removed += 1,
             Err(error) => warn!("Incremental ingest failed for {}: {error}", path.display()),
         }
     }
@@ -574,7 +541,12 @@ fn process_source_change_job(app_handle: &tauri::AppHandle, permit: BackgroundWo
     // `Unchanged` or this generation only removes a file. A newer generation
     // may have cancelled the previous bounded embedding pass after ingestion,
     // leaving legitimate missing vectors for this source to resume.
-    if source_change_job_requires_embedding_reconciliation(&job) {
+    if source_change_job_requires_embedding_reconciliation(&job)
+        && app_state
+            .db
+            .get_source(&job.source_id)
+            .is_ok_and(|source| source.watch_enabled)
+    {
         info!(
             "Reconciling source-scoped embeddings after watcher generation for source {}",
             job.source_id
@@ -598,7 +570,7 @@ fn process_source_change_job(app_handle: &tauri::AppHandle, permit: BackgroundWo
         "sourceId": job.source_id,
         "filesAdded": files_added,
         "filesUpdated": files_updated,
-        "filesRemoved": job.removed_paths.len(),
+        "filesRemoved": files_removed,
     });
     emit_app_event(app_handle, "file-changed", &payload);
 }

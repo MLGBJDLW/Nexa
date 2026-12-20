@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { cachedModelChoices, type ModelChoices } from '../../desktop/src/features/models/modelChoices';
+import { cachedModelChoices, type ModelChoices, type TurnModelSelection } from '../../desktop/src/features/models/modelChoices';
+import type { ChatConnection } from '../../desktop/src/features/remote/remoteChatModel';
 import type { NativeSpeech, NativeSpeechProgress, RemoteChatClient, PairedRemote, RemoteConnection, RemoteEnvelope } from '../../desktop/src/features/remote/remoteClient';
 
 export const phoneSpeech: NativeSpeech = {
@@ -73,3 +74,8 @@ export class NativeClient implements RemoteChatClient {
 }
 
 export const local = <T>(action: string, input: unknown = {}) => invoke<T>('mobile_local', { action, input });
+
+export function setPhoneDefault(account: Pick<ChatConnection, 'id' | 'provider' | 'baseUrl'>, selection: TurnModelSelection) {
+  return invoke<void>('mobile_connection', { action: 'select', id: account.id,
+    preference: { provider: account.provider, baseUrl: account.baseUrl, selection } });
+}

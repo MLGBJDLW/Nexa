@@ -2790,7 +2790,7 @@ pub fn default_tool_registry() -> ToolRegistry {
     registry.register(Box::new(office_artifact_tool::OfficeArtifactTool));
     registry.register(Box::new(reindex_tool::ReindexTool));
     registry.register(Box::new(compare_tool::CompareTool));
-    registry.register(Box::new(manage_source_tool::ManageSourceTool));
+    registry.register(Box::new(manage_source_tool::ManageSourceTool::default()));
     registry.register(Box::new(statistics_tool::GetStatisticsTool));
     registry.register(Box::new(date_search_tool::DateSearchTool));
     #[cfg(all(target_os = "windows", feature = "desktop-control"))]

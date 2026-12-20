@@ -901,7 +901,7 @@ fn main() {
             commands::add_source,
             async commands::list_sources(state),
             async commands::get_source(state, source_id),
-            async commands::list_source_tree_cmd(state, source_id, relative_path, depth, limit),
+            async commands::list_source_tree_cmd(state, source_id, relative_path, depth, limit, offset),
             commands::update_source,
             commands::delete_source,
             // Ingest
@@ -1476,7 +1476,7 @@ fn main() {
             async commands::compile_pending_documents_cmd(state, app_handle, limit),
             async commands::get_compile_stats_cmd(state),
             async commands::get_knowledge_map_cmd(state, limit),
-            async commands::get_knowledge_graph_cmd(state, limit, source_id, path_prefix, entity_types, relation_types, min_strength),
+            async commands::get_knowledge_graph_cmd(state, limit, source_id, path_prefix, entity_types, relation_types, min_strength, explore),
             commands::run_knowledge_health_check_cmd,
             async commands::compile_after_scan_cmd(state, app_handle, limit),
             commands::start_dream_cmd,

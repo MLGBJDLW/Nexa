@@ -11,6 +11,8 @@ export function useMeetingWorkspace(transport: LiveTransport) {
   const phone = transport.phoneMeetings;
   const [speech, setSpeech] = useState<boolean>();
   const [capture, setCapture] = useState<PhoneCapture>();
+  const fastCaptions = useRef(false);
+  fastCaptions.current = Boolean(capture && !capture.localOnly && !capture.muted && !capture.disconnected);
   const [starting, setStarting] = useState(false);
   const [checking, setChecking] = useState(!!phone);
   const [closing, setClosing] = useState(false);
@@ -93,7 +95,11 @@ export function useMeetingWorkspace(transport: LiveTransport) {
       reading = true;
       await sync();
       reading = false;
-      if (!disposed && !document.hidden && current.current) timer = setTimeout(poll, 750);
+      if (!disposed && !document.hidden && current.current) {
+        // The Android service owns the microphone. Its revision-aware read
+        // omits unchanged transcripts. Only visible captions need a fast poll.
+        timer = setTimeout(poll, fastCaptions.current ? 200 : 750);
+      }
     };
     void poll();
     document.addEventListener('visibilitychange', poll);

@@ -50,7 +50,7 @@
   "clearHistory": "Verlauf löschen",
   "knowledgeBase": "Wissensdatenbank",
   "totalDocuments": "Dokumente",
-  "totalChunks": "Embeddings",
+  "totalChunks": "Abschnitte",
   "totalSources": "Quellen",
   "viewSources": "Quellen verwalten",
   "kbEmpty": "Keine indexierten Inhalte",

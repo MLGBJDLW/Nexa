@@ -1,4 +1,12 @@
 {
+  "askFolder": "Ask about {name}…",
+  "searchFolder": "Search this folder",
+  "filterSources": "Filter sources",
+  "filterFiles": "Filter loaded paths",
+  "details": "Details",
+  "loadMore": "Load more",
+  "scanHint": "Scan this folder to add matching files to search.",
+  "watchFailed": "File watching is inactive. Select Watch to retry.",
   "indexStatusUnavailable": "Index status is unavailable.",
   "indexedDocuments": "{count} documents",
   "lastScanFiles": "Last scan: {count} files",

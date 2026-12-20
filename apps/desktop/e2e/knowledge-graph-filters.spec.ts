@@ -34,17 +34,20 @@ async function selectNexaOption(trigger: Locator, value: string) {
 }
 
 async function expectVerticallyCentered(container: Locator, icon: Locator) {
-  const iconElement = await icon.elementHandle();
-  if (!iconElement) throw new Error('Missing icon geometry');
-  try {
-    // Sample both rectangles in one frame and let entry motion settle; separate
-    // browser calls can measure opposite sides of the one-pixel tolerance.
-    await expect.poll(() => container.evaluate((element, icon) => {
-      const outer = element.getBoundingClientRect();
-      const inner = icon.getBoundingClientRect();
-      return Math.abs(outer.y + outer.height / 2 - inner.y - inner.height / 2);
-    }, iconElement)).toBeLessThanOrEqual(1);
-  } finally { await iconElement.dispose(); }
+  // Navigation and loading can replace the SVG. Resolve the current element
+  // on every attempt and measure both attached rectangles in the same frame.
+  await expect.poll(async () => {
+    const current = await icon.elementHandle();
+    if (!current) return Infinity;
+    try {
+      return await container.evaluate((element, glyph) => {
+        const outer = element.getBoundingClientRect();
+        const inner = glyph.getBoundingClientRect();
+        if (!glyph.isConnected || !inner.height || !outer.height) return Infinity;
+        return Math.abs(outer.y + outer.height / 2 - inner.y - inner.height / 2);
+      }, current);
+    } finally { await current.dispose(); }
+  }).toBeLessThanOrEqual(1);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -101,6 +104,7 @@ test.beforeEach(async ({ page }) => {
           ];
         case 'get_knowledge_graph_cmd':
           (window as unknown as { __lastGraphArgs?: Record<string, unknown> }).__lastGraphArgs = args;
+          if (args.pathPrefix === 'unavailable') throw new Error('Folder could not be read');
           return (
             window as unknown as {
               __knowledgeGraphMock?: unknown;
@@ -216,6 +220,8 @@ test('keeps topic and relationship icons vertically centered', async ({ page }) 
   await mapTab.click();
 
   const refreshButton = page.getByRole('button', { name: 'Refresh' });
+  await expect(page.getByRole('heading', { name: 'Aligned Topic' })).toBeVisible();
+  await expect(refreshButton).toBeEnabled();
   await expectVerticallyCentered(refreshButton, refreshButton.locator('svg'));
 
   const searchInput = page.getByPlaceholder('Search nodes...');
@@ -235,6 +241,13 @@ test('keeps topic and relationship icons vertically centered', async ({ page }) 
   const detailHeaderRow = detailHeading.locator('../..');
   const detailIcon = detailHeaderRow.locator('svg').first();
   await expectVerticallyCentered(detailIcon.locator('..'), detailIcon);
+  await page.getByRole('button', {name:'Zoom in'}).click();
+  await expect(page.getByRole('button', {name:'Reset zoom'})).toHaveText('150%');
+  await page.getByPlaceholder('e.g. novel/volume-1').fill('unavailable');
+  await expect(page.getByRole('alert').getByRole('button',{name:'Retry'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Use as Context'})).toHaveCount(0);
+  await page.getByPlaceholder('e.g. novel/volume-1').clear();
+  await expect(detailHeading).toBeVisible();
 });
 
 test('shows multi-relation bundles and stores bundled agent context', async ({ page }) => {
@@ -309,8 +322,9 @@ test('shows multi-relation bundles and stores bundled agent context', async ({ p
 
   await page.getByRole('button', { name: 'Topics & Connections' }).click();
 
-  await expect(page.getByText('1 Bundles').first()).toBeVisible();
-  await expect(page.getByText('3 Relations').first()).toBeVisible();
+  const counts = page.locator('.kg-footer');
+  await expect(counts.getByText('1 Bundles', { exact: true })).toBeVisible();
+  await expect(counts.getByText('3/3 Relations', { exact: true })).toBeVisible();
 
   const bundle = page.getByRole('button', { name: /Lin.*Mirror City.*3 relations/i });
   await expect(bundle).toBeVisible();
@@ -337,13 +351,13 @@ test('shows multi-relation bundles and stores bundled agent context', async ({ p
 test('starts with a hub overview, drills into a readable focus, and expands to atlas', async ({ page }) => {
   await page.goto('/knowledge');
   await page.evaluate(() => {
-    const nodes = Array.from({ length: 65 }, (_, index) => ({
+    const nodes = Array.from({ length: 165 }, (_, index) => ({
       id: `node-${index}`,
-      label: index === 0 ? 'Anchor Topic' : index === 64 ? 'Remote Topic' : `Side Topic ${index}`,
+      label: index === 0 ? 'Anchor Topic' : index === 164 ? 'Remote Topic' : `Side Topic ${index}`,
       entityType: index % 5 === 0 ? 'person' : index % 5 === 1 ? 'place' : index % 5 === 2 ? 'organization' : index % 5 === 3 ? 'event' : 'concept',
       description: `Node ${index}`,
-      mentionCount: index === 0 ? 40 : index === 64 ? 0 : 1,
-      documentCount: index === 0 ? 9 : index === 64 ? 0 : 1,
+      mentionCount: index === 0 ? 40 : index === 164 ? 0 : 1,
+      documentCount: index === 0 ? 9 : index === 164 ? 0 : 1,
       linkCount: index < 8 ? 1 : 0,
       firstSeenDoc: 'doc-1',
       documents: [
@@ -375,12 +389,12 @@ test('starts with a hub overview, drills into a readable focus, and expands to a
   await expect(page.getByRole('button', { name: /Anchor Topic, Person/i })).toBeVisible();
   await expect(page.getByRole('button', { name: /Remote Topic/i })).toHaveCount(0);
   await expect(page.getByText(/Hidden/)).toBeVisible();
-  await expect(page.getByText('40/65 Nodes')).toBeVisible();
+  await expect(page.getByText('100/165 Nodes')).toBeVisible();
 
   const overviewViewBox = await page.getByRole('img', { name: 'Relationship Graph', exact: true }).getAttribute('viewBox');
   await page.getByRole('button', { name: /Anchor Topic, Person/i }).click();
 
-  await expect(page.getByText('8/65 Nodes')).toBeVisible();
+  await expect(page.getByText('8/165 Nodes')).toBeVisible();
   await expect
     .poll(() => page.getByRole('img', { name: 'Relationship Graph', exact: true }).getAttribute('viewBox'))
     .not.toBe(overviewViewBox);
@@ -410,7 +424,48 @@ test('starts with a hub overview, drills into a readable focus, and expands to a
     .toBeGreaterThan(1);
 
   await page.getByRole('button', { name: 'Atlas' }).click();
-  await selectNexaOption(page.getByLabel('Nodes Shown'), '100');
+  await selectNexaOption(page.getByLabel('Nodes Shown'), '250');
 
   await expect(page.getByRole('button', { name: /Remote Topic/i })).toBeVisible();
+});
+
+test('explores indexed types, full-library matches and neighbor pages without promoting old references', async ({ page }, info) => {
+  await page.goto('/knowledge');
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    host.invoke = (cmd:string, args:any) => {
+      if (cmd !== 'get_knowledge_graph_cmd') return invoke(cmd,args);
+      const {explore, entityTypes} = args;
+      const node = (id:string,label:string,entityType:string) => ({id,label,entityType,description:'',mentionCount:3,documentCount:1,linkCount:1,documents:[]});
+      const document = {...node('document-d','Design.md','document'),subtypes:['markdown'],subtype:'markdown'};
+      const topic = {...node('topic','Search index','technology'),legacy:true};
+      const page = explore.offset > 0;
+      return {typeCounts:{technology:11,document:180,tag:5},subtypeCounts:{document:{markdown:120,pdf:60}},
+        relationTypes:['mentions','links_to'],totalNodes:196,totalEdges:1,matchedNodes:explore.focusId ? 1 : 120,
+        hasMore:!page && !explore.focusId,matchedNodeIds:[explore.focusId ? 'topic' : document.id],
+        nodes:[document,topic],edges:[{id:'link',source:document.id,target:'topic',relationType:'mentions',strength:0.2,evidenceSource:'legacy_mention'}],
+        scopeLabel:JSON.stringify({explore,entityTypes})};
+    };
+  });
+  await page.getByRole('button',{name:'Topics & Connections'}).click();
+  await page.getByRole('button',{name:'Document 180'}).click();
+  await page.getByRole('button',{name:'All subtypes'}).click();
+  await page.getByRole('option',{name:/markdown/}).click();
+  await page.getByPlaceholder('Search nodes...').fill('Design');
+  const next=page.getByRole('button',{name:'Next',exact:true});
+  await next.click();
+  await expect(page.getByText('101–120 / 120')).toBeVisible();
+  await page.getByRole('button',{name:'Full screen',exact:true}).click();
+  await page.getByRole('button',{name:'Design.md, Document'}).click();
+  await expect(page.getByText('1–1 / 1')).toBeVisible();
+  await page.getByRole('button',{name:'Search index, Technology'}).click();
+  await expect(page.getByText(/Only a historical reference/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Use as Context'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Back',exact:true}).click();
+  await page.getByRole('button',{name:'Back',exact:true}).click();
+  await expect(page.getByText('101–120 / 120')).toBeVisible();
+  await expect(page.getByPlaceholder('Search nodes...')).toHaveValue('Design');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });

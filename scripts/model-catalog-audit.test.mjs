@@ -412,11 +412,16 @@ for (const [provider, id, regions] of [
   assert.deepEqual(helium.regions, regions);
   assert.equal(helium.capabilities.reasoning.thinkingBudget.enabled, false);
   assert.deepEqual(helium.capabilities.reasoning.effortLevels, ['minimal', 'low', 'medium', 'high', 'xhigh']);
-  assert.equal(helium.capabilities.reasoning.defaultEffort, undefined);
+  assert.equal(helium.capabilities.reasoning.defaultEffort, provider === 'openrouter' ? 'medium' : undefined);
   assert.ok(!models.some(model => model.id === 'google/gemini-helium:batch'));
   assert.equal(Boolean(models.find(model => model.id === '~google/gemini-helium-latest')), provider === 'openrouter');
 }
 assert.equal(orText('google/gemini-4-hydrogen').recommended, true);
+assert.equal(orText('~google/gemini-helium-latest').capabilities.reasoning.defaultEffort, 'medium');
+for (const tag of ['embeddinggemma-2:270m', 'embeddinggemma-biomed:740m', 'nemotron-3.5-decision:8b', 'clef-2:latest']) {
+  assert.equal(isChatModelId(tag), false);
+}
+assert.ok(isChatModelId('nemotron-3.5-lightning:latest'));
 
 // The new FLUX route always returns a soundtrack, but does not accept an audio toggle.
 // Do not inherit FLUX 3's last-frame input or any native BFL-only request fields.

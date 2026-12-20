@@ -1,5 +1,6 @@
 import { MeetingSkills, meetingSkillInstructions } from './MeetingSkills';
-import { meetingLine, stamp, type MeetingEditor } from './MeetingTranscript';
+import { createPortal } from 'react-dom';
+import { meetingLines, stamp, type MeetingEditor } from './MeetingTranscript';
 import { deleteMeetingAudio, listMeetingAudio, meetingAudioChanged } from './meetingAudio';
 import { MeetingAudioLibrary } from './meetingAudioLibrary';
 import type { MeetingSettings, MeetingSkill, MeetingAsrSelection, MeetingAsrChoice } from './liveTransport';
@@ -347,11 +348,18 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     if (!summary && live.snapshot) {
       const result = live.snapshot.meetingResult;
       if (result) lines.push(`[${stamp(result.atMs)} · ${t('live.liveResults')}] ${result.text}`);
+      const speech: typeof live.snapshot.entries = [];
+      const flush = () => {
+        if (meeting && speech.length) lines.push(...meetingLines(speech, meeting.notes, t('live.speaker'), t('live.partial')));
+        speech.length = 0;
+      };
       for (const entry of live.snapshot.entries) {
         if (!entry.text.trim() && !meeting?.notes.edits[entry.id]?.text) continue;
-        lines.push(meeting && entry.role === 'user' ? meetingLine(entry, meeting.notes, t('live.speaker'), t('live.partial'))
-          : '[' + stamp(entry.atMs) + ' · ' + entry.role + (entry.complete ? '' : ' · ' + t('live.partial')) + '] ' + entry.text);
+        if (meeting && entry.role === 'user') { speech.push(entry); continue; }
+        flush();
+        lines.push('[' + stamp(entry.atMs) + ' · ' + entry.role + (entry.complete ? '' : ' · ' + t('live.partial')) + '] ' + entry.text);
       }
+      flush();
     }
     const evidence = summary || lines.join('\n');
     const handoff = meeting ? meetingSkillInstructions(t,meeting.skill,meeting.language) : t('live.handoff');
@@ -359,7 +367,20 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   }
   const meetingUnavailable = !!skill && (!captureAudio || (!protocol && choices !== undefined && !speech) || voiceService || (audioOnly && !translating) || (translating && skill !== 'translate'));
   const offlineSetup = skill && !live.active && !loading && !connections.length;
-  if (background) return live.active ? <div role="status" className="fixed bottom-5 left-1/2 z-50 flex max-w-[calc(100vw-6rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-surface-1 p-3 text-xs shadow-xl"><Radio size={16} className="text-accent motion-safe:animate-pulse"/><span>{t(live.localOnly ? 'live.offlineRecording' : skill ? 'live.meetingBackground' : 'remote.liveBackground')}</span><button className={button} onClick={onReturn}>{t('remote.liveReturn')}</button><button className={button} onClick={() => void stop()}>{t('live.stop')}</button></div> : null;
+  if (background) {
+    if (!live.active) return null;
+    // Keep the recorder mounted in its original host. Only the controls move
+    // into the layout above the chat header, task capsule and input.
+    const slot = document.getElementById('workspace-capture-controls');
+    const controls = <div role="status" className="flex min-w-0 items-center gap-1 py-1 text-xs">
+      <Radio size={15} className="shrink-0 text-accent motion-safe:animate-pulse"/>
+      <span className="truncate">{t(live.localOnly ? 'live.offlineRecording' : skill ? 'live.meetingBackground' : 'remote.liveBackground')}</span>
+      <button className="min-h-9 rounded-lg px-2 font-medium text-accent hover:bg-accent/10" onClick={onReturn}>{t('remote.liveReturn')}</button>
+      <button className="grid size-9 shrink-0 place-items-center rounded-lg text-danger hover:bg-danger/10" aria-label={t('live.stop')} title={t('live.stop')}
+        disabled={live.closing} onClick={() => void stop()}><CircleStop size={18}/></button>
+    </div>;
+    return slot ? createPortal(controls, slot) : controls;
+  }
   return <div className="mx-auto flex min-w-0 w-full max-w-[1440px] flex-col gap-4 px-3 py-4 text-text-primary sm:gap-6 sm:p-6" data-testid="live-workspace">
     <header className="flex flex-wrap items-center justify-between gap-2" data-capturing={live.active}>
       <div>
