@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.20](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.19...nexa-mobile-v0.6.20) (2026-12-20)
+
+### Highlights
+
+- Choose a model in chat, restore the saved default, or make a model the default on this phone. A conversation override stays separate from the saved default.
+- Paired chat now sends the selected model when you switch back to the same connection. The next message uses the settings shown in the picker.
+- Pick a DeepSeek search account from one setting, including when multiple accounts share a display name.
+- Follow provisional captions as they change and read consecutive remarks from one speaker together. Selecting a segment keeps its own timestamp and editing controls. Active Android captions refresh sooner while the screen is visible.
+
+### Features
+
+* **mobile:** simplify model selection and DeepSeek search settings and improve live captions ([#692](https://github.com/MLGBJDLW/Nexa/issues/692)) ([15f6f1c](https://github.com/MLGBJDLW/Nexa/commit/15f6f1c64124e8f2b9c04d02379a4fec2e2176f9))
+
 ## [0.6.19](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.18...nexa-mobile-v0.6.19) (2026-12-19)
 
 ### Highlights
