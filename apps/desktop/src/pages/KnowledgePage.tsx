@@ -443,7 +443,7 @@ export function KnowledgePage() {
       </TabStrip>
 
       {/* Content */}
-      <div className="flex-1 min-h-0 min-w-0 overflow-y-auto px-3 sm:px-6 py-4">
+      <div className={`flex-1 min-h-0 min-w-0 overflow-y-auto ${activeTab === 'map' ? 'p-3' : 'px-3 sm:px-6 py-4'}`}>
         <div key={activeTab} className="nexa-tab-panel h-full">
           {activeTab === 'collections' && <Suspense fallback={<CardSkeleton />}><CollectionsPage /></Suspense>}
           {activeTab === 'compile' && (
@@ -576,8 +576,8 @@ export function KnowledgePage() {
           )}
 
           {activeTab === 'map' && (
-            <div className="min-h-0">
-              <KnowledgeGraphView onOpenInsights={() => setActiveTab('insights')} />
+            <div className="h-full min-h-0">
+              <KnowledgeGraphView revision={indexRevision} onOpenInsights={() => setActiveTab('insights')} />
             </div>
           )}
 

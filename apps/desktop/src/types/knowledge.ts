@@ -76,6 +76,9 @@ export interface KnowledgeGraphNode {
   label: string;
   aliases?: string[];
   entityType: string;
+  subtype?: string | null;
+  subtypes?: string[];
+  legacy?: boolean;
   description: string;
   mentionCount: number;
   documentCount: number;
@@ -106,9 +109,22 @@ export interface KnowledgeGraph {
   totalNodes: number;
   totalEdges: number;
   scopeLabel: string | null;
+  typeCounts?: Record<string, number>;
+  subtypeCounts?: Record<string, Record<string, number>>;
+  relationTypes?: string[];
+  hasMore?: boolean;
+  matchedNodes?: number;
+  matchedNodeIds?: string[];
 }
 
 export interface KnowledgeGraphFilters {
+  explore?: {
+    layer: 'all' | 'entities' | 'documents';
+    query?: string;
+    offset?: number;
+    focusId?: string;
+    subtypes?: string[];
+  };
   limit?: number;
   sourceId?: string | null;
   pathPrefix?: string | null;

@@ -2846,6 +2846,7 @@ export const getKnowledgeMap = (limit?: number) =>
 
 export const getKnowledgeGraph = (filters?: KnowledgeGraphFilters) =>
   invoke<KnowledgeGraph>('get_knowledge_graph_cmd', {
+    explore: filters?.explore,
     limit: filters?.limit ?? 80,
     sourceId: filters?.sourceId ?? null,
     pathPrefix: filters?.pathPrefix ?? null,
