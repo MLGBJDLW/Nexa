@@ -273,8 +273,21 @@ export function renderMobileContinuity() {
   const host=document.createElement('div');host.className='mobile-app';host.style.cssText='position:fixed;inset:0;z-index:1000;background:var(--color-surface-0)';document.body.appendChild(host);
   if (fieldTarget === 'phone') {
     // Use the actual local client and its user Markdown renderer. Only the native IPC is simulated.
+    let phoneModel = { model:'first', reasoningEffort:null, reasoningEnabled:null, thinkingBudget:null };
     mockIPC(async (command,args) => {
       const {action, input, relativePath, expectedHash} = args as any;
+      if (params.has('models')) {
+        if (command === 'mobile_connection' && action === 'select') {
+          phoneModel = (args as any).preference.selection;
+          actions.push({method:'mobile_connection', params:args});
+          await emitNative('mobile:connections',{changed:false,defaultChanged:true});
+          return null;
+        }
+        if (action === 'connections' && command === 'mobile_local') return [{ id:'account', provider:'open_ai', baseUrl:null,
+          name:'API', model:phoneModel.model, isDefault:true, defaultSelection:phoneModel }];
+        if (action === 'models') return { connectionId:'account', discoverySucceeded:true, error:null,
+          models:['first','second'].map(id => ({id, name:id, vision:true, reasoning:null})) };
+      }
       if (command === 'mobile_files' && action === 'data') {
         field.reads.push({path:relativePath, expectedHash});
         if (expectedHash !== pngHash) throw new Error('The file changed since its preview was opened.');

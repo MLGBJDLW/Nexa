@@ -49,7 +49,8 @@ export function PhoneCapabilityLink({ id, name, connections, onDismiss }: {
       detail: feature.detailKey ? t(feature.detailKey) : caps.model, linked: true }));
   if (caps.nativeSearch) options.push({
     id: 'native', label: t('settings.webSearchNativeSupport'), linked: caps.nativeSearchActive, group: 'web',
-    detail: caps.nativeSearchActive ? t('providers.capabilityAvailable') : t('providers.capabilityReplaces', { name: t('settings.webSearchExecutionMode.nexaRouter') }),
+    detail: [t('settings.webSearchExecutionMode.auto'), caps.model, caps.nativeSearchActive
+      ? t('providers.capabilityAvailable') : t('providers.capabilityReplaces', { name: t('settings.webSearchExecutionMode.nexaRouter') })].join(' · '),
   });
   if (caps.deepseek) {
     const routing = t('settings.webSearchExecutionMode.nexaRouter') + ' · ' + t('settings.webSearchProviderMode.custom_first');

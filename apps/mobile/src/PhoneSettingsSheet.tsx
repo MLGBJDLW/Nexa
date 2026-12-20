@@ -14,7 +14,7 @@ import { MobileDialog } from '../../desktop/src/features/remote/MobileChatShell'
 import { ProviderIcon } from '../../desktop/src/lib/providerIcons';
 import { NexaCombobox } from '../../desktop/src/components/ui/overlay/Combobox';
 import type { ConnectionSyncSummary, MobileState, PhoneConnection } from './MobileApp';
-import { hostLabel, local, type NativeHost } from './nativeClient';
+import { hostLabel, local, setPhoneDefault, type NativeHost } from './nativeClient';
 import { PhoneCapabilityLink } from './PhoneCapabilityLink';
 import { PhoneWebSettings } from './PhoneWebSettings';
 import { DuplexModelSetup } from '../../desktop/src/features/live/DuplexModelSetup';
@@ -180,7 +180,9 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
   const [busy, setBusy] = useState(false);
   const [savedKey, setSavedKey] = useState<{id: string; name: string} | null>(null);
   const [removeTarget, setRemoveTarget] = useState<PhoneConnection | null>(null);
-  const savedPreset = presetFor(state.connections?.find(record => record.id === selectedId));
+  const selectedRecord = state.connections?.find(record => record.id === selectedId);
+  const savedPreset = presetFor(selectedRecord);
+  const defaultModel = selectedRecord?.defaultSelection?.model ?? selectedRecord?.model;
   const choices: PhonePreset[] = presets.filter(item => !item.retired || item.id === savedPreset.id);
   if (!choices.some(item => item.id === savedPreset.id)) choices.push(savedPreset);
   const preset = choices.find(item => item.id === provider) ?? savedPreset;
@@ -227,7 +229,7 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
     return <details className="mobile-settings-group nexa-tab-panel" hidden={!matches(id)} open={isExpanded(id)}>
       <summary onClick={event => { event.preventDefault(); (query.length ? setSearchCollapsed : setExpanded)(current => ({ ...current, [id]: !current[id] })); }}>
         <Icon size={18} aria-hidden/>
-        <span>{groups[id][0]}{id === 'connections' && initialRecord && !isExpanded(id) && <small>{initialRecord.model}</small>}</span>
+        <span>{groups[id][0]}{id === 'connections' && initialRecord && !isExpanded(id) && <small>{initialRecord.defaultSelection?.model ?? initialRecord.model}</small>}</span>
         <ChevronRight size={17} aria-hidden/>
       </summary>
       <div className="mobile-settings-group-body">{children}</div>
@@ -245,10 +247,24 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
       {!(Object.keys(groups) as GroupId[]).some(matches) && <p role="status" className="mobile-section-hint">{t('remote.mobileSettingsNoResults')}</p>}
       {error && <div role="alert" className="mobile-error"><NativeError detail={error}/></div>}
       {group('connections', <>
-      {!!state.connections?.length && <label className="mobile-connection-picker"><select aria-label={t('remote.mobileConnections')} value={selectedId} disabled={busy} onChange={event => {
+      {!!state.connections?.length && <label className="mobile-connection-picker">{t('remote.mobilePhone')} · {t('remote.newChat')}<select aria-label={t('remote.mobileConnections')} value={selectedId} disabled={busy} onChange={event => {
         const record = state.connections?.find(record => record.id === event.target.value);
         if (record) void action(async () => { await invoke('mobile_connection', { action: 'select', id: record.id }); loadRecord(record); });
-      }}><option value="" disabled>{t('remote.mobileAddConnection')}</option>{state.connections.map(record => <option key={record.id} value={record.id}>{record.name} · {record.model}</option>)}</select></label>}
+      }}><option value="" disabled>{t('remote.mobileAddConnection')}</option>{state.connections.map(record => <option key={record.id} value={record.id}>{record.name} · {record.defaultSelection?.model ?? record.model}</option>)}</select></label>}
+      {!editorOpen && selectedRecord && !!savedPreset.models.length && <label className="mobile-connection-picker">
+        {t('settings.defaultModel')}
+        <NexaCombobox ariaLabel={t('settings.defaultModel')} disabled={busy} value={defaultModel}
+          placeholder={defaultModel} searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')}
+          options={savedPreset.models.map(item => ({ value: item.id, label: item.name, description: item.id,
+            keywords: item.descriptor.aliases, wrapLabel: hasVisibleContributorDisclosure(item) }))}
+          onValueChange={next => {
+            if (next === defaultModel) return;
+            void action(async () => {
+              await setPhoneDefault(selectedRecord, { model: next, reasoningEnabled: null, reasoningEffort: null, thinkingBudget: null });
+              setProbeResult('');
+            });
+          }}/>
+      </label>}
       {selectedId && <div className="mobile-connection-actions">
         <small>{state.hosts.filter(computer => state.connections?.find(item => item.id === selectedId)?.syncedWith?.includes(computer.id)).map(hostLabel).join(', ') || t('remote.mobilePhone')}</small>
         <button disabled={busy} onClick={() => void action(async () => {

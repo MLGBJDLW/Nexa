@@ -6,6 +6,7 @@ export interface ChatConnection {
   model: string;
   isDefault: boolean;
   provider?: string;
+  baseUrl?: string | null;
   presetId?: string | null;
   externalAgent?: boolean;
   defaultSelection?: TurnModelSelection;
@@ -24,7 +25,18 @@ export interface ChatModelRoute {
   connectionId: string;
   provider?: string;
   modelSelection: TurnModelSelection | null;
-  submitted?: boolean;
+}
+
+export function modelDefaults(connection: ChatConnection): TurnModelSelection {
+  return connection.defaultSelection ?? {
+    model: connection.model, reasoningEnabled: null, reasoningEffort: null, thinkingBudget: null,
+  };
+}
+
+export function sameModelChoice(left: TurnModelSelection, right: TurnModelSelection): boolean {
+  return left.model === right.model && left.reasoningEffort === right.reasoningEffort &&
+    (left.serviceTier ?? null) === (right.serviceTier ?? null) && left.thinkingBudget === right.thinkingBudget &&
+    (left.reasoningEnabled ?? true) === (right.reasoningEnabled ?? true);
 }
 
 export function resolveChatModel(
@@ -49,15 +61,22 @@ export function resolveChatModel(
     : null;
   return {
     connectionId: connection?.id ?? '', provider: connection?.provider,
-    modelSelection: draft ? draft.modelSelection : chat?.modelSelection ?? legacySelection,
+    // On desktop a null override reuses this conversation's previous model
+    // when the connection hasn't changed. Resolve an explicit reset (including
+    // old drafts with a null choice) to the same settings shown by the picker.
+    modelSelection: draft ? draft.modelSelection ?? (connection ? modelDefaults(connection) : null)
+      : chat?.modelSelection ?? legacySelection ?? connection?.defaultSelection ?? null,
   };
 }
 
 export function readChatModelDraft(key: string): ChatModelRoute | null {
   try {
     const route = JSON.parse(localStorage.getItem(key) ?? 'null') as ChatModelRoute | null;
-    return route && typeof route.connectionId === 'string' &&
-      (route.modelSelection === null || typeof route.modelSelection?.model === 'string') ? route : null;
+    if (!route || typeof route.connectionId !== 'string') return null;
+    if (route.modelSelection === null) return route;
+    if (typeof route.modelSelection?.model !== 'string') return null;
+    // Older custom editors persisted a blank input. Retain the chosen account.
+    return route.modelSelection.model.trim() ? route : { ...route, modelSelection: null };
   } catch {
     return null;
   }

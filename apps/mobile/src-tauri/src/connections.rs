@@ -1,10 +1,14 @@
 //! Native-only connection library over the existing Android credential store.
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use nexa_core::connection_sync::{
     merge_connection_response, ConnectionExchange, ConnectionExchangeResult, SharedConnectionPatch,
     SharedModelConnection, CONNECTION_SYNC_PAGE_SIZE, CONNECTION_SYNC_VERSION,
 };
+use nexa_core::conversation::TurnModelSelection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
@@ -35,6 +39,8 @@ struct ModelStore {
     connections: HashMap<String, SharedModelConnection>,
     active_id: Option<String>,
     #[serde(default)]
+    phone_defaults: HashMap<String, PhoneDefault>,
+    #[serde(default)]
     baselines: HashMap<String, HashMap<String, String>>,
     #[serde(default)]
     ignored_ids: HashSet<String>,
@@ -42,6 +48,47 @@ struct ModelStore {
     ignored_by_host: HashMap<String, HashSet<String>>,
     #[serde(default)]
     sync: HashMap<String, SyncSummary>,
+}
+
+// A phone preference must never modify the shared record or its sync revision.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneDefault {
+    provider: String,
+    base_url: Option<String>,
+    selection: TurnModelSelection,
+}
+
+impl PhoneDefault {
+    fn apply(&self, record: &mut SharedModelConnection) -> Result<(), String> {
+        if record.provider != self.provider || record.base_url != self.base_url {
+            return Err("The connection changed. Choose the model again.".into());
+        }
+        self.selection.apply_to_shared(record).map_err(message)?;
+        if nexa_core::provider_catalog::retired_model_for_endpoint(
+            &record.provider,
+            record.base_url.as_deref(),
+            &record.model,
+        )
+        .is_some()
+        {
+            return Err("This model is no longer available on this provider.".into());
+        }
+        Ok(())
+    }
+}
+
+impl ModelStore {
+    fn resolved<'a>(&self, saved: &'a SharedModelConnection) -> Cow<'a, SharedModelConnection> {
+        if let Some(choice) = self.phone_defaults.get(&saved.id) {
+            let mut selected = saved.clone();
+            if choice.apply(&mut selected).is_ok() {
+                return Cow::Owned(selected);
+            }
+        }
+        // Sync can replace a route or a catalog update can retire its model.
+        Cow::Borrowed(saved)
+    }
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -102,16 +149,17 @@ pub async fn public_state(app: &AppHandle) -> Result<Value, String> {
     let active = store
         .active_id
         .as_ref()
-        .and_then(|id| store.connections.get(id));
+        .and_then(|id| store.connections.get(id))
+        .map(|record| settings(&store.resolved(record)));
     let mut records = store.connections.values().collect::<Vec<_>>();
     records.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     Ok(
-        json!({"settings":active.map(settings),"activeConnectionId":store.active_id,
+        json!({"settings":active,"activeConnectionId":store.active_id,
         "connections":records.into_iter().map(|record|json!({"id":record.id,"name":record.name,"provider":record.provider,"model":record.model,"baseUrl":record.base_url,
             "syncedWith":store.baselines.iter().filter_map(|(host,records)|records.contains_key(&record.id).then_some(host)).collect::<Vec<_>>(),
             "supportsDeepseekSearch":nexa_core::web_search::providers::deepseek::supports_connection(&record.provider,record.base_url.as_deref()) && !record.api_key.trim().is_empty(),
             "presetId":nexa_core::provider_catalog::display_preset_id(&record.provider, record.base_url.as_deref()),
-            "defaultSelection":nexa_core::conversation::TurnModelSelection::from(record)})).collect::<Vec<_>>(),
+            "defaultSelection":TurnModelSelection::from(store.resolved(record).as_ref())})).collect::<Vec<_>>(),
         "connectionSync":store.sync}),
     )
 }
@@ -121,7 +169,7 @@ pub async fn get(app: &AppHandle, id: Option<&str>) -> Result<SharedModelConnect
     let store = load(app).await?;
     id.or(store.active_id.as_deref())
         .and_then(|id| store.connections.get(id))
-        .cloned()
+        .map(|record| store.resolved(record).into_owned())
         .ok_or("Configure or synchronize a model connection first.".into())
 }
 
@@ -159,6 +207,7 @@ pub async fn live_connections(app: &AppHandle) -> Result<Vec<Value>, String> {
         )
     });
     Ok(records.into_iter().filter_map(|record| {
+        let record = store.resolved(record);
         let provider = nexa_core::provider_registry::provider_type_from_key(&record.provider)?;
         let catalog = nexa_core::live_analysis::NativeLiveProtocol::duplex_catalog(provider, record.base_url.as_deref(), !record.api_key.trim().is_empty());
         let audio_only: Vec<_> = catalog.iter().flat_map(|(protocol, models)| models.iter().filter(move |model| protocol.is_voice_only(model))).collect();
@@ -282,24 +331,52 @@ pub async fn save_settings(
     record.provider = input.provider_type;
     record.api_key = key;
     record.base_url = input.base_url;
+    if record.model != input.model {
+        // An imported effort (e.g. Persistent) may be invalid on the new model.
+        record.reasoning_enabled = None;
+        record.reasoning_effort = None;
+        record.thinking_budget = None;
+    }
+    if !same_account || record.model != input.model {
+        store.phone_defaults.remove(&id);
+    }
     record.model = input.model;
     store.connections.insert(id.clone(), record);
     store.active_id = Some(id.clone());
     store.ignored_ids.remove(&id);
     save(app, &store).await?;
-    let _ = app.emit("mobile:connections", json!({"changed":true}));
+    let _ = app.emit(
+        "mobile:connections",
+        json!({"changed":true,"defaultChanged":true}),
+    );
     Ok(id)
 }
 
-pub async fn select(app: &AppHandle, id: &str) -> Result<(), String> {
+pub async fn select(
+    app: &AppHandle,
+    id: &str,
+    preference: Option<PhoneDefault>,
+) -> Result<(), String> {
     let _guard = STORE.lock().await;
     let mut store = load(app).await?;
-    if !store.connections.contains_key(id) {
-        return Err("This model connection is unavailable.".into());
+    let record = store
+        .connections
+        .get(id)
+        .ok_or("This model connection is unavailable.")?;
+    if let Some(choice) = preference {
+        choice.apply(&mut record.clone())?;
+        if choice.selection == TurnModelSelection::from(record) {
+            store.phone_defaults.remove(id);
+        } else {
+            store.phone_defaults.insert(id.into(), choice);
+        }
     }
     store.active_id = Some(id.to_string());
     save(app, &store).await?;
-    let _ = app.emit("mobile:connections", json!({"changed":false}));
+    let _ = app.emit(
+        "mobile:connections",
+        json!({"changed":false,"defaultChanged":true}),
+    );
     Ok(())
 }
 
@@ -310,6 +387,7 @@ pub async fn remove(app: &AppHandle, id: &str) -> Result<(), String> {
         return Err("This model connection was already removed.".into());
     }
     store.ignored_ids.insert(id.to_string());
+    store.phone_defaults.remove(id);
     if store.active_id.as_deref() == Some(id) {
         store.active_id = store.connections.keys().min().cloned();
     }
@@ -472,7 +550,7 @@ pub async fn synchronize(app: &AppHandle, host_id: &str) -> Result<SyncSummary, 
                 .as_ref()
                 == sent.get(&fork.source_id)
         })
-        .map(|fork| fork.copy_id.clone());
+        .map(|fork| (fork.source_id.clone(), fork.copy_id.clone()));
     let mut baseline = store.baselines.remove(host_id).unwrap_or_default();
     merge_connection_response(
         &mut store.connections,
@@ -488,7 +566,12 @@ pub async fn synchronize(app: &AppHandle, host_id: &str) -> Result<SyncSummary, 
         .entry(host_id.into())
         .or_default()
         .extend(combined.ignored_ids.iter().cloned());
-    if let Some(copy) = active_copy.filter(|copy| store.connections.contains_key(copy)) {
+    if let Some((source, copy)) =
+        active_copy.filter(|(_, copy)| store.connections.contains_key(copy))
+    {
+        if let Some(choice) = store.phone_defaults.remove(&source) {
+            store.phone_defaults.insert(copy.clone(), choice);
+        }
         store.active_id = Some(copy);
     }
     if store.active_id.is_none() {
@@ -517,4 +600,35 @@ pub async fn synchronize(app: &AppHandle, host_id: &str) -> Result<SyncSummary, 
     save(app, &store).await?;
     let _ = app.emit("mobile:connections", json!({"changed":false}));
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_default_persists_without_changing_sync_or_following_a_replaced_endpoint() {
+        let mut store: ModelStore = serde_json::from_value(json!({
+            "version":2, "activeId":"a", "connections":{"a":{
+                "id":"a","name":"Work","provider":"open_ai","model":"saved","apiKey":"fixture"
+            }}
+        }))
+        .unwrap();
+        let revision = store.connections["a"].revision().unwrap();
+        store.phone_defaults.insert(
+            "a".into(),
+            serde_json::from_value(json!({
+                "provider":"open_ai","selection":{"model":"phone","reasoningEffort":"high"}
+            }))
+            .unwrap(),
+        );
+        let mut restored: ModelStore =
+            serde_json::from_value(serde_json::to_value(store).unwrap()).unwrap();
+        let selected = restored.resolved(&restored.connections["a"]);
+        assert_eq!(selected.model, "phone");
+        assert_eq!(selected.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(restored.connections["a"].revision().unwrap(), revision);
+        restored.connections.get_mut("a").unwrap().base_url = Some("https://other.example".into());
+        assert_eq!(restored.resolved(&restored.connections["a"]).model, "saved");
+    }
 }

@@ -73,6 +73,37 @@ test('phone web providers expose usable controls without horizontal overflow', a
   expect(row!.x + row!.width).toBeLessThanOrEqual(360);
   await section.getByRole('button', { name: 'Save', exact: true }).click();
   expect(await page.evaluate(() => (window as any).__MOBILE_SETTINGS__.findLast((call: any) => call.args.action === 'save').args.webSearch.customProviders.find((provider: any) => provider.preset === 'deepseek'))).toMatchObject({ enabled: true, apiKey: 'fixture-search-key' });
+  const accounts = page.locator('.mobile-settings-form select');
+  await accounts.selectOption('two');
+  await page.getByRole('button',{name:'Use DeepSeek for Search & Fetch'}).click();
+  await expect(page.locator('.mobile-settings-form').getByRole('status')).toContainText('Already linked');
+  expect(await page.evaluate(() => (window as any).__MOBILE_SETTINGS__.find((call:any) => call.args.action === 'use_deepseek').args.connectionId)).toBe('two');
+});
+
+test('phone chat switches and restores the default without rewriting the shared account', async ({page}) => {
+  await page.setViewportSize({width: 340,height:700});
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&field-note=phone&models');
+  const chip = page.locator('.mobile-model-chip');
+  await expect(chip).toContainText('first');
+  await chip.click();
+  const model = page.getByRole('button', {name:'Model', exact:true});
+  await selectControl(model, 'second');
+  await page.getByRole('button',{name:'Set as Default'}).click();
+  const reset = page.getByRole('button',{name:/Default Model.*second/i});
+  await expect(reset).toBeDisabled();
+  await selectControl(model, 'first');
+  await reset.click();
+  await expect(model).toHaveAttribute('data-value','second');
+  await page.getByRole('dialog').getByRole('button', {name:'Close'}).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('textbox',{name:'Message',exact:true}).click();
+  await page.keyboard.insertText('Check model');
+  await page.getByRole('button',{name:'Send',exact:true}).click();
+  const actions = () => page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions);
+  await expect.poll(async () => (await actions()).find((entry:any) => entry.method === 'chat.start')?.params)
+    .toMatchObject({ connectionId:'account',modelSelection:{model:'second'} });
+  expect((await actions()).filter((entry:any) => entry.method === 'mobile_connection').map((entry:any) => entry.params))
+    .toEqual([{action:'select',id:'account',preference:{provider:'open_ai',baseUrl:null,selection:expect.objectContaining({model:'second'})}}]);
 });
 
 test('phone allows custom dictation and read-aloud without an Android recognition engine', async ({page}, info) => {
@@ -391,6 +422,8 @@ test('phone model defaults skip gated models and preserve saved selections', asy
   await page.setViewportSize({width:360,height:780});
   await page.emulateMedia({colorScheme:'light'});
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=all&gated=1');
+  await selectControl(page.getByRole('button',{name:'Default Model',exact:true}),'claude-fable-5-2');
+  expect(await page.evaluate(() => (window as any).__MOBILE_SETTINGS__.find((call:any) => call.args.action === 'select').args.preference.selection.model)).toBe('claude-fable-5-2');
   await page.locator('.mobile-connection-editor > summary').click();
   const model = page.getByRole('button', {name:'Model connection', exact:true});
   await expect(model).toHaveAttribute('data-value','claude-mythos-5-2');

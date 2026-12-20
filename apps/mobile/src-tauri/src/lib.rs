@@ -103,6 +103,7 @@ async fn mobile_connection(
     runtime: State<'_, RuntimeSlot>,
     action: String,
     id: String,
+    preference: Option<connections::PhoneDefault>,
 ) -> Result<Value, String> {
     match action.as_str() {
         "test" => {
@@ -119,7 +120,9 @@ async fn mobile_connection(
                 .map_err(|err| err.to_string())?;
             Ok(Value::Null)
         }
-        "select" => connections::select(&app, &id).await.map(|()| Value::Null),
+        "select" => connections::select(&app, &id, preference)
+            .await
+            .map(|()| Value::Null),
         "remove" => connections::remove(&app, &id).await.map(|()| Value::Null),
         "capabilities" => {
             let account = connections::get(&app, Some(&id)).await?;
@@ -240,6 +243,9 @@ async fn mobile_local(
                 .unwrap_or_default();
             for record in &mut records {
                 record["isDefault"] = json!(record["id"] == library["activeConnectionId"]);
+                // Chat shows the effective phone model. The connection editor
+                // reads the original shared model from mobile_state instead.
+                record["model"] = record["defaultSelection"]["model"].clone();
             }
             Ok(json!(records))
         }

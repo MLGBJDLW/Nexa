@@ -11,6 +11,7 @@ export function PhoneWebSettings({ connections = [] }: { connections?: PhoneConn
   const { t } = useTranslation();
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [busy, setBusy] = useState(false);
+  const [accountId, setAccountId] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
@@ -54,6 +55,12 @@ export function PhoneWebSettings({ connections = [] }: { connections?: PhoneConn
     finally { setBusy(false); }
   }
   const deepseek = connections.filter(connection => connection.supportsDeepseekSearch);
+  const web = config?.webSearch;
+  const source = web?.customProviders.find(row => row.preset === 'deepseek');
+  const account = deepseek.find(row => row.id === accountId)
+    ?? deepseek.find(row => row.id === source?.connectionId) ?? deepseek[0];
+  const linked = source?.enabled && source.connectionId === account?.id &&
+    web?.executionMode === 'nexaRouter' && web.providerMode === 'custom_first';
   async function useConnection(connectionId: string) {
     if (!config || busy) return;
     const submitted = config;
@@ -64,6 +71,20 @@ export function PhoneWebSettings({ connections = [] }: { connections?: PhoneConn
     } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); }
   }
   return <section className="mobile-settings-section mobile-web-settings">{error && <div role="alert" className="mobile-error"><NativeError detail={error}/></div>}
-    {!!deepseek.length && <div className="mobile-settings-form"><p className="mobile-section-hint">{t('remote.mobileDeepseekConnectionHint')}</p>{deepseek.map(connection => <button key={connection.id} disabled={busy} onClick={() => void useConnection(connection.id)}>{t('remote.mobileDeepseekConnection', { name: connection.name })}</button>)}</div>}
+    {account && config && <div className="mobile-settings-form">
+      <label>{t('settings.webSearchCustomProvider.deepseek')}
+        {deepseek.length > 1 && <select value={account.id} disabled={busy}
+          onChange={event => setAccountId(event.target.value)}>
+          {deepseek.map(row => <option key={row.id} value={row.id}>
+            {row.name} · {row.model}{deepseek.some(other => other !== row && other.name === row.name && other.model === row.model) && ' · ' + row.id.slice(-6)}
+          </option>)}
+        </select>}
+      </label>
+      <p className="mobile-section-hint">{t('remote.mobileDeepseekConnectionHint')}</p>
+      {linked ? <p role="status">{account.name} · {t('providers.capabilityLinked')}</p>
+        : <button type="button" disabled={busy} onClick={() => void useConnection(account.id)}>
+            {t('remote.mobileDeepseekConnection', { name: account.name })}
+          </button>}
+    </div>}
     {config && <WebSearchSettingsPanel mobile appConfig={config} loading={busy} onChange={setConfig} onMarkDirty={() => {}} onSave={() => void save()} getStatus={status}/>}</section>;
 }

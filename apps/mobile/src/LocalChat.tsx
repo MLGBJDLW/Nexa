@@ -9,6 +9,7 @@ import { UserMarkdownImage } from '../../desktop/src/components/chat/UserMessage
 import { PhoneFieldPhoto } from './PhoneFieldPhoto';
 import { type MobileChatPresentation } from '../../desktop/src/features/remote/MobileChatShell';
 import { LocalClient, type PhoneSettings } from './localClient';
+import { setPhoneDefault } from './nativeClient';
 
 import { localLiveTransport } from './localLiveTransport';
 import { MobileLiveSheet } from './MobileLiveSheet';
@@ -19,9 +20,9 @@ const markReplyRead = (conversationId: string, runId: string) => invoke('mobile_
 export function LocalChat({ openMeeting, onMeetingOpened, settings, presentation, overlayDraft = '', onOverlayDraftConsumed }: { openMeeting?: boolean; onMeetingOpened?: () => void; settings: PhoneSettings | null; presentation: MobileChatPresentation; overlayDraft?: string; onOverlayDraftConsumed?: () => void }) {
   const { t } = useTranslation();
   const [example, setExample] = useState('');
-  const identity = JSON.stringify(settings);
-  const label = t('remote.mobilePhone');
-  const client = useMemo(() => new LocalClient(), [identity, label]);
+  // mobile:connections refreshes the picker without interrupting active runs,
+  // voice sessions or in-progress drafts when the default changes.
+  const client = useMemo(() => new LocalClient(), []);
   const transport = useMemo(() => localLiveTransport(client), [client]);
   const [panel, setPanel] = useState<'observation' | 'meeting' | null>(null);
   type Indicator = 'active' | 'stopped' | 'error' | null;
@@ -58,7 +59,7 @@ export function LocalChat({ openMeeting, onMeetingOpened, settings, presentation
     return () => { stopped = true; };
   }, [client, attempt]);
   return <RemotePreviewProvider client={client} pocketOriginals><UserMarkdownImage.Provider value={PhoneFieldPhoto}><RemoteChat client={client} liveTransport={transport}
-    onObserve={(mode = 'observation') => setPanel(mode)} onConfigureDuplex={presentation.onConfigureDuplex ?? presentation.onConfigure} mobile={{ ...presentation, onReplyRead: markReplyRead }} initialDraft={overlayDraft || example} onDraftConsumed={() => { setExample(''); onOverlayDraftConsumed?.(); }} emptyState={
+    onObserve={(mode = 'observation') => setPanel(mode)} onConfigureDuplex={presentation.onConfigureDuplex ?? presentation.onConfigure} mobile={{ ...presentation, setPhoneDefault, onReplyRead: markReplyRead }} initialDraft={overlayDraft || example} onDraftConsumed={() => { setExample(''); onOverlayDraftConsumed?.(); }} emptyState={
     <div className="mobile-empty"><div className="mobile-brand"><Logo size={44}/></div><h2>{t('remote.mobilePhoneTitle')}</h2>{settings ? <button className="mobile-example" onClick={() => setExample(t('remote.mobileExample'))}>{t('remote.mobileExample')}<ArrowUpRight size={16}/></button> : <button className="mobile-example" onClick={presentation.onConfigure}>{t('remote.mobileConfigure')}<ArrowUpRight size={16}/></button>}</div>
   }/>
   {failedClient === client && !panel && <button type="button" aria-live="assertive"

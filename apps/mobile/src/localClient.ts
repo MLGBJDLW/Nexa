@@ -44,7 +44,7 @@ export class LocalClient implements RemoteChatClient {
       listen('mobile:refresh', () => this.emit({ event:'connection:resync',payload:{} })),
       listen('privacy:revoked', () => this.emit({event:'privacy:revoked',payload:{}})),
       listen('mobile:pocket-changed', () => this.emit({event:'mobile:pocket-changed',payload:{}})),
-      listen('mobile:connections', () => { this.models.invalidate(); this.emit({event:'connections:changed',payload:{}}); }),
+      listen('mobile:connections', ({payload}) => { this.models.invalidate(); this.emit({event:'connections:changed',payload}); }),
     ];
     // Each listener can finish after a sibling failed or the user left the
     // phone workspace. Never let a stale attempt replace the current group.
