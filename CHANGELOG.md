@@ -7,6 +7,17 @@
 
 * **knowledge:** improve local answers, meeting captions, computer control and mobile model selection ([#692](https://github.com/MLGBJDLW/Nexa/issues/692)) ([15f6f1c](https://github.com/MLGBJDLW/Nexa/commit/15f6f1c64124e8f2b9c04d02379a4fec2e2176f9))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 15f6f1c64124e8f2b9c04d02379a4fec2e2176f9 -->
+
+### What's Changed
+* chore(catalog): refresh OpenCode and Qwen ACP pins by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/691
+* feat(knowledge): improve local answers, meeting captions, computer control and mobile model selection by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/692
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.22...nexa-monorepo-v0.22.23
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.22](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.21...nexa-monorepo-v0.22.22) (2026-12-19)
 
 ### Highlights
