@@ -2558,6 +2558,34 @@
         "recommended": false,
         "lastVerifiedAt": "2026-11-19",
         "documentationRef": "https://ollama.com/library/embeddinggemma"
+      },
+      {
+        "id": "embeddinggemma-2",
+        "aliases": ["embeddinggemma-2:latest", "embeddinggemma-2:270m", "embeddinggemma-2:440m", "embeddinggemma-2:570m", "embeddinggemma-2:740m"],
+        "name": "EmbeddingGemma 2",
+        "dimensions": 768,
+        "supportsDimensionOverride": true,
+        "allowedDimensions": [128, 256, 512, 768],
+        "contextTokens": 8192,
+        "source": "official",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-20",
+        "documentationRef": "https://ollama.com/library/embeddinggemma-2"
+      },
+      {
+        "id": "embeddinggemma-biomed",
+        "aliases": ["embeddinggemma-biomed:latest", "embeddinggemma-biomed:740m"],
+        "name": "EmbeddingGemma for Biomedicine",
+        "dimensions": 768,
+        "supportsDimensionOverride": true,
+        "allowedDimensions": [128, 256, 512, 768],
+        "contextTokens": 8192,
+        "source": "official",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-20",
+        "documentationRef": "https://ollama.com/library/embeddinggemma-biomed"
       }
     ],
     "documentationUrl": "https://docs.ollama.com/api/openai-compatibility"

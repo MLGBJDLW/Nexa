@@ -7,6 +7,67 @@ availability, a vendor's advertised capabilities, and working inference with a
 particular account are separate evidence. Never retire a saved model merely
 because a request failed or an account-scoped list omitted it.
 
+## December 20, 2026 inventory follow-up
+
+At 12:36 UTC, `node scripts/model-catalog-audit.mjs --live-public` validated
+2,097 records on 121 operation and region endpoints. The totals include
+435 retired IDs retained for saved configurations. All 12 public catalogs
+responded on retry. The remaining 109 had 39 credential requirements, 63
+unsupported operation inventories, six alternate discovery paths and one
+local runtime requirement.
+
+| Surface | Presets | Records | Public discovery |
+| --- | ---: | ---: | --- |
+| Chat | 42 | 1,434 | [OpenRouter](https://openrouter.ai/api/v1/models) 479, [Vercel](https://ai-gateway.vercel.sh/v1/models) 324, [Qiniu](https://api.qnaigc.com/v1/models) 93, [Friendli](https://api.friendli.ai/serverless/v1/models) 5, [ZenMux](https://zenmux.ai/api/v1/models) 182 |
+| Images | 9 | 135 | [OpenRouter](https://openrouter.ai/api/v1/images/models) 69 |
+| Embeddings | 17 | 135 | [OpenRouter](https://openrouter.ai/api/v1/embeddings/models) 43, [Jina](https://api.jina.ai/v1/models) 32 across operations |
+| Transcription | 22 | 108 | [OpenRouter](https://openrouter.ai/api/v1/models?output_modalities=transcription) 38 |
+| Speech synthesis | 14 | 98 | [OpenRouter](https://openrouter.ai/api/v1/models?output_modalities=speech) 51 |
+| Decisions | 12 | 88 | [OpenRouter](https://openrouter.ai/api/v1/models?output_modalities=decisions&endpoints=/api/v1/decisions) 56 |
+| Video | 5 | 99 | [OpenRouter](https://openrouter.ai/api/v1/videos/models) 35 |
+
+The [Ollama library](https://ollama.com/search?c=tools) lists local tool
+support for [Mistral 5 Nano](https://ollama.com/library/mistral-5-nano),
+[Flash](https://ollama.com/library/mistral-5-flash),
+[Nemotron 3.5 Lightning](https://ollama.com/library/nemotron-3.5-lightning),
+[Ornith](https://ollama.com/library/ornith),
+[Ornith 1.5](https://ollama.com/library/ornith-1.5) and
+[Bonsai 2](https://ollama.com/library/bonsai-2). Only the last two selected
+tags list image input. The local runtime supplies context and reasoning
+options. [Clef 2](https://ollama.com/library/clef-2) and
+[Nemotron 3.5 Decision](https://ollama.com/library/nemotron-3.5-decision)
+require a local decision API. Exclude those tags from chat discovery.
+
+[EmbeddingGemma 2](https://gemma.ai/models/embeddinggemma/model-card-v2/)
+and [Biomedicine](https://huggingface.co/google/embeddinggemma-biomed)
+use the same query and document prefixes for text search. Each has a
+separate vector space. Keep the publisher's 8,192-token input limit and
+768-dimensional default. The [Ollama adapter](https://docs.ollama.com/api/openai-compatibility)
+accepts shorter dimensions. Biomedicine's publisher recommends evaluation
+before using 128 dimensions.
+
+OpenRouter reports medium effort for [Helium](https://openrouter.ai/google/gemini-helium)
+and its [rolling alias](https://openrouter.ai/api/v1/model/~google/gemini-helium-latest).
+Keep that default specific to OpenRouter. Its four additional chat listings
+([Mythos 5](https://openrouter.ai/api/v1/models/anthropic/claude-mythos-5/endpoints),
+[5.1](https://openrouter.ai/api/v1/models/anthropic/claude-mythos-5.1/endpoints),
+[5.2](https://openrouter.ai/api/v1/models/anthropic/claude-mythos-5.2/endpoints)
+and [GPT 5.6 Cyber](https://openrouter.ai/api/v1/models/openai/gpt-5.6-cyber/endpoints))
+had no serving backends. No retirement date was verified for the missing
+ERNIE Free, Particle Free or GLM 5.2 TEE routes. Mixed backend limits,
+optional parameters and future expiration advisories still produce drift.
+
+Supplemental checks matched all 14 Nova entries to [streaming metadata](https://api.deepgram.com/v1/models)
+and 91 video operations across 37 [Runway models](https://docs.dev.runwayml.com/openapi.json).
+The [SiliconFlow China inventory](https://www.siliconflow.cn/models) still
+listed Qwen3 Coder 30B A3B. Of 368 distinct non-OpenRouter references, 367
+responded successfully after retries and the Friendli GLM card returned 429.
+The [ACP directory](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
+had 46 agents including the retired Kimi record. Read-only local subscription
+discovery returned nine visible Codex models and 27 enabled Copilot models
+out of 28. Ollama, LM Studio and Strata were offline at their default
+addresses. No paid inference, model download or account-wide access check ran.
+
 ## December 5, 2026 chat inventory
 
 The shared chat catalog contains 1,307 records across 41 endpoint presets, including 342 retired records for saved configurations. All five public chat catalogs responded. OpenRouter listed 470 records, Vercel 327 language models, Qiniu 91 available models, Friendli five chat models and ZenMux 175 text-output models. Each gateway also supplies its account-specific catalog through discovery. Per-backend token ceilings can vary. [OpenRouter](https://openrouter.ai/api/v1/models) · [Vercel](https://ai-gateway.vercel.sh/v1/models) · [Qiniu](https://api.qnaigc.com/v1/models) · [Friendli](https://api.friendli.ai/serverless/v1/models) · [ZenMux](https://zenmux.ai/api/v1/models)

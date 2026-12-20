@@ -49,7 +49,14 @@ fn jina_request_model(model: &str) -> &str {
 
 fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
     if base_url.trim_end_matches('/') == "http://localhost:11434/v1"
-        && matches!(model, "embeddinggemma" | "embeddinggemma:latest")
+        && find_embedding_provider(base_url)
+            .and_then(|provider| provider.find_model(model))
+            .is_some_and(|row| {
+                matches!(
+                    row.id.as_str(),
+                    "embeddinggemma" | "embeddinggemma-2" | "embeddinggemma-biomed"
+                )
+            })
     {
         return "embeddinggemma-retrieval-v1";
     }
@@ -675,6 +682,29 @@ mod tests {
             local.request(&["document"], false).1["input"][0],
             "title: none | text: document"
         );
+        let base = "http://localhost:11434/v1";
+        for tag in ["embeddinggemma-2:270m", "embeddinggemma-biomed:latest"] {
+            let embedder =
+                ApiEmbedder::new(String::new(), Some(base.into()), Some(tag.into()), None).unwrap();
+            assert_eq!(embedder.dimensions(), 768);
+            let (_, query) = embedder.request(&["question"], true);
+            assert_eq!(query["model"], tag);
+            assert_eq!(query["input"][0], "task: search result | query: question");
+            assert_eq!(
+                embedder.request(&["doc"], false).1["input"][0],
+                "title: none | text: doc"
+            );
+            assert_ne!(
+                embedder.vector_space_id(),
+                client(base, "embeddinggemma", 768).vector_space_id()
+            );
+            assert_eq!(
+                client("https://private.example/v1", tag, 768)
+                    .request(&["doc"], false)
+                    .1["input"][0],
+                "doc"
+            );
+        }
         let old_identity = json!([
             "api-v2",
             router,
