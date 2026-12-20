@@ -553,7 +553,7 @@ pub fn infer_tool_access_profile(
             false,
             false,
             true,
-            if args.get("action").and_then(|value| value.as_str()) == Some("remove") {
+            if matches!(args.get("action").and_then(|value| value.as_str()), Some("remove" | "update" | "refresh_path")) {
                 ApprovalRisk::High
             } else {
                 ApprovalRisk::Medium

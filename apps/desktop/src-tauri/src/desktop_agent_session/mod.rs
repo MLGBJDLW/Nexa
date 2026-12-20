@@ -277,6 +277,7 @@ pub struct DesktopAgentSessionConfigInput<'a> {
 }
 
 pub struct DesktopAgentSessionDependencyRequest<'a> {
+    pub app_handle: &'a AppHandle,
     pub app_cfg: &'a AppConfig,
     pub phone_host: Arc<dyn nexa_core::tools::phone_control_tool::PhoneControlHost>,
     pub media_generation: nexa_core::media_generation::MediaGenerationRuntime,

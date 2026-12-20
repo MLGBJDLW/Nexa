@@ -1407,6 +1407,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
 
             let session_dependencies =
                 build_desktop_agent_session_dependencies(DesktopAgentSessionDependencyRequest {
+                    app_handle: &handle,
                     app_cfg: &app_cfg,
                     phone_host: Arc::new(crate::phone_control::PairedPhoneHost(handle.clone())),
                     media_generation,

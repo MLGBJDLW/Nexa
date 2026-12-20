@@ -3,7 +3,7 @@
 #[cfg(test)]
 use crate::db::Database;
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -23,7 +23,22 @@ struct ManageSourceArgs {
     source_id: Option<String>,
 }
 
-pub struct ManageSourceTool;
+type SourceChanged = dyn Fn(&str, bool) -> String + Send + Sync;
+
+#[derive(Default)]
+pub struct ManageSourceTool {
+    after_commit: Option<Arc<SourceChanged>>,
+}
+
+impl ManageSourceTool {
+    /// The desktop owns its watcher and serialized job queue. Standalone
+    /// callers without a host perform the initial scan on the blocking worker.
+    pub fn with_host(after_commit: impl Fn(&str, bool) -> String + Send + Sync + 'static) -> Self {
+        Self {
+            after_commit: Some(Arc::new(after_commit)),
+        }
+    }
+}
 
 #[async_trait]
 impl Tool for ManageSourceTool {
@@ -44,16 +59,24 @@ impl Tool for ManageSourceTool {
     }
 
     fn requires_confirmation(&self, args: &serde_json::Value) -> bool {
-        args.get("action").and_then(|v| v.as_str()) == Some("remove")
+        matches!(
+            args.get("action").and_then(|v| v.as_str()),
+            Some("remove" | "update" | "refresh_path")
+        )
     }
 
     fn confirmation_message(&self, args: &serde_json::Value) -> Option<String> {
-        if args.get("action").and_then(|v| v.as_str()) == Some("remove") {
+        if self.requires_confirmation(args) {
             let id = args
                 .get("source_id")
                 .and_then(|v| v.as_str())
                 .unwrap_or("<unknown>");
-            Some(format!("Remove source: {id}"))
+            if args["action"] == "remove" {
+                Some(format!("Remove source: {id}"))
+            } else {
+                let path = args["path"].as_str().unwrap_or("<missing>");
+                Some(format!("Move source {id} to {path}? This removes out-of-scope index entries and keeps the original files."))
+            }
         } else {
             None
         }
@@ -67,17 +90,31 @@ impl Tool for ManageSourceTool {
             call_id,
             arguments,
             db,
-            source_scope: _source_scope,
+            source_scope,
             ..
         } = context;
         let args: ManageSourceArgs = serde_json::from_str(arguments).map_err(|e| {
             CoreError::InvalidInput(format!("Invalid manage_source arguments: {e}"))
         })?;
 
+        if let Some(id) = args.source_id.as_deref().filter(|_| args.action != "add") {
+            super::ensure_source_in_scope(id, source_scope).map_err(CoreError::InvalidInput)?;
+        }
+        let after_commit = self.after_commit.clone();
         let db = db.clone();
         let call_id = call_id.to_string();
 
-        tokio::task::spawn_blocking(move || match args.action.as_str() {
+        tokio::task::spawn_blocking(move || {
+            let changed = |id: &str, scan: bool| {
+                if let Some(host) = &after_commit { return host(id, scan); }
+                if !scan { return String::new(); }
+                match crate::ingest::scan_source(&db, id) {
+                    Ok(result) => format!("Scanned {} files. Added {}, updated {}, skipped {}, failed {}. {} diagnostics.",
+                        result.files_scanned, result.files_added, result.files_updated, result.files_skipped, result.files_failed, result.errors.len()),
+                    Err(error) => format!("Registration saved but indexing failed. Retry reindex_document with this source_id. {error}"),
+                }
+            };
+            match args.action.as_str() {
             "add" => {
                 let path = args.path.ok_or_else(|| {
                     CoreError::InvalidInput(
@@ -96,8 +133,8 @@ impl Tool for ManageSourceTool {
                 Ok(ToolResult {
                     call_id,
                     content: format!(
-                        "Source added successfully.\n  ID: {}\n  Path: {}\n  Indexing will begin automatically.",
-                        source.id, source.root_path
+                        "Source added successfully.\n  ID: {}\n  Path: {}\n  {}",
+                        source.id, source.root_path, changed(&source.id, true)
                     ),
                     is_error: false,
                     artifacts: Some(serde_json::json!({
@@ -121,8 +158,8 @@ impl Tool for ManageSourceTool {
                 Ok(ToolResult {
                     call_id,
                     content: format!(
-                        "Source removed successfully.\n  ID: {}\n  Path: {}",
-                        source.id, source.root_path
+                        "Source removed successfully.\n  ID: {}\n  Path: {}\n{}",
+                        source.id, source.root_path, changed(&source.id, false)
                     ),
                     is_error: false,
                     artifacts: None,
@@ -154,8 +191,8 @@ impl Tool for ManageSourceTool {
                 Ok(ToolResult {
                     call_id,
                     content: format!(
-                        "Source path updated successfully.\n  ID: {}\n  Previous path: {}\n  New path: {}",
-                        source.id, previous.root_path, source.root_path
+                        "Source path updated successfully.\n  ID: {}\n  Previous path: {}\n  New path: {}\n  {}",
+                        source.id, previous.root_path, source.root_path, changed(&source.id, true)
                     ),
                     is_error: false,
                     artifacts: Some(serde_json::json!({
@@ -172,6 +209,7 @@ impl Tool for ManageSourceTool {
                 is_error: true,
                 artifacts: None,
             }),
+            }
         })
         .await
         .map_err(|e| CoreError::Internal(format!("task join failed: {e}")))?
@@ -189,8 +227,13 @@ mod tests {
     #[tokio::test]
     async fn test_manage_source_add() {
         let db = test_db();
-        let tool = ManageSourceTool;
+        let tool = ManageSourceTool::default();
         let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("notes.md"),
+            "Notes from the registered folder.",
+        )
+        .unwrap();
 
         let args = serde_json::json!({
             "action": "add",
@@ -212,6 +255,7 @@ mod tests {
             result.content
         );
         assert!(result.content.contains("Source added successfully"));
+        assert_eq!(db.get_all_chunks().unwrap().len(), 1);
         assert!(result.artifacts.is_some());
 
         // Verify source is now in the database.
@@ -226,7 +270,7 @@ mod tests {
     #[tokio::test]
     async fn test_manage_source_add_duplicate() {
         let db = test_db();
-        let tool = ManageSourceTool;
+        let tool = ManageSourceTool::default();
         let dir = tempfile::tempdir().expect("tempdir");
 
         let args = serde_json::json!({
@@ -257,7 +301,7 @@ mod tests {
     #[tokio::test]
     async fn test_manage_source_remove() {
         let db = test_db();
-        let tool = ManageSourceTool;
+        let tool = ManageSourceTool::default();
         let dir = tempfile::tempdir().expect("tempdir");
 
         // Add first.
@@ -306,7 +350,7 @@ mod tests {
     #[tokio::test]
     async fn test_manage_source_update_path() {
         let db = test_db();
-        let tool = ManageSourceTool;
+        let tool = ManageSourceTool::default();
         let old_dir = tempfile::tempdir().expect("old tempdir");
         let new_dir = tempfile::tempdir().expect("new tempdir");
 
@@ -355,7 +399,7 @@ mod tests {
     #[tokio::test]
     async fn test_manage_source_remove_nonexistent() {
         let db = test_db();
-        let tool = ManageSourceTool;
+        let tool = ManageSourceTool::default();
 
         let args = serde_json::json!({
             "action": "remove",
@@ -375,7 +419,7 @@ mod tests {
     #[tokio::test]
     async fn test_manage_source_add_missing_path() {
         let db = test_db();
-        let tool = ManageSourceTool;
+        let tool = ManageSourceTool::default();
 
         let args = serde_json::json!({ "action": "add" });
         let result = tool
