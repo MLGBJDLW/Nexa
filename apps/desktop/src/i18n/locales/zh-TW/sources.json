@@ -1,4 +1,12 @@
 {
+  "askFolder": "向「{name}」提問…",
+  "searchFolder": "搜尋此資料夾",
+  "filterSources": "篩選資料來源",
+  "filterFiles": "篩選已載入的路徑",
+  "details": "詳細資訊",
+  "loadMore": "載入更多",
+  "scanHint": "掃描此資料夾後，即可搜尋符合條件的檔案。",
+  "watchFailed": "檔案監看未啟動，請按一下監看按鈕重試。",
   "indexStatusUnavailable": "暫時無法讀取索引狀態。",
   "indexedDocuments": "{count} 份文件",
   "lastScanFiles": "最近掃描：{count} 個檔案",

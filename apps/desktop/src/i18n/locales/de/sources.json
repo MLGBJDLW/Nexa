@@ -1,4 +1,12 @@
 {
+  "askFolder": "Frage zu „{name}“ stellen…",
+  "searchFolder": "Ordner durchsuchen",
+  "filterSources": "Quellen filtern",
+  "filterFiles": "Geladene Pfade filtern",
+  "details": "Details",
+  "loadMore": "Mehr laden",
+  "scanHint": "Ordner scannen, um passende Dateien in die Suche aufzunehmen.",
+  "watchFailed": "Dateiüberwachung inaktiv. Klicke zum Wiederholen auf die Überwachungsschaltfläche.",
   "indexStatusUnavailable": "Der Indexstatus ist nicht verfügbar.",
   "indexedDocuments": "{count} Dokumente",
   "lastScanFiles": "Letzter Scan: {count} Dateien",

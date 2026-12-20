@@ -1,4 +1,12 @@
 {
+  "askFolder": "Poser une question sur « {name} »…",
+  "searchFolder": "Chercher ici",
+  "filterSources": "Filtrer les sources",
+  "filterFiles": "Filtrer les chemins chargés",
+  "details": "Détails",
+  "loadMore": "Charger la suite",
+  "scanHint": "Analysez ce dossier pour inclure les fichiers correspondants dans la recherche.",
+  "watchFailed": "Surveillance des fichiers inactive. Réessayez avec le bouton de surveillance.",
   "indexStatusUnavailable": "L’état de l’index est indisponible.",
   "indexedDocuments": "{count} documents",
   "lastScanFiles": "Dernière analyse : {count} fichiers",

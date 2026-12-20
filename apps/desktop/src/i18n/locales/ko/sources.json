@@ -1,4 +1,12 @@
 {
+  "askFolder": "{name}에 관해 질문하기…",
+  "searchFolder": "이 폴더 검색",
+  "filterSources": "소스 필터링",
+  "filterFiles": "불러온 경로 필터링",
+  "details": "세부 정보",
+  "loadMore": "더 불러오기",
+  "scanHint": "이 폴더를 스캔하면 조건에 맞는 파일을 검색할 수 있습니다.",
+  "watchFailed": "파일 감시가 중지되었습니다. 감시 버튼을 눌러 다시 시도하세요.",
   "indexStatusUnavailable": "인덱스 상태를 확인할 수 없습니다.",
   "indexedDocuments": "문서 {count}개",
   "lastScanFiles": "최근 스캔: 파일 {count}개",

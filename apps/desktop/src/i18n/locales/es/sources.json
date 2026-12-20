@@ -1,4 +1,12 @@
 {
+  "askFolder": "Preguntar sobre «{name}»…",
+  "searchFolder": "Buscar en la carpeta",
+  "filterSources": "Filtrar fuentes",
+  "filterFiles": "Filtrar rutas cargadas",
+  "details": "Detalles",
+  "loadMore": "Cargar más",
+  "scanHint": "Escanea esta carpeta para incluir los archivos coincidentes en la búsqueda.",
+  "watchFailed": "La supervisión de archivos está inactiva. Pulsa el botón de supervisión para reintentar.",
   "indexStatusUnavailable": "El estado del índice no está disponible.",
   "indexedDocuments": "{count} documentos",
   "lastScanFiles": "Último análisis: {count} archivos",

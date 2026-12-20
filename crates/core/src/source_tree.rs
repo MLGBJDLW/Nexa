@@ -204,9 +204,19 @@ fn annotate_files(
             relative.to_owned(),
         ];
         #[cfg(windows)]
-        for path in candidates.clone() {
-            candidates.push(path.replace('/', "\\"));
-            candidates.push(path.replace('\\', "/"));
+        {
+            // read_dir preserves separators in a manually entered root but
+            // appends native separators between the nested path components.
+            candidates.push(
+                Path::new(&source.root_path)
+                    .join(relative.replace('/', "\\"))
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            for i in 0..candidates.len() {
+                candidates.push(candidates[i].replace('/', "\\"));
+                candidates.push(candidates[i].replace('\\', "/"));
+            }
         }
         candidates.sort_unstable();
         candidates.dedup();
@@ -448,13 +458,21 @@ mod tests {
         let db = Database::open_memory().unwrap();
         let source = db
             .add_source(CreateSourceInput {
-                root_path: dir.path().to_string_lossy().to_string(),
+                root_path: dir.path().to_string_lossy().replace('\\', "/"),
                 include_globs: vec!["**/*.md".to_string()],
                 exclude_globs: vec!["**/private/**".to_string()],
                 watch_enabled: false,
             })
             .unwrap();
 
+        let nested = Path::new(&source.root_path).join("notes").join("a.md");
+        db.conn()
+            .execute(
+                "INSERT INTO documents(id,source_id,path,modified_at,content_hash)
+             VALUES ('nested',?1,?2,'now','nested')",
+                params![source.id, nested.to_string_lossy()],
+            )
+            .unwrap();
         let tree = list_source_tree(&db, &source.id, None, Some(3), Some(100)).unwrap();
         let notes = tree
             .nodes
@@ -464,7 +482,8 @@ mod tests {
         let children = notes.children.as_ref().expect("children loaded");
         assert!(children
             .iter()
-            .any(|node| node.relative_path == "notes/a.md"));
+            .any(|node| node.relative_path == "notes/a.md"
+                && node.document_id.as_deref() == Some("nested")));
         assert!(!children
             .iter()
             .any(|node| node.relative_path == "notes/skip.log"));

@@ -1,4 +1,12 @@
 {
+  "askFolder": "Perguntar sobre “{name}”…",
+  "searchFolder": "Pesquisar nesta pasta",
+  "filterSources": "Filtrar fontes",
+  "filterFiles": "Filtrar caminhos carregados",
+  "details": "Detalhes",
+  "loadMore": "Carregar mais",
+  "scanHint": "Verifique a pasta para incluir os arquivos correspondentes na pesquisa.",
+  "watchFailed": "O monitoramento de arquivos está inativo. Use o botão de monitoramento para tentar novamente.",
   "indexStatusUnavailable": "O estado do índice está indisponível.",
   "indexedDocuments": "{count} documentos",
   "lastScanFiles": "Última análise: {count} arquivos",
