@@ -361,11 +361,13 @@ export const listSourceTree = (
   relativePath?: string,
   depth?: number,
   limit?: number,
+  offset = 0,
 ) => invoke<SourceTree>('list_source_tree_cmd', {
   sourceId,
   relativePath: relativePath ?? null,
   depth: depth ?? null,
   limit: limit ?? null,
+  offset,
 });
 
 export const updateSource = (

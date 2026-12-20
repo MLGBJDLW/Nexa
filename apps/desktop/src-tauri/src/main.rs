@@ -901,7 +901,7 @@ fn main() {
             commands::add_source,
             async commands::list_sources(state),
             async commands::get_source(state, source_id),
-            async commands::list_source_tree_cmd(state, source_id, relative_path, depth, limit),
+            async commands::list_source_tree_cmd(state, source_id, relative_path, depth, limit, offset),
             commands::update_source,
             commands::delete_source,
             // Ingest

@@ -1,8 +1,7 @@
 //! Source file-tree browsing for UI previews.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use chrono::{SecondsFormat, Utc};
@@ -53,18 +52,25 @@ pub enum SourceTreeNodeKind {
     File,
 }
 
-#[derive(Debug, Clone)]
-struct IndexedDocument {
-    id: String,
-    chunk_count: usize,
-}
-
 pub fn list_source_tree(
     db: &Database,
     source_id: &str,
     relative_path: Option<&str>,
     depth: Option<usize>,
     limit: Option<usize>,
+) -> Result<SourceTree, CoreError> {
+    list_source_tree_page(db, source_id, relative_path, depth, limit, 0)
+}
+
+/// Offset counts visible direct children of this directory. The limit still
+/// bounds all returned nodes, including children of a recursive request.
+pub fn list_source_tree_page(
+    db: &Database,
+    source_id: &str,
+    relative_path: Option<&str>,
+    depth: Option<usize>,
+    limit: Option<usize>,
+    offset: usize,
 ) -> Result<SourceTree, CoreError> {
     let source = db.get_source(source_id)?;
     let root = std::fs::canonicalize(Path::new(&source.root_path)).map_err(|e| {
@@ -103,12 +109,11 @@ pub fn list_source_tree(
             "Folder is excluded by the current source or privacy settings".into(),
         ));
     }
-    let indexed = indexed_documents(db, &source, &root)?;
     let depth = depth.unwrap_or(1).min(MAX_TREE_DEPTH);
     let limit = limit.unwrap_or(DEFAULT_TREE_LIMIT).clamp(1, MAX_TREE_LIMIT);
     let mut seen = 0usize;
     let mut truncated = false;
-    let nodes = list_nodes(
+    let mut nodes = list_nodes(
         &root,
         &target,
         depth,
@@ -118,8 +123,9 @@ pub fn list_source_tree(
         !source.include_globs.is_empty(),
         &include_set,
         &exclude_set,
-        &indexed,
+        offset,
     )?;
+    annotate_files(db, &source, &mut nodes)?;
 
     Ok(SourceTree {
         source_id: source.id,
@@ -166,48 +172,64 @@ fn build_globset(patterns: &[String]) -> Result<GlobSet, CoreError> {
     })
 }
 
-fn indexed_documents(
+fn annotate_files(
     db: &Database,
     source: &Source,
-    root: &Path,
-) -> Result<HashMap<String, IndexedDocument>, CoreError> {
-    let conn = db.conn();
-    let mut stmt = conn.prepare(
-        "SELECT d.path, d.id, COUNT(c.id)
-         FROM documents d
-         LEFT JOIN chunks c ON c.document_id = d.id
-         WHERE d.source_id = ?1
-         GROUP BY d.id, d.path",
-    )?;
-    let rows = stmt.query_map(params![&source.id], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-        ))
-    })?;
-
-    let mut map = HashMap::new();
-    for row in rows {
-        let (doc_path, id, chunk_count) = row?;
-        let doc_path_buf = PathBuf::from(&doc_path);
-        let key = if doc_path_buf.is_absolute() {
-            doc_path_buf
-                .strip_prefix(root)
-                .map(normalize_path_for_tree)
-                .unwrap_or_else(|_| normalize_path_string(&doc_path))
-        } else {
-            normalize_path_string(&doc_path)
-        };
-        map.insert(
-            key,
-            IndexedDocument {
-                id,
-                chunk_count: chunk_count.max(0) as usize,
-            },
-        );
+    nodes: &mut [SourceTreeNode],
+) -> Result<(), CoreError> {
+    fn collect<'a>(nodes: &'a mut [SourceTreeNode], files: &mut Vec<&'a mut SourceTreeNode>) {
+        for node in nodes {
+            if node.kind == SourceTreeNodeKind::File {
+                files.push(node);
+            } else if let Some(children) = &mut node.children {
+                collect(children, files);
+            }
+        }
     }
-    Ok(map)
+    let mut files = Vec::new();
+    collect(nodes, &mut files);
+    if files.is_empty() {
+        return Ok(());
+    }
+
+    // Ingestion preserves the configured root, which may be a symlink or a
+    // non-verbatim Windows path. Older rows can use canonical or relative paths.
+    let mut paths = Vec::new();
+    for (index, node) in files.iter().enumerate() {
+        let relative = node.relative_path.as_str();
+        let configured = Path::new(&source.root_path).join(relative);
+        let mut candidates = vec![
+            configured.to_string_lossy().into_owned(),
+            node.path.clone(),
+            relative.to_owned(),
+        ];
+        #[cfg(windows)]
+        for path in candidates.clone() {
+            candidates.push(path.replace('/', "\\"));
+            candidates.push(path.replace('\\', "/"));
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        paths.extend(candidates.into_iter().map(|path| (index, path)));
+    }
+    // Drive the indexed (source_id, path) lookup from the bounded page. Avoid
+    // counting chunks for the entire source on every folder expansion.
+    let paths = serde_json::to_string(&paths)?;
+    let conn = db.conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT json_extract(p.value, '$[0]'), d.id,
+                (SELECT COUNT(*) FROM chunks c WHERE c.document_id = d.id)
+         FROM json_each(?1) p CROSS JOIN documents d
+         WHERE d.source_id = ?2 AND d.path = json_extract(p.value, '$[1]')",
+    )?;
+    let mut rows = stmt.query(params![paths, source.id])?;
+    while let Some(row) = rows.next()? {
+        let node = &mut files[row.get::<_, usize>(0)?];
+        node.indexed = true;
+        node.document_id = Some(row.get(1)?);
+        node.chunk_count = Some(row.get(2)?);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -221,34 +243,30 @@ fn list_nodes(
     has_includes: bool,
     include_set: &GlobSet,
     exclude_set: &GlobSet,
-    indexed: &HashMap<String, IndexedDocument>,
+    mut offset: usize,
 ) -> Result<Vec<SourceTreeNode>, CoreError> {
-    let mut entries = std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by(|a, b| {
-        let a_dir = a.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        let b_dir = b.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        b_dir.cmp(&a_dir).then_with(|| {
-            let a_name = a.file_name();
-            let b_name = b.file_name();
-            natural_name_cmp(
-                a_name.to_string_lossy().as_ref(),
-                b_name.to_string_lossy().as_ref(),
-            )
-        })
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if !file_type.is_dir() && !file_type.is_file() {
+            continue;
+        }
+        entries.push((
+            file_type,
+            entry.file_name().to_string_lossy().into_owned(),
+            entry,
+        ));
+    }
+    entries.sort_unstable_by(|(a, a_name, _), (b, b_name, _)| {
+        b.is_dir()
+            .cmp(&a.is_dir())
+            .then_with(|| natural_name_cmp(a_name, b_name))
+            .then_with(|| a_name.cmp(b_name))
     });
 
     let mut nodes = Vec::new();
-    for entry in entries {
-        if *seen >= limit {
-            *truncated = true;
-            break;
-        }
-
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            continue;
-        }
-
+    for (file_type, name, entry) in entries {
         let path = entry.path();
         let rel = normalize_path_for_tree(path.strip_prefix(root).map_err(|_| {
             CoreError::InvalidInput(format!(
@@ -263,10 +281,17 @@ fn list_nodes(
         if file_type.is_file() && has_includes && !include_set.is_match(&rel) {
             continue;
         }
+        if offset > 0 {
+            offset -= 1;
+            continue;
+        }
+        if *seen >= limit {
+            *truncated = true;
+            break;
+        }
 
         let metadata = entry.metadata().ok();
         *seen += 1;
-        let name = entry.file_name().to_string_lossy().to_string();
 
         if file_type.is_dir() {
             let mut child_truncated = false;
@@ -281,7 +306,7 @@ fn list_nodes(
                     has_includes,
                     include_set,
                     exclude_set,
-                    indexed,
+                    0,
                 )?)
             } else {
                 None
@@ -304,15 +329,10 @@ fn list_nodes(
             continue;
         }
 
-        if !file_type.is_file() {
-            continue;
-        }
-
-        let indexed_doc = indexed.get(&rel);
         nodes.push(SourceTreeNode {
             name,
             path: path.to_string_lossy().to_string(),
-            relative_path: rel.clone(),
+            relative_path: rel,
             kind: SourceTreeNodeKind::File,
             extension: path
                 .extension()
@@ -320,9 +340,9 @@ fn list_nodes(
                 .map(|ext| ext.to_ascii_lowercase()),
             size_bytes: metadata.as_ref().map(|m| m.len()),
             modified_at: metadata.as_ref().and_then(modified_at_iso),
-            indexed: indexed_doc.is_some(),
-            document_id: indexed_doc.map(|doc| doc.id.clone()),
-            chunk_count: indexed_doc.map(|doc| doc.chunk_count),
+            indexed: false,
+            document_id: None,
+            chunk_count: None,
             children: None,
             children_truncated: false,
         });
@@ -363,9 +383,7 @@ fn natural_name_cmp(a: &str, b: &str) -> Ordering {
                     continue;
                 }
 
-                let a_lower = ac.to_lowercase().to_string();
-                let b_lower = bc.to_lowercase().to_string();
-                let ord = a_lower.cmp(&b_lower);
+                let ord = ac.to_lowercase().cmp(bc.to_lowercase());
                 a_chars.next();
                 b_chars.next();
                 if ord != Ordering::Equal {
@@ -464,6 +482,8 @@ mod tests {
     #[test]
     fn source_tree_uses_natural_name_sorting() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("0.log"), "skip").unwrap();
+        std::fs::write(dir.path().join("z.log"), "skip").unwrap();
         std::fs::write(dir.path().join("第11章.md"), "# 11").unwrap();
         std::fs::write(dir.path().join("第1章.md"), "# 1").unwrap();
         std::fs::write(dir.path().join("第2章.md"), "# 2").unwrap();
@@ -481,5 +501,27 @@ mod tests {
         let tree = list_source_tree(&db, &source.id, None, Some(1), Some(100)).unwrap();
         let names: Vec<&str> = tree.nodes.iter().map(|node| node.name.as_str()).collect();
         assert_eq!(names, vec!["第1章.md", "第2章.md", "第11章.md"]);
+
+        db.conn()
+            .execute(
+                "INSERT INTO documents(id,source_id,path,modified_at,content_hash)
+             VALUES ('first',?1,'第1章.md','now','one'),('last',?1,?2,'now','last')",
+                params![source.id, dir.path().join("第11章.md").to_string_lossy()],
+            )
+            .unwrap();
+        let page = |offset| {
+            list_source_tree_page(&db, &source.id, None, Some(1), Some(2), offset).unwrap()
+        };
+        let first = page(0);
+        assert!(first.truncated);
+        assert_eq!(first.nodes[0].document_id.as_deref(), Some("first"));
+        assert!(!first.nodes[1].indexed);
+        let last = page(2);
+        assert!(!last.truncated);
+        assert_eq!(last.nodes.len(), 1);
+        assert_eq!(last.nodes[0].document_id.as_deref(), Some("last"));
+        assert_eq!(last.nodes[0].chunk_count, Some(0));
+        assert!(!page(1).truncated, "excluded files do not count");
+        assert!(page(3).nodes.is_empty());
     }
 }

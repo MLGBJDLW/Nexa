@@ -134,15 +134,17 @@ pub async fn list_source_tree_cmd(
     relative_path: Option<String>,
     depth: Option<usize>,
     limit: Option<usize>,
+    offset: Option<usize>,
 ) -> Result<SourceTree, String> {
     let db = state.db_executor.read_handle();
     tokio::task::spawn_blocking(move || {
-        nexa_core::source_tree::list_source_tree(
+        nexa_core::source_tree::list_source_tree_page(
             &db,
             &source_id,
             relative_path.as_deref(),
             depth,
             limit,
+            offset.unwrap_or_default(),
         )
         .map_err(|e| e.to_string())
     })
