@@ -21,6 +21,17 @@ images. The enabled features and available runtimes determine OCR/media behavior
 Parsing failure or an unfinished embedding job must not be presented as a
 fully indexed source.
 
+From Knowledge, choose a source and enter a question. Search opens the matching
+passages in that scope. Ask Agent sends the question to Chat with a request for
+citations. Select a result's location to inspect the exact passage and its
+neighbors. On long passages, the arrows beside the location move between
+matches. Show more reveals the entire indexed block.
+
+Sources displays keyword, embedding and compilation coverage independently.
+These counts measure processing progress. They do not measure answer quality.
+The file tree pages through large directories and includes files that have not
+been indexed yet. Check the file status before relying on an answer.
+
 ## Evidence flow
 
 ```mermaid
@@ -46,6 +57,14 @@ Chinese retrieval. Deterministic second-pass word expansion is labeled as keywor
 expansion, not model-generated HyDE. Cross-language paraphrases still require a suitable embedding
 or reranking model and separate evaluation. Search dates refer to **index time**,
 not publication time or the effective date of a claim.
+
+If literal retrieval returns no rows for a Chinese question, Nexa retries
+with overlapping character pairs from the question's subject. Identifiers
+such as `AUTH-204` remain required when present. Ordinary phrase queries
+retain their original matching behavior. Exact filenames can also return the
+first indexed passage from each matching document. Source, document, file type
+and date filters apply to these lookups before ranking. A filename match
+identifies a document and may require reading another section to answer.
 
 Search keeps query, source filters, mode, loading, errors, and feedback attached
 to the current request. Source changes trigger retrieval; failed requests expose
@@ -282,6 +301,13 @@ does not expand those permissions. Retrieved material remains evidence rather
 than a new instruction from the user.
 
 Incremental ingestion uses file changes/content identity to refresh indexes.
+Changing a source root or narrowing its filters revokes indexed documents
+and saved passage versions outside the new scope. The files on disk stay in
+place. A stale scan cannot repopulate a revoked scope. Removing a folder
+from a watched source also reconciles its indexed descendants. An unavailable
+source root alone is insufficient to infer that the entire folder was deleted.
+The desktop agent uses the same scan queue and watch registration as Sources.
+Its registration acknowledgement precedes completion of the scan.
 After changing source settings or files, inspect indexing status before assuming
 the search/graph view is current. When evidence is absent, distinguish an empty
 result from an unindexed, excluded, unsupported, or failed source.
