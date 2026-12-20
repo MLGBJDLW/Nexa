@@ -420,6 +420,12 @@ pub(crate) fn parse_text_snapshot(
             let (frontmatter, body) = extract_frontmatter(&content);
             // Merge frontmatter fields (take priority over FS metadata).
             for (k, v) in &frontmatter {
+                if matches!(
+                    k.as_str(),
+                    "nexa_internal_links" | "nexainternallinksversion" | "parser_profile"
+                ) {
+                    continue;
+                }
                 doc_metadata.insert(k.clone(), v.clone());
             }
             let title = frontmatter

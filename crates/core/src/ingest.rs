@@ -29,7 +29,8 @@ use crate::sources::ensure_source_scope;
 
 pub const NATIVE_PARSER_PROFILE: &str = "native-v5";
 pub(crate) const LOCATED_PARSER_PROFILE: &str = "native-v6";
-pub(crate) const LOCATED_MIME_TYPES: [&str; 2] = [
+pub(crate) const LOCATED_MIME_TYPES: [&str; 3] = [
+    "text/markdown",
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 ];
@@ -257,7 +258,103 @@ fn apply_privacy(
             redactor.redact(value)
         });
     }
+    if parsed.mime_type == "text/markdown" {
+        // Extract only from the redacted body. Frontmatter keys are always
+        // lowercased, so legacy frontmatter cannot supply the version marker.
+        parsed
+            .metadata
+            .insert("nexaInternalLinksVersion".into(), "1".into());
+        parsed.metadata.insert(
+            "nexa_internal_links".into(),
+            serde_json::to_string(&markdown_links(&parsed.chunks))?,
+        );
+    }
     Ok(())
+}
+
+/// Relative Markdown destinations and Wiki links are navigation hints, not
+/// evidence. Read each chunk body once without re-reading the original file.
+fn markdown_links(chunks: &[ParsedChunk]) -> Vec<String> {
+    static LINKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?x)
+            (?P<ticks>\x60+)
+            | \[\[(?P<wiki>[^\[\]\r\n]+)\]\]
+            | \[[^\[\]\r\n]*\]\(\s*
+              (?:<(?P<angle>[^>\r\n]+)>|(?P<inline>(?:[^\s()<>]|\([^()\r\n]*\))+))
+              (?:\s+["'][^"'\r\n]*["'])?\s*\)"#,
+        )
+        .expect("Markdown navigation links")
+    });
+    let mut fence = None;
+    let mut ticks = 0;
+    let mut links = Vec::new();
+    let mut seen = HashSet::new();
+    for chunk in chunks {
+        let body = chunk.content.get(chunk.overlap_start..).unwrap_or_default();
+        for line in body.lines() {
+            let text = line.trim_start_matches([' ', '\t', '>']);
+            let marker = text.as_bytes().first().copied().unwrap_or_default();
+            let width = text.bytes().take_while(|&b| b == marker).count();
+            if let Some((open, len)) = fence {
+                if open == marker && width >= len && text[width..].trim().is_empty() {
+                    fence = None;
+                }
+                continue;
+            }
+            if matches!(marker, b'\x60' | b'~') && width >= 3 {
+                fence = Some((marker, width));
+                ticks = 0;
+                continue;
+            }
+            if line.starts_with("    ") || line.starts_with('\t') {
+                continue;
+            }
+            for captures in LINKS.captures_iter(line) {
+                let start = captures.get(0).expect("whole match").start();
+                if line[..start].ends_with('\\') {
+                    continue;
+                }
+                if let Some(code) = captures.name("ticks") {
+                    if ticks == 0 {
+                        ticks = code.len();
+                    } else if code.len() == ticks {
+                        ticks = 0;
+                    }
+                    continue;
+                }
+                if ticks != 0 || line[..start].ends_with('!') {
+                    continue;
+                }
+                let destination = captures
+                    .name("wiki")
+                    .or_else(|| captures.name("angle"))
+                    .or_else(|| captures.name("inline"))
+                    .expect("link destination");
+                let value = destination
+                    .as_str()
+                    .split(['#', '?', '|'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim();
+                if value.is_empty()
+                    || value.starts_with(['/', '\\', '~'])
+                    || value.contains([':', '[', ']'])
+                    || value.chars().any(char::is_control)
+                {
+                    continue;
+                }
+                let target = value.replace('\\', "/");
+                if detect_mime_type(Path::new(&target)).starts_with("image/") {
+                    continue;
+                }
+                if seen.insert(target.clone()) {
+                    links.push(target);
+                }
+            }
+        }
+    }
+    links
 }
 
 fn validate_privacy_at_commit(
@@ -1434,13 +1531,26 @@ fn replace_document_revision(
     parsed: &ParsedDocument,
 ) -> Result<(), CoreError> {
     validate_privacy_at_commit(tx, parsed)?;
+    let metadata_json = parsed_metadata_json(parsed)?;
+    // A v5 Markdown document whose indexed bytes and locators still agree
+    // needs only its navigation metadata. Preserve citations and embeddings.
+    if parsed.mime_type == "text/markdown" && parsed.metadata.contains_key("nexaInternalLinksVersion")
+        && tx.execute(
+            "UPDATE documents SET metadata=?1 WHERE id=?2 AND mime_type='text/markdown'
+             AND content_hash=?3 AND json_extract(metadata,'$.parser_profile')=?4
+             AND json_extract(metadata,'$.parsed_hash')=json_extract(?1,'$.parsed_hash')
+             AND json_extract(metadata,'$.ingestion_fingerprint')=json_extract(?1,'$.ingestion_fingerprint')",
+            params![&metadata_json, doc_id, &parsed.content_hash, NATIVE_PARSER_PROFILE],
+        )? == 1
+    {
+        return Ok(());
+    }
 
     // Delete old chunks — FTS triggers fire automatically.
     tx.execute("DELETE FROM chunks WHERE document_id = ?1", params![doc_id])?;
     revoke_changed_redaction_history(tx, doc_id, parsed)?;
 
     // Update the document record.
-    let metadata_json = parsed_metadata_json(parsed)?;
     tx.execute(
         "UPDATE documents
          SET mime_type = ?1, file_size = ?2, modified_at = datetime('now'),
@@ -2621,6 +2731,33 @@ mod tests {
                 assert!(resolve_evidence_ref(&db, &parent_reference).is_ok());
             }
         }
+    }
+
+    #[test]
+    fn markdown_navigation_uses_only_indexable_links_and_preserves_v5_revisions() {
+        let db = test_db();
+        let folder = TempDir::new().unwrap();
+        let file = folder.path().join("links.md");
+        let source = create_test_source(&db, folder.path(), vec![], vec![]);
+        fs::write(
+            &file,
+            "---\nnexa_internal_links: forged.md\nparser_profile: bogus\n---\n\
+            [doc](../dir/a%20b.md#anchor) [[另一页|别名]] [duplicate](../dir/a%20b.md)\n\
+            [url](https://example.org) ![logo](logo.png) ![[picture.jpg]] [local](/private.md)\n\
+            \x60[code](inline.md)\x60\n~~~\n[[fenced]]\n~~~\n[secret](alice@example.com)",
+        )
+        .unwrap();
+        scan_source(&db, &source).unwrap();
+        let read = || {
+            db.conn().query_row("SELECT index_revision,json_extract(metadata,'$.nexa_internal_links'),json_extract(metadata,'$.nexaInternalLinksVersion') FROM documents WHERE source_id=?1", [&source], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?))).unwrap()
+        };
+        let before = read();
+        assert_eq!(before.1, r#"["../dir/a%20b.md","另一页"]"#);
+        assert_eq!(before.2, "1");
+        db.conn().execute("UPDATE documents SET metadata=json_remove(json_set(metadata,'$.parser_profile','native-v5'),'$.nexa_internal_links','$.nexaInternalLinksVersion')",[]).unwrap();
+        scan_source(&db, &source).unwrap();
+        assert_eq!(before, read());
+        assert_eq!(scan_source(&db, &source).unwrap().files_skipped, 1);
     }
 
     #[test]
