@@ -617,7 +617,7 @@ assert.deepEqual(
     ['codebuddy-code', '2.191.3', 'npx', '@tencent-ai/codebuddy-code'],
     ['codex-acp', '2.16.1', 'codex-acp', '@agentclientprotocol/codex-acp'],
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
-    ['qwen-code', '0.30.8', 'qwen', '@qwen-code/qwen-code'],
+    ['qwen-code', '0.30.9', 'qwen', '@qwen-code/qwen-code'],
   ]) {
     const row = agents.find(item => item.registryId === id);
     const pin = pack + '@' + version;
@@ -633,11 +633,22 @@ assert.deepEqual(
   const compatibility = agents.find(entry => entry.id === 'acp-opencode-v2');
   assert.equal(canonical.registryId, 'opencode');
   assert.equal(compatibility.registryId, 'opencode-v2');
-  assert.deepEqual([canonical.registryVersion, compatibility.registryVersion], ['2.6.5', '2.6.5']);
+  assert.deepEqual([canonical.registryVersion, compatibility.registryVersion], ['2.6.6', '2.6.6']);
   assert.deepEqual(canonical.distribution.binary, compatibility.distribution.binary);
   assert.equal(Object.keys(canonical.distribution.binary).length, 8);
   for (const artifact of Object.values(canonical.distribution.binary)) {
-    assert.match(artifact.archive, /\/v2\.6\.5\//);
+    assert.match(artifact.archive, /\/v2\.6\.6\//);
+    assert.match(artifact.sha256, /^[a-f0-9]{64}$/);
+    assert.deepEqual(artifact.args, ['acp']);
+  }
+}
+
+{
+  const devin = agents.find(entry => entry.registryId === 'devin');
+  assert.equal(devin.registryVersion, '3000.17.27');
+  assert.equal(Object.keys(devin.distribution.binary).length, 6);
+  for (const artifact of Object.values(devin.distribution.binary)) {
+    assert.match(artifact.archive, /^https:\/\/static\.devin\.ai\/cli\/3000\.17\.27\//);
     assert.match(artifact.sha256, /^[a-f0-9]{64}$/);
     assert.deepEqual(artifact.args, ['acp']);
   }
