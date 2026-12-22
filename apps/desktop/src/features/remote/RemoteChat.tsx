@@ -527,18 +527,19 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     const speech = client.nativeSpeech; if (!speech) return;
     const generation = ++speechGeneration.current;
     const stopping = speakingId === message.id;
-    setSpeakingId(null); await speech.stop().catch(() => {});
-    if (stopping || generation !== speechGeneration.current) return;
-    setSpeakingId(message.id);
+    setSpeakingId(stopping ? null : message.id);
     try {
+      await speech.stop();
+      if (stopping || generation !== speechGeneration.current) return;
       const text = await readWhole(message, () => generation === speechGeneration.current);
       if (generation !== speechGeneration.current) return;
       const spoken = finalAnswerToSpeechText(text);
-      if (spoken) await speech.speak(spoken, locale);
+      if (!spoken) throw new Error('speech_no_match');
+      await speech.speak(spoken, locale);
     }
     catch (error) { if (generation === speechGeneration.current) setError(nativeErrorDetail(error)); }
     finally { if (generation === speechGeneration.current) setSpeakingId(null); }
-  }, [client, readWhole, locale, speakingId, t]);
+  }, [client, readWhole, locale, speakingId]);
   const errorText = (error: unknown) =>
     setError(nativeErrorDetail(error));
   const list = useCallback(

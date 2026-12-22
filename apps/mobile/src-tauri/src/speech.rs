@@ -1,7 +1,10 @@
 use base64::Engine;
 use nexa_core::app_settings::{SpeechToTextConfig, TextToSpeechConfig};
 use serde_json::{json, Value};
-use std::sync::OnceLock;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    OnceLock,
+};
 use tauri::{ipc::Channel, AppHandle, Emitter};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -47,14 +50,27 @@ pub fn validate_output(config: &TextToSpeechConfig) -> Result<(), String> {
 pub struct SpeechRuntime {
     input: Mutex<Option<(uuid::Uuid, CancellationToken)>>,
     output: Mutex<Option<(uuid::Uuid, CancellationToken)>>,
+    output_epoch: AtomicU64,
     progress: OnceLock<Channel<Value>>,
 }
 impl SpeechRuntime {
-    pub async fn cancel(&self, output: bool) {
-        let slot = if output { &self.output } else { &self.input };
-        if let Some((_, token)) = slot.lock().await.as_ref() {
+    pub fn output_epoch(&self) -> u64 {
+        self.output_epoch.load(Ordering::Acquire)
+    }
+    pub async fn stop_output(&self, app: &AppHandle) -> Result<Value, String> {
+        // Serialize the native stop with ownership changes. A late cleanup
+        // from one reply must never stop its replacement.
+        let mut slot = self.output.lock().await;
+        self.output_epoch.fetch_add(1, Ordering::AcqRel);
+        if let Some((_, token)) = slot.take() {
             token.cancel();
         }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            platform::call(app, "speech", json!({"action":"stop"})),
+        )
+        .await
+        .map_err(|_| "speech_timeout".to_string())?
     }
     pub async fn cancel_input(&self, request_id: Option<uuid::Uuid>) {
         if let Some((owner, token)) = self.input.lock().await.as_ref() {
@@ -127,11 +143,15 @@ impl SpeechRuntime {
         app: &AppHandle,
         args: Value,
         config: Option<TextToSpeechConfig>,
+        epoch: u64,
     ) -> Result<Value, String> {
         let id = uuid::Uuid::new_v4();
         let token = CancellationToken::new();
         {
             let mut slot = self.output.lock().await;
+            if self.output_epoch() != epoch {
+                return Err("speech_cancelled".into());
+            }
             if slot.is_some() {
                 return Err("speech_busy".into());
             }
@@ -148,9 +168,6 @@ impl SpeechRuntime {
                 platform::call(app, "speech", json!({"action":"play","audioBase64":base64::engine::general_purpose::STANDARD.encode(audio.bytes),"mimeType":audio.media_type})).await
             } => result,
         };
-        if token.is_cancelled() {
-            let _ = platform::call(app, "speech", json!({"action":"stop"})).await;
-        }
         let mut slot = self.output.lock().await;
         if slot.as_ref().is_some_and(|(owner, _)| *owner == id) {
             *slot = None;

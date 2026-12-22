@@ -168,10 +168,13 @@ class PhoneControlInstrumentedTest {
         val invoke = Invoke(1, "speech", 1, 2, { callback, data -> rejected = callback == 2L; result = data; complete.countDown() }, args.toString(), ObjectMapper())
         val player = PhoneAudioPlayer()
         try {
-            instrumentation.runOnMainSync { player.play(invoke) }
+            val cancelled = CountDownLatch(1)
+            val previous = Invoke(2, "speech", 3, 4, { _, _ -> cancelled.countDown() }, args.toString(), ObjectMapper())
+            instrumentation.runOnMainSync { player.play(previous); player.stop(); player.play(invoke) }
+            assertTrue(cancelled.await(1, TimeUnit.SECONDS))
             assertTrue("Native playback did not finish", complete.await(10, TimeUnit.SECONDS))
             assertFalse(result, rejected)
-        } finally { instrumentation.runOnMainSync { player.stop() } }
+        } finally { instrumentation.runOnMainSync { player.close() } }
     }
 
     @Test fun emptyRecognitionIsNotReportedAsSuccessfulDictation() {

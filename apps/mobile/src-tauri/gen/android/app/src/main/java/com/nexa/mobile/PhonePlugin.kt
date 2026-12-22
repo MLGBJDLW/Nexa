@@ -98,7 +98,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
                 }
                 invoke.resolve(JSObject())
             }
-            "speak" -> speech.speak(invoke)
+            "speak" -> if (foreground) speech.speak(invoke) else invoke.reject("speech_interrupted")
             "play" -> if (foreground) speech.play(invoke) else invoke.reject("speech_interrupted")
             "stop" -> { speech.stopSpeech(); invoke.resolve(JSObject()) }
             "status" -> guarded(invoke) { speech.status() }
