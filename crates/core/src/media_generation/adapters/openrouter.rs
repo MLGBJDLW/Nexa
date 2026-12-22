@@ -516,6 +516,7 @@ mod tests {
             ("black-forest-labs/flux-3-video", "9:21", "2K"),
             ("bytedance/seedance-2.5", "16:9", "1080p"),
             ("alibaba/happywan-prime", "16:9", "4K"),
+            ("tbc/mischief-2", "9:16", "768p"),
         ] {
             request.model_id = model.into();
             request.aspect_ratio = ratio.into();

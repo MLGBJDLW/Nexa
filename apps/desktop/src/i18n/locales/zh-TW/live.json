@@ -46,6 +46,7 @@
   "selectConnection": "選擇已設定的連線",
   "mode": "分析方式",
   "incremental": "視覺分析＋串流轉寫",
+  "geminiDuplexHint": "Gemini Live Duplex 最適合英語對話。靜音後通話仍會繼續，付費方案仍按通話時間計費。",
   "nativeHint": "音訊與畫面直接交給即時模型，回覆以文字顯示；部分服務商同時產生音訊。",
   "incrementalHint": "組合已設定的視覺模型與串流語音辨識，結束後可使用獨立模型總結。",
   "model": "即時模型",

@@ -1083,6 +1083,13 @@ pub(super) fn snapshot_from_models(
         if let Some(architecture) = &model.architecture {
             if let Some(inputs) = &architecture.input_modalities {
                 descriptor.input_modalities = known_modalities(inputs);
+                // Vercel names PDF document input separately in its live catalog.
+                if preset_id == Some("vercel-ai-gateway")
+                    && inputs.iter().any(|input| input == "pdf")
+                    && !descriptor.input_modalities.contains(&ModelModality::File)
+                {
+                    descriptor.input_modalities.push(ModelModality::File);
+                }
                 // Nexa's GLM gateway chat adapter accepts text and images.
                 // Uploaded video is analyzed locally before the chat turn.
                 if matches!(
@@ -1544,7 +1551,7 @@ mod tests {
                 "https://ai-gateway.vercel.sh/v1",
                 serde_json::json!({
                     "type":"language", "context_window":1_000_000, "max_tokens":262_144,
-                    "modalities":{"input":["text","image"],"output":["text"]},
+                    "modalities":{"input":["text","image","pdf"],"output":["text"]},
                     "supported_parameters":["tools","reasoning","response_format"],
                     "reasoning_options":[{"type":"toggle"},{"type":"effort","values":["low","high"]},
                         {"type":"budget_tokens","min":1,"max":81920}]
@@ -1596,6 +1603,7 @@ mod tests {
             assert_eq!(model.limits.max_output_tokens, Some(output), "{url}");
             match preset_id {
                 Some("vercel-ai-gateway") => {
+                    assert!(model.input_modalities.contains(&ModelModality::File));
                     assert!(model.capabilities.vision && model.capabilities.tool_calling);
                     assert!(!model.capabilities.structured_output);
                     let reasoning = model.capabilities.reasoning.as_ref().unwrap();

@@ -126,19 +126,19 @@ export function MessageActions({ text, showFeedback, chunkIds = [], queryText = 
         <button
           type="button"
           onClick={() => {
-            if (speechState?.status === 'playing') speech.pause();
+            if (speechState?.status === 'synthesizing') speech.stop();
+            else if (speechState?.status === 'playing') speech.pause();
             else if (speechState?.status === 'paused') void speech.resume();
             else void speech.speakMessage(messageId, text);
           }}
-          disabled={speechState?.status === 'synthesizing'}
-          title={speechState?.status === 'playing'
+          title={speechState?.status === 'synthesizing' ? t('remote.stopReading') : speechState?.status === 'playing'
             ? 'Pause speech'
             : speechState?.status === 'paused'
               ? 'Resume speech'
               : speechState?.status === 'error'
                 ? `${speechError} Retry`
                 : 'Read this reply'}
-          aria-label={speechState?.status === 'playing' ? 'Pause speech' : speechState?.status === 'paused' ? 'Resume speech' : speechError ?? 'Read this reply'}
+          aria-label={speechState?.status === 'synthesizing' ? t('remote.stopReading') : speechState?.status === 'playing' ? 'Pause speech' : speechState?.status === 'paused' ? 'Resume speech' : speechError ?? 'Read this reply'}
           className={`${actionBtn} ${speechState?.status === 'playing' ? 'text-accent' : ''} ${speechState?.status === 'error' ? 'text-danger' : ''}`}
         >
           {speechState?.status === 'synthesizing' ? <Loader2 className="h-3.5 w-3.5 animate-spin" />

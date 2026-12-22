@@ -51,6 +51,16 @@ class PhoneSpeech(private val activity: Activity) {
     private var speechId = ""
     private var engineGeneration = 0L
     private var initTimeout: Runnable? = null
+    private val playbackTimeout = Runnable {
+        if (speaking != null) {
+            finishSpeech("speech_timeout")
+            resetEngine()
+        }
+    }
+    private fun expectProgress(delayMs: Long) {
+        main.removeCallbacks(playbackTimeout)
+        main.postDelayed(playbackTimeout, delayMs)
+    }
     private val preferences = activity.getSharedPreferences("phone-speech", Activity.MODE_PRIVATE)
     private val recorder = PhoneAudioRecorder()
     private val audioPlayer = PhoneAudioPlayer()
@@ -81,7 +91,7 @@ class PhoneSpeech(private val activity: Activity) {
     private fun resetEngine() {
         engineGeneration++
         initTimeout?.let { main.removeCallbacks(it) }; initTimeout = null
-        tts?.shutdown(); tts = null; ready = false
+        runCatching { tts?.shutdown() }; tts = null; ready = false
     }
 
     fun listen(invoke: Invoke) = activity.runOnUiThread {
@@ -176,44 +186,86 @@ class PhoneSpeech(private val activity: Activity) {
                 if (generation == engineGeneration) { finishSpeech("speech_timeout"); resetEngine() }
             }
             initTimeout = timeout; main.postDelayed(timeout, 15_000)
-            tts = TextToSpeech(activity) { result -> main.post {
-                if (generation != engineGeneration) return@post
-                main.removeCallbacks(timeout); initTimeout = null
-                ready = result == TextToSpeech.SUCCESS
-                if (!ready) { finishSpeech("speech_unavailable"); resetEngine() }
-                else speaking?.let { play(it, speechId) }
-            } }
+            try {
+                tts = TextToSpeech(activity) { result ->
+                    main.post {
+                        if (generation != engineGeneration) return@post
+                        main.removeCallbacks(timeout); initTimeout = null
+                        ready = result == TextToSpeech.SUCCESS
+                        if (!ready) { finishSpeech("speech_unavailable"); resetEngine() }
+                        else speaking?.let { play(it, speechId) }
+                    }
+                }
+            } catch (_: Exception) { finishSpeech("speech_unavailable"); resetEngine() }
         }
     }
+
     private fun play(invoke: Invoke, requestId: String) {
+        try { startReading(invoke, requestId) }
+        catch (_: Exception) { finishSpeech("speech_failed"); resetEngine() }
+    }
+
+    private fun startReading(invoke: Invoke, requestId: String) {
         val engine = tts ?: run { ready = false; finishSpeech("speech_unavailable"); return }
         val text = invoke.getArgs().getString("text", "").orEmpty()
         val locale = Locale.forLanguageTag(language(invoke.getArgs()))
         if (engine.setLanguage(locale) < TextToSpeech.LANG_AVAILABLE) { finishSpeech("speech_language"); return }
-        val size = minOf(3000, TextToSpeech.getMaxSpeechInputLength() - 1)
-        // Android's limit counts UTF-16 units; keep surrogate pairs together.
-        val chunks = mutableListOf<String>(); var start = 0
-        while (start < text.length) {
-            var end = minOf(text.length, start + size)
-            if (end < text.length && text[end - 1].isHighSurrogate()) end--
-            chunks.add(text.substring(start, end)); start = end
+        // Submit one phrase at a time. Large batches block the UI thread on
+        // Binder and leave no way to detect a stalled or disconnected engine.
+        val size = minOf(240, TextToSpeech.getMaxSpeechInputLength() - 1)
+        var offset = 0
+        var currentId = ""
+        var durationBudget = 0L
+        fun next() {
+            if (offset == text.length) { finishSpeech(); return }
+            var end = minOf(text.length, offset + size)
+            if (end < text.length) {
+                val split = text.lastIndexOfAny(charArrayOf('。','！','？','.','!','?','\n',' '), end - 1)
+                if (split >= offset + size / 2) end = split + 1
+                if (text[end - 1].isHighSurrogate()) end--
+            }
+            val phrase = text.substring(offset, end)
+            currentId = "$requestId:$offset"
+            offset = end
+            durationBudget = 15_000L + phrase.length * 650L
+            expectProgress(15_000)
+            val accepted = runCatching { engine.speak(phrase, TextToSpeech.QUEUE_ADD, null, currentId) }
+            if (accepted.getOrNull() != TextToSpeech.SUCCESS) {
+                finishSpeech("speech_failed")
+                resetEngine()
+            }
         }
-        if (chunks.isEmpty()) { finishSpeech(); return }
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { if (utteranceId == "$requestId:${chunks.lastIndex}") main.post { if (speechId == requestId) finishSpeech() } }
-            @Deprecated("Android legacy callback") override fun onError(utteranceId: String?) { main.post { if (speechId == requestId) { engine.stop(); finishSpeech("speech_failed") } } }
+            private fun current(id: String?, action: () -> Unit) {
+                main.post { if (speechId == requestId && id == currentId) action() }
+            }
+            override fun onStart(utteranceId: String?) = current(utteranceId) { expectProgress(durationBudget) }
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) =
+                current(utteranceId) { expectProgress(20_000) }
+            override fun onDone(utteranceId: String?) = current(utteranceId) { next() }
+            override fun onStop(utteranceId: String?, interrupted: Boolean) =
+                current(utteranceId) { finishSpeech("speech_interrupted") }
+            @Deprecated("Android legacy callback")
+            override fun onError(utteranceId: String?) = current(utteranceId) {
+                finishSpeech("speech_failed")
+                resetEngine()
+            }
         })
-        for ((index, chunk) in chunks.withIndex()) {
-            if (engine.speak(chunk, TextToSpeech.QUEUE_ADD, null, "$requestId:$index") == TextToSpeech.ERROR) { engine.stop(); finishSpeech("speech_failed"); break }
-        }
+        next()
     }
     private fun finishSpeech(error: String? = null) {
+        main.removeCallbacks(playbackTimeout)
         val pending = speaking; speaking = null; speechId = ""
+        runCatching { tts?.setOnUtteranceProgressListener(null) }
         if (error == null) pending?.resolve(JSObject()) else pending?.reject(error)
     }
     fun play(invoke: Invoke) = activity.runOnUiThread { cancelListening(); stopSpeech(); audioPlayer.play(invoke) }
-    fun stopSpeech() { audioPlayer.stop(); tts?.stop(); finishSpeech() }
+    fun stopSpeech() {
+        audioPlayer.stop()
+        if (speaking == null) return
+        finishSpeech()
+        if (ready) runCatching { tts?.stop() } else resetEngine()
+    }
     fun stop() = activity.runOnUiThread { recorder.cancel("speech_interrupted"); audioPlayer.stop("speech_interrupted"); finishRecognition(error = "speech_interrupted"); stopSpeech() }
-    fun destroy() = activity.runOnUiThread { stop(); recorder.close(); resetEngine(); main.removeCallbacksAndMessages(null) }
+    fun destroy() = activity.runOnUiThread { stop(); recorder.close(); audioPlayer.close(); resetEngine(); main.removeCallbacksAndMessages(null) }
 }

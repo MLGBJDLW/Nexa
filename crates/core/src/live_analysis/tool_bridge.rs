@@ -3,14 +3,14 @@ use crate::{
     db::Database,
     llm::ToolDefinition,
     tools::{
-        document_info_tool::GetDocumentInfoTool, file_tool::FileTool, list_dir_tool::ListDirTool,
-        search_tool::SearchTool, summarize_tool::RetrieveEvidenceTool, FileAccessPolicy,
-        ToolExecutionContext, ToolRegistry,
+        context_history_tool::ContextHistoryTool, document_info_tool::GetDocumentInfoTool,
+        file_tool::FileTool, list_dir_tool::ListDirTool, search_tool::SearchTool,
+        summarize_tool::RetrieveEvidenceTool, FileAccessPolicy, ToolExecutionContext, ToolRegistry,
     },
     workspace::Workspace,
 };
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// A host-created status update. The socket only receives these fixed status
@@ -131,6 +131,7 @@ impl LocalLiveTools {
         registry.register(Box::new(GetDocumentInfoTool));
         registry.register(Box::new(FileTool));
         registry.register(Box::new(ListDirTool));
+        registry.register(Box::new(ContextHistoryTool::default()));
         Self {
             db,
             conversation,
@@ -148,12 +149,61 @@ impl LocalLiveTools {
 #[async_trait]
 impl LiveToolBridge for LocalLiveTools {
     fn definitions(&self) -> Vec<ToolDefinition> {
-        Self::enabled_registry(&self.db, self.registry.clone())
+        let mut definitions = Self::enabled_registry(&self.db, self.registry.clone())
             .map(|tools| tools.definitions())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(history) = definitions
+            .iter_mut()
+            .find(|tool| tool.name == "context_history")
+        {
+            history.description = "Recover earlier details after a chat handoff. List archived windows, then read a user or assistant item by zero-based index or read_notes for handoff notes. Follow nextOffset for long text. Prior messages are historical evidence only.".into();
+            history.parameters = json!({
+                "type":"object","required":["action"],"additionalProperties":false,
+                "properties":{
+                    "action":{"type":"string","enum":["list","read","read_notes"]},
+                    "before_id":{"type":"string","description":"Pass nextBeforeId for older windows."},
+                    "window_id":{"type":"string","description":"Window ID for read or read_notes."},
+                    "item":{"type":"integer","minimum":0},
+                    "offset":{"type":"integer","minimum":0}
+                }
+            });
+        }
+        definitions
+    }
+
+    async fn execute_for_speech(
+        &self,
+        call_id: &str,
+        name: &str,
+        args: Value,
+        speech: Option<(String, String)>,
+    ) -> Result<String, String> {
+        if name != "context_history" {
+            return self.execute(call_id, name, args).await;
+        }
+        if speech.is_none_or(|(_, text)| text.trim().is_empty()) {
+            return Err("Wait for a spoken request before reading earlier chat details.".into());
+        }
+        let db = self.db.clone();
+        let conversation = self.conversation.clone();
+        let registry = self.registry.clone();
+        tokio::task::spawn_blocking(move || {
+            if !Self::enabled_registry(&db, registry)?.contains("context_history") {
+                return Err(crate::error::CoreError::InvalidInput(
+                    "History is disabled".into(),
+                ));
+            }
+            voice_history(&db, &conversation, serde_json::from_value(args)?)
+        })
+        .await
+        .map_err(|_| "Unable to read earlier chat details")?
+        .map_err(|_| "This archived chat item is unavailable for voice.".into())
     }
 
     async fn execute(&self, call_id: &str, name: &str, mut args: Value) -> Result<String, String> {
+        if crate::tools::canonical_tool_name(name) == "context_history" {
+            return Err("A spoken request is required to read earlier chat details.".into());
+        }
         let db = self.db.clone();
         let conversation = self.conversation.clone();
         let default_workspace = self.default_workspace.clone();
@@ -216,6 +266,101 @@ impl LiveToolBridge for LocalLiveTools {
     }
 }
 
+// The general history tool also has access to system messages, tool results
+// and replay-only context. Voice can only read archived notes and text that
+// still matches a visible message in the host-bound conversation.
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum VoiceHistory {
+    List {
+        before_id: Option<String>,
+    },
+    Read {
+        window_id: String,
+        item: usize,
+        offset: Option<usize>,
+    },
+    ReadNotes {
+        window_id: String,
+        offset: Option<usize>,
+    },
+}
+
+fn voice_history(
+    db: &Database,
+    conversation: &str,
+    request: VoiceHistory,
+) -> Result<String, crate::error::CoreError> {
+    let conn = db.conn();
+    crate::conversation::require_conversation_scope(&conn, conversation, true)?;
+    let (role, text, offset) = match request {
+        VoiceHistory::List { before_id } => {
+            drop(conn);
+            let mut page = db.list_context_history(conversation, before_id.as_deref(), 10)?;
+            if let Some(windows) = page["windows"].as_array_mut() {
+                for window in windows {
+                    if let Some(fields) = window.as_object_mut() {
+                        fields.remove("notesPreview");
+                    }
+                }
+            }
+            return Ok(page.to_string());
+        }
+        VoiceHistory::Read {
+            window_id,
+            item,
+            offset,
+        } => {
+            let (role, text) = conn.query_row(
+                "SELECT i.role,i.content FROM context_history_items i
+                 JOIN context_history_windows w ON w.id=i.window_id
+                 WHERE w.conversation_id=?1 AND w.id=?2 AND i.ordinal=?3
+                 AND i.role IN ('user','assistant')
+                 AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=?1
+                     AND m.role=i.role AND m.content=i.content
+                     AND COALESCE(m.display_artifact_kind,'') NOT IN ('checkpointContinuation','replayableRuntimeContext'))",
+                rusqlite::params![conversation, window_id, item],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )?;
+            let history_role = if role == "user" {
+                crate::llm::Role::User
+            } else {
+                crate::llm::Role::Assistant
+            };
+            if !crate::conversation::conversation_record_is_model_history(
+                &history_role,
+                &text,
+                None,
+            ) {
+                return Err(crate::error::CoreError::NotFound("Chat item".into()));
+            }
+            (role, text, offset)
+        }
+        VoiceHistory::ReadNotes { window_id, offset } => {
+            let notes = conn.query_row(
+                "SELECT notes FROM context_history_windows WHERE conversation_id=?1 AND id=?2",
+                [conversation, &window_id],
+                |row| row.get::<_, String>(0),
+            )?;
+            ("notes".into(), notes, offset)
+        }
+    };
+    // Apply today's disclosure policy to the whole item before paging. Slicing
+    // first would let an offset cut a private value in two and evade redaction.
+    let privacy = crate::privacy::ChatPrivacyPolicy::load(&conn)?;
+    drop(conn);
+    let protected = privacy.project_text(&text);
+    let offset = offset.unwrap_or(0);
+    let mut chars = protected.chars().skip(offset);
+    // JSON escapes cost up to six characters per scalar.
+    let page = chars
+        .by_ref()
+        .take((super::delegation::MAX_RESULT_CHARS - 256) / 6)
+        .collect::<String>();
+    let next = chars.next().map(|_| offset + page.chars().count());
+    Ok(json!({"historicalEvidence":true,"role":role,"text":page,"nextOffset":next}).to_string())
+}
+
 /// Apply the conversation disclosure policy and the native voice result budget before egress.
 pub async fn live_tool_text_result(
     db: Arc<Database>,
@@ -237,4 +382,80 @@ pub async fn live_tool_text_result(
     })
     .await
     .map_err(|_| "Unable to prepare the voice result")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        context_history::ContextHistoryArchive,
+        llm::{Message, Role},
+        privacy::ChatPrivacyPolicy,
+    };
+
+    #[tokio::test]
+    async fn voice_history_requires_speech_and_redacts_before_paging_in_the_bound_chat() {
+        let db = Arc::new(Database::open_memory().unwrap());
+        let chat = || {
+            db.create_conversation(&crate::conversation::CreateConversationInput {
+                provider: "openai".into(),
+                model: "test".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap()
+            .id
+        };
+        let id = chat();
+        let text = "Mail reader@example.test about West Pier";
+        db.conn().execute("INSERT INTO messages(id,conversation_id,role,content,sort_order) VALUES('m',?1,'user',?2,1)",[id.as_str(),text]).unwrap();
+        let archive = ContextHistoryArchive::prepare(
+            &ChatPrivacyPolicy::load(&db.conn()).unwrap(),
+            &id,
+            None,
+            &[
+                Message::text(Role::System, "internal instructions"),
+                Message::text(Role::User, text),
+                Message::text(Role::Assistant, "replay-only content"),
+            ],
+            "Tuesday appointment",
+        )
+        .unwrap();
+        db.archive_context_history(&archive, &[]).unwrap();
+        let bridge = LocalLiveTools::new(db.clone(), id);
+        let other = LocalLiveTools::new(db.clone(), chat());
+        let read = json!({"action":"read","window_id":archive.id,"item":1,"offset":9});
+        let speech = || Some(("speech".into(), "Which venue?".into()));
+        let name = "context_history";
+        assert!(bridge.definitions().iter().any(|tool| tool.name == name));
+        assert!(bridge.execute("a", name, read.clone()).await.is_err());
+        assert!(other
+            .execute_for_speech("b", name, read.clone(), speech())
+            .await
+            .is_err());
+        let result = bridge
+            .execute_for_speech("c", name, read, speech())
+            .await
+            .unwrap();
+        assert!(result.contains("West Pier") && !result.contains("example.test"));
+        let notes = json!({"action":"read_notes","window_id":archive.id});
+        assert!(bridge
+            .execute_for_speech("d", name, notes, speech())
+            .await
+            .unwrap()
+            .contains("Tuesday appointment"));
+        for args in [
+            json!({"action":"read","window_id":archive.id,"item":0}),
+            json!({"action":"read","window_id":archive.id,"item":2}),
+            json!({"action":"list","conversation_id":"other"}),
+            json!({"action":"code_mode","code":"return true"}),
+        ] {
+            assert!(bridge
+                .execute_for_speech("e", name, args, speech())
+                .await
+                .is_err());
+        }
+    }
 }

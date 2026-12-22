@@ -8,7 +8,6 @@ use crate::llm::ToolCallRequest;
 const REPEATED_TOOL_SIGNATURE_THRESHOLD: u32 = 3;
 const REPEATED_TEXT_FINGERPRINT_THRESHOLD: u32 = 3;
 const CONSECUTIVE_TOOL_ERROR_THRESHOLD: u32 = 4;
-const NON_ACTION_TOOL_STEP_THRESHOLD: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LoopGuardAction {
@@ -49,7 +48,7 @@ pub(crate) struct AgentLoopGuard {
     repeated_text_intervention_used: bool,
     consecutive_tool_errors: u32,
     tool_error_intervention_used: bool,
-    consecutive_non_action_tool_steps: u32,
+    bookkeeping_since_action: std::collections::HashSet<String>,
     bookkeeping_intervention_used: bool,
     last_protocol_fault_signature: Option<String>,
     consecutive_protocol_fault_count: u32,
@@ -82,21 +81,24 @@ impl AgentLoopGuard {
                 .iter()
                 .any(|call| tool_call_is_action_progress(&call.name));
             if !has_action_progress {
-                self.consecutive_non_action_tool_steps =
-                    self.consecutive_non_action_tool_steps.saturating_add(1);
-                if self.consecutive_non_action_tool_steps >= NON_ACTION_TOOL_STEP_THRESHOLD {
-                    if self.bookkeeping_intervention_used {
-                        return Some(LoopGuardIntervention {
-                            reason: "The model continued emitting only plan or goal bookkeeping after the controller blocked that loop.".to_string(),
-                            action: LoopGuardAction::StopLoop,
-                            prompt: String::new(),
-                        });
-                    }
+                // A factual handoff and a visible checklist can both be useful
+                // at one milestone. Alternating them cannot prove more work.
+                if self.bookkeeping_intervention_used {
+                    return Some(LoopGuardIntervention {
+                        reason: "The model continued updating only the checklist or handoff notes after the controller blocked that loop.".to_string(),
+                        action: LoopGuardAction::StopLoop,
+                        prompt: String::new(),
+                    });
+                }
+                if tool_calls
+                    .iter()
+                    .any(|call| self.bookkeeping_since_action.contains(&call.name))
+                {
                     self.bookkeeping_intervention_used = true;
                     return Some(LoopGuardIntervention {
-                        reason: "The model emitted consecutive plan or goal bookkeeping steps without a concrete task action.".to_string(),
+                        reason: "The model repeated a checklist or handoff update without a concrete task action.".to_string(),
                         action: LoopGuardAction::BlockToolCalls,
-                        prompt: "## Loop Guard\nPlan and goal tools are optional bookkeeping, not prerequisites for task execution. Stop updating them now. Either call the concrete evidence or action tool, provide a truthful final answer, or ask one focused question.".to_string(),
+                        prompt: "## Loop Guard\nPause checklist and handoff updates. Take a concrete action, gather evidence, give a truthful final answer, or ask one focused question.".to_string(),
                     });
                 }
             }
@@ -132,11 +134,12 @@ impl AgentLoopGuard {
             }
 
             // Only a non-blocked executable action satisfies the boundary.
-            // Plan/goal bookkeeping is structured, but it is not evidence that
-            // the requested project action occurred.
             if has_action_progress {
-                self.consecutive_non_action_tool_steps = 0;
+                self.bookkeeping_since_action.clear();
                 self.bookkeeping_intervention_used = false;
+            } else {
+                self.bookkeeping_since_action
+                    .extend(tool_calls.iter().map(|call| call.name.clone()));
             }
             self.last_text_shape = None;
             self.repeated_text_fingerprint_count = 0;
@@ -321,6 +324,8 @@ impl AgentLoopGuard {
             }
         }
         if is_error {
+            // A rejected write still needs a chance to correct its arguments.
+            self.bookkeeping_since_action.remove(&call.name);
             self.consecutive_tool_errors = self.consecutive_tool_errors.saturating_add(1);
         } else {
             self.consecutive_tool_errors = 0;
@@ -491,7 +496,7 @@ fn discovery_result_fingerprint(
 }
 
 pub(crate) fn tool_call_is_action_progress(name: &str) -> bool {
-    name != "update_plan"
+    !matches!(name, "update_plan" | "update_scratchpad")
 }
 
 fn canonical_json_text(text: &str) -> Option<String> {
@@ -1055,6 +1060,28 @@ mod tests {
         assert_eq!(
             guard.observe_model_step("", &[plan_call]).unwrap().action,
             LoopGuardAction::StopLoop
+        );
+    }
+
+    #[test]
+    fn scratchpad_and_checklist_can_share_a_milestone_without_masking_a_loop() {
+        let mut guard = AgentLoopGuard::new();
+        let mut note = call(r#"{"action":"append","content":"ID 34"}"#);
+        note.name = "update_scratchpad".into();
+        let mut plan = call(r#"{"steps":[]}"#);
+        plan.name = "update_plan".into();
+        assert!(guard
+            .observe_model_step("", std::slice::from_ref(&note))
+            .is_none());
+        assert!(guard
+            .observe_model_step("", std::slice::from_ref(&plan))
+            .is_none());
+        guard.observe_tool_result(&plan, true, "Missing steps", None);
+        plan.arguments = r#"{"steps":[{"title":"Inspect","status":"completed"}]}"#.into();
+        assert!(guard.observe_model_step("", &[plan]).is_none());
+        assert_eq!(
+            guard.observe_model_step("", &[note]).unwrap().action,
+            LoopGuardAction::BlockToolCalls
         );
     }
 

@@ -137,10 +137,12 @@ export function useLiveSession(
     finishingAudio.current = pending;
     return pending;
   }, []);
-  const clearCapture = useCallback((interrupted = true) => {
+  const clearCapture = useCallback((interrupted = true, finishPlayback = false) => {
     preparing.current?.abort(); preparing.current = null;
     delegations.current?.close(); delegations.current = null;
-    playback.current?.close(); playback.current = null;
+    const draining = finishPlayback && playback.current?.playing;
+    if (draining) playback.current?.finish();
+    else { playback.current?.close(); playback.current = null; }
     deferredTruncations.current = [];
     if (reconnectDeadline.current) clearTimeout(reconnectDeadline.current); reconnectDeadline.current = null;
     const pending = closeMicrophone(interrupted);
@@ -150,7 +152,7 @@ export function useLiveSession(
     if (video.current) { video.current.srcObject = null; video.current = null; }
     muteRequested.current = false;
     providerReady.current = true;
-    if (mounted.current) { setPreview(null); setPreviewImage(null); setMuted(false); setSpeaking(false); }
+    if (mounted.current) { setPreview(null); setPreviewImage(null); setMuted(false); if (!draining) setSpeaking(false); }
     return pending;
   }, [closeMicrophone]);
   const stopSession = useCallback((id: string, tail?: Promise<void>) => {
@@ -178,7 +180,7 @@ export function useLiveSession(
     const mine = ++generation.current;
     active.current = null;
     starting.current = false;
-    clearCapture();
+    clearCapture(true, !error);
     setFinalizing(current => current === id ? undefined : current);
     setBusy(false);
     finishChat(id);
@@ -254,17 +256,35 @@ export function useLiveSession(
     providerReady.current = ready;
     if (audioQueue.current) syncMicrophone();
   }, [snapshot?.id, snapshot?.phase, syncMicrophone]);
+  const sendingCutoffs = useRef<string | null>(null);
+  const reportPlayback = useCallback(async (id: string, positions: PlaybackPosition[]) => {
+    if (!transport.truncatePlayback) return;
+    deferredTruncations.current.push(...positions);
+    if (sendingCutoffs.current === id) return;
+    sendingCutoffs.current = id;
+    try {
+      // The host shares a bounded command channel with microphone frames.
+      // A late or rejected cutoff must not hang up the caller.
+      while (active.current === id && connected.current && deferredTruncations.current.length) {
+        const position = deferredTruncations.current.shift()!;
+        try { await transport.truncatePlayback(id, position); }
+        catch (err) {
+          if (active.current !== id) return;
+          if (!connected.current && transport.isTransientError?.(err)) {
+            deferredTruncations.current.unshift(position);
+            return;
+          }
+          setError(message(err));
+        }
+      }
+    } finally {
+      if (sendingCutoffs.current === id) sendingCutoffs.current = null;
+    }
+  }, [transport]);
   const interruptPlayback = useCallback((id: string) => {
     const positions = playback.current?.interrupt() ?? [];
-    if (playbackProtocol.current !== 'openAiRealtime' && playbackProtocol.current !== 'qwenAudioLive') return;
-    deferredTruncations.current.push(...positions);
-    if (!connected.current) return;
-    for (const position of deferredTruncations.current.splice(0)) {
-      void transport.truncatePlayback?.(id, position).catch(err => {
-        if (active.current === id) fail(err);
-      });
-    }
-  }, [transport, fail]);
+    if (playbackProtocol.current === 'openAiRealtime' || continuousPlayback.current) void reportPlayback(id, positions);
+  }, [reportPlayback]);
   const refresh = useCallback(async (id: string) => {
     if (refreshing.current) return;
     refreshing.current = true;
@@ -297,9 +317,8 @@ export function useLiveSession(
     void transport.subscribe(event => {
       if (active.current !== event.sessionId || event.sequence <= eventSequence.current) return;
       if (event.sequence > eventSequence.current + 1) {
-        // Continuous streams have no provider item boundary. A missing metric,
-        // caption or audio event must not mute all subsequent PCM on this stream.
-        if (!continuousPlayback.current) interruptPlayback(event.sessionId);
+        // A missing metric or caption is not evidence of a user interruption.
+        // Explicit barge-in and connection changes still flush the audio.
         void refresh(event.sessionId);
       }
       eventSequence.current = event.sequence;
@@ -308,11 +327,7 @@ export function useLiveSession(
           const cutoffs = playback.current?.play(event.itemId, event.contentIndex, event.data);
           if (cutoffs) {
             setPlaybackOverrun(true);
-            for (const position of cutoffs) {
-              void transport.truncatePlayback?.(event.sessionId, { ...position, playbackOverrun: true }).catch(err => {
-                if (active.current === event.sessionId) setError(message(err));
-              });
-            }
+            void reportPlayback(event.sessionId, cutoffs.map(position => ({ ...position, playbackOverrun: true })));
           }
         }
         catch (err) { fail(err); }
@@ -329,7 +344,7 @@ export function useLiveSession(
     const leave = () => { void stop(); };
     window.addEventListener('pagehide', leave);
     return () => { mounted.current = false; disposed = true; unlisten?.(); clearInterval(heartbeat); window.removeEventListener('pagehide', leave); void stop(); };
-  }, [transport, refresh, endedByHost, stop, fail, interruptPlayback]);
+  }, [transport, refresh, endedByHost, stop, fail, interruptPlayback, reportPlayback]);
   useEffect(() => {
     if (snapshot?.id === active.current && snapshot && !liveEnded(snapshot.phase)) {
       delegations.current?.reconcile(snapshot.pendingDelegations ?? [], connected.current);
@@ -413,8 +428,9 @@ export function useLiveSession(
         const context = new AudioContext();
         playbackProtocol.current = request.protocol;
         continuousPlayback.current = request.protocol === 'qwenAudioLive'
+          || (request.protocol === 'geminiLive' && request.nativeModel === 'gemini-live-duplex-1')
           || (request.protocol === 'openAiRealtime' && !!request.nativeModel?.startsWith('gpt-live-'));
-        playback.current = new LivePlayback(context, active => { if (mounted.current) setSpeaking(active); }, continuousPlayback.current);
+        playback.current = new LivePlayback(context, active => { if (mounted.current) setSpeaking(active); }, continuousPlayback.current, fail);
         outputReady = context.resume();
         // Surface a rejection below even if it arrives while the source picker is open.
         void outputReady.catch(() => {});
@@ -571,5 +587,5 @@ export function useLiveSession(
   return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, startLocalRecording,
     localOnly, finalizing: !!finalizing, reconnecting: !localOnly && reconnecting, speaking, muted, audioState, analyser: voice.analyser,
     outputAnalyser: playback.current?.analyser ?? null, setMicrophoneMuted, playbackOverrun,
-    active: localOnly || busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
+    active: localOnly || busy || speaking || Boolean(snapshot && !liveEnded(snapshot.phase)) };
 }

@@ -7,6 +7,7 @@ import { hasInlineChatPreview } from '../../lib/markdownCodeProtection';
 import { compactActivityLabel, thinkingSummary, visibleToolProgress } from '../../lib/thinkingSummary';
 import { completeReplayText } from './remoteHistory';
 import { useReducedMotionPreference } from '../../lib/uiMotion';
+import { isRoutineScratchpad, isUnsuccessfulToolCallStatus } from '../../lib/streaming/toolStatus';
 
 export type RemoteTimelineItem = {
   id: string;
@@ -22,7 +23,7 @@ export type RemoteTimelineItem = {
   text: string;
 } | {
   kind: 'tool';
-  tool: { toolName: string; status: string; arguments?: string; content?: string; progressNote?: string };
+  tool: { toolName: string; status: string; arguments?: string; content?: string; progressNote?: string; isError?: boolean };
 });
 
 function sameItem(a: RemoteTimelineItem, b: RemoteTimelineItem) {
@@ -55,15 +56,17 @@ function mergeActivity(saved: RemoteTimelineItem[], live: RemoteTimelineItem[]) 
 }
 
 function ToolStep({ tool, running }: { tool: Extract<RemoteTimelineItem, { kind: 'tool' }>['tool']; running: boolean }) {
+  const { t } = useTranslation();
+  const plan = tool.toolName === 'update_plan';
   const progress = visibleToolProgress(tool.progressNote);
   const details = Boolean(progress || tool.arguments || tool.content);
   const label = <>
-    {['failed', 'timedOut', 'declined', 'cancelled'].includes(tool.status)
+    {tool.isError || isUnsuccessfulToolCallStatus(tool.status)
       ? <CircleAlert size={15} className="shrink-0 text-danger" />
       : tool.status === 'completed' ? <Check size={15} className="shrink-0 text-success" />
         : running && tool.status !== 'recorded' ? <Loader2 size={15} className="shrink-0 animate-spin text-accent" />
           : <Terminal size={15} className="shrink-0 text-text-tertiary" />}
-    <span className="min-w-0 flex-1 break-words font-mono text-xs">{tool.toolName}</span>
+    <span className="min-w-0 flex-1 break-words font-mono text-xs">{plan ? t('chat.taskBoardDetails') : tool.toolName}</span>
   </>;
   if (!details) return <div className="remote-tool flex items-center gap-2.5" data-timeline-kind="tool">{label}</div>;
   return <details className="remote-tool" data-timeline-kind="tool">
@@ -71,7 +74,7 @@ function ToolStep({ tool, running }: { tool: Extract<RemoteTimelineItem, { kind:
       {label}<ChevronDown size={14} className="shrink-0 text-text-tertiary" />
     </summary>
     {progress && <p className="mt-3 break-words text-xs leading-5 text-text-secondary">{progress}</p>}
-    {tool.arguments && <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2 p-3 text-xs">{tool.arguments}</pre>}
+    {tool.arguments && !(plan && tool.content) && <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2 p-3 text-xs">{tool.arguments}</pre>}
     {tool.content && <div className="mt-3 max-h-80 overflow-auto"><StreamingMarkdown content={tool.content} isStreaming={false} reduceMotion /></div>}
   </details>;
 }
@@ -140,12 +143,23 @@ export function RemoteRunTimeline({ saved, live, running, finalText, children }:
   const activity = mergeActivity(saved, hasStreamAnswer || canonicalReplacesLast ? live.slice(0, -1) : live);
   const rows: ReactNode[] = [];
   let group: RemoteTimelineItem[] = [];
+  let latestPlan: Extract<RemoteTimelineItem, { kind: 'tool' }>['tool'] | undefined;
   function flushGroup() {
     if (!group.length) return;
     rows.push(<ActivityGroup key={'activity:' + group[0].id} items={group} running={running} />);
     group = [];
   }
   for (const item of activity) {
+    if (item.kind === 'tool') {
+      const { tool } = item;
+      if (isRoutineScratchpad(tool.toolName, tool.status, tool.isError)) continue;
+      // Phones receive the canonical result text without desktop artifacts.
+      // Keep only the latest successful checklist outside the activity fold.
+      if (tool.toolName === 'update_plan' && !tool.isError && tool.status === 'completed' && tool.content) {
+        latestPlan = tool;
+        continue;
+      }
+    }
     if (item.kind === 'answer' && hasInlineChatPreview(item)) {
       flushGroup();
       rows.push(<TimelineAnswer key={item.id} item={item} streaming={running && last?.id === item.id} />);
@@ -154,6 +168,7 @@ export function RemoteRunTimeline({ saved, live, running, finalText, children }:
     }
   }
   flushGroup();
+  if (latestPlan) rows.push(<ToolStep key="plan" tool={latestPlan} running={false} />);
   rows.push(<Fragment key="messages">{children}</Fragment>);
   if (hasStreamAnswer) rows.push(<TimelineAnswer key={last.id} item={last} streaming={running} />);
   return <div className="remote-run-timeline" data-testid={live.length ? 'remote-run-timeline' : undefined}>{rows}</div>;

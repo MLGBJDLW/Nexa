@@ -149,8 +149,8 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const modes = selected ? workspaceProtocols(selected, clientTasks) : [];
   const translator = protocol === 'geminiLive' ? 'gemini-4-live-translate' : protocol === 'openAiRealtime' ? 'gpt-realtime-translate' : '';
   const translating = !!translator && (protocol === 'geminiLive' ? model.trim().replace(/^models\//, '') : model.trim()) === translator;
-  const voiceService = protocol === 'qwenAudioLive';
-  const audioOnly = translating || voiceService || Boolean(protocol && selected?.audioOnlyModels?.includes(model.trim()));
+  const voiceService = protocol === 'qwenAudioLive' || (protocol === 'geminiLive' && model.trim() === 'gemini-live-duplex-1');
+  const audioOnly = translating || protocol === 'qwenAudioLive' || Boolean(protocol && selected?.audioOnlyModels?.includes(model.trim()));
   const incremental = transport.incrementalMicrophone !== false || Boolean(skill && (live.speech || choices?.length));
   const audioAvailable = !!protocol || incremental;
   const taskHandler = protocol && selected ? sessionDelegationHandler(selected, protocol, model.trim()) : undefined;
@@ -437,9 +437,10 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
           {!protocol && transport.models && <ConnectionModelPicker forLive connectionId={connectionId} externalAgent={selected?.externalAgent} defaultModel={selected?.model || ''} value={observerModel} onChange={setObserverModel} load={transport.models} label={t('live.observationModel')} disabled={live.active || loading} />}
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.mode')}</span><NexaSelect className={field} value={protocol} onChange={event => { const value = event.target.value as LiveProtocol | ''; setProtocol(value); setModel(selected && value ? workspaceModel(selected, value, clientTasks) : ''); }}>{!selected?.duplexOnly && !(skill && !incremental) && <option value="">{t(phone && skill ? 'live.phoneSpeech' : 'live.incremental')}</option>}{modes.map(value => <option key={value} value={value}>{duplexProviders[value].name}</option>)}</NexaSelect></label>
           <p className="text-xs leading-relaxed text-text-tertiary">{protocol ? t('live.nativeHint') : t(phone && skill ? 'live.phoneSpeechHint' : 'live.incrementalHint')}</p>
-          {protocol && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.model')}</span>{voiceService && selected
+          {protocol && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.model')}</span>{protocol === 'qwenAudioLive' && selected
             ? <NexaSelect className={field} value={model} onChange={e => setModel(e.target.value)}>{duplexModels(selected, protocol).map(id => <option key={id} value={id}>{id}</option>)}</NexaSelect>
             : <input className={field} value={model} placeholder={duplexProviders[protocol].model} maxLength={160} onChange={event => setModel(event.target.value)} />}</label>}
+          {voiceService && protocol === 'geminiLive' && <p className="text-xs text-text-secondary">{t('live.geminiDuplexHint')}</p>}
           {(voiceService || voiceChat) && voiceChoices && protocol && <DuplexVoicePicker key={JSON.stringify([connectionId, protocol, model])} className={field}
             choices={voiceChoices} value={voice} onChange={value => setVoiceSelection({ connectionId, protocol, model: model.trim(), voice: value })}/>}
           {skill === 'translate' && translator && protocol && selected && <label className="flex items-center gap-2 text-sm">

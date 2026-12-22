@@ -514,13 +514,6 @@ fn is_alibaba_model_studio_payg_endpoint(provider: ProviderType, base_url: Optio
             .is_some_and(|preset| preset.id == "alibaba-model-studio")
 }
 
-pub(crate) fn is_openrouter_sonnet55_model(model: &str) -> bool {
-    matches!(
-        model.trim().to_ascii_lowercase().as_str(),
-        "anthropic/claude-sonnet-5.5" | "~anthropic/claude-sonnet-latest"
-    )
-}
-
 pub fn resolve_reasoning_profile(
     provider: ProviderType,
     base_url: Option<&str>,
@@ -789,6 +782,9 @@ pub fn resolve_reasoning_profile(
             ReasoningBudgetField::None,
         );
         value.default_enabled = reasoning.and_then(|caps| caps.default_enabled);
+        if let Some(parameters) = preset.and_then(|entry| entry.supported_parameters.as_ref()) {
+            value.omit_temperature_when_reasoning = !parameters.iter().any(|p| p == "temperature");
+        }
         // Account-discovered models use the controls selected from the gateway's listing.
         if reasoning.is_none() {
             value.budget_field = ReasoningBudgetField::NestedReasoning;
@@ -1375,6 +1371,8 @@ pub fn resolve_reasoning_profile(
             .and_then(|caps| caps.reasoning.as_ref())
             .and_then(|reasoning| reasoning.default_enabled);
         if let Some(parameters) = wire_parameters {
+            value.omit_temperature_when_reasoning = !parameters.iter().any(|p| p == "temperature");
+            value.omit_stop_when_reasoning = !parameters.iter().any(|p| p == "stop");
             if !parameters.iter().any(|value| value == "reasoning_effort") {
                 value.effort_field = ReasoningEffortField::None;
             }
@@ -1413,20 +1411,14 @@ pub fn resolve_reasoning_profile(
             value.omit_temperature_when_reasoning = true;
             value.preserve_reasoning_history = true;
         }
-        if is_openrouter_sonnet55_model(&model) {
-            // OpenRouter owns its normalized adaptive contract. Preserve any
-            // opaque details it returns, without imposing native beta fields
-            // or manual thinking budgets on the gateway.
-            value.preserve_reasoning_history = true;
-            value.budget_field = ReasoningBudgetField::None;
-            value.omit_temperature_when_reasoning = true;
-        }
         if matches!(
             model.as_str(),
             "moonshotai/kimi-k3"
                 | "moonshotai/kimi-k3:tee"
                 | "~moonshotai/kimi-latest:tee"
                 | "moonshotai/kimi-k3.1-pro"
+                | "moonshotai/kimi-k3.1-pro:tee"
+                | "~moonshotai/kimi-pro-latest:tee"
         ) {
             value.preserve_reasoning_history = true;
             value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;

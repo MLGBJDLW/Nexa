@@ -7,7 +7,7 @@ const models = id => provider(id).models;
 const model = (owner, id) => models(owner).find(item => item.id === id);
 const chat = provider('openrouter');
 
-test('GPT-6.2 keeps native Responses features separate from hosted Pro variants', () => {
+test('Native Responses and hosted inference profiles keep their endpoint-specific limits', () => {
   for (const id of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
     const m = provider('openai').models.find(m => m.id === id);
     assert.equal(m.recommended, id === 'gpt-6.2-sol');
@@ -23,6 +23,14 @@ test('GPT-6.2 keeps native Responses features separate from hosted Pro variants'
       assert.equal(profile.maxOutputTokens, m.maxOutputTokens);
       assert.equal(profile.nativeWebSearch, undefined);
     }
+  }
+  for (const scope of ['global', 'us']) {
+    const astra = model('bedrock', scope + '.openai.gpt-6.3-astra');
+    assert.equal(astra.maxOutputTokens, 130_000);
+    assert.equal(astra.recommended, false);
+    const glm = model('bedrock', scope + '.zai.glm-5.4');
+    assert.equal(glm.access, 'account_enablement');
+    assert.deepEqual(glm.capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
   }
   assert.equal(provider('openai').models.some(m => m.id.startsWith('gpt-6.2-') && m.id.endsWith('-pro')), false);
   for (const id of ['astra', 'astra-pro', 'sol', 'sol-pro']) {
@@ -132,18 +140,18 @@ test('model limits and reasoning defaults follow the selected endpoint', () => {
 });
 
 test('Mistral aliases, hosted models and gateway controls remain distinct', () => {
-  const ids = [['mistral', '', ['low', 'high', 'max']], ['openrouter', 'mistralai/', ['low', 'high', 'max']], ['vercel-ai-gateway', 'mistral/', ['low', 'high']]];
-  for (const [provider, prefix, efforts] of ids) {
+  const ids = [['mistral', ''], ['openrouter', 'mistralai/'], ['vercel-ai-gateway', 'mistral/']];
+  for (const [provider, prefix] of ids) {
     for (const size of ['nano', 'flash']) {
       const entry = model(provider, `${prefix}mistral-5-${size}`);
       assert.equal(entry.recommended, false);
       assert.equal(entry.contextTokens, 1_048_576);
       assert.equal(entry.maxOutputTokens, 262_144);
-      assert.deepEqual(entry.inputModalities, ['text', 'image']);
+      assert.deepEqual(entry.inputModalities, provider === 'vercel-ai-gateway' ? ['text', 'image', 'file'] : ['text', 'image']);
       assert.equal(entry.supportsTools, true);
       assert.equal(entry.supportsStructuredOutput, true);
       assert.equal(entry.capabilities.reasoning.mode, 'always');
-      assert.deepEqual(entry.capabilities.reasoning.effortLevels, efforts);
+      assert.deepEqual(entry.capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
       assert.equal(entry.capabilities.reasoning.thinkingBudget.enabled, false);
     }
   }
@@ -351,7 +359,8 @@ test('OpenRouter advertises current parameters on physical and moving routes', (
   const v31 = model('openrouter', 'deepseek/deepseek-chat-v3.1').supportedParameters;
   assert.ok(!v31.includes('logprobs') && !v31.includes('top_logprobs'));
   assert.ok(!model('openrouter', 'openrouter/free').supportedParameters.includes('logit_bias'));
-  assert.ok(!model('openrouter', 'xiaomi/mimo-v2.6-flash').supportedParameters.includes('parallel_tool_calls'));
+  assert.ok(!model('openrouter', 'xiaomi/mimo-v2.6-flash').supportedParameters
+    .some(key => ['parallel_tool_calls', 'logprobs', 'top_logprobs'].includes(key)));
   assert.ok(model('openrouter', 'inclusionai/ling-3.2-flash').supportedParameters.includes('response_format'));
   assert.equal(model('openrouter', 'tencent/hy3').status, 'removed');
   assert.equal(model('openrouter', 'tencent/hy3').replacementModelId, undefined);

@@ -89,8 +89,8 @@ and [subscription execution](../guides/SUBSCRIPTION_AGENTS.md).
 | [`synthesize_speech`](../../crates/core/prompts/tools/synthesize_speech.json) | Turn text into a spoken-audio preview using the cloud TTS provider configured in Settings |
 | [`tool_search`](../../crates/core/prompts/tools/tool_search.json) | Search the enabled built-in and MCP tool catalog by name and description |
 | [`update_goal`](../../crates/core/prompts/tools/update_goal.json) | Update the durable execution goal for the current conversation |
-| [`update_plan`](../../crates/core/prompts/tools/update_plan.json) | Create or update a short execution plan for the current task |
-| [`update_scratchpad`](../../crates/core/prompts/tools/update_scratchpad.json) | Update the per-conversation agent scratchpad — a small self-maintained notebook visible at the start of every turn via the system prompt |
+| [`update_plan`](../../crates/core/prompts/tools/update_plan.json) | Show the user one execution checklist for substantial multi-step work |
+| [`update_scratchpad`](../../crates/core/prompts/tools/update_scratchpad.json) | Save a concise factual handoff note for this conversation |
 | [`web_research_context`](../../crates/core/prompts/tools/web_research_context.json) | For in-depth research, comparisons and source verification, search the configured web providers and read the top pages in parallel |
 | [`web_search`](../../crates/core/prompts/tools/web_search.json) | Search the public web through Nexa's built-in no-key providers |
 | [`workspace_rules`](../../crates/core/prompts/tools/workspace_rules.json) | Read the user-owned AGENTS.md/AGENTS.override.md rules applying to a workspace file or directory |

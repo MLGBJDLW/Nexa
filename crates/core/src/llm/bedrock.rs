@@ -92,6 +92,40 @@ impl BedrockProvider {
     }
 }
 
+// AWS lists these foundation models, but Converse requires their profile ID
+// or ARN. Keep the bases for joining profile targets, never as picker choices.
+fn requires_inference_profile(model: &str) -> bool {
+    matches!(
+        model,
+        "anthropic.claude-opus-5"
+            | "anthropic.claude-opus-5-6"
+            | "anthropic.claude-sonnet-5"
+            | "anthropic.claude-sonnet-5-6"
+            | "anthropic.claude-fable-5"
+            | "anthropic.claude-fable-5-1"
+            | "anthropic.claude-fable-5-2"
+            | "anthropic.claude-mythos-5-1"
+            | "anthropic.claude-mythos-5-2"
+            | "openai.gpt-5.4"
+            | "openai.gpt-5.5"
+            | "openai.gpt-5.6-luna"
+            | "openai.gpt-5.6-terra"
+            | "openai.gpt-5.6-sol"
+            | "openai.gpt-6-luna"
+            | "openai.gpt-6-sol"
+            | "openai.gpt-6-astra"
+            | "openai.gpt-6.1-sol"
+            | "openai.gpt-6.1-terra"
+            | "openai.gpt-6.2-astra"
+            | "openai.gpt-6.2-sol"
+            | "openai.gpt-6.3-astra"
+            | "xai.grok-4.6"
+            | "xai.grok-4.7"
+            | "zai.glm-5.3"
+            | "zai.glm-5.4"
+    )
+}
+
 fn body(request: &CompletionRequest, route: &RouteSnapshot) -> Result<Value, CoreError> {
     let system: Vec<_> = request
         .messages
@@ -229,20 +263,28 @@ fn body(request: &CompletionRequest, route: &RouteSnapshot) -> Result<Value, Cor
         if let Some(config) = body["inferenceConfig"].as_object_mut() {
             config.remove("temperature");
         }
-    } else if matches!(
-        request.model.as_str(),
-        "zai.glm-5.3" | "global.zai.glm-5.3" | "us.zai.glm-5.3"
-    ) {
-        if let Some(effort) = request.reasoning_effort.as_ref().filter(|effort| {
-            matches!(
+    } else if let Some(effort) = request.reasoning_effort.as_ref() {
+        let profile = request
+            .model
+            .strip_prefix("arn:")
+            .and_then(|arn| arn.split_once(":inference-profile/"))
+            .map_or(request.model.as_str(), |(_, id)| id);
+        let supported = match profile {
+            "global.zai.glm-5.4" | "us.zai.glm-5.4" => matches!(
+                effort,
+                ReasoningEffort::Low | ReasoningEffort::High | ReasoningEffort::Max
+            ),
+            "zai.glm-5.3" | "global.zai.glm-5.3" | "us.zai.glm-5.3" => matches!(
                 effort,
                 ReasoningEffort::Low
                     | ReasoningEffort::Medium
                     | ReasoningEffort::High
                     | ReasoningEffort::XHigh
                     | ReasoningEffort::Max
-            )
-        }) {
+            ),
+            _ => false,
+        };
+        if supported {
             body["additionalModelRequestFields"]["reasoning_effort"] =
                 serde_json::to_value(effort)?;
         }
@@ -717,13 +759,21 @@ impl LlmProvider for BedrockProvider {
         let items = value["modelSummaries"]
             .as_array()
             .ok_or_else(|| CoreError::Llm("Bedrock catalog has no modelSummaries array".into()))?;
-        let mut models: HashSet<String> = items
+        let foundation_models: HashSet<String> = items
             .iter()
             .filter(|item| item["modelLifecycle"]["status"] != "EOL")
             .filter_map(|item| item["modelId"].as_str())
             .map(str::to_owned)
             .collect();
-        let foundation_models = models.clone();
+        let public = super::provider_boundary::is_bedrock_endpoint(
+            ProviderType::Bedrock,
+            Some(self.base_url()),
+        );
+        let mut models: HashSet<String> = foundation_models
+            .iter()
+            .filter(|id| !public || !requires_inference_profile(id))
+            .cloned()
+            .collect();
         url.set_path("/inference-profiles");
         url.set_query(None);
         let mut next_token = None::<String>;

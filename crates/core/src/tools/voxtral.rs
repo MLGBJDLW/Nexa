@@ -6,12 +6,7 @@ pub(super) async fn synthesize(
     model: &str,
     voice: &str,
 ) -> Result<GeneratedSpeech, CoreError> {
-    if !matches!(model, "voxtral-mini-tts-3-0") {
-        return Err(CoreError::InvalidInput(
-            "Unsupported Voxtral realtime model.".into(),
-        ));
-    }
-    let mut request = endpoint(&base_url(config))?
+    let mut request = endpoint(&base_url(config), model)?
         .as_str()
         .into_client_request()
         .map_err(|_| CoreError::InvalidInput("Invalid Voxtral WebSocket URL.".into()))?;
@@ -112,7 +107,12 @@ pub(super) async fn synthesize(
     .map_err(|_| CoreError::TransientLlm("Voxtral realtime synthesis timed out.".into()))?
 }
 
-fn endpoint(base_url: &str) -> Result<Url, CoreError> {
+fn endpoint(base_url: &str, model: &str) -> Result<Url, CoreError> {
+    let selected = crate::speech_credentials::speech_output_presets()
+        .iter()
+        .find(|preset| preset.id == "mistral-realtime")
+        .and_then(|preset| preset.resolve_model(Some(model)))
+        .ok_or_else(|| CoreError::InvalidInput("Unsupported Voxtral realtime model.".into()))?;
     let invalid = || CoreError::InvalidInput("Invalid Voxtral realtime base URL.".into());
     let mut url = Url::parse(base_url).map_err(|_| invalid())?;
     let path = url.path().trim_end_matches('/');
@@ -140,9 +140,7 @@ fn endpoint(base_url: &str) -> Result<Url, CoreError> {
     if !path.ends_with("/audio/speech/realtime") {
         url.set_path(&format!("{path}/audio/speech/realtime"));
     }
-    // Mistral's realtime wire guide uses this canonical model query.
-    url.query_pairs_mut()
-        .append_pair("model", "voxtral-mini-tts-3-0");
+    url.query_pairs_mut().append_pair("model", &selected.id);
     Ok(url)
 }
 
@@ -152,6 +150,14 @@ mod tests {
 
     #[tokio::test]
     async fn waits_for_ack_and_combines_audio_chunks() {
+        let base = "https://api.mistral.ai/v1";
+        for id in ["voxtral-mini-tts-3-0", "voxtral-mini-tts-3-1"] {
+            assert_eq!(
+                endpoint(base, id).unwrap().query().unwrap(),
+                format!("model={id}")
+            );
+        }
+        assert!(endpoint(base, "voxtral-mini-tts-2603").is_err());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
@@ -190,7 +196,7 @@ mod tests {
             output_format: "wav".into(),
             ..Default::default()
         };
-        let audio = synthesize(&config, "Hello", "voxtral-mini-tts-3-0", "voice_447")
+        let audio = synthesize(&config, "Hello", "voxtral-mini-tts-3-1", "voice_447")
             .await
             .unwrap();
         assert_eq!(audio.bytes, b"RIFFWAVE");

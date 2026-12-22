@@ -920,14 +920,15 @@ async fn mobile_speech(
         speech_runtime.cancel_input(request_id).await;
     }
     if action == "stop" {
-        speech_runtime.cancel(true).await;
+        return speech_runtime.stop_output(&app).await;
     }
     if matches!(
         action.as_str(),
-        "prepare" | "cancel" | "stop" | "finish" | "settings"
+        "prepare" | "cancel" | "finish" | "settings"
     ) {
         return platform::call(&app, "speech", args).await;
     }
+    let output_epoch = speech_runtime.output_epoch();
     let db = runtime.get(&app).await?.db.clone();
     let _writer = if action == "configure" {
         Some(CONFIG_WRITE.lock().await)
@@ -1027,7 +1028,7 @@ async fn mobile_speech(
     }
     let mut config = resolved;
     if action == "listen" {
-        speech_runtime.cancel(true).await;
+        speech_runtime.stop_output(&app).await?;
         let input = if native["mode"] == "cloud" {
             speech::validate_input(&config.speech_to_text)?;
             speech::apply_input_language(
@@ -1047,8 +1048,8 @@ async fn mobile_speech(
     } else {
         None
     };
-    speech_runtime.cancel(false).await;
-    speech_runtime.speak(&app, args, output).await
+    speech_runtime.cancel_input(None).await;
+    speech_runtime.speak(&app, args, output, output_epoch).await
 }
 
 #[tauri::command]

@@ -3223,6 +3223,7 @@ mod tests {
             "create_file",
             "write_note",
             "update_plan",
+            "update_scratchpad",
             "update_goal",
             "record_verification",
             "project_tool",

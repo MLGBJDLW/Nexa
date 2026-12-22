@@ -252,7 +252,7 @@ export function normalizeGatewayChatCatalog(endpointId, rows) {
       ...row,
       context_length: row.context_window,
       top_provider: { max_completion_tokens: row.max_tokens },
-      input_modalities: row.modalities?.input,
+      input_modalities: stringArray(row.modalities?.input)?.map(input => input === 'pdf' ? 'file' : input),
       output_modalities: row.modalities?.output,
       reasoning: { supported_efforts: row.reasoning_options?.find(option => option.type === 'effort')?.values },
     }));

@@ -24,14 +24,33 @@ async function run() {
   playback.interrupt(false);
   playback.play('live-audio-0', 0, chunk);
   check(starts.length === 5, 'paired reconnect must play fresh PCM from the same continuous provider item');
-  const continuous = new LivePlayback(output as unknown as AudioContext, () => {}, true);
-  for (let i = 0; i < 45; i++) continuous.play('live-audio-1', 0, chunk);
-  const cutoffs = continuous.play('live-audio-1', 0, btoa('\0'.repeat(72_000)));
-  check(cutoffs?.length === 1 && cutoffs[0].audioEndMs === 0, 'a stalled continuous socket discards its backlog and reports exactly what was heard');
-  const beforeRecovery = starts.length;
-  continuous.play('live-audio-1', 0, chunk);
-  continuous.play('live-audio-2', 0, chunk);
-  check(starts.length === beforeRecovery + 2, 'fresh PCM plays before and after the continuous socket acknowledges a cutoff');
+  for (const continuous of [true, false]) {
+    const nodes: { buffer: AudioBuffer; onended(): void }[] = [];
+    const speaking: boolean[] = [];
+    const device = { ...output, currentTime: 0, createBufferSource() {
+      const node = { buffer: null! as AudioBuffer, onended() {}, connect() {}, disconnect() {}, stop() {}, start() { nodes.push(node); } };
+      return node;
+    } };
+    const voice = new LivePlayback(device as unknown as AudioContext, active => speaking.push(active), continuous);
+    for (let i = 0; i < 3_000; i++) {
+      check(!voice.play('long', 0, chunk), 'a burst of speech was truncated after ' + i * 20 + ' ms');
+    }
+    let samples = 0;
+    while (nodes.length) {
+      check(nodes.length < 64, 'only a short window should occupy Web Audio nodes');
+      const node = nodes.shift()!;
+      samples += node.buffer.length;
+      device.currentTime = 0.06 + samples / 24_000;
+      node.onended();
+    }
+    check(samples === 60 * 24_000 && speaking.join() === 'true,false', 'the whole minute must drain once without flicker');
+    voice.play('a', 0, btoa('\0'.repeat(96_000)));
+    voice.play('b', 1, chunk);
+    device.currentTime += .1851;
+    const positions = voice.interrupt();
+    check(positions.length === 2 && positions[0].audioEndMs === 125 && positions[1].audioEndMs === 0,
+      'barge-in must include buffered items without counting unheard samples');
+  }
   const pending = [{ id: 'call1', prompt: 'Start the background job' }];
   const calls: string[] = [];
   const results: string[] = [];

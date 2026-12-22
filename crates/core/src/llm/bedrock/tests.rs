@@ -12,7 +12,7 @@ fn config(base: String) -> ProviderConfig {
 }
 
 #[test]
-fn glm_53_converse_uses_its_own_effort_field() {
+fn glm_converse_uses_each_profiles_supported_efforts() {
     let provider = BedrockProvider::new(config(
         "https://bedrock-runtime.us-east-1.amazonaws.com".into(),
     ))
@@ -32,6 +32,30 @@ fn glm_53_converse_uses_its_own_effort_field() {
         request.reasoning_effort = Some(effort);
         let wire = body(&request, &provider.route_snapshot(&request)).unwrap();
         assert!(wire.get("additionalModelRequestFields").is_none());
+    }
+    for profile in [
+        "global.zai.glm-5.4",
+        "us.zai.glm-5.4",
+        "arn:aws:bedrock:us-east-1:123:inference-profile/us.zai.glm-5.4",
+    ] {
+        request.model = profile.into();
+        for effort in [
+            ReasoningEffort::Low,
+            ReasoningEffort::High,
+            ReasoningEffort::Max,
+        ] {
+            request.reasoning_effort = Some(effort.clone());
+            let wire = body(&request, &provider.route_snapshot(&request)).unwrap();
+            assert_eq!(
+                wire["additionalModelRequestFields"]["reasoning_effort"],
+                json!(effort)
+            );
+        }
+        for effort in [ReasoningEffort::Medium, ReasoningEffort::XHigh] {
+            request.reasoning_effort = Some(effort);
+            let wire = body(&request, &provider.route_snapshot(&request)).unwrap();
+            assert!(wire.get("additionalModelRequestFields").is_none());
+        }
     }
 }
 
@@ -181,6 +205,10 @@ fn provider_stream_exceptions_keep_runtime_recovery_categories() {
 #[tokio::test]
 async fn discovery_includes_paginated_profile_ids_and_arns_and_rejects_partial_catalogs() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    assert!(requires_inference_profile("zai.glm-5.4"));
+    assert!(requires_inference_profile("anthropic.claude-sonnet-5-6"));
+    assert!(!requires_inference_profile("us.zai.glm-5.4"));
+    assert!(!requires_inference_profile("anthropic.claude-opus-5-5"));
     for repeat_token in [false, true] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

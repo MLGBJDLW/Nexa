@@ -144,11 +144,11 @@
     },
     "docsUrl": "https://www.augmentcode.com/",
     "registryId": "auggie",
-    "registryVersion": "1.3.0",
+    "registryVersion": "1.3.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@augmentcode/auggie@1.3.0",
+        "package": "@augmentcode/auggie@1.3.1",
         "args": [
           "--acp"
         ],
@@ -251,17 +251,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@ibm/bob@2.1.0",
+      "@ibm/bob@2.2.0",
       "acp"
     ],
     "env": {},
     "docsUrl": "https://bob.ibm.com",
     "registryId": "bob",
-    "registryVersion": "2.1.0",
+    "registryVersion": "2.2.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@ibm/bob@2.1.0",
+        "package": "@ibm/bob@2.2.0",
         "args": [
           "acp"
         ]
@@ -283,53 +283,53 @@
     "env": {},
     "docsUrl": "https://github.com/agentclientprotocol/claude-agent-acp",
     "registryId": "claude-acp",
-    "registryVersion": "0.118.1",
+    "registryVersion": "0.119.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.118.1/claude-agent-acp-darwin-arm64.zip",
+          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.0/claude-agent-acp-darwin-arm64.zip",
           "cmd": "./claude-agent-acp",
-          "sha256": "70b58429c886114e06c808ae7f3fa5367999920d2859eceaff6321aa431cabf0"
+          "sha256": "97ae6a2fbe27f4e39fd4106af3e4d3d29284206e2c0b37e3a1c5a0097c0d6893"
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.118.1/claude-agent-acp-darwin-x64.zip",
+          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.0/claude-agent-acp-darwin-x64.zip",
           "cmd": "./claude-agent-acp",
-          "sha256": "e3a36cbbeb9bd322ece5c8acd032a07858ad50a3a2f6b26a796caf1d8d7c54a5"
+          "sha256": "adcf10d0b68ea42efaec369535d3505c38ed32e2b88b20cae1f16a9fcc77ccf2"
         },
         "linux-aarch64": {
-          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.118.1/claude-agent-acp-linux-arm64.tar.gz",
+          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.0/claude-agent-acp-linux-arm64.tar.gz",
           "cmd": "./claude-agent-acp",
-          "sha256": "fe94ba58d0057920098b038c367af9ccf8bdc129cdaaf4f158876b22a54907bb"
+          "sha256": "f8ae1c2e9a582ff3fcf21e2ebef7d9dcf6733df618bc377084e1b4700376e0a9"
         },
         "linux-x86_64": {
-          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.118.1/claude-agent-acp-linux-x64.tar.gz",
+          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.0/claude-agent-acp-linux-x64.tar.gz",
           "cmd": "./claude-agent-acp",
-          "sha256": "803c87cf98d0b4e2b2ac14bf7d29b8c95618df77f6be6bf6b6d1170ec6b568d3"
+          "sha256": "330c2b2b0b75cf4dccd384163106b82bba87c3b9ca5591e172b4a21bda90926d"
         },
         "linux-aarch64-musl": {
-          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.118.1/claude-agent-acp-linux-arm64-musl.tar.gz",
+          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.0/claude-agent-acp-linux-arm64-musl.tar.gz",
           "cmd": "./claude-agent-acp",
-          "sha256": "61078c8cdcb82e9ace63b7ab7ba6910e2b5d526069ca95c0ab8615f3d93d771b"
+          "sha256": "4236d55cd24d21b9a17c17e79781b7bf36b0f014816937d97254b3e553349aba"
         },
         "linux-x86_64-musl": {
-          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.118.1/claude-agent-acp-linux-x64-musl.tar.gz",
+          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.0/claude-agent-acp-linux-x64-musl.tar.gz",
           "cmd": "./claude-agent-acp",
-          "sha256": "a8da9bcf2ef1d717641e1f81a1a5b68747affe0fa0c4271a2a14eed629fd833c"
+          "sha256": "e222ff61fbef61e58167d1b9b2e783914e0e82cca1a703ee789101190022dd41"
         },
         "windows-aarch64": {
-          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.118.1/claude-agent-acp-windows-arm64.zip",
+          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.0/claude-agent-acp-windows-arm64.zip",
           "cmd": "./claude-agent-acp.exe",
-          "sha256": "8736f2bed479f92ae9531d43a0fc47308d506ba5d456034cb2c4c7bbe1ac7019"
+          "sha256": "90a2acb05bff7f1988848138531f693d5e3fac007d9e27dc15c65af7e1a4264b"
         },
         "windows-x86_64": {
-          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.118.1/claude-agent-acp-windows-x64.zip",
+          "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.0/claude-agent-acp-windows-x64.zip",
           "cmd": "./claude-agent-acp.exe",
-          "sha256": "85c91056fc299783b94dbb2bf73589b8f13b5ed77320baefcf75f867ea39222b"
+          "sha256": "3eb0a56ea4f37061b42763a9c012443ef91f8c3b28dc1110ec010c63bca75b99"
         }
       },
       "npx": {
-        "package": "@agentclientprotocol/claude-agent-acp@0.118.1"
+        "package": "@agentclientprotocol/claude-agent-acp@0.119.0"
       }
     }
   },
@@ -554,45 +554,45 @@
     "env": {},
     "docsUrl": "https://crow-ai.dev",
     "registryId": "crow-cli",
-    "registryVersion": "0.1.52",
+    "registryVersion": "0.1.53",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.52/crow-cli-darwin-aarch64.tar.gz",
-          "sha256": "e32d928ca394dc3a86ad930bae2613179ff33263c8ea45fa655dc916cd315db2",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-darwin-aarch64.tar.gz",
+          "sha256": "6216e390d5d7f9c3767c9314c5fa84f02606881e36dddd947075080994fd1576",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.52/crow-cli-darwin-x86_64.tar.gz",
-          "sha256": "dad2bcb6a15aa804043f3d1004b5d17742a3afcc86b4b9d97af3d745f7eb162f",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-darwin-x86_64.tar.gz",
+          "sha256": "07f8013ccf4d43ead77cbbb8973d57271dca5f4d06c5e4880fbe754cf441e04a",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "linux-aarch64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.52/crow-cli-linux-aarch64.tar.gz",
-          "sha256": "71bb802fbb472324d4bc004d162ea22aede2c33180f93ee618eb9895c7d99a1c",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-linux-aarch64.tar.gz",
+          "sha256": "5dadaf315b6173613cc6018801c8a68c991259028060449fb745a63e6be123e9",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "linux-x86_64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.52/crow-cli-linux-x86_64.tar.gz",
-          "sha256": "acbc8766a176af58764c11bd7bc04e960ecc823cbc1ce3a4ed3e9ace9e693397",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-linux-x86_64.tar.gz",
+          "sha256": "918011f61140b59a5ec0a12f4c79af8b6be108a2e7c94f842ebb0fda311d17d7",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "windows-x86_64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.52/crow-cli-windows-x86_64.zip",
-          "sha256": "e1b8ed835de2e48bd1bc77e10d4d4bf03568fba5f48efabf8b86e33e2b61917c",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-windows-x86_64.zip",
+          "sha256": "8f50bdf60e8c446138811bce34215453864663b925160732b3a29792cfe4818e",
           "cmd": "./crow-cli.exe",
           "args": [
             "acp"
@@ -845,7 +845,7 @@
     "command": "npx",
     "args": [
       "--yes",
-      "droid@1.38.0",
+      "droid@1.38.1",
       "exec",
       "--output-format",
       "acp-daemon"
@@ -856,11 +856,11 @@
     },
     "docsUrl": "https://factory.ai/product/cli",
     "registryId": "factory-droid",
-    "registryVersion": "1.38.0",
+    "registryVersion": "1.38.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "droid@1.38.0",
+        "package": "droid@1.38.1",
         "args": [
           "exec",
           "--output-format",
@@ -1048,16 +1048,16 @@
     "command": "npx",
     "args": [
       "--yes",
-      "glm-acp-agent@1.21.0"
+      "glm-acp-agent@1.21.1"
     ],
     "env": {},
-    "docsUrl": "https://github.com/stefandevo/glm-acp-agent",
+    "docsUrl": "https://github.com/natchster/glm-acp-agent",
     "registryId": "glm-acp-agent",
-    "registryVersion": "1.21.0",
+    "registryVersion": "1.21.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "glm-acp-agent@1.21.0"
+        "package": "glm-acp-agent@1.21.1"
       }
     }
   },
@@ -1154,18 +1154,18 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@xai-official/grok@1.0.117",
+      "@xai-official/grok@1.0.118",
       "agent",
       "stdio"
     ],
     "env": {},
     "docsUrl": "https://x.ai/cli",
     "registryId": "grok-build",
-    "registryVersion": "1.0.117",
+    "registryVersion": "1.0.118",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@xai-official/grok@1.0.117",
+        "package": "@xai-official/grok@1.0.118",
         "args": [
           "agent",
           "stdio"
@@ -1260,57 +1260,57 @@
     "env": {},
     "docsUrl": "https://junie.jetbrains.com",
     "registryId": "junie",
-    "registryVersion": "4327.8.0",
+    "registryVersion": "4327.11.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.8/junie-release-4327.8-macos-aarch64.zip",
+          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.11/junie-release-4327.11-macos-aarch64.zip",
           "cmd": "./Applications/junie.app/Contents/MacOS/junie",
           "args": [
             "--acp=true"
           ],
-          "sha256": "fdf70c695aaa1df2a999663aa535fef3c852c8c218f30c73b66fcae16a127a0c"
+          "sha256": "32abe586c11bfc275f9c76d40d8c92e045b46397673d0f9422a87cb14efc2084"
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.8/junie-release-4327.8-macos-amd64.zip",
+          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.11/junie-release-4327.11-macos-amd64.zip",
           "cmd": "./Applications/junie.app/Contents/MacOS/junie",
           "args": [
             "--acp=true"
           ],
-          "sha256": "66f016f873feba0711726900e5e949f79534c5fe981ad22f1778a43d43dfca2d"
+          "sha256": "b3e98d0d444bb71e596644de2e0301057b62f1f5fca86f79e110bcc15e2cd8eb"
         },
         "linux-aarch64": {
-          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.8/junie-release-4327.8-linux-aarch64.zip",
+          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.11/junie-release-4327.11-linux-aarch64.zip",
           "cmd": "./junie-app/bin/junie",
           "args": [
             "--acp=true"
           ],
-          "sha256": "d3522296ccc9a8b05b13e2e6c7a210ea9bc2ad96095d153f9220a5dcabc323a8"
+          "sha256": "d070bba951c82a686efa04ca80fd2da8ae7f9c64faf36f2d783032488a7b9681"
         },
         "linux-x86_64": {
-          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.8/junie-release-4327.8-linux-amd64.zip",
+          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.11/junie-release-4327.11-linux-amd64.zip",
           "cmd": "./junie-app/bin/junie",
           "args": [
             "--acp=true"
           ],
-          "sha256": "24294025fb86118a888a5ca18cf218fd38184250787f612b9b4f7627f06a645f"
+          "sha256": "2b134358d379f2874e02d9c6f867f733bd14d3b98023f4ab06ee6266defd495e"
         },
         "windows-x86_64": {
-          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.8/junie-release-4327.8-windows-amd64.zip",
+          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.11/junie-release-4327.11-windows-amd64.zip",
           "cmd": "./junie/junie.exe",
           "args": [
             "--acp=true"
           ],
-          "sha256": "419f01c726a43b2158fb03335124df8a0edca841355e4c163136c121b21ff476"
+          "sha256": "5bf8992ca6bdce70db603f5b3fd404db60193656b9d522f00df5d68d37127a11"
         },
         "windows-aarch64": {
-          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.8/junie-release-4327.8-windows-aarch64.zip",
+          "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.11/junie-release-4327.11-windows-aarch64.zip",
           "cmd": "./junie/junie.exe",
           "args": [
             "--acp=true"
           ],
-          "sha256": "e3d017b0a8964c7700a4bfa4c2f6aba51391f957b0cea321240d089227828f3e"
+          "sha256": "0822dc8f47b260cd1ee071cf70e97fdcb0ee31f83ba7c0f84ddaec79cbc044b7"
         }
       }
     }
@@ -1421,13 +1421,13 @@
     "env": {},
     "docsUrl": "https://kimchi.dev",
     "registryId": "kimchi",
-    "registryVersion": "1.68.0",
+    "registryVersion": "1.69.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.68.0/kimchi_darwin_arm64.tar.gz",
-          "sha256": "b53df50fb03d1cf33cd80e4f8af4fbc5df06ee061c45ad6e2e71a34c560ecb48",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.69.0/kimchi_darwin_arm64.tar.gz",
+          "sha256": "b5d7b84c6277d859304a61f219cbe877ea599888ddf0a7256674c43630c65ef9",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1435,8 +1435,8 @@
           ]
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.68.0/kimchi_darwin_amd64.tar.gz",
-          "sha256": "f00ba23e98efae6f4f019bce4a9d6a4362f4ad10d02d53641457abc312290a3d",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.69.0/kimchi_darwin_amd64.tar.gz",
+          "sha256": "e4189e17fe6528f6b54dcbbd7bb19ef351ab57976ca57fe77f679bbe3a534a77",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1444,8 +1444,8 @@
           ]
         },
         "linux-aarch64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.68.0/kimchi_linux_arm64.tar.gz",
-          "sha256": "9e5de69f92ee2ab702e6631936c82b4549d3389867765a4b0cf6b8d557065bf3",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.69.0/kimchi_linux_arm64.tar.gz",
+          "sha256": "c9d54cba053e7eae44183eaba34511c863f0267bc7ae9751c8b7b81189887c11",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1453,8 +1453,8 @@
           ]
         },
         "linux-x86_64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.68.0/kimchi_linux_amd64.tar.gz",
-          "sha256": "99ae6f7b5666be92861bcae71a39702302c22a3758dadc10207e79618e5b8fce",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.69.0/kimchi_linux_amd64.tar.gz",
+          "sha256": "7121f4b227769e9403bdfc342011960638850f4ae8a85ed9aa5bc8c0569c70cc",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1462,8 +1462,8 @@
           ]
         },
         "windows-x86_64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.68.0/kimchi_windows_amd64.zip",
-          "sha256": "05b415b6317ef153da64d4b622b7602cef44d89c09a540d6c6af66c1edcc45e1",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.69.0/kimchi_windows_amd64.zip",
+          "sha256": "0e427a2e237622220b18a8fa262d6b311af9776ba1428ee0efbaba90f1943fb0",
           "cmd": "./bin/kimchi.exe",
           "args": [
             "--mode",
@@ -1486,17 +1486,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@moonshot-ai/kimi-code@2.10.1",
+      "@moonshot-ai/kimi-code@2.10.2",
       "acp"
     ],
     "env": {},
     "docsUrl": "https://moonshotai.github.io/kimi-code/",
     "registryId": "kimi-code",
-    "registryVersion": "2.10.1",
+    "registryVersion": "2.10.2",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@moonshot-ai/kimi-code@2.10.1",
+        "package": "@moonshot-ai/kimi-code@2.10.2",
         "args": [
           "acp"
         ]
@@ -1520,53 +1520,53 @@
     "env": {},
     "docsUrl": "https://kiro.dev/docs/cli/acp/",
     "registryId": "kiro",
-    "registryVersion": "3.11.0",
+    "registryVersion": "3.13.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.11.0/kirocli-universal-darwin.tar.gz",
-          "sha256": "3ff0e54d02b75a67610873e9b830087334e9d1d87ce47575f14febdc3d4bfe9f",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.13.0/kirocli-universal-darwin.tar.gz",
+          "sha256": "af7b4acb708d0511c5edf1343ef2a844af853731dae01add20422fadceab13b8",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
           ]
         },
         "darwin-x86_64": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.11.0/kirocli-universal-darwin.tar.gz",
-          "sha256": "3ff0e54d02b75a67610873e9b830087334e9d1d87ce47575f14febdc3d4bfe9f",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.13.0/kirocli-universal-darwin.tar.gz",
+          "sha256": "af7b4acb708d0511c5edf1343ef2a844af853731dae01add20422fadceab13b8",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
           ]
         },
         "linux-aarch64": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.11.0/kirocli-aarch64-linux.tar.gz",
-          "sha256": "e27f3aa97ca1dbcf82c623d8417e02b75e594a380fe7a1819512dc696874acc9",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.13.0/kirocli-aarch64-linux.tar.gz",
+          "sha256": "8884b2a6ce99021deb5572ffcb9308e20684977f50fa78dd81fb191cbdf5c738",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
           ]
         },
         "linux-x86_64": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.11.0/kirocli-x86_64-linux.tar.gz",
-          "sha256": "047a0047a7d396dacfe1f4713b1192735fee767e81b77760ca667ed300f988fc",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.13.0/kirocli-x86_64-linux.tar.gz",
+          "sha256": "d7a4507e621ed295be888c23b51107d1d2f1ec8e5e1b221a59fad7c3e987ac15",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
           ]
         },
         "linux-aarch64-musl": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.11.0/kirocli-aarch64-linux-musl.zip",
-          "sha256": "4d2357c51f96bb5813e28e871b455beb9b450337d380dd437916217c2ab8245d",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.13.0/kirocli-aarch64-linux-musl.zip",
+          "sha256": "cdb6f2963c436e84bac844c43d84d350d918620f1caf14a31cc3abf5a268ec6e",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
           ]
         },
         "linux-x86_64-musl": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.11.0/kirocli-x86_64-linux-musl.zip",
-          "sha256": "a805dfee447df56386af1f81f67967a90c1a40d63059f2ecf4c81aa134fdb401",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.13.0/kirocli-x86_64-linux-musl.zip",
+          "sha256": "fa9a23ee6acdbf47c3dfd8b5dc52f4bea3ea0c5ad64a9518baf019ce3847f8f7",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
@@ -1588,17 +1588,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@minimax-ai/code-acp@0.8.9",
+      "@minimax-ai/code-acp@0.9.1",
       "acp"
     ],
     "env": {},
     "docsUrl": "https://agent.minimax.io",
     "registryId": "minimax-code",
-    "registryVersion": "0.8.9",
+    "registryVersion": "0.9.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@minimax-ai/code-acp@0.8.9",
+        "package": "@minimax-ai/code-acp@0.9.1",
         "args": [
           "acp"
         ]
@@ -2096,17 +2096,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@qoder-ai/qodercli@1.2.1",
+      "@qoder-ai/qodercli@1.2.2",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://qoder.com",
     "registryId": "qoder",
-    "registryVersion": "1.2.1",
+    "registryVersion": "1.2.2",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qoder-ai/qodercli@1.2.1",
+        "package": "@qoder-ai/qodercli@1.2.2",
         "args": [
           "--acp"
         ]

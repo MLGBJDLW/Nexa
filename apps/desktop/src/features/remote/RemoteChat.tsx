@@ -48,6 +48,7 @@ import { RemoteTranscript, type ChatMessage } from './RemoteTranscript';
 import { completeReplayText, mergeRemoteHistory, remoteCharacterCount } from './remoteHistory';
 import { useMobileChatProjects } from './useMobileChatProjects';
 import { recoveredDeltaSuffix, utf8ByteLength } from '../../lib/streaming/blockTrace';
+import { isRoutineScratchpad } from '../../lib/streaming/toolStatus';
 
 // Older hosts expose only the transport name, which cannot identify an OpenAI-compatible gateway.
 function iconRoute(connection: Connection) {
@@ -526,18 +527,19 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     const speech = client.nativeSpeech; if (!speech) return;
     const generation = ++speechGeneration.current;
     const stopping = speakingId === message.id;
-    setSpeakingId(null); await speech.stop().catch(() => {});
-    if (stopping || generation !== speechGeneration.current) return;
-    setSpeakingId(message.id);
+    setSpeakingId(stopping ? null : message.id);
     try {
+      await speech.stop();
+      if (stopping || generation !== speechGeneration.current) return;
       const text = await readWhole(message, () => generation === speechGeneration.current);
       if (generation !== speechGeneration.current) return;
       const spoken = finalAnswerToSpeechText(text);
-      if (spoken) await speech.speak(spoken, locale);
+      if (!spoken) throw new Error('speech_no_match');
+      await speech.speak(spoken, locale);
     }
     catch (error) { if (generation === speechGeneration.current) setError(nativeErrorDetail(error)); }
     finally { if (generation === speechGeneration.current) setSpeakingId(null); }
-  }, [client, readWhole, locale, speakingId, t]);
+  }, [client, readWhole, locale, speakingId]);
   const errorText = (error: unknown) =>
     setError(nativeErrorDetail(error));
   const list = useCallback(
@@ -734,8 +736,12 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         });
         readNeeded = true;
       }
-      if (event.visibility === 'user' && event.label) setProgress(event.label);
       const payload = (event.payload ?? {}) as Record<string, any>;
+      if (event.visibility === 'user' && event.label) {
+        const tool = event.kind.startsWith('tool') ? payload.run : undefined;
+        setProgress(isRoutineScratchpad(tool?.toolName, tool?.status, tool?.isError)
+          || tool?.toolName === 'update_plan' ? '' : event.label);
+      }
       if (event.kind === 'usageUpdated' || event.kind === 'done') {
         const metrics = (payload.contextBreakdown ?? payload.usageTotal?.contextBreakdown)?.generation;
         if (runRoute.current === selectedRoute.current && modelTokensPerSecond(metrics) != null) setGeneration(metrics);

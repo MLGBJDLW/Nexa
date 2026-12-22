@@ -123,12 +123,13 @@ test('Google-managed Claude snapshots keep their native route IDs, access and li
   assert.equal(opus.status, 'deprecated');
   assert.equal(opus.deprecationDate, '2027-01-22');
   assert.equal(opus.replacementModelId, 'claude-opus-5-5');
-  assert.equal(vertex.find(m => m.id === 'claude-opus-4-5@20251101').deprecationDate, undefined);
+  assert.equal(vertex.find(m => m.id === 'claude-opus-4-5@20251101').deprecationDate, '2027-01-22');
+  assert.equal(vertex.find(m => m.id === 'claude-haiku-4-5@20251001').deprecationDate, '2027-02-28');
   for (const id of ['claude-mythos-5', 'claude-mythos-5-1', 'claude-mythos-5-2']) {
     assert.equal(vertex.find(m => m.id === id).status, 'gated');
   }
   assert.deepEqual(vertex.filter(m => m.capabilities?.serviceTiers?.includes('fast')).map(m => m.id).sort(),
-    ['claude-fable-5-2', 'claude-mythos-5-2']);
+    ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-opus-5-6']);
 });
 
 test('Gemini reroutes and retirement dates stay scoped to their actual endpoints', () => {

@@ -4556,7 +4556,6 @@ async fn prefix_cached_provider_pins_full_tool_surface_when_dynamic_visibility_i
     let expected = registry
         .definitions()
         .into_iter()
-        .filter(|tool| tool.name != "update_plan")
         .map(|tool| tool.name)
         .collect::<Vec<_>>();
     let captured = Arc::new(Mutex::new(Vec::new()));
@@ -4599,7 +4598,7 @@ async fn prefix_cached_provider_pins_full_tool_surface_when_dynamic_visibility_i
     assert!(requests[0]
         .iter()
         .any(|name| name == "mcp__cache_test__deferred"));
-    assert!(!requests[0].iter().any(|name| name == "update_plan"));
+    assert!(requests[0].iter().any(|name| name == "update_plan"));
 }
 
 #[tokio::test]

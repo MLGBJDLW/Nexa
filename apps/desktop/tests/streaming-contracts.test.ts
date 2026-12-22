@@ -2309,6 +2309,10 @@ test('timeline view model uses event visibility instead of localized status labe
   assert(!shouldRenderTraceToolCall('tool_search', undefined, 'done', false), 'successful tool_search should hide');
   assert(shouldRenderTraceToolCall('tool_search', undefined, 'error', true), 'failed tool_search should remain visible');
   assert(!shouldRenderTraceToolCall('update_plan', 'plan', 'done', false), 'board-only plan tool should hide from trace');
+  assert(shouldRenderTraceToolCall('update_plan', 'plan', 'error', true), 'rejected plans have no board update and must stay visible');
+  assert(!shouldRenderTraceToolCall('update_scratchpad', undefined, 'done', false), 'routine note updates stay out of the timeline');
+  assert(shouldRenderTraceToolCall('update_scratchpad', undefined, 'approvalPending'), 'note approvals must stay visible');
+  assert(shouldRenderTraceToolCall('update_scratchpad', undefined, 'declined'), 'declined note updates must stay visible');
 });
 
 test('timeline view model interleaves thinking, tools, and streamed replies', () => {

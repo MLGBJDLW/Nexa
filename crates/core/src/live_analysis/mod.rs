@@ -4,6 +4,7 @@ mod archive;
 mod checkpoint;
 mod delegation;
 pub use checkpoint::forward_persisted_live_events;
+mod gemini_duplex;
 mod gpt_live;
 mod history;
 pub use history::DuplexHistory;
@@ -47,6 +48,7 @@ pub use protocol::{qwen_live_destination, NativeLiveConfig, NativeLiveProtocol};
 const MAX_ACTIVE_SESSIONS: usize = 4;
 const MAX_RETAINED_SESSIONS: usize = 16;
 const MAX_ENTRIES: usize = 160;
+const LIVE_EVENT_CAPACITY: usize = 64;
 const MAX_ENTRY_CHARS: usize = 8_000;
 pub const MAX_FRAME_BYTES: usize = 512 * 1024;
 pub const MAX_AUDIO_BYTES: usize = 32 * 1024;
@@ -249,6 +251,7 @@ struct Session {
     archive: Option<archive::Journal>,
     owner: String,
     audio_only: bool,
+    gemini_duplex: bool,
     reconnect_translation: bool,
     snapshot: Mutex<LiveSnapshot>,
     events: broadcast::Sender<LiveEvent>,
@@ -262,6 +265,15 @@ struct Session {
 }
 
 impl Session {
+    // The forwarding task cannot reconstruct PCM from a transcript snapshot.
+    // Pace socket reads before the broadcast ring overwrites unread events.
+    // Leave headroom for control events and keep the microphone branch runnable.
+    async fn wait_for_voice_capacity(&self) {
+        while self.events.len() >= LIVE_EVENT_CAPACITY * 3 / 4 && !self.cancel.is_cancelled() {
+            tokio::time::sleep(Duration::from_millis(4)).await;
+        }
+    }
+
     fn drains_on_stop(&self) -> bool {
         let state = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         if state.mode == LiveMode::Incremental {
@@ -272,11 +284,12 @@ impl Session {
                     .is_some_and(|m| m.skill == meeting::Skill::Translate)
                 && state.entries.iter().any(|e| e.role == "user" && e.complete);
         }
-        (self.audio_only
-            && matches!(
-                state.mode,
-                LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive | LiveMode::GeminiLive
-            ))
+        self.gemini_duplex
+            || (self.audio_only
+                && matches!(
+                    state.mode,
+                    LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive | LiveMode::GeminiLive
+                ))
             || (state.meeting.is_some()
                 && state.phase == LivePhase::Stopping
                 && state.metrics.audio_ms > 0)
@@ -533,6 +546,10 @@ impl LiveSessionManager {
         {
             return Err("Choose the live translation meeting skill for this model".into());
         }
+        let gemini_duplex = mode == LiveMode::GeminiLive && gemini_duplex::is_duplex(&model);
+        if gemini_duplex && !options.voice_conversation {
+            return Err("Gemini Live Duplex requires a voice conversation".into());
+        }
         let audio_only = match mode {
             LiveMode::GeminiLive => translation,
             LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime.is_voice_only(&model),
@@ -572,7 +589,7 @@ impl LiveSessionManager {
         // full-size chunks are bounded to 2 MiB per translation session.
         let (input, input_rx) = mpsc::channel(if translation { 64 } else { 8 });
         let (frames, frame_rx) = watch::channel(None);
-        let (events, _) = broadcast::channel(64);
+        let (events, _) = broadcast::channel(LIVE_EVENT_CAPACITY);
         let snapshot = LiveSnapshot {
             meeting_result: None,
             meeting: options.meeting.clone(),
@@ -600,6 +617,7 @@ impl LiveSessionManager {
             archive: archive_db.as_ref().map(|_| archive::Journal::default()),
             owner: owner.into(),
             audio_only,
+            gemini_duplex,
             reconnect_translation: translation && options.reconnect_translation,
             snapshot: Mutex::new(snapshot.clone()),
             events,
@@ -752,6 +770,9 @@ impl LiveSessionManager {
         if session.audio_only {
             return Err("This voice model accepts microphone input only".into());
         }
+        if session.gemini_duplex && mime_type != "image/jpeg" {
+            return Err("Gemini Live Duplex frames must be JPEG".into());
+        }
         if self.input_state(owner, id)?.0 == LiveMode::QwenRealtime
             && (mime_type != "image/jpeg" || data.len() > 256 * 1024)
         {
@@ -849,14 +870,13 @@ impl LiveSessionManager {
         playback_overrun: bool,
     ) -> Result<(), String> {
         let session = self.session(owner, id)?;
-        let (mode, phase) = self.input_state(owner, id)?;
-        let voice = session
-            .snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .voice_conversation;
+        let (mode, phase, voice) = {
+            let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            (state.mode, state.phase, state.voice_conversation)
+        };
         if !voice
             || (!playback_overrun
+                && !session.gemini_duplex
                 && !matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive))
             || phase.is_terminal()
             || item_id.is_empty()
@@ -939,6 +959,9 @@ impl LiveSessionManager {
             let snapshot = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             if snapshot.phase.is_terminal() || snapshot.phase == LivePhase::Stopping {
                 return Err("Live session has ended".into());
+            }
+            if session.gemini_duplex {
+                return Err("Gemini Live Duplex does not accept mid-session text".into());
             }
             snapshot.mode
         };

@@ -92,7 +92,7 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   const helium = find({ provider: 'open_ai', baseUrl: 'https://zenmux.ai/api/v1', model: 'google/gemini-helium' });
   assert.equal(helium.descriptor.limits.maxOutputTokens, 65_536);
   assert.deepEqual(helium.capabilities.reasoning.effortLevels, []);
-  for (const model of ['qwen4:latest', 'muse-glimmer-1.5:latest', 'molmoweb2:latest', 'bonsai-2:latest', 'ornith-1.5:9b']) {
+  for (const model of ['inkling-2-small:latest', 'qwen4:latest', 'muse-glimmer-1.5:latest', 'molmoweb2:latest', 'bonsai-2:latest', 'ornith-1.5:9b']) {
     const local = find({ provider: 'ollama', model });
     assert.equal(local.recommended, false);
     assert.equal(local.descriptor.limits.contextTokens, null);
@@ -375,12 +375,17 @@ test('agent reasoning intensity enables optional models without exposing an off 
   assert.equal(haiku.thinkingBudget.enabled, false);
 });
 
-for (const [provider, id, offMode] of [
-  ['anthropic', 'claude-sonnet-5-5', 'between_tools'],
-  ['openrouter', 'anthropic/claude-sonnet-5.5', undefined],
-  ['openrouter', '~anthropic/claude-sonnet-latest', undefined],
+for (const [provider, id, offMode, effort] of [
+  ['anthropic', 'claude-sonnet-5-5', 'between_tools', 'high'],
+  ['anthropic', 'claude-sonnet-5-6', undefined, 'medium'],
+  ['anthropic', 'claude-opus-5-6', undefined, 'medium'],
+  ['openrouter', 'anthropic/claude-sonnet-5.5', undefined, 'high'],
+  ['openrouter', 'anthropic/claude-sonnet-5.6', undefined, 'medium'],
+  ['openrouter', 'anthropic/claude-opus-5.6', undefined, 'medium'],
+  ['openrouter', '~anthropic/claude-sonnet-latest', undefined, 'medium'],
+  ['openrouter', '~anthropic/claude-opus-latest', undefined, 'medium'],
 ]) {
-  test(`Sonnet 5.5 UI catalog and hydration respect ${provider}/${id}`, () => {
+  test(`Claude UI catalog and hydration respect ${provider}/${id}`, () => {
     const preset = PROVIDER_PRESETS.find(preset => preset.id === provider);
     const model = preset.models.find(model => model.id === id);
     assert.ok(model, 'model must be selectable');
@@ -389,10 +394,10 @@ for (const [provider, id, offMode] of [
     assert.ok(model.descriptor.availableToCredential == null, 'documentation does not prove account access');
     const reasoning = getReasoningCapability({ provider, baseUrl: preset.baseUrl, model: id });
     assert.equal(reasoning?.disabledMode, offMode);
-    assert.equal(defaultReasoningEffort(reasoning), 'high');
+    assert.equal(defaultReasoningEffort(reasoning), effort);
     assert.deepEqual(reasoning?.effortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
     assert.equal(reasoning?.thinkingBudget?.enabled, false);
-    assert.equal(reasoning?.mode, provider === 'anthropic' ? 'optional' : 'always');
+    assert.equal(reasoning?.mode, offMode ? 'optional' : 'always');
     const hydrated = catalogModelsForSnapshot({ provider, baseUrl: preset.baseUrl,
       refreshedAt: '2026-09-29', liveDiscoverySucceeded: false, models: [], descriptors: [model.descriptor] });
     const hydratedModel = hydrated.find(candidate => candidate.id === id);

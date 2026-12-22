@@ -1,4 +1,4 @@
-//! Sonnet 5.5's bound assistant turns and between-tools request contract.
+//! Native bound assistant turns and Sonnet 5.5's between-tools contract.
 use super::*;
 use crate::llm::provider_turn::{AnthropicAssistantReplay, ProviderReplayPayload};
 
@@ -46,8 +46,12 @@ fn prefix_seed(body: &AnthropicRequest) -> blake3::Hasher {
     prefix
 }
 
+pub(super) fn captures_assistant_blocks(model: &str) -> bool {
+    is_model(model) || model.eq_ignore_ascii_case("claude-haiku-5-5") || is_claude_56(model)
+}
+
 pub(super) fn request_prefix(body: &AnthropicRequest) -> Option<String> {
-    if !is_model(&body.model) && !body.model.eq_ignore_ascii_case("claude-haiku-5-5") {
+    if !captures_assistant_blocks(&body.model) {
         return None;
     }
     let mut prefix = prefix_seed(body);

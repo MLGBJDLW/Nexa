@@ -64,6 +64,7 @@ impl NativeLiveProtocol {
                         "gemini-4-live",
                         "gemini-live-1",
                         "gemini-3.8-live-extended-thinking",
+                        super::gemini_duplex::MODEL,
                     ],
                     Self::QwenAudioLive => QWEN_AUDIO_LIVE_MODELS.to_vec(),
                     Self::QwenRealtime => {
@@ -254,7 +255,11 @@ impl NativeLiveConfig {
                 ) {
                     return Err("Native Gemini Live requires a verified Google endpoint; use incremental mode for other endpoints".into());
                 }
-                url::Url::parse("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent").unwrap()
+                url::Url::parse(if self.gemini_duplex() {
+                    super::gemini_duplex::ENDPOINT
+                } else {
+                    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+                }).unwrap()
             }
         };
         match self.protocol {
@@ -268,6 +273,7 @@ impl NativeLiveConfig {
                 url.query_pairs_mut()
                     .append_pair("model", self.model.trim());
             }
+            NativeLiveProtocol::GeminiLive if self.gemini_duplex() => {}
             NativeLiveProtocol::GeminiLive => {
                 url.query_pairs_mut()
                     .append_pair("key", self.api_key.trim());
@@ -277,7 +283,15 @@ impl NativeLiveConfig {
             .as_str()
             .into_client_request()
             .map_err(|_| "Invalid live endpoint")?;
-        if self.protocol != NativeLiveProtocol::GeminiLive {
+        if self.gemini_duplex() {
+            request.headers_mut().insert(
+                "x-goog-api-key",
+                self.api_key
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Invalid live credential format")?,
+            );
+        } else if self.protocol != NativeLiveProtocol::GeminiLive {
             request.headers_mut().insert(
                 "Authorization",
                 format!("Bearer {}", self.api_key.trim())

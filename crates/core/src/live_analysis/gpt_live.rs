@@ -116,7 +116,10 @@ pub(super) async fn run(
                 if ready { send(&mut socket, json!({"type":"session.close"})).await?; }
             }
             _ = &mut setup_deadline, if !ready => return Err("GPT-Live did not acknowledge session.start".into()),
-            message = receive(&mut socket, config) => {
+            message = async {
+                session.wait_for_voice_capacity().await;
+                receive(&mut socket, config).await
+            } => {
                 let value = message?;
                 match value["type"].as_str().unwrap_or_default() {
                     "session.started" if !ready => {

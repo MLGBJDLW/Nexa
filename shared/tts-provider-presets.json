@@ -74,6 +74,8 @@
       {"id": "heygen/heygen-voice-1", "name": "HeyGen: HeyGen Voice", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["wav"], "speedRange": [1,1], "pcmSampleRateHz": 44100, "maxInputCharacters": 5000},
       {"id": "heygen/heygen-voice-1-turbo", "name": "HeyGen: HeyGen Voice Turbo", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["wav"], "speedRange": [1,1], "pcmSampleRateHz": 44100, "maxInputCharacters": 5000},
       {"id": "heygen/heygen-voice-1-turbo:free", "name": "HeyGen: HeyGen Voice Turbo (free)", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["wav"], "speedRange": [1,1], "pcmSampleRateHz": 44100, "maxInputCharacters": 5000, "documentationRef": "https://openrouter.ai/heygen/heygen-voice-1-turbo%3Afree"},
+      {"id":"inworld/inworld-tts-2","name":"Inworld: TTS-2","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/audio/speech/models","outputFormats":["mp3","wav"],"speedRange":[0.5,1.5]},
+      {"id":"inworld/inworld-tts-2-flash","name":"Inworld: TTS-2 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/audio/speech/models","outputFormats":["mp3","wav"],"speedRange":[0.5,1.5]},
       {"id": "microsoft/mai-voice-2", "name": "Microsoft AI: MAI-Voice-2", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2], "status": "deprecated", "deprecationDate": "2026-12-31"},
       {"id": "microsoft/mai-voice-2-flash", "name": "Microsoft AI: MAI-Voice-2-Flash", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2], "status": "deprecated", "deprecationDate": "2026-12-31"},
       {"id": "microsoft/mai-voice-2.1", "name": "Microsoft AI: MAI-Voice-2.1", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
@@ -81,6 +83,7 @@
       {"id": "minimax/speech-2.8-hd", "name": "MiniMax: Speech 2.8 HD", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
       {"id": "minimax/speech-2.8-turbo", "name": "MiniMax: Speech 2.8 Turbo", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
       {"id": "mistralai/voxtral-mini-tts-2603", "name": "Mistral: Voxtral Mini TTS", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [1,1]},
+      {"id":"mistralai/voxtral-mini-tts-3-1","name":"Mistral: Voxtral Mini TTS 3.1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/audio/speech/models","outputFormats":["mp3"],"speedRange":[1,1]},
       {"id": "mistralai/voxtral-mini-tts-3-0", "name": "Mistral: Voxtral TTS 3", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [1,1]},
       {"id": "qwen/qwen-audio-3.0-tts-flash", "name": "Qwen: Qwen-Audio-3.0-TTS Flash", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
       {"id": "qwen/qwen-audio-3.0-tts-plus", "name": "Qwen: Qwen-Audio-3.0-TTS Plus", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
@@ -98,6 +101,7 @@
       {"id": "af_heart", "name": "af_heart", "recommended": true, "modelIds": ["hexgrad/kokoro-82m"]}
     ],
     "voiceGroups": [
+      {"modelIds":["inworld/inworld-tts-2","inworld/inworld-tts-2-flash"],"voices":["Dennis"]},
       {"modelIds":["stepfun/stepaudio-3-tts"],"voices":["lively-girl","livelybreezy-female","elegantgentle-female","magnetic-voiced-male","vibrant-youth","soft-spoken-gentleman","zixinnansheng"]},
       {
         "modelIds": ["assemblyai/assemblyai-tts-1", "assemblyai/assemblyai-tts-1-1"],
@@ -612,7 +616,7 @@
         ]
       },
       {
-        "modelIds": ["mistralai/voxtral-mini-tts-2603", "mistralai/voxtral-mini-tts-3-0"],
+        "modelIds": ["mistralai/voxtral-mini-tts-2603", "mistralai/voxtral-mini-tts-3-0", "mistralai/voxtral-mini-tts-3-1"],
         "voices": [
           "en_paul_sad", "en_paul_neutral", "en_paul_happy", "en_paul_frustrated", "en_paul_excited", "en_paul_confident",
           "en_paul_cheerful", "en_paul_angry", "gb_oliver_neutral", "gb_oliver_sad", "gb_oliver_excited",
@@ -623,7 +627,7 @@
         ]
       },
       {
-        "modelIds": ["mistralai/voxtral-mini-tts-3-0"],
+        "modelIds": ["mistralai/voxtral-mini-tts-3-0", "mistralai/voxtral-mini-tts-3-1"],
         "voices": [
           "voice_3150", "voice_478", "voice_447", "voice_485", "voice_3149", "voice_3147", "voice_591", "voice_590",
           "voice_1788", "voice_1787", "voice_1786", "voice_479", "voice_3143", "voice_481", "voice_483", "voice_592",
@@ -1042,6 +1046,17 @@
     "description": "Voxtral 3 speech through its realtime WebSocket. Audio chunks are assembled into the generated audio file.",
     "models": [
       {
+        "id": "voxtral-mini-tts-3-1",
+        "name": "Voxtral Mini TTS 3.1",
+        "access": "public",
+        "source": "official",
+        "status": "preview",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-22",
+        "documentationRef": "https://docs.mistral.ai/models/voxtral-mini-tts-3-1"
+      },
+      {
         "id": "voxtral-mini-tts-3-0",
         "access": "public",
         "name": "Voxtral Mini TTS 3",
@@ -1123,6 +1138,17 @@
     "description": "Voxtral 3 multilingual speech with built-in voices. JSON audio responses use the Mistral speech contract.",
     "models": [
       {
+        "id": "voxtral-mini-tts-3-1",
+        "name": "Voxtral Mini TTS 3.1",
+        "access": "public",
+        "source": "official",
+        "status": "preview",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-22",
+        "documentationRef": "https://docs.mistral.ai/models/voxtral-mini-tts-3-1"
+      },
+      {
         "id": "voxtral-mini-tts-3-0",
         "access": "public",
         "name": "Voxtral Mini TTS 3",
@@ -1154,7 +1180,8 @@
         ],
         "recommended": true,
         "modelIds": [
-          "voxtral-mini-tts-3-0"
+          "voxtral-mini-tts-3-0",
+          "voxtral-mini-tts-3-1"
         ]
       },
       {
@@ -1164,7 +1191,8 @@
           "en-US"
         ],
         "modelIds": [
-          "voxtral-mini-tts-3-0"
+          "voxtral-mini-tts-3-0",
+          "voxtral-mini-tts-3-1"
         ]
       },
       {
@@ -1174,7 +1202,8 @@
           "en-US"
         ],
         "modelIds": [
-          "voxtral-mini-tts-3-0"
+          "voxtral-mini-tts-3-0",
+          "voxtral-mini-tts-3-1"
         ]
       },
       {
@@ -1184,7 +1213,8 @@
           "fr"
         ],
         "modelIds": [
-          "voxtral-mini-tts-3-0"
+          "voxtral-mini-tts-3-0",
+          "voxtral-mini-tts-3-1"
         ]
       },
       {
@@ -1194,7 +1224,8 @@
           "zh"
         ],
         "modelIds": [
-          "voxtral-mini-tts-3-0"
+          "voxtral-mini-tts-3-0",
+          "voxtral-mini-tts-3-1"
         ]
       },
       {

@@ -302,15 +302,51 @@ The acting agent receives the updated IR and owns mutation and synthesis.
 and independent-review gates. `Research Ultra` raises evidence and independent
 verification requirements without forcing a code workspace.
 
+## Execution progress and handoff notes
+
+The old scratchpad schema asked for to-do status while Balanced hid the
+checklist tool. This left progress in free-form notes that the task board
+could not display. Each surface now has a distinct source.
+
+| Surface | Source and scope |
+| --- | --- |
+| [Chat task board](../../apps/desktop/src/components/chat/TaskBoard.tsx) | The latest [`update_plan` artifact](../../crates/core/src/tools/update_plan_tool.rs) supplies the execution checklist. Worker and goal status come from their own runtime records. |
+| [Task Center](../../apps/desktop/src/pages/TaskCenterPage.tsx) | Task runs, history and checkpoints span conversations. Saving a note creates no new run. |
+| [Plan Mode](../../crates/core/src/agent/mod.rs) | Read-only investigation produces a proposal for approval. The [tool registry](../../crates/core/src/tools/mod.rs) excludes both writes in this mode. |
+| [Conversation scratchpad](../../crates/core/src/agent/scratchpad.rs) | Optional verified facts and evidence references survive compaction in a conversation-scoped note. Empty notes add no prompt. |
+
+[Desktop chat](../../apps/desktop/src/lib/streaming/timelineViewModel.ts) and
+the [phone timeline](../../apps/desktop/src/features/remote/RemoteRunTimeline.tsx)
+keep routine note writes out of the activity summary. Approvals and failures
+remain visible. The phone shows one expandable checklist when it receives
+successful plan results. A historical call name alone cannot restore its steps.
+Both views preserve the original tool events.
+
+The separation follows these upstream implementations.
+
+- [Pi's example extension](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/coding-agent/examples/extensions/todo.ts)
+  keeps each list snapshot in tool result details so branches recover their own state.
+- [Codex](https://github.com/openai/codex/blob/260a94b3609ae191c34b30b38e1132f6b4a22937/codex-rs/core/src/tools/handlers/plan.rs)
+  emits a plan update event and rejects checklist writes during Plan Mode.
+- Hermes keeps a [revisioned task list](https://github.com/NousResearch/hermes-agent/blob/b1645bc40fa632d9a2abc3f683c8be608e53487f/tools/todo_tool.py)
+  and excludes temporary progress from its [persistent memory instructions](https://github.com/NousResearch/hermes-agent/blob/b1645bc40fa632d9a2abc3f683c8be608e53487f/tools/memory_tool.py).
+- DeepSeek Harness separates [whole-list updates](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/todo/tool-todo/src/index.ts)
+  from [plan review and approval](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/plan/plan-mode/src/index.ts).
+- [Haarness](https://github.com/haarness/haarness/blob/e8ff31f63d104a025f98c568f38b990cc49d4119/crates/haarness-core/src/tool_catalog.rs)
+  classifies task-list and memory tools separately for tool selection.
+- [Zed](https://github.com/zed-industries/zed/blob/424843ec7fd80495be12ed3d7daaa4f4dbc4dacf/crates/agent_ui/src/conversation_view/thread_view.rs)
+  renders a compact plan summary and expands its contents on demand.
+
 ## Model-independent stuck-loop recovery
 
 Nexa treats tool calls as structured runtime events, never as promises written
 in an assistant draft. Ordinary turns do not require a tool call or a plan:
 models may answer directly, use concrete tools, or ask one focused question.
-The runtime intervenes only after observed repetition. Consecutive plan/goal
-bookkeeping without a concrete action receives one nudge that explicitly makes
-bookkeeping optional; continuing the same loop terminates with a structured
-error. Repeated call signatures, repeated answer shapes, and consecutive tool
+The [loop guard](../../crates/core/src/agent/loop_guard.rs) allows a checklist
+update and a handoff note at one milestone. Repeating either without taking
+action prompts a correction. Continuing the loop then ends the run with an
+error. A rejected update can be corrected. Goal changes count as actions.
+Repeated call signatures, repeated answer shapes, and consecutive tool
 errors have their own bounded counters, and any concrete action resets the
 bookkeeping window. This avoids both prompt-specific patches and a global
 "must call a tool" policy that would reject valid direct answers.
@@ -465,9 +501,9 @@ and current run usage after maintenance; a previous operation's completion event
 cannot permanently replace newer measurements when the conversation reopens.
 
 `context_history` lists windows, searches literal text, reads exact items and
-retrieves archived notes through `read_notes`. `update_scratchpad` stores concise
-factual progress, but those notes are not automatically reinjected in history
-mode. Historical text and notes are evidence, not new instructions. Images
+retrieves archived notes through `read_notes`. History mode keeps optional
+`update_scratchpad` notes in the archive and advertises them only when present.
+Historical text and notes are evidence, not new instructions. Images
 remain in the original conversation; the archive does not serialize native
 reasoning signatures or provider continuation envelopes.
 
@@ -639,10 +675,10 @@ skill index uses only the remaining budget. See
 [context assembly](../../crates/core/src/agent/context.rs), including the
 `long_policy_prefix_is_stable_when_loaded_skill_size_changes` regression.
 
-The ordinary `Balanced` profile therefore omits the model-facing task plan,
-default orchestration-profile prose, and the `update_plan` schema. Those
-controller projections added volatile text and a bookkeeping tool to every
-request even when the user had not enabled orchestration. Explicit Nexus,
+The ordinary `Balanced` profile omits the model-facing controller plan and
+default orchestration-profile prose. The optional `update_plan` tool takes the
+former scratchpad slot on the [cache-stable resident surface](../../crates/core/src/agent/prompt_layout.rs).
+Authorized notes remain discoverable through `tool_search`. Explicit Nexus,
 Deep/Custom/Ultra, and scheduled-isolation runs retain the stronger contract.
 Tool selection occurs before request assembly and preserves a stable sorted
 schema across every step on prefix-cached providers.

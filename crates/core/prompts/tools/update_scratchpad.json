@@ -1,6 +1,6 @@
 {
   "name": "update_scratchpad",
-  "description": "Update the per-conversation agent scratchpad — a small self-maintained notebook visible at the start of every turn via the system prompt.\n\nUse this to record:\n- Key facts discovered during multi-step research\n- Decisions and rationale that should persist across turns\n- Plan / to-do status when tasks span many iterations\n- Useful context you want to remember after compaction\n\nKeep it concise (the store is capped at 4000 characters — oldest content is trimmed first). Prefer `append` for new findings and `replace` when refactoring the whole note. Use `clear` to wipe it once a task is fully resolved.",
+  "description": "Save a concise factual handoff note for this conversation. Use sparingly for verified facts, decisions or evidence IDs that would be costly to recover after compaction. Skip routine updates, checklists, reasoning and secrets. For user-visible progress use update_plan when available. The newest 4000 characters are kept.",
   "parameters": {
     "type": "object",
     "properties": {

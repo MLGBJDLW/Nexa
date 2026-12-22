@@ -234,6 +234,38 @@ fn captured_message(input: &CompletionRequest, id: &str) -> Message {
 }
 
 #[test]
+fn claude_56_keeps_bound_progress_and_tool_order_on_native_and_cloud_routes() {
+    for id in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+        let mut input = request();
+        input.model = id.into();
+        let assistant = captured_message(&input, "read");
+        input.messages.push(assistant);
+        input
+            .messages
+            .push(Message::text_with_name(Role::Tool, "file", "read"));
+        input.reasoning_enabled = Some(false);
+        input.thinking_budget = Some(10_000);
+        let request = body(&input);
+        let vertex = crate::llm::vertex::anthropic_body(&request).unwrap();
+        assert_eq!(
+            vertex["messages"][1]["content"],
+            json!(native_blocks("read"))
+        );
+        assert!(vertex.get("model").is_none());
+        assert!(vertex.get("temperature").is_none());
+        let bedrock = cloud_reasoning_fields(&input).unwrap();
+        for wire in [vertex, bedrock] {
+            assert_eq!(wire["thinking"]["type"], "adaptive");
+            assert_eq!(wire["output_config"]["effort"], "medium");
+            assert_eq!(
+                wire["anthropic_beta"],
+                json!(["thinking-binding-controls-2026-08-01"])
+            );
+        }
+    }
+}
+
+#[test]
 fn sonnet55_request_modes_never_send_removed_thinking_fields() {
     let mut input = request();
     for effort in [

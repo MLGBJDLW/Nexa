@@ -6,7 +6,7 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('nexa-locale', 'en');
     (window as unknown as { __AUTO_SPEECH_TEXTS__: string[] }).__AUTO_SPEECH_TEXTS__ = [];
-    HTMLMediaElement.prototype.play = async () => undefined;
+    if (!location.search.includes('manual-speech')) HTMLMediaElement.prototype.play = async () => undefined;
 
     type Conversation = {
       id: string;
@@ -421,6 +421,45 @@ test.beforeEach(async ({ page }) => {
       return Boolean(next);
     };
   });
+});
+
+test('manual read aloud can cancel a stalled start and play a real WAV with auto speech off', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('nexa-e2e-tts-config', JSON.stringify({ autoSpeakFinalAnswers: false }));
+    localStorage.setItem('nexa-e2e-final-text', 'A short reply.');
+  });
+  await page.goto('/chat/conv-stream-rounds?manual-speech');
+  await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed', 'false');
+  await page.getByTestId('chat-input-textarea').fill('Read on demand');
+  await page.getByTestId('chat-send').click();
+  for (let step = 0; step < 8; step++) await page.evaluate(() => (window as any).__EMIT_STREAM_STEP__());
+  const read = page.getByRole('button', { name: 'Read this reply', exact: true });
+  await expect(read).toBeVisible();
+  await page.evaluate(() => {
+    const wav = new Uint8Array(44 + 32_000);
+    const header = new DataView(wav.buffer);
+    wav.set(new TextEncoder().encode('RIFF....WAVEfmt '));
+    wav.set(new TextEncoder().encode('data'), 36);
+    for (const [offset, value] of [[4, wav.length - 8], [16, 16], [24, 16000], [28, 32000], [40, 32000]]) header.setUint32(offset, value, true);
+    for (const [offset, value] of [[20, 1], [22, 1], [32, 2], [34, 16]]) header.setUint16(offset, value, true);
+    for (let i = 0; i < 16000; i++) header.setInt16(44 + i * 2, 2000 * Math.sin(i * Math.PI / 20), true);
+    const url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+    (window as any).__TAURI_INTERNALS__.convertFileSrc = () => url;
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      HTMLMediaElement.prototype.play = play;
+      document.body.dataset.attempt = 'stalled';
+      return new Promise(() => {});
+    };
+  });
+  await read.click();
+  await expect(page.locator('body')).toHaveAttribute('data-attempt', 'stalled');
+  await page.getByRole('button', { name: 'Stop reading', exact: true }).click();
+  await read.click();
+  await page.getByRole('button', { name: 'Pause speech' }).click();
+  await page.getByRole('button', { name: 'Resume speech' }).click();
+  await expect(read).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__AUTO_SPEECH_TEXTS__)).toEqual(['A short reply.', 'A short reply.']);
 });
 
 test('read aloud reports the exact model limit without truncating or submitting a paid request', async ({ page }) => {
