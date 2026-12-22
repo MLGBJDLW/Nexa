@@ -90,7 +90,10 @@ microphone. Choose a camera or screen from **Take screenshot** before starting
 a video-capable call. On a phone, open that menu from the attachment controls.
 The standalone phone stores its default under **Settings → Duplex voice models**.
 
-Replies play automatically. Speak during a reply to interrupt. **Mute
+Replies play automatically. Fast bursts wait in a bounded, in-memory PCM queue.
+The player schedules about half a second ahead and releases each block after
+playback. A normal provider close lets the final audio finish. **End voice chat**
+clears it immediately. Speak during a reply to interrupt. **Mute
 microphone** pauses your microphone input while the call stays connected and
 replies can still play. Select **Unmute microphone** to speak again. You can
 review tool approvals and follow background work in the same chat, using its
@@ -115,6 +118,12 @@ any visual sharing. The chat shows **Voice chat ended** and keeps the transcript
 from the last call. Completed turns are saved during the call. Select
 **Start voice chat again** in the same chat to reuse its voice settings and
 restore context from its saved messages, available summary and task results.
+You can also start a call after a text conversation with a different model.
+Nexa prioritizes the latest question and answer over the tool trace. It sends a
+limited, redacted selection from this chat to the selected voice provider.
+[Qwen Omni](https://help.aliyun.com/zh/model-studio/client-events) uses a
+read-only history tool on the first request, so recall depends on the model
+calling that tool.
 If an active Gemini Live call loses its provider connection between turns,
 Nexa uses the latest resumable checkpoint to reconnect when available. After
 you hang up, the microphone stays off until you start another call.
@@ -323,6 +332,18 @@ paired desktops can also return a task result through the chat composer.
 The microphone keeps sending PCM during playback. OpenAI Realtime
 and Gemini Live also accept visual context. [OpenAI Live WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket)
 and [Gemini Live API](https://ai.google.dev/gemini-api/docs/live).
+
+[Gemini Live Duplex 1](https://aistudio.google.com/docs/live-api/duplex)
+uses Live Interactions with a silent initial chat archive. It is optimized
+for English. While muted, Nexa sends silence to keep the session connected.
+The provider still bills connected time. End the call to stop it.
+
+The player tracks audio separately from captions, following the
+[OpenAI Live session guide](https://developers.openai.com/api/docs/guides/live-conversations).
+Interruptions discard pending audio and report the heard position on protocols
+that support it. Related implementations include
+[LiveKit's playout tracking](https://github.com/livekit/agents/blob/main/livekit-agents/livekit/agents/voice/agent_activity.py)
+and [Pipecat's output transport](https://github.com/pipecat-ai/pipecat/blob/main/src/pipecat/transports/base_output.py).
 
 Qwen Audio Realtime 3.1 and 3.0 support voice conversation. Qwen Omni also accepts
 camera or screen frames. Qwen3.8 Omni requires a Beijing or Singapore
