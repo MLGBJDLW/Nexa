@@ -149,6 +149,40 @@ fn duplex_history_is_bounded_scoped_and_never_replays_a_tool_call() {
         }
         assert!(!wire.contains("response.create"));
     }
+    // Switch from a text agent to voice after a tool-heavy turn. Neither the
+    // tool trail nor an unusually long answer should displace the actual chat.
+    add(
+        "decision",
+        &chat,
+        "user",
+        "Change the venue to West Pier.",
+        5,
+        None,
+    );
+    add(
+        "confirmed",
+        &chat,
+        "assistant",
+        "West Pier is booked for Tuesday.",
+        6,
+        None,
+    );
+    for n in 0..40 {
+        add(
+            &format!("tool-{n}"),
+            &chat,
+            "tool",
+            &"trace".repeat(360),
+            7,
+            None,
+        );
+    }
+    let mut switched = json!({});
+    db.duplex_history(&chat, false)
+        .unwrap()
+        .setup(&gpt, &mut switched);
+    let switched = switched.to_string();
+    assert!(switched.contains("Change the venue") && switched.contains("booked for Tuesday"));
     for n in 0..50 {
         add(
             &format!("long-{n}"),
