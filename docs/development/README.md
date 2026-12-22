@@ -8,10 +8,10 @@
 | [Internationalization](I18N_GUIDELINES.md) | Namespace JSON, generated files, and locale review |
 | [Agent task evaluation](AGENT_TASK_EVALUATION.md) | Contract, replay, scripted and opt-in live task evidence |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
-| [Media and live model coverage, December 22](MEDIA_MODEL_EVIDENCE_2026_12_22.md) | Speech, image, video, embedding and live transport evidence |
+| [Model catalog check, December 22](MODEL_CATALOG_EVIDENCE_2026_12_22.md) | Claude 5.6, Bedrock profiles, gateway and decision routes, subscription and ACP coverage |
+| [Media and live models, December 22](MEDIA_MODEL_EVIDENCE_2026_12_22.md) | Speech, video, and realtime protocol coverage |
 | [Model catalog check, December 21](MODEL_CATALOG_EVIDENCE_2026_12_21.md) | Exact transcription and TEE routes, public coverage and ACP pins |
 | [Model catalog check, December 20](MODEL_CATALOG_EVIDENCE_2026_12_20.md) | Public inventory coverage, gateway lifecycle checks and ACP release pins |
-| [Model catalog check, December 22](MODEL_CATALOG_EVIDENCE_2026_12_22.md) | Claude 5.6 and SubQ Savant 1.5 gateway routes and lifecycle checks |
 | [Initial Helium review, December 19](MODEL_CATALOG_EVIDENCE_2026_12_19.md) | Gemini Helium endpoints and OpenCode distributions |
 | [Provider cross-check, December 19](MODEL_CATALOG_CROSSCHECK_2026_12_19.md) | Helium and Live 1, regional models, video contracts, retirements and ACP distribution coverage |
 | [Model catalog review, December 15](MODEL_CATALOG_EVIDENCE_2026_12_15.md) | OpenRouter lifecycle dates, Decisions choices and ACP registry changes |
