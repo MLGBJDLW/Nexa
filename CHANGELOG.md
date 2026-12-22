@@ -2,6 +2,14 @@
 
 ## [0.22.24](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.23...nexa-monorepo-v0.22.24) (2026-12-22)
 
+### Highlights
+
+- Hear long voice replies through to the end when audio arrives in bursts. Interrupt a reply without ending the call. Hanging up still stops playback immediately.
+- Continue a text chat by voice, even after switching models. Recent questions and answers take priority over long tool traces, and supported voice models can retrieve earlier details from the same chat.
+- Cancel a read-aloud request while it is starting. If the system blocks playback, press play to use the prepared audio without requesting another synthesis.
+- Track work in the chat's progress checklist. Agents keep handoff notes separate from the visible steps and the read-only planning mode.
+- Watch the Nexa mark disperse and regroup during startup. The animation pauses when hidden and honors reduced motion.
+- Choose Gemini Live Duplex 1, Claude Opus and Sonnet 5.6 on supported routes, and new Voxtral speech models. The catalog also includes updated Bedrock profiles and external agent releases.
 
 ### Features
 
