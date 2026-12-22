@@ -46,6 +46,7 @@
   "selectConnection": "Choisir une connexion configurée",
   "mode": "Mode d’analyse",
   "incremental": "Vision et transcription continue",
+  "geminiDuplexHint": "Gemini Live Duplex fonctionne mieux en anglais. L’appel se poursuit quand le micro est coupé. Cette durée reste facturée avec les offres payantes.",
   "nativeHint": "Le modèle reçoit directement le son et les images. Les réponses sont affichées en texte ; certains services génèrent aussi du son.",
   "incrementalHint": "Associezz un modèle visuel à la reconnaissance vocale, puis utilisez un autre modèle pour le résumé.",
   "model": "Modèle en direct",

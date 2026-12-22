@@ -46,6 +46,7 @@
   "selectConnection": "Konfigurierte Verbindung wählen",
   "mode": "Analysemodus",
   "incremental": "Bildanalyse und Spracherkennung",
+  "geminiDuplexHint": "Gemini Live Duplex funktioniert am besten auf Englisch. Der Anruf läuft bei stummgeschaltetem Mikrofon weiter. Bei kostenpflichtigen Tarifen wird auch diese Zeit berechnet.",
   "nativeHint": "Audio und Bilder gehen direkt an das Live-Modell. Antworten erscheinen als Text; manche Anbieter erzeugen auch Audio.",
   "incrementalHint": "Kombinieren Sie ein Bildmodell mit Spracherkennung und wählen Sie ein weiteres Modell für die Zusammenfassung.",
   "model": "Live-Modell",

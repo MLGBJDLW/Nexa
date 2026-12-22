@@ -46,6 +46,7 @@
   "selectConnection": "Select a configured connection",
   "mode": "Analysis mode",
   "incremental": "Vision + streaming transcription",
+  "geminiDuplexHint": "Gemini Live Duplex works best in English. Muting the microphone keeps the call running. On paid plans, muted time still counts toward the bill.",
   "nativeHint": "Audio and images go directly to the live model. Replies appear as text; some providers also generate audio.",
   "incrementalHint": "Combine a configured vision model with streaming speech recognition. Choose a separate model for the final summary.",
   "model": "Live model",

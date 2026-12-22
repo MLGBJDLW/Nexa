@@ -1,4 +1,5 @@
 use super::{
+    gemini_duplex::{self, Interaction},
     protocol::{self, Decoder, NativeEvent},
     socket::{connect, LinkError, Socket},
     Frame, Input, LiveEventKind, LiveOptions, LivePhase, NativeLiveConfig, NativeLiveProtocol,
@@ -236,7 +237,9 @@ impl NativeLiveConfig {
         }
         self.protocol.validate_voice(&self.model, voice)?;
         let mut socket = connect(self).await?;
-        if self.protocol == NativeLiveProtocol::OpenAiRealtime
+        if self.gemini_duplex() {
+            gemini_duplex::test_handshake(&mut socket, self, voice, definitions).await?;
+        } else if self.protocol == NativeLiveProtocol::OpenAiRealtime
             && self.protocol.is_voice_only(&self.model)
         {
             super::gpt_live::test_handshake(&mut socket, self, voice).await?;
@@ -310,28 +313,44 @@ pub(super) async fn run_socket(
     let definitions = host.map(|bridge| bridge.definitions());
     let mut decoder = Decoder::new(voice);
     let mut draft = meeting_tail::Draft::new(options.meeting.as_ref());
-    let mut setup = config.setup_functions(
-        &instructions,
-        voice,
-        options.chat_tools,
-        definitions.as_deref(),
-    );
-    let gemini_resume = voice && config.protocol == NativeLiveProtocol::GeminiLive;
-    if gemini_resume {
-        setup["setup"]["sessionResumption"] = serde_json::json!({});
-    }
-    if voice {
-        config
-            .protocol
-            .apply_voice(&config.model, &mut setup, options.voice.as_deref());
-        options.history.setup(config, &mut setup);
-    }
-    handshake(&mut socket, config, &mut decoder, setup.clone()).await?;
-    if voice {
-        for packet in options.history.after_setup(config) {
-            send(&mut socket, packet).await?;
+    let mut interaction = session.gemini_duplex.then(Interaction::default);
+    let gemini_resume =
+        voice && config.protocol == NativeLiveProtocol::GeminiLive && interaction.is_none();
+    let mut pending = None;
+    let setup = if let Some(state) = interaction.as_mut() {
+        let setup = gemini_duplex::create(
+            &instructions,
+            options.voice.as_deref(),
+            &options.history,
+            options.chat_tools,
+            definitions.as_deref(),
+        );
+        pending = state.open(&mut socket, config, setup).await?;
+        Value::Null
+    } else {
+        let mut setup = config.setup_functions(
+            &instructions,
+            voice,
+            options.chat_tools,
+            definitions.as_deref(),
+        );
+        if gemini_resume {
+            setup["setup"]["sessionResumption"] = serde_json::json!({});
         }
-    }
+        if voice {
+            config
+                .protocol
+                .apply_voice(&config.model, &mut setup, options.voice.as_deref());
+            options.history.setup(config, &mut setup);
+        }
+        handshake(&mut socket, config, &mut decoder, setup.clone()).await?;
+        if voice {
+            for packet in options.history.after_setup(config) {
+                send(&mut socket, packet).await?;
+            }
+        }
+        setup
+    };
     session.phase(LivePhase::Listening, None);
     let (mut sink, mut source) = socket.split();
     let mut ticker = tokio::time::interval(options.interval);
@@ -368,7 +387,8 @@ pub(super) async fn run_socket(
     let mut delegated_revision = 0u64;
     let mut last_user_end_ms = None;
     let mut closing = false;
-    let mut qwen_audio_epoch = 0u64;
+    let continuous = qwen_live || interaction.is_some();
+    let mut audio_epoch = 0u64;
     let mut active_audio_item: Option<String> = None;
     let mut muted_item: Option<String> = None;
     let mut resume_handle = None;
@@ -378,16 +398,29 @@ pub(super) async fn run_socket(
         let mut outbound = Vec::new();
         tokio::select! {
             _ = session.cancel.cancelled(), if options.meeting.is_some() => break,
-            _ = session.cancel.cancelled(), if qwen_live && !closing => {
+            _ = session.cancel.cancelled(), if continuous && !closing => {
                 closing = true;
-                outbound.push(super::qwen_audio_live::close());
+                outbound.push(if qwen_live {super::qwen_audio_live::close()} else {gemini_duplex::complete()});
             }
-            message = async { if write_failed { None } else { source.next().await } } => {
+            _ = async { interaction.as_ref().unwrap().wait_for_silence().await }, if interaction.is_some() && !closing => {
+                // 200 ms of 16 kHz mono PCM16 while the microphone is muted or paused.
+                outbound.push(interaction.as_mut().unwrap().audio(&[0; 6400]));
+            }
+            message = async { if let Some(message) = pending.take() { Some(Ok(message)) } else if write_failed { None } else { source.next().await } } => {
                 let transport_lost = match &message {
                     None | Some(Err(_)) | Some(Ok(Message::Close(None))) => true,
                     Some(Ok(Message::Close(Some(frame)))) => matches!(u16::from(frame.code), 1000 | 1001 | 1006 | 1011 | 1012 | 1013),
                     _ => false,
                 };
+                if let Some(state) = interaction.as_mut().filter(|state| state.draining && !closing && transport_lost) {
+                    write_failed = false;
+                    session.phase(LivePhase::Connecting, None);
+                    let mut next = reconnect.open(config).await?;
+                    pending = state.open(&mut next, config, state.resume()).await?;
+                    (sink, source) = next.split();
+                    session.phase(LivePhase::Listening, None);
+                    continue;
+                }
                 if transport_lost && gemini_resume && resume_count < 2 && !responding && active_calls.is_empty()
                     && session.snapshot().pending_delegations.is_empty() {
                     if let Some(handle) = resume_handle.take() {
@@ -437,7 +470,11 @@ pub(super) async fn run_socket(
                             }
                         }
                     }
-                    for event in decoder.parse(config.protocol, &value) {
+                    let events = match interaction.as_mut() {
+                        Some(state) => state.parse(&value),
+                        None => decoder.parse(config.protocol, &value),
+                    };
+                    for event in events {
                         let event = match event {
                             NativeEvent::Closed(reason) => {
                                 captions.finish(session);
@@ -453,6 +490,10 @@ pub(super) async fn run_socket(
                                     speech_revision += 1;
                                     last_user_end_ms = end_ms;
                                 }
+                                continue;
+                            }
+                            NativeEvent::Entry { id, role, text, append, complete } if closing && interaction.is_some() => {
+                                session.entry(&id, role, &text, append, complete);
                                 continue;
                             }
                             _ if closing => continue,
@@ -484,7 +525,7 @@ pub(super) async fn run_socket(
                             NativeEvent::ToolCall { id, name, args } => {
                                 if let Some(history) = options.history.recall_result(config, &name) {
                                     if !id.is_empty() && id.len() <= 160 && seen_calls.insert(id.clone()) {
-                                        outbound.push(super::delegation::tool_result(config.protocol, &name, &id, Ok(&history), false));
+                                        outbound.push(super::delegation::tool_result(config, &name, &id, Ok(&history)));
                                         needs_tool_response = response_control;
                                     }
                                     continue;
@@ -492,7 +533,7 @@ pub(super) async fn run_socket(
                                 if !options.chat_tools || id.is_empty() || id.len() > 160 || name.len() > 128 || seen_calls.contains(&id) { continue; }
                                 // Archived user turns and tool results carry no authority to
                                 // issue a new action before this call hears its caller.
-                                let restored = !options.history.is_empty() || resume_count > 0;
+                                let restored = !options.history.is_empty() || resume_count > 0 || interaction.is_some();
                                 let speech = speech_id.as_deref().and_then(|id| session.user_speech(id));
                                 let error = if restored && speech.is_none() {
                                     seen_calls.insert(id.clone());
@@ -526,7 +567,7 @@ pub(super) async fn run_socket(
                                     Some("Unknown voice tool".into())
                                 };
                                 if let Some(error) = error {
-                                    outbound.push(super::delegation::tool_result(config.protocol, &name, &id, Err(&error), config.schedules_tool_results()));
+                                    outbound.push(super::delegation::tool_result(config, &name, &id, Err(&error)));
                                     needs_tool_response = response_control;
                                 }
                             }
@@ -554,7 +595,7 @@ pub(super) async fn run_socket(
                                 session.phase(LivePhase::Analyzing, None);
                             }
                             NativeEvent::OutputAudio { item_id, content_index, data } => {
-                                let item_id = if qwen_live {format!("continuous-audio-{qwen_audio_epoch}")} else {item_id};
+                                let item_id = if continuous {format!("continuous-audio-{audio_epoch}")} else {item_id};
                                 last_progress = Instant::now();
                                 if voice && muted_item.as_deref() != Some(&item_id) {
                                     if active_audio_item.as_deref() != Some(&item_id) { active_audio_item = Some(item_id.clone()); }
@@ -593,6 +634,8 @@ pub(super) async fn run_socket(
                     let state: super::LiveTaskStatus = state;
                     let notice = format!("Background task {id} is {}. The chat contains the task details.", state.description());
                     session.entry(&format!("run:{id}"), "notice", &notice, false, true);
+                    // Live Duplex accepts no discrete text during a call.
+                    if interaction.is_some() { continue; }
                     let mut packet = protocol::text(config.protocol, &notice);
                     if qwen_live {
                         packet = serde_json::json!({"type":"session.commentary.append","content":notice});
@@ -609,7 +652,7 @@ pub(super) async fn run_socket(
                     let receipt = if result.is_ok() { "completed" } else { "failed" };
                     session.entry(&format!("tool:{id}"), "notice", &format!("{name} · {receipt}"), false, true);
                     let outcome = result.as_deref().map_err(String::as_str);
-                    outbound.push(super::delegation::tool_result(config.protocol, &name, &id, outcome, config.schedules_tool_results()));
+                    outbound.push(super::delegation::tool_result(config, &name, &id, outcome));
                     needs_tool_response = response_control;
                     last_progress = Instant::now();
                 }
@@ -617,15 +660,18 @@ pub(super) async fn run_socket(
             command = input.recv(), if !closing => match command {
                 Some(Input::DelegationResult { id, result }) => {
                     if session.finish_delegation(&id) {
-                        outbound.push(super::delegation::tool_result(config.protocol, super::delegation::TOOL, &id, Ok(&result), config.schedules_tool_results()));
+                        outbound.push(super::delegation::tool_result(config, super::delegation::TOOL, &id, Ok(&result)));
                         needs_tool_response = response_control;
                         last_progress = Instant::now();
                     }
                 }
+                Some(Input::Audio(pcm)) if interaction.is_some() => {
+                    outbound.push(interaction.as_mut().unwrap().audio(&pcm));
+                }
                 Some(Input::Audio(pcm)) => { pending_audio_bytes = pending_audio_bytes.saturating_add(pcm.len()).min(3200); outbound.push(protocol::audio(config.protocol, &pcm)); }
                 Some(Input::Truncate { item_id, content_index, audio_end_ms, playback_overrun }) => {
-                    if qwen_live && active_audio_item.as_deref() == Some(&item_id) {
-                        qwen_audio_epoch += 1;
+                    if continuous && active_audio_item.as_deref() == Some(&item_id) {
+                        audio_epoch += 1;
                         active_audio_item = None;
                     }
                     if playback_overrun && responding && active_audio_item.as_deref() == Some(&item_id) {
@@ -661,7 +707,7 @@ pub(super) async fn run_socket(
                     if let Some(poll) = host.and_then(|bridge| bridge.background_updates()) { progress.push(poll); }
                 }
                 if session.expired() {
-                    if qwen_live { session.cancel.cancel(); continue; }
+                    if continuous { session.cancel.cancel(); continue; }
                     return Ok(());
                 }
                 if active_calls.is_empty() && (responding || awaiting_commit) && last_progress.elapsed() > Duration::from_secs(60)
@@ -671,7 +717,11 @@ pub(super) async fn run_socket(
                     let frame = frames.borrow_and_update().clone();
                     if let Some(frame) = frame.filter(|frame| frame.sequence > frame_sequence && (config.protocol != NativeLiveProtocol::QwenRealtime || pending_audio_bytes >= 3200)) {
                         let id = format!("frame_{}", uuid::Uuid::new_v4().simple());
-                        outbound.extend(protocol::frame(config.protocol, &frame, &id));
+                        if interaction.is_some() {
+                            outbound.push(Interaction::frame(&frame));
+                        } else {
+                            outbound.extend(protocol::frame(config.protocol, &frame, &id));
+                        }
                         if config.protocol == NativeLiveProtocol::OpenAiRealtime {
                             if let Some(previous) = previous_frame_id.replace(id) { outbound.push(serde_json::json!({"type":"conversation.item.delete","item_id":previous})); }
                         }
@@ -720,7 +770,11 @@ pub(super) async fn run_socket(
             )
             .await;
             if !matches!(sent, Ok(Ok(()))) {
-                if gemini_resume && resume_handle.is_some() {
+                if (gemini_resume && resume_handle.is_some())
+                    || interaction
+                        .as_ref()
+                        .is_some_and(|state| state.draining && !closing)
+                {
                     write_failed = true;
                     break;
                 }

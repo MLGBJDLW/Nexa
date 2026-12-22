@@ -98,6 +98,7 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
       <NexaSelect className={field} value={model} onChange={event => { clearFeedback(); clearVoice(); setModel(event.target.value); }}>
         {models.map(id => <option key={id} value={id}>{id}</option>)}
       </NexaSelect></label> : <p className="break-all text-sm text-text-secondary">{model}</p>}
+    {model === 'gemini-live-duplex-1' && <p className="text-xs text-text-secondary">{t('live.geminiDuplexHint')}</p>}
     {voices && <DuplexVoicePicker key={JSON.stringify([connection?.id, protocol, model])} className={field}
       choices={voices} value={chosenVoice} onChange={value => { clearFeedback(); setVoice(value); }}/>}
     {connection && <div className="flex flex-wrap gap-2 text-xs text-text-secondary">

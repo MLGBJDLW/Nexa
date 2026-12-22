@@ -46,6 +46,7 @@
   "selectConnection": "选择已配置的连接",
   "mode": "分析方式",
   "incremental": "视觉分析＋流式转写",
+  "geminiDuplexHint": "Gemini Live Duplex 对英语支持最好。静音后通话仍在继续，付费方案会继续按时长计费。",
   "nativeHint": "音频与画面直接交给实时模型，回复以文字显示；部分服务商同时生成音频。",
   "incrementalHint": "组合已配置的视觉模型与流式语音识别，结束后可使用独立模型总结。",
   "model": "实时模型",

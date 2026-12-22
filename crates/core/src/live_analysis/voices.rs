@@ -201,6 +201,9 @@ impl NativeLiveProtocol {
             _ if self.is_translation(model) => (&[], &[], false),
             Self::OpenAiRealtime if self.is_voice_only(model) => (GPT_LIVE, &[], true),
             Self::OpenAiRealtime => (OPENAI_REALTIME, &[], true),
+            Self::GeminiLive if super::gemini_duplex::is_duplex(model) => {
+                (&["Fola"], GEMINI, false)
+            }
             Self::GeminiLive => (
                 GEMINI,
                 &[],

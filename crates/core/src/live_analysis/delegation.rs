@@ -1,4 +1,7 @@
-use super::{Input, LiveEventKind, LivePhase, LiveSessionManager, NativeLiveProtocol, Session};
+use super::{
+    Input, LiveEventKind, LivePhase, LiveSessionManager, NativeLiveConfig, NativeLiveProtocol,
+    Session,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -27,17 +30,16 @@ pub struct LiveDelegation {
 }
 
 pub(super) fn tool_declaration(protocol: NativeLiveProtocol, non_blocking: bool) -> Value {
-    tool_declarations(
-        protocol,
-        non_blocking,
-        &[crate::llm::ToolDefinition {
-            name: TOOL.into(),
-            description:
-                "Ask the agent in the current Nexa chat to use its tools or run background work."
-                    .into(),
-            parameters: json!({"type":"object","properties":{"prompt":{"type":"string","description":"A self-contained request in the user's language."}},"required":["prompt"]}),
-        }],
-    )
+    tool_declarations(protocol, non_blocking, &[agent_tool()])
+}
+
+pub(super) fn agent_tool() -> crate::llm::ToolDefinition {
+    crate::llm::ToolDefinition {
+        name: TOOL.into(),
+        description:
+            "Ask the agent in the current Nexa chat to use its tools or run background work.".into(),
+        parameters: json!({"type":"object","properties":{"prompt":{"type":"string","description":"A self-contained request in the user's language."}},"required":["prompt"]}),
+    }
 }
 
 pub(super) fn tool_declarations(
@@ -82,12 +84,12 @@ pub(super) fn tool_declarations(
 }
 
 pub(super) fn tool_result(
-    protocol: NativeLiveProtocol,
+    config: &NativeLiveConfig,
     name: &str,
     id: &str,
     result: Result<&str, &str>,
-    schedule: bool,
 ) -> Value {
+    let protocol = config.protocol;
     if protocol == NativeLiveProtocol::QwenAudioLive {
         return match result {
             Ok(output) => super::qwen_audio_live::result(id, output),
@@ -98,9 +100,12 @@ pub(super) fn tool_result(
         Ok(value) => json!({"result":value}),
         Err(error) => json!({"error":error}),
     };
+    if config.gemini_duplex() {
+        return json!({"event_type":"function_result","name":name,"call_id":id,"is_error":result.is_err(),"result":output});
+    }
     if protocol == NativeLiveProtocol::GeminiLive {
         let mut response = json!({"name":name,"id":id,"response":output});
-        if schedule {
+        if config.schedules_tool_results() {
             response["scheduling"] = json!("WHEN_IDLE");
         }
         json!({"toolResponse":{"functionResponses":[response]}})
