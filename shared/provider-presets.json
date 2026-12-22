@@ -26374,6 +26374,43 @@
         "deprecationDate": "2026-12-08"
       },
       {
+        "id": "thinkingmachines/inkling-2-small:tee",
+        "name": "Thinking Machines: Inkling 2 Small (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-21",
+        "documentationRef": "https://openrouter.ai/api/v1/models/thinkingmachines/inkling-2-small:tee/endpoints",
+        "contextTokens": 524288,
+        "maxOutputTokens": 471859,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "structured_outputs",
+          "tool_choice",
+          "tools",
+          "top_logprobs"
+        ],
+        "capabilities": {
+          "vision": true
+        }
+      },
+      {
         "id": "thinkingmachines/inkling-2-mini:tee",
         "name": "Thinking Machines: Inkling 2 Mini (TEE)",
         "source": "official",

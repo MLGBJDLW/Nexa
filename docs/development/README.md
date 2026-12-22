@@ -8,6 +8,7 @@
 | [Internationalization](I18N_GUIDELINES.md) | Namespace JSON, generated files, and locale review |
 | [Agent task evaluation](AGENT_TASK_EVALUATION.md) | Contract, replay, scripted and opt-in live task evidence |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
+| [Model catalog check, December 21](MODEL_CATALOG_EVIDENCE_2026_12_21.md) | Exact transcription and TEE routes, public coverage and ACP pins |
 | [Model catalog check, December 20](MODEL_CATALOG_EVIDENCE_2026_12_20.md) | Public inventory coverage, gateway lifecycle checks and ACP release pins |
 | [Initial Helium review, December 19](MODEL_CATALOG_EVIDENCE_2026_12_19.md) | Gemini Helium endpoints and OpenCode distributions |
 | [Provider cross-check, December 19](MODEL_CATALOG_CROSSCHECK_2026_12_19.md) | Helium and Live 1, regional models, video contracts, retirements and ACP distribution coverage |
