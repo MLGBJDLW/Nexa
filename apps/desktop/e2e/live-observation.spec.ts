@@ -342,6 +342,15 @@ test('mute keeps the call open, hang up closes the mic, and restart needs one cl
   await expect(voice.getByText('Listening', { exact: true })).toBeVisible();
   expect((await state(page)).starts).toBe(2);
   await expect(voice.getByTestId('duplex-model-setup')).toHaveCount(0);
+  // A normal server close can race audio still playing on the device.
+  await page.evaluate(() => {
+    const emit = (window as any).__emitLive;
+    emit({type:'outputAudio', itemId:'goodbye', contentIndex:0, data:btoa('\0'.repeat(72000))});
+    emit({type:'state', phase:'stopped', error:null});
+  });
+  await expect.poll(async () => (await state(page)).tracks.every(track => track === 'ended')).toBe(true);
+  await expect(voice.getByText('Speaking', { exact:true })).toBeVisible();
+  await expect(voice.getByText('Voice chat ended', { exact:true })).toBeVisible();
 });
 
 test('hanging up during connection closes the late session without opening the microphone', async ({ page }) => {

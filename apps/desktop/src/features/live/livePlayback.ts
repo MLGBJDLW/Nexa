@@ -36,6 +36,9 @@ export class LivePlayback {
   private samples = 0;
   private interruptedItems = new Set<string>();
   private reportedOverrunItem = '';
+  private draining = false;
+  private closed = false;
+  private resumeTimer?: ReturnType<typeof setTimeout>;
 
   readonly analyser: AnalyserNode;
   constructor(private context: AudioContext, private onSpeaking: (active: boolean) => void, private continuous = false,
@@ -43,11 +46,32 @@ export class LivePlayback {
     this.analyser = context.createAnalyser();
     this.analyser.fftSize = 256;
     this.analyser.connect(context.destination);
+    context.onstatechange = () => {
+      if (context.state === 'running') {
+        clearTimeout(this.resumeTimer);
+        this.resumeTimer = undefined;
+      } else if (this.playing) this.resumeOutput();
+    };
+  }
+
+  get playing() { return this.chunks.size > 0; }
+
+  // A temporary route change can suspend a phone WebView. Preserve the
+  // audio clock and queue while the OS returns the output device.
+  private resumeOutput() {
+    if (this.closed || this.resumeTimer !== undefined) return;
+    const failed = () => {
+      if (!this.closed && this.context.state !== 'running') {
+        this.onError?.(new Error('Audio output was suspended. Restart Live to resume the conversation.'));
+      }
+    };
+    this.resumeTimer = setTimeout(failed, 10_000);
+    void this.context.resume().catch(failed);
   }
 
   play(itemId: string, contentIndex: number, encoded: string): PlaybackPosition[] | undefined {
-    if (this.interruptedItems.has(itemId)) return;
-    if (this.context.state !== 'running') throw new Error('Audio output was suspended. Restart Live to resume the conversation.');
+    if (this.closed || this.draining || this.interruptedItems.has(itemId)) return;
+    if (this.context.state !== 'running') this.resumeOutput();
     const binary = atob(encoded);
     if (!binary.length || binary.length % 2) throw new Error('Invalid PCM16 audio from the Live provider');
     const count = binary.length / 2;
@@ -111,7 +135,8 @@ export class LivePlayback {
         catch (error) { this.interrupt(); this.onError?.(error); return; }
         if (!this.chunks.size) {
           this.nextStart = 0;
-          this.onSpeaking(false);
+          if (this.draining) this.close();
+          else this.onSpeaking(false);
         }
       };
       this.echo.record(start, channel, OUTPUT_RATE, now);
@@ -155,7 +180,17 @@ export class LivePlayback {
     return positions;
   }
 
+  /** A clean provider close can precede the last audible sample. */
+  finish() {
+    this.draining = true;
+    if (!this.playing) this.close();
+  }
+
   close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.context.onstatechange = null;
+    clearTimeout(this.resumeTimer);
     this.interrupt();
     this.analyser.disconnect();
     void this.context.close().catch(() => {});
