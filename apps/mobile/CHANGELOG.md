@@ -2,6 +2,13 @@
 
 ## [0.6.21](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.20...nexa-mobile-v0.6.21) (2026-12-22)
 
+### Highlights
+
+- Start a voice call in an existing text chat. Nexa brings recent questions, answers and task outcomes into the call, even when the voice model differs from the chat model.
+- Listen to long replies as audio arrives in bursts. A brief change of audio device can resume playback, and hanging up clears the queue.
+- Stop a read-aloud request and start another without the previous request cutting it off. Android reads long text in smaller phrases and reports stalled playback so you can retry.
+- Follow the current execution checklist in chat. Routine handoff notes stay out of the activity list.
+- See the new particle animation during startup, with a still mark when reduced motion is enabled. Gemini Live Duplex 1 is available on supported connections.
 
 ### Features
 
