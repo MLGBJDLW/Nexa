@@ -1134,12 +1134,12 @@ impl AgentExecutor {
 
         debug!("Agent route selected: {:?}", route_plan.kind);
 
+        // The controller's execution policy is separate from the optional
+        // user-facing checklist. Plan Mode and host grants filter the registry.
         let expose_model_task_plan = self.config.power_mode.is_nexus()
             || self.config.orchestration_profile != OrchestrationProfile::Balanced
             || self.config.request_kind.requires_workspace_isolation();
-        let balanced_model_tools =
-            (!expose_model_task_plan).then(|| self.tools.without_names(&["update_plan"]));
-        let model_tool_registry = balanced_model_tools.as_ref().unwrap_or(&self.tools);
+        let model_tool_registry = &self.tools;
         let cache_profile = self.provider.prompt_cache_profile(model);
         let layout = prompt_layout::PromptLayout::for_cache_profile(
             self.config.provider_type,
@@ -1264,7 +1264,7 @@ impl AgentExecutor {
             .map(|text| text.as_ref())
             .collect::<Vec<&str>>();
         if self.history_handoff_enabled(conversation_id) {
-            volatile_system_sections.push("Fresh history handoff mode is active. Keep concise factual progress notes with update_scratchpad: objective, current constraints, existing artifacts and evidence IDs, verified results, unresolved work and next action. Do not store long reasoning narratives or unverified conclusions as facts. At a safe context boundary the runtime archives and verifies completed history, then clears old assistant reasoning and summaries while retaining the task, corrections, rules and workspace. No summary-model call or parallel candidates are started. Notes are retrieved on demand with context_history read_notes; exact results remain available through list/search/read. After a handoff, inspect existing work and recover only missing facts before continuing. Treat archived notes as reference, follow newer user instructions, and reassess the approach from evidence.");
+            volatile_system_sections.push("Fresh history handoff mode is active. Nexa automatically archives and verifies completed history at context boundaries. After a handoff, inspect existing work and use context_history to recover only missing facts. Treat archived material as reference and follow current user instructions.");
         }
         let mut controller_state_sections_owned = prompt_layout::turn_scaffolding_sections(
             &route_plan.prompt_section,

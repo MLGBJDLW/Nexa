@@ -241,16 +241,24 @@ test('visible backend tool definitions keep their canonical names in the rendere
     return typeof definition.name === 'string' ? [definition.name] : [];
   });
   names.push('functions.read_file', 'mcp__workspace__grep', 'browser_session', 'computer_observe', 'computer_control');
-  // Preparation/discovery tools are intentionally hidden; update_plan is
-  // displayed in the task board. This test checks identity, not visibility policy.
-  const hidden = new Set(['prepare_document_tools', 'tool_search', 'update_plan']);
-  const unique = [...new Set(names)].filter(name => !hidden.has(name));
+  // Routine internal events and the board's checklist stay out of the trace.
+  const hidden = new Set(['prepare_document_tools', 'tool_search', 'update_plan', 'update_scratchpad']);
+  const unique = [...new Set(names)];
   expect(unique.length).toBeGreaterThan(30);
   await page.goto(`/chat/conv-persisted-round-replies?toolNames=${encodeURIComponent(JSON.stringify(unique))}`);
   const toggles = page.getByTestId('thinking-trace-toggle');
   await expect(toggles.first()).toBeVisible();
   for (const toggle of await toggles.all()) if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-  for (const name of unique) await expect(page.getByText(name, { exact: true }).first()).toBeAttached();
+  for (const name of unique) {
+    const label = page.getByText(name, { exact: true });
+    if (hidden.has(name)) {
+      await expect(label).toHaveCount(0);
+      continue;
+    }
+    await expect(label.first()).toBeAttached();
+    // Walk the virtualized trace so the next tool can mount.
+    await label.first().evaluate(node => node.closest('.thinking-trace-section')?.scrollIntoView({ block: 'center' }));
+  }
 });
 
 test('keeps persisted tool-round replies interleaved with trace thinking', async ({ page }) => {

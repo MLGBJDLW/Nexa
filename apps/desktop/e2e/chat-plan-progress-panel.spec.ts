@@ -819,7 +819,7 @@ test('floating plan capsule renders only the update_plan checklist', async ({ pa
   await expect(collapsed).toBeVisible();
   await expect(collapsed).toHaveAttribute('aria-expanded', 'false');
   await expect(expanded).toBeHidden();
-  await expect(collapsed).toContainText('Plan');
+  await expect(collapsed).toContainText('Progress');
   await expect(collapsed.getByTestId('task-board-progress')).toHaveText('1/3');
   await expect(collapsed).toContainText('Apply change');
 
@@ -841,7 +841,7 @@ test('floating plan capsule renders only the update_plan checklist', async ({ pa
   expect((await board.boundingBox())?.width).toBe(stableWidth);
 
   await expect(expanded).not.toContainText('Work Tracker');
-  await expect(expanded).not.toContainText('Progress');
+  await expect(expanded.getByText('Progress', { exact: true })).toHaveCount(1);
   await expect(expanded).not.toContainText('Detailed execution plan');
   await expect(expanded).not.toContainText('Only the live checklist progress should be visible here.');
   const subagentStatus = expanded.getByTestId('plan-subagent-status');

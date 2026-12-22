@@ -1,7 +1,7 @@
 //! UpdateScratchpadTool — mutates the per-conversation agent scratchpad.
 //!
-//! The scratchpad is rendered into the system prompt on every turn, giving
-//! the agent a durable notebook scoped to the current conversation.
+//! History handoffs archive these notes for on-demand retrieval. Summary mode
+//! can include the notes directly in the next turn's prompt.
 
 use std::sync::OnceLock;
 
@@ -51,7 +51,7 @@ impl Tool for UpdateScratchpadTool {
     }
 
     fn categories(&self) -> &'static [ToolCategory] {
-        &[ToolCategory::Core]
+        &[ToolCategory::Knowledge]
     }
 
     fn is_read_only(&self, _args: &serde_json::Value) -> bool {
@@ -118,7 +118,7 @@ impl Tool for UpdateScratchpadTool {
             }
             "replace" => {
                 let content = args.content.unwrap_or_default();
-                if content.is_empty() {
+                if content.trim().is_empty() {
                     return Ok(error_result(
                         call_id,
                         "'content' must be non-empty for action 'replace'. Use 'clear' to empty the scratchpad.",
@@ -131,7 +131,7 @@ impl Tool for UpdateScratchpadTool {
                 db.clear_agent_scratchpad(conversation_id)?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
-                    content: "Scratchpad cleared. 0 / 4000 chars used.".to_string(),
+                    content: format!("Scratchpad cleared. 0 / {MAX_SCRATCHPAD_CHARS} chars used."),
                     is_error: false,
                     artifacts: None,
                 })

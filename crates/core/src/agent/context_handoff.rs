@@ -339,6 +339,7 @@ mod tests {
             .unwrap()
             .text_content();
         assert!(checkpoint.contains("Exact historical evidence!"));
+        assert!(!checkpoint.contains("read_notes"));
         assert!(!checkpoint.contains("evidence!!"));
         assert!(messages
             .iter()
@@ -565,6 +566,9 @@ mod tests {
             .unwrap();
         assert_eq!(usage.total_tokens, 0);
         assert_eq!(messages[0].text_content(), "Stable policy");
+        assert!(messages
+            .iter()
+            .any(|m| m.text_content().contains("read_notes")));
         assert!(messages.iter().any(
             |message| message.role == Role::User && message.text_content() == original_request
         ));

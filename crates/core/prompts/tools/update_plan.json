@@ -1,6 +1,6 @@
 {
   "name": "update_plan",
-  "description": "Create or update a short execution plan for the current task. Use this for multi-step work so the user can see progress with pending, in-progress, and completed steps.",
+  "description": "Show the user one execution checklist for substantial multi-step work. Skip simple tasks. Send the full ordered list when progress changes, with at most one step in progress. Mark steps complete only after doing the work. Do not copy the checklist into conversation notes.",
   "parameters": {
     "type": "object",
     "properties": {

@@ -552,6 +552,7 @@ impl LocalRuntime {
         tools.register(Box::new(ListDirTool));
         tools.register(Box::new(nexa_core::portable_workspace::PocketSearch));
         tools.register(Box::new(nexa_core::tools::search_tool::SearchTool));
+        tools.register(Box::new(nexa_core::tools::update_plan_tool::UpdatePlanTool));
         tools.register(Box::new(
             nexa_core::tools::request_user_input_tool::RequestUserInputTool,
         ));

@@ -21,7 +21,7 @@ const CACHE_STABLE_RESIDENT_TOOL_NAMES: &[&str] = &[
     "request_user_input",
     "run_shell",
     "search_files",
-    "update_scratchpad",
+    "update_plan",
     RESIDENT_DISCOVERY_TOOL_NAME,
 ];
 
@@ -282,6 +282,10 @@ pub(super) fn restore_cache_stable_tool_surface(
     if previous_names.is_empty()
         || previous_names.len() > max_definitions
         || previous_names.iter().any(|name| !registry.contains(name))
+        // Older chats pinned the notebook in place of the progress tool.
+        || (registry.contains("update_plan")
+            && previous_names.iter().any(|name| name == "update_scratchpad")
+            && !previous_names.iter().any(|name| name == "update_plan"))
     {
         return None;
     }
@@ -496,6 +500,14 @@ mod tests {
     #[test]
     fn restored_cache_surface_revalidates_registry_and_budget() {
         let registry = crate::tools::default_tool_registry();
+        assert!(restore_cache_stable_tool_surface(
+            &registry,
+            "deepseek-chat",
+            Some(100_000),
+            4096,
+            &["tool_search".into(), "update_scratchpad".into()]
+        )
+        .is_none());
         let names = vec!["tool_search".to_string(), "web_search".to_string()];
         let restored = restore_cache_stable_tool_surface(
             &registry,
@@ -748,6 +760,7 @@ mod tests {
         );
         for required in [
             "tool_search",
+            "update_plan",
             "read_file",
             "create_file",
             "edit_file",
@@ -759,6 +772,7 @@ mod tests {
                 "missing resident tool {required}"
             );
         }
+        assert!(!names.contains(&"update_scratchpad"));
         assert!(surface.definitions.len() <= MAX_CACHE_STABLE_TOOL_DEFINITIONS);
         assert!(
             context::estimate_tool_tokens_for_model("deepseek-v4-pro", &surface.definitions)

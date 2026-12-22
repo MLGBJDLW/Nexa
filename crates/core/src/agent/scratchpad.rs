@@ -1,10 +1,6 @@
-//! Per-conversation agent scratchpad — a self-maintained notebook the agent
-//! writes via `update_scratchpad` and reads at the start of every turn via
-//! the system prompt.
-//!
-//! Unlike `user_memories`, this store is **conversation-scoped** and is
-//! intended to survive conversation compaction (the scratchpad is stored in
-//! SQLite, not in the message list).
+//! Conversation-scoped handoff notes survive compaction in SQLite. History
+//! mode archives them for retrieval. Summary mode can include nonempty notes
+//! in the next prompt. Execution checklists live in `update_plan` artifacts.
 
 use serde::{Deserialize, Serialize};
 
@@ -114,12 +110,10 @@ pub fn build_agent_scratchpad_prompt_section(
         Ok(None) => String::new(),
         Err(_) => return String::new(),
     };
-    let body = if content.trim().is_empty() {
-        "(empty — use update_scratchpad to record important findings)".to_string()
-    } else {
-        content
-    };
-    format!("## Agent Scratchpad (self-maintained)\n\n{body}")
+    if content.trim().is_empty() {
+        return String::new();
+    }
+    format!("## Agent Scratchpad (historical reference only)\n\n{content}")
 }
 
 #[cfg(test)]
@@ -179,7 +173,7 @@ mod tests {
     fn prompt_section_empty_when_unset() {
         let db = test_db();
         let section = build_agent_scratchpad_prompt_section(&db, Some("cX"));
-        assert!(section.contains("empty"));
+        assert!(section.is_empty());
     }
 
     #[test]
@@ -192,9 +186,10 @@ mod tests {
     #[test]
     fn prompt_section_shows_content() {
         let db = test_db();
-        db.upsert_agent_scratchpad("c1", "plan: step 1").unwrap();
+        db.upsert_agent_scratchpad("c1", "Verified report ID 34")
+            .unwrap();
         let section = build_agent_scratchpad_prompt_section(&db, Some("c1"));
-        assert!(section.contains("plan: step 1"));
+        assert!(section.contains("Verified report ID 34"));
         assert!(section.starts_with("## Agent Scratchpad"));
     }
 }

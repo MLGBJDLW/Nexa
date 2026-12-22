@@ -292,7 +292,7 @@ export function PlanProgressPanel({
   const panelLabel = activeWorker ? t('chat.subtasksLabel') : goal
     ? t('chat.goalStatusTitle')
     : plan
-      ? t('chat.planLabel')
+      ? t('chat.taskBoardDetails')
       : subtasks.length ? t('chat.subtasksLabel') : schedules.length ? t('chat.scheduledTasks') : 'Git';
   const panelTitle = compactTaskLabel(activeWorker?.label ?? goal?.objective
     ?? current?.title
@@ -625,7 +625,7 @@ export function PlanPanel({
           <div className="flex items-center gap-1.5">
             <ClipboardList className="h-3.5 w-3.5 text-accent" />
             <span className="text-[10px] font-medium uppercase tracking-[0.16em] text-text-tertiary">
-              {t('chat.planLabel')}
+              {t('chat.taskBoardDetails')}
             </span>
           </div>
           <div className="mt-0.5 text-xs font-medium text-text-primary">
