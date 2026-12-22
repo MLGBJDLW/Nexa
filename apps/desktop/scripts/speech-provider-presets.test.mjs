@@ -102,6 +102,8 @@ test('TTS model changes replace incompatible system voices and preserve private 
   assert.equal(isTextToSpeechConfigured({ ...withdrawn, voice: 'private-voice' }), true);
   assert.equal(isTextToSpeechConfigured({ ...withdrawn, model: 'private/model' }), true);
   assert.equal(isTextToSpeechConfigured({ ...withdrawn, baseUrl: 'https://private.example/v1' }), true);
+  assert.deepEqual(voicesFor('inworld/inworld-tts-2-flash'), ['Dennis']);
+  assert.deepEqual(voicesFor('mistralai/voxtral-mini-tts-3-1'), voicesFor('mistralai/voxtral-mini-tts-3-0'));
   const heygen = 'heygen/heygen-voice-1-turbo:free';
   assert.equal(router.voices.filter(v => tts.ttsVoiceSupportsModel(v, heygen)).length, 10);
   assert.deepEqual(tts.ttsOutputFormats(router, heygen), ['wav']);
@@ -177,7 +179,7 @@ test('new models are bound to implemented transports and unknown realtime models
   for (const provider of stt.STT_PROVIDER_PRESETS) {
     for (const { id: model } of provider.models) {
       const native = provider.id === 'deepgram-realtime' || model === '16k_zh_en_speaker_2.0'
-        || model === 'voxtral-mini-transcribe-realtime-3-0';
+        || ['voxtral-mini-transcribe-realtime-3-0', 'voxtral-mini-transcribe-realtime-3-1'].includes(model);
       assert.equal(stt.sttHasNativeDiarization({ ...provider, model }), native, model);
     }
   }

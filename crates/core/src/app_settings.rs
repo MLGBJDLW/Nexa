@@ -357,8 +357,12 @@ impl SpeechToTextConfig {
                             .is_some_and(|value| !value.trim().is_empty())
                 }
             }
-            "openai_realtime_transcription" => {
-                matches!(self.model.trim(), "gpt-live-transcribe" | "gpt-transcribe")
+            "openai_realtime_transcription" | "mistral_realtime_asr" | "gemini_realtime_asr" => {
+                crate::speech_credentials::speech_input_presets()
+                    .iter()
+                    .find(|preset| preset.api_style == self.api_style)
+                    .and_then(|preset| preset.resolve_model(Some(&self.model)))
+                    .is_some()
                     && !self.api_key.trim().is_empty()
                     && self
                         .base_url
@@ -396,30 +400,6 @@ impl SpeechToTextConfig {
                         )
                     )
                     && self.deepgram_language().is_some()
-            }
-            "mistral_realtime_asr" => {
-                matches!(
-                    self.model.trim(),
-                    "voxtral-mini-transcribe-realtime-2602"
-                        | "voxtral-mini-realtime-latest"
-                        | "voxtral-mini-transcribe-realtime-3"
-                        | "voxtral-mini-transcribe-realtime-3-0"
-                        | "voxtral-mini-transcribe-realtime-latest"
-                ) && !self.api_key.trim().is_empty()
-                    && self
-                        .base_url
-                        .as_deref()
-                        .is_some_and(|url| !url.trim().is_empty())
-            }
-            "gemini_realtime_asr" => {
-                matches!(
-                    self.model.trim(),
-                    "gemini-3.5-transcribe-live" | "gemini-transcribe-live-1"
-                ) && !self.api_key.trim().is_empty()
-                    && self
-                        .base_url
-                        .as_deref()
-                        .is_some_and(|value| !value.trim().is_empty())
             }
             "dashscope_realtime_asr" => {
                 crate::dashscope_speech::is_realtime_asr_model(&self.model)
@@ -1875,6 +1855,7 @@ mod tests {
         };
         for alias in [
             "voxtral-mini-realtime-latest",
+            "voxtral-mini-transcribe-realtime-3-1",
             "voxtral-mini-transcribe-realtime-latest",
         ] {
             mistral.model = alias.into();
