@@ -1519,7 +1519,12 @@ mod tests {
                 reasoning.effort_levels,
                 ["low", "medium", "high", "xhigh", "max"]
             );
-            assert_eq!(reasoning.default_effort.as_deref(), Some("high"));
+            let default = if id.ends_with("-latest") {
+                "medium"
+            } else {
+                "high"
+            };
+            assert_eq!(reasoning.default_effort.as_deref(), Some(default));
             assert!(!reasoning.thinking_budget.as_ref().unwrap().enabled);
         }
         assert!(

@@ -802,36 +802,36 @@ fn enforce_cache_breakpoint_limit(
     }
 }
 
+fn is_claude_56(model: &str) -> bool {
+    let id = model.trim();
+    id.eq_ignore_ascii_case("claude-opus-5-6") || id.eq_ignore_ascii_case("claude-sonnet-5-6")
+}
+
 fn uses_adaptive_thinking(model: &str) -> bool {
-    matches!(
-        model.trim().to_ascii_lowercase().as_str(),
-        "claude-fable-5"
-            | "claude-fable-5-1"
-            | "claude-fable-5-2"
-            | "claude-mythos-5"
-            | "claude-mythos-5-1"
-            | "claude-mythos-5-2"
-            | "claude-opus-5"
-            | "claude-opus-5-5"
-            | "claude-sonnet-5"
-            | "claude-sonnet-5-5"
-            | "claude-haiku-5-5"
-            | "claude-opus-4-8"
-            | "claude-opus-4-7"
-    )
+    requires_thinking_binding_controls(model)
+        || matches!(
+            model.trim().to_ascii_lowercase().as_str(),
+            "claude-fable-5"
+                | "claude-mythos-5"
+                | "claude-opus-5"
+                | "claude-sonnet-5"
+                | "claude-opus-4-8"
+                | "claude-opus-4-7"
+        )
 }
 
 fn requires_thinking_binding_controls(model: &str) -> bool {
-    matches!(
-        model.trim().to_ascii_lowercase().as_str(),
-        "claude-fable-5-1"
-            | "claude-fable-5-2"
-            | "claude-mythos-5-1"
-            | "claude-mythos-5-2"
-            | "claude-opus-5-5"
-            | "claude-sonnet-5-5"
-            | "claude-haiku-5-5"
-    )
+    is_claude_56(model)
+        || matches!(
+            model.trim().to_ascii_lowercase().as_str(),
+            "claude-fable-5-1"
+                | "claude-fable-5-2"
+                | "claude-mythos-5-1"
+                | "claude-mythos-5-2"
+                | "claude-opus-5-5"
+                | "claude-sonnet-5-5"
+                | "claude-haiku-5-5"
+        )
 }
 
 fn anthropic_beta_headers(model: &str) -> &'static str {
@@ -895,6 +895,7 @@ fn build_request_body(
     let supports_adaptive_thinking = uses_adaptive_thinking(&request.model);
     let binding_controls = requires_thinking_binding_controls(&request.model);
     let haiku55 = request.model.eq_ignore_ascii_case("claude-haiku-5-5");
+    let summarized = haiku55 || request.model == "claude-opus-5-5" || is_claude_56(&request.model);
     let always_thinking = (binding_controls && !haiku55)
         || matches!(request.model.as_str(), "claude-fable-5" | "claude-mythos-5");
     let uses_adaptive = always_thinking
@@ -947,9 +948,7 @@ fn build_request_body(
             request.max_tokens,
         )
     } else if uses_adaptive {
-        let effort = if (request.model == "claude-opus-5-5" || haiku55)
-            && request.reasoning_effort.is_none()
-        {
+        let effort = if summarized && request.reasoning_effort.is_none() {
             Some("medium".to_string())
         } else {
             anthropic_reasoning_effort(request.reasoning_effort.as_ref())
@@ -968,7 +967,7 @@ fn build_request_body(
                     display: if sonnet55::is_model(&request.model) {
                         Some("updates")
                     } else {
-                        (request.model == "claude-opus-5-5" || haiku55).then_some("summarized")
+                        summarized.then_some("summarized")
                     },
                 }),
                 Some(AnthropicOutputConfig { effort }),
@@ -2214,6 +2213,8 @@ mod tests {
         let mut request = request_with_messages(vec![], None);
         request.service_tier = Some(ServiceTier::Fast);
         for (model, supported, beta) in [
+            ("claude-opus-5-6", false, false),
+            ("claude-sonnet-5-6", false, false),
             ("claude-opus-5-5", true, false),
             ("claude-opus-5", true, true),
             ("claude-sonnet-5-5", false, false),
@@ -2570,39 +2571,42 @@ mod tests {
     }
 
     #[test]
-    fn opus55_preserves_adaptive_thinking_and_visible_progress() {
-        for effort in [
-            None,
-            Some(ReasoningEffort::None),
-            Some(ReasoningEffort::Max),
-        ] {
-            let messages = vec![Message::text(Role::User, "solve it")];
-            let (_, api_messages) = convert_messages(&messages);
-            let mut request = request_with_messages(messages, None);
-            request.model = "claude-opus-5-5".into();
-            request.reasoning_enabled = Some(false);
-            request.reasoning_effort = effort.clone();
-            request.thinking_budget = Some(2048);
-            let body = serde_json::to_value(build_request_body(&request, None, api_messages, true))
-                .unwrap();
-            assert_eq!(body["thinking"]["type"], "adaptive");
-            assert_eq!(body["thinking"]["display"], "summarized");
-            assert_eq!(
-                body["thinking"]["block_binding"]["prefix_mismatch_behavior"],
-                "drop_block"
-            );
-            assert_eq!(
-                body["output_config"]["effort"],
-                match effort {
-                    None => "medium",
-                    Some(ReasoningEffort::None) => "low",
-                    _ => "max",
-                }
-            );
-            assert!(body["thinking"].get("budget_tokens").is_none());
-            assert!(body.get("temperature").is_none());
-            assert!(anthropic_beta_headers(&request.model)
-                .contains("thinking-binding-controls-2026-08-01"));
+    fn adaptive_claude_preserves_thinking_and_visible_progress() {
+        for model in ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"] {
+            for effort in [
+                None,
+                Some(ReasoningEffort::None),
+                Some(ReasoningEffort::Max),
+            ] {
+                let messages = vec![Message::text(Role::User, "solve it")];
+                let (_, api_messages) = convert_messages(&messages);
+                let mut request = request_with_messages(messages, None);
+                request.model = model.into();
+                request.reasoning_enabled = Some(false);
+                request.reasoning_effort = effort.clone();
+                request.thinking_budget = Some(2048);
+                let body =
+                    serde_json::to_value(build_request_body(&request, None, api_messages, true))
+                        .unwrap();
+                assert_eq!(body["thinking"]["type"], "adaptive");
+                assert_eq!(body["thinking"]["display"], "summarized");
+                assert_eq!(
+                    body["thinking"]["block_binding"]["prefix_mismatch_behavior"],
+                    "drop_block"
+                );
+                assert_eq!(
+                    body["output_config"]["effort"],
+                    match effort {
+                        None => "medium",
+                        Some(ReasoningEffort::None) => "low",
+                        _ => "max",
+                    }
+                );
+                assert!(body["thinking"].get("budget_tokens").is_none());
+                assert!(body.get("temperature").is_none());
+                assert!(anthropic_beta_headers(&request.model)
+                    .contains("thinking-binding-controls-2026-08-01"));
+            }
         }
     }
 
@@ -2794,18 +2798,16 @@ impl LlmProvider for AnthropicProvider {
             &contract.reasoning,
             request,
         );
-        // Haiku's native assistant-block envelope remains replayable when
-        // adaptive thinking is toggled. An OFF turn still captures its exact
-        // text/tool blocks and prefix; it must not lose completed tool results
-        // when a later request enables thinking on the same trusted route.
-        if request.model.eq_ignore_ascii_case("claude-haiku-5-5")
+        // Haiku captures native blocks even on an OFF turn. Claude 5.6 always
+        // thinks, including after switching from a model with thinking disabled.
+        // Keep the signed turn compatible across effort changes on this route.
+        if (request.model.eq_ignore_ascii_case("claude-haiku-5-5") || is_claude_56(&request.model))
             && contract.reasoning.id == "anthropic-signed-thinking-v1"
         {
             snapshot.replay_policy =
                 super::reasoning_profile::ReasoningReplayPolicy::OpaqueSignature;
         }
-        if !sonnet55::is_model(&request.model)
-            && !request.model.eq_ignore_ascii_case("claude-haiku-5-5")
+        if !sonnet55::captures_assistant_blocks(&request.model)
             && request.reasoning_enabled != Some(true)
             && request.reasoning_effort.is_none()
             && request.thinking_budget.is_none()

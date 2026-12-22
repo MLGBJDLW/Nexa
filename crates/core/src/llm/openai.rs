@@ -11730,11 +11730,14 @@ data: [DONE]
     }
 
     #[test]
-    fn sonnet55_openrouter_preserves_details_without_native_fields_or_manual_budgets() {
+    fn adaptive_claude_openrouter_preserves_details_without_native_fields_or_manual_budgets() {
         let config = endpoint_config(ProviderType::OpenRouter, "https://openrouter.ai/api/v1");
         for model in [
             "anthropic/claude-sonnet-5.5",
+            "anthropic/claude-sonnet-5.6",
+            "anthropic/claude-opus-5.6",
             "~anthropic/claude-sonnet-latest",
+            "~anthropic/claude-opus-latest",
         ] {
             let mut request = endpoint_reasoning_request(model);
             let mut history = Message::text(Role::Assistant, "Working");

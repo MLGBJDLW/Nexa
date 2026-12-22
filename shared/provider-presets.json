@@ -8408,14 +8408,14 @@
               "enabled": false
             },
             "effortBudgetExclusive": true,
-            "defaultEffort": "high",
+            "defaultEffort": "medium",
             "defaultEnabled": true
           }
         },
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-22",
         "documentationRef": "https://openrouter.ai/~anthropic/claude-sonnet-latest",
         "contextTokens": 1000000,
         "maxOutputTokens": 128000,
@@ -9383,7 +9383,7 @@
               "enabled": false
             },
             "effortBudgetExclusive": true,
-            "defaultEffort": "high",
+            "defaultEffort": "medium",
             "defaultEnabled": true
           }
         },
@@ -9412,7 +9412,7 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-22",
         "documentationRef": "https://openrouter.ai/~anthropic/claude-opus-latest",
         "maxOutputTokens": 128000
       },
@@ -26578,8 +26578,8 @@
       {"id":"prime-intellect/intellect-4","name":"Prime Intellect: INTELLECT-4","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/prime-intellect/intellect-4/endpoints","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"prime-intellect/intellect-4:free","name":"Prime Intellect: INTELLECT-4 (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/prime-intellect/intellect-4:free/endpoints","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"meta/muse-glimmer-1.5","name":"Meta: Muse Glimmer 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-glimmer-1.5/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logit_bias","max_tokens","min_p","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh"],"defaultEffort":"medium","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
-      {"id":"anthropic/claude-opus-5.6","name":"Anthropic: Claude Opus 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://openrouter.ai/api/v1/models/anthropic/claude-opus-5.6/endpoints","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","verbosity","reasoning_effort"]},
-      {"id":"anthropic/claude-sonnet-5.6","name":"Anthropic: Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://openrouter.ai/api/v1/models/anthropic/claude-sonnet-5.6/endpoints","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","verbosity","reasoning_effort"]}
+      {"id":"anthropic/claude-opus-5.6","name":"Anthropic: Claude Opus 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://openrouter.ai/api/v1/models/anthropic/claude-opus-5.6/endpoints","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","verbosity","reasoning_effort"]},
+      {"id":"anthropic/claude-sonnet-5.6","name":"Anthropic: Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://openrouter.ai/api/v1/models/anthropic/claude-sonnet-5.6/endpoints","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","verbosity","reasoning_effort"]}
     ]
   },
   {
@@ -26786,7 +26786,7 @@
     "baseUrl": "https://api.anthropic.com/v1",
     "requiresApiKey": true,
     "icon": "/provider-icons/anthropic.svg",
-    "description": "Claude Opus 5.5, Fable 5.2, Sonnet 5.5 and Haiku 5.5",
+    "description": "Claude Opus 5.6, Fable 5.2, Sonnet 5.6 and Haiku 5.5",
     "nativeWebSearch": {
       "dialect": "anthropicServerTool",
       "supportsDomains": true,
@@ -27586,7 +27586,9 @@
         "replacementModelId": "claude-sonnet-4-6",
         "deprecationDate": "2025-07-21",
         "documentationRef": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
-      }
+      },
+      {"id":"claude-opus-5-6","name":"Claude Opus 5.6","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"nativeWebSearch":{"dialect":"anthropicServerTool","supportsDomains":true,"supportsRecency":false,"supportsLocale":false,"supportsLocation":true,"supportsCitations":true,"supportsStreamEvents":true,"canMixClientTools":true},"supportsStructuredOutput":true,"documentationRef":"https://platform.claude.com/docs/en/models/opus-5-6/overview"},
+      {"id":"claude-sonnet-5-6","name":"Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"nativeWebSearch":{"dialect":"anthropicServerTool","supportsDomains":true,"supportsRecency":false,"supportsLocale":false,"supportsLocation":true,"supportsCitations":true,"supportsStreamEvents":true,"canMixClientTools":true},"supportsStructuredOutput":true,"documentationRef":"https://platform.claude.com/docs/en/models/sonnet-5-6/overview"}
     ]
   },
   {
@@ -28831,10 +28833,10 @@
         "id": "claude-opus-4-5@20251101",
         "name": "Claude Opus 4.5",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-20",
+        "lastVerifiedAt": "2026-12-22",
         "contextTokens": 200000,
         "maxOutputTokens": 64000,
         "inputModalities": [
@@ -28846,7 +28848,7 @@
         ],
         "supportsTools": true,
         "access": "account_enablement",
-        "documentationRef": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/opus-4-5",
+        "documentationRef": "https://docs.cloud.google.com/gemini/platform/models/partner-models/claude/opus-4-5",
         "capabilities": {
           "vision": true,
           "reasoning": {
@@ -28857,7 +28859,8 @@
               "step": 1024
             }
           }
-        }
+        },
+        "deprecationDate": "2027-01-22"
       },
       {
         "id": "claude-sonnet-5",
@@ -28969,7 +28972,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-20",
+        "lastVerifiedAt": "2026-12-22",
         "contextTokens": 200000,
         "maxOutputTokens": 64000,
         "inputModalities": [
@@ -28981,7 +28984,7 @@
         ],
         "supportsTools": true,
         "access": "account_enablement",
-        "documentationRef": "https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/haiku-4-5",
+        "documentationRef": "https://docs.cloud.google.com/gemini/platform/models/partner-models/claude/haiku-4-5",
         "capabilities": {
           "vision": true,
           "reasoning": {
@@ -28992,8 +28995,11 @@
               "step": 1024
             }
           }
-        }
-      }
+        },
+        "deprecationDate": "2027-02-28"
+      },
+      {"id":"claude-opus-5-6","name":"Claude Opus 5.6","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}},"serviceTiers":["fast"]},"regions":["global","us","eu"],"documentationRef":"https://docs.cloud.google.com/gemini/platform/models/partner-models/claude/opus-5-6"},
+      {"id":"claude-sonnet-5-6","name":"Claude Sonnet 5.6","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"regions":["global","us","eu"],"documentationRef":"https://docs.cloud.google.com/gemini/platform/models/partner-models/claude/sonnet-5-6"}
     ]
   },
   {
@@ -29605,7 +29611,12 @@
         "capabilities": {
           "vision": true
         }
-      }
+      },
+      {"id":"global.anthropic.claude-opus-5-6","name":"Claude Opus 5.6 (Global)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"supportsStructuredOutput":true,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html"},
+      {"id":"us.anthropic.claude-opus-5-6","name":"Claude Opus 5.6 (US)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"supportsStructuredOutput":true,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html"},
+      {"id":"global.anthropic.claude-sonnet-5-6","name":"Claude Sonnet 5.6 (Global)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"supportsStructuredOutput":true,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html"},
+      {"id":"us.anthropic.claude-sonnet-5-6","name":"Claude Sonnet 5.6 (US)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"supportsStructuredOutput":true,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html"},
+      {"id":"in.anthropic.claude-sonnet-5-6","name":"Claude Sonnet 5.6 (India)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"supportsStructuredOutput":true,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html"}
     ]
   },
   {
