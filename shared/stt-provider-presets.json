@@ -104,7 +104,8 @@
     "transcription": {"audioInput": "chunkStream", "transcriptDelivery": "interimAndFinal", "interimSemantics": "appendDelta", "finalization": "clientCommit", "transport": "websocket", "sampleRateHz": 24000, "engineStreamingCapable": true},
     "models": [
       {"id": "gpt-live-transcribe", "name": "GPT Live Transcribe", "source": "official", "productReadiness": "known", "recommended": true, "lastVerifiedAt": "2026-12-14"},
-      {"id": "gpt-transcribe", "name": "GPT Transcribe · Committed turns", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-12-14"}
+      {"id": "gpt-transcribe", "name": "GPT Transcribe · Committed turns", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-12-14"},
+      {"id": "gpt-realtime-whisper", "name": "GPT Realtime Whisper", "source": "official", "status": "legacy", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-12-22", "documentationRef": "https://developers.openai.com/api/docs/models/gpt-realtime-whisper"}
     ],
     "lastVerifiedAt": "2026-12-14",
     "documentationUrls": ["https://developers.openai.com/api/docs/guides/realtime-transcription"]

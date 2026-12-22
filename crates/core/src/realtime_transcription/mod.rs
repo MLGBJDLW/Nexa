@@ -287,11 +287,20 @@ fn build_session_update(
         }),
         RealtimeDialect::OpenAi => {
             let mut transcription = serde_json::json!({"model": model.trim()});
-            if model.trim() == "gpt-live-transcribe" {
+            if matches!(model.trim(), "gpt-live-transcribe" | "gpt-realtime-whisper") {
                 transcription["delay"] = serde_json::json!("low");
             }
             let languages = language_hints(language);
-            if !languages.is_empty() {
+            if model.trim() == "gpt-realtime-whisper" {
+                // This model accepts one ISO 639-1 hint instead of the newer languages array.
+                if let Some(code) = languages
+                    .iter()
+                    .filter_map(|hint| hint.split(['-', '_']).next())
+                    .find(|code| code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()))
+                {
+                    transcription["language"] = serde_json::json!(code.to_ascii_lowercase());
+                }
+            } else if !languages.is_empty() {
                 transcription["languages"] = serde_json::json!(languages);
             }
             serde_json::json!({
@@ -1283,6 +1292,16 @@ mod tests {
             serde_json::json!(["zh-cn", "en"])
         );
         assert!(payload["session"]["audio"]["input"]["turn_detection"].is_null());
+        let whisper = build_session_update(
+            RealtimeDialect::OpenAi,
+            "gpt-realtime-whisper",
+            Some("zh-CN, en"),
+            "test-task",
+        );
+        assert_eq!(
+            whisper["session"]["audio"]["input"]["transcription"],
+            serde_json::json!({"model":"gpt-realtime-whisper","delay":"low","language":"zh"})
+        );
         let committed = build_session_update(
             RealtimeDialect::OpenAi,
             "gpt-transcribe",
