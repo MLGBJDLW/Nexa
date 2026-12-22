@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.24](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.23...nexa-monorepo-v0.22.24) (2026-12-22)
+
+
+### Features
+
+* **live:** preserve duplex replies and chat history, improve read-aloud, progress and model support ([#697](https://github.com/MLGBJDLW/Nexa/issues/697)) ([7474ca4](https://github.com/MLGBJDLW/Nexa/commit/7474ca4f2261bc500911ae53efd4ac47d8db0e13))
+
 ## [0.22.23](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.22...nexa-monorepo-v0.22.23) (2026-12-20)
 
 ### Highlights
