@@ -22,6 +22,18 @@ export function isUnsuccessfulToolCallStatus(status?: string | null): boolean {
     || status === 'timed_out';
 }
 
+// A conversation note has no task progress to display. Keep the underlying
+// event intact, including any approval or unsuccessful outcome the user needs.
+export function isRoutineScratchpad(
+  toolName?: string | null,
+  status?: string | null,
+  isError?: boolean,
+): boolean {
+  return typeof toolName === 'string' && toolName.trim().toLowerCase() === 'update_scratchpad'
+    && !isError && !isUnsuccessfulToolCallStatus(status)
+    && status !== 'approvalPending' && status !== 'approval_pending';
+}
+
 export function toolRunStatusToToolCallStatus(status: ToolRunStatus): ToolCallEvent['status'] {
   switch (status) {
     case 'preparing':

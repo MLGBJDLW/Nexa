@@ -1093,11 +1093,19 @@ test('phone keeps replies and tools in order and the composer opaque with a cust
   app.emit('toolCompleted', { run: { callId:'note-1', toolName:'update_scratchpad', status:'completed', content:'Saved handoff notes' } });
   app.emit('toolStarted', { run: { callId:'read-1', toolName:'read_file', status:'running', arguments:'{"path":"report.md"}' } });
   app.emit('toolCompleted', { run: { callId:'read-1', toolName:'read_file', status:'completed', content:'The report contains 3 sections.' } });
+  app.emit('toolCompleted', { run: { callId:'plan-1', toolName:'update_plan', status:'completed', content:'Review pending' } });
+  app.emit('toolCompleted', { run: { callId:'plan-2', toolName:'update_plan', status:'completed', content:'Review completed' } });
   app.emit('outputSnapshot', { blockId:'after', channel:'answer', text:'## Review result\n\nThe three sections are consistent.\n\n'+ 'Details for the completed review.\n\n'.repeat(12) });
   const timeline = page.getByTestId('remote-run-timeline');
   await timeline.getByTestId('remote-turn-activity').locator(':scope > summary').click();
-  await expect(timeline.locator('[data-timeline-kind]')).toHaveCount(3);
-  expect(await timeline.locator('[data-timeline-kind]').evaluateAll(items => items.map(item => item.getAttribute('data-timeline-kind')))).toEqual(['answer','tool','answer']);
+  await expect(timeline.locator('[data-timeline-kind]')).toHaveCount(4);
+  expect(await timeline.locator('[data-timeline-kind]').evaluateAll(items => items.map(item => item.getAttribute('data-timeline-kind')))).toEqual(['answer','tool','tool','answer']);
+  await expect(timeline).not.toContainText('update_scratchpad');
+  const progress = timeline.locator(':scope > details.remote-tool');
+  await expect(progress).toContainText('Review completed');
+  await progress.locator('summary').click();
+  await expect(progress.getByText('Review completed')).toBeVisible();
+  await expect(timeline).not.toContainText('Review pending');
   await page.evaluate(async () => {
     const { applyCustomTheme } = await import('/src/lib/themeProfile.ts');
     applyCustomTheme({ version:2,id:'remote-paper',name:'Remote Paper',baseTheme:'dark',mode:'light',

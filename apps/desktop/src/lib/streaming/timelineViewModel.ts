@@ -13,6 +13,7 @@ import type {
 import { formatElapsedDuration } from '../useElapsedTime';
 import {
   isPendingToolCallStatus,
+  isRoutineScratchpad,
   isUnsuccessfulToolCallStatus,
 } from './toolStatus';
 
@@ -310,8 +311,8 @@ export function shouldRenderTraceToolCall(
   status?: string | null,
   isError?: boolean,
 ): boolean {
-  if (isBoardOnlyTimelineToolCall(toolName, renderKind)) return false;
   if (isError || isUnsuccessfulToolCallStatus(status)) return true;
+  if (isBoardOnlyTimelineToolCall(toolName, renderKind) || isRoutineScratchpad(toolName, status)) return false;
 
   const normalizedToolName = normalizeToolName(toolName);
   if (INTERNAL_TRACE_TOOLS.has(normalizedToolName)) return false;

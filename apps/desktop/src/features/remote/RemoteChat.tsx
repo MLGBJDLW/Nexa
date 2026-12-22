@@ -48,6 +48,7 @@ import { RemoteTranscript, type ChatMessage } from './RemoteTranscript';
 import { completeReplayText, mergeRemoteHistory, remoteCharacterCount } from './remoteHistory';
 import { useMobileChatProjects } from './useMobileChatProjects';
 import { recoveredDeltaSuffix, utf8ByteLength } from '../../lib/streaming/blockTrace';
+import { isRoutineScratchpad } from '../../lib/streaming/toolStatus';
 
 // Older hosts expose only the transport name, which cannot identify an OpenAI-compatible gateway.
 function iconRoute(connection: Connection) {
@@ -734,8 +735,12 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         });
         readNeeded = true;
       }
-      if (event.visibility === 'user' && event.label) setProgress(event.label);
       const payload = (event.payload ?? {}) as Record<string, any>;
+      if (event.visibility === 'user' && event.label) {
+        const tool = event.kind.startsWith('tool') ? payload.run : undefined;
+        setProgress(isRoutineScratchpad(tool?.toolName, tool?.status, tool?.isError)
+          || tool?.toolName === 'update_plan' ? '' : event.label);
+      }
       if (event.kind === 'usageUpdated' || event.kind === 'done') {
         const metrics = (payload.contextBreakdown ?? payload.usageTotal?.contextBreakdown)?.generation;
         if (runRoute.current === selectedRoute.current && modelTokensPerSecond(metrics) != null) setGeneration(metrics);
