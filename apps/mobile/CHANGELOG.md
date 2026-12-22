@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.21](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.20...nexa-mobile-v0.6.21) (2026-12-22)
+
+
+### Features
+
+* **live:** preserve duplex replies and chat history, improve read-aloud, progress and model support ([#697](https://github.com/MLGBJDLW/Nexa/issues/697)) ([7474ca4](https://github.com/MLGBJDLW/Nexa/commit/7474ca4f2261bc500911ae53efd4ac47d8db0e13))
+
 ## [0.6.20](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.19...nexa-mobile-v0.6.20) (2026-12-20)
 
 ### Highlights
