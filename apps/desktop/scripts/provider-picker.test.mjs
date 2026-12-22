@@ -92,7 +92,7 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   const helium = find({ provider: 'open_ai', baseUrl: 'https://zenmux.ai/api/v1', model: 'google/gemini-helium' });
   assert.equal(helium.descriptor.limits.maxOutputTokens, 65_536);
   assert.deepEqual(helium.capabilities.reasoning.effortLevels, []);
-  for (const model of ['qwen4:latest', 'muse-glimmer-1.5:latest', 'molmoweb2:latest', 'bonsai-2:latest', 'ornith-1.5:9b']) {
+  for (const model of ['inkling-2-small:latest', 'qwen4:latest', 'muse-glimmer-1.5:latest', 'molmoweb2:latest', 'bonsai-2:latest', 'ornith-1.5:9b']) {
     const local = find({ provider: 'ollama', model });
     assert.equal(local.recommended, false);
     assert.equal(local.descriptor.limits.contextTokens, null);

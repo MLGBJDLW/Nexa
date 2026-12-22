@@ -7,7 +7,7 @@ const models = id => provider(id).models;
 const model = (owner, id) => models(owner).find(item => item.id === id);
 const chat = provider('openrouter');
 
-test('GPT-6.2 keeps native Responses features separate from hosted Pro variants', () => {
+test('Native Responses and hosted inference profiles keep their endpoint-specific limits', () => {
   for (const id of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
     const m = provider('openai').models.find(m => m.id === id);
     assert.equal(m.recommended, id === 'gpt-6.2-sol');
@@ -23,6 +23,14 @@ test('GPT-6.2 keeps native Responses features separate from hosted Pro variants'
       assert.equal(profile.maxOutputTokens, m.maxOutputTokens);
       assert.equal(profile.nativeWebSearch, undefined);
     }
+  }
+  for (const scope of ['global', 'us']) {
+    const astra = model('bedrock', scope + '.openai.gpt-6.3-astra');
+    assert.equal(astra.maxOutputTokens, 130_000);
+    assert.equal(astra.recommended, false);
+    const glm = model('bedrock', scope + '.zai.glm-5.4');
+    assert.equal(glm.access, 'account_enablement');
+    assert.deepEqual(glm.capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
   }
   assert.equal(provider('openai').models.some(m => m.id.startsWith('gpt-6.2-') && m.id.endsWith('-pro')), false);
   for (const id of ['astra', 'astra-pro', 'sol', 'sol-pro']) {

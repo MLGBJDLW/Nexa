@@ -29250,11 +29250,11 @@
         "id": "global.moonshotai.kimi-k3",
         "name": "Kimi K3 (Global)",
         "source": "official",
-        "status": "active",
+        "status": "legacy",
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-19",
+        "lastVerifiedAt": "2026-12-22",
         "contextTokens": 1000000,
         "inputModalities": [
           "text",
@@ -29267,7 +29267,8 @@
         "documentationRef": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3.html",
         "capabilities": {
           "vision": true
-        }
+        },
+        "deprecationDate": "2027-01-30"
       },
       {
         "id": "global.anthropic.claude-sonnet-5-5",
@@ -29334,11 +29335,11 @@
         "id": "global.zai.glm-5.3",
         "name": "GLM 5.3 (Global)",
         "source": "official",
-        "status": "gated",
+        "status": "legacy",
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-05",
+        "lastVerifiedAt": "2026-12-22",
         "contextTokens": 1000000,
         "maxOutputTokens": 128000,
         "inputModalities": [
@@ -29365,7 +29366,8 @@
               "enabled": false
             }
           }
-        }
+        },
+        "deprecationDate": "2027-01-30"
       },
       {
         "id": "global.amazon.ergo-1.0",
@@ -29636,7 +29638,11 @@
       {"id":"us.anthropic.claude-opus-5-6","name":"Claude Opus 5.6 (US)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"supportsStructuredOutput":true,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html"},
       {"id":"global.anthropic.claude-sonnet-5-6","name":"Claude Sonnet 5.6 (Global)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"supportsStructuredOutput":true,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html"},
       {"id":"us.anthropic.claude-sonnet-5-6","name":"Claude Sonnet 5.6 (US)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"supportsStructuredOutput":true,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html"},
-      {"id":"in.anthropic.claude-sonnet-5-6","name":"Claude Sonnet 5.6 (India)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"supportsStructuredOutput":true,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html"}
+      {"id":"in.anthropic.claude-sonnet-5-6","name":"Claude Sonnet 5.6 (India)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"defaultEffort":"medium","thinkingBudget":{"enabled":false}}},"supportsStructuredOutput":true,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html"},
+      {"id":"global.openai.gpt-6.3-astra","name":"GPT-6.3 Astra (Global)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","inputModalities":["text","image"],"outputModalities":["text"],"releaseDate":"2026-12-11","contextTokens":1050000,"maxOutputTokens":130000,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html","capabilities":{"vision":true}},
+      {"id":"global.zai.glm-5.4","name":"GLM 5.4 (Global)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","inputModalities":["text","image"],"outputModalities":["text"],"releaseDate":"2026-12-04","contextTokens":1000000,"maxOutputTokens":128000,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html","supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false}}}},
+      {"id":"us.openai.gpt-6.3-astra","name":"GPT-6.3 Astra (US)","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","inputModalities":["text","image"],"outputModalities":["text"],"releaseDate":"2026-12-11","contextTokens":1050000,"maxOutputTokens":130000,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html","capabilities":{"vision":true}},
+      {"id":"us.zai.glm-5.4","name":"GLM 5.4 (US)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","inputModalities":["text","image"],"outputModalities":["text"],"releaseDate":"2026-12-04","contextTokens":1000000,"maxOutputTokens":128000,"documentationRef":"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html","supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false}}}}
     ]
   },
   {
@@ -32767,7 +32773,8 @@
       {"id":"nemotron-3.5-lightning:latest","name":"Nemotron 3.5 Lightning","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-20","documentationRef":"https://ollama.com/library/nemotron-3.5-lightning","inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":false,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
       {"id":"bonsai-2:latest","name":"Bonsai 2","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-20","documentationRef":"https://ollama.com/library/bonsai-2","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
       {"id":"ornith-1.5:9b","name":"Ornith 1.5 9B","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-20","documentationRef":"https://ollama.com/library/ornith-1.5","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
-      {"id":"ornith:latest","name":"Ornith","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-20","documentationRef":"https://ollama.com/library/ornith","inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":false,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":false}}}}
+      {"id":"ornith:latest","name":"Ornith","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-20","documentationRef":"https://ollama.com/library/ornith","inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":false,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
+      {"id":"inkling-2-small:latest","name":"Inkling 2 Small (594B)","source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-22","documentationRef":"https://ollama.com/library/inkling-2-small:latest","recommended":false,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":false}}}}
     ]
   },
   {
