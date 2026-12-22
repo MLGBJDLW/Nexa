@@ -48,6 +48,7 @@ pub use protocol::{qwen_live_destination, NativeLiveConfig, NativeLiveProtocol};
 const MAX_ACTIVE_SESSIONS: usize = 4;
 const MAX_RETAINED_SESSIONS: usize = 16;
 const MAX_ENTRIES: usize = 160;
+const LIVE_EVENT_CAPACITY: usize = 64;
 const MAX_ENTRY_CHARS: usize = 8_000;
 pub const MAX_FRAME_BYTES: usize = 512 * 1024;
 pub const MAX_AUDIO_BYTES: usize = 32 * 1024;
@@ -264,6 +265,15 @@ struct Session {
 }
 
 impl Session {
+    // The forwarding task cannot reconstruct PCM from a transcript snapshot.
+    // Pace socket reads before the broadcast ring overwrites unread events.
+    // Leave headroom for control events and keep the microphone branch runnable.
+    async fn wait_for_voice_capacity(&self) {
+        while self.events.len() >= LIVE_EVENT_CAPACITY * 3 / 4 && !self.cancel.is_cancelled() {
+            tokio::time::sleep(Duration::from_millis(4)).await;
+        }
+    }
+
     fn drains_on_stop(&self) -> bool {
         let state = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         if state.mode == LiveMode::Incremental {
@@ -579,7 +589,7 @@ impl LiveSessionManager {
         // full-size chunks are bounded to 2 MiB per translation session.
         let (input, input_rx) = mpsc::channel(if translation { 64 } else { 8 });
         let (frames, frame_rx) = watch::channel(None);
-        let (events, _) = broadcast::channel(64);
+        let (events, _) = broadcast::channel(LIVE_EVENT_CAPACITY);
         let snapshot = LiveSnapshot {
             meeting_result: None,
             meeting: options.meeting.clone(),

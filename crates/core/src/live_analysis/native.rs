@@ -406,7 +406,10 @@ pub(super) async fn run_socket(
                 // 200 ms of 16 kHz mono PCM16 while the microphone is muted or paused.
                 outbound.push(interaction.as_mut().unwrap().audio(&[0; 6400]));
             }
-            message = async { if let Some(message) = pending.take() { Some(Ok(message)) } else if write_failed { None } else { source.next().await } } => {
+            message = async {
+                if voice { session.wait_for_voice_capacity().await; }
+                if let Some(message) = pending.take() { Some(Ok(message)) } else if write_failed { None } else { source.next().await }
+            } => {
                 let transport_lost = match &message {
                     None | Some(Err(_)) | Some(Ok(Message::Close(None))) => true,
                     Some(Ok(Message::Close(Some(frame)))) => matches!(u16::from(frame.code), 1000 | 1001 | 1006 | 1011 | 1012 | 1013),

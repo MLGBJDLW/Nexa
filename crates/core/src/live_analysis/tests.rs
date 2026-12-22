@@ -1078,6 +1078,14 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
             events.next().await.unwrap(),
             json!({"type":"session.input_audio.append","audio":"AQACAA=="})
         );
+        // The provider can fill the socket before the renderer starts reading.
+        for _ in 0..160 {
+            tx.feed(message(
+                json!({"type":"session.output_audio.delta","delta":"AAABAA=="}),
+            ))
+            .await
+            .unwrap();
+        }
         for (kind, delta) in [
             ("session.output_transcript.delta", "Nice "),
             ("session.output_audio.delta", "AQACAA=="),
@@ -1144,6 +1152,12 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
         .unwrap();
     let (emit, mut events) = tokio::sync::mpsc::unbounded_channel();
     let subscription = manager.subscribe("phone", &started.id).unwrap();
+    until(|| manager.input_state("phone", &started.id).unwrap().1 == LivePhase::Listening).await;
+    manager
+        .audio("phone", &started.id, vec![1, 0, 2, 0])
+        .unwrap();
+    until(|| subscription.len() >= 32).await;
+    tokio::time::sleep(Duration::from_millis(25)).await;
     let stream = tokio::spawn(forward_persisted_live_events(
         manager.clone(),
         "phone".into(),
@@ -1155,18 +1169,23 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
             let _ = emit.send(event.clone());
         },
     ));
-    until(|| manager.input_state("phone", &started.id).unwrap().1 == LivePhase::Listening).await;
     assert!(manager
         .frame("phone", &started.id, "image/png", &png(1))
         .is_err());
-    manager
-        .audio("phone", &started.id, vec![1, 0, 2, 0])
-        .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
+        let mut received = 0;
         loop {
             if let LiveEventKind::OutputAudio { item_id, data, .. } =
                 events.recv().await.unwrap().kind
             {
+                if data == "AAABAA==" {
+                    received += 1;
+                    continue;
+                }
+                assert_eq!(
+                    received, 160,
+                    "the host lost audio before Web Audio could queue it"
+                );
                 if data == "BQAGAA==" {
                     assert_eq!(item_id, "live-audio-1");
                     break;
