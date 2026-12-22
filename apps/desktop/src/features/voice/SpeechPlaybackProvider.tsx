@@ -13,14 +13,12 @@ export type SpeechPlaybackState =
   | { status: 'paused'; messageId: string }
   | { status: 'error'; messageId: string; code: SpeechPlaybackErrorCode; error: string; inputLimit?: { model: string; actual: number; limit: number } };
 
-interface SpeechRequest { messageId: string; text: string }
 interface SpeechPlaybackContextValue {
   state: SpeechPlaybackState;
   speakMessage(messageId: string, text: string): Promise<void>;
   pause(): void;
   resume(): Promise<void>;
   stop(): void;
-  retry(): Promise<void>;
 }
 
 const SpeechPlaybackContext = createContext<SpeechPlaybackContextValue | null>(null);
@@ -28,105 +26,115 @@ const SpeechPlaybackContext = createContext<SpeechPlaybackContextValue | null>(n
 export function SpeechPlaybackProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<SpeechPlaybackState>({ status: 'idle' });
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const requestRef = useRef<SpeechRequest | null>(null);
   const generationRef = useRef(0);
+  const timerRef = useRef<number | undefined>(undefined);
 
-  const stop = useCallback(() => {
-    generationRef.current += 1;
+  const release = useCallback(() => {
+    generationRef.current++;
+    window.clearTimeout(timerRef.current);
     const audio = audioRef.current;
-    if (audio) {
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.replaceChildren();
-      audio.load();
-    }
     audioRef.current = null;
-    setState({ status: 'idle' });
+    if (!audio) return;
+    audio.onended = audio.onerror = null;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
   }, []);
 
-  const speakMessage = useCallback(async (messageId: string, markdown: string) => {
-    const text = finalAnswerToSpeechText(markdown);
-    if (!text) return;
-    generationRef.current += 1;
+  const stop = useCallback(() => {
+    release();
+    setState({ status: 'idle' });
+  }, [release]);
+
+  const fail = useCallback((messageId: string, code: SpeechPlaybackErrorCode) => {
+    release();
+    setState({ status: 'error', messageId, code, error: mediaErrorMessage(code) });
+  }, [release]);
+
+  const play = useCallback(async (messageId: string, audio: HTMLAudioElement) => {
     const generation = generationRef.current;
-    const previous = audioRef.current;
-    if (previous) {
-      previous.pause();
-      previous.replaceChildren();
-    }
-    requestRef.current = { messageId, text: markdown };
+    const current = () => generationRef.current === generation && audioRef.current === audio;
+    // A WebView can leave play() pending or stop decoding after it resolves.
+    // Watch actual progress, never the total duration of the reply.
+    let position = audio.currentTime;
+    const watch = () => {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        if (!current()) return;
+        if (audio.currentTime > position) { position = audio.currentTime; watch(); return; }
+        fail(messageId, classifyMediaError(audio.error?.code));
+      }, 15_000);
+    };
+    audio.onended = () => { if (current()) stop(); };
+    audio.onerror = () => { if (current()) fail(messageId, classifyMediaError(audio.error?.code)); };
+    watch();
     setState({ status: 'synthesizing', messageId });
     try {
+      await audio.play();
+      if (current()) setState({ status: 'playing', messageId });
+    } catch (error) {
+      if (!current()) return;
+      if (error instanceof DOMException && error.name === 'NotAllowedError') {
+        // Retry the prepared file inside the next user gesture without
+        // making a second provider request.
+        window.clearTimeout(timerRef.current);
+        setState({ status: 'paused', messageId });
+      } else fail(messageId, classifyMediaError(audio.error?.code));
+    }
+  }, [fail, stop]);
+
+  const speakMessage = useCallback(async (messageId: string, markdown: string) => {
+    release();
+    const generation = generationRef.current;
+    setState({ status: 'synthesizing', messageId });
+    // Match the longest synthesis adapter timeout, allowing IPC cleanup.
+    timerRef.current = window.setTimeout(() => {
+      if (generation === generationRef.current) fail(messageId, 'provider');
+    }, 310_000);
+    try {
+      const text = finalAnswerToSpeechText(markdown);
+      if (!text) { fail(messageId, 'playback'); return; }
       const result = await requestSpeechPlayback(text, {
         loadConfig: async () => (await api.getAppConfig(true)).textToSpeech,
         synthesize: api.synthesizeSpeechPreview,
         isCurrent: () => generation === generationRef.current,
       });
       if (result.kind === 'cancelled' || generation !== generationRef.current) return;
+      window.clearTimeout(timerRef.current);
       if (result.kind === 'input_limit') {
         setState({ status: 'error', messageId, code: 'input_limit', error: mediaErrorMessage('input_limit'), inputLimit: result });
         return;
       }
       const { preview } = result;
-      if (generation !== generationRef.current) return;
       const audio = document.createElement('audio');
-      const support = audio.canPlayType(preview.mediaType);
-      if (!playableMediaType(preview.mediaType, support)) {
-        throw playbackError('unsupported_format');
+      if (!playableMediaType(preview.mediaType, audio.canPlayType(preview.mediaType))) {
+        fail(messageId, 'unsupported_format');
+        return;
       }
-      const source = document.createElement('source');
-      source.src = convertFileSrc(preview.path);
-      source.type = preview.mediaType;
-      audio.appendChild(source);
-      audio.preload = 'auto';
       audioRef.current = audio;
-      await waitForCanPlay(audio);
-      if (generation !== generationRef.current) return;
-      audio.onended = () => {
-        if (generation === generationRef.current) setState({ status: 'idle' });
-      };
-      await audio.play().catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === 'NotAllowedError') throw playbackError('autoplay_blocked');
-        throw error;
-      });
-      setState({ status: 'playing', messageId });
-    } catch (error) {
-      if (generation !== generationRef.current) return;
-      const code = errorCode(error);
-      setState({ status: 'error', messageId, code, error: mediaErrorMessage(code) });
+      audio.src = convertFileSrc(preview.path);
+      await play(messageId, audio);
+    } catch {
+      if (generation === generationRef.current) fail(messageId, 'provider');
     }
-  }, []);
+  }, [fail, play, release]);
 
   const pause = useCallback(() => {
     if (state.status !== 'playing' || !audioRef.current) return;
+    window.clearTimeout(timerRef.current);
     audioRef.current.pause();
     setState({ status: 'paused', messageId: state.messageId });
   }, [state]);
 
   const resume = useCallback(async () => {
-    if (state.status !== 'paused' || !audioRef.current) return;
-    try {
-      await audioRef.current.play();
-      setState({ status: 'playing', messageId: state.messageId });
-    } catch (error) {
-      const code = errorCode(error);
-      setState({ status: 'error', messageId: state.messageId, code, error: mediaErrorMessage(code) });
-    }
-  }, [state]);
+    if (state.status === 'paused' && audioRef.current) await play(state.messageId, audioRef.current);
+  }, [play, state]);
 
-  const retry = useCallback(async () => {
-    const request = requestRef.current;
-    if (request) await speakMessage(request.messageId, request.text);
-  }, [speakMessage]);
-
-  useEffect(() => () => {
-    generationRef.current += 1;
-    audioRef.current?.pause();
-  }, []);
+  useEffect(() => release, [release]);
 
   const value = useMemo<SpeechPlaybackContextValue>(
-    () => ({ state, speakMessage, pause, resume, stop, retry }),
-    [pause, resume, retry, speakMessage, state, stop],
+    () => ({ state, speakMessage, pause, resume, stop }),
+    [pause, resume, speakMessage, state, stop],
   );
   return <SpeechPlaybackContext.Provider value={value}>{children}</SpeechPlaybackContext.Provider>;
 }
@@ -135,31 +143,4 @@ export function useSpeechPlayback(): SpeechPlaybackContextValue {
   const value = useContext(SpeechPlaybackContext);
   if (!value) throw new Error('useSpeechPlayback must be used within SpeechPlaybackProvider');
   return value;
-}
-
-function waitForCanPlay(audio: HTMLAudioElement): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timeout = window.setTimeout(() => reject(playbackError(classifyMediaError(audio.error?.code))), 15_000);
-    const cleanup = () => {
-      window.clearTimeout(timeout);
-      audio.removeEventListener('canplay', onCanPlay);
-      audio.removeEventListener('error', onError);
-    };
-    const onCanPlay = () => { cleanup(); resolve(); };
-    const onError = () => { cleanup(); reject(playbackError(classifyMediaError(audio.error?.code))); };
-    audio.addEventListener('canplay', onCanPlay, { once: true });
-    audio.addEventListener('error', onError, { once: true });
-    audio.load();
-  });
-}
-
-function playbackError(code: SpeechPlaybackErrorCode): Error & { code: SpeechPlaybackErrorCode } {
-  return Object.assign(new Error(mediaErrorMessage(code)), { code });
-}
-function errorCode(error: unknown): SpeechPlaybackErrorCode {
-  if (error instanceof DOMException && error.name === 'NotAllowedError') return 'autoplay_blocked';
-  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
-    return error.code as SpeechPlaybackErrorCode;
-  }
-  return 'provider';
 }
