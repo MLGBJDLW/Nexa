@@ -1,20 +1,8 @@
-import type { ReactNode } from 'react';
-
-// The HTML shell, locale loader and route boundary replace one another. Keep
-// their CSS animations on one document clock, without polling or delaying boot.
-function syncPhase(node: HTMLSpanElement | null) {
-  if (!node?.getAnimations) return;
-  for (const animation of node.getAnimations({ subtree: true })) {
-    if (typeof CSSAnimation !== 'undefined' && animation instanceof CSSAnimation && animation.animationName.startsWith('nexa-loading-')) {
-      animation.startTime = 0;
-    }
-  }
-}
+import { createElement, type ReactNode } from 'react';
+import './loadingMark';
 
 export function LoadingMark({ className = '' }: { className?: string }) {
-  return <span ref={syncPhase} className={`nexa-loading-mark ${className}`} aria-hidden="true">
-    <i /><i /><i /><i />
-  </span>;
+  return createElement('nexa-loading-mark', { class: `nexa-loading-mark ${className}`, 'aria-hidden': true });
 }
 
 export function StartupSplash({ label = 'Nexa', children }: { label?: string; children?: ReactNode }) {

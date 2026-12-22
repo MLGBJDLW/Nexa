@@ -14,13 +14,13 @@
 .startup-splash__mark {
   position: relative;
   display: grid;
-  width: 88px;
-  height: 88px;
+  width: 156px;
+  height: 136px;
   place-items: center;
 }
 .startup-splash__mark .startup-splash__logo {
-  width: 72px;
-  height: 72px;
+  width: 156px;
+  height: 156px;
   color: var(--startup-accent);
 }
 .startup-splash__wordmark {
@@ -38,79 +38,24 @@
 }
 .startup-splash__tagline:empty { min-height: 18px; }
 
-/* Faces are painted once. Only opacity and transforms change during the
-   handoff, so no mask image, SVG path or layout changes between frames. */
+/* The static mark also covers first paint, reduced motion and unavailable Canvas. */
 .nexa-loading-mark {
-  position: relative;
   display: inline-grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 88px;
+  height: 88px;
   flex: none;
-  isolation: isolate;
-}
-.nexa-loading-mark > i,
-.nexa-loading-mark::before,
-.nexa-loading-mark::after {
-  content: '';
-  position: absolute;
-  inset: 0;
   pointer-events: none;
 }
-.nexa-loading-mark::before {
-  border-radius: 50%;
-  background: conic-gradient(from 25deg,
-    currentColor, transparent 4deg 36deg, color-mix(in srgb, currentColor 20%, transparent) 98deg,
-    currentColor 155deg, transparent 159deg 207deg, color-mix(in srgb, currentColor 26%, transparent) 278deg, currentColor);
-  mask: radial-gradient(closest-side, transparent 91%, black 95%, transparent 100%);
-  animation: nexa-loading-orbit 2.4s linear infinite;
-}
-.nexa-loading-mark::after {
-  background: radial-gradient(circle at 70% 6%, currentColor 3%, transparent 4.5%),
-    radial-gradient(circle at 51% 98%, currentColor 1.8%, transparent 3%),
-    radial-gradient(circle at 25% 11%, currentColor 1.1%, transparent 2%);
-  animation: nexa-loading-orbit 2.4s linear infinite;
-}
-.nexa-loading-mark > i {
-  inset: 9%;
-  background: linear-gradient(145deg, currentColor 24%, color-mix(in srgb, currentColor 68%, white) 60%, currentColor 78%);
-  mask: var(--face) center / contain no-repeat;
-  animation: nexa-loading-focus 7.2s cubic-bezier(.42, 0, .58, 1) infinite;
-}
-.nexa-loading-mark > i:first-child { --face: url('./loadingGlyph.svg'); }
-.nexa-loading-mark > i:nth-child(2) {
-  --face: url('./loadingVortex.svg');
-  animation-delay: -4.8s;
-  animation-name: nexa-loading-vortex;
-}
-.nexa-loading-mark > i:nth-child(3) {
-  --face: url('./loadingHelix.svg');
-  animation-delay: -2.4s;
-}
-.nexa-loading-mark > i:nth-child(4) {
-  --face: url('./loadingParticles.svg');
-  animation: nexa-loading-cloud 2.4s cubic-bezier(.42, 0, .58, 1) infinite;
-}
-@keyframes nexa-loading-focus {
-  0%, 100% { opacity: 1; transform: rotate(0) scale(1.04); }
-  10% { opacity: 1; transform: rotate(4deg) scale(.98); }
-  16.666667% { opacity: 0; transform: rotate(68deg) scale(.56); }
-  83.333333% { opacity: 0; transform: rotate(-68deg) scale(.56); }
-  90% { opacity: 1; transform: rotate(-4deg) scale(.98); }
-}
-@keyframes nexa-loading-vortex {
-  0%, 100% { opacity: 1; transform: rotate(0) scale(.96); }
-  10% { opacity: 1; transform: rotate(74deg) scale(.9); }
-  16.666667% { opacity: 0; transform: rotate(166deg) scale(.5); }
-  83.333333% { opacity: 0; transform: rotate(-166deg) scale(.5); }
-  90% { opacity: 1; transform: rotate(-74deg) scale(.9); }
+.nexa-loading-mark canvas { width: 100%; height: 100%; }
+.nexa-loading-mark:empty::before {
+  content: '';
+  width: 80%;
+  height: 80%;
+  background: currentColor;
+  mask: url('./loadingGlyph.svg') center / contain no-repeat;
 }
 @keyframes nexa-loading-orbit { to { transform: rotate(1turn); } }
-@keyframes nexa-loading-cloud {
-  0%, 30% { opacity: 0; transform: scale(1.6) rotate(-38deg); }
-  50% { opacity: 1; transform: scale(.97) rotate(4deg); }
-  70%, 100% { opacity: 0; transform: scale(.48) rotate(62deg); }
-}
 
 /* Preserve the icon's size, color and accessible name for compact buttons. */
 svg.animate-spin:is(.lucide-loader-circle, .lucide-loader, .lucide-loader-2) {
@@ -140,13 +85,7 @@ svg.animate-spin:is(.lucide-loader-circle, .lucide-loader, .lucide-loader-2) > *
 }
 
 @media (prefers-reduced-motion: reduce) {
-  /* Match the specificity of each face, including the hidden variants. */
-  .nexa-loading-mark > i:nth-child(n),
-  .nexa-loading-mark::before,
-  .nexa-loading-mark::after,
-  .nexa-skeleton::after { animation: none; }
-  .nexa-loading-mark > i:not(:first-child),
-  .nexa-skeleton::after { display: none; }
+  .nexa-skeleton::after { animation: none; display: none; }
   svg.animate-spin:is(.lucide-loader-circle, .lucide-loader, .lucide-loader-2) {
     animation: none;
     mask-image: url('./loadingGlyph.svg');

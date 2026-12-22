@@ -20,13 +20,14 @@
       <div class="startup-splash" data-testid="startup-splash" role="status" aria-label="Nexa" aria-busy="true">
         <div class="startup-splash__content">
           <div class="startup-splash__mark" aria-hidden="true">
-            <span class="startup-splash__logo nexa-loading-mark"><i></i><i></i><i></i><i></i></span>
+            <nexa-loading-mark class="startup-splash__logo nexa-loading-mark"></nexa-loading-mark>
           </div>
           <span class="startup-splash__wordmark">Nexa</span>
           <span class="startup-splash__tagline"></span>
         </div>
       </div>
     </div>
+    <script type="module" src="../desktop/src/components/ui/loadingMark.ts"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

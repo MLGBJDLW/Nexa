@@ -247,39 +247,15 @@ test('reveals the native window onto a branded startup surface', async ({ page }
   const mark = page.getByRole('status', { name: 'Loading...', exact: true }).locator('.startup-splash__logo');
   await expect(mark).toBeVisible();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  const phases = await mark.evaluate(element => {
-    const faces = [...element.querySelectorAll('i')];
-    const animations = faces.map(face => face.getAnimations()[0]);
-    // All samples run in one task on the same document timeline. Pausing
-    // via WAAPI would pin a test-owned animation in older Chromium builds
-    // when the reduced-motion stylesheet takes over.
-    const startTimes = animations.map(animation => animation.startTime);
-    const masks = faces.map(face => getComputedStyle(face).maskImage);
-    const frames = Array.from({ length: 73 }, (_, index) => {
-      animations.forEach(animation => { animation.currentTime = index * 100; });
-      return faces.map(face => Number(getComputedStyle(face).opacity));
-    });
-    animations.forEach((animation, index) => { animation.startTime = startTimes[index]; });
-    return { masks, frames };
-  });
-  expect(new Set(phases.masks).size).toBe(4);
-  expect(phases.masks).not.toContain('none');
-  expect(phases.frames[0]).toEqual([1, 0, 0, 0]);
-  expect(phases.frames[24]).toEqual([0, 1, 0, 0]);
-  expect(phases.frames[48]).toEqual([0, 0, 1, 0]);
-  expect(phases.frames[72]).toEqual(phases.frames[0]);
-  for (const frame of phases.frames) expect(frame.reduce((a, b) => a + b)).toBeCloseTo(1, 2);
-  for (const index of [12, 36, 60]) {
-    expect(phases.frames[index][3]).toBeCloseTo(1, 4);
-    expect(phases.frames[index - 2].filter(alpha => alpha > .2 && alpha < .8)).toHaveLength(2);
-    expect(phases.frames[index + 2].filter(alpha => alpha > .2 && alpha < .8)).toHaveLength(2);
-  }
+  const field = mark.locator('canvas');
+  await expect(field).toBeVisible();
+  const initial = await field.evaluate(canvas => (canvas as HTMLCanvasElement).toDataURL());
+  await expect.poll(() => field.evaluate(canvas => (canvas as HTMLCanvasElement).toDataURL())).not.toEqual(initial);
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect(mark.locator('i:visible')).toHaveCount(1);
-  await expect(mark.locator('i').first()).toHaveCSS('mask-image', phases.masks[0]);
-  await expect.poll(() => mark.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0);
-  expect(await mark.locator('i').evaluateAll(faces => faces.map(face => getComputedStyle(face).animationName)))
-    .toEqual(['none', 'none', 'none', 'none']);
+  await expect(field).toHaveCount(0);
+  expect(await mark.evaluate(el => getComputedStyle(el, '::before').maskImage)).not.toBe('none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect(field).toBeVisible();
   await page.evaluate(() => (
     window as unknown as { __releaseWizardState?: () => void }
   ).__releaseWizardState?.());
