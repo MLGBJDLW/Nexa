@@ -297,9 +297,8 @@ export function useLiveSession(
     void transport.subscribe(event => {
       if (active.current !== event.sessionId || event.sequence <= eventSequence.current) return;
       if (event.sequence > eventSequence.current + 1) {
-        // Continuous streams have no provider item boundary. A missing metric,
-        // caption or audio event must not mute all subsequent PCM on this stream.
-        if (!continuousPlayback.current) interruptPlayback(event.sessionId);
+        // A missing metric or caption is not evidence of a user interruption.
+        // Explicit barge-in and connection changes still flush the audio.
         void refresh(event.sessionId);
       }
       eventSequence.current = event.sequence;
@@ -413,8 +412,9 @@ export function useLiveSession(
         const context = new AudioContext();
         playbackProtocol.current = request.protocol;
         continuousPlayback.current = request.protocol === 'qwenAudioLive'
+          || (request.protocol === 'geminiLive' && request.nativeModel === 'gemini-live-duplex-1')
           || (request.protocol === 'openAiRealtime' && !!request.nativeModel?.startsWith('gpt-live-'));
-        playback.current = new LivePlayback(context, active => { if (mounted.current) setSpeaking(active); }, continuousPlayback.current);
+        playback.current = new LivePlayback(context, active => { if (mounted.current) setSpeaking(active); }, continuousPlayback.current, fail);
         outputReady = context.resume();
         // Surface a rejection below even if it arrives while the source picker is open.
         void outputReady.catch(() => {});

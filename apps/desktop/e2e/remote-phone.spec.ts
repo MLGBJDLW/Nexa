@@ -1090,6 +1090,7 @@ test('phone keeps replies and tools in order and the composer opaque with a cust
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   await selectControl(page.getByLabel('Conversation', { exact:true }), 'chat-1');
   app.emit('outputSnapshot', { blockId:'before', channel:'answer', text:'I will inspect the report.' });
+  app.emit('toolCompleted', { run: { callId:'note-1', toolName:'update_scratchpad', status:'completed', content:'Saved handoff notes' } });
   app.emit('toolStarted', { run: { callId:'read-1', toolName:'read_file', status:'running', arguments:'{"path":"report.md"}' } });
   app.emit('toolCompleted', { run: { callId:'read-1', toolName:'read_file', status:'completed', content:'The report contains 3 sections.' } });
   app.emit('outputSnapshot', { blockId:'after', channel:'answer', text:'## Review result\n\nThe three sections are consistent.\n\n'+ 'Details for the completed review.\n\n'.repeat(12) });
@@ -1366,16 +1367,11 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   )).toHaveLength(1);
   const data = Buffer.alloc(96_000).toString('base64');
   for (let i = 0; i < 25; i++) app.liveEvent({type:'outputAudio',itemId:'long-reply',contentIndex:0,data});
-  await expect(page.getByRole('status').filter({hasText:'Playback stopped partway'})).toBeVisible();
-  const overruns = () => app.counts().actions.filter(action =>
-    action.method === 'live.truncatePlayback' && action.params.playbackOverrun,
-  );
-  await expect.poll(overruns).toHaveLength(1);
-  expect(overruns()[0].params).toMatchObject({ itemId: 'long-reply', contentIndex: 0 });
-  app.liveEvent({type:'outputAudio',itemId:'next-reply',contentIndex:0,data});
   await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   const sent = app.counts().audio;
   await expect.poll(() => app.counts().audio).toBeGreaterThan(sent + 1);
+  await expect(page.getByText(/Playback stopped partway/)).toHaveCount(0);
+  expect(app.counts().actions.filter(action => action.method === 'live.truncatePlayback' && action.params.playbackOverrun)).toHaveLength(0);
   await control.getByRole('button', {name: 'End voice chat', exact: true}).click();
   await expect(control.getByText('Voice chat ended', {exact: true})).toBeVisible();
   await expectDraft(draft, 'Unsent notes');
