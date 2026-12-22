@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.22.24](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.23...nexa-monorepo-v0.22.24) (2026-12-22)
+
+### Highlights
+
+- Hear long voice replies through to the end when audio arrives in bursts. Interrupt a reply without ending the call. Hanging up still stops playback immediately.
+- Continue a text chat by voice, even after switching models. Recent questions and answers take priority over long tool traces, and supported voice models can retrieve earlier details from the same chat.
+- Cancel a read-aloud request while it is starting. If the system blocks playback, press play to use the prepared audio without requesting another synthesis.
+- Track work in the chat's progress checklist. Agents keep handoff notes separate from the visible steps and the read-only planning mode.
+- Watch the Nexa mark disperse and regroup during startup. The animation pauses when hidden and honors reduced motion.
+- Choose Gemini Live Duplex 1, Claude Opus and Sonnet 5.6 on supported routes, and new Voxtral speech models. The catalog also includes updated Bedrock profiles and external agent releases.
+
+### Features
+
+* **live:** preserve duplex replies and chat history, improve read-aloud, progress and model support ([#697](https://github.com/MLGBJDLW/Nexa/issues/697)) ([7474ca4](https://github.com/MLGBJDLW/Nexa/commit/7474ca4f2261bc500911ae53efd4ac47d8db0e13))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 7474ca4f2261bc500911ae53efd4ac47d8db0e13 -->
+
+### What's Changed
+* chore(catalog): verify December 21 routes and ACP pins by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/695
+* chore(catalog): add verified December 22 gateway routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/696
+* feat(live): preserve duplex replies and chat history, improve read-aloud, progress and model support by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/697
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.23...nexa-monorepo-v0.22.24
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.23](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.22...nexa-monorepo-v0.22.23) (2026-12-20)
 
 ### Highlights
