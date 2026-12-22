@@ -205,7 +205,9 @@ impl LiveToolBridge for DesktopLiveTools {
                 speech.ok_or("Please speak the task before delegating it to the chat agent")?;
             self.delegate(call_id, &prompt).await
         } else {
-            self.execute(call_id, name, args).await
+            self.local
+                .execute_for_speech(call_id, name, args, speech)
+                .await
         }
     }
 
