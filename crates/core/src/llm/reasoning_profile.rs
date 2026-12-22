@@ -782,6 +782,9 @@ pub fn resolve_reasoning_profile(
             ReasoningBudgetField::None,
         );
         value.default_enabled = reasoning.and_then(|caps| caps.default_enabled);
+        if let Some(parameters) = preset.and_then(|entry| entry.supported_parameters.as_ref()) {
+            value.omit_temperature_when_reasoning = !parameters.iter().any(|p| p == "temperature");
+        }
         // Account-discovered models use the controls selected from the gateway's listing.
         if reasoning.is_none() {
             value.budget_field = ReasoningBudgetField::NestedReasoning;
@@ -1368,6 +1371,8 @@ pub fn resolve_reasoning_profile(
             .and_then(|caps| caps.reasoning.as_ref())
             .and_then(|reasoning| reasoning.default_enabled);
         if let Some(parameters) = wire_parameters {
+            value.omit_temperature_when_reasoning = !parameters.iter().any(|p| p == "temperature");
+            value.omit_stop_when_reasoning = !parameters.iter().any(|p| p == "stop");
             if !parameters.iter().any(|value| value == "reasoning_effort") {
                 value.effort_field = ReasoningEffortField::None;
             }
@@ -1408,25 +1413,12 @@ pub fn resolve_reasoning_profile(
         }
         if matches!(
             model.as_str(),
-            "anthropic/claude-sonnet-5.5"
-                | "anthropic/claude-sonnet-5.6"
-                | "anthropic/claude-opus-5.6"
-                | "~anthropic/claude-sonnet-latest"
-                | "~anthropic/claude-opus-latest"
-        ) {
-            // OpenRouter owns its normalized adaptive contract. Preserve any
-            // opaque details it returns, without imposing native beta fields
-            // or manual thinking budgets on the gateway.
-            value.preserve_reasoning_history = true;
-            value.budget_field = ReasoningBudgetField::None;
-            value.omit_temperature_when_reasoning = true;
-        }
-        if matches!(
-            model.as_str(),
             "moonshotai/kimi-k3"
                 | "moonshotai/kimi-k3:tee"
                 | "~moonshotai/kimi-latest:tee"
                 | "moonshotai/kimi-k3.1-pro"
+                | "moonshotai/kimi-k3.1-pro:tee"
+                | "~moonshotai/kimi-pro-latest:tee"
         ) {
             value.preserve_reasoning_history = true;
             value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;

@@ -10096,6 +10096,14 @@ data: [DONE]
         request.reasoning_enabled = Some(false);
         assert_eq!(body(qiniu, &request)["thinking"]["type"], "disabled");
         let zenmux = "https://zenmux.ai/api/v1";
+        for model in ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6"] {
+            let chat = endpoint_reasoning_request(model);
+            for endpoint in [zenmux, "https://ai-gateway.vercel.sh/v1"] {
+                let wire = body(endpoint, &chat);
+                assert!(wire.get("temperature").is_none());
+                assert!(wire.get("thinking").is_none());
+            }
+        }
         request.model = "minimax/minimax-m4-highspeed".into();
         let highspeed = body(zenmux, &request);
         assert_eq!(highspeed["max_completion_tokens"], 2048);
@@ -10127,6 +10135,8 @@ data: [DONE]
                 "max_completion_tokens",
                 "/reasoning_effort",
             ),
+            ("anthropic/claude-opus-5.6", "max_completion_tokens", ""),
+            ("anthropic/claude-sonnet-5.6", "max_completion_tokens", ""),
             ("meta/muse-ember-1.1", "max_completion_tokens", ""),
             ("google/gemini-helium", "max_completion_tokens", ""),
         ] {

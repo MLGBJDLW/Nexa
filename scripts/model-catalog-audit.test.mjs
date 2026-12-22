@@ -26,7 +26,7 @@ import {
 } from './model-catalog-audit-lib.mjs';
 
 for (const [endpointId, id, extra, excluded, limits] of [
-  ['text:vercel-ai-gateway', 'zai/glm-5.4', {type:'language', context_window:1048576, max_tokens:262144}, {type:'reranking'}, [1048576, 262144]],
+  ['text:vercel-ai-gateway', 'zai/glm-5.4', {type:'language', context_window:1048576, max_tokens:262144, modalities:{input:['text','pdf']}}, {type:'reranking'}, [1048576, 262144]],
   ['text:qiniu-ai', 'z-ai/glm-5.4', {service_status:'available', context_length:1000000, max_tokens:128000}, {service_status:'unavailable'}, [1000000, 128000]],
   ['text:friendli', 'zai-org/GLM-5.4', {mode:'chat', context_length:1048576, max_completion_tokens:1048576}, {mode:'embedding'}, [1048576, 1048576]],
   ['text:zenmux', 'z-ai/glm-5.4', {output_modalities:['text'], context_length:1000000, max_tokens:128000, capabilities:{reasoning:true}}, {output_modalities:['image']}, [1000000, 128000]],
@@ -36,6 +36,7 @@ for (const [endpointId, id, extra, excluded, limits] of [
   ]);
   assert.deepEqual(rows.map(row => row.id), [id, 'another-chat']);
   const model = normalizeDiscoveredModel(endpointId, rows[0]);
+  if (endpointId === 'text:vercel-ai-gateway') assert.deepEqual(model.inputModalities, ['text','file']);
   if (endpointId === 'text:zenmux') assert.deepEqual(model.capabilities.reasoning, {});
   assert.deepEqual([model.limits.contextTokens, model.limits.maxOutputTokens], limits);
   const endpoint = {endpointId, models:[{id, lifecycle:'active', capabilities:{}}]};
@@ -447,6 +448,8 @@ assert.ok(orVideo.models.find(model => model.modelId === 'black-forest-labs/flux
   .operationCapabilities.some(op => op.operation === 'first_last_frame'));
 
 for (const [id, ctx, out] of [
+  ['moonshotai/kimi-k3.1-pro', 1_048_576, 943_718],
+  ['z-ai/glm-5.3', 1_048_576, 943_718],
   ['qwen/qwen3.5-27b', 262_144, 235_929],
   ['qwen/qwen3.6-27b', 262_144, 65_536],
   ['qwen/qwen3.8-27b', 262_144, 65_536],
@@ -529,11 +532,16 @@ assert.deepEqual(
     'openai/gpt-5-nano': '2027-02-09',
     'openai/gpt-4.1-mini': '2027-01-14',
     'anthropic/claude-opus-4.1': '2027-01-08',
+    'moonshotai/kimi-k2.5': '2027-01-26',
   };
   for (const [id, date] of Object.entries(openRouterDates)) {
     assert.equal(model('openrouter', id).status, 'deprecated', id);
     assert.equal(model('openrouter', id).deprecationDate, date, id);
   }
+  assert.equal(model('vercel-ai-gateway', 'subquadratic/subq-savant-1.5').maxOutputTokens, 4_194_304);
+  assert.equal(orText('subquadratic/subq-savant-1.5').maxOutputTokens, 32_768);
+  assert.equal(openRouterDecision.models.find(row => row.id === 'subquadratic/subq-snap-1.3').contextTokens, 393_216);
+  assert.equal(isChatModelId('subquadratic/subq-snap-1.3'), false);
   assert.equal(model('openai', 'gpt-5').status, 'removed');
   assert.equal(model('google', 'gemini-4-argon').replacementModelId, 'gemini-4-carbon');
   assert.equal(model('vertex', 'gemini-4-argon').status, 'active');
