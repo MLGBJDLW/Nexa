@@ -8,6 +8,7 @@
 | [Internationalization](I18N_GUIDELINES.md) | Namespace JSON, generated files, and locale review |
 | [Agent task evaluation](AGENT_TASK_EVALUATION.md) | Contract, replay, scripted and opt-in live task evidence |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
+| [Model catalog check, December 24](MODEL_CATALOG_EVIDENCE_2026_12_24.md) | Regional tool and vision routes, exact retirement dates, media, subscriptions and ACP |
 | [Model catalog check, December 22](MODEL_CATALOG_EVIDENCE_2026_12_22.md) | Claude 5.6, Bedrock profiles, gateway and decision routes, subscription and ACP coverage |
 | [Media and live models, December 22](MEDIA_MODEL_EVIDENCE_2026_12_22.md) | Speech, video, and realtime protocol coverage |
 | [Model catalog check, December 21](MODEL_CATALOG_EVIDENCE_2026_12_21.md) | Exact transcription and TEE routes, public coverage and ACP pins |

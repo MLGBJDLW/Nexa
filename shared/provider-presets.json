@@ -30827,7 +30827,7 @@
             }
           }
         },
-        "documentationRef": "https://docs.x.ai/developers/models/grok-4.7",
+        "documentationRef": "https://docs.grok.com/developers/models/grok-4.7",
         "aliases": [
           "grok-4.7-latest"
         ]
@@ -30871,7 +30871,7 @@
         "aliases": [
           "grok-4.6-latest"
         ],
-        "documentationRef": "https://docs.x.ai/developers/models/grok-4.6"
+        "documentationRef": "https://docs.grok.com/developers/models/grok-4.6"
       },
       {
         "id": "grok-4.5",
@@ -30898,7 +30898,7 @@
           "grok-build-latest"
         ],
         "lastVerifiedAt": "2026-11-29",
-        "documentationRef": "https://docs.x.ai/developers/models/grok-4.5",
+        "documentationRef": "https://docs.grok.com/developers/models/grok-4.5",
         "inputModalities": [
           "text",
           "image"
@@ -30931,7 +30931,7 @@
           "grok-4.3-latest"
         ],
         "lastVerifiedAt": "2026-11-29",
-        "documentationRef": "https://docs.x.ai/developers/models/grok-4.3",
+        "documentationRef": "https://docs.grok.com/developers/models/grok-4.3",
         "inputModalities": [
           "text",
           "image"
@@ -30959,7 +30959,7 @@
         "recommended": false,
         "lastVerifiedAt": "2026-11-22",
         "deprecationDate": "2026-11-19",
-        "documentationRef": "https://docs.x.ai/developers/release-notes#grok-build-01-end-of-life"
+        "documentationRef": "https://docs.grok.com/developers/release-notes#grok-build-01-end-of-life"
       },
       {
         "id": "grok-4.20-0309-reasoning",
@@ -30992,7 +30992,7 @@
           "grok-4.20-reasoning-gv2"
         ],
         "lastVerifiedAt": "2026-11-29",
-        "documentationRef": "https://docs.x.ai/developers/models/grok-4.20-0309-reasoning",
+        "documentationRef": "https://docs.grok.com/developers/models/grok-4.20-0309-reasoning",
         "inputModalities": [
           "text",
           "image"
@@ -31020,7 +31020,7 @@
           "grok-4.20-non-reasoning-gv2"
         ],
         "lastVerifiedAt": "2026-11-29",
-        "documentationRef": "https://docs.x.ai/developers/models/grok-4.20-0309-non-reasoning",
+        "documentationRef": "https://docs.grok.com/developers/models/grok-4.20-0309-non-reasoning",
         "inputModalities": [
           "text",
           "image"
@@ -31038,7 +31038,7 @@
         "source": "official",
         "lastVerifiedAt": "2026-09-12",
         "deprecationDate": "2026-05-15",
-        "documentationRef": "https://docs.x.ai/developers/migration/may-15-retirement",
+        "documentationRef": "https://docs.grok.com/developers/migration/may-15-retirement",
         "replacementModelId": "grok-4.3"
       },
       {
@@ -31049,7 +31049,7 @@
         "source": "official",
         "lastVerifiedAt": "2026-09-12",
         "deprecationDate": "2026-05-15",
-        "documentationRef": "https://docs.x.ai/developers/migration/may-15-retirement",
+        "documentationRef": "https://docs.grok.com/developers/migration/may-15-retirement",
         "replacementModelId": "grok-4.3"
       },
       {
@@ -31060,7 +31060,7 @@
         "source": "official",
         "lastVerifiedAt": "2026-09-12",
         "deprecationDate": "2026-05-15",
-        "documentationRef": "https://docs.x.ai/developers/migration/may-15-retirement",
+        "documentationRef": "https://docs.grok.com/developers/migration/may-15-retirement",
         "replacementModelId": "grok-4.3"
       },
       {
@@ -31071,7 +31071,7 @@
         "source": "official",
         "lastVerifiedAt": "2026-09-12",
         "deprecationDate": "2026-05-15",
-        "documentationRef": "https://docs.x.ai/developers/migration/may-15-retirement",
+        "documentationRef": "https://docs.grok.com/developers/migration/may-15-retirement",
         "replacementModelId": "grok-4.3"
       },
       {
@@ -31082,7 +31082,7 @@
         "source": "official",
         "lastVerifiedAt": "2026-09-12",
         "deprecationDate": "2026-05-15",
-        "documentationRef": "https://docs.x.ai/developers/migration/may-15-retirement",
+        "documentationRef": "https://docs.grok.com/developers/migration/may-15-retirement",
         "replacementModelId": "grok-4.3"
       },
       {
@@ -31093,7 +31093,7 @@
         "source": "official",
         "lastVerifiedAt": "2026-09-12",
         "deprecationDate": "2026-05-15",
-        "documentationRef": "https://docs.x.ai/developers/migration/may-15-retirement"
+        "documentationRef": "https://docs.grok.com/developers/migration/may-15-retirement"
       },
       {
         "id": "grok-3",
@@ -31103,7 +31103,7 @@
         "source": "official",
         "lastVerifiedAt": "2026-09-12",
         "deprecationDate": "2026-05-15",
-        "documentationRef": "https://docs.x.ai/developers/migration/may-15-retirement",
+        "documentationRef": "https://docs.grok.com/developers/migration/may-15-retirement",
         "replacementModelId": "grok-4.3"
       },
       {
@@ -31148,7 +31148,7 @@
             }
           }
         },
-        "documentationRef": "https://docs.x.ai/developers/models/grok-4.20-multi-agent-0309"
+        "documentationRef": "https://docs.grok.com/developers/models/grok-4.20-multi-agent-0309"
       }
     ]
   },
@@ -32256,10 +32256,10 @@
             }
           }
         },
-        "documentationRef": "https://docs.mistral.ai/resources/release-notes/2026-12-22-deepseek-v4-1-flash-1214-release",
+        "documentationRef": "https://docs.mistral.ai/resources/release-notes/2026-12-22-deepseek-v4-1-flash-1214-release.md",
         "replacementModelId": "deepseek-v4-1-flash-1214"
       },
-      {"id":"deepseek-v4-1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-22","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}},"documentationRef":"https://docs.mistral.ai/resources/release-notes/2026-12-22-deepseek-v4-1-flash-1214-release"},
+      {"id":"deepseek-v4-1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-22","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}},"documentationRef":"https://docs.mistral.ai/resources/release-notes/2026-12-22-deepseek-v4-1-flash-1214-release.md"},
       {
         "id": "mistral-medium-3-5",
         "name": "Mistral Medium 3.5",
@@ -42142,7 +42142,7 @@
         "productReadiness": "product_ready",
         "recommended": true,
         "lastVerifiedAt": "2026-12-05",
-        "documentationRef": "https://friendli.ai/models/zai-org/GLM-5.4",
+        "documentationRef": "https://api.friendli.ai/serverless/v1/models",
         "contextTokens": 1048576,
         "maxOutputTokens": 1048576,
         "inputModalities": [
