@@ -14,6 +14,14 @@ export function isSteeringMessage(message: ConversationMessage): boolean {
     && (message.id.startsWith('temp-steer-') || artifactKind(message) === 'steering');
 }
 
+// Matches the durable timeline's ROOT_PREDICATE. A continuation shares its
+// original turn and cannot be the start of a replacement transcript.
+export function isTurnPrompt(message: ConversationMessage): boolean {
+  if (message.role !== 'user' || isSteeringMessage(message)) return false;
+  const kind = artifactKind(message);
+  return kind !== 'questionResponse' && kind !== 'checkpointContinuation' && kind !== 'replayableRuntimeContext';
+}
+
 export function isOptimisticSteeringMessage(message: ConversationMessage): boolean {
   return message.id.startsWith('temp-steer-') && isSteeringMessage(message);
 }

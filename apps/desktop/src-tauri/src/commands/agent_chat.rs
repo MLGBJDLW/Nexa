@@ -771,7 +771,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         Ok(launch_record) => launch_record,
         Err(error) => {
             if let Some(previous) = resumed_turn.take() {
-                agent_state.sessions.register(previous).await;
+                agent_state.sessions.restore_if_vacant(previous).await;
             }
             return Err(error.to_string());
         }
@@ -792,7 +792,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         Ok(task) => task,
         Err(error) => {
             if let Some(previous) = resumed_turn.take() {
-                agent_state.sessions.register(previous).await;
+                agent_state.sessions.restore_if_vacant(previous).await;
             }
             return Err(error.to_string());
         }
@@ -811,7 +811,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             Ok(run) => run.map(|run| run.id),
             Err(error) => {
                 if let Some(previous) = resumed_turn.take() {
-                    agent_state.sessions.register(previous).await;
+                    agent_state.sessions.restore_if_vacant(previous).await;
                 }
                 return Err(error.to_string());
             }
@@ -875,7 +875,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             }
         }
         if let Some(previous) = resumed_turn.take() {
-            agent_state.sessions.register(previous).await;
+            agent_state.sessions.restore_if_vacant(previous).await;
         }
         return Ok(desktop_agent_chat_launch(
             &launch_record,
@@ -888,7 +888,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         continuation_is_already_running,
     ) {
         if let Some(previous) = resumed_turn.take() {
-            agent_state.sessions.register(previous).await;
+            agent_state.sessions.restore_if_vacant(previous).await;
         }
         return Ok(desktop_agent_chat_launch(
             &launch_record,
@@ -917,7 +917,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     previous.task.abort();
                     let _ = previous.task.await;
                 } else {
-                    agent_state.sessions.register(previous).await;
+                    agent_state.sessions.restore_if_vacant(previous).await;
                 }
             }
             emit_agent_task_run_update(
@@ -951,7 +951,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     }
     if stream_event_seq.is_closed_for_submission() {
         if let Some(previous) = resumed_turn.take() {
-            agent_state.sessions.register(previous).await;
+            agent_state.sessions.restore_if_vacant(previous).await;
         }
         return Err(format!(
             "Agent task run {} is already terminal and cannot resume.",

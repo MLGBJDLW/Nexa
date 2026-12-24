@@ -7,6 +7,7 @@ use nexa_core::agent_run::{AgentRunEvent, AgentRunPhase};
 use nexa_core::conversation::{AgentTaskRun, ConversationMessage, CreateConversationInput};
 use nexa_core::db::Database;
 use nexa_core::db_executor::DatabaseExecutor;
+use nexa_core::error::CoreError;
 use nexa_core::interaction::{
     CreateInteractionRequest, InteractionKind, InteractionQuestion, InteractionQuestionKind,
     SubmitInteractionResponse,
@@ -257,6 +258,88 @@ async fn pause_checkpoint_event_and_projections_commit_as_one_boundary() {
         ))
         .expect("new producer can submit after resume");
     assert_eq!(outbox.flush().await.expect("resume committed"), 2);
+}
+
+#[tokio::test]
+async fn retry_after_user_pause_replaces_the_checkpoint_instead_of_resuming() {
+    let database = Database::open_memory().expect("in-memory database");
+    let (conversation_id, turn_id, run_id) = create_started_run(&database);
+    let executor = DatabaseExecutor::new(database.clone(), 8).expect("database executor");
+    let delivery = Arc::new(CaptureDelivery::new(database.clone()));
+    let outboxes = AgentRunEventOutboxes::new(executor, delivery);
+    let outbox = outboxes.open(&conversation_id, &run_id).await.unwrap();
+    let message = database.get_messages(&conversation_id).unwrap().remove(0);
+    let retry = |key| {
+        database.retry_agent_turn_and_run(
+            &message,
+            &message.id,
+            &message.content,
+            Some("test"),
+            Some("test-model"),
+            key,
+        )
+    };
+    assert!(matches!(
+        retry("still-running"),
+        Err(CoreError::Conflict(_))
+    ));
+    let first = outbox
+        .pause_with_checkpoint(&turn_id, "user_stop")
+        .await
+        .unwrap();
+    let resume = |id: &str, prompt: &str| {
+        database.resume_agent_turn_from_checkpoint(
+            &ConversationMessage {
+                id: format!("resume-{id}"),
+                content: prompt.to_owned(),
+                ..message.clone()
+            },
+            None,
+            None,
+            &format!("task-resume:{id}"),
+            id,
+        )
+    };
+    let resumed = resume(&first.id, &first.resume_prompt).unwrap();
+    assert_eq!(resumed.run_id, run_id);
+    assert!(matches!(retry("resume-won"), Err(CoreError::Conflict(_))));
+    outbox.resume_submissions().unwrap();
+    let checkpoint = outbox
+        .pause_with_checkpoint(
+            &turn_id,
+            "user_stop_requires_action_reconciliation:external_agent_interrupted",
+        )
+        .await
+        .unwrap();
+    let child = database
+        .create_agent_subtask_run(&run_id, "worker", "review", None, None)
+        .unwrap();
+    assert!(matches!(
+        retry("child-running"),
+        Err(CoreError::Conflict(_))
+    ));
+    database
+        .finish_agent_subtask_run(&child.id, "cancelled", None, None)
+        .unwrap();
+
+    let fresh = retry("retry-paused").expect("retry after user pause must create a fresh run");
+    assert_ne!(fresh.run_id, run_id);
+    assert_ne!(fresh.turn_id, turn_id);
+    assert_eq!(fresh.user_message_id, message.id);
+    assert_eq!(retry("retry-paused").unwrap().run_id, fresh.run_id);
+    assert!(matches!(retry("double-click"), Err(CoreError::Conflict(_))));
+    assert!(matches!(
+        resume(&checkpoint.id, &checkpoint.resume_prompt),
+        Err(CoreError::NotFound(_))
+    ));
+    assert!(database
+        .list_task_resume_checkpoints(&run_id)
+        .unwrap()
+        .is_empty());
+    assert!(database.list_agent_run_events(&run_id).unwrap().is_empty());
+    let messages = database.get_messages(&conversation_id).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, message.id);
 }
 
 #[tokio::test]

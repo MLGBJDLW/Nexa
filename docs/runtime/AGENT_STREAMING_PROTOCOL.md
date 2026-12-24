@@ -300,7 +300,11 @@ it must not remain queued without an executor or block a later reply retry.
 Reply retries and edits of persisted user messages use the same durable suffix
 replacement transaction. Both preserve the original user-message ID, replace
 the selected message content in place, and remove later turns before launching
-the replacement executor.
+the replacement executor. Retry also accepts a fenced pause when the task and
+turn both report `paused`. It drops that run's checkpoints and partial answer
+in the same transaction that queues a fresh run. Resume requeues the original
+run. Whichever commits first excludes the other. Live workers, pending file
+writes, unresolved questions and paused scheduled tasks still block replacement.
 Creating a resumable pause is also one outbox-owned transaction: its checkpoint
 row, paused Run Event, task projection, and turn projection commit together
 before the checkpoint is returned or delivered.

@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { listen } from '@tauri-apps/api/event';
 import { connectEventSubscriptions } from './eventSubscriptions';
 import * as api from './api';
-import { isOptimisticSteeringMessage, isSteeringMessage } from './chatMessageGuards';
+import { isOptimisticSteeringMessage, isTurnPrompt } from './chatMessageGuards';
 import { hasPersistedResultAfterLatestUserMessage } from './streaming/chatVisibility';
 import { durableRunReconciler } from './streaming/runReconciliationRuntime';
 import { turnTimingFromTaskRun } from './streaming/durableReplay';
@@ -1308,38 +1308,18 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     if (!activeId || !agentConfig || activeIdRef.current !== activeId || streamStore.getStream(activeId)?.isStreaming) return;
 
     const messageIndexById = new Map(messages.map((message, index) => [message.id, index]));
-    const explicitUserIdx = messageId
-      ? messages.findIndex((message) => message.id === messageId && message.role === 'user')
-      : -1;
-    const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
-    const turnUserIdx =
-      !messageId && lastTurn
-        ? (messageIndexById.get(lastTurn.userMessageId) ?? -1)
-        : -1;
-    const fallbackUserIdx = !messageId
-      ? (() => {
-          const lastAssistantIdx = messages.map((message) => message.role).lastIndexOf('assistant');
-          const searchUntil = lastAssistantIdx >= 0 ? lastAssistantIdx : messages.length;
-          for (let idx = searchUntil - 1; idx >= 0; idx -= 1) {
-            if (messages[idx].role === 'user' && !isSteeringMessage(messages[idx])) {
-              return idx;
-            }
-          }
-          return -1;
-        })()
-      : -1;
-    const targetUserIdx = explicitUserIdx >= 0
-      ? explicitUserIdx
-      : turnUserIdx >= 0
-        ? turnUserIdx
-        : fallbackUserIdx;
+    let targetUserIdx = messageId ? (messageIndexById.get(messageId) ?? -1) : messages.length - 1;
+    // A pause can arrive before the first assistant message is persisted.
+    // In that case an older answer must never become the retry anchor.
+    while (!messageId && targetUserIdx >= 0 && !isTurnPrompt(messages[targetUserIdx])) targetUserIdx--;
     if (targetUserIdx < 0) return;
 
     const targetMessage = messages[targetUserIdx];
-    if (!targetMessage || targetMessage.conversationId !== activeId || targetMessage.role !== 'user' || isSteeringMessage(targetMessage)) return;
+    if (!targetMessage || targetMessage.conversationId !== activeId || !isTurnPrompt(targetMessage)) return;
 
     const last = lastUserMessageRef.current;
     const fallbackRetry = last && last.conversationId === activeId && last.agentConfigId === agentConfig.id
+      && !last.options?.resumeCheckpointId && !last.options?.interactionContinuation
       && (last.messageId === targetMessage.id || (last.turnId && turns.some(turn =>
         turn.id === last.turnId && turn.conversationId === activeId && turn.userMessageId === targetMessage.id)))
       ? last : null;
@@ -1378,8 +1358,6 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       ...options,
       visionTurnOverride: visionTurnOverride ?? options?.visionTurnOverride,
     };
-    delete retryOptions.resumeCheckpointId;
-    delete retryOptions.interactionContinuation;
 
     const retriedMessage: ConversationMessage = {
       ...targetMessage,
@@ -1391,7 +1369,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     const turnsBeforeRetry = turns;
     timeline.invalidate(activeId);
 
-    // Keep the original user identity and replace only the completed suffix.
+    // Keep the original user identity and replace the completed or paused suffix.
     // The backend applies the same operation atomically before launching.
     setMessagesForConversation(activeId, (prev) => [
       ...prev.slice(0, targetUserIdx),
@@ -1452,7 +1430,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     if (msgIndex < 0) return;
 
     const targetMessage = messages[msgIndex];
-    if (!targetMessage || targetMessage.conversationId !== activeId || targetMessage.role !== 'user' || isSteeringMessage(targetMessage)) return;
+    if (!targetMessage || targetMessage.conversationId !== activeId || !isTurnPrompt(targetMessage)) return;
 
     const attachments = targetMessage.imageAttachments ?? undefined;
     const editOptions: ChatSendOptions = {

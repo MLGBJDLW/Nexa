@@ -925,6 +925,21 @@ test('generates the initial empty chat title once and keeps it stable on later t
   await expect(page.getByText('Focused edge case analysis', { exact: true })).toBeVisible();
 });
 
+test('retry of a paused answer uses the original prompt without resuming the checkpoint', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('e2e-paused-hydration', '1'));
+  await page.goto('/chat/conv-steering');
+  await expect(page.getByText('Partial durable answer before pause')).toBeVisible();
+  await expect(page.getByTestId('chat-send')).toHaveAccessibleName('Resume task');
+  await page.getByRole('button', { name: 'Retry', exact: true }).first().click();
+  await expect.poll(() => page.evaluate(() => (window as any).__STEERING_E2E__)).toMatchObject({
+    resumeRequests: [],
+    chatMessages: ['Continue this task after a durable pause'],
+    retryFromMessageIds: ['m-paused-user'],
+  });
+  await expect(page.getByText('Partial durable answer before pause')).toHaveCount(0);
+  await expect(page.getByTestId('chat-stop')).toBeEnabled();
+});
+
 test('reload preserves partial output and resumes with the send button without a typed continuation', async ({ page }, testInfo) => {
   await page.addInitScript(() => {
     localStorage.setItem('e2e-paused-hydration', '1');

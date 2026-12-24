@@ -2421,7 +2421,7 @@ impl Database {
         )
     }
 
-    /// Replace one completed conversation suffix while preserving its original
+    /// Replace a settled conversation suffix while preserving its original
     /// user message identity. Reply retry and edit/resend use this path so the
     /// durable transcript contains one user bubble.
     #[allow(clippy::too_many_arguments)]
@@ -2464,9 +2464,9 @@ impl Database {
                 "Agent retry requires a user message anchor".to_string(),
             ));
         }
-        if message.role != Role::User || message.conversation_id.trim().is_empty() {
+        if !message.starts_turn() || message.conversation_id.trim().is_empty() {
             return Err(CoreError::InvalidInput(
-                "Agent retry payload must be a conversation-scoped user message".to_string(),
+                "Agent retry requires a conversation-scoped user prompt".to_string(),
             ));
         }
 
@@ -2543,42 +2543,46 @@ impl Database {
         }
 
         ensure_conversation_writable(&tx, &message.conversation_id)?;
-        let (anchor_role, anchor_sort_order): (String, i64) = tx
+        let anchor_sort_order: i64 = tx
             .query_row(
-                "SELECT role, sort_order
-                 FROM messages
-                 WHERE id = ?1 AND conversation_id = ?2",
+                &format!(
+                    "SELECT sort_order FROM messages
+                     WHERE id = ?1 AND conversation_id = ?2 AND {ROOT_PREDICATE}"
+                ),
                 rusqlite::params![retry_from_user_message_id, &message.conversation_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .optional()?
             .ok_or_else(|| {
                 CoreError::NotFound(format!("Retry user message {retry_from_user_message_id}"))
             })?;
-        if anchor_role != "user" {
-            return Err(CoreError::InvalidInput(
-                "Agent retry anchor must identify a user message".to_string(),
-            ));
-        }
 
-        let active_suffix_runs: i64 = tx.query_row(
-            "SELECT COUNT(*)
+        // Stop fences the producer and commits both paused projections together.
+        // Resume claims that same run by re-queuing it. Under this immediate
+        // transaction exactly one can win: Retry removes the old checkpoints
+        // with the run, or observes the queued executor and leaves it intact.
+        let active_suffix: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1
              FROM agent_task_runs r
              JOIN conversation_turns t ON t.id = r.turn_id
              JOIN messages m ON m.id = t.user_message_id
              WHERE r.conversation_id = ?1
                AND m.sort_order >= ?2
-               AND (r.status IN (
-                   'queued', 'running', 'cancelling', 'waiting_approval',
-                   'awaiting_user_input', 'paused'
+               AND (r.status NOT IN ('completed', 'failed', 'timed_out', 'cancelled', 'paused')
+               OR (r.status = 'paused' AND (t.status <> 'paused' OR EXISTS (
+                   SELECT 1 FROM workflow_automation_runs WHERE task_run_id = r.id
+               )))
+               OR EXISTS (
+                   SELECT 1 FROM agent_subtask_runs s WHERE s.parent_run_id = r.id
+                     AND s.status IN ('queued', 'running', 'cancelling')
                ) OR EXISTS (
                    SELECT 1 FROM turn_file_change_events e
                    WHERE e.conversation_id=r.conversation_id AND e.turn_id=r.turn_id AND e.pending=1
-               ))",
+               )))",
             rusqlite::params![&message.conversation_id, anchor_sort_order],
             |row| row.get(0),
         )?;
-        if active_suffix_runs > 0 {
+        if active_suffix {
             return Err(CoreError::Conflict(
                 "Cannot retry while the selected conversation suffix is still active".to_string(),
             ));
