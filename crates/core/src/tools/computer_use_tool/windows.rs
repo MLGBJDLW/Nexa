@@ -4445,6 +4445,9 @@ mod native_input_tests {
             }
         }
         let script = r#"
+$ErrorActionPreference = 'Stop'
+$fixtureOwner = [System.Diagnostics.Process]::GetProcessById([int]$env:NEXA_POINTER_FIXTURE_OWNER)
+if ($fixtureOwner.StartTime.ToFileTimeUtc() -ne [long]$env:NEXA_POINTER_FIXTURE_STARTED) { exit 2 }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type 'using System.Runtime.InteropServices; public static class NativeDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'
@@ -4478,16 +4481,28 @@ $form.Add_Shown({
     $form.Activate()
     $form.Text = 'Nexa hover-click fixture'
 })
+# A native crash cannot run the test's Drop impl. Close only this form
+# when the exact process which created it has exited, even on PID reuse.
+$ownerCheck = [System.Windows.Forms.Timer]::new()
+$ownerCheck.Interval = 500
+$ownerCheck.Add_Tick({ if ($fixtureOwner.HasExited) { $ownerCheck.Stop(); $form.Close() } })
+$ownerCheck.Start()
 [System.Windows.Forms.Application]::Run($form)
+$ownerCheck.Dispose()
+$fixtureOwner.Dispose()
 "#;
         let evidence = tempfile::tempdir().unwrap();
         let received = evidence.path().join("button-down.txt");
+        let owner = std::process::id();
+        let (started, ..) = process_identity(owner).unwrap();
         let fixture = Fixture(
             Command::new("powershell.exe")
                 // CREATE_NO_WINDOW hides the shell; the disposable test form must
                 // remain visible for real Windows capture/input acceptance.
                 .args(["-NoProfile", "-STA", "-Command", script])
                 .env("NEXA_POINTER_FIXTURE_POINT", &received)
+                .env("NEXA_POINTER_FIXTURE_OWNER", owner.to_string())
+                .env("NEXA_POINTER_FIXTURE_STARTED", started.to_string())
                 .creation_flags(0x08000000)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -4611,7 +4626,7 @@ $form.Add_Shown({
             if let Some(worker) = clear {
                 assert!(worker.join().unwrap());
             }
-            assert!(!guided.is_error, "{}", guided.content);
+            assert!(!guided.is_error, "{style} guide: {}", guided.content);
             let receipt = guided.output_channels().data.unwrap();
             assert_eq!(
                 receipt["effect"],
