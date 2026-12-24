@@ -957,12 +957,16 @@ impl Decoder {
                         }
                         self.turn += 1;
                         self.generating = false;
-                        self.interrupted = false;
-                        if content.get("interactionStatus").and_then(Value::as_str)
-                            != Some("IN_PROGRESS")
+                        // A superseded turn can end while the provider is
+                        // already processing its replacement. Do not suppress
+                        // that new answer waiting for the whole session to idle.
+                        if self.interrupted
+                            || content.get("interactionStatus").and_then(Value::as_str)
+                                != Some("IN_PROGRESS")
                         {
                             events.push(NativeEvent::TurnComplete);
                         }
+                        self.interrupted = false;
                     }
                 }
             }

@@ -141,7 +141,10 @@ fn duplex_history_is_bounded_scoped_and_never_replays_a_tool_call() {
             assert!(seed.to_string().contains("historical data only"));
         }
         if protocol == NativeLiveProtocol::GeminiLive {
-            assert_eq!(packets[0]["clientContent"]["turnComplete"], false);
+            assert_eq!(
+                packets[0]["clientContent"]["turnComplete"],
+                model.starts_with("gemini-3.8")
+            );
             assert_eq!(
                 seed["setup"]["historyConfig"]["initialHistoryInClientContent"].as_bool(),
                 model.starts_with("gemini-3.8").then_some(true)
@@ -1697,7 +1700,8 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
             assert_eq!(text, protocol::text(protocol, note));
             let call = json!({"type":"function_call","call_id":"fresh","name":"read_selection","arguments":"{}"});
             if gemini {
-                peer.send(packet(json!({"serverContent":{"interrupted":true,"turnComplete":true}}))).await.unwrap();
+                peer.send(packet(json!({"serverContent":{"interrupted":true}}))).await.unwrap();
+                peer.send(packet(json!({"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}))).await.unwrap();
                 peer.send(packet(json!({"toolCall":{"functionCalls":[{"id":"fresh","name":"read_selection","args":{}}]}}))).await.unwrap();
             } else {
                 peer.send(packet(json!({"type":"response.done","response":{"id":"old-answer","status":"completed","output":[

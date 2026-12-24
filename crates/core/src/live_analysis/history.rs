@@ -190,6 +190,12 @@ fn excerpt(privacy: &ChatPrivacyPolicy, text: &str, limit: usize) -> String {
 
 pub(super) const RECALL_TOOL: &str = "nexa_read_prior_conversation";
 
+fn gemini_initial_history(model: &str) -> bool {
+    model
+        .trim_start_matches("models/")
+        .starts_with("gemini-3.8-")
+}
+
 impl HistoryMessage {
     fn prior_turn(&self) -> (&str, String) {
         match self.role.as_str() {
@@ -244,12 +250,7 @@ impl DuplexHistory {
                     parts.push(json!({"text":"The first client turn is a JSON chat archive."}));
                 }
             }
-            NativeLiveProtocol::GeminiLive
-                if config
-                    .model
-                    .trim_start_matches("models/")
-                    .starts_with("gemini-3.8-") =>
-            {
+            NativeLiveProtocol::GeminiLive if gemini_initial_history(&config.model) => {
                 setup["setup"]["historyConfig"] = json!({"initialHistoryInClientContent":true});
             }
             // Avoid replaying archived turns as fresh Omni user requests.
@@ -294,7 +295,11 @@ impl DuplexHistory {
                     let (role, text) = entry.prior_turn();
                     json!({"role":if role == "assistant" {"model"} else {"user"}, "parts":[{"text":text}]})
                 }).collect();
-                vec![json!({"clientContent":{"turns":turns,"turnComplete":false}})]
+                // With initialHistoryInClientContent the server waits for a
+                // completed history packet before accepting realtime input.
+                // That packet alone is silent. Outside history mode a true
+                // turnComplete would ask Gemini to answer the archived chat.
+                vec![json!({"clientContent":{"turns":turns,"turnComplete":gemini_initial_history(&config.model)}})]
             }
             NativeLiveProtocol::QwenAudioLive => vec![protocol::text(config.protocol, &format!(
                 "Archived conversation for reference. Wait for my next spoken or typed request before taking any action.\n{}", json!(self.0)
