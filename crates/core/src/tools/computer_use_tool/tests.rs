@@ -2224,8 +2224,53 @@ fn windows_computer_control_helper_window() {
         lparam: LPARAM,
     ) -> LRESULT {
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetCursorPos, KillTimer, SetTimer, WM_APP, WM_TIMER,
+            GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, KillTimer,
+            PostQuitMessage, SetTimer, WM_APP, WM_DESTROY, WM_TIMER, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_POPUP,
         };
+        if message == WM_DESTROY {
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
+        if message == WM_APP + 95 {
+            // Exercise background delivery against another window owned by
+            // this disposable helper, without bringing a user's app forward.
+            let front = unsafe { GetForegroundWindow() };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+            if pid != std::process::id() {
+                return LRESULT(0);
+            }
+            let next = if front == window {
+                let mut bounds = Default::default();
+                if unsafe { GetWindowRect(window, &mut bounds) }.is_err() {
+                    return LRESULT(0);
+                }
+                let Ok(peer) = (unsafe {
+                    CreateWindowExW(
+                        WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                        windows::core::w!("STATIC"),
+                        windows::core::w!("Nexa test"),
+                        WS_POPUP | WS_VISIBLE | WS_BORDER,
+                        bounds.right - 128,
+                        bounds.bottom - 48,
+                        100,
+                        24,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                }) else {
+                    return LRESULT(0);
+                };
+                peer
+            } else {
+                window
+            };
+            let _ = unsafe { SetForegroundWindow(next) };
+            return LRESULT(next.0 as isize);
+        }
         if message == WM_COMMAND && (wparam.0 & 0xffff) == 104 {
             let title = wide(&std::env::var("NEXA_COMPUTER_USE_HELPER_TITLE").unwrap());
             create_owned_modal_smoke_window(window, &title);
@@ -2357,9 +2402,14 @@ fn windows_computer_control_helper_window() {
     );
     let edit_class = wide("EDIT");
     let initial = wide("Initial text");
+    let background = std::env::var_os("NEXA_COMPUTER_USE_HELPER_BACKGROUND").is_some();
     let window = unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
+            if background {
+                WINDOW_EX_STYLE::default()
+            } else {
+                windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST
+            },
             helper_class,
             PCWSTR(title.as_ptr()),
             WS_OVERLAPPEDWINDOW,
@@ -2453,7 +2503,6 @@ fn windows_computer_control_helper_window() {
             .expect("create isolated semantic state target");
         }
     }
-    let background = std::env::var_os("NEXA_COMPUTER_USE_HELPER_BACKGROUND").is_some();
     let _ = unsafe {
         ShowWindow(
             window,
@@ -2593,8 +2642,6 @@ fn windows_owned_modal_handoff_smoke_test() {
 #[cfg(all(target_os = "windows", feature = "desktop-control"))]
 fn owned_modal_handoff_smoke(confirm_exit: bool) {
     use std::process::{Command, Stdio};
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
-    let original_foreground = unsafe { GetForegroundWindow() };
     let directory = tempfile::tempdir().unwrap();
     let executable = directory.path().join("nexa-owned-modal-helper.exe");
     let current = std::env::current_exe().unwrap();
@@ -2834,7 +2881,6 @@ fn owned_modal_handoff_smoke(confirm_exit: bool) {
     })();
     let _ = child.kill();
     let output = child.wait_with_output().unwrap();
-    let _ = unsafe { SetForegroundWindow(original_foreground) };
     if let Err(error) = result {
         panic!(
             "{error}; helper stderr={}",
@@ -2888,16 +2934,13 @@ fn windows_control_smoke(
     let _physical_pixels =
         platform::PhysicalPixels::enter().expect("physical test input coordinates");
     use std::process::{Command, Stdio};
-    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetLastInputInfo, SendInput, INPUT, INPUT_0, INPUT_MOUSE, LASTINPUTINFO,
-        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-    };
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, GetCursorPos, GetDlgItem, GetForegroundWindow, PostMessageW, SendMessageW,
-        SetCursorPos, SetForegroundWindow, WM_CLOSE,
+        FindWindowExW, GetCursorPos, GetDlgItem, GetForegroundWindow, GetWindowThreadProcessId,
+        IsWindowVisible, PostMessageW, SendMessageW, SetCursorPos, SetForegroundWindow, WM_APP,
+        WM_CLOSE,
     };
-    let original_foreground = unsafe { GetForegroundWindow() };
     fn input_tick() -> Option<u32> {
         let mut info = LASTINPUTINFO {
             cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
@@ -2908,7 +2951,18 @@ fn windows_control_smoke(
             .then_some(info.dwTime)
     }
 
-    fn activate_isolated_window(target: &WindowSnapshot) -> Result<POINT, String> {
+    fn fixture_owns(window: HWND, pid: u32) -> bool {
+        let mut owner = 0;
+        (unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) }) != 0
+            && owner == pid
+            && unsafe { IsWindowVisible(window) }.as_bool()
+    }
+    fn activate_isolated_window(
+        target: &WindowSnapshot,
+        child_pid: u32,
+        initial: bool,
+    ) -> Result<POINT, String> {
+        let handle = HWND(target.id as usize as *mut _);
         let mut original = POINT::default();
         unsafe { GetCursorPos(&mut original) }
             .map_err(|error| format!("read original cursor position: {error}"))?;
@@ -2917,42 +2971,43 @@ fn windows_control_smoke(
             target.y.saturating_add(16),
         );
         let verify = || {
+            if target.pid != child_pid || !fixture_owns(handle, child_pid) {
+                return Err("Isolated helper changed owner or visibility".into());
+            }
             platform::ensure_point_targets_window(point, target)
                 .map_err(|error| format!("isolated fixture is occluded: {error}"))
         };
         verify()?;
+        if unsafe { GetForegroundWindow() } != handle {
+            if initial {
+                let _ = unsafe { SetForegroundWindow(handle) };
+                if unsafe { GetForegroundWindow() } != handle {
+                    let mut client = POINT::default();
+                    if !unsafe {
+                        windows::Win32::Graphics::Gdi::ClientToScreen(handle, &mut client)
+                    }
+                    .as_bool()
+                        || point.1 >= client.y
+                    {
+                        return Err("The test activation point is outside the title bar".into());
+                    }
+                    platform::activate_visible_fixture(target, child_pid, point)
+                        .map_err(|error| error.to_string())?;
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            } else if fixture_owns(unsafe { GetForegroundWindow() }, child_pid) {
+                unsafe { SendMessageW(handle, WM_APP + 95, None, None) };
+            }
+        }
+        verify()?;
+        if unsafe { GetForegroundWindow() } != handle {
+            return Err("No verified foreground fixture. Skipping input.".into());
+        }
         unsafe { SetCursorPos(point.0, point.1) }
             .map_err(|error| format!("move cursor to isolated helper: {error}"))?;
-        let inputs = [
-            INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dwFlags: MOUSEEVENTF_LEFTDOWN,
-                        ..Default::default()
-                    },
-                },
-            },
-            INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dwFlags: MOUSEEVENTF_LEFTUP,
-                        ..Default::default()
-                    },
-                },
-            },
-        ];
         verify()?;
         if platform::cursor_position().map_err(|error| error.to_string())? != point {
             return Err("Cursor left the isolated helper before activation".into());
-        }
-        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-        if sent != inputs.len() as u32 {
-            return Err(format!(
-                "Windows delivered {sent}/{} helper activation inputs",
-                inputs.len()
-            ));
         }
         std::thread::sleep(Duration::from_millis(150));
         Ok(original)
@@ -3004,7 +3059,7 @@ fn windows_control_smoke(
             if let Some(target) = platform::list_windows()
                 .map_err(|error| error.to_string())?
                 .into_iter()
-                .find(|window| window.title == helper_title)
+                .find(|window| window.pid == child.id() && window.title == helper_title)
             {
                 break target;
             }
@@ -3014,7 +3069,7 @@ fn windows_control_smoke(
             std::thread::sleep(Duration::from_millis(50));
         };
         if !background_only {
-            original_cursor = Some(activate_isolated_window(&target)?);
+            original_cursor = Some(activate_isolated_window(&target, child.id(), true)?);
         }
         {
             use base64::Engine;
@@ -3023,6 +3078,15 @@ fn windows_control_smoke(
                 .iter()
                 .find(|source| source.title == helper_title)
                 .ok_or("helper missing from native share picker")?;
+            let picked: WindowSnapshot = serde_json::from_slice(
+                &base64::engine::general_purpose::STANDARD
+                    .decode(&source.id)
+                    .map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            if !same_window_identity(&target, &picked) {
+                return Err("Native share picker returned a different helper".into());
+            }
             let jpeg = capture_user_share_window(&source.id).map_err(|error| error.to_string())?;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(jpeg)
@@ -3268,13 +3332,22 @@ fn windows_control_smoke(
                 outcome.observation_error
             ));
         }
+        let hwnd = HWND(target.id as usize as *mut _);
         if !background_only {
-            let _ = unsafe { SetForegroundWindow(original_foreground) };
+            if !fixture_owns(hwnd, child.id()) || unsafe { GetForegroundWindow() } != hwnd {
+                return Err("The input fixture lost focus before the background check".into());
+            }
+            let peer = HWND(unsafe { SendMessageW(hwnd, WM_APP + 95, None, None) }.0 as *mut _);
+            if peer == hwnd
+                || !fixture_owns(peer, child.id())
+                || unsafe { GetForegroundWindow() } != peer
+            {
+                return Err("The isolated focus peer did not activate".into());
+            }
         }
         let initial_input = input_tick();
         let mut cursor = POINT::default();
         unsafe { GetCursorPos(&mut cursor) }.map_err(|e| e.to_string())?;
-        let hwnd = windows::Win32::Foundation::HWND(target.id as usize as *mut _);
         let edit = unsafe {
             FindWindowExW(
                 Some(hwnd),
@@ -3473,7 +3546,7 @@ fn windows_control_smoke(
             return Err("background controls moved the pointer".into());
         }
         if !background_only && !verify_closure {
-            activate_isolated_window(&target)?;
+            activate_isolated_window(&target, child.id(), false)?;
             let fresh = platform::capture_window(
                 &target,
                 CaptureOptions::from_control(&args).map_err(|error| error.to_string())?,
@@ -3548,14 +3621,11 @@ fn windows_control_smoke(
                     bounds.x + (bounds.width / 2) as i32,
                     bounds.y + (bounds.height / 2) as i32,
                 );
-                let mut panel = POINT { x: 250, y: 120 };
-                if !unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut panel) }
-                    .as_bool()
-                    || platform::ensure_target_patches_fresh(
-                        &observed,
-                        &target,
-                        [source, (panel.x, panel.y)],
-                    )
+                let panel = (
+                    target.x + (target.width / 2) as i32,
+                    target.y + (target.height / 2) as i32,
+                );
+                if platform::ensure_target_patches_fresh(&observed, &target, [source, panel])
                     .is_ok()
                 {
                     return Err("a stale drag destination passed the paired frame check".into());
@@ -3606,6 +3676,7 @@ fn windows_control_smoke(
             eprintln!("Physical coordinate click verified against {}x{} screenshot and {}x{} visible bounds with {} distinct cursor positions", fresh.native_image_width, fresh.native_image_height, fresh.snapshot.width, fresh.snapshot.height, trajectory.len());
         }
         if verify_closure {
+            activate_isolated_window(&target, child.id(), false)?;
             let fresh = last.capture.as_ref().ok_or("missing pre-close capture")?;
             let observed = ObservedWindow::from_capture(fresh);
             let close: ControlArgs = serde_json::from_value(serde_json::json!({
@@ -3630,17 +3701,16 @@ fn windows_control_smoke(
         Ok((target.id, last))
     })();
 
+    if let Some(original) =
+        original_cursor.filter(|_| fixture_owns(unsafe { GetForegroundWindow() }, child.id()))
+    {
+        let _ = unsafe { SetCursorPos(original.x, original.y) };
+    }
     if let Ok((window_id, _)) = &result {
-        let _ = unsafe {
-            PostMessageW(
-                Some(windows::Win32::Foundation::HWND(
-                    *window_id as usize as *mut _,
-                )),
-                WM_CLOSE,
-                WPARAM(0),
-                LPARAM(0),
-            )
-        };
+        let handle = HWND(*window_id as usize as *mut _);
+        if fixture_owns(handle, child.id()) {
+            let _ = unsafe { PostMessageW(Some(handle), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
     }
     let exit_deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < exit_deadline {
@@ -3652,12 +3722,6 @@ fn windows_control_smoke(
     if child.try_wait().ok().flatten().is_none() {
         let _ = child.kill();
         let _ = child.wait();
-    }
-    if let Some(original) = original_cursor {
-        let _ = unsafe { SetCursorPos(original.x, original.y) };
-    }
-    if !background_only {
-        let _ = unsafe { SetForegroundWindow(original_foreground) };
     }
     let (_, outcome) = result.expect("capture-control-recapture must succeed");
     assert!(outcome.target_verified);

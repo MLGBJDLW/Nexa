@@ -2784,6 +2784,37 @@ fn send_mouse_click(
     send_balanced_inputs(motion, &pairs, tracker)
 }
 
+/// A background test runner may not be allowed to raise its child. Only the
+/// known child window itself (no overlay or child control) may receive this
+/// activation click. Use the ordinary balanced batch and input fence.
+#[cfg(test)]
+pub(super) fn activate_visible_fixture(
+    expected: &WindowSnapshot,
+    child_pid: u32,
+    point: (i32, i32),
+) -> Result<(), CoreError> {
+    if expected.pid != child_pid {
+        return Err(invalid("The fixture process changed."));
+    }
+    let tracker = ControlCommitTracker::default();
+    tracker.begin_input_watch(expected.id, expected.input_epoch, true)?;
+    let cursor = cursor_position()?;
+    let foreground = unsafe { GetForegroundWindow() };
+    let (_, current) = current_window(expected)?;
+    capture::ensure_visible(&current)?;
+    ensure_point_targets_window(point, &current)?;
+    if !same_capture_surface(&current, expected)
+        || window_at(point) != hwnd(expected.id)
+        || unsafe { GetForegroundWindow() } != foreground
+        || cursor_position()? != cursor
+    {
+        return Err(invalid(
+            "The isolated test target is covered or changed. No input sent.",
+        ));
+    }
+    send_mouse_click(MouseButton::Left, Some(point), &[], &tracker)
+}
+
 fn send_mouse_button(
     button: MouseButton,
     down: bool,
@@ -4450,8 +4481,7 @@ $form.Add_Shown({
             }
             .as_bool());
             let blank = (blank.x, blank.y);
-            ensure_point_targets_window(blank, &target).unwrap();
-            send_mouse_click(MouseButton::Left, Some(blank), &[], &setup).unwrap();
+            activate_visible_fixture(&target, fixture.0.id(), blank).unwrap();
             thread::sleep(INPUT_SETTLE);
         }
         focus_window(&target, &setup, true).unwrap();
