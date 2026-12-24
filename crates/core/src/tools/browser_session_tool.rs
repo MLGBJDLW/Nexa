@@ -1,7 +1,7 @@
 pub use super::browser_session_contract::{
-    browser_open_observation_failure, browser_session_action_schema_variants,
-    browser_session_parameters_schema, browser_target_absence_result,
-    mark_browser_open_observation,
+    browser_observation_for_model, browser_open_observation_failure,
+    browser_session_action_schema_variants, browser_session_parameters_schema,
+    browser_target_absence_result, mark_browser_open_observation,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1443,7 +1443,7 @@ fn observation_result(
 ) -> Result<ToolResult, CoreError> {
     capture.data["sessionId"] = serde_json::json!(session_id);
     let output = ToolOutput {
-        llm_content: serde_json::to_string_pretty(&capture.data)?,
+        llm_content: browser_observation_for_model(&capture.data)?,
         display_content: format!("Observed browser tab {tab_id}."),
         data: Some(capture.data.clone()),
         artifacts: Some(

@@ -51,6 +51,7 @@ pub fn classify_action_risk(
             | "observe"
             | "move"
             | "hover"
+            | "highlight"
             | "scroll"
             | "wait_for"
             | "go_back"

@@ -25,7 +25,7 @@ type RecordValue = Record<string, unknown>;
 const record = (value: unknown): RecordValue | null => value && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : null;
 const INTERACTION_ACTIONS = new Set([
   'observe', 'list_windows', 'wait_for_window', 'capture_window', 'wait_for_change', 'cursor_position',
-  'focus_window', 'move_mouse', 'click', 'double_click', 'drag', 'scroll', 'type', 'type_text', 'press', 'key', 'invoke', 'set_value',
+  'focus_window', 'move_mouse', 'highlight', 'click', 'double_click', 'drag', 'scroll', 'type', 'type_text', 'press', 'key', 'invoke', 'set_value', 'expand', 'collapse',
   'create_session', 'list_sessions', 'list_tabs', 'show_workspace', 'hide_workspace', 'open_tab', 'activate_tab',
   'navigate', 'go_back', 'go_forward', 'reload', 'select', 'set_checked', 'wait_for', 'close_tab', 'close_session', 'move', 'hover', 'upload_files',
 ]);

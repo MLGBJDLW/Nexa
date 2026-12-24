@@ -68,7 +68,7 @@
       runtime.refIds = new WeakMap();
       // A settled cursor holds no target reference and can remain parked
       // through an in-document route change. Pending gestures still expire.
-      if (!presentation?.finished) {
+      if (!presentation?.finished || presentation.guide) {
         if (presentation) cancelPresentation(presentation.id);
         lastCursorPoint = null;
       }
@@ -225,9 +225,9 @@
     }
     return elements;
   };
-  const matchingElements = (rootList = roots()) => {
+  const matchingElements = (rootList = roots(), filter = runtime.observationOptions.query) => {
     const seen = new Set();
-    const query = runtime.observationOptions.query.toLowerCase();
+    const query = filter.toLowerCase();
     return [...interactiveElements(rootList), ...dragDestinationElements(rootList)].filter((element) => {
       if (seen.has(element)) return false;
       seen.add(element);
@@ -598,11 +598,27 @@
       }
     }
   };
-  runtime.observe = (options = {}, captureCoordinates = true) => {
+  const selectionOf = (options) => {
     const query = typeof options.query === 'string' ? options.query.trim() : '';
     const offset = options.offset ?? 0;
-    const textQuery = typeof options.textQuery === 'string' && options.textQuery.length ? options.textQuery : null;
     if ([...query].length > 240 || !Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid browser observation query or offset');
+    return { query, offset };
+  };
+  // A settle probe is a witness, never a new actionable observation. In
+  // particular it must not clear refs or replace a concurrent capture's grid.
+  const probeAction = (options = {}) => {
+    const { query, offset } = selectionOf(options);
+    const rootList = roots();
+    const selected = matchingElements(rootList, query).slice(offset, offset + 300);
+    const interaction = interactionFingerprintOf(selected);
+    return {
+      url: location.href, userEpoch: runtime.userEpoch,
+      domFingerprint: domFingerprintOf(interaction, observedTextOf(rootList)),
+    };
+  };
+  runtime.observe = (options = {}, captureCoordinates = true) => {
+    const { query, offset } = selectionOf(options);
+    const textQuery = typeof options.textQuery === 'string' && options.textQuery.length ? options.textQuery : null;
     runtime.observationOptions = { query, offset, textQuery };
     runtime.refs = new Map();
     let optionBudget = 400;
@@ -674,7 +690,7 @@
     const verify = (element, ref, expected, label) => {
       if (!element || !expected) return;
       const current = describe(element, ref);
-      if (!current.enabled) throw new Error('Browser target is disabled');
+      if (!current.enabled && input.action !== 'highlight') throw new Error('Browser target is disabled');
       if (!current.visible && input.action !== 'upload_files') throw new Error('Browser target is not visible');
       if (current.role !== expected.role || current.name !== expected.name) {
         throw new Error('stale observation: target identity changed');
@@ -714,6 +730,9 @@
     presentation.status = 'cancelled';
     presentation.finished = false;
     clearTimeout(presentation.idleTimer);
+    clearInterval(presentation.guideCheck);
+    presentation.guideEvents?.abort();
+    presentation.guideEvents = null;
     presentation.animation?.cancel();
     presentation.animation = null;
     presentation.dragEvents?.abort();
@@ -736,6 +755,14 @@
     current.dragEvents = null;
     const cursor = current.cursor;
     if (!cursor) return true;
+    // Unlike a pointer, a guide identifies one live control. Never re-parent
+    // it onto a different route or the page behind a dismissed dialog.
+    if (current.guide) {
+      if (!cursor.isConnected || !cursor.getClientRects().length) return cancelPresentation(id);
+      clearTimeout(current.idleTimer);
+      current.idleTimer = setTimeout(() => cancelPresentation(id), 2200);
+      return true;
+    }
     // Clicking a modal can close or unmount the cursor's containing block.
     if (!cursor.isConnected || !cursor.getClientRects().length) {
       (document.fullscreenElement || document.documentElement).appendChild(trackFeedback(cursor));
@@ -952,17 +979,24 @@
   };
   runtime.previewAction = (input) => {
     const { el } = validateAction(input);
+    const guide = input.action === 'highlight';
+    if (guide && (!el || !input.showCursor || input.systemPointer || document.hidden)) {
+      throw new Error('Highlight requires an observed target in the visible tab');
+    }
     if (input.pointerAppearance) runtime.setPointerAppearance(input.pointerAppearance);
     if (presentation) cancelPresentation(presentation.id);
-    const current = presentation = { id: String(input.presentationId || ''), status: 'arrived' };
+    const current = presentation = { id: String(input.presentationId || ''), status: 'arrived', guide };
     let durationMs = 0;
-    if ((input.showCursor || input.systemPointer) && ['move','hover','click','double_click','drag','scroll','set_checked','select','type','press','upload_files'].includes(input.action)) {
+    if ((input.showCursor || input.systemPointer) && ['move','hover','highlight','click','double_click','drag','scroll','set_checked','select','type','press','upload_files'].includes(input.action)) {
       const element = el;
       const bounds = element && viewportBoundsOf(element);
       const point = input.point || (bounds?.width && bounds.height && {
         x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2,
       }) || lastCursorPoint || { x: innerWidth / 2, y: innerHeight / 2 };
       if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
+        // Always pass an explicit point. A guide must not scroll a control
+        // into view, focus it, move the user's pointer or synthesize input.
+        if (guide) pointerTargetGeometry(el, { ...input, point }, null, false);
         const cursor = document.createElement('div');
         if (input.systemPointer) cursor.dataset.nexaSystemFeedback = '';
         else cursor.dataset.nexaAgentCursor = '';
@@ -988,22 +1022,47 @@
         accent.setAttribute('stroke-linecap', 'round');
         tip.style.setProperty('pointer-events', 'none', 'important');
         accent.style.setProperty('pointer-events', 'none', 'important');
-        if (input.systemPointer) {
+        if (input.systemPointer || guide) {
           // Physical delivery owns the arrow. Show only a ring and action.
           const ring = document.createElementNS(svg.namespaceURI, 'circle');
           ring.setAttribute('cx', String(cursorHotspot.x));
           ring.setAttribute('cy', String(cursorHotspot.y));
-          ring.setAttribute('r', '14');
+          ring.setAttribute('r', guide ? '18' : '14');
           ring.setAttribute('data-nexa-accent', '');
           ring.setAttribute('stroke', pointerAppearance.accent);
           ring.style.cssText = 'fill:none;stroke-width:2;pointer-events:none!important';
+          if (guide) {
+            ring.setAttribute('data-nexa-guide', '');
+            ring.style.strokeWidth = '3';
+            ring.style.filter = 'drop-shadow(0 0 2px #fff) drop-shadow(0 0 1px #111)';
+          }
           svg.appendChild(ring);
         } else svg.append(tip, accent);
-        addActionBadge(cursor, svg, input, point);
+        if (!guide) addActionBadge(cursor, svg, input, point);
         cursor.appendChild(svg);
         current.cursor = trackFeedback(cursor);
         feedbackParent(element?.ownerDocument === document ? element : null, document).appendChild(cursor);
         const at = positionFeedback(cursor, svg, point, cursorHotspot.x, cursorHotspot.y);
+        if (guide) {
+          const events = current.guideEvents = new AbortController();
+          const retire = () => { if (presentation === current) cancelPresentation(current.id); };
+          for (const view of new Set([window, element.ownerDocument.defaultView])) {
+            for (const type of ['scroll', 'resize', 'pagehide', 'pointerdown', 'keydown', 'visibilitychange']) {
+              view?.addEventListener(type, retire, { capture: true, passive: true, signal: events.signal });
+            }
+          }
+          // Covers DOM replacement or layout shifts without a navigation.
+          // Bound even a missing host acknowledgement to this guide's life.
+          current.idleTimer = setTimeout(retire, 5000);
+          current.guideCheck = setInterval(() => {
+            if (!element.isConnected || !cursor.isConnected || document.hidden) return retire();
+            try {
+              const local = pointInOwnerDocument(element, point);
+              const hit = deepElementFromPoint(element.ownerDocument, local.x, local.y);
+              if (!hit || !composedContains(element, hit)) retire();
+            } catch { retire(); }
+          }, 100);
+        }
         if (input.action === 'drag' && element) {
           const events = current.dragEvents = new AbortController();
           const owner = element.ownerDocument.defaultView;
@@ -1026,7 +1085,10 @@
         const reduced = pointerAppearance.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
         lastCursorPoint = point;
         if (at && !input.systemPointer && !reduced && !document.hidden && cursor.animate && (dx || dy)) {
-          durationMs = Math.min(320, 140 + Math.hypot(dx, dy) * .18);
+          const distance = Math.hypot(dx, dy);
+          durationMs = input.fastFeedback
+            ? Math.min(105, 36 + distance * .055)
+            : Math.min(320, 140 + distance * .18);
           current.status = 'pending';
           current.animation = cursor.animate([
             { transform: at(from) }, { transform: at(point) },
@@ -1041,6 +1103,17 @@
       }
     }
     return { durationMs, presentationId: current.id, action: input.action };
+  };
+  const confirmHighlight = (input) => {
+    if (input.action !== 'highlight' || !presentation?.guide || presentation.id !== input.presentationId
+        || presentation.status !== 'arrived' || !presentation.cursor?.isConnected || document.hidden
+        || getComputedStyle(presentation.cursor).visibility !== 'visible') {
+      throw new Error('Browser guide is no longer visible');
+    }
+    const { el } = validateAction(input);
+    if (!el || !lastCursorPoint) throw new Error('Browser guide target is no longer available');
+    pointerTargetGeometry(el, { ...input, point: lastCursorPoint }, null, false);
+    return true;
   };
   const viewportPoint = (point) => {
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)
@@ -1063,7 +1136,7 @@
         break;
       }
     }
-    if (!enabledOf(target)) throw new Error('Browser target is disabled');
+    if (!enabledOf(target) && input.action !== 'highlight') throw new Error('Browser target is disabled');
     return target;
   };
   runtime.resolvePointerTarget = (input, coordinates) => {
@@ -1531,12 +1604,14 @@
   }, true);
   const bridge = Object.freeze({
     viewportGeometry,
+    probeAction,
     observe: (options, captureCoordinates) => runtime.observe(options, captureCoordinates),
     targetContextFingerprint: (element) => targetContextFingerprint(element),
     frameCoordinateTransform: (frame) => frameCoordinateTransform(frame),
     resolveTargetRef: (ref) => runtime.refs.get(ref) || null,
     setPointerAppearance: (appearance) => runtime.setPointerAppearance(appearance),
     previewAction: (input) => runtime.previewAction(input),
+    confirmHighlight,
     presentationStatus: (id) => runtime.presentationStatus(id),
     cancelPresentation: (id) => runtime.cancelPresentation(id),
     finishPresentation: (id) => finishPresentation(id),

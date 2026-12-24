@@ -131,15 +131,30 @@ pub(super) fn normalize_browser_coordinates(
         ("x", "y", "point", "point", "target_ref"),
         ("to_x", "to_y", "end_point", "endPoint", "end_ref"),
     ] {
-        if !body.contains_key(x) && !body.contains_key(y) {
-            continue;
-        }
         let properties = &schema["properties"];
         let field = if properties.get(point).is_some() {
             point
         } else {
             alternate
         };
+        // The common schema also accepts the pair form used by native
+        // vision models. Convert it before the WebView's object validation.
+        if let Some(Value::Array(pair)) = body.get(field) {
+            if pair.len() != 2
+                || pair
+                    .iter()
+                    .any(|value| value.as_f64().is_none_or(|n| !n.is_finite() || n < 0.))
+            {
+                return Err(format!("Supply two nonnegative numbers in {field}."));
+            }
+            if properties.get(field).is_none() {
+                return Err("Use the observed target_ref on this browser host.".into());
+            }
+            body.insert(field.to_owned(), json!({"x": pair[0], "y": pair[1]}));
+        }
+        if !body.contains_key(x) && !body.contains_key(y) {
+            continue;
+        }
         if properties.get(field).is_none() {
             return Err("This browser host accepts observed DOM targets. Observe the tab and use its target_ref for input.".into());
         }
@@ -153,7 +168,7 @@ pub(super) fn normalize_browser_coordinates(
         }
         if !matches!(
             body.get("action").and_then(Value::as_str),
-            Some("move" | "hover" | "click" | "double_click" | "drag" | "scroll")
+            Some("move" | "hover" | "highlight" | "click" | "double_click" | "drag" | "scroll")
         ) || (x == "to_x" && body["action"] != "drag")
         {
             return Err("Coordinates apply to browser pointer actions. Destination coordinates apply only to drag.".into());
@@ -164,7 +179,9 @@ pub(super) fn normalize_browser_coordinates(
                 .is_some_and(|value| value.is_finite() && value >= 0.)
         };
         if !coordinate(x) || !coordinate(y) {
-            return Err(format!("Supply both {x} and {y} as nonnegative viewport CSS pixel numbers from the current observation."));
+            return Err(format!(
+                "Supply both {x} and {y} as nonnegative coordinates from the current observation."
+            ));
         }
         let coordinates = json!({"x":body.remove(x), "y":body.remove(y)});
         body.insert(field.to_owned(), coordinates);
@@ -340,7 +357,7 @@ fn route_call_impl(
                 "type" => ("computer_control", "type_text"),
                 "press" => ("computer_control", "key"),
                 "move" => ("computer_control", "move_mouse"),
-                "focus_window" | "click" | "drag" | "scroll" | "invoke" | "expand" | "collapse" | "set_value" => ("computer_control", action.as_str()),
+                "focus_window" | "highlight" | "click" | "drag" | "scroll" | "invoke" | "expand" | "collapse" | "set_value" => ("computer_control", action.as_str()),
                 _ => return Err("Unsupported action for target.kind=window. Choose an advertised window operation.".into()),
             };
             body.insert("action".into(), Value::String(action.to_string()));
@@ -518,8 +535,8 @@ fn public_parameter_help(name: &str) -> Option<&'static str> {
         "device_id" => "Exact list_devices ID; local denotes this phone.",
         "element_id" => "Observed UIA control; prefer it to pixels, including for menu items.",
         "to_element_id" => "Observed destination UIA element for drag.",
-        "coordinate_space" => "Window point units. Default: first screenshot. Use detail_pixels in window-detail.png or desktop_pixels in its attached desktop.jpg.",
-        "point" => "Pointer position. Browser uses viewport CSS pixels; window uses coordinate_space. Choose a point or a ref.",
+        "coordinate_space" => "Browser defaults to viewport_css_pixels, window to captured_image_pixels. For either image use normalized_0_1000 or normalized_0_1. Window crops use detail_pixels, attached desktop.jpg uses desktop_pixels.",
+        "point" => "Pointer position in coordinate_space. Choose a point or a ref.",
         "x" => "Horizontal position; supply x/y together.",
         "y" => "Vertical position; supply x/y together.",
         "to_x" => "Drag endpoint; pair with to_y or use a destination ref.",
@@ -714,7 +731,7 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
     }
     let mut description = String::from("Observe and operate the explicitly selected surface. ");
     if kinds.contains("browser") {
-        description.push_str("Browser pages use target.kind=browser with session_id/tab_id and fresh DOM target_ref evidence. When point is available, use point={x,y} in observed viewport CSS pixels for pointer input and end_point={x,y} for a drag destination. Recover tabs with list_sessions/list_tabs. ");
+        description.push_str("Browser pages use target.kind=browser with session_id/tab_id and fresh DOM target_ref evidence. When available, use point={x,y} and drag end_point={x,y} in viewport CSS pixels or the chosen coordinate_space. Recover tabs with list_sessions/list_tabs. ");
     }
     if kinds.contains("desktop") {
         description.push_str("Read the visible screen across apps, popups or uncapturable windows with target.kind=desktop action=observe (or screenshot). No focus change; separate approval, read-only. ");
@@ -727,6 +744,11 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
         if actions.contains("list_windows") {
             description.push_str("Use list_windows for discovery. Observe an exact window_id with capture approval; an inventory observation_id binds its identity. ");
         }
+    }
+    if actions.contains("highlight") {
+        description.push_str(
+            "For guidance use highlight on a visible observed target to point without clicking. ",
+        );
     }
     description.push_str("Use the latest observation of the same target. Verify the requested effect. After uncertain input, observe before acting again.");
     targets.insert("kind".into(), json!({"type":"string","enum":kinds}));

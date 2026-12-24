@@ -3537,12 +3537,19 @@ mod tests {
             serde_json::json!({"x":18,"y":32})
         );
         assert_eq!(routed.arguments["observationId"], "obs");
+        let pair = r#"{"action":"drag","target":{"kind":"browser","session_id":"s","tab_id":"t"},"observation_id":"obs","point":[4.5,17],"end_point":[18,32]}"#;
+        assert_eq!(
+            normalize_tool_arguments("computer_use", pair, &public).unwrap(),
+            public_args
+        );
         let valid = r#"{"action":"click","sessionId":"s","x":4.5,"y":17}"#;
         assert_eq!(
             normalize_tool_arguments("browser_session", valid, &browser).unwrap()["point"],
             routed.arguments["point"]
         );
         for invalid in [
+            r#"{"action":"click","sessionId":"s","point":[8]}"#,
+            r#"{"action":"click","sessionId":"s","point":[12,-7]}"#,
             r#"{"action":"click","sessionId":"s","x":3}"#,
             r#"{"action":"click","sessionId":"s","point":{"x":4,"y":5},"x":4,"y":5}"#,
             r#"{"action":"click","sessionId":"s","targetRef":"e_1","x":4,"y":5}"#,
