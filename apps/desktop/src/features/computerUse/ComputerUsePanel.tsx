@@ -220,7 +220,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     const observer = new ResizeObserver(resize);
     observer.observe(field);
     return () => observer.disconnect();
-  }, [draft, collapsed, data.dictation?.partial]);
+  }, [draft, collapsed, data.dictation?.partial, data.heard]);
   useLayoutEffect(() => {
     const node = answer.current;
     if (node && follow.current) node.scrollTop = node.scrollHeight;
@@ -229,6 +229,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const micLabel = voiceId ? t(data.muted ? 'live.unmuteMic' : 'live.muteMic')
     : t(dictation?.recording ? 'voice.stopRecording' : data.continuous && !draft ? 'settings.computerUseContinuous' : 'voice.startRecording');
   const voiceStatus = data.voiceStatus ? t(`live.${data.voiceStatus}`) : undefined;
+  const replyReady = data.replyReady ?? !!data.reply;
   const setupVoice = data.voiceAvailability === 'setup';
   const loadingVoice = data.voiceAvailability === 'loading';
   const status = dictation?.recording ? t(data.handsFree ? 'settings.computerUseContinuous' : 'live.listening') : dictation?.processing ? t('live.analyzing')
@@ -236,10 +237,10 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     : data.path?.length ? t(data.path[data.path.length-1] === 'highlight' ? 'chat.computerUseGuiding' : 'chat.computerUseWaiting')
     : voiceStatus ? voiceStatus
     : data.busy || pending ? t('chat.thinking') : voiceId ? t(data.muted ? 'live.micMuted' : 'live.listening')
-    : data.reply ? t('settings.computerUseReplyReady') : 'Nexa';
+    : replyReady ? t('settings.computerUseReplyReady') : 'Nexa';
   const pose = data.approval ? 'waitingForApproval' : data.notice || error ? 'failed'
     : nativeControl || data.path?.length ? 'runningTool' : data.busy || pending ? 'thinking' : dictation || voiceId ? 'waitingForUser'
-    : data.reply ? 'succeeded' : 'idle';
+    : replyReady ? 'succeeded' : 'idle';
   const button = (name:string, icon:ReactNode, onClick:()=>void, disabled=false, tone='', help=name) => (
     <button type="button" title={help} aria-label={name} className={`cu-button ${tone}`} onClick={onClick} disabled={disabled}>{icon}</button>
   );
@@ -280,7 +281,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
           {data.sharing && <span><Monitor size={12}/> {t('live.screen')}</span>}
         </button> : <>
           <textarea ref={editor} aria-label={t('live.typeMessage')} rows={1} value={draft} dir="auto"
-            placeholder={dictation?.partial || (voiceId && !data.canSend ? t('live.textUnavailable') : t('settings.computerUseTap'))}
+            placeholder={dictation?.partial || data.heard || (voiceId && !data.canSend ? t('live.textUnavailable') : t('settings.computerUseTap'))}
             onChange={event => {
               if (submission.current) submission.current.recordingId = undefined;
               const recordingId = recording.current?.id ?? dictation?.id;
@@ -337,6 +338,8 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
             {button(t('common.close'),<X size={16}/>,()=>act({kind:'close'}),active)}
           </div>
           {data.fast && <p className="cu-cost">{cost}</p>}
+          {data.busy && !voiceId && data.runTokens != null && Number.isSafeInteger(data.runTokens) && data.runTokens > 0 &&
+            <p className="cu-usage" data-testid="computer-use-usage">{t('chat.contextUsageLive')} · {data.runTokens.toLocaleString()} {t('chat.tokensLabel')}</p>}
           <div className="cu-menu-actions">
             {!voiceId && <button type="button" disabled={active || !!screenshotId || (!setupVoice && data.voiceAvailability !== 'ready')}
               aria-busy={loadingVoice}

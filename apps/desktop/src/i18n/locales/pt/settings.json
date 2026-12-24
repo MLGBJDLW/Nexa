@@ -1,6 +1,6 @@
 {
   "computerUseContinuous": "Ditado sem as mãos",
-  "computerUseContinuousHint": "O microfone volta a ligar após cada mensagem aceita. Pare, digite ou minimize a barra para encerrar. Ditado e chat podem consumir sua cota rapidamente.",
+  "computerUseContinuousHint": "O microfone volta a ligar após cada mensagem aceita. Pare, digite ou minimize a barra para encerrar. Ditado e chat podem consumir sua cota rapidamente. Diga apenas “Nexa, pare” para interromper o ditado e a tarefa atual.",
   "computerUseScreenshotHint": "Um modelo de visão pode ler a captura diretamente. Se precisar apenas do texto, use somente OCR.",
   "computerUsePhoneUpdate": "Atualize o Nexa neste computador para controlar o telefone.",
   "computerUsePet": "Mostrar meu mascote na barra",

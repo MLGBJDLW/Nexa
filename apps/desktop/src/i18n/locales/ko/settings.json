@@ -1,6 +1,6 @@
 {
   "computerUseContinuous": "연속 받아쓰기",
-  "computerUseContinuousHint": "메시지를 전송한 후 다음 요청을 위해 마이크가 다시 켜집니다. 중지하거나 글을 입력하거나 바를 최소화하면 종료됩니다. 음성 인식과 채팅은 사용량을 빠르게 소모할 수 있습니다.",
+  "computerUseContinuousHint": "메시지를 전송한 후 다음 요청을 위해 마이크가 다시 켜집니다. 중지하거나 글을 입력하거나 바를 최소화하면 종료됩니다. 음성 인식과 채팅은 사용량을 빠르게 소모할 수 있습니다. “Nexa, 멈춰”라고만 말하면 받아쓰기와 현재 작업이 중지됩니다.",
   "computerUseScreenshotHint": "이미지를 지원하는 모델은 화면을 직접 볼 수 있습니다. 텍스트만 추출하려면 OCR만 선택하세요.",
   "computerUsePhoneUpdate": "휴대폰을 제어하려면 먼저 이 컴퓨터의 Nexa를 업데이트하세요.",
   "computerUsePet": "바에 내 반려동물 표시",

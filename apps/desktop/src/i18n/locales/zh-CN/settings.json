@@ -1,6 +1,6 @@
 {
   "computerUseContinuous": "连续听写",
-  "computerUseContinuousHint": "上一句提交成功后，麦克风会重新开启，继续接收下一句。点击停止、手动打字或收起浮窗即可结束。语音识别和对话可能快速消耗额度。",
+  "computerUseContinuousHint": "上一句提交成功后，麦克风会重新开启，继续接收下一句。点击停止、手动打字或收起浮窗即可结束。语音识别和对话可能快速消耗额度。单独说“Nexa，停止”可结束听写并停止当前任务。",
   "computerUseScreenshotHint": "支持看图的模型可直接理解截图。只需提取文字时再选「仅 OCR」。",
   "computerUsePhoneUpdate": "请先更新这台电脑上的 Nexa，再启用手机控制。",
   "computerUsePet": "在浮窗中显示桌宠",

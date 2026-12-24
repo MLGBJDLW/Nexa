@@ -160,6 +160,7 @@
 .cu-state .cu-button { width: 23px; height: 23px; }
 .cu-filler { flex: 1; }
 .cu-cost { color: #ffda97; font-size: 11px; }
+.cu-usage { color: var(--cu-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .cu-notice { max-height: 66px; overflow: auto; margin: 0 19px 13px; color: #ffc1b5; font-size: 13px; user-select: text; }
 .cu-notice button { gap: 4px; margin-inline-start: 6px; color: var(--cu-accent); text-decoration: underline; }
 .cu-wave, .cu-dots { display:inline-flex; align-items:center; gap:2px; height: 16px; color: var(--cu-accent); }

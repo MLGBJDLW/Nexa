@@ -7,6 +7,7 @@ import type { UseChatSessionReturn } from '../../lib/useChatSession';
 import { useStreamTranscript } from '../../lib/useAgentStream';
 import { streamStore } from '../../lib/streamStore';
 import { useComputerVoice } from '../live/ChatDuplexControl';
+import type { LiveEntry } from '../live/liveTransport';
 import { ComputerUsePanel } from './ComputerUsePanel';
 import { PanelCapture } from './PanelCapture';
 import { readComputerPreferences, type ComputerPanelAction, type ComputerPanelData, type PanelScreenshot, type PanelSubmit } from './panel';
@@ -39,6 +40,27 @@ function latestAnswer(chat: UseChatSessionReturn) {
   }
 }
 
+function lastUtterance(entries: LiveEntry[]) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].role === 'user' || entries[i].role === 'assistant') return entries[i];
+  }
+}
+
+function excerpt(text: string) {
+  return text.length > 3500 ? `…${text.slice(-3500)}` : text;
+}
+
+// An interim transcript may only cancel. Require an explicit wake name so
+// the beginning of "stop when..." is still editable. Ordinary dictation,
+// typed text and page contents never pass through this command.
+function handsFreeStop(text: string, interim: boolean) {
+  if (text.length > 64) return false;
+  const phrase = text.normalize('NFKC').trim().toLowerCase().replace(/[.?!。…]+$/u, '').trim();
+  const addressed = /^nexa[\s,.!:、。]*(.+)$/u.exec(phrase);
+  return (!interim || !!addressed) &&
+    /^(stop|stopp|停止|停下|ストップ|멈춰|정지|стоп|detente|para|pare|arrête)$/u.test(addressed?.[1] ?? phrase);
+}
+
 /** The main window owns chat, Live, recording and screenshots. Only the
  * display excerpt and explicit user gestures cross the window boundary. */
 export function ComputerUseController({owner, route, promoted, collapsed, onCollapse, onClose, onBrowser,
@@ -55,7 +77,8 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
   const [dismissed, setDismissed] = useState('');
   const launch = useRef<{id: string; controller: AbortController} | null>(null);
   const acceptedLaunch = useRef<typeof launch.current>(null);
-  const automatic = useRef<{id: string; text: string; epoch: string} | null>(null);
+  const automatic = useRef<{id: string; text: string; epoch: string; runId?:string} | null>(null);
+  const recordingRun = useRef<string | undefined>(undefined);
   const alive = useRef(false);
   const boundRoute = useRef(route);
   const ownsRoute = boundRoute.current === route || promoted;
@@ -86,37 +109,58 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
     setHandsFree(false);
   }, []);
   useLayoutEffect(() => { disarm(); }, [epoch, micBlocked, disarm]);
+  function stopByVoice(id:string) {
+    if (continuation.current !== id || micBlocked || !ownsRoute || !alive.current) return;
+    setTranscript({id,text:'',auto:false});
+    // A recording cannot stop a replacement task, even in this same chat.
+    void act({kind:'stop', epoch, runId:recordingRun.current, dictationId:id}).catch(error => setNotice(String(error)));
+  }
   const dictation = usePanelDictation({
     enabled: !micBlocked,
     scope: epoch,
     autoFinish: preferences.autoSend,
     onFinal: (id, text, interrupted) => {
-      if (interrupted || !text.trim()) disarm();
-      const auto = !!text.trim() && preferences.autoSend && !interrupted && !shot && !micBlocked;
-      automatic.current = auto ? {id,text,epoch} : null;
+      if (!interrupted && continuation.current === id && handsFreeStop(text, false)) {
+        stopByVoice(id);
+        return;
+      }
+      const sameRun = recordingRun.current === runId;
+      if (interrupted || !text.trim() || !sameRun) disarm();
+      const auto = !!text.trim() && preferences.autoSend && !interrupted && !shot && !micBlocked && sameRun;
+      automatic.current = auto ? {id,text,epoch,runId} : null;
       setTranscript({id,text,auto});
     },
     onError: error => { if (error) disarm(); setNotice(error); },
   });
+  useLayoutEffect(() => {
+    if (handsFree && dictation.recording && dictation.id && handsFreeStop(dictation.partial, true)) {
+      stopByVoice(dictation.id);
+    }
+  }, [handsFree, dictation.recording, dictation.id, dictation.partial]);
   useLayoutEffect(() => {
     onDictationChange(dictation.active || handsFree);
     return () => onDictationChange(false);
   }, [dictation.active, handsFree, onDictationChange]);
 
   const entries = voice?.snapshot?.entries;
-  let caption = '';
-  if (voiceId && entries) {
-    for (let i = entries.length - 1; i >= 0; --i) {
-      if (entries[i].role === 'assistant' && entries[i].text.trim()) { caption = entries[i].text; break; }
-    }
-  }
+  // A user entry starts a new exchange. Updating an older assistant entry
+  // or receiving metrics while the text acknowledgement is pending cannot
+  // make that previous reply current again.
+  const [retiredCaption, setRetiredCaption] = useState<string>();
+  const spoken = voiceId && entries ? lastUtterance(entries) : undefined;
+  const captionKey = spoken && JSON.stringify([voice?.generation,voiceId,spoken.id]);
+  const caption = spoken?.role === 'assistant' && captionKey !== retiredCaption ? spoken.text : '';
   // Do not project an old answer when opening the panel while chat history
   // is loading. Only show a new response or the stream that is already active.
-  if (chat.isStreaming && !answerAfter.current) answerAfter.current = {id: saved?.id};
+  if (voice?.active) {
+    latest.current = '';
+    answerAfter.current = null;
+  } else if (chat.isStreaming && !answerAfter.current) answerAfter.current = {id: saved?.id};
   const completed = answerAfter.current && saved && saved.id !== answerAfter.current.id ? saved.content : '';
-  const text = (voiceId ? caption : (chat.isStreaming && streamText) || completed) || '';
-  if (text) latest.current = text.length > 3500 ? `…${text.slice(-3500)}` : text;
-  const reply = latest.current === dismissed ? '' : latest.current;
+  const text = (chat.isStreaming && streamText) || completed;
+  if (!voice?.active && text) latest.current = excerpt(text);
+  const replyKey = voice?.active ? captionKey : latest.current;
+  const reply = replyKey === dismissed ? '' : voice?.active ? excerpt(caption) : latest.current;
   const path = useMemo(() => chat.isStreaming ? recentGestures(chat.toolCalls) : [], [chat.isStreaming,chat.toolCalls]);
   const data: ComputerPanelData = {
     epoch, runId, fast, plan, model: (voiceId ? voice?.snapshot?.model : agent?.model) ?? '',
@@ -124,9 +168,13 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
     muted: !!voice?.muted,
     voiceAvailability: composerDictating || planUnavailable ? 'blocked' : voice?.availability ?? 'blocked',
     voiceBusy: !!voice?.busy, voiceStatus: voice?.active ? voice.status : undefined,
+    heard: !collapsed && !voice?.muted && spoken?.role === 'user' && !spoken.complete ? spoken.text.slice(-160) : undefined,
+    runTokens: !collapsed && !voice?.active && chat.isStreaming && stream?.lastUsage?.totalTokens
+      ? stream.lastUsage.totalTokens : undefined,
     voiceId, sharing: !!voice?.sharing && !!voiceId,
     frames: voice?.snapshot?.metrics.framesSubmitted ?? 0, pet:preferences.pet,
-    reply: ownsRoute ? reply : '', notice: notice || voice?.error || (planUnavailable ? t('settings.computerUsePlanUnavailable')
+    reply: ownsRoute && !collapsed ? reply : '', replyReady: ownsRoute && !!reply,
+    notice: notice || voice?.error || (planUnavailable ? t('settings.computerUsePlanUnavailable')
       : needsReview ? t('settings.computerUseReview') : chat.error ?? ''),
     response, screenshotId: voice?.active ? undefined : shot?.id, micBlocked,
     continuous: !!preferences.continuous && !shot, handsFree,
@@ -169,7 +217,7 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
       // another request, even if the window is still waiting for a receipt.
       const ticket = automatic.current;
       const dictated = action.recordingId !== undefined;
-      const staleSpeech = dictated && (micBlocked || !ticket || ticket.epoch !== epoch ||
+      const staleSpeech = dictated && (micBlocked || !ticket || ticket.epoch !== epoch || ticket.runId !== runId ||
         ticket.id !== action.recordingId || ticket.text !== action.text);
       if (!canSend || collapsed || launch.current || action.epoch !== epoch || dictation.active || staleSpeech ||
           voiceId !== action.voiceId || data.screenshotId !== action.screenshotId || !action.text.trim()) {
@@ -188,7 +236,10 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
       latest.current = '';
       setDismissed(''); setNotice(''); setTranscript(undefined);
       try {
-        if (voiceId && voice?.active) await voice.submit(action.text);
+        if (voiceId && voice?.active) {
+          setRetiredCaption(captionKey);
+          await voice.submit(action.text);
+        }
         else {
           const accepted = await submit(action.text, chat.isStreaming ? '' : preferences.instructions, shot, {signal:controller.signal});
           if (!accepted) throw new Error(t('common.retry'));
@@ -202,6 +253,7 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
         }
       } catch (error) {
         if (alive.current && !controller.signal.aborted) {
+          if (voiceId) setRetiredCaption(current => current === captionKey ? undefined : current);
           disarm();
           setResponse({ id: action.id, accepted:false });
           setNotice(error instanceof Error ? error.message : String(error));
@@ -217,7 +269,7 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
       case 'expand': onCollapse(false); break;
       case 'close': if (!chat.isStreaming && !voice?.active && !launch.current) { dictation.cancel(); onClose(); } break;
       case 'clear':
-        setDismissed(latest.current); setNotice('');
+        setDismissed(replyKey ?? ''); setNotice('');
         if (isTauri()) await invoke('dismiss_computer_use_guides_cmd', {owner, conversationId:chat.activeId}).catch(() => {});
         break;
       case 'chat': disarm(); dictation.cancel(); onCollapse(true); break;
@@ -255,6 +307,7 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
         if (!micBlocked && !dictation.active && !launch.current) {
           automatic.current = null;
           const repeat = !!action.continuous && !!data.continuous;
+          recordingRun.current = runId;
           continuation.current = repeat ? action.id : null;
           setHandsFree(repeat);
           setTranscript(undefined);

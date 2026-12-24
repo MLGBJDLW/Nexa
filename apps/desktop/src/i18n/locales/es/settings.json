@@ -1,6 +1,6 @@
 {
   "computerUseContinuous": "Dictado manos libres",
-  "computerUseContinuousHint": "El micrófono vuelve a activarse tras cada mensaje aceptado. Pulsa Detener, escribe o minimiza para terminar. El dictado y el chat pueden agotar tu cuota rápidamente.",
+  "computerUseContinuousHint": "El micrófono vuelve a activarse tras cada mensaje aceptado. Pulsa Detener, escribe o minimiza para terminar. El dictado y el chat pueden agotar tu cuota rápidamente. Di «Nexa, detente» como frase independiente para detener el dictado y la tarea actual.",
   "computerUseScreenshotHint": "Un modelo de visión puede leer la captura directamente. Elige solo OCR si solo necesitas el texto.",
   "computerUsePhoneUpdate": "Actualiza Nexa en este ordenador para controlar el teléfono.",
   "computerUsePet": "Mostrar mi mascota en la barra",

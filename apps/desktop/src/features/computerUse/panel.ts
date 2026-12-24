@@ -44,10 +44,13 @@ export interface ComputerPanelData {
   screenshotId?: string;
   voiceBusy: boolean;
   voiceStatus?: VoiceStatus;
+  heard?: string;
+  runTokens?: number;
   muted: boolean;
   sharing: boolean;
   frames: number;
   reply: string;
+  replyReady?: boolean;
   notice: string;
   response?: {id: string; accepted: boolean; listenAgain?: boolean};
   micBlocked: boolean;

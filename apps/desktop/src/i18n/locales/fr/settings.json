@@ -1,6 +1,6 @@
 {
   "computerUseContinuous": "Dictée mains libres",
-  "computerUseContinuousHint": "Le micro se réactive après chaque message accepté. Arrêtez, tapez ou réduisez la barre pour terminer. La dictée et le chat peuvent rapidement épuiser votre quota.",
+  "computerUseContinuousHint": "Le micro se réactive après chaque message accepté. Arrêtez, tapez ou réduisez la barre pour terminer. La dictée et le chat peuvent rapidement épuiser votre quota. Dites simplement « Nexa, arrête » pour arrêter la dictée et la tâche en cours.",
   "computerUseScreenshotHint": "Un modèle de vision peut lire cette capture directement. Choisissez l’OCR seul pour extraire uniquement le texte.",
   "computerUsePhoneUpdate": "Mettez à jour Nexa sur cet ordinateur pour contrôler le téléphone.",
   "computerUsePet": "Afficher mon compagnon dans la barre",
