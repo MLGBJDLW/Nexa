@@ -7,6 +7,16 @@
 
 * **computer-use:** add Fast controls and retry interrupted turns ([#700](https://github.com/MLGBJDLW/Nexa/issues/700)) ([ac968fd](https://github.com/MLGBJDLW/Nexa/commit/ac968fdb4bf7f81b4759a98c61e416a61b16d07f))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at ac968fdb4bf7f81b4759a98c61e416a61b16d07f -->
+
+### What's Changed
+* feat(computer-use): add Fast controls and retry interrupted turns by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/700
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.24...nexa-monorepo-v0.22.25
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.24](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.23...nexa-monorepo-v0.22.24) (2026-12-22)
 
 ### Highlights
