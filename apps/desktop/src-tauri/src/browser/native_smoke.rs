@@ -405,8 +405,20 @@ fn run_html_pointer_fixture(foreground: bool) {
                 } else {
                     state.verify_fixture_cursor(&session.id,tab_id,&after.viewport,center).await?;
                     let next = after.elements.iter().find(|el| el.name == "WebView action").ok_or("Missing default WebView target")?;
-                    let (_, receipt) = public_browser_fixture_call(&registry, &db, &activity, &conversation, "default-webview-click",
-                        serde_json::json!({"action":"click","target":{"kind":"browser","session_id":session.id,"tab_id":tab_id},"observation_id":after.observation_id,"x":next.bounds.x+next.bounds.width/2.,"y":next.bounds.y+next.bounds.height/2.})).await?;
+                    let fast = registry.clone().with_computer_use_mode(nexa_core::app_settings::ComputerUseMode::Fast);
+                    let (guided, guide) = public_browser_fixture_call(&fast, &db, &activity, &conversation, "guide-webview-target",
+                        serde_json::json!({"action":"highlight","target":{"kind":"browser","session_id":session.id,"tab_id":tab_id},
+                          "observation_id":after.observation_id,"coordinate_space":"normalized_0_1000",
+                          "point":[(next.bounds.x+next.bounds.width/2.)*1000./after.viewport["width"].as_f64().ok_or("No viewport width")?,
+                                   (next.bounds.y+next.bounds.height/2.)*1000./after.viewport["height"].as_f64().ok_or("No viewport height")?]})).await?;
+                    if guide.is_none_or(|r| r["pointerDelivery"] != "overlay" || r["delivery"] != "notCommitted" || r["condition"] != "matched")
+                        || state.eval_action(&session.id,tab_id,"!window.defaultWebviewClicks").await? != true {
+                        return Err("The visual guide did not return a no-input receipt".into());
+                    }
+                    state.verify_fixture_cursor(&session.id,tab_id,&after.viewport,center).await?;
+                    let next = guided.elements.iter().find(|el| el.name == "WebView action").ok_or("Guide lost its target")?;
+                    let (_, receipt) = public_browser_fixture_call(&fast, &db, &activity, &conversation, "default-webview-click",
+                        serde_json::json!({"action":"click","target":{"kind":"browser","session_id":session.id,"tab_id":tab_id},"observation_id":guided.observation_id,"x":next.bounds.x+next.bounds.width/2.,"y":next.bounds.y+next.bounds.height/2.})).await?;
                     if receipt.is_none_or(|r| r["pointerDelivery"] != "webview_input")
                         || state.eval_action(&session.id,tab_id,"window.defaultWebviewClicks===1 && window.defaultWebviewFeedback").await? != true {
                         return Err("Default WebView coordinate input did not display its tab cursor and deliver exactly one trusted click".into());

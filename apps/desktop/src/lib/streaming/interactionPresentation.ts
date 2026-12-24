@@ -110,6 +110,11 @@ export function interactionPresentation(tool: ToolInput, parentRunActive = true)
   if (failed) return tool.status === 'cancelled' ? presentations.cancelled
     : tool.status === 'declined' ? presentations.declined : presentations.error;
 
+  if (action === 'wait_for' && (tool.toolName === 'browser_session' || operation?.targetKind === 'browser')) {
+    const wait = record(tool.artifacts);
+    if (typeof wait?.conditionMatched === 'boolean') return wait.conditionMatched ? presentations.matched : presentations.pending;
+  }
+
   const activity = record(records.find(value => value.kind === 'browserActivity')?.activity);
   const activityRecord = record(activity?.record);
   if (activityRecord) {

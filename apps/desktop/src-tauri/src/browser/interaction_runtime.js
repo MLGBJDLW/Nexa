@@ -296,11 +296,14 @@
     for (let ownerWindow = element.ownerDocument.defaultView; ownerWindow && ownerWindow !== window.top;) {
       const frame = ownerWindow.frameElement;
       if (!frame) throw new Error('Browser iframe coordinate ancestry is unavailable');
-      transforms.push(frameCoordinateTransform(frame));
+      transforms.push({ ...frameCoordinateTransform(frame), frame });
       ownerWindow = frame.ownerDocument.defaultView;
     }
     let { x, y } = point;
     for (const transform of transforms.reverse()) {
+      if (deepElementFromPoint(transform.frame.ownerDocument, x, y) !== transform.frame) {
+        throw new Error('Browser frame target is covered by another element');
+      }
       x = (x - transform.x) / transform.scaleX;
       y = (y - transform.y) / transform.scaleY;
     }
@@ -1023,17 +1026,29 @@
         tip.style.setProperty('pointer-events', 'none', 'important');
         accent.style.setProperty('pointer-events', 'none', 'important');
         if (input.systemPointer || guide) {
-          // Physical delivery owns the arrow. Show only a ring and action.
-          const ring = document.createElementNS(svg.namespaceURI, 'circle');
-          ring.setAttribute('cx', String(cursorHotspot.x));
-          ring.setAttribute('cy', String(cursorHotspot.y));
-          ring.setAttribute('r', guide ? '18' : '14');
+          // Outline the whole control when possible, keeping the label legible.
+          // An explicit point or a large canvas needs a precise local marker.
+          const outline = guide && !input.point && bounds.width > 32 && bounds.width <= 480
+            && bounds.height <= 160 && bounds.x >= 4 && bounds.y >= 4
+            && bounds.x + bounds.width <= innerWidth - 4 && bounds.y + bounds.height <= innerHeight - 4;
+          const ring = document.createElementNS(svg.namespaceURI, outline ? 'rect' : 'circle');
+          if (outline) {
+            ring.setAttribute('x', String(cursorHotspot.x - bounds.width / 2 - 3));
+            ring.setAttribute('y', String(cursorHotspot.y - bounds.height / 2 - 3));
+            ring.setAttribute('width', String(bounds.width + 6));
+            ring.setAttribute('height', String(bounds.height + 6));
+            ring.setAttribute('rx', '8');
+          } else {
+            ring.setAttribute('cx', String(cursorHotspot.x));
+            ring.setAttribute('cy', String(cursorHotspot.y));
+            ring.setAttribute('r', guide ? '18' : '14');
+          }
           ring.setAttribute('data-nexa-accent', '');
           ring.setAttribute('stroke', pointerAppearance.accent);
           ring.style.cssText = 'fill:none;stroke-width:2;pointer-events:none!important';
           if (guide) {
             ring.setAttribute('data-nexa-guide', '');
-            ring.style.strokeWidth = '3';
+            ring.style.strokeWidth = outline ? '2.5' : '3';
             ring.style.filter = 'drop-shadow(0 0 2px #fff) drop-shadow(0 0 1px #111)';
           }
           svg.appendChild(ring);
@@ -1045,23 +1060,30 @@
         const at = positionFeedback(cursor, svg, point, cursorHotspot.x, cursorHotspot.y);
         if (guide) {
           const events = current.guideEvents = new AbortController();
+          const initialViewport = coordinateHeader();
           const retire = () => { if (presentation === current) cancelPresentation(current.id); };
+          const check = () => {
+            if (!element.isConnected || !cursor.isConnected || document.hidden || initialViewport !== coordinateHeader()) return retire();
+            try {
+              const next = viewportBoundsOf(element);
+              if (['x','y','width','height'].some(key => Math.abs(next[key] - bounds[key]) > 1)) return retire();
+              const local = pointInOwnerDocument(element, point);
+              const hit = deepElementFromPoint(element.ownerDocument, local.x, local.y);
+              if (!hit || !composedContains(element, hit)) retire();
+            } catch { retire(); }
+          };
           for (const view of new Set([window, element.ownerDocument.defaultView])) {
             for (const type of ['scroll', 'resize', 'pagehide', 'pointerdown', 'keydown', 'visibilitychange']) {
-              view?.addEventListener(type, retire, { capture: true, passive: true, signal: events.signal });
+              // A WebView can deliver the initial resize after the first
+              // layout, with no change to either viewport or target geometry.
+              view?.addEventListener(type, type === 'resize' || type === 'scroll' ? check : retire,
+                { capture: true, passive: true, signal: events.signal });
             }
           }
           // Covers DOM replacement or layout shifts without a navigation.
           // Bound even a missing host acknowledgement to this guide's life.
           current.idleTimer = setTimeout(retire, 5000);
-          current.guideCheck = setInterval(() => {
-            if (!element.isConnected || !cursor.isConnected || document.hidden) return retire();
-            try {
-              const local = pointInOwnerDocument(element, point);
-              const hit = deepElementFromPoint(element.ownerDocument, local.x, local.y);
-              if (!hit || !composedContains(element, hit)) retire();
-            } catch { retire(); }
-          }, 100);
+          current.guideCheck = setInterval(check, 100);
         }
         if (input.action === 'drag' && element) {
           const events = current.dragEvents = new AbortController();
@@ -1084,7 +1106,12 @@
         const dx = from.x - point.x, dy = from.y - point.y;
         const reduced = pointerAppearance.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
         lastCursorPoint = point;
-        if (at && !input.systemPointer && !reduced && !document.hidden && cursor.animate && (dx || dy)) {
+        if (guide && !reduced && !document.hidden) {
+          // A guide already has a verified hotspot. Pulse it in place. A
+          // throttled animation callback must not hold up its acknowledgement.
+          svg.animate?.([{ opacity: 1 }, { opacity: .55 }, { opacity: 1 }],
+            { duration: 620, iterations: 3, easing: 'ease-in-out' });
+        } else if (!guide && at && !input.systemPointer && !reduced && !document.hidden && cursor.animate && (dx || dy)) {
           const distance = Math.hypot(dx, dy);
           durationMs = input.fastFeedback
             ? Math.min(105, 36 + distance * .055)

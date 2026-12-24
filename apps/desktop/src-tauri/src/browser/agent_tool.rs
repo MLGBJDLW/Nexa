@@ -1378,8 +1378,9 @@ impl Tool for NativeBrowserSessionTool {
                         );
                     }
                 };
-                let result = observation_result(context.call_id, observation)?;
-                let mut output = result.output_channels();
+                // Add the interaction before encoding the envelope. A dense
+                // page and its attached screenshot only need one conversion.
+                let mut output = observation_output(observation)?;
                 if let Some(data) = output
                     .data
                     .as_mut()
@@ -1506,22 +1507,13 @@ impl Tool for NativeBrowserSessionTool {
                     },
                     serde_json::json!({}),
                 );
-                if let Some(artifacts) = result.artifacts.as_mut() {
-                    artifacts["conditionMatched"] = serde_json::json!(outcome.condition_matched);
-                    artifacts["timedOut"] = serde_json::json!(outcome.timed_out);
-                    artifacts["waitDiagnostics"] = serde_json::json!({
-                        "probeCount": outcome.probe_count,
-                        "visualObservationCount": 1,
-                        "elapsedMs": outcome.elapsed_ms,
-                    });
-                }
-                result.content.push_str(if outcome.condition_matched {
-                    "\nWait condition matched in the returned visual observation."
-                } else if outcome.timed_out {
-                    "\nWait budget elapsed; the condition is still pending in the returned observation. Inspect this tab's latest evidence before choosing another wait or action."
-                } else {
-                    "\nThe condition changed before visual confirmation and is no longer matched. Inspect the returned fresh observation before choosing another wait or action."
-                });
+                append_wait_receipt(
+                    &mut result,
+                    outcome.condition_matched,
+                    outcome.timed_out,
+                    outcome.probe_count,
+                    outcome.elapsed_ms,
+                );
                 Ok(result)
             }
             "close_tab" => {
@@ -1804,6 +1796,42 @@ struct BrowserWaitOutcome<T> {
     elapsed_ms: u64,
 }
 
+fn append_wait_receipt(
+    result: &mut ToolResult,
+    matched: bool,
+    timed_out: bool,
+    probes: u32,
+    elapsed_ms: u64,
+) {
+    let message = if matched {
+        "\nWait condition matched in the returned visual observation."
+    } else if timed_out {
+        "\nThe wait ended with the condition still pending. Inspect this tab before choosing another action."
+    } else {
+        "\nThe condition changed before visual confirmation. Inspect the fresh observation before acting."
+    };
+    result.content.push_str(message);
+    if let Some(artifacts) = result.artifacts.as_mut() {
+        artifacts["conditionMatched"] = serde_json::json!(matched);
+        artifacts["timedOut"] = serde_json::json!(timed_out);
+        artifacts["waitDiagnostics"] = serde_json::json!({
+            "probeCount": probes, "visualObservationCount": 1, "elapsedMs": elapsed_ms,
+        });
+        // The agent reads the dedicated model channel, not the UI summary.
+        // Keep this host receipt outside the untrusted page JSON.
+        if let Some(serde_json::Value::String(content)) =
+            artifacts.pointer_mut("/toolOutput/llmContent")
+        {
+            content.push_str(&format!(
+                "\nWait receipt: conditionMatched={matched}, timedOut={timed_out}.{message}"
+            ));
+        }
+        if let Some(display) = artifacts.pointer_mut("/toolOutput/displayContent") {
+            *display = serde_json::json!(result.content);
+        }
+    }
+}
+
 async fn wait_for_browser_condition<T, P, PFut, F, Fut>(
     timeout: std::time::Duration,
     condition: &serde_json::Value,
@@ -1881,6 +1909,16 @@ pub(super) fn observation_result(
     call_id: &str,
     observation: super::state::BrowserObservationPayload,
 ) -> Result<ToolResult, CoreError> {
+    Ok(ToolResult::from_output(
+        call_id,
+        false,
+        observation_output(observation)?,
+    ))
+}
+
+fn observation_output(
+    observation: super::state::BrowserObservationPayload,
+) -> Result<ToolOutput, CoreError> {
     let attachment = observation
         .screenshot
         .as_ref()
@@ -1899,18 +1937,14 @@ pub(super) fn observation_result(
         ("kind".into(), "browserObservation".into()),
         ("observation".into(), data.clone()),
     ]));
-    Ok(ToolResult::from_output(
-        call_id,
-        false,
-        ToolOutput {
-            llm_content,
-            display_content: "Observed the shared Nexa Browser tab and captured visual proof."
-                .to_string(),
-            data: Some(data),
-            artifacts: Some(artifacts),
-            attachments: vec![attachment],
-        },
-    ))
+    Ok(ToolOutput {
+        llm_content,
+        display_content: "Observed the shared Nexa Browser tab and captured visual proof."
+            .to_string(),
+        data: Some(data),
+        artifacts: Some(artifacts),
+        attachments: vec![attachment],
+    })
 }
 
 fn browser_screenshot_attachment(
@@ -2009,6 +2043,18 @@ mod tests {
         assert!(!outcome.condition_matched);
         assert!(outcome.timed_out);
         assert_eq!(outcome.observation["text"], "Compiling");
+        let mut result = ToolResult::from_output("wait", false, ToolOutput::text("Compiling"));
+        append_wait_receipt(
+            &mut result,
+            false,
+            true,
+            outcome.probe_count,
+            outcome.elapsed_ms,
+        );
+        assert!(result
+            .llm_context_content()
+            .contains("conditionMatched=false, timedOut=true"));
+        assert!(result.output_channels().display_content.contains("pending"));
     }
 
     #[tokio::test]
@@ -2099,9 +2145,10 @@ mod tests {
         assert!(matches!(result, Err(message) if message.contains("control owner changed")));
     }
     use super::{
-        browser_action_activity_id, browser_action_failure_result, browser_mutation_token,
-        browser_screenshot_attachment, condition_matches, finish_browser_cleanup_pending,
-        observation_result, BrowserActionReceipt,
+        append_wait_receipt, browser_action_activity_id, browser_action_failure_result,
+        browser_mutation_token, browser_screenshot_attachment, condition_matches,
+        finish_browser_cleanup_pending, observation_result, BrowserActionReceipt, ToolOutput,
+        ToolResult,
     };
     use crate::browser::state::{
         BrowserActCommitTracker, BrowserActFailure, BrowserActFailurePhase,
