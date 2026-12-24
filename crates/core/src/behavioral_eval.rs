@@ -48,6 +48,18 @@ pub struct BehavioralEvalReport {
 }
 
 fn cases() -> Vec<BehavioralEvalCase> {
+    // The standalone core registry only has a browser adapter when built
+    // with headless Chromium. Desktop and phone register their own hosts.
+    let browser_hidden: &'static [&str] = if cfg!(feature = "headless-browser") {
+        &["browser_session", "computer_observe", "computer_control"]
+    } else {
+        &[
+            "browser_session",
+            "computer_observe",
+            "computer_control",
+            "computer_use",
+        ]
+    };
     vec![
         BehavioralEvalCase {
             id: "knowledge-question-searches-first",
@@ -132,9 +144,13 @@ fn cases() -> Vec<BehavioralEvalCase> {
             has_sources: false,
             expected_route: "WebLookup",
             expected_evidence_mode: Some(EvidenceMode::Prefer),
-            required_tools: &["computer_use", "activity_observe"],
+            required_tools: if cfg!(feature = "headless-browser") {
+                &["computer_use", "activity_observe"]
+            } else {
+                &["activity_observe"]
+            },
             required_plan_tools: &[],
-            forbidden_tools: &["browser_session", "computer_observe", "computer_control"],
+            forbidden_tools: browser_hidden,
         },
         BehavioralEvalCase {
             id: "local-dev-server-routes-process-and-browser",
@@ -143,9 +159,13 @@ fn cases() -> Vec<BehavioralEvalCase> {
             has_sources: true,
             expected_route: "CodebaseOperation",
             expected_evidence_mode: Some(EvidenceMode::Prefer),
-            required_tools: &["run_shell", "computer_use", "activity_observe"],
+            required_tools: if cfg!(feature = "headless-browser") {
+                &["run_shell", "computer_use", "activity_observe"]
+            } else {
+                &["run_shell", "activity_observe"]
+            },
             required_plan_tools: &["run_shell"],
-            forbidden_tools: &["browser_session", "computer_observe", "computer_control"],
+            forbidden_tools: browser_hidden,
         },
         BehavioralEvalCase {
             id: "dynamic-tool-discovery-is-resident",

@@ -678,19 +678,30 @@ mod tests {
 
     #[test]
     fn canonical_arguments_allow_only_exact_or_deterministic_audit_projection() {
-        let canonical = json!(r#"{"action":"show_workspace","session_id":"s"}"#);
+        // A workspace toggle is now entirely safe to store as-is. Exercise
+        // both branches, including a real projection that hides typed text.
+        let toggle = json!(r#"{"action":"show_workspace","session_id":"s"}"#);
+        assert!(canonical_arguments_match(
+            "browser_session",
+            Some(&toggle),
+            Some(&toggle)
+        ));
+        let canonical = json!(r#"{"action":"type","session_id":"s","text":"private fixture"}"#);
         let parsed: Value = serde_json::from_str(canonical.as_str().unwrap()).unwrap();
         let projected = json!(crate::tool_argument_projection::audit_safe_arguments(
             "browser_session",
             &parsed
         )
         .to_string());
+        assert_ne!(canonical, projected);
+        assert!(!projected.as_str().unwrap().contains("private fixture"));
         assert!(canonical_arguments_match(
             "browser_session",
             Some(&canonical),
             Some(&projected)
         ));
-        let wrong_target = json!(r#"{"action":"show_workspace","session_id":"other"}"#);
+        let wrong_target =
+            json!(r#"{"action":"type","session_id":"other","text":"private fixture"}"#);
         assert!(!canonical_arguments_match(
             "browser_session",
             Some(&wrong_target),
