@@ -300,7 +300,11 @@ it must not remain queued without an executor or block a later reply retry.
 Reply retries and edits of persisted user messages use the same durable suffix
 replacement transaction. Both preserve the original user-message ID, replace
 the selected message content in place, and remove later turns before launching
-the replacement executor.
+the replacement executor. Retry also accepts a fenced pause when the task and
+turn both report `paused`. It drops that run's checkpoints and partial answer
+in the same transaction that queues a fresh run. Resume requeues the original
+run. Whichever commits first excludes the other. Live workers, pending file
+writes, unresolved questions and paused scheduled tasks still block replacement.
 Creating a resumable pause is also one outbox-owned transaction: its checkpoint
 row, paused Run Event, task projection, and turn projection commit together
 before the checkpoint is returned or delivered.
@@ -308,6 +312,12 @@ before the checkpoint is returned or delivered.
 Stopping a running turn creates a resumable checkpoint. Stopping while the run
 is awaiting user input instead cancels the pending interaction and terminalizes
 the run; an already paused run remains resumable and is not silently cancelled.
+
+Each file-backed host registers under the startup transaction using a shared
+OS lock beside the database. Only the first live host recovers interrupted
+runs, workers and pending file writes. A second host keeps its own shared
+lock until exit. An unavailable lock leaves existing ownership intact and
+logs a warning. In-memory databases need no filesystem registration.
 
 Before accepting launches after process restart, recovery compares active task
 projections with their durable Run Event boundaries. A paused or

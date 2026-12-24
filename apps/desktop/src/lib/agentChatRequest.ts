@@ -39,6 +39,7 @@ export interface AgentChatRequestInput {
   taskOrchestratorRunId?: string | null;
   resumeCheckpointId?: string | null;
   retryFromMessageId?: string | null;
+  retryExpectedTail?: { userMessageId: string; turnId: string | null; detailRevision?: string };
 }
 
 export interface AgentChatRequest {
@@ -62,6 +63,7 @@ export interface AgentChatRequest {
   taskOrchestratorRunId: string | null;
   resumeCheckpointId: string | null;
   retryFromMessageId: string | null;
+  retryExpectedTail?: AgentChatRequestInput['retryExpectedTail'];
 }
 
 function interactionIdFromArtifacts(userArtifacts?: ArtifactPayload | null): string {
@@ -110,5 +112,6 @@ export function buildAgentChatRequest(
     taskOrchestratorRunId: input.taskOrchestratorRunId ?? null,
     resumeCheckpointId: resumeCheckpointId || null,
     retryFromMessageId: retryFromMessageId || null,
+    ...(retryFromMessageId && input.retryExpectedTail ? {retryExpectedTail: input.retryExpectedTail} : {}),
   };
 }

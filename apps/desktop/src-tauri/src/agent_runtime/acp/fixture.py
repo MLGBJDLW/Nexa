@@ -7,6 +7,10 @@ import os
 
 mode = sys.argv[1]
 session = "会话-Δ"
+if mode == "tree":
+    receipts = sys.argv[2] + ".jsonl"
+    fresh_retry = os.path.exists(receipts)
+    session += "-" + os.urandom(8).hex()
 config = [{"id": "model-id", "category": "model", "type": "select", "name": "Model", "currentValue": "first", "options": [{"value": "first", "name": "First"}, {"value": "vendor/模型", "name": "Model"}]}]
 if mode in ("opaque_effort", "opaque_record", "readable_low", "opaque_low"):
     config.append({"id":"custom-effort" if mode == "opaque_record" else "reasoning_effort","category":"thought_level","type":"select","name":"Reasoning","currentValue":"balanced","options":[{"value":value,"name":value} for value in ["eco","balanced","deep"]]})
@@ -192,6 +196,13 @@ for line in sys.stdin:
                 log.write(config[1]["currentValue"] + "\n")
         pending = message
         if mode == "tree":
+            assert message["params"]["sessionId"] == session
+            with open(receipts, "a", encoding="utf-8") as log:
+                log.write(json.dumps({"session":session, "prompt":message["params"]["prompt"]}, ensure_ascii=False) + "\n")
+            if fresh_retry:
+                update({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Fresh answer ✓"}})
+                reply(message, {"stopReason":"end_turn"})
+                continue
             subprocess.Popen([sys.executable, "-c", "import time,pathlib,sys;time.sleep(1);pathlib.Path(sys.argv[1]).write_text('orphan')", sys.argv[2]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "child started"}})
             continue
@@ -215,6 +226,9 @@ for line in sys.stdin:
             continue
         if pending:
             reply(pending, {"stopReason": "cancelled"})
+        if mode == "tree":
+            # Stay alive until our owner tears down the interrupted process.
+            continue
         sys.exit(0)
     elif message.get("id") == "permission-1":
         selected = message["result"]["outcome"].get("optionId")

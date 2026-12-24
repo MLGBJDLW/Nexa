@@ -164,6 +164,7 @@ impl Database {
                             .to_string(),
                     ));
                 }
+                crate::conversation::goal::reactivate_blocked(&tx, &conversation_id)?;
                 tx.execute(
                     "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1",
                     [&conversation_id],
@@ -263,6 +264,7 @@ impl Database {
                 "Conversation turn changed while its checkpoint was being resumed".to_string(),
             ));
         }
+        crate::conversation::goal::reactivate_blocked(&tx, &conversation_id)?;
         tx.execute(
             "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1",
             [&conversation_id],

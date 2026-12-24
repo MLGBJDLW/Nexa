@@ -1,6 +1,6 @@
 {
   "name": "computer_control",
-  "description": "Perform one approved Windows action against a fresh, single-use observation. Target either captured-image coordinates or observation-scoped UI Automation element ids. Identity, visual/semantic freshness and input ownership are revalidated. A successful result separates input delivery, observed change and any matched condition, and includes a new observation. A visual change alone does not prove the user goal: inspect it and reuse its observationId without another capture. If capture is missing or effects uncertain, observe before further input.\n\nexpand/collapse/invoke/set_value use semantic patterns without moving the pointer; type_text uses keyboard input. Clicks use the system cursor by default. Element ids supply a verified target for the physical click. set_value requires an advertised writable Value pattern and supports replacement, clearing and multiline text. Background delivery never falls back to foreground input.",
+  "description": "Perform one approved Windows action against a fresh, single-use observation. Use captured-image coordinates or observation-scoped UI Automation element ids. The host revalidates identity, freshness and input ownership. Inspect the result and reuse its new observationId. Change alone does not prove the goal. If the capture is missing or effects are uncertain, observe before further input.\n\nUse highlight for visual guidance without focusing, clicking or moving the cursor. Clicks use the system cursor by default. expand/collapse/invoke/set_value use semantic patterns. set_value replaces or clears writable values, including multiline text. type_text uses the keyboard. Background delivery never falls back to foreground input.",
   "parameters": {
     "type": "object",
     "properties": {
@@ -8,6 +8,7 @@
         "type": "string",
         "enum": [
           "focus_window",
+          "highlight",
           "move_mouse",
           "click",
           "drag",
@@ -19,7 +20,18 @@
           "invoke",
           "set_value"
         ],
-        "description": "Approved desktop input action to perform."
+        "description": "Approved desktop action. highlight is visual guidance only."
+      },
+      "highlight_style": {
+        "type": "string",
+        "enum": ["ring", "arrow", "box"],
+        "description": "For highlight only. Show a temporary ring (default), arrow or box. A user-cleared guide must not be repeated unless requested again."
+      },
+      "guide_label": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 40,
+        "description": "Optional public caption for highlight only. Use plain guidance, never private data, secrets, links or approval prompts."
       },
       "observation_id": {
         "type": "string",
@@ -33,7 +45,7 @@
       "element_id": {
         "type": "string",
         "pattern": "^e[1-9][0-9]{0,3}$",
-        "description": "Observation-scoped semantic element id. Preferred over x/y for click, move_mouse, scroll, expand, collapse, invoke, set_value, and exact-target type_text."
+        "description": "Observation-scoped semantic element id. Preferred over x/y for highlight, click, move_mouse, scroll, expand, collapse, invoke, set_value, and exact-target type_text."
       },
       "to_element_id": {
         "type": "string",

@@ -208,7 +208,7 @@ export function renderMobileContinuity() {
         if (input.action==='delete') schedules=schedules.filter(job=>job.id!==input.id);
         return {};
       }
-      if (method==='chat.archived') { const start=params.before?archived.findIndex(item=>item.id===params.before)+1:0; const items=archived.slice(start,start+2); const page={items,nextCursor:start+2<archived.length?items.at(-1)!.id:null}; if(holdArchive) {holdArchive=false;return new Promise(resolve=>{releaseArchive=()=>{releaseArchive=null;resolve(page);};});} return page; }
+      if (method==='chat.archived') { const start=params.before?archived.findIndex(item=>item.id===params.before)+1:0; const items=archived.slice(start,start+2); const page={items,nextCursor:start+2<archived.length?items[items.length-1].id:null}; if(holdArchive) {holdArchive=false;return new Promise(resolve=>{releaseArchive=()=>{releaseArchive=null;resolve(page);};});} return page; }
       if (method==='chat.restore') {chats.push(...archived.filter(item=>item.id===params.conversationId));archived=archived.filter(item=>item.id!==params.conversationId);return null;}
       if (method==='chat.create') { const item={id:'created',title:'New work',model:'model'};chats=[item,...chats];return item; }
       if (method==='chat.start') {
@@ -225,7 +225,12 @@ export function renderMobileContinuity() {
         emit('status', {}, {displayKind:'steering', label:params.message});
         return {};
       }
-      if (method==='chat.stop') { run.status='cancelled';emit('done',{status:'cancelled'});return {}; }
+      if (method==='chat.stop') {
+        if ((window as any).__MOBILE_CONTINUITY__.holdStop) return new Promise((_,reject) => {
+          (window as any).__MOBILE_CONTINUITY__.rejectStop=()=>reject(new Error('Late Stop failure'));
+        });
+        run.status='cancelled';emit('done',{status:'cancelled'});return {};
+      }
       if (method==='chat.resume') return {run:params.conversationId==='created'?run:failedRun,events:events.filter(event=>event.eventSeq>(params.afterSequence||0)),hasMore:false,nextSequence:events.length,durableHighWater:events.length};
       if (method==='chat.read') return {messages,beforeOrder:pagedActivity ? 10 : null};
       if (method==='chat.deleteArchived') {const previous=archived.length;archived=archived.filter(item=>item.id!==params.conversationId);return previous-archived.length;}

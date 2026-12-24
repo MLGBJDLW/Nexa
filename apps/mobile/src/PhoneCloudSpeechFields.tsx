@@ -2,7 +2,7 @@ import { ProviderIcon } from '../../desktop/src/lib/providerIcons';
 import { useId, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../../desktop/src/i18n';
-import { STT_PROVIDER_PRESETS, defaultSttItem, retiredDashScopeAsr, type SttProviderPreset } from '../../desktop/src/lib/sttProviderPresets';
+import { STT_PROVIDER_PRESETS, defaultSttItem, retiredSttModel, type SttProviderPreset } from '../../desktop/src/lib/sttProviderPresets';
 import { TTS_PROVIDER_PRESETS, defaultTtsItem, removedTtsVoiceIds, ttsOutputFormatForModel, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceSupportsModel, ttsVoiceForModel, type TtsProviderPreset } from '../../desktop/src/lib/ttsProviderPresets';
 import { loadTtsVoiceCatalog, saveTtsVoiceCatalog, type TtsVoiceCatalogSnapshot } from '../../desktop/src/lib/ttsVoiceCatalog';
 import type { SpeechToTextConfig, TextToSpeechConfig } from '../../desktop/src/types/conversation';
@@ -64,7 +64,7 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
   const patch = (value: Partial<SpeechToTextConfig & TextToSpeechConfig>) => onChange({ ...config, ...value });
   const outputPreset = output ? phoneOutputPresets.find(item => item.id === preset?.id) : undefined;
   const models = preset?.models.filter(item => item.descriptor?.lifecycle !== 'removed'
-    || !retiredDashScopeAsr({ apiStyle: config.apiStyle, baseUrl: config.baseUrl, model: item.id }));
+    || !retiredSttModel({ ...config, model: item.id }));
   return <fieldset disabled={disabled} className="mobile-settings-form" data-testid={output ? 'phone-cloud-output' : 'phone-cloud-input'}>
     {(accounts.length > 0 || config.connectionId) && <label>{t('remote.model')}<select aria-label={t('remote.model')} value={config.connectionId ?? ''} onChange={event => {
       const account = accounts.find(item => item.id === event.target.value);
@@ -88,7 +88,7 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
       } else patch({ model });
     }}/></label>
     <datalist id={`${id}-models`}>{models?.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</datalist>
-    {!output && retiredDashScopeAsr(config) && <p className="mobile-section-hint" role="status">
+    {!output && retiredSttModel(config) && <p className="mobile-section-hint" role="status">
       {t('settings.retiredModelSelection', { model: config.model.trim() })}
     </p>}
     {!config.connectionId && <>

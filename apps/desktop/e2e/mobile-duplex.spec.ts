@@ -1,10 +1,26 @@
 import { expect, test } from '@playwright/test';
+import { expectDraft } from './draft-editor';
 import { selectControl } from './select-control';
 import { waterColor } from './duplex-water';
 
 test.use({hasTouch:true, launchOptions:{args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']}});
 
 test.describe('Android duplex composer', () => {
+  test('standalone retry carries stricter live tool and Plan choices to native admission', async ({page}) => {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&target=phone');
+    const options = page.locator('.native-composer-actions').getByRole('button',{name:'Attach files',exact:true});
+    await options.tap();
+    const approval = page.locator('.mobile-approval-chip select');
+    await approval.selectOption('allow_all');
+    await approval.selectOption('deny_all');
+    await options.tap();
+    await page.locator('.mobile-plan-chip').tap();
+    await page.evaluate(() => (window as any).phoneDuplex.setRun('paused', true));
+    await page.getByTestId('remote-run-status').getByRole('button', {name:'Retry'}).tap();
+    await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.actions.at(-1)))
+      .toEqual({method:'chat.retry',input:{conversationId:'chat',runId:'run',retryRevision:'turn:8:paused::',options:{executionMode:'plan',toolApprovalMode:'deny_all'}}});
+  });
   test('standalone phone Live launches a replayed voice task once in its bound chat', async ({page,context}) => {
     await context.grantPermissions(['microphone']);
     await page.setViewportSize({width:390,height:844});
@@ -59,6 +75,10 @@ test.describe('Android duplex composer', () => {
       }
       const plus = page.locator('.native-composer-actions').getByRole('button',{name:'Attach files',exact:true});
       await plus.tap();
+      await page.getByRole('button',{name:'Computer Use',exact:true}).tap();
+      await expect(plus).toHaveAttribute('aria-expanded','false');
+      expect(await page.evaluate(() => (window as any).phoneDuplex.actions.at(-1)?.method)).toBe('settings.computerUse');
+      await plus.tap();
       await page.locator('input[type=file][multiple]').first().setInputFiles({name:'note.txt',mimeType:'text/plain',buffer:Buffer.from('note')});
       await expect(slot.getByRole('button',{name:'Send',exact:true})).toBeEnabled();
       await expect(plus).toHaveAttribute('aria-expanded','false');
@@ -81,6 +101,7 @@ test.describe('Android duplex composer', () => {
       await scenery.selectOption('stream');
       await surface.tap({position:{x:70,y:215}});
       const sampleWater = () => surface.evaluate(canvas => {
+        if (!(canvas instanceof HTMLCanvasElement)) throw new Error('Missing voice canvas');
         const sample = document.createElement('canvas');
         sample.width = 36; sample.height = 48;
         sample.getContext('2d')!.drawImage(canvas, 0, 0, 36, 48);
@@ -107,9 +128,26 @@ test.describe('Android duplex composer', () => {
       await slot.getByRole('button',{name:'End voice chat'}).tap();
       await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.tracks())).toEqual(['ended']);
       await page.evaluate(() => (window as any).phoneDuplex.setRun('running',false));
-      await expect(slot.getByRole('button',{name:'Stop',exact:true})).toBeEnabled();
-      await draft.fill('Use these notes');
-      await expect(slot.getByRole('button',{name:'Steering message',exact:true})).toBeEnabled();
+      const stop = slot.getByRole('button',{name:'Stop',exact:true});
+      await expect(stop).toBeEnabled();
+      for (const width of [390,320]) {
+        await page.setViewportSize({width,height:680});
+        const before = (await stop.boundingBox())!;
+        await draft.fill('Use these notes');
+        const steer = slot.getByRole('button',{name:'Steering message',exact:true});
+        await expect(steer).toBeEnabled();
+        await expect(stop).toBeInViewport({ratio:1});
+        const after = (await stop.boundingBox())!;
+        const adjacent = (await steer.boundingBox())!;
+        expect(after.x).toBeCloseTo(before.x,0);
+        expect(after.width).toBeGreaterThanOrEqual(44);
+        expect(adjacent.x + adjacent.width).toBeLessThanOrEqual(after.x);
+        if (width === 390) await draft.fill('');
+      }
+      await stop.tap();
+      await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.actions.filter((item:any) => item.method==='chat.stop')))
+        .toEqual([{method:'chat.stop',input:{conversationId:'chat',runId:'run'}}]);
+      await expectDraft(draft, 'Use these notes');
       await draft.fill('');
       await page.evaluate(() => (window as any).phoneDuplex.setRun('paused',false));
       await expect(slot.getByRole('button',{name:'Start voice chat again'})).toBeEnabled();
@@ -126,7 +164,8 @@ test.describe('Android duplex composer', () => {
       await expect(retry).toHaveCount(0);
       const saved = {interactionId:'question',resumeToken:'token',retrySaved:{conversationId:'chat',runId:'run'}};
       expect(await page.evaluate(() => (window as any).phoneDuplex.actions.at(-1)))
-        .toEqual({method:'interactions.respond',input:target === 'phone' ? saved : {input:saved}});
+        .toEqual({method:'interactions.respond',input:target === 'phone'
+          ? {...saved, options:{executionMode:'normal',toolApprovalMode:'ask'}} : {input:saved}});
     });
   }
 });

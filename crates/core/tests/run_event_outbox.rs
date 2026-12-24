@@ -7,6 +7,7 @@ use nexa_core::agent_run::{AgentRunEvent, AgentRunPhase};
 use nexa_core::conversation::{AgentTaskRun, ConversationMessage, CreateConversationInput};
 use nexa_core::db::Database;
 use nexa_core::db_executor::DatabaseExecutor;
+use nexa_core::error::CoreError;
 use nexa_core::interaction::{
     CreateInteractionRequest, InteractionKind, InteractionQuestion, InteractionQuestionKind,
     SubmitInteractionResponse,
@@ -257,6 +258,220 @@ async fn pause_checkpoint_event_and_projections_commit_as_one_boundary() {
         ))
         .expect("new producer can submit after resume");
     assert_eq!(outbox.flush().await.expect("resume committed"), 2);
+}
+
+#[tokio::test]
+async fn only_the_first_live_host_recovers_abandoned_runs_and_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.db");
+    let database = Database::new(&path).unwrap();
+    let host = || {
+        let db = Database::new(&path).unwrap();
+        AgentRunEventOutboxes::new(
+            DatabaseExecutor::new(db.clone(), 8).unwrap(),
+            Arc::new(CaptureDelivery::new(db)),
+        )
+    };
+    let first = host();
+    first
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    let (conversation, _, run) = create_started_run(&database);
+    let worker = database
+        .create_agent_subtask_run(&run, "worker", "review", None, None)
+        .unwrap();
+    database
+        .mark_agent_subtask_run_started(&worker.id, "running")
+        .unwrap();
+    let prompt = &database.get_messages(&conversation).unwrap()[0];
+    let retry = || {
+        database.retry_agent_turn_and_run(prompt, &prompt.id, &prompt.content, None, None, "retry")
+    };
+    let assert_live = || {
+        assert_eq!(database.get_agent_task_run(&run).unwrap().status, "running");
+        assert_eq!(
+            database.get_agent_subtask_run(&worker.id).unwrap().status,
+            "running"
+        );
+        assert!(matches!(retry(), Err(CoreError::Conflict(_))));
+    };
+    first
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    let second = host();
+    second
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    assert_live();
+    drop(first);
+    let third = host();
+    third
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    assert_live();
+    drop((second, third));
+
+    // An unsupported or unavailable lock must leave all live guards intact.
+    let marker = dir.path().join("chat.db.agent-hosts");
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::create_dir(&marker).unwrap();
+    host()
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    assert_live();
+    std::fs::remove_dir(marker).unwrap();
+    let restarted = host();
+    restarted
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    assert_eq!(database.get_agent_task_run(&run).unwrap().status, "paused");
+    assert_eq!(
+        database.get_agent_subtask_run(&worker.id).unwrap().status,
+        "cancelled"
+    );
+    assert_ne!(retry().unwrap().run_id, run);
+}
+
+#[tokio::test]
+async fn retry_after_user_pause_replaces_the_checkpoint_instead_of_resuming() {
+    let database = Database::open_memory().expect("in-memory database");
+    let (conversation_id, turn_id, run_id) = create_started_run(&database);
+    let executor = DatabaseExecutor::new(database.clone(), 8).expect("database executor");
+    let delivery = Arc::new(CaptureDelivery::new(database.clone()));
+    let outboxes = AgentRunEventOutboxes::new(executor, delivery);
+    let outbox = outboxes.open(&conversation_id, &run_id).await.unwrap();
+    let message = database.get_messages(&conversation_id).unwrap().remove(0);
+    let retry = |key| {
+        database.retry_agent_turn_and_run(
+            &message,
+            &message.id,
+            &message.content,
+            Some("test"),
+            Some("test-model"),
+            key,
+        )
+    };
+    assert!(matches!(
+        retry("still-running"),
+        Err(CoreError::Conflict(_))
+    ));
+    let first = outbox
+        .pause_with_checkpoint(&turn_id, "user_stop")
+        .await
+        .unwrap();
+    let visible_revision = || {
+        database
+            .conversation_timeline_page(&conversation_id, None, None, None, None)
+            .unwrap()
+            .entries
+            .last()
+            .unwrap()
+            .detail_revision
+            .clone()
+    };
+    let prior_pause = visible_revision();
+    let resume = |id: &str, prompt: &str| {
+        database.resume_agent_turn_from_checkpoint(
+            &ConversationMessage {
+                id: format!("resume-{id}"),
+                content: prompt.to_owned(),
+                ..message.clone()
+            },
+            None,
+            None,
+            &format!("task-resume:{id}"),
+            id,
+        )
+    };
+    let resumed = resume(&first.id, &first.resume_prompt).unwrap();
+    assert_eq!(resumed.run_id, run_id);
+    assert!(matches!(retry("resume-won"), Err(CoreError::Conflict(_))));
+    outbox.resume_submissions().unwrap();
+    let checkpoint = outbox
+        .pause_with_checkpoint(
+            &turn_id,
+            "user_stop_requires_action_reconciliation:external_agent_interrupted",
+        )
+        .await
+        .unwrap();
+    let child = database
+        .create_agent_subtask_run(&run_id, "worker", "review", None, None)
+        .unwrap();
+    assert!(matches!(
+        retry("child-running"),
+        Err(CoreError::Conflict(_))
+    ));
+    database
+        .finish_agent_subtask_run(&child.id, "cancelled", None, None)
+        .unwrap();
+
+    // A stale desktop may still show an older version of the same user bubble.
+    // A refused replacement must leave the valid paused checkpoint intact.
+    let replace_at = |user_id: &str, turn: Option<&str>, revision: &str| {
+        database.retry_agent_turn_with_route(
+            &message,
+            &message.id,
+            &message.content,
+            nexa_core::conversation::TurnModelRoute::RunOnly {
+                provider: Some("test"),
+                model: Some("test-model"),
+            },
+            "shown-tail",
+            Some(&nexa_core::conversation::ReplyRetryTail {
+                user_message_id: user_id.into(),
+                turn_id: turn.map(str::to_owned),
+                detail_revision: Some(revision.into()),
+            }),
+        )
+    };
+    let current = visible_revision();
+    assert_ne!(prior_pause, current);
+    assert!(matches!(
+        replace_at(&message.id, Some(&turn_id), &prior_pause),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        replace_at(&message.id, None, &current),
+        Err(CoreError::Conflict(_))
+    ));
+    let replace = |user_id: &str, turn: &str| replace_at(user_id, Some(turn), &current);
+    assert!(matches!(
+        replace("stale-user", &turn_id),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        replace(&message.id, "prior-turn"),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(database
+        .latest_task_resume_checkpoint(&run_id)
+        .unwrap()
+        .is_some());
+    let fresh =
+        replace(&message.id, &turn_id).expect("retry after user pause must create a fresh run");
+    assert_ne!(fresh.run_id, run_id);
+    assert_ne!(fresh.turn_id, turn_id);
+    assert_eq!(fresh.user_message_id, message.id);
+    assert_eq!(replace(&message.id, &turn_id).unwrap().run_id, fresh.run_id);
+    assert!(matches!(retry("double-click"), Err(CoreError::Conflict(_))));
+    assert!(matches!(
+        resume(&checkpoint.id, &checkpoint.resume_prompt),
+        Err(CoreError::NotFound(_))
+    ));
+    assert!(database
+        .list_task_resume_checkpoints(&run_id)
+        .unwrap()
+        .is_empty());
+    assert!(database.list_agent_run_events(&run_id).unwrap().is_empty());
+    let messages = database.get_messages(&conversation_id).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, message.id);
 }
 
 #[tokio::test]

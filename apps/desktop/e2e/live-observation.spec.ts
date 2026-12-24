@@ -34,6 +34,7 @@ test.beforeEach(async ({ page, context }) => {
         case 'list_desktop_monitors_cmd':return [{ id:'test-monitor', width:1280, height:720, primary:true }];
         case 'capture_desktop_monitor_cmd':{
           if (args.monitorId !== 'test-monitor') throw new Error('Wrong monitor');
+          (window as any).__monitorReads = ((window as any).__monitorReads ?? 0) + 1;
           const canvas=document.createElement('canvas');canvas.width=(window as any).__monitorWidth ?? 32;canvas.height=32;
           const jpeg=canvas.toDataURL('image/jpeg').split(',')[1];
           Object.assign(window,{__capturedMonitor:jpeg});return jpeg;
@@ -44,6 +45,7 @@ test.beforeEach(async ({ page, context }) => {
           ...['gpt-live-transcribe','gpt-transcribe'].map(model => ({selection:{connectionId:'openai',presetId:'openai-live',model}, account:'Work',nativeDiarization:false,isDefault:false})),
         ];
         case 'live_connections_cmd':{
+          if ((window as any).__voiceLookup) await (window as any).__voiceLookup;
           const voice = sessionStorage.getItem('test.workspaceVoice');
           if (voice) return [JSON.parse(voice)];
           return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'openai',name:'OpenAI',model:'chat',isDefault:false,nativeProtocols:['openAiRealtime'],duplexVoices:{openAiRealtime:{'gpt-realtime-2.1':{presets:['marin','cedar'],custom:true}}},voiceConversation:true,vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
@@ -64,12 +66,19 @@ test.beforeEach(async ({ page, context }) => {
           Object.assign(window, { __liveRequest: args.request });state.starts++;if(state.snapshot.phase==='stopped'){state.snapshot.phase='connecting';state.snapshot.id='live-'+state.starts;}if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
         case 'truncate_live_playback_cmd':Object.assign(window, { __truncatedPlayback: args });return null;
         case 'live_snapshot_cmd':state.snapshots++;if(!holdReady)state.snapshot.phase='listening';return structuredClone(state.snapshot);
+        case 'live_text_cmd': {
+          const fixture = (window as any).__typedLive;
+          if (!fixture || args.sessionId !== state.snapshot.id) throw Error('Wrong Live session');
+          fixture.sent.push(args);
+          if (fixture.fail) throw Error('Receipt unavailable');
+          return null;
+        }
         case 'live_audio_cmd':if (!(args instanceof Uint8Array) || !args.byteLength || args.byteLength % 2 || new Headers(options?.headers).get('x-nexa-live-session') !== state.snapshot.id) throw new Error('Expected session-scoped raw PCM16 bytes');(window as any).__measureMic?.(args);state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
         case 'live_frame_cmd':Object.assign(window,{__submittedFrame:args.data});state.frames++;state.snapshot.metrics.framesSubmitted=state.frames;state.snapshot.metrics.lastResponseMs=85;state.snapshot.entries=[{id:'observation',role:'assistant',text:'A diagram is visible. The speaker proposes a Friday deadline.',atMs:1400,complete:false}];emit({type:'entry',entry:state.snapshot.entries[0]});emit({type:'metrics',metrics:state.snapshot.metrics});return null;
         case 'stop_live_cmd':
           state.stopped++;
-          if(failStop){failStop=false;throw new Error('Stop response lost');}
           if ((window as any).__slowAsr) await new Promise(resolve => { (window as any).__drained = resolve; });
+          if(failStop){failStop=false;throw new Error('Stop response lost');}
           state.snapshot.phase='stopped';
           return structuredClone(state.snapshot);
         case 'summarize_live_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Decision: review the diagram by Friday. Owner remains unconfirmed.'};
@@ -147,8 +156,11 @@ test('saves a voice default in Settings without starting capture; one click star
   await expect(toolbar.getByRole('button', {name:'Start voice chat'})).toBeVisible();
   await expect(shelf).toHaveCount(0);
   await expect(page.getByLabel('Visual input')).toHaveCount(0);
-  await page.getByTestId('screen-capture-toggle').click();
-  await page.locator('[data-radix-popper-content-wrapper]').getByRole('button', {name:'Live observation',exact:true}).click();
+  await page.getByTestId('computer-use-toggle').click();
+  await page.getByRole('button', {name:'Screen and voice', exact:true}).click();
+  const capture = page.getByRole('dialog', {name:'Take screenshot'});
+  await expect(page.getByRole('dialog', {name:'Computer Use'})).toBeHidden();
+  await capture.getByRole('button', {name:'Live observation',exact:true}).click();
   await expect(page.getByTestId('live-workspace')).toBeVisible();
   await expect(page).toHaveURL(/\/chat$/);
   await page.getByRole('region', {name:'Live observation'}).getByRole('button', {name:'Close', exact:true}).click();
@@ -160,16 +172,66 @@ test('saves a voice default in Settings without starting capture; one click star
 });
 
 test('a removed saved connection leads back to voice settings and the same chat after saving', async ({page}) => {
-  await page.addInitScript(() => localStorage.setItem('test.hostVoiceRoute', JSON.stringify({connectionId:'removed',protocol:'geminiLive',model:'old'})));
+  await page.addInitScript(() => {
+    localStorage.setItem('test.hostVoiceRoute', JSON.stringify({connectionId:'removed',protocol:'geminiLive',model:'old'}));
+    (window as any).__voiceLookup = new Promise<void>(resolve => { (window as any).__releaseLookup = resolve; });
+  });
   await page.goto('/chat/voice-chat');
-  await page.getByRole('button', {name:'Start voice chat',exact:true}).click();
+  const panel = page.getByTestId('computer-use-panel');
+  await page.getByTestId('open-computer-use-panel').click();
+  await panel.getByRole('button', {name:'More options'}).click();
+  await expect(panel.getByRole('button', {name:'Loading...'})).toBeDisabled();
+  await page.evaluate(() => (window as any).__releaseLookup());
+  await expect(panel.getByRole('button', {name:'Duplex voice models'})).toBeEnabled();
+  await panel.getByRole('button', {name:'Duplex voice models'}).click();
 
   await expect(page).toHaveURL(/duplex=setup/);
   const setup = page.getByTestId('duplex-model-setup');
   await selectControl(setup.getByLabel('Voice provider'), 'openAiRealtime');
   await setup.getByRole('button', {name:'Save',exact:true}).click();
   await expect(page).toHaveURL(/\/chat\/voice-chat$/);
+  await expect(panel.getByRole('textbox')).toBeVisible();
   expect((await state(page)).starts).toBe(0);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__live.snapshot.textInput = true;
+    w.__typedLive = {sent:[],fail:false};
+  });
+  await panel.getByRole('button',{name:'More options'}).click();
+  await panel.getByRole('button',{name:'Start voice chat'}).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  const entry = (id:string,role:string,text:string,complete=true) => page.evaluate(event => {
+    const w = window as any;
+    const list = w.__live.snapshot.entries;
+    const prior = list.find((item:any) => item.id === event.id);
+    if (prior) Object.assign(prior, event); else list.push(event);
+    w.__emitLive({type:'entry',entry:event});
+  },{id,role,text,complete,atMs:400});
+  const answer = panel.getByTestId('computer-use-reply');
+  const field = panel.getByRole('textbox');
+  await entry('a','assistant','Previous reply');
+  await expect(answer).toHaveText('Previous reply');
+  await field.fill('Keep this draft');
+  await entry('b','user','正在纠正',false);
+  await expect(answer).toHaveCount(0);
+  await expect(field).toHaveAttribute('placeholder','正在纠正');
+  await entry('a','assistant','Delayed old reply');
+  await expect(field).toHaveValue('Keep this draft');
+  await entry('c','assistant','Current reply');
+  await expect(answer).toHaveText('Current reply');
+  await field.press('Enter');
+  await expect(field).toHaveValue('');
+  await entry('c','assistant','Delayed caption after typing');
+  await expect(answer).toHaveCount(0);
+  await entry('d','assistant','New answer');
+  await expect(answer).toHaveText('New answer');
+  await panel.locator('.cu-minimize').click();
+  await expect(panel).not.toContainText('New answer');
+  await panel.locator('.cu-summary').click();
+  await expect(answer).toHaveText('New answer');
+  await panel.getByRole('button',{name:'End voice chat'}).click();
+  await expect.poll(async () => (await state(page)).stopped).toBe(1);
+  await expect(answer).toHaveCount(0);
 });
 
 test('desktop voice conversation plays PCM and truncates only the heard part on interruption', async ({page}) => {
@@ -295,6 +357,55 @@ test('a delayed speaker loopback stays silent on the wire and the user can talk 
   await page.evaluate(() => { (window as any).__peaks.length = 0; (window as any).__talk(); });
   await expect.poll(() => page.evaluate(() => (window as any).__peaks.filter((p: number) => p > 4000).length)).toBeGreaterThanOrEqual(3);
   await page.getByRole('button', { name: 'End voice chat' }).click();
+});
+
+test('typed Live corrections use the muted session, keep rejected drafts and respect IME composition', async ({ page }) => {
+  await page.goto('/chat');
+  const voice = page.getByTestId('chat-duplex-control');
+  await expect(voice.getByRole('button', {name:'Start voice chat', exact:true})).toBeEnabled();
+  await page.evaluate(() => {
+    (window as any).__live.snapshot.textInput = true;
+    (window as any).__typedLive = {sent:[], fail:true};
+  });
+  await voice.getByRole('button', {name:'Start voice chat', exact:true}).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  await voice.getByRole('button', {name:'Mute microphone', exact:true}).click();
+  const editor = voice.getByTestId('live-text-input');
+  const input = editor.getByRole('textbox');
+  await input.fill('先别点击，标出这个按钮');
+  await input.dispatchEvent('keydown', {key:'Enter', code:'Enter', isComposing:true});
+  await input.press('Shift+Enter');
+  await input.pressSequentially('Please');
+  const sent = () => page.evaluate(() => (window as any).__typedLive.sent);
+  expect(await sent()).toEqual([]);
+  await input.press('Enter');
+  await expect(editor.getByRole('alert')).toContainText('Receipt unavailable');
+  await expect(input).toHaveValue('先别点击，标出这个按钮\nPlease');
+  await page.evaluate(() => { (window as any).__typedLive.fail = false; });
+  await input.fill('只标记，不点击');
+  await editor.getByRole('button', {name:'Send'}).click();
+  await expect(input).toHaveValue('');
+  expect(await sent()).toEqual([
+    {sessionId:'live-1', text:'先别点击，标出这个按钮\nPlease'},
+    {sessionId:'live-1', text:'只标记，不点击'},
+  ]);
+  expect(await state(page)).toMatchObject({starts:1,stopped:0});
+  await expect(voice.getByRole('button', {name:'Unmute microphone'})).toHaveAttribute('aria-pressed','true');
+  // After a lost receipt the session ID is retained only to retry Stop.
+  const hangUp = voice.getByRole('button', {name:'End voice chat', exact:true});
+  await input.fill('Do not send after hang-up');
+  await page.evaluate(() => { (window as any).__slowAsr = true; (window as any).__failNextStop(); });
+  await hangUp.click();
+  await expect.poll(async () => (await state(page)).stopped).toBe(1);
+  await expect(editor.getByRole('button', {name:'Send'})).toBeDisabled();
+  await input.press('Enter');
+  await page.evaluate(() => { (window as any).__slowAsr = false; (window as any).__drained(); });
+  await expect(voice.getByRole('alert')).toContainText('Stop response lost');
+  await expect(editor.getByRole('button', {name:'Send'})).toBeDisabled();
+  await input.press('Enter');
+  expect(await sent()).toHaveLength(2);
+  await hangUp.click();
+  await expect(editor).toHaveCount(0);
 });
 
 test('mute keeps the call open, hang up closes the mic, and restart needs one click', async ({ page }, info) => {
@@ -560,11 +671,19 @@ test('captures real browser PCM and frames only after ready, then stops and summ
 });
 
 test('sends the selected native monitor JPEG unchanged and previews the same capture', async ({ page }) => {
-  await page.addInitScript(() => Object.assign(window, { isTauri: true }));
+  await page.addInitScript(() => {
+    Object.assign(window, { isTauri: true });
+    sessionStorage.setItem('test.workspaceVoice', JSON.stringify({id:'qwen',name:'Qwen',model:'qwen-vl',
+      isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported',computerUseMode:'fast'}));
+  });
   await chooseQwen(page);
   await selectControl(page.getByLabel('Visual input'), 'monitor:test-monitor');
+  await expect(page.getByLabel('Observation interval (seconds)',{exact:true})).toHaveValue('1');
+  await expect(page.getByText(/Fast can use tokens/)).toBeVisible();
   await page.getByRole('button', { name: 'Start Live', exact: true }).click();
   await expect.poll(async () => (await state(page)).frames).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => (window as any).__monitorReads)).toBeGreaterThanOrEqual(4);
+  expect((await state(page)).frames).toBe(1);
   const bytes = await page.evaluate(() => [(window as any).__capturedMonitor, (window as any).__submittedFrame]);
   expect(bytes[1]).toBe(bytes[0]);
   await expect(page.locator('img[src^="data:image/jpeg;base64,"]').first()).toHaveAttribute('src', 'data:image/jpeg;base64,' + bytes[0]);
@@ -576,6 +695,40 @@ test('sends the selected native monitor JPEG unchanged and previews the same cap
     return frame.naturalWidth;
   })).toBe(960);
   await page.getByRole('button', { name: 'Stop capture' }).click();
+});
+
+test('Fast visual calls require an explicit source start and yield to double Escape', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { isTauri: true });
+    sessionStorage.setItem('test.workspaceVoice', JSON.stringify({
+      id:'openai', name:'Fixture', model:'chat', isDefault:true, voiceConversation:true,
+      nativeProtocols:['openAiRealtime'], vision:'supported', computerUseMode:'fast',
+      duplexModels:{openAiRealtime:['gpt-realtime-2.1']}, toolModels:['gpt-realtime-2.1'],
+    }));
+  });
+  await page.goto('/chat');
+  const picker = page.getByRole('dialog',{name:'Take screenshot'});
+  await page.getByTestId('screen-capture-toggle').click();
+  await selectControl(picker.getByLabel('Visual input'), 'monitor:test-monitor');
+  await expect(picker).toContainText('Fast can use tokens');
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+  await page.getByTestId('composer-voice-action').click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as any).__liveRequest.images)).toBe(false);
+  expect(await page.evaluate(() => (window as any).__monitorReads)).toBeUndefined();
+  await page.getByRole('dialog').getByRole('button', {name:'End voice chat'}).click();
+  await expect.poll(async () => (await state(page)).stopped).toBe(1);
+  await page.getByTestId('screen-capture-toggle').click();
+  await selectControl(picker.getByLabel('Visual input'), 'monitor:test-monitor');
+  await picker.getByRole('button', {name:/Start voice chat/}).click();
+  await expect(page.getByTestId('duplex-call-chip').getByRole('button',{name:'Stop capture'})).toBeVisible();
+  await expect.poll(async () => (await state(page)).frames).toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as any).__liveRequest)).toMatchObject({images:true,intervalSeconds:1});
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect.poll(async () => (await state(page)).stopped).toBe(2);
+  await expect.poll(async () => (await state(page)).tracks.every(track => track === 'ended')).toBe(true);
 });
 
 test('cancels a pending start and closes media when the late session arrives',async({page})=>{

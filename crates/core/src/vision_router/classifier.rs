@@ -50,6 +50,9 @@ pub fn native_tool_images_allowed(
 pub struct NativeImagePolicy {
     pub local: bool,
     pub remote: bool,
+    /// Auto may use an already readable control list without a second model.
+    #[serde(default)]
+    pub prefer_structured_screen: bool,
 }
 
 impl NativeImagePolicy {
@@ -60,6 +63,8 @@ impl NativeImagePolicy {
         auxiliary_is_local: bool,
     ) -> Self {
         Self {
+            prefer_structured_screen: turn_override == Some(VisionTurnOverride::Auto)
+                || (turn_override.is_none() && policy.mode == VisionMode::Auto),
             local: native_tool_images_allowed(
                 policy,
                 turn_override,
@@ -77,6 +82,108 @@ impl NativeImagePolicy {
                 auxiliary_is_local,
             ),
         }
+    }
+
+    /// An explicit question about the image still needs visual evidence,
+    /// even if the surrounding application has a toolbar.
+    pub(crate) fn needs_screen_pixels(text: &str) -> bool {
+        let prompt = text.to_lowercase();
+        // Screen actions routinely mention a UI. Match visual requests as
+        // words so "quickly" and "build" do not trigger another model.
+        contains_any(
+            &prompt,
+            &[
+                "截图",
+                "截圖",
+                "截屏",
+                "画面",
+                "畫面",
+                "图表",
+                "圖表",
+                "图标",
+                "圖示",
+                "画布",
+                "畫布",
+                "像素",
+                "图像",
+                "圖片",
+                "图片",
+                "形状",
+                "形狀",
+                "颜色",
+                "顏色",
+                "色",
+                "布局",
+                "佈局",
+                "样式",
+                "樣式",
+                "识别文字",
+                "辨識文字",
+                "提取文字",
+                "逐字",
+                "スクリーンショット",
+                "グラフ",
+                "アイコン",
+                "図形",
+                "스크린샷",
+                "그래프",
+                "시각",
+                "아이콘",
+                "색",
+                "цвет",
+                "значок",
+                "скриншот",
+            ],
+        ) || prompt.split(|c: char| !c.is_alphanumeric()).any(|word| {
+            matches!(
+                word,
+                "ocr"
+                    | "image"
+                    | "images"
+                    | "screenshot"
+                    | "screenshots"
+                    | "picture"
+                    | "photo"
+                    | "diagram"
+                    | "chart"
+                    | "graph"
+                    | "plot"
+                    | "canvas"
+                    | "icon"
+                    | "shape"
+                    | "pixels"
+                    | "layout"
+                    | "visual"
+                    | "spatial"
+                    | "transcribe"
+                    | "describe"
+                    | "compare"
+                    | "color"
+                    | "colour"
+                    | "colors"
+                    | "colours"
+                    | "red"
+                    | "yellow"
+                    | "blue"
+                    | "green"
+                    | "black"
+                    | "white"
+                    | "orange"
+                    | "purple"
+                    | "pink"
+                    | "grey"
+                    | "gray"
+                    | "couleur"
+                    | "farbe"
+                    | "cor"
+                    | "imagen"
+                    | "imagem"
+                    | "bild"
+                    | "icône"
+                    | "grafik"
+                    | "gráfico"
+            )
+        }) || contains_any(&prompt, &["exact text", "read the text", "extract text"])
     }
 
     pub fn allows(&self, model_supports_images: bool, provider_is_local: bool) -> bool {
@@ -426,6 +533,29 @@ mod tests {
     #[test]
     fn native_tool_pixels_respect_model_capability_and_explicit_routing_policy() {
         let mut policy = VisionRouterPolicy::default();
+        let auto = NativeImagePolicy::resolve(&policy, None, true, true);
+        assert!(auto.prefer_structured_screen);
+        for request in [
+            "Click Calendar",
+            "Quickly click Calendar",
+            "Build a new entry",
+            "点击界面上的日历",
+        ] {
+            assert!(!NativeImagePolicy::needs_screen_pixels(request));
+        }
+        for request in [
+            "Compare the chart",
+            "Which button is Red?",
+            "哪个按钮是红色？",
+        ] {
+            assert!(NativeImagePolicy::needs_screen_pixels(request));
+        }
+        for forced in [VisionTurnOverride::OcrOnly, VisionTurnOverride::VisionOnly] {
+            assert!(
+                !NativeImagePolicy::resolve(&policy, Some(forced), true, true)
+                    .prefer_structured_screen
+            );
+        }
         assert!(native_tool_images_allowed(
             &policy, None, true, false, false, false
         ));
@@ -454,6 +584,9 @@ mod tests {
             VisionMode::AlwaysAuxiliary,
         ] {
             policy.mode = mode;
+            assert!(
+                !NativeImagePolicy::resolve(&policy, None, true, true).prefer_structured_screen
+            );
             assert!(!native_tool_images_allowed(
                 &policy, None, true, false, true, true
             ));

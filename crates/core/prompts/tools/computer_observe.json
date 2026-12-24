@@ -101,7 +101,7 @@
         "type": "integer",
         "minimum": 50,
         "maximum": 1000,
-        "description": "Polling interval for wait_for_change/wait_for_window. Defaults to 100 ms for waits up to 10 seconds, then 1% of the requested timeout."
+        "description": "Local polling interval for wait_for_change/wait_for_window. Defaults to 1% of the timeout with a floor of 100 ms in Standard or 50 ms in Fast. Only the final frame is returned."
       },
       "approval_scope": {
         "type": "string",

@@ -1,1 +1,1 @@
-export function isChatModelId(value: string): boolean;
+export function isChatModelId(value: string, presetId?: string): boolean;

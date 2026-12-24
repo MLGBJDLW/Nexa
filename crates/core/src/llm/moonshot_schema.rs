@@ -37,6 +37,18 @@ pub(super) fn uses_moonshot_schema(
                 .is_some_and(|preset| preset.id == "alibaba-model-studio");
         }
         if model == "kimi-k3.1-pro" {
+            if provider == ProviderType::Qwen
+                && crate::provider_catalog::find_provider_preset("qwen", base_url).is_some_and(
+                    |preset| {
+                        matches!(
+                            preset.id.as_str(),
+                            "qwen-token-plan-cn" | "qwen-token-plan-global"
+                        )
+                    },
+                )
+            {
+                return true;
+            }
             return crate::provider_catalog::find_provider_preset("alibaba_model_studio", base_url)
                 .is_some_and(|preset| {
                     matches!(

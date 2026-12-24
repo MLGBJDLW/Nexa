@@ -94,6 +94,8 @@ pub trait LiveToolBridge: Send + Sync {
         None
     }
     async fn execute(&self, call_id: &str, name: &str, arguments: Value) -> Result<String, String>;
+    /// Only the host can bind this call to fresh user input. A keyboard
+    /// request uses its own typed entry ID, never an ASR or provider ID.
     async fn execute_for_speech(
         &self,
         call_id: &str,
@@ -182,7 +184,7 @@ impl LiveToolBridge for LocalLiveTools {
             return self.execute(call_id, name, args).await;
         }
         if speech.is_none_or(|(_, text)| text.trim().is_empty()) {
-            return Err("Wait for a spoken request before reading earlier chat details.".into());
+            return Err("Wait for a user request before reading earlier chat details.".into());
         }
         let db = self.db.clone();
         let conversation = self.conversation.clone();
@@ -202,7 +204,7 @@ impl LiveToolBridge for LocalLiveTools {
 
     async fn execute(&self, call_id: &str, name: &str, mut args: Value) -> Result<String, String> {
         if crate::tools::canonical_tool_name(name) == "context_history" {
-            return Err("A spoken request is required to read earlier chat details.".into());
+            return Err("A user request is required to read earlier chat details.".into());
         }
         let db = self.db.clone();
         let conversation = self.conversation.clone();

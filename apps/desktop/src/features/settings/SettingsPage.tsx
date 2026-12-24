@@ -37,6 +37,7 @@ import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Button } from '../../components/ui/Button';
 import { TabButton, TabStrip } from '../../components/ui/TabStrip';
 import { AppearanceSettingsTab } from '../../components/settings/AppearanceSettingsTab';
+import { ComputerUseGlyph } from '../../components/ComputerUseGlyph';
 import type { SkillFilter } from '../../components/settings/ExtensionsSettingsTab';
 import type { ProviderView } from '../../components/settings/ProvidersSettingsTab';
 import type { ProviderPreset } from '../../lib/providerPresets';
@@ -46,6 +47,7 @@ import { useVoiceInputRuntime, withWhisperModel } from '../voice';
 
 const VectorStoreSection = lazy(() => import('../../components/settings/VectorStoreSection').then(module => ({ default: module.VectorStoreSection })));
 const AgentQualitySettingsTab = lazy(() => import('../../components/settings/AgentQualitySettingsTab').then(module => ({ default: module.AgentQualitySettingsTab })));
+const ComputerUseSettingsTab = lazy(() => import('../../components/settings/ComputerUseSettingsTab').then(module => ({ default: module.ComputerUseSettingsTab })));
 const ThemeSettingsTab = lazy(() => import('../../components/settings/ThemeSettingsTab').then(module => ({ default: module.ThemeSettingsTab })));
 const UsageAnalyticsSettingsTab = lazy(() => import('../../components/settings/UsageAnalyticsSettingsTab').then(module => ({ default: module.UsageAnalyticsSettingsTab })));
 const DataPrivacySettingsTab = lazy(() => import('../../components/settings/DataPrivacySettingsTab').then(module => ({ default: module.DataPrivacySettingsTab })));
@@ -59,10 +61,10 @@ const ProvidersSettingsTab = lazy(() => import('../../components/settings/Provid
 const VideoSettingsSection = lazy(() => import('../../components/settings/VideoSettingsSection').then(module => ({ default: module.VideoSettingsSection })));
 
 /* ── Settings page ────────────────────────────────────────────────── */
-type SettingsTab = 'appearance' | 'theme' | 'models_embedding' | 'providers' | 'usage' | 'agent_quality' | 'media' | 'data_privacy' | 'extensions';
+type SettingsTab = 'appearance' | 'theme' | 'models_embedding' | 'providers' | 'computer_use' | 'usage' | 'agent_quality' | 'media' | 'data_privacy' | 'extensions';
 function settingsTabFromQuery(value: string | null, developerMode: boolean): SettingsTab {
   if (developerMode && value === 'agent_quality') return value;
-  return ['appearance', 'theme', 'models_embedding', 'providers', 'usage', 'media', 'data_privacy', 'extensions'].includes(value ?? '')
+  return ['appearance', 'theme', 'models_embedding', 'providers', 'computer_use', 'usage', 'media', 'data_privacy', 'extensions'].includes(value ?? '')
     ? value as SettingsTab : 'appearance';
 }
 type SettingsTabItem = { id: SettingsTab; label: string; icon: ReactNode; developerOnly?: boolean };
@@ -844,7 +846,7 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (lastRequestedTab.current.tab === requestedTab &&
-        (lastRequestedTab.current.visit === location.key || !searchParams.has('surface'))) return;
+        (lastRequestedTab.current.visit === location.key || !(searchParams.has('surface') || searchParams.has('duplex')))) return;
     lastRequestedTab.current = { tab: requestedTab, visit: location.key };
     handleTabChange(requestedTab);
   }, [requestedTab, handleTabChange, location.key, searchParams]);
@@ -1564,6 +1566,7 @@ export function SettingsPage() {
     { id: 'theme', label: t('settings.appearance.theme'), icon: <Palette size={16} /> },
     { id: 'models_embedding', label: t('settings.tabModelsEmbedding'), icon: <Brain size={16} /> },
     { id: 'providers', label: t('settings.aiProviders'), icon: <Bot size={16} /> },
+    { id: 'computer_use', label: t('settings.computerUse'), icon: <ComputerUseGlyph size={16}/> },
     { id: 'usage', label: t('usage.title'), icon: <ChartNoAxesCombined size={16} /> },
     { id: 'agent_quality', label: t('settings.tabAgentQuality'), icon: <ClipboardCheck size={16} />, developerOnly: true },
     { id: 'media', label: t('settings.tabMedia'), icon: <Film size={16} /> },
@@ -1652,6 +1655,22 @@ export function SettingsPage() {
         className="nexa-tab-panel min-w-0 space-y-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" data-testid="settings-tab-panel" data-reduce-motion={reduceMotion ? 'true' : 'false'}>
       <SettingsSurfaceContext.Provider value={surfaceTarget}>
       <Suspense fallback={<div role="status" className="p-4 text-sm text-text-tertiary">{t('common.loading')}</div>}>
+      {activeTab === 'computer_use' && (appConfig ?
+        <ComputerUseSettingsTab config={appConfig} busy={appConfigLoading || appConfigReading || appConfigReadFailed}
+          onSave={async computerUseMode => {
+            setAppConfigLoading(true);
+            try {
+              await api.saveComputerUseMode(computerUseMode);
+              setAppConfig(current => current && { ...current, computerUseMode });
+              window.dispatchEvent(new Event('nexa:computer-use-changed'));
+            } catch {
+              toast.error(t('common.error'));
+            } finally {
+              setAppConfigLoading(false);
+            }
+          }}
+          chatId={typeof location.state?.computerUseChatId === 'string' ? location.state.computerUseChatId : undefined}/>
+        : appConfigReading && <p role="status" className="p-4 text-sm text-text-secondary">{t('common.loading')}</p>)}
       {activeTab === 'appearance' && (
         <AppearanceSettingsTab
           locale={locale}

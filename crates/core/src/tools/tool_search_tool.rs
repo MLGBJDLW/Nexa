@@ -98,8 +98,7 @@ impl ToolSearchTool {
             .definitions()
             .into_iter()
             .filter_map(|tool| {
-                let haystack = format!("{} {}", tool.name, tool.description).to_lowercase();
-                let score = score_tool(&tool.name, &haystack, &query_terms);
+                let score = score_tool(&tool, &query_terms);
                 (score > 0).then(|| ToolSearchMatch {
                     name: tool.name,
                     score,
@@ -145,15 +144,27 @@ fn tokenize(query: &str) -> Vec<String> {
         .collect()
 }
 
-fn score_tool(name: &str, haystack: &str, terms: &[String]) -> usize {
+fn score_tool(tool: &crate::llm::ToolDefinition, terms: &[String]) -> usize {
     let mut score = 0usize;
-    let lower_name = name.to_lowercase();
+    let lower_name = tool.name.to_lowercase();
+    let description = tool.description.to_lowercase();
+    // Recognize exact actions from the enabled adapters without paying to
+    // repeat their enums in the description. Count a term at most once.
+    let actions = if tool.name == super::unified_control::TOOL_NAME {
+        tool.parameters
+            .pointer("/properties/action/enum")
+            .and_then(serde_json::Value::as_array)
+    } else {
+        None
+    };
     for term in terms {
         if lower_name == *term {
             score += 20;
         } else if lower_name.contains(term) {
             score += 12;
-        } else if haystack.contains(term) {
+        } else if description.contains(term)
+            || actions.is_some_and(|values| values.iter().any(|value| value == term.as_str()))
+        {
             score += 4;
         }
     }
@@ -258,6 +269,29 @@ mod tests {
                 .is_empty(),
             "a removed legacy backend must not be rediscovered through the facade"
         );
+        let fast = registry.with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+        let readonly = fast.filtered(&["computer_observe".into()]);
+        for (scope, operation, available) in [
+            (&fast, "set_value", true),
+            (&readonly, "set_value", false),
+            (&readonly, "wait_for_change", true),
+            (&fast, "list_sessions", false),
+        ] {
+            let args = json!({"query":operation}).to_string();
+            let result = ToolSearchTool
+                .execute_against_registry("search", &args, scope)
+                .unwrap();
+            let matches = result.artifacts.unwrap()["matches"]
+                .as_array()
+                .unwrap()
+                .clone();
+            assert_eq!(matches.len(), usize::from(available), "{operation}");
+            if available {
+                assert_eq!(matches[0]["score"], 4);
+                assert!(result.content.contains("list_windows"));
+                assert!(!result.content.contains("list_devices"));
+            }
+        }
     }
 
     #[tokio::test]

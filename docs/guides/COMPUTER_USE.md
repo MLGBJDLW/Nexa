@@ -2,6 +2,176 @@
 
 [Documentation](../README.md) / [Category overview](README.md) / [Computer Use capability review](COMPUTER_USE_PARITY.md)
 
+## Choose how to work
+
+Open **Settings → Computer Use** or select the pointer and trail at the top
+of a chat. Changing speed takes effect on the next turn or call. The preference
+belongs to the device running the task. A paired chat uses the desktop setting.
+Android also has a **Computer Use** section for tasks run on the phone itself.
+
+| | Standard (default) | Fast |
+| --- | --- | --- |
+| Chat | Inspect one approved action and its result at a time. Keep up to three recent screen rounds. | Keep up to two recent rounds for before-and-after checks. Move the pointer faster and check earlier for a stable result. |
+| Browser | Check the tab's content and wait for a quiet period before taking the final screenshot. | Shorten the quiet period. Keep the same ownership, navigation, hit, form and final screenshot checks. |
+| Screen sharing | Use the configured Live interval. A chat voice call samples every two seconds. | Start with a one-second interval for a shared screen. Live observation also allows a slower interval before starting. |
+
+**Fast can consume tokens and plan quota quickly**, particularly on pages
+with constant motion. Both modes keep the latest live frame under backpressure.
+Open **More options** during a chat task to see the latest reported token
+count for that run, when available. It does not measure remaining plan credit.
+Screen sharing skips exact repeats between periodic refreshes. A change to
+one character can still produce a new frame. Cameras and meeting capture keep
+their own settings. Selecting Fast starts neither a capture nor a paid request.
+
+## Use the floating bar
+
+Open the bar from the desktop sidebar, a chat's trail menu, the tray or the
+Desktop Pet's menu. You can assign a system shortcut under **Computer Use**
+or **Keyboard shortcuts**. A conflicting shortcut leaves the previous one
+in place. On Wayland use the in-app or tray entry. Drag the character or
+pointer mark to move the bar. Minimize it to see only the current state.
+
+Type a request and press Enter. Shift+Enter adds a line. While an ordinary
+chat task is running, a second message can correct the active task. The bar
+keeps its own text and leaves the main composer's draft and attachments alone.
+The arrow next to a reply opens the full chat. The eraser dismisses the reply
+and the current visual guide. It keeps the conversation history.
+
+The microphone button starts dictation with the selected speech-to-text
+service. Ctrl+D or Command+D switches microphone input while the bar has focus.
+Review the transcript before sending, or enable **Send dictated requests
+after a pause**. Each recording normally needs a fresh gesture. An interrupted
+recording, manual microphone stop, existing draft or staged screenshot requires
+review before sending. A saved recording from another task stays available
+in the main composer.
+
+With pause sending enabled you can opt into **Hands-free dictation**. Start
+the microphone with an empty bar. After the chat accepts a final transcript
+the bar starts a fresh recording for your next correction. This is sequential
+speech recognition, so speech during the handoff may be missed. Typing,
+minimizing, stopping, an approval request or a change of model ends the loop.
+Speech services and model requests can consume quota quickly. The bar
+suppresses automatic read-aloud while listening.
+
+While hands-free dictation is armed, say **“Nexa, stop”** by itself to
+cancel the recording and stop the task it was listening to. An interim
+transcript can only trigger this addressed stop. A single **“stop”** also
+works when the final transcript arrives. The bar recognizes the command on
+the device after transcription. Your selected speech service may still
+process audio remotely. Use the Stop button if recognition is delayed.
+Typing these words or using ordinary dictation leaves them as text.
+
+Open **More options** to configure or start a voice conversation and reach
+settings. Saving the voice model from the bar returns to the same chat
+without starting a call. Use the screen button for a single screenshot or the Live source
+picker. A single capture stops before preview. Choose **OCR only** for text
+extraction, **Vision only** for a visual interpretation, or use the configured
+policy. Attaching the preview does not send it. Removing the attachment or
+changing the model discards that selection. Screen sharing requires a separate
+start action.
+
+During a Live call, interim speech can appear as a hint in an empty editor.
+It never replaces a draft. Speaking or typing a new instruction retires
+the previous reply. Collapsing the bar leaves the status visible and keeps
+the body of the reply out of the collapsed view.
+
+**Show my pet in the bar** follows the Desktop Pets preference until you set
+an override. Select the character in **Desktop Pets**. The bar uses the same
+pack and respects reduced motion and frame-rate settings. A missing pack falls
+back to the pointer mark. The pet needs no additional screen access.
+
+**Stop the current chat or call** addresses the request or recording in the
+bar. Press Escape twice within a second while focused to stop. During native
+desktop input a separate **Stop Computer Use** command addresses the desktop
+task named by its status. It may belong to another chat. A stop cannot undo
+an action that has already reached an application.
+
+## Choose a model and source
+
+| Available input | What you can do |
+| --- | --- |
+| Text with tools | Type, dictate through a separate speech service, and select observed browser, Windows or Android controls by reference. An auxiliary visual interpreter can describe screenshots. |
+| Text without tools | Ask questions about supplied text or an explicitly processed image. A response in plain text cannot issue computer actions. |
+| Image input with tools | Combine current screen pixels with the control list. Prefer an exact control for a form and image coordinates for a canvas. |
+| Compatible live audio or video | Talk while the provider streams a response. Use the session's text field when the transport advertises keyboard input. |
+
+Fast also works with non-duplex chat models. In the built-in agent loop,
+small models can select a short `control` ID from one approved observation.
+The next model step can name that control for a click, supported highlight
+or text action. The host expands the choice to the exact target and receipt
+before ordinary checks and approval. Changing targets, steering, replacing
+the current evidence or supplying conflicting IDs invalidates the shortcut.
+Large lists retain the original controls when adding IDs would exceed the
+observation budget.
+
+### Is OCR required?
+
+No. A compatible vision model can inspect the image directly. Browser
+controls, Windows UI Automation elements and Android accessibility nodes
+already carry text, roles and identifiers. In **Auto**, ordinary text-model
+interactions can use named controls without asking a second image processor
+to read the same screen. This also works in Standard. The host still takes
+the approved observation and checks the target before acting.
+
+A chart, canvas, screenshot-only app or request for exact visual details
+can need pixels. Browser and window observations support
+`include_visual_analysis: true` to request the configured image path.
+Android has a separate `screenshot` action. The Windows option
+`include_visual_text: true` requests local OCR for the chosen window.
+The user's explicit OCR, auxiliary model and local-only choices still apply.
+Live video sends frames on its own connection, without an OCR stage per frame.
+
+### Choose a surface
+
+1. For a typed task, describe the app or page in chat. To work with an existing
+   page, open **Browser Workspace** from the trail menu and select the tab.
+   The agent can use visual and semantic evidence through the same tool.
+2. For guidance, ask “Show me where the export button is without clicking it.”
+   A supported browser tab or Windows window can show a ring, box or arrow using
+   `highlight`. It takes a current observation and a visible control or a
+   supported point. The guide sends no mouse or keyboard input. Inspect the
+   returned observation before choosing a subsequent action.
+   An optional `guide_label` can explain the target using a short public
+   caption. Anyone watching the display may see it. Keep private data out.
+   A caption has its own approval rules. Use **Clear the reply and visual
+   guides** to dismiss it early.
+3. For a live conversation, configure a [duplex voice model](LIVE.md), open
+   **Screen and voice**, choose a source and start the call in that picker.
+   The ordinary voice button starts without video. In Fast the shared screen
+   call starts minimized. The chip shows sharing and offers a stop button.
+   Press Escape twice in the focused chat to end a screen call. On a phone
+   the source picker is in the attachment controls.
+4. For a read-only explanation, open **Live observation**. A vision model
+   without native duplex support can analyze selected frames. It can also
+   work in an ordinary tool-capable chat using observation results. An
+   observation-only session does not acquire input authority.
+
+The host advertises only the available adapters. Vision-capable chat models
+receive the current tool images. A text model can use structured controls
+and an available visual interpreter. ACP and subscription agents depend on
+the capabilities of their own bridge. Native window input requires Windows.
+The browser and phone paths have their own capabilities and consent. A frame
+from a camera or Live screen share never substitutes for an input token.
+
+## Retry an interrupted answer
+
+After stopping, choose **Retry** to use the original prompt, attachments and
+saved bar instructions. This replaces the selected answer and later messages.
+**Resume** continues from the saved checkpoint. The shared replacement check
+also covers ACP and subscription agents. A phone retry uses the original
+connection and model. You can switch a normal retry to Plan on a compatible
+host. A saved Plan cannot be widened. If another client resumed or replaced
+the turn, review the refreshed conversation before trying again. A Live
+transcript is a recording of a conversation. Start a new message to follow up.
+Active work, pending writes and unresolved child
+or scheduled work can still block a replacement. Check for completed side
+effects before asking an agent to repeat an operation.
+
+On Android, remote control requires accessibility and the **Task notifications**
+channel. Dismissing the Stop notification or disabling its channel ends the
+grant. After restoring the notification, explicitly enable the paired computer
+again in **Settings → Computer Use**.
+
 The paired-device Screen viewer reuses these observation, target-validation and
 action-receipt paths. A local user grants one Windows window, with a separate
 control toggle, from Connect. Human input is checked against its displayed
@@ -98,6 +268,17 @@ to action receipts without claiming that a requested condition was satisfied.
 Browser frame coordinates share one forward/inverse conversion for borders,
 padding and positive axis-aligned scaling. Rotated, skewed, mirrored or perspective
 frames reject trusted pointer positioning rather than sending guessed coordinates.
+
+On Windows browser coordinates default to `viewport_css_pixels`. A model can
+also send `captured_image_pixels`, `normalized_0_1` or `normalized_0_1000`
+in `coordinate_space` for the current screenshot. Both endpoints of a drag
+use that same space. The host maps the image size, visual zoom and pan from
+the claimed observation once. For example, this points to the middle of the
+visible tab image using a thousand-unit grid.
+
+```json
+{"action":"highlight","target":{"kind":"browser","session_id":"<session>","tab_id":"<tab>"},"observation_id":"<current observation>","coordinate_space":"normalized_0_1000","point":{"x":500,"y":500}}
+```
 
 Windows observations can request `text_context: "selection"` or `"visible"`.
 The focused editor or unique visible document can return `state.textRanges` on
@@ -217,6 +398,8 @@ the current activity.
 The banner enters with a short eased slide/scale and uses the shared Nexa logo
 with a flowing orbit and soft accent light. Reduced motion removes those effects.
 The window stays non-activating, with transparency around its rounded surface.
+Its trail shows up to three recent gestures for the current run. It never
+displays typed text, paths, coordinates or titles.
 
 Choose pointer delivery according to what the target needs.
 
@@ -378,9 +561,11 @@ Each text box uses `captured_image_pixels` in the overview, so its position can
 be compared directly with the screenshot. Recognized text is a visual hint.
 Input still requires a fresh observation and a verified target.
 
-Within a running turn, the three most recent screen observation rounds keep
-their full images. Older rounds retain their action receipts. File evidence
-and images attached by the user remain available.
+Within a running turn, the host keeps the latest complete visual batch.
+Identical older batches and expired screen interpretations give way to short
+receipts. File evidence and images attached by the user remain available.
+After a pause or handoff, inspect a fresh observation before acting.
+
 ## Turn a completed browser task into a local practice
 
 Choose **Handoff practice** beside the Browser Workspace action trail.

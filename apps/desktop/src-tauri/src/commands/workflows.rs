@@ -470,6 +470,7 @@ async fn launch_task_orchestrator_execution_ticket_inner(
         task_orchestrator_run_id: Some(workflow_run_id.clone()),
         resume_checkpoint_id: None,
         retry_from_message_id: None,
+        retry_expected_tail: None,
         idempotency_key: format!("workflow:{queue_id}"),
     })
     .await;

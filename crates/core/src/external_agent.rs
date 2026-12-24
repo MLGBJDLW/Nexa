@@ -549,7 +549,8 @@ mod tests {
             );
         }
         let qwen = preset("qwen_code").unwrap();
-        assert!(qwen.args.contains(&"--experimental-skills".into()));
+        assert_eq!(qwen.args, ["--acp"]);
+        assert_eq!(qwen.distribution.unwrap().npx.unwrap().args, ["--acp"]);
         assert!(preset("hermes").is_some() && preset("custom_acp").is_some());
         assert!(preset("acp_kimi_code").is_some() && preset("acp_kiro").is_some());
     }

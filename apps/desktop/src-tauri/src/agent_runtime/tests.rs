@@ -392,6 +392,44 @@ impl nexa_core::run_event_outbox::AgentRunEventDelivery for DurableProbeDelivery
     fn deliver_task_run_snapshot(&self, _: &str, _: nexa_core::conversation::AgentTaskRun) {}
 }
 
+pub(super) async fn probe_run(
+    request: &AgentRuntimeTurnRequest,
+    provider: &str,
+    model: &str,
+) -> (
+    nexa_core::conversation::AgentTaskRun,
+    Arc<nexa_core::run_event_outbox::AgentRunEventOutbox>,
+) {
+    let db = &request.db;
+    let turn = db.get_conversation_turn(&request.turn_id).unwrap();
+    let task = db
+        .get_agent_task_run_by_turn(&turn.id)
+        .unwrap()
+        .unwrap_or_else(|| {
+            db.create_agent_task_run(
+                &request.conversation_id,
+                &request.turn_id,
+                &turn.user_message_id,
+                "Native protocol probe",
+                Some(provider),
+                Some(model),
+            )
+            .unwrap()
+        });
+    db.mark_agent_task_run_started(&task.id, "responding")
+        .unwrap();
+    let executor = nexa_core::db_executor::DatabaseExecutor::new(db.as_ref().clone(), 8).unwrap();
+    let outboxes = nexa_core::run_event_outbox::AgentRunEventOutboxes::new(
+        executor,
+        Arc::new(DurableProbeDelivery(db.as_ref().clone())),
+    );
+    let outbox = outboxes
+        .open(&request.conversation_id, &task.id)
+        .await
+        .unwrap();
+    (task, outbox)
+}
+
 pub(super) async fn run_live(kind: AgentRuntimeKind, model: &str) {
     let (mut request, mut rx, calls, nonce) = fixture(kind.clone(), model);
     let assembler =
@@ -409,25 +447,7 @@ pub(super) async fn run_live(kind: AgentRuntimeKind, model: &str) {
     let db = request.db.clone();
     let conversation = request.conversation_id.clone();
     let turn_id = request.turn_id.clone();
-    let turn = db.get_conversation_turn(&turn_id).unwrap();
-    let task = db
-        .create_agent_task_run(
-            &conversation,
-            &turn_id,
-            &turn.user_message_id,
-            "Native protocol probe",
-            Some("subscription"),
-            Some(model),
-        )
-        .unwrap();
-    db.mark_agent_task_run_started(&task.id, "responding")
-        .unwrap();
-    let executor = nexa_core::db_executor::DatabaseExecutor::new(db.as_ref().clone(), 8).unwrap();
-    let outboxes = nexa_core::run_event_outbox::AgentRunEventOutboxes::new(
-        executor,
-        Arc::new(DurableProbeDelivery(db.as_ref().clone())),
-    );
-    let outbox = outboxes.open(&conversation, &task.id).await.unwrap();
+    let (task, outbox) = probe_run(&request, "subscription", model).await;
     let (forward_tx, forward_rx) = mpsc::channel(512);
     let forwarder = crate::agent_stream_bridge::AgentStreamForwarder::new(
         conversation.clone(),

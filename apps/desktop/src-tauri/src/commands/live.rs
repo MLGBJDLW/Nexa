@@ -52,6 +52,7 @@ impl Drop for PendingLiveStart {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveConnection {
+    computer_use_mode: nexa_core::app_settings::ComputerUseMode,
     id: String,
     name: String,
     model: String,
@@ -121,7 +122,7 @@ fn desktop_voice_definitions(
 ) -> Vec<nexa_core::llm::ToolDefinition> {
     definitions.push(nexa_core::llm::ToolDefinition {
             name: "delegate_agent_task".into(),
-            description: "Start a durable task for the caller's latest spoken request in this chat. The host supplies the transcript and returns a run ID. The chat handles approvals.".into(),
+            description: "Start a durable task for the caller's latest spoken or typed request in this chat. The host supplies the request and returns a run ID. The chat handles approvals.".into(),
             parameters: serde_json::json!({"type":"object","properties":{}}),
         });
     definitions
@@ -202,7 +203,7 @@ impl LiveToolBridge for DesktopLiveTools {
             self.direct.execute(self, call_id, name, args, speech).await
         } else if name == "delegate_agent_task" {
             let (_, prompt) =
-                speech.ok_or("Please speak the task before delegating it to the chat agent")?;
+                speech.ok_or("Please describe the task before delegating it to the chat agent")?;
             self.delegate(call_id, &prompt).await
         } else {
             self.local
@@ -225,7 +226,7 @@ impl DesktopLiveTools {
     async fn delegate(&self, call_id: &str, speech: &str) -> Result<String, String> {
         let goal = speech.trim();
         if goal.is_empty() {
-            return Err("The spoken task is empty".into());
+            return Err("The requested task is empty".into());
         }
         let id = self.conversation.clone();
         let (connection, selection) = self
@@ -292,6 +293,7 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
         .map(|vision| if vision { "supported" } else { "unsupported" })
         .unwrap_or("unknown");
     LiveConnection {
+        computer_use_mode: Default::default(),
         id: config.id.clone(),
         name: config.name.clone(),
         model: config.model.clone(),
@@ -373,6 +375,7 @@ pub async fn meeting_asr_choices_cmd(app: AppHandle) -> Result<Vec<MeetingAsrCho
 fn saved_connections(
     db: &nexa_core::db::Database,
 ) -> Result<Vec<LiveConnection>, nexa_core::error::CoreError> {
+    let computer_use_mode = db.load_computer_use_mode()?;
     let mut configs = db.list_agent_configs()?;
     configs.extend(db.dedicated_voice_connections()?);
     Ok(configs
@@ -380,7 +383,10 @@ fn saved_connections(
         .filter(|config| {
             crate::agent_runtime::AgentRuntimeKind::from_provider(&config.provider).is_none()
         })
-        .map(connection)
+        .map(|config| LiveConnection {
+            computer_use_mode,
+            ..connection(config)
+        })
         .collect())
 }
 
@@ -534,7 +540,7 @@ pub async fn start(
                 collaboration_mode: Default::default(),
             });
             Some(Arc::new(DesktopLiveTools {
-                direct: direct::VoiceDirect::new(app, mode.execution_mode)?,
+                direct: direct::VoiceDirect::new(app, mode.execution_mode, input.images)?,
                 app: app.clone(),
                 conversation: conversation.clone(),
                 session_key: uuid::Uuid::new_v4(),
@@ -894,7 +900,8 @@ pub async fn test_live_handshake_cmd(
     let mut definitions =
         LocalLiveTools::new(app.state::<AppState>().db.clone(), String::new()).definitions();
     definitions.extend(
-        direct::VoiceDirect::new(&app, nexa_core::agent::AgentExecutionMode::Normal)?.definitions(),
+        direct::VoiceDirect::new(&app, nexa_core::agent::AgentExecutionMode::Normal, true)?
+            .definitions(),
     );
     let definitions = desktop_voice_definitions(definitions);
     NativeLiveConfig {
@@ -938,6 +945,14 @@ pub fn live_snapshot_cmd(
 ) -> Result<LiveSnapshot, String> {
     state.manager.snapshot("desktop", &session_id)
 }
+#[tauri::command]
+pub async fn live_text_cmd(app: AppHandle, session_id: String, text: String) -> Result<(), String> {
+    app.state::<LiveState>()
+        .manager
+        .text("desktop", &session_id, text)
+        .await
+}
+
 #[tauri::command]
 pub fn live_frame_cmd(
     state: State<'_, LiveState>,

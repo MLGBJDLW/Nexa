@@ -1,15 +1,19 @@
 import { createContext, useContext, type ReactElement, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AudioLines, Minimize2, Mic, MicOff, PhoneOff, Radio, Waves, Wrench, X } from 'lucide-react';
 import { DuplexLake } from './DuplexLake';
+import { ComputerUseGlyph } from '../../components/ComputerUseGlyph';
 import { lakeScenes, savedLakeScene, type LakeScene } from './lakeScenery';
 import { useTranslation } from '../../i18n';
 import { observeScrollFollow } from '../../lib/scrollFollow';
 import { resolveDuplexPreference, sessionDelegationHandler, type DuplexSelection } from './duplexPreference';
 import type { LiveConnection, LiveSnapshot, LiveTransport, StartLiveRequest } from './liveTransport';
 import { LiveVideoSourcePicker } from './LiveVideoSourcePicker';
+import { LiveTextInput } from './LiveTextInput';
 import { useLiveSession, type LiveVideoSource } from './useLiveSession';
 
 export type ChatVoiceDelegate = (prompt: string, signal: AbortSignal, bindConversation: (id: string) => void) => Promise<string>;
+export type VoiceStatus = LiveSnapshot['phase'] | 'voiceOff' | 'speaking' | 'micMuted';
+export type VoiceAvailability = 'loading' | 'setup' | 'blocked' | 'ready';
 
 interface ChatDuplexProps {
   children: ReactNode;
@@ -57,6 +61,8 @@ function VoiceTranscript({ snapshot }: { snapshot: LiveSnapshot }) {
 interface VoiceRoute {
   choice: DuplexSelection | null;
   accountName?: string;
+  fastScreen?: boolean;
+  sharingScreen?: boolean;
   video: boolean;
   tools?: boolean;
   sessionDelegation?: LiveConnection['sessionDelegationHandler'];
@@ -66,6 +72,15 @@ interface VoiceRoute {
 const DuplexControls = createContext<{
   call: (className: string, disabled?: boolean, mode?: StartLiveRequest['agentMode']) => ReactNode;
   mute: ReactElement | null;
+  session: {
+    generation: number;
+    status: VoiceStatus;
+    active: boolean; muted: boolean; availability: VoiceAvailability; sharing: boolean; busy: boolean;
+    snapshot: LiveSnapshot | null; acceptsText: boolean; error: string;
+    submit: (text: string) => Promise<void>;
+    start: (mode?: StartLiveRequest['agentMode']) => void;
+    setMuted: (muted: boolean) => void; end: () => Promise<void>;
+  };
   capture: ((onClose?: () => void, mode?: StartLiveRequest['agentMode'], dictating?: boolean) => ReactNode) | null;
 } | null>(null);
 
@@ -79,6 +94,10 @@ export function DuplexMicrophone({children}: {children: ReactNode}) {
 
 export function useDuplexCaptureOptions() {
   return useContext(DuplexControls)?.capture ?? null;
+}
+
+export function useComputerVoice() {
+  return useContext(DuplexControls)?.session;
 }
 
 function WaveIcon() {
@@ -107,6 +126,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   const [revision, setRevision] = useState(0);
   const [showSetup, setShowSetup] = useState(false);
   const [started, setStarted] = useState(false);
+  const [generation, setGeneration] = useState(0);
   const [ending, setEnding] = useState(false);
   const [endRequested, setEndRequested] = useState(false);
   const [minimized, setMinimized] = useState(false);
@@ -119,9 +139,11 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   useEffect(() => {
     const refresh = () => setRevision(value => value + 1);
     window.addEventListener('nexa:duplex-preference-changed', refresh);
+    window.addEventListener('nexa:computer-use-changed', refresh);
     window.addEventListener('focus', refresh);
     return () => {
       window.removeEventListener('nexa:duplex-preference-changed', refresh);
+      window.removeEventListener('nexa:computer-use-changed', refresh);
       window.removeEventListener('focus', refresh);
     };
   }, []);
@@ -136,6 +158,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
       const sessionDelegation = choice && connection ? sessionDelegationHandler(connection, choice.protocol, choice.model) : undefined;
       if (current) setRoute({
         choice, accountName: connection?.name,
+        fastScreen: connection?.computerUseMode === 'fast',
         video: !!choice && !!connection && !(connection.audioOnlyModels?.includes(choice.model) ?? !!sessionDelegation),
         tools: choice ? connection?.toolModels?.includes(choice.model) : undefined,
         sessionDelegation,
@@ -168,30 +191,50 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     return () => onActiveChange?.(false);
   }, [onActiveChange, live.active]);
 
-  function start(mode?: StartLiveRequest['agentMode']) {
+  function start(mode?: StartLiveRequest['agentMode'], selectedSource: LiveVideoSource = 'none', compact = false) {
     if (!route?.choice) {
       if (onConfigure && !route?.error) onConfigure();
       else { setShowSetup(true); setShowNotice(true); }
       return;
     }
     const { connectionId, protocol, model, voice } = route.choice;
-    setCallRoute(route);
-    const video = route.video ? source : 'none';
-    setSource('none'); setMinimized(false); setShowSetup(false); setEndRequested(false); setShowNotice(true); setStarted(true);
+    // Only the explicit Start inside the visual picker can attach a source.
+    // Closing that picker never arms the ordinary voice button for capture.
+    const video = route.video ? selectedSource : 'none';
+    const sharingScreen = video !== 'none' && video !== 'camera';
+    const fast = Boolean(route.fastScreen && sharingScreen);
+    setGeneration(value => value + 1);
+    setCallRoute({ ...route, sharingScreen });
+    setSource('none'); setMinimized(fast || compact); setShowSetup(false); setEndRequested(false); setShowNotice(true); setStarted(true);
     void live.start({ connectionId, protocol, nativeModel: model, ...(voice && { voice }), nativeEndpoint: null, microphone: true,
       images: video !== 'none', chatTools: !!route.sessionDelegation || route.tools,
       agentMode: route.tools || route.sessionDelegation === 'host' ? mode : undefined,
-      voiceConversation: true, purpose: '', intervalSeconds: 2 }, video, route.sessionDelegation === 'client');
+      voiceConversation: true, purpose: '', intervalSeconds: fast ? 1 : 2 }, video, route.sessionDelegation === 'client');
   }
 
   const inCall = live.active || ending;
   const displayedRoute = inCall ? callRoute : route;
   const ended = started && !inCall && !live.error;
-  const status = endRequested ? (ending ? 'stopping' : 'voiceOff') : live.reconnecting || live.busy ? 'connecting'
+  const status: VoiceStatus = endRequested ? (ending ? 'stopping' : 'voiceOff') : live.reconnecting || live.busy ? 'connecting'
     : live.speaking ? 'speaking' : live.muted ? 'micMuted' : live.snapshot?.phase ?? 'connecting';
   const disabledStart = !route || (!!route.choice && disabled) || live.active;
   const showRouteIssue = showSetup && route && !route.choice && !inCall;
   const expanded = inCall && !minimized;
+  useEffect(() => {
+    if (!inCall || !callRoute?.sharingScreen || ending) return;
+    let previous = -Infinity;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat || event.isComposing) return;
+      const now = performance.now();
+      if (now - previous < 900) {
+        event.preventDefault();
+        void end();
+      }
+      previous = now;
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [callRoute?.sharingScreen, inCall, ending, end]);
   useLayoutEffect(() => {
     const node = dialog.current;
     if (!expanded || !node) return;
@@ -210,20 +253,27 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     {inCall ? <PhoneOff size={18} aria-hidden/> : <WaveIcon/>}
   </button>;
   const muteLabel = t(live.muted ? 'live.unmuteMic' : 'live.muteMic');
-  const muteButton = (className: string) => <button type="button" disabled={live.busy || ending} aria-pressed={live.muted}
+  const muteButton = (className: string) => <button type="button" disabled={live.busy || endRequested} aria-pressed={live.muted}
     aria-label={muteLabel} title={muteLabel} className={className} onClick={() => live.setMicrophoneMuted(!live.muted)}>
     {live.muted ? <MicOff size={18} aria-hidden/> : <Mic size={18} aria-hidden/>}
   </button>;
   const capture = !inCall && (onObserve || route?.video) ? (onClose?: () => void, mode?: StartLiveRequest['agentMode'], dictating = false) => <div className="w-full space-y-2 border-t border-border px-2 pt-2">
     {route?.video && <div><span className="text-xs text-text-secondary">{t('live.visualInput')}</span>
-      <LiveVideoSourcePicker nativeScreenCapture={transport.nativeScreenCapture} value={source} onChange={setSource}/></div>}
-    {route?.choice && <button type="button" disabled={!!disabledStart || dictating} className="inline-flex min-h-9 items-center gap-2 text-sm text-accent" onClick={() => { onClose?.(); start(mode); }}><AudioLines size={15}/>{voiceLabel}</button>}
+      <LiveVideoSourcePicker nativeScreenCapture={transport.nativeScreenCapture} value={source} onChange={setSource}/>
+      {route.fastScreen && source !== 'none' && source !== 'camera' && <p role="status" className="mt-1 text-xs leading-5 text-warning">{t('settings.computerUseCost')}</p>}</div>}
+    {route?.choice && <button type="button" disabled={!!disabledStart || dictating} className="inline-flex min-h-9 items-center gap-2 text-sm text-accent" onClick={() => { onClose?.(); start(mode, source); }}><AudioLines size={15}/>{voiceLabel}</button>}
     {onObserve && <button type="button" className="inline-flex min-h-9 items-center gap-2 text-sm text-accent" onClick={() => { onClose?.(); onObserve(); }}>
       <Radio size={15} aria-hidden/>{t('live.title')}</button>}
   </div> : null;
   const receipt = live.snapshot?.entries.slice().reverse().find(entry => entry.id.startsWith('tool:'));
   const notice = showRouteIssue ? route.error || setupHint || t('live.duplexUnavailable') : live.error;
-  return <DuplexControls.Provider value={{call, mute: expanded ? <span hidden/> : inCall ? muteButton('inline-flex size-9 items-center justify-center rounded-full text-accent') : null, capture}}>
+  return <DuplexControls.Provider value={{call, mute: expanded ? <span hidden/> : inCall ? muteButton('inline-flex size-9 items-center justify-center rounded-full text-accent') : null, capture,
+    session: { generation, status, active: inCall, muted: live.muted,
+      availability: !route ? 'loading' : disabled || inCall ? 'blocked' : route.choice ? 'ready' : 'setup',
+      sharing: !endRequested && !!callRoute?.sharingScreen, busy: live.busy || ending, snapshot: live.snapshot,
+      acceptsText: live.acceptsText, error: live.error, submit: live.submitText,
+      start: mode => start(mode, 'none', true), setMuted: live.setMicrophoneMuted, end },
+  }}>
     <div className="contents" data-testid="chat-duplex-control">{children}
       {expanded && <dialog ref={dialog} className="duplex-lake" aria-label={t('live.voiceConversation')}
         onCancel={event => { event.preventDefault(); setMinimized(true); }}>
@@ -244,6 +294,8 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
           {live.playbackOverrun && <p role="status" className="text-xs">{t('live.playbackOverrun')}</p>}
           {live.error && <p role="alert">{live.error}</p>}
           {receipt && <p className="inline-flex items-center gap-2 text-sm"><Wrench size={14}/>{receipt.text}</p>}
+          <LiveTextInput key={live.snapshot?.id} active={live.snapshot?.textInput === true}
+            enabled={live.acceptsText} submit={live.submitText}/>
           {!!live.snapshot?.entries.length && <details><summary>{t('live.transcriptTitle')}</summary><VoiceTranscript snapshot={live.snapshot}/></details>}
           <p className="inline-flex items-center gap-2"><span role="status">{t(`live.${status}`)}</span>
             {live.snapshot && <CallDuration startedAt={live.snapshot.startedAt}/>}</p>
@@ -251,8 +303,16 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
             <button type="button" data-end className="duplex-lake-button" aria-label={voiceLabel} title={voiceLabel} disabled={ending} onClick={() => void end()}><PhoneOff size={20}/></button></div>
         </div>
       </dialog>}
-      {inCall && minimized && <button type="button" className="duplex-call-chip" aria-label={t('live.voiceConversation')} onClick={() => setMinimized(false)}>
-        <AudioLines size={16}/>{t(`live.${status}`)}</button>}
+      {inCall && minimized && <div className="duplex-call-chip" data-testid="duplex-call-chip">
+        <button type="button" className="flex min-h-8 min-w-0 items-center gap-2" aria-label={t('live.voiceConversation')} onClick={() => setMinimized(false)}>
+          {callRoute?.sharingScreen ? <><ComputerUseGlyph fast={callRoute.fastScreen}/><span>{t('live.screen')}</span></> : <AudioLines size={16}/>}
+          <span className="truncate">{t(`live.${status}`)}</span>
+        </button>
+        {callRoute?.sharingScreen && <button type="button" className="flex min-h-8 items-center gap-1 rounded-lg bg-danger/10 px-2 text-danger"
+          disabled={ending} onClick={() => void end()} aria-label={t('live.stop')} title={t('live.stop')}>
+          <PhoneOff size={15} aria-hidden/>{t('chat.stop')}
+        </button>}
+      </div>}
       {!inCall && showNotice && (notice || ended) && <div className="duplex-call-chip">
         <span role={notice ? 'alert' : 'status'}><span>{notice || t('live.voiceEnded')}</span> · <span>{t('live.voiceOff')}</span></span>
         {showRouteIssue && <button type="button" onClick={() => setRevision(value => value + 1)}>{t('common.retry')}</button>}

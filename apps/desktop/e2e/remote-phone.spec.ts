@@ -61,6 +61,8 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let finalAnswer: string | null = null;
   let interrupted: {text: string; continuation?: string} | null = null;
   let resumeCalls = 0;
+  let holdResume = false;
+  let releaseResume: (() => void) | undefined;
   let currentRunId = "run-1";
   let approvalItems: any[] = [];
   let interactionItems: any[] = [];
@@ -222,7 +224,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
         case "chat.read":
           if (interrupted && params.conversationId === 'chat-1') {
             const rows = [
-              {id:'prompt', role:'user', content:'Review this report'},
+              {id:'prompt', role:'user', content:'Review this report', attachments:[{index:0, mediaType:'application/pdf', originalName:'report.pdf'}]},
               ...(interrupted.continuation ? [{id:'response', role:'user', continuesTurn:true, content:interrupted.continuation}] : []),
               {id:'stored', role:'assistant', content:interrupted.text},
             ];
@@ -296,7 +298,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
           }
           value = {
             run: runEvents.length
-              ? { id: currentRunId, status: runStatus, userMessageId: interrupted ? 'prompt' : undefined,
+              ? { id: currentRunId, status: runStatus, userMessageId: interrupted ? 'prompt' : undefined, retryable: true, retryRevision:`${currentRunId}:8:${runStatus}::`,
                   errorMessage: runStatus === 'cancelled' ? 'Request cancelled by user.' : null, finalMessageId: finalAnswer == null ? null : 'final-message' }
               : null,
             events: runEvents.filter(
@@ -308,6 +310,28 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
             durableHighWater: eventSequence,
             nextSequence: runEvents.at(-1)?.eventSeq ?? null,
           };
+          if (holdResume) {
+            holdResume = false;
+            await new Promise<void>(resolve => { releaseResume = resolve; });
+          }
+          break;
+        case "chat.canContinue":
+          value = params.runId === currentRunId && runStatus === 'paused';
+          break;
+        case "chat.retry":
+          actions.push({ method, params });
+          if (currentRunId === 'replacement') { value = {runId: currentRunId}; break; }
+          if (holdLaunch) await new Promise<void>((resolve) => launchReplies.push(resolve));
+          currentRunId = 'replacement';
+          runEvents.length = 0; eventSequence = 0; runStatus = 'running';
+          interrupted = {text: 'Fresh answer'};
+          emit('status', {}, false);
+          if (uncertainStart) {
+            uncertainStart = false;
+            await route.abort('connectionreset');
+            return;
+          }
+          value = {runId: currentRunId};
           break;
         case "chat.start":
           actions.push({ method, params });
@@ -515,7 +539,10 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       if (notify) socket?.send(JSON.stringify({ event: 'live:duplex-preference-changed', payload: {} }));
     },
     enableScreen: () => { manifest.capabilities.push('screen-view-v2'); },
-    enableRunStop: () => { manifest.capabilities.push('chat-stop-run-v1'); },
+    enableRunStop: () => { manifest.capabilities.push('chat-stop-run-v1', 'chat-continue-v1', 'chat-retry-v1'); },
+    holdResume: () => { holdResume = true; },
+    resumePending: () => Boolean(releaseResume),
+    releaseResume: () => releaseResume?.(),
     enableSavedRetry: () => { manifest.capabilities.push('interaction-retry-v1'); },
     liveEvent: (event: Record<string, unknown>) => {
       socket?.send(JSON.stringify({event:'live:event',payload:{...event,sessionId:live.id,sequence:++live.sequence}}));
@@ -951,11 +978,14 @@ test('phone presents user cancellation as stopped across live updates and reload
   await selectControl(page.getByLabel('Conversation', { exact: true }), 'chat-1');
   app.emit('outputDelta', {blockId:'answer',channel:'answer',offset:0,delta:'Partial work'});
   await expect(page.getByText('Partial work',{exact:true})).toBeVisible();
+  app.holdResume();
   await page.getByRole('button',{name:'Stop',exact:true}).click();
   await expect.poll(() => app.counts().actions.find(action => action.method === 'chat.stop')?.params)
     .toEqual({conversationId:'chat-1',runId:'run-1'});
+  await expect.poll(app.resumePending).toBe(true);
   app.interruptRun('cancelled', 'Partial work');
   await expect(page.getByText('Stopped',{exact:true})).toBeVisible();
+  app.releaseResume();
   await expect(page.locator('[data-message-id="stored"]')).toContainText('Partial work');
   await expect(page.getByText('Partial work',{exact:true})).toHaveCount(1);
   await expect(page.getByText('Request cancelled by user.',{exact:true})).toHaveCount(0);
@@ -976,6 +1006,25 @@ test('phone presents user cancellation as stopped across live updates and reload
   await expect(page.getByText('Saved an',{exact:true})).toHaveCount(0);
   app.emit('outputSnapshot', {blockId:'reply',channel:'answer',text:'Different progress'});
   await expect(page.getByText('Different progress',{exact:true})).toBeVisible();
+  const resume = page.getByRole('button', {name:'Resume task'});
+  await expect(resume).toBeEnabled();
+  await selectControl(page.getByLabel('Execution mode', {exact:true}), 'plan');
+  app.holdLaunch();
+  app.uncertain();
+  await page.getByTestId('remote-run-status').getByRole('button', {name:'Retry'}).click();
+  await expect.poll(() => app.counts().actions.filter(action => action.method === 'chat.retry'))
+    .toEqual([{method:'chat.retry', params:{conversationId:'chat-1', runId:'run-2',retryRevision:'run-2:8:paused::',planOnly:true}}]);
+  await expect(resume).toBeDisabled();
+  await expect(page.getByText('Saved answer received once.',{exact:true})).toBeVisible();
+  app.releaseLaunch();
+  await expect.poll(() => app.counts().actions.filter(action => action.method === 'chat.retry').map(action => action.params))
+    .toEqual(Array(2).fill({conversationId:'chat-1', runId:'run-2',retryRevision:'run-2:8:paused::',planOnly:true}));
+  await expect(page.getByText('Fresh answer',{exact:true})).toBeVisible();
+  await expect(page.getByText('Review this report',{exact:true})).toHaveCount(1);
+  await expect(page.getByText('report.pdf',{exact:true})).toHaveCount(1);
+  await expect(page.getByText('Saved answer received once.',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('Different progress',{exact:true})).toHaveCount(0);
+  expect(app.counts().launches).toHaveLength(0);
 });
 
 test('phone replays durable events across missing ephemeral sequence numbers', async ({ page }) => {

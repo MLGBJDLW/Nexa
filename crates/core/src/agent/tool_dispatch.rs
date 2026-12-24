@@ -190,6 +190,57 @@ fn approval_context_failure(
     }
 }
 
+/// The authorized step already has its model channel. Do not also copy a
+/// rendered DOM, form values or the phone accessibility tree through every
+/// event, checkpoint and future replay of this conversation.
+fn retain_screen_receipt(tool_name: &str, result: &mut crate::tools::ToolResult) {
+    use serde_json::Value;
+    let Some(root) = result.artifacts.as_mut() else {
+        return;
+    };
+    match tool_name {
+        "browser_session" if root["artifacts"]["kind"] == "browserObservation" => {
+            // Both the native and headless adapters have compatibility
+            // mirrors. Preserve the original hashes, tab, timestamps, wait
+            // outcome, opening receipt and any download/interaction facts.
+            for slot in [
+                "/data",
+                "/artifacts/observation",
+                "/toolOutput/data",
+                "/toolOutput/artifacts/observation",
+            ] {
+                let Some(view) = root.pointer_mut(slot).and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                if !view.get("observationId").is_some_and(Value::is_string) {
+                    continue;
+                }
+                if let Some(Value::Array(elements)) = view.remove("elements") {
+                    view.insert("semanticElementCount".into(), elements.len().into());
+                }
+                for field in ["accessibilityTree", "text", "diagnostics"] {
+                    view.remove(field);
+                }
+            }
+            if let Some(model) = root.pointer_mut("/toolOutput/llmContent") {
+                *model = Value::String(result.content.clone());
+            }
+        }
+        "phone_control" if root["kind"] == "phoneObservation" => {
+            if let Some(view) = root.get_mut("result").and_then(Value::as_object_mut) {
+                if let Some(Value::Array(nodes)) = view.remove("nodes") {
+                    view.insert("nodeCount".into(), nodes.len().into());
+                    result.content = Value::Object(view.clone()).to_string();
+                }
+            }
+        }
+        "computer_observe" | "computer_control" => {
+            strip_ephemeral_computer_artifacts(tool_name, &mut result.artifacts);
+        }
+        _ => {}
+    }
+}
+
 fn strip_ephemeral_computer_artifacts(tool_name: &str, artifacts: &mut Option<serde_json::Value>) {
     if tool_name != "computer_observe" && tool_name != "computer_control" {
         return;
@@ -542,6 +593,7 @@ fn append_provider_safe_tool_round_context(
     messages: &mut Vec<Message>,
     tool_results: Vec<Message>,
     visual_context: Vec<Message>,
+    mode: crate::app_settings::ComputerUseMode,
 ) {
     // OpenAI-compatible protocols require every result for a parallel tool-call
     // batch to remain contiguous. Synthetic user/image observations are useful
@@ -605,8 +657,13 @@ fn append_provider_safe_tool_round_context(
     }
     // Count assistant tool rounds, so a screenshot of a popup and its parent
     // age together. Real user uploads and ordinary file tools carry no receipt.
+    // Keep a before/after pair in Fast. Only replace *older* evidence, never
+    // omit the latest frame on the assumption that a prior request was cached.
+    // In particular a resume, handoff or provider switch can lose its pixels.
+    let retain_rounds = if mode.is_fast() { 2 } else { 3 };
     let mut screen_rounds = 0;
     let mut in_screen_round = false;
+    let mut newest_visual: Option<Message> = None;
     for message in messages.iter_mut().rev() {
         if message.role == Role::Assistant {
             in_screen_round = false;
@@ -615,14 +672,27 @@ fn append_provider_safe_tool_round_context(
                 screen_rounds += 1;
                 in_screen_round = true;
             }
-            if screen_rounds > 3 {
+            if screen_rounds > retain_rounds {
                 *message = receipt.clone();
+            } else if message.role == Role::User && !message.screen_tool_parts().is_empty() {
+                // Comparing the actual in-request parts includes all labels,
+                // crops and popup images. The receipt preserves non-screen
+                // parts in a mixed batch. The current tool still supplies its
+                // complete, independently validated observation and fresh IDs.
+                if let Some(current) = &newest_visual {
+                    if current.parts == message.parts {
+                        *message = receipt.clone();
+                    }
+                } else {
+                    newest_visual = Some(message.clone());
+                }
             }
         }
     }
 }
 
 pub(super) struct ToolDispatchContext<'a> {
+    pub(super) needs_screen_pixels: bool,
     pub(super) delegated_recovery: Option<model_recovery::DelegatedRecoveryGuard<'a>>,
     pub(super) db: &'a Database,
     pub(super) tx: &'a mpsc::Sender<AgentEvent>,
@@ -817,6 +887,7 @@ pub(super) struct ToolDispatchSummary {
 }
 
 pub(super) struct ToolDispatchOutcome {
+    pub(super) controls: Option<super::observed_controls::ObservedControls>,
     pub(super) summaries: Vec<ToolDispatchSummary>,
     pub(super) child_calls: u32,
     pub(super) child_budget_rejected: bool,
@@ -878,6 +949,7 @@ impl ToolDispatchBlock {
 /// validation, approval, cancellation, receipts, or result persistence.
 pub(super) struct ToolDispatchRuntime<'a> {
     pub(super) native_vision: Option<bool>,
+    pub(super) live_voice: bool,
     pub(super) tools: &'a ToolRegistry,
     pub(super) config: &'a AgentConfig,
     pub(super) context_window_resolution:
@@ -901,6 +973,7 @@ impl AgentExecutor {
     ) -> Result<ToolDispatchOutcome, CoreError> {
         ToolDispatchRuntime {
             native_vision: self.config.native_vision,
+            live_voice: false,
             tools: &self.tools,
             config: &self.config,
             context_window_resolution: self.context_window_resolution(),
@@ -992,6 +1065,7 @@ impl ToolDispatchRuntime<'_> {
     ) -> Result<ToolDispatchOutcome, CoreError> {
         let tool_calls = verified_tool_calls.as_slice();
         let ToolDispatchContext {
+            needs_screen_pixels,
             delegated_recovery,
             db,
             tx,
@@ -1893,6 +1967,7 @@ impl ToolDispatchRuntime<'_> {
                             }
                             let batch_id = Uuid::new_v4().to_string();
                             let child_ctx = ToolDispatchContext {
+                                needs_screen_pixels,
                                 delegated_recovery, db, tx, conversation_id, turn_id, execution_batch_id: &batch_id,
                                 source_scope, model, privacy_cfg, route_kind, tool_round_index, tool_defs,
                                 messages: &mut Vec::new(), persisted_trace_items, task_plan, loop_recorder, loop_guard,
@@ -1935,15 +2010,16 @@ impl ToolDispatchRuntime<'_> {
                             ToolRunStatus::Declined,
                         )
                     }
-                    ToolExecutionOutcome::Result(result, status) => {
+                    ToolExecutionOutcome::Result(mut result, status) => {
+                        // Detach the heavy media before reading the textual
+                        // channel. An observation can include several images.
+                        let attachments = take_ephemeral_tool_attachments(&mut result.artifacts);
                         let context_content = result.llm_context_content();
-                        let mut artifacts = result.artifacts;
-                        let attachments = take_ephemeral_tool_attachments(&mut artifacts);
-                        strip_ephemeral_computer_artifacts(&execution_call.name, &mut artifacts);
+                        retain_screen_receipt(&execution_call.name, &mut result);
                         (
                             result.content,
                             context_content,
-                            artifacts,
+                            result.artifacts,
                             attachments,
                             result.is_error,
                             status,
@@ -2440,6 +2516,7 @@ impl ToolDispatchRuntime<'_> {
                 guard.check()?;
             }
             return Ok(ToolDispatchOutcome {
+                controls: None,
                 summaries: completed_for_context
                     .into_iter()
                     .flatten()
@@ -2457,12 +2534,16 @@ impl ToolDispatchRuntime<'_> {
             });
         }
         let mut summaries = Vec::with_capacity(completed_for_context.len());
+        let mut controls = None;
         let mut provider_tool_results = Vec::with_capacity(completed_for_context.len());
         let mut visual_context_messages = Vec::new();
         for completed in completed_for_context.into_iter().flatten() {
             let tc = completed.call;
-            let mut content =
-                compact_tool_result_for_context(&completed.execution_name, &completed.content);
+            let mut content = tool_scheduler::compact_tool_result_for_channel(
+                &completed.execution_name,
+                &completed.content,
+                self.live_voice,
+            );
             let mut persisted_content = compact_tool_result_for_context(
                 &completed.execution_name,
                 &completed.persisted_content,
@@ -2520,14 +2601,62 @@ impl ToolDispatchRuntime<'_> {
                     .provider_type
                     .is_some_and(|provider| crate::llm::model_supports_vision(&provider, model))
             });
-            if let Some(visual_message) = resolve_tool_visual_context_message(
-                primary_supports_vision,
-                self.tool_visual_interpreter.as_ref(),
-                &completed.execution_name,
-                tool_attachments,
-            )
-            .await
+            // Native vision gets the approved image directly. Text models
+            // already have the semantic tree in their tool result. Under
+            // Auto, avoid an OCR/vision roundtrip when those controls suffice.
+            // External agents retain their native protocol for subsequent calls.
+            let short_ids = !self.live_voice
+                && self.tools.computer_use_mode().is_fast()
+                && tool_calls.len() == 1
+                && tc.name == crate::tools::unified_control::TOOL_NAME
+                && matches!(origin, DispatchOrigin::Model { child_budget: None })
+                && !workspace_isolation
+                && super::observed_controls::ObservedControls::available(
+                    &completed.execution_name,
+                    tool_defs,
+                );
+            let auto_controls = !primary_supports_vision
+                && !needs_screen_pixels
+                && !tool_attachments.is_empty()
+                && is_screen_tool(&completed.execution_name)
+                && super::observed_controls::ObservedControls::permits_text(&tc)
+                && self
+                    .config
+                    .native_image_policy
+                    .as_ref()
+                    .is_none_or(|policy| policy.prefer_structured_screen);
+            let screen = if (short_ids || auto_controls)
+                && !completed.is_error
+                && !pending_action_reconciliation
             {
+                tool_artifacts.as_ref().and_then(|receipt| {
+                    super::observed_controls::ObservedControls::inspect(
+                        &completed.execution_name,
+                        &mut content,
+                        receipt,
+                        short_ids,
+                        auto_controls,
+                    )
+                })
+            } else {
+                None
+            };
+            let use_text = auto_controls && screen.as_ref().is_some_and(|screen| screen.named);
+            if short_ids {
+                controls = screen;
+            }
+            let visual = if use_text {
+                None
+            } else {
+                resolve_tool_visual_context_message(
+                    primary_supports_vision,
+                    self.tool_visual_interpreter.as_ref(),
+                    &completed.execution_name,
+                    tool_attachments,
+                )
+                .await
+            };
+            if let Some(visual_message) = visual {
                 for part in &visual_message.parts {
                     if let ContentPart::Document { document } = part {
                         if !document.fallback_text.is_empty() {
@@ -2543,12 +2672,16 @@ impl ToolDispatchRuntime<'_> {
                 }
                 // This synthetic message is deliberately current-turn-only. Persisting
                 // screenshots or their interpretation would replay stale pixels later.
-                let visual_message = if is_screen_tool(&completed.execution_name)
-                    && visual_message.has_images()
-                {
-                    let parts = 0..visual_message.parts.len();
-                    visual_message.with_historical_screen(Message::text(Role::User, "Earlier screen capture omitted. Use a fresh observation for current pixels and controls."))
-                        .with_screen_tool_parts(vec![(parts, tc.id.clone())])
+                let visual_message = if is_screen_tool(&completed.execution_name) {
+                    // Text interpretations of screenshots expire with the
+                    // screen too. Only real image parts get provider bindings.
+                    let visual = visual_message.with_historical_screen(Message::text(Role::User, "Earlier screen capture omitted. Use a fresh observation for current pixels and controls."));
+                    if visual.has_images() {
+                        let parts = 0..visual.parts.len();
+                        visual.with_screen_tool_parts(vec![(parts, tc.id.clone())])
+                    } else {
+                        visual
+                    }
                 } else {
                     visual_message
                 };
@@ -2557,6 +2690,9 @@ impl ToolDispatchRuntime<'_> {
             let compact_screen =
                 is_screen_tool(&completed.execution_name) && persisted_content != content;
             let mut result = Message::text_with_name(Role::Tool, content, tc.id.clone());
+            if let Some(bindings) = &mut controls {
+                bindings.revision = result.revision();
+            }
             if compact_screen {
                 result = result.with_historical_screen(Message::text_with_name(
                     Role::Tool,
@@ -2587,6 +2723,7 @@ impl ToolDispatchRuntime<'_> {
             messages,
             provider_tool_results,
             visual_context_messages,
+            self.tools.computer_use_mode(),
         );
         // Settle and persist every admitted call before leaving the batch;
         // do not drop in-flight actions when another admission is fenced.
@@ -2646,6 +2783,7 @@ impl ToolDispatchRuntime<'_> {
             }
         }
         Ok(ToolDispatchOutcome {
+            controls,
             summaries,
             child_calls: cell.used,
             child_budget_rejected: cell.budget_rejected,
@@ -2864,7 +3002,12 @@ mod visual_attachment_tests {
             })
             .collect();
 
-        append_provider_safe_tool_round_context(&mut messages, tool_results, visual_context);
+        append_provider_safe_tool_round_context(
+            &mut messages,
+            tool_results,
+            visual_context,
+            Default::default(),
+        );
         assert_eq!(
             messages.last().unwrap().screen_tool_parts(),
             &[(0..2, "call-1".into()), (2..4, "call-2".into())]
@@ -2908,7 +3051,12 @@ mod visual_attachment_tests {
             if index == 0 {
                 visuals.push(image("file evidence"));
             }
-            append_provider_safe_tool_round_context(&mut messages, vec![result], visuals);
+            append_provider_safe_tool_round_context(
+                &mut messages,
+                vec![result],
+                visuals,
+                Default::default(),
+            );
         }
         assert_eq!(messages[0], upload);
         assert_eq!(
@@ -2949,6 +3097,50 @@ mod visual_attachment_tests {
     }
 
     #[test]
+    fn fast_screen_history_keeps_the_latest_binding_and_a_distinct_previous_view() {
+        let mut messages = Vec::new();
+        for (index, pixels) in ["first", "second", "second", "third"].iter().enumerate() {
+            messages.push(Message::text(Role::Assistant, "observe"));
+            let id = format!("capture-{index}");
+            let mut image = Message::text(Role::User, "window 1");
+            image.parts.push(ContentPart::Image {
+                media_type: "image/png".into(),
+                data: pixels.to_string(),
+            });
+            let image = image
+                .with_screen_tool_parts(vec![(0..2, id.clone())])
+                .with_historical_screen(Message::text(Role::User, "earlier view"));
+            let result =
+                Message::text_with_name(Role::Tool, format!("observation-{index}"), id.clone())
+                    .with_historical_screen(Message::text_with_name(
+                        Role::Tool,
+                        "receipt",
+                        id.clone(),
+                    ));
+            append_provider_safe_tool_round_context(
+                &mut messages,
+                vec![result],
+                vec![image],
+                crate::app_settings::ComputerUseMode::Fast,
+            );
+            let newest = messages.last().unwrap();
+            assert_eq!(newest.screen_tool_parts(), &[(0..2, id)]);
+            assert!(newest.has_images());
+            if index == 2 {
+                assert_eq!(messages.iter().filter(|m| m.has_images()).count(), 1);
+            }
+        }
+        assert_eq!(messages.iter().filter(|m| m.has_images()).count(), 2);
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.text_content() == "receipt")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn history_fork_archives_tool_visual_evidence_without_treating_it_as_user_instructions() {
         let mut request =
             Message::text(Role::User, "Compare the screen with my attached reference");
@@ -2985,6 +3177,7 @@ mod visual_attachment_tests {
                 "capture-1",
             )],
             vec![visual],
+            Default::default(),
         );
         messages.push(Message::text(Role::User, "Keep the original layout"));
         let plan =
@@ -3095,6 +3288,55 @@ mod visual_attachment_tests {
             }],
         )
         .is_none());
+    }
+
+    #[test]
+    fn browser_and_phone_receipts_keep_target_and_action_facts_without_mirrored_controls() {
+        use crate::tools::{ToolOutput, ToolResult};
+        let page = serde_json::json!({"sessionId":"s", "tabId":"t","observationId":"fresh",
+            "contentHash":"dom","screenshot":{"contentHash":"pixels"},"text":"private",
+            "elements":[{"ref":"e1","value":"private"}],"accessibilityTree":[{"value":"private"}],
+            "interaction":{"condition":"matched"}});
+        let mut browser = ToolResult::from_output(
+            "capture",
+            false,
+            ToolOutput {
+                llm_content: page.to_string(),
+                display_content: "Observed tab".into(),
+                data: Some(page.clone()),
+                artifacts: Some(
+                    serde_json::json!({"kind":"browserObservation","observation":page}),
+                ),
+                attachments: vec![],
+            },
+        );
+        let step = browser.llm_context_content();
+        retain_screen_receipt("browser_session", &mut browser);
+        assert!(step.contains("private"));
+        let stored = serde_json::to_value(&browser).unwrap();
+        assert!(!stored.to_string().contains("private"));
+        assert_eq!(
+            stored["artifacts"]["data"]["interaction"]["condition"],
+            "matched"
+        );
+        assert_eq!(
+            stored["artifacts"]["artifacts"]["observation"]["screenshot"]["contentHash"],
+            "pixels"
+        );
+        assert_eq!(stored["artifacts"]["data"]["semanticElementCount"], 1);
+        let phone_view = serde_json::json!({"packageName":"app","observationId":"next","verified":true,
+            "actionReceiptId":"ack","nodes":[{"text":"private"}]});
+        let mut phone = ToolResult {
+            call_id: "phone".into(),
+            is_error: false,
+            content: phone_view.to_string(),
+            artifacts: Some(serde_json::json!({"kind":"phoneObservation","result":phone_view})),
+        };
+        let step = phone.llm_context_content();
+        retain_screen_receipt("phone_control", &mut phone);
+        assert!(step.contains("private"));
+        assert!(!serde_json::to_string(&phone).unwrap().contains("private"));
+        assert_eq!(phone.artifacts.unwrap()["result"]["actionReceiptId"], "ack");
     }
 
     #[test]
@@ -3410,6 +3652,7 @@ mod native_document_tests {
                 Message::text_with_name(Role::Tool, "second", "b"),
             ],
             vec![evidence],
+            Default::default(),
         );
         assert_eq!(
             messages.iter().map(|m| m.role.clone()).collect::<Vec<_>>(),

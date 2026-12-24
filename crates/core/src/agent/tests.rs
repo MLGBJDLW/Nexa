@@ -14,6 +14,7 @@ use crate::llm::{CompletionResponse, FinishReason, PromptLifetime, PromptStabili
 use crate::tools::{Tool, ToolResult};
 
 mod direct_dispatch;
+mod observed_control;
 mod privacy_revocation;
 mod tool_result_readback;
 mod unlimited_turn;
@@ -6880,6 +6881,14 @@ fn tool_batches_serialize_path_aliases_and_ancestor_mutations_but_keep_siblings_
 #[test]
 fn test_browser_and_file_tools_share_a_batch_without_overlapping_browser_actions() {
     let registry = crate::tools::default_tool_registry();
+    // A phone/minimal build has no headless browser. Register the fixture
+    // so scheduling still sees the tab's resource and concurrency policy.
+    #[cfg(not(feature = "headless-browser"))]
+    let registry = {
+        let mut registry = registry;
+        registry.register(Box::new(observed_control::Page::default()));
+        registry
+    };
     let offered = HashSet::from(["browser_session".to_string(), "read_file".to_string()]);
     let registered = registry.tool_names().into_iter().collect();
     let policy = ToolSchedulerPolicy::new(None, false, offered, registered);
@@ -6904,6 +6913,7 @@ fn test_browser_and_file_tools_share_a_batch_without_overlapping_browser_actions
         .iter()
         .map(|call| policy.decision_for(&registry, call))
         .collect();
+    assert!(scheduled.iter().all(|item| item.synthetic_result.is_none()));
     assert_eq!(
         tool_call_execution_batches(scheduled.iter().map(|s| &s.invocation)),
         vec![vec![0, 1], vec![2]]

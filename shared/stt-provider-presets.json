@@ -54,7 +54,7 @@
       {"id":"elevenlabs/scribe-v3","name":"ElevenLabs · Scribe v3","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/audio/transcriptions/models"},
       {"id": "elevenlabs/scribe-v2", "name": "ElevenLabs · Scribe v2", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id": "elevenlabs/scribe-v2-medical", "name": "ElevenLabs · Scribe v2 Medical", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
-      {"id": "fish-audio/transcribe-1", "name": "Fish Audio · Transcribe 1", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
+      {"id":"fish-audio/transcribe-1","name":"Fish Audio · Transcribe 1","source":"official","productReadiness":"known","lastVerifiedAt":"2026-12-24","status":"deprecated","deprecationDate":"2026-12-31","recommended":false,"documentationRef":"https://openrouter.ai/fish-audio/transcribe-1"},
       {"id": "fish-audio/transcribe-1-pro", "name": "Fish Audio · Transcribe 1 Pro", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id": "fish-audio/transcribe-2-pro:free", "name": "Fish Audio · Transcribe 2 Pro (free)", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id": "google/chirp-3", "name": "Google · Chirp 3", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
@@ -62,7 +62,7 @@
       {"id":"inworld/inworld-stt-1.5","name":"Inworld · STT-1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/audio/transcriptions/models"},
       {"id": "meta/muse-voice-transcribe-1.0", "name": "Meta · Muse Voice Transcribe 1.0", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id": "microsoft/azure-llm-speech", "name": "Microsoft · Azure LLM Speech", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
-      {"id": "microsoft/mai-transcribe-1.5", "name": "Microsoft AI · MAI-Transcribe 1.5", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "status": "deprecated", "deprecationDate": "2026-12-22"},
+      {"id":"microsoft/mai-transcribe-1.5","name":"Microsoft AI · MAI-Transcribe 1.5","source":"official","productReadiness":"known","lastVerifiedAt":"2026-12-24","status":"removed","deprecationDate":"2026-12-22","recommended":false,"documentationRef":"https://openrouter.ai/microsoft/mai-transcribe-1.5"},
       {"id": "microsoft/mai-transcribe-2", "name": "Microsoft AI · MAI-Transcribe 2", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id": "microsoft/mai-transcribe-2.5", "name": "Microsoft AI · MAI-Transcribe 2.5", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id": "mistralai/voxtral-mini-3b-2507", "name": "Mistral · Voxtral Mini 3B 2507", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
@@ -89,7 +89,7 @@
       {"id": "x-ai/grok-stt-2.0", "name": "SpaceXSI · Grok STT 2.0", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id":"stepfun/stepaudio-3-asr-max","name":"StepFun · StepAudio 3 ASR Max","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://openrouter.ai/api/v1/audio/transcriptions/models"}
     ],
-    "lastVerifiedAt": "2026-12-04",
+    "lastVerifiedAt": "2026-12-24",
     "documentationUrls": ["https://openrouter.ai/collections/speech-to-text-models/", "https://openrouter.ai/api/v1/models?output_modalities=transcription"]
   },
   {

@@ -255,7 +255,7 @@ impl ToolResult {
         self.artifacts
             .as_ref()
             .and_then(|artifacts| artifacts.get(Self::OUTPUT_ARTIFACT_KEY))
-            .and_then(|value| serde_json::from_value::<ToolOutput>(value.clone()).ok())
+            .and_then(|value| ToolOutput::deserialize(value).ok())
             .unwrap_or_else(|| ToolOutput {
                 llm_content: self.content.clone(),
                 display_content: self.content.clone(),
@@ -266,7 +266,16 @@ impl ToolResult {
     }
 
     pub fn llm_context_content(&self) -> String {
-        self.output_channels().llm_content
+        // A tool result can contain both screenshots and mirrored trees.
+        // Validate the envelope without materializing those payloads here.
+        self.artifacts
+            .as_ref()
+            .and_then(|value| value.get(Self::OUTPUT_ARTIFACT_KEY))
+            .filter(|value| value["displayContent"].is_string())
+            .and_then(|value| value.get("llmContent"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(&self.content)
+            .to_owned()
     }
 }
 
@@ -365,6 +374,12 @@ pub struct ToolExecutionContext<'a> {
 }
 
 impl<'a> ToolExecutionContext<'a> {
+    pub fn computer_use_mode(&self) -> crate::app_settings::ComputerUseMode {
+        self.tool_registry
+            .map(ToolRegistry::computer_use_mode)
+            .unwrap_or_default()
+    }
+
     /// Build the minimal context used by isolated tools and focused tests.
     pub fn new(
         call_id: &'a str,
@@ -597,19 +612,9 @@ fn build_structured_tool_error_result(
 fn model_repair_input(expected: &serde_json::Value, code: &str) -> String {
     const MAX_BYTES: usize = 1200;
     let schema = expected.get("arguments").unwrap_or(expected);
-    if matches!(
-        code,
-        "missing_required_arguments"
-            | "invalid_arguments_shape"
-            | "invalid_arguments_json"
-            | "invalid_control_target"
-    ) && expected.get("tool").and_then(serde_json::Value::as_str)
-        == Some(unified_control::TOOL_NAME)
+    if expected.get("tool").and_then(serde_json::Value::as_str) == Some(unified_control::TOOL_NAME)
     {
-        let examples = unified_control::discovery_examples(schema);
-        if !examples.is_empty() {
-            return format!("Choose the intended target. Available read-only calls: {}. Consult the current computer_use definition for action-specific fields.", examples.join(" or "));
-        }
+        return unified_control::repair_input(schema, code);
     }
     let full = expected.to_string();
     if full.len() <= MAX_BYTES {
@@ -1060,6 +1065,7 @@ impl StagingReferences {
 /// A collection of tools available to the agent.
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
+    computer_use_mode: crate::app_settings::ComputerUseMode,
     tools: Vec<Arc<dyn Tool>>,
     by_name: HashMap<String, usize>,
     connector_ids: HashSet<crate::mcp::CanonicalToolId>,
@@ -1089,6 +1095,15 @@ pub fn canonical_tool_name(name: &str) -> &str {
 const RESIDENT_DISCOVERY_TOOL_NAMES: &[&str] = &["tool_search"];
 
 impl ToolRegistry {
+    pub fn with_computer_use_mode(mut self, mode: crate::app_settings::ComputerUseMode) -> Self {
+        self.computer_use_mode = mode;
+        self
+    }
+
+    pub fn computer_use_mode(&self) -> crate::app_settings::ComputerUseMode {
+        self.computer_use_mode
+    }
+
     pub fn with_web_account_keys(
         mut self,
         keys: Arc<dyn crate::web_search::providers::deepseek::AccountKeys>,
@@ -1210,6 +1225,7 @@ impl ToolRegistry {
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         stable_tool_definitions(unified_control::collapse_definitions(
             self.tools.iter().map(|t| t.definition()).collect(),
+            self.computer_use_mode,
         ))
     }
 
@@ -1226,7 +1242,7 @@ impl ToolRegistry {
                 .filter(|tool| unified_control::is_backend(tool.name()))
                 .map(|tool| tool.definition())
                 .collect::<Vec<_>>();
-            unified_control::definition(&backends)
+            unified_control::definition(&backends, self.computer_use_mode)
         } else {
             self.get(name).map(Tool::definition)
         }
@@ -1267,13 +1283,11 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// Build a filtered registry preserving the original tool order.
-    pub fn filtered(&self, allowed_names: &[String]) -> ToolRegistry {
-        let allowed: HashSet<&str> = allowed_names
-            .iter()
-            .map(|name| canonical_tool_name(name))
-            .collect();
-        let mut registry = ToolRegistry {
+    /// All projections share the turn's host settings and workspace fences.
+    /// Rebuild tool names and connector identities only from retained tools.
+    fn empty_projection(&self) -> ToolRegistry {
+        ToolRegistry {
+            computer_use_mode: self.computer_use_mode,
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
@@ -1283,7 +1297,16 @@ impl ToolRegistry {
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
-        };
+        }
+    }
+
+    /// Build a filtered registry preserving the original tool order.
+    pub fn filtered(&self, allowed_names: &[String]) -> ToolRegistry {
+        let allowed: HashSet<&str> = allowed_names
+            .iter()
+            .map(|name| canonical_tool_name(name))
+            .collect();
+        let mut registry = self.empty_projection();
         for tool in &self.tools {
             if allowed.contains(tool.name())
                 || (allowed.contains(unified_control::TOOL_NAME)
@@ -1328,17 +1351,7 @@ impl ToolRegistry {
             .iter()
             .map(|name| canonical_tool_name(name))
             .collect();
-        let mut registry = ToolRegistry {
-            file_change_owner: self.file_change_owner.clone(),
-            workspace: self.workspace.clone(),
-            worker_workspace: self.worker_workspace,
-            workspace_files_only: self.workspace_files_only,
-            staging_references: self.staging_references.clone(),
-            read_only_worker: self.read_only_worker,
-            workspace_rules: Arc::clone(&self.workspace_rules),
-            web_account_keys: self.web_account_keys.clone(),
-            ..ToolRegistry::new()
-        };
+        let mut registry = self.empty_projection();
         for tool in &self.tools {
             if !blocked.contains(tool.name())
                 && !(blocked.contains(unified_control::TOOL_NAME)
@@ -1356,17 +1369,7 @@ impl ToolRegistry {
     /// state, execute commands, delegate to other agents, or expose tools whose
     /// schema mixes read-only and write actions.
     pub fn plan_mode_filtered(&self) -> ToolRegistry {
-        let mut registry = ToolRegistry {
-            file_change_owner: self.file_change_owner.clone(),
-            workspace: self.workspace.clone(),
-            worker_workspace: self.worker_workspace,
-            workspace_files_only: self.workspace_files_only,
-            staging_references: self.staging_references.clone(),
-            read_only_worker: self.read_only_worker,
-            workspace_rules: Arc::clone(&self.workspace_rules),
-            web_account_keys: self.web_account_keys.clone(),
-            ..ToolRegistry::new()
-        };
+        let mut registry = self.empty_projection();
         let empty_args = serde_json::json!({});
 
         for tool in &self.tools {
@@ -1516,6 +1519,7 @@ impl ToolRegistry {
                 .filter(|t| t.categories().iter().any(|c| active.contains(c)))
                 .map(|t| t.definition())
                 .collect(),
+            self.computer_use_mode,
         ))
     }
 
@@ -2480,6 +2484,9 @@ fn normalize_tool_arguments(
         ));
     }
     normalize_tool_argument_value(&mut value, schema);
+    if tool_name == unified_control::TOOL_NAME && value.get("control").is_some() {
+        return Err(("unbound_control", unified_control::UNBOUND_CONTROL.into()));
+    }
     if tool_name == "browser_session"
         || (tool_name == unified_control::TOOL_NAME
             && value
@@ -3504,11 +3511,14 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!("drag"));
-        let public = unified_control::definition(&[crate::llm::ToolDefinition {
-            name: "browser_session".into(),
-            description: String::new(),
-            parameters: browser.clone(),
-        }])
+        let public = unified_control::definition(
+            &[crate::llm::ToolDefinition {
+                name: "browser_session".into(),
+                description: String::new(),
+                parameters: browser.clone(),
+            }],
+            Default::default(),
+        )
         .unwrap()
         .parameters;
         let args = r#"{"action":"drag","target":{"kind":"browser","session_id":"s","tab_id":"t"},"observation_id":"obs","x":4.5,"y":17,"to_x":18,"to_y":32}"#;
@@ -3525,12 +3535,19 @@ mod tests {
             serde_json::json!({"x":18,"y":32})
         );
         assert_eq!(routed.arguments["observationId"], "obs");
+        let pair = r#"{"action":"drag","target":{"kind":"browser","session_id":"s","tab_id":"t"},"observation_id":"obs","point":[4.5,17],"end_point":[18,32]}"#;
+        assert_eq!(
+            normalize_tool_arguments("computer_use", pair, &public).unwrap(),
+            public_args
+        );
         let valid = r#"{"action":"click","sessionId":"s","x":4.5,"y":17}"#;
         assert_eq!(
             normalize_tool_arguments("browser_session", valid, &browser).unwrap()["point"],
             routed.arguments["point"]
         );
         for invalid in [
+            r#"{"action":"click","sessionId":"s","point":[8]}"#,
+            r#"{"action":"click","sessionId":"s","point":[12,-7]}"#,
             r#"{"action":"click","sessionId":"s","x":3}"#,
             r#"{"action":"click","sessionId":"s","point":{"x":4,"y":5},"x":4,"y":5}"#,
             r#"{"action":"click","sessionId":"s","targetRef":"e_1","x":4,"y":5}"#,

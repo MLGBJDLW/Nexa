@@ -12,6 +12,8 @@ use crate::tools::MAX_TOOL_CALL_ARGUMENT_BYTES;
 #[derive(Debug, Clone)]
 pub(super) struct VerifiedToolCallBatch {
     calls: Vec<ToolCallRequest>,
+    /// Kept only when a short control expands after the provider batch seals.
+    sampled: Option<Vec<ToolCallRequest>>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,11 +63,25 @@ impl VerifiedToolCallBatch {
                 terminal_rejected,
             });
         }
-        Ok(Self { calls })
+        Ok(Self {
+            calls,
+            sampled: None,
+        })
     }
 
     pub(super) fn as_slice(&self) -> &[ToolCallRequest] {
         &self.calls
+    }
+
+    pub(super) fn sampled(&self) -> &[ToolCallRequest] {
+        self.sampled.as_deref().unwrap_or(&self.calls)
+    }
+
+    /// The original batch stays in the provider envelope. Audit, approval,
+    /// execution and reconciliation all receive the bound surface and IDs.
+    pub(super) fn bind_control(&mut self, choice: super::observed_controls::BoundChoice) {
+        self.sampled = Some(self.calls.clone());
+        choice.apply(&mut self.calls);
     }
 }
 

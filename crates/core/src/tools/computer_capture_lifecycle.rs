@@ -1,14 +1,30 @@
 //! Bounded native capture cleanup. Driver shutdown may outlive a tool timeout,
 //! but it must not retain the input lane or create unlimited cleanup threads.
-use std::sync::{mpsc, Arc, Mutex};
-#[cfg(test)]
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Duration;
 
 type Cleanup = Box<dyn FnOnce() + Send>;
 
 pub(super) struct CaptureCleanupPool {
-    slots: Arc<tokio::sync::Semaphore>,
+    slots: Arc<Slots>,
     sender: mpsc::SyncSender<Cleanup>,
+}
+
+struct Slots {
+    available: Mutex<usize>,
+    returned: Condvar,
+}
+
+/// The driver owns its permit until it actually exits. Returning a permit
+/// wakes a waiting capture even when the caller timed out or unwound.
+pub(super) struct CapturePermit(Arc<Slots>);
+
+impl Drop for CapturePermit {
+    fn drop(&mut self) {
+        let mut available = self.0.available.lock().unwrap_or_else(|e| e.into_inner());
+        *available += 1;
+        self.0.returned.notify_one();
+    }
 }
 
 impl CaptureCleanupPool {
@@ -32,22 +48,45 @@ impl CaptureCleanupPool {
                 .map_err(|error| format!("Could not start capture cleanup worker: {error}"))?;
         }
         Ok(Self {
-            slots: Arc::new(tokio::sync::Semaphore::new(capacity)),
+            slots: Arc::new(Slots {
+                available: Mutex::new(capacity),
+                returned: Condvar::new(),
+            }),
             sender,
         })
     }
 
-    pub fn acquire(&self) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
-        Arc::clone(&self.slots).try_acquire_owned().map_err(|_| {
-            "Native capture workers are still stopping; no additional capture was started.".into()
-        })
+    pub fn acquire_for(&self, budget: Duration) -> Result<CapturePermit, String> {
+        let available = self
+            .slots
+            .available
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (mut available, _) = self
+            .slots
+            .returned
+            .wait_timeout_while(available, budget, |n| *n == 0)
+            .unwrap_or_else(|e| e.into_inner());
+        if *available == 0 {
+            return Err(
+                "Native capture workers are still stopping. No additional capture was started."
+                    .into(),
+            );
+        }
+        *available -= 1;
+        Ok(CapturePermit(self.slots.clone()))
+    }
+
+    #[cfg(test)]
+    pub fn acquire(&self) -> Result<CapturePermit, String> {
+        self.acquire_for(Duration::ZERO)
     }
 
     /// A timed-out acknowledgement keeps the permit inside the cleanup job.
     #[cfg(test)]
     pub fn finish<F>(
         &self,
-        permit: tokio::sync::OwnedSemaphorePermit,
+        permit: CapturePermit,
         cleanup: F,
         timeout: Duration,
     ) -> Result<(), String>
@@ -63,7 +102,7 @@ impl CaptureCleanupPool {
     /// time out while the job retains its slot until the driver actually exits.
     pub fn dispatch<F>(
         &self,
-        permit: tokio::sync::OwnedSemaphorePermit,
+        permit: CapturePermit,
         operation: F,
     ) -> Result<mpsc::Receiver<Result<(), String>>, String>
     where
@@ -102,6 +141,16 @@ mod tests {
         assert!(pool
             .finish(pool.acquire().unwrap(), || Ok(()), Duration::from_secs(1))
             .is_ok());
+    }
+
+    #[test]
+    fn expired_admission_never_queues_work_and_unused_permits_return_immediately() {
+        let pool = CaptureCleanupPool::new(1).unwrap();
+        let held = pool.acquire().unwrap();
+        assert!(pool.acquire_for(Duration::from_millis(5)).is_err());
+        drop(held);
+        assert!(pool.acquire().is_ok());
+        assert_eq!(*pool.slots.available.lock().unwrap(), 1);
     }
 
     #[test]
@@ -155,11 +204,10 @@ mod tests {
         assert!(pool.acquire().is_err());
         release_one.send(()).unwrap();
         release_two.send(()).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
-        while pool.slots.available_permits() != 2 && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert_eq!(pool.slots.available_permits(), 2);
+        let first = pool.acquire_for(Duration::from_secs(1)).unwrap();
+        let second = pool.acquire_for(Duration::from_secs(1)).unwrap();
+        assert!(pool.acquire().is_err());
+        drop((first, second));
         assert!(pool
             .finish(pool.acquire().unwrap(), || Ok(()), Duration::from_secs(1))
             .is_ok());
@@ -170,6 +218,6 @@ mod tests {
                 Duration::from_secs(1)
             )
             .is_err());
-        assert_eq!(pool.slots.available_permits(), 2);
+        assert_eq!(*pool.slots.available.lock().unwrap(), 2);
     }
 }

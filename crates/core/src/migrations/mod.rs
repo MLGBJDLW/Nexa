@@ -2956,6 +2956,9 @@ Every answer that uses knowledge base search results.
     ("v187_memory_lifecycle", include_str!("v187_memory_lifecycle.sql")),
     ("v188_context_recovery", include_str!("v188_context_recovery.sql")),
     ("v189_document_entity_details", include_str!("v189_document_entity_details.sql")),
+    // The conversation picker can change independently of a stopped task.
+    // Old runs keep NULL. Never backfill them from today's account list.
+    ("v190_task_launch_route", "ALTER TABLE agent_task_runs ADD COLUMN launch_route_json TEXT;"),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.

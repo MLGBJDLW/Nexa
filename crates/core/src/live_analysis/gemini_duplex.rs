@@ -278,6 +278,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hangup_cancels_undelivered_input_before_the_transcript_drain() {
+        use crate::live_analysis::LiveToolBridge;
+        use tokio_util::sync::CancellationToken;
+        struct WaitingControl(CancellationToken, CancellationToken);
+        #[async_trait::async_trait]
+        impl LiveToolBridge for WaitingControl {
+            fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+                vec![crate::llm::ToolDefinition {
+                    name: "computer_use".into(),
+                    description: "fixture".into(),
+                    parameters: json!({"type":"object","properties":{}}),
+                }]
+            }
+            async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+                let _guard = self.1.clone().drop_guard();
+                self.0.cancel();
+                std::future::pending().await
+            }
+        }
+        let (client, mut peer) = pair().await;
+        let manager = LiveSessionManager::default();
+        let (began, released) = (CancellationToken::new(), CancellationToken::new());
+        let start = manager
+            .start(
+                "owner",
+                LiveRoute::NativeSocket {
+                    config: NativeLiveConfig {
+                        protocol: NativeLiveProtocol::GeminiLive,
+                        model: MODEL.into(),
+                        api_key: "fixture".into(),
+                        base_url: None,
+                    },
+                    socket: Box::new(client),
+                },
+                LiveOptions {
+                    voice_conversation: true,
+                    chat_tools: true,
+                    tool_bridge: Some(std::sync::Arc::new(WaitingControl(
+                        began.clone(),
+                        released.clone(),
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert_eq!(receive(&mut peer).await["event_type"], "interaction.create");
+            peer.send(Message::text(json!({"events":[
+                {"event_type":"interaction.created","interaction_id":"created"},
+                {"event_type":"output.transcript.start","transcript_id":"b","source":"user"},
+                {"event_type":"output.transcript.delta","transcript_id":"b","transcription_type":"final","text":"Guide me"},
+                {"event_type":"function_call","call_id":"pending","name":"computer_use","arguments":{}}
+            ]}).to_string())).await.unwrap();
+            began.cancelled().await;
+            assert!(!start.text_input);
+            assert!(manager.text("owner",&start.id,"unsupported".into()).await.is_err());
+            let (stopped, _) = tokio::join!(manager.stop("owner",&start.id), async {
+                while receive(&mut peer).await["event_type"] != "interaction.complete" {}
+                // Deliberately withhold the close ACK until the control
+                // future has been dropped, like the native approval guard.
+                released.cancelled().await;
+                peer.send(Message::text(json!({"events":[
+                    {"event_type":"output.transcript.stop","transcript_id":"b"},
+                    {"event_type":"interaction.completed"}
+                ]}).to_string())).await.unwrap();
+            });
+            let stopped = stopped.unwrap();
+            assert_eq!(stopped.phase, LivePhase::Stopped);
+            assert_eq!(stopped.entries[0].text, "Guide me");
+            assert!(stopped.entries[0].complete);
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn gemini_duplex_seeds_silently_and_resumes_the_same_interaction() {
         tokio::time::timeout(Duration::from_secs(10), exchange())
             .await

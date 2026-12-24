@@ -1,4 +1,6 @@
 {
+  "typeMessage": "输入消息",
+  "textUnavailable": "此通话不支持文字，请结束通话后在聊天中继续输入。",
   "rollingHint": "发言后会自动整理要点，最新结果会替换上一版。",
   "nativeDiarization": "模型自带说话人区分",
   "localDiarization": "本机估计说话人，结果可能有误",

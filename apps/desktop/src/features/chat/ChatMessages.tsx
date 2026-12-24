@@ -42,7 +42,7 @@ import {
 } from "../../lib/citationParser";
 import type { CitationCardData } from "../../lib/citationParser";
 import { SOFT_FADE_TRANSITION, useReducedMotionPreference as useReducedMotion } from "../../lib/uiMotion";
-import { isCompactionSummaryMessage, isGoalMessage, isSteeringMessage } from "../../lib/chatMessageGuards";
+import { isCompactionSummaryMessage, isGoalMessage, isSteeringMessage, isTurnPrompt } from "../../lib/chatMessageGuards";
 import { getActiveGoalContext } from "../../lib/goalContext";
 import type {
   StreamRoundEvent,
@@ -576,10 +576,10 @@ const PersistedTrace = memo(function PersistedTrace({ group, expanded, renderTra
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
           <div className="min-w-0 flex-1">
             <p>{t("chat.finalAnswerMissing")}</p>
-            {onRetry && (
+            {onRetry && group.rootMessageId && !group.rootMessageId.startsWith('duplex:') && (
               <button
                 type="button"
-                onClick={() => onRetry()}
+                onClick={() => onRetry(group.rootMessageId)}
                 className="mt-2 rounded-md border border-amber-400/30 px-2 py-1 text-amber-100 transition-colors hover:bg-amber-400/10"
               >
                 {t("chat.retryFinalAnswer")}
@@ -1476,7 +1476,7 @@ export function ChatMessages(props: ChatMessagesProps) {
       const msg = messages[i];
       if (msg.role === "user") {
         flushGroup();
-        if (!isSteeringMessage(msg)) currentGroupRoot = msg.id;
+        if (isTurnPrompt(msg)) currentGroupRoot = msg.id;
         continue;
       }
       if (msg.role === "assistant") {
@@ -1891,6 +1891,7 @@ export function ChatMessages(props: ChatMessagesProps) {
   const lastAssistantIdx = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i].role === "assistant") return i;
+      if (isTurnPrompt(messages[i])) break;
     }
     return -1;
   }, [messages]);
@@ -1907,7 +1908,7 @@ export function ChatMessages(props: ChatMessagesProps) {
 
   const latestUserIdx = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i].role === "user" && !isSteeringMessage(messages[i])) return i;
+      if (isTurnPrompt(messages[i])) return i;
     }
     return -1;
   }, [messages]);

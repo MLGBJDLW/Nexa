@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PhoneScreenEvidenceTest {
+    @Test fun fastReadbackStillWaitsForTheOriginalTargetAndAQuietScreen() {
+        assertTrue(waitForPhoneReadback(false, true, 180, 120))
+        assertTrue(waitForPhoneReadback(true, false, 180, 120))
+        assertTrue(waitForPhoneReadback(true, true, 180, 50))
+        assertFalse(waitForPhoneReadback(true, true, 180, 120))
+        assertFalse(waitForPhoneReadback(true, false, 1500, 0))
+    }
     private val editor = Any()
     private val original = PhoneScreenEvidence("app.test", 7, 0, 12L, listOf(0, 20, 1080, 2200), listOf(listOf(0, 1600, 1080, 2200)),
         540, 1100, 1080, 2200, "masked-pixel-fingerprint", listOf("node0:text:focused:editable"), "field1:text")

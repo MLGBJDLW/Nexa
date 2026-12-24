@@ -65,23 +65,22 @@ fn read_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationGoal> {
     })
 }
 
-impl Database {
-    pub fn set_conversation_goal(
-        &self,
-        conversation_id: &str,
-        objective: &str,
-    ) -> Result<ConversationGoal, CoreError> {
-        let objective = objective.trim();
-        if objective.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "Conversation goal objective cannot be empty".into(),
-            ));
-        }
+fn write_goal(
+    conn: &rusqlite::Connection,
+    conversation_id: &str,
+    objective: &str,
+) -> Result<(), CoreError> {
+    let objective = objective.trim();
+    if objective.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "Conversation goal objective cannot be empty".into(),
+        ));
+    }
 
-        let id = Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
-        self.conn().execute(
-            "INSERT INTO conversation_goals (
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO conversation_goals (
                 conversation_id, id, objective, status, created_at, updated_at, completed_at
              ) VALUES (?1, ?2, ?3, 'active', ?4, ?4, NULL)
              ON CONFLICT(conversation_id) DO UPDATE SET
@@ -91,8 +90,66 @@ impl Database {
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at,
                 completed_at = NULL",
-            params![conversation_id, id, objective, now],
+        params![conversation_id, id, objective, now],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn reactivate_blocked(
+    conn: &rusqlite::Connection,
+    conversation: &str,
+) -> Result<(), CoreError> {
+    conn.execute(
+        "UPDATE conversation_goals SET status='active', completed_at=NULL, updated_at=?2
+         WHERE conversation_id=?1 AND status='blocked'",
+        params![conversation, Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
+}
+
+/// Run inside the launch transaction, after admission. An old Retry must
+/// never replace the current goal, or reactivate a blocked one, on rejection.
+pub(super) fn apply_prompt(
+    conn: &rusqlite::Connection,
+    message: &super::ConversationMessage,
+) -> Result<(), CoreError> {
+    let Some(goal) = message
+        .artifacts
+        .as_ref()
+        .filter(|value| matches!(value["kind"].as_str(), Some("goal" | "agentGoal")))
+    else {
+        return reactivate_blocked(conn, &message.conversation_id);
+    };
+    let status = goal["status"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        status.as_str(),
+        "clear" | "cleared" | "cancel" | "cancelled"
+    ) {
+        conn.execute(
+            "DELETE FROM conversation_goals WHERE conversation_id=?1",
+            [&message.conversation_id],
         )?;
+        Ok(())
+    } else {
+        write_goal(
+            conn,
+            &message.conversation_id,
+            goal["objective"].as_str().unwrap_or_default(),
+        )
+    }
+}
+
+impl Database {
+    pub fn set_conversation_goal(
+        &self,
+        conversation_id: &str,
+        objective: &str,
+    ) -> Result<ConversationGoal, CoreError> {
+        write_goal(&self.conn(), conversation_id, objective)?;
         self.get_conversation_goal(conversation_id)?
             .ok_or_else(|| CoreError::Internal("Conversation goal was not persisted".into()))
     }

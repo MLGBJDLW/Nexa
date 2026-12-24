@@ -243,9 +243,14 @@ pub(crate) async fn mobile_live(
     let text = |key: &str| input[key].as_str().ok_or_else(|| format!("Missing {key}"));
     let state = runtime.get(&app).await?;
     match action.as_str() {
-        "connections" => connections::live_connections(&app)
-            .await
-            .map(|items| json!(items)),
+        "connections" => {
+            let mode = state.db.load_computer_use_mode().map_err(message)?;
+            let mut items = connections::live_connections(&app).await?;
+            for item in &mut items {
+                item["computerUseMode"] = json!(mode);
+            }
+            Ok(Value::Array(items))
+        }
         "start" => start(
             &app,
             state,
@@ -255,6 +260,10 @@ pub(crate) async fn mobile_live(
         )
         .await
         .map(|s| json!(s)),
+        "text" => manager
+            .text(OWNER, text("sessionId")?, text("text")?.to_owned())
+            .await
+            .map(|()| Value::Null),
         "frame" => manager
             .frame(OWNER, text("sessionId")?, text("mimeType")?, text("data")?)
             .map(|()| Value::Null),

@@ -1,10 +1,12 @@
 //! The native stop indicator and monitor edges for Computer Use.
 
+use super::computer_use_tool::HighlightStyle;
+mod guide_note;
 use crate::agent_pointer::accent;
 pub(super) use crate::agent_pointer::reduced_motion;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
@@ -423,6 +425,160 @@ fn pointer_pixels(semantic: bool, scale: f64) -> Option<(i32, i32, ScreenPoint, 
     Some((width as i32, height as i32, hotspot, pixels))
 }
 
+/// All guidance uses one clipped, click-through bitmap. Coordinates remain
+/// physical pixels on the desktop. Stroke distances are in logical pixels.
+fn highlight_pixels(
+    point: ScreenPoint,
+    bounds: (i32, i32, u32, u32),
+    scale: f64,
+    style: HighlightStyle,
+    element: Option<(i32, i32, u32, u32)>,
+) -> Option<(i32, i32, ScreenPoint, Vec<u8>)> {
+    let (left, top, width, height) = bounds;
+    let inside = |x: i64, y: i64| {
+        (0..i64::from(width)).contains(&(x - i64::from(left)))
+            && (0..i64::from(height)).contains(&(y - i64::from(top)))
+    };
+    let (px, py) = (i64::from(point.0), i64::from(point.1));
+    if !inside(px, py) {
+        return None;
+    }
+    // Grow the arrow shaft toward the side with room, keeping its tip at
+    // the requested hotspot even at a negative-origin monitor edge.
+    let sx = if (px - i64::from(left)) * 2 < i64::from(width) {
+        1
+    } else {
+        -1
+    };
+    let sy = if (py - i64::from(top)) * 2 < i64::from(height) {
+        1
+    } else {
+        -1
+    };
+    let dip = |n: f64| (n * scale).ceil() as i64;
+    let (mut cx, mut cy) = (px, py);
+    let (mut hw, mut hh) = (19.0_f64, 19.0_f64);
+    match style {
+        HighlightStyle::Ring => {}
+        HighlightStyle::Arrow => {
+            cx += sx * dip(20.);
+            cy += sy * dip(20.);
+        }
+        HighlightStyle::Box => {
+            // For a point or a large document, outline the hotspot. Never
+            // allocate another desktop-sized bitmap for a large UIA pane.
+            hh = 14.;
+            if let Some((x, y, w, h)) = element {
+                let (x, y, w, h) = (i64::from(x), i64::from(y), i64::from(w), i64::from(h));
+                if (x..x + w).contains(&px)
+                    && (y..y + h).contains(&py)
+                    && inside(x - dip(6.), y - dip(6.))
+                    && inside(x + w + dip(6.), y + h + dip(6.))
+                    && (w + dip(24.)).saturating_mul(h + dip(24.)) <= 512 * 1024
+                {
+                    cx = x + w / 2;
+                    cy = y + h / 2;
+                    hw = w as f64 / (2. * scale) + 6.;
+                    hh = h as f64 / (2. * scale) + 6.;
+                }
+            }
+        }
+    }
+    let (rx, ry) = (dip(hw + 5.), dip(hh + 5.));
+    let (w, h) = (
+        i32::try_from(2 * rx + 1).ok()?,
+        i32::try_from(2 * ry + 1).ok()?,
+    );
+    let origin = (i32::try_from(cx - rx).ok()?, i32::try_from(cy - ry).ok()?);
+    let [r, g, b] = accent();
+    let mut pixels = vec![0; (w * h * 4) as usize];
+    let mut visible = false;
+    for (index, bgra) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = i64::from(origin.0) + i64::from(index as i32 % w);
+        let y = i64::from(origin.1) + i64::from(index as i32 / w);
+        if !inside(x, y) {
+            continue;
+        }
+        let (dx, dy) = ((x - cx) as f64 / scale, (y - cy) as f64 / scale);
+        let edge = match style {
+            HighlightStyle::Ring => (dx.hypot(dy) - 19.).abs(),
+            HighlightStyle::Arrow => {
+                let a = (sx * (x - px)) as f64 / scale;
+                let b = (sy * (y - py)) as f64 / scale;
+                let shaft = ((a + b) / 2.).clamp(4., 36.);
+                (a - shaft)
+                    .hypot(b - shaft)
+                    .min((a - 4.).hypot(b - b.clamp(4., 20.)))
+                    .min((b - 4.).hypot(a - a.clamp(4., 20.)))
+            }
+            HighlightStyle::Box => {
+                let (u, v) = (dx.abs() - hw + 5., dy.abs() - hh + 5.);
+                (u.max(0.).hypot(v.max(0.)) + u.max(v).min(0.) - 5.).abs()
+            }
+        };
+        let alpha = ((4.0 - edge) * scale).clamp(0., 1.);
+        if alpha == 0. {
+            continue;
+        }
+        visible |= edge <= 1.6;
+        // Premultiplied BGRA with light and dark keylines for untrusted backgrounds.
+        let ink = ((1.6 - edge) * scale + 0.5).clamp(0., 1.);
+        let light = ((2.6 - edge) * scale + 0.5).clamp(0., 1.);
+        for (output, value) in bgra[..3].iter_mut().zip([b, g, r]) {
+            let outline = 35. + 220. * light;
+            *output = ((outline + (f64::from(value) - outline) * ink) * alpha).round() as u8;
+        }
+        bgra[3] = (255. * alpha).round() as u8;
+    }
+    visible.then_some((w, h, origin, pixels))
+}
+
+/// Unlike optional click feedback, a requested highlight must actually be
+/// visible. Its worker owns the surface until Stop, takeover or expiry. No
+/// queued callback can display a stale marker after cancellation.
+pub(super) struct Highlight {
+    surface: FrameSurface,
+    dismissed: Arc<AtomicBool>,
+    note: Option<guide_note::Placement>,
+}
+
+// Never keep an expired guide alive or cancel a future guide. The worker
+// remains the sole owner of the actual HWND and performs all destruction.
+static ACTIVE_HIGHLIGHT: Mutex<Weak<AtomicBool>> = Mutex::new(Weak::new());
+
+pub(super) fn dismiss_highlight() -> bool {
+    let current = std::mem::take(
+        &mut *ACTIVE_HIGHLIGHT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()),
+    );
+    current
+        .upgrade()
+        .is_some_and(|flag| !flag.swap(true, Ordering::AcqRel))
+}
+
+impl Highlight {
+    pub(super) fn dismissed(&self) -> bool {
+        self.dismissed.load(Ordering::Acquire)
+    }
+
+    pub(super) fn visible(&self) -> bool {
+        if self.note.as_ref().is_some_and(|note| !note.visible()) {
+            return false;
+        }
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsWindowVisible, PeekMessageW, MSG, PM_NOREMOVE,
+        };
+        let handle = self.surface.handle;
+        unsafe {
+            // Service synchronous messages for this short-lived layered
+            // window without consuming unrelated work on a shared worker.
+            let _ = PeekMessageW(&mut MSG::default(), Some(handle), 0, 0, PM_NOREMOVE);
+            IsWindowVisible(handle).as_bool()
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PointerGlyph {
     Idle,
@@ -676,6 +832,61 @@ impl StatusGuard {
         }
     }
 
+    pub(super) fn highlight(
+        &self,
+        point: ScreenPoint,
+        bounds: (i32, i32, u32, u32),
+        style: HighlightStyle,
+        element: Option<(i32, i32, u32, u32)>,
+        label: Option<&super::computer_use_tool::GuideLabel>,
+    ) -> Option<Highlight> {
+        let mut image = highlight_pixels(point, bounds, self.scale, style, element)?;
+        let note = match label {
+            Some(label) => Some(guide_note::compose(
+                &mut image,
+                label.as_str(),
+                self.target,
+                point,
+                bounds,
+                element,
+                self.scale,
+            )?),
+            None => None,
+        };
+        let (width, height, origin, pixels) = image;
+        if self.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        // Do not point at a previous click and this guide simultaneously.
+        // Ignore a queued cleanup once a later action can own the pointer.
+        let dispatch = CONTROL_UI.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let (Some(dispatch), Some(action)) = (dispatch, FEEDBACK.with_borrow(Clone::clone)) {
+            let stopped = self.stopped.clone();
+            dispatch(Box::new(move || {
+                if action.ended.load(Ordering::Acquire) {
+                    return;
+                }
+                FRAMES.with(|state| {
+                    if let Ok(mut frames) = state.try_borrow_mut() {
+                        let _ = frames
+                            .pointer
+                            .take_if(|pointer| Arc::ptr_eq(&pointer.marker.stopped, &stopped));
+                    }
+                });
+            }));
+        }
+        let surface = FrameSurface::create_surface(width, height, origin, &pixels).ok()?;
+        let dismissed = Arc::new(AtomicBool::new(false));
+        *ACTIVE_HIGHLIGHT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Arc::downgrade(&dismissed);
+        Some(Highlight {
+            surface,
+            dismissed,
+            note,
+        })
+    }
+
     pub(super) fn show_target(&mut self, point: ScreenPoint, semantic: bool, glyph: PointerGlyph) {
         let marker = PointerMarker {
             target: self.target,
@@ -910,6 +1121,39 @@ impl Drop for FrameSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn highlight_preserves_the_hotspot_and_never_crosses_the_window_edge() {
+        use HighlightStyle::{Arrow, Box, Ring};
+        for scale in [1.0, 1.5, 2.0] {
+            for style in [Ring, Arrow, Box] {
+                let (w, h, origin, pixels) =
+                    highlight_pixels((-200, -20), (-200, -100, 200, 200), scale, style, None)
+                        .unwrap();
+                let (x, y) = (-200 - origin.0, -20 - origin.1);
+                assert_eq!(pixels.len(), (w * h * 4) as usize);
+                let at = |a, b| pixels[((b * w + a) * 4 + 3) as usize];
+                assert_eq!(at(x, y), 0);
+                let d = (19. * scale).round() as i32;
+                assert_eq!(at(x + d, y + if style == Arrow { d } else { 0 }), 255);
+                for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                    if index as i32 % w < x {
+                        assert_eq!(*pixel, [0; 4]);
+                    }
+                    assert!(pixel[..3].iter().all(|channel| *channel <= pixel[3]));
+                }
+            }
+        }
+        let bounds = (0, 0, 640, 480);
+        let (w, h, _, _) =
+            highlight_pixels((100, 80), bounds, 1., Box, Some((60, 55, 120, 40))).unwrap();
+        assert!(w > 120 && h > 40);
+        let (w, h, _, _) =
+            highlight_pixels((100, 80), bounds, 1., Box, Some((0, 0, u32::MAX, u32::MAX))).unwrap();
+        assert!(w <= 50 && h <= 40);
+        assert!(highlight_pixels((0, 0), (0, 0, 1, 1), 1.0, Ring, None).is_none());
+        assert!(highlight_pixels((-1, 0), (0, 0, 100, 100), 1.0, Ring, None).is_none());
+    }
+
     #[test]
     fn screen_frame_fades_inward_from_every_edge_without_an_opaque_center() {
         for (width, height, edge, outer, inner) in [

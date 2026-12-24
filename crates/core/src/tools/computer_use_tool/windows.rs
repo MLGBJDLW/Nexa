@@ -1,5 +1,5 @@
 use super::super::computer_pointer_feedback::{PointerGlyph, StatusGuard};
-use super::{permits_semantic_click, ControlDelivery};
+use super::{permits_semantic_click, ComputerUseMode, ControlDelivery};
 use crate::browser_runtime::absolute_pointer_input;
 use std::ffi::c_void;
 #[cfg(test)]
@@ -77,8 +77,6 @@ use frame::{
 };
 #[path = "windows/menus.rs"]
 mod menus;
-#[cfg(test)]
-use super::{screenshot_guard, screenshot_signature};
 use capture::capture_rgba;
 
 use super::{
@@ -426,6 +424,7 @@ fn modal_owner_matches(
 fn modal_destination_after_close(
     observed: &WindowSnapshot,
     deadline: Instant,
+    tracker: &ControlCommitTracker,
 ) -> (Option<ModalHandoff>, Option<WindowSnapshot>) {
     let Some(expected) = observed.modal_owner.as_deref() else {
         return (None, None);
@@ -433,6 +432,9 @@ fn modal_destination_after_close(
     let handle = hwnd(expected.id);
     let mut previously_available = false;
     loop {
+        if tracker.cancellation_requested() {
+            return (None, None);
+        }
         if !unsafe { IsWindow(Some(handle)) }.as_bool() {
             return (None, Some(expected.clone()));
         }
@@ -677,7 +679,7 @@ impl ComApartment {
     fn initialize() -> Result<Self, CoreError> {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
-            .map_err(|error| platform_error("initialize UI Automation COM apartment", error))?;
+            .map_err(|error| platform_error("initialize Windows COM apartment", error))?;
         Ok(Self)
     }
 }
@@ -1322,7 +1324,7 @@ fn capture_elements_for_pixels(
     let modal_owner = post_capture.modal_owner.clone();
     let (image_width, image_height) = image.dimensions();
     let signature = super::frame_signature(&image);
-    let guard = super::frame_guard(&image);
+    let mut guard = super::frame_guard(&image);
     let (mut elements, truncated, mut semantic_error) = if options.include_elements {
         match collect(&post_capture, image_width, image_height, options) {
             Ok((elements, truncated)) => (elements, truncated, None),
@@ -1409,6 +1411,7 @@ fn capture_elements_for_pixels(
     final_snapshot.input_epoch = post_capture.input_epoch;
     final_snapshot.modal_owner = modal_owner;
     let png = encode_png(&image)?;
+    guard.frame_hashes = Some((blake3::hash(image.as_raw()), blake3::hash(&png)));
     let annotated_png = if options.mode == CaptureMode::SetOfMarks {
         Some(annotate_pixels(image, &elements)?)
     } else {
@@ -2178,11 +2181,17 @@ fn ensure_observation_fresh_after_focus(
     ensure_target_foreground(window)
 }
 
-fn ensure_target_patch_fresh(
+/// Compare both ends of a drag against a single fresh surface. Checking
+/// each endpoint with a separate read could combine two different paints.
+pub(super) fn ensure_target_patches_fresh(
     observed: &ObservedWindow,
     window: &WindowSnapshot,
-    point: (i32, i32),
+    points: impl IntoIterator<Item = (i32, i32)>,
 ) -> Result<(), CoreError> {
+    let mut points = points.into_iter().peekable();
+    if points.peek().is_none() {
+        return Ok(());
+    }
     let expected = observed.screenshot_guard.as_ref().ok_or_else(|| {
         invalid("Target-local freshness data is unavailable. Capture the window again.")
     })?;
@@ -2192,24 +2201,22 @@ fn ensure_target_patch_fresh(
             "The approved target window moved or changed identity. Observe it again.",
         ));
     }
-    let current = super::frame_guard(&pixels.image);
-    let normalized_x = if window.width <= 1 {
-        0.0
-    } else {
-        (point.0 - window.x) as f64 / window.width.saturating_sub(1) as f64
+    let sampled = matching_png_hash(&pixels.image, observed)
+        .is_none()
+        .then(|| super::frame_guard(&pixels.image));
+    let current = sampled.as_ref().unwrap_or(expected);
+    let normalize = |point: i32, origin: i32, span: u32| {
+        (f64::from(point) - f64::from(origin)) / f64::from(span.saturating_sub(1).max(1))
     };
-    let normalized_y = if window.height <= 1 {
-        0.0
-    } else {
-        (point.1 - window.y) as f64 / window.height.saturating_sub(1) as f64
-    };
-    if !screenshot_guard_patch_matches(
-        expected,
-        &current,
-        normalized_x,
-        normalized_y,
-        !observed.snapshot.focused && pixels.snapshot.focused,
-    ) {
+    if !points.all(|(x, y)| {
+        screenshot_guard_patch_matches(
+            expected,
+            current,
+            normalize(x, window.x, window.width),
+            normalize(y, window.y, window.height),
+            !observed.snapshot.focused && pixels.snapshot.focused,
+        )
+    }) {
         return Err(invalid(
             "The approved target region changed since observation. Capture the window again before further input.",
         ));
@@ -2292,6 +2299,8 @@ fn move_cursor_frame(
     tracker: &ControlCommitTracker,
 ) -> Result<(), CoreError> {
     let input = absolute_pointer_input(point)?;
+    // The preceding hit test or Stop-window adjustment may have yielded.
+    tracker.check_input_target()?;
     if send_input_tracked(&[input], tracker) != 1 {
         return Err(invalid(format!(
             "Windows refused pointer motion during {context}"
@@ -2323,7 +2332,7 @@ fn approach_pointer(
     let (duration, points) = if super::super::computer_pointer_feedback::reduced_motion() {
         (Duration::ZERO, vec![point])
     } else {
-        super::pointer_motion_path(from, point, scale)
+        super::pointer_motion_path(from, point, scale, tracker.mode)
     };
     let started = Instant::now();
     let mut previous = from;
@@ -2381,7 +2390,7 @@ fn window_at(point: (i32, i32)) -> HWND {
     }
 }
 
-fn ensure_point_targets_window(
+pub(super) fn ensure_point_targets_window(
     point: (i32, i32),
     window: &WindowSnapshot,
 ) -> Result<(), CoreError> {
@@ -2551,6 +2560,119 @@ fn resolve_pointer_target(
     })
 }
 
+/// Visual guidance uses a verified receiver but never activates an app,
+/// changes the system cursor or dispatches mouse, keyboard or UIA input.
+fn highlight_window(
+    args: &ControlArgs,
+    observed: &ObservedWindow,
+    current: &WindowSnapshot,
+    space: CoordinateSpace,
+    status: &StatusGuard,
+    tracker: &ControlCommitTracker,
+) -> Result<bool, ControlFailure> {
+    let target = tracker.result_as(
+        PreCommitFailureKind::CoordinateTransform,
+        resolve_pointer_target(
+            args.element_id.as_deref(),
+            args.x,
+            args.y,
+            space,
+            observed,
+            current,
+            "highlight",
+        ),
+    )?;
+    if args.guide_label.is_some()
+        && observed.elements.iter().any(|element| {
+            let rect = element.screen_bounds;
+            element.password
+                && (rect.x..rect.x.saturating_add_unsigned(rect.width)).contains(&target.point.0)
+                && (rect.y..rect.y.saturating_add_unsigned(rect.height)).contains(&target.point.1)
+        })
+    {
+        return Err(tracker.failure_as(
+            PreCommitFailureKind::TargetUnavailable,
+            invalid("Password fields cannot receive guide labels."),
+        ));
+    }
+    tracker.result_as(
+        PreCommitFailureKind::TargetOccluded,
+        ensure_point_targets_window(target.point, current),
+    )?;
+    tracker.result_as(
+        PreCommitFailureKind::ObservationStale,
+        ensure_target_patches_fresh(observed, current, [target.point]),
+    )?;
+    if let Some(live) = &target.live {
+        tracker.result_as(
+            PreCommitFailureKind::ObservationStale,
+            ensure_point_matches_live_element(live, target.point),
+        )?;
+    }
+    let check = || {
+        tracker.result(tracker.ensure_running())?;
+        let (_, live) = tracker.result_as(
+            PreCommitFailureKind::TargetUnavailable,
+            current_window(current),
+        )?;
+        if !same_capture_surface(current, &live) {
+            return Err(tracker.failure_as(
+                PreCommitFailureKind::ObservationStale,
+                invalid("The highlighted window moved or changed."),
+            ));
+        }
+        if unsafe { GetAncestor(window_at(target.point), GA_ROOT) } != hwnd(current.id) {
+            return Err(tracker.failure_as(
+                PreCommitFailureKind::TargetOccluded,
+                invalid("The highlight target is obscured."),
+            ));
+        }
+        Ok(())
+    };
+    check()?;
+    let bounds = (current.x, current.y, current.width, current.height);
+    let unavailable = || {
+        tracker.failure_as(
+            PreCommitFailureKind::RuntimeUnavailable,
+            invalid("A visible highlight could not be drawn."),
+        )
+    };
+    let element = target.live.as_ref().map(|live| {
+        let area = live.snapshot.screen_bounds;
+        (area.x, area.y, area.width, area.height)
+    });
+    let marker = status
+        .highlight(
+            target.point,
+            bounds,
+            args.highlight_style.unwrap_or_default(),
+            element,
+            args.guide_label.as_ref(),
+        )
+        .ok_or_else(unavailable)?;
+    let duration_ms = if args.guide_label.is_some() {
+        4_000
+    } else {
+        1_300
+    };
+    let until = Instant::now() + Duration::from_millis(duration_ms);
+    loop {
+        if marker.dismissed() {
+            return Ok(true);
+        }
+        check()?;
+        if !marker.visible() {
+            return Err(unavailable());
+        }
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(32)));
+    }
+    Ok(marker.dismissed())
+}
+
 #[derive(Clone, Copy)]
 enum MouseButton {
     Left,
@@ -2693,6 +2815,37 @@ fn send_mouse_click(
     send_balanced_inputs(motion, &pairs, tracker)
 }
 
+/// A background test runner may not be allowed to raise its child. Only the
+/// known child window itself (no overlay or child control) may receive this
+/// activation click. Use the ordinary balanced batch and input fence.
+#[cfg(test)]
+pub(super) fn activate_visible_fixture(
+    expected: &WindowSnapshot,
+    child_pid: u32,
+    point: (i32, i32),
+) -> Result<(), CoreError> {
+    if expected.pid != child_pid {
+        return Err(invalid("The fixture process changed."));
+    }
+    let tracker = ControlCommitTracker::default();
+    tracker.begin_input_watch(expected.id, expected.input_epoch, true)?;
+    let cursor = cursor_position()?;
+    let foreground = unsafe { GetForegroundWindow() };
+    let (_, current) = current_window(expected)?;
+    capture::ensure_visible(&current)?;
+    ensure_point_targets_window(point, &current)?;
+    if !same_capture_surface(&current, expected)
+        || window_at(point) != hwnd(expected.id)
+        || unsafe { GetForegroundWindow() } != foreground
+        || cursor_position()? != cursor
+    {
+        return Err(invalid(
+            "The isolated test target is covered or changed. No input sent.",
+        ));
+    }
+    send_mouse_click(MouseButton::Left, Some(point), &[], &tracker)
+}
+
 fn send_mouse_button(
     button: MouseButton,
     down: bool,
@@ -2700,6 +2853,10 @@ fn send_mouse_button(
 ) -> Result<(), CoreError> {
     let (down_flag, up_flag) = mouse_button_flags(button);
     let inputs = [mouse_input(if down { down_flag } else { up_flag }, 0)];
+    if down {
+        // Always let a compensating release through after a cancelled drag.
+        tracker.check_input_target()?;
+    }
     let sent = send_input_tracked(&inputs, tracker);
     if sent != 1 {
         return Err(CoreError::Internal(format!(
@@ -3157,6 +3314,92 @@ pub(super) fn cursor_position() -> Result<(i32, i32), CoreError> {
     Ok((point.x, point.y))
 }
 
+fn matching_png_hash(image: &RgbaImage, observed: &ObservedWindow) -> Option<blake3::Hash> {
+    let (raw, png) = observed.screenshot_guard.as_ref()?.frame_hashes?;
+    (observed.image_width.zip(observed.image_height) == Some(image.dimensions())
+        && blake3::hash(image.as_raw()) == raw)
+        .then_some(png)
+}
+
+/// Preflight needs the signature and the before-image digest, not another
+/// encoded image or target tree. Reuse derived values only after comparing
+/// fresh, same-size RGBA pixels. Input still has its own live target checks.
+fn pre_action_evidence(
+    image: &RgbaImage,
+    observed: &ObservedWindow,
+) -> Result<(blake3::Hash, Vec<u8>), CoreError> {
+    if let (Some(png), Some(signature)) = (
+        matching_png_hash(image, observed),
+        observed.screenshot_signature.as_ref(),
+    ) {
+        return Ok((png, signature.clone()));
+    }
+    Ok((
+        blake3::hash(&encode_png(image)?),
+        super::frame_signature(image),
+    ))
+}
+
+/// Read back through the same authorized window in both modes. The fast
+/// burst is short: animated or slow surfaces return to ordinary pacing.
+#[derive(Default)]
+struct PostActionSamples {
+    latest: Option<Vec<u8>>,
+    stable: u8,
+    captured: u16,
+}
+
+impl PostActionSamples {
+    fn invalidate(&mut self) {
+        self.latest = None;
+        self.stable = 0;
+    }
+
+    fn interval(&self, mode: ComputerUseMode) -> Duration {
+        if mode.is_fast() && (1..=3).contains(&self.captured) && self.latest.is_some() {
+            Duration::from_millis(22)
+        } else {
+            POST_ACTION_SAMPLE_INTERVAL
+        }
+    }
+
+    fn settled(
+        &mut self,
+        signature: Vec<u8>,
+        before: Option<&[u8]>,
+        elapsed: Duration,
+        title_matches: Option<bool>,
+        mode: ComputerUseMode,
+    ) -> bool {
+        self.captured = self.captured.saturating_add(1);
+        // Accelerate only on identical samples during the first few frames.
+        // Later, tolerate ordinary compositor noise as in Standard.
+        let early = mode.is_fast() && elapsed < Duration::from_millis(200);
+        let consistent = self.latest.as_deref().is_some_and(|last| {
+            if early {
+                last == signature
+            } else {
+                screenshot_signatures_match(last, &signature)
+            }
+        });
+        self.stable = if consistent {
+            self.stable.saturating_add(1)
+        } else {
+            0
+        };
+        let changed = before.is_some_and(|prior| !screenshot_signatures_match(prior, &signature));
+        self.latest = Some(signature);
+        if self.stable < 2 {
+            return false;
+        }
+        // A quiet frame cannot fulfill an explicit postcondition. Give a
+        // delayed title the existing bounded budget without repeating input.
+        title_matches.unwrap_or_else(|| {
+            changed || elapsed >= Duration::from_millis(if early { 120 } else { 200 })
+        })
+    }
+}
+
 pub(super) fn control_window(
     action: ControlAction,
     args: &ControlArgs,
@@ -3218,7 +3461,24 @@ pub(super) fn control_window(
         ));
     }
 
-    let pre_action_capture = if current.minimized {
+    // Start the physical-input fence before the first slow capture or UIA
+    // lookup. A user moving the mouse during preflight must win too. Explicit
+    // background clicks never fall back to foreground delivery.
+    let foreground = args.delivery != Some(ControlDelivery::Background)
+        && !matches!(
+            action,
+            ControlAction::Highlight
+                | ControlAction::Expand
+                | ControlAction::Collapse
+                | ControlAction::Invoke
+                | ControlAction::SetValue
+        );
+    commit_tracker.result(commit_tracker.begin_input_watch(
+        observed.snapshot.id,
+        window_epoch,
+        foreground,
+    ))?;
+    let (pre_action_hash, pre_action_signature) = if current.minimized {
         if requires_captured_state {
             return Err(ControlFailure::pre_commit_as(
                 PreCommitFailureKind::ObservationStale,
@@ -3227,18 +3487,34 @@ pub(super) fn control_window(
                 ),
             ));
         }
-        None
+        ("unavailable_before_restore".to_string(), None)
     } else {
-        Some(before_control_commit_as(
+        let pixels = before_control_commit_as(
             PreCommitFailureKind::CaptureFailed,
-            capture_window(&current, CaptureOptions::pixels_only()),
-        )?)
+            capture_model_pixels(&current, None),
+        )?;
+        if !same_capture_surface(&current, &pixels.snapshot)
+            || !modal_owner_matches(
+                observed.snapshot.modal_owner.as_deref(),
+                pixels.snapshot.modal_owner.as_deref(),
+            )
+        {
+            return Err(ControlFailure::pre_commit_as(
+                PreCommitFailureKind::ObservationStale,
+                invalid("The window changed during preflight. Observe again before acting."),
+            ));
+        }
+        let (hash, signature) = before_control_commit_as(
+            PreCommitFailureKind::CaptureFailed,
+            pre_action_evidence(&pixels.image, observed),
+        )?;
+        (hash.to_hex().to_string(), Some(signature))
     };
-    if let (Some(expected), Some(capture)) = (
+    if let (Some(expected), Some(signature)) = (
         observed.screenshot_signature.as_ref(),
-        pre_action_capture.as_ref(),
+        pre_action_signature.as_ref(),
     ) {
-        let screenshot_changed = !screenshot_signatures_match(expected, &capture.signature);
+        let screenshot_changed = !screenshot_signatures_match(expected, signature);
         if screenshot_changed
             && observed_keyboard_focus(observed).is_none()
             && (action == ControlAction::Key
@@ -3253,13 +3529,6 @@ pub(super) fn control_window(
         }
     }
 
-    let pre_action_hash = pre_action_capture
-        .as_ref()
-        .map(|capture| blake3::hash(&capture.png).to_hex().to_string())
-        .unwrap_or_else(|| "unavailable_before_restore".to_string());
-    let pre_action_signature = pre_action_capture
-        .as_ref()
-        .map(|capture| capture.signature.clone());
     let coordinate_space =
         before_control_commit(CoordinateSpace::parse(args.coordinate_space.as_deref()))?;
     let mut route = "global_input";
@@ -3306,23 +3575,35 @@ pub(super) fn control_window(
         let _ = commit_tracker.modal_target.set(observed.snapshot.clone());
     }
     let owner_was_enabled = unsafe { IsWindowEnabled(hwnd(current.id)) }.as_bool();
-    let foreground = !matches!(
-        effective_action,
-        ControlAction::Expand
-            | ControlAction::Collapse
-            | ControlAction::Invoke
-            | ControlAction::SetValue
-    );
-    commit_tracker.result(commit_tracker.begin_input_watch(
-        observed.snapshot.id,
-        window_epoch,
-        foreground,
-    ))?;
+    let was_focused = current.focused;
     let mut status = StatusGuard::begin(current.id, commit_tracker.session_stopped.clone());
     commit_tracker.result(commit_tracker.ensure_running())?;
     use crate::observed_interaction::RequestedCondition;
     let mut condition = RequestedCondition::NotRequested;
+    let mut guide_dismissed = false;
     let summary = match effective_action {
+        ControlAction::Highlight => {
+            guide_dismissed = highlight_window(
+                args,
+                observed,
+                &current,
+                coordinate_space,
+                &status,
+                commit_tracker,
+            )?;
+            route = "window_highlight";
+            delivery = "overlay";
+            condition = RequestedCondition::Matched;
+            let style = args.highlight_style.unwrap_or_default().label();
+            if guide_dismissed {
+                format!("The user cleared the {style}. No input was sent. Do not show it again unless the user asks.")
+            } else {
+                format!(
+                    "Displayed a temporary {style} in window {}. No input was sent.",
+                    current.id
+                )
+            }
+        }
         ControlAction::FocusWindow => {
             route = "window_focus";
             commit_tracker.result_as(
@@ -3330,7 +3611,7 @@ pub(super) fn control_window(
                 focus_window(&current, commit_tracker, true),
             )?;
             current = commit_tracker.result(current_window(&current))?.1;
-            format!("Focused and restored window {}.", current.id)
+            format!("Requested focus for window {}.", current.id)
         }
         ControlAction::Invoke => {
             delivery = "background";
@@ -3477,7 +3758,7 @@ pub(super) fn control_window(
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
-                ensure_target_patch_fresh(observed, &current, target.point),
+                ensure_target_patches_fresh(observed, &current, [target.point]),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
@@ -3540,7 +3821,7 @@ pub(super) fn control_window(
             let count = args.click_count.unwrap_or(1);
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
-                ensure_target_patch_fresh(observed, &current, target.point),
+                ensure_target_patches_fresh(observed, &current, [target.point]),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
@@ -3568,7 +3849,7 @@ pub(super) fn control_window(
             if let Some(receiver) = pixel_receiver {
                 commit_tracker.result_as(
                     PreCommitFailureKind::ObservationStale,
-                    ensure_target_patch_fresh(observed, &current, target.point),
+                    ensure_target_patches_fresh(observed, &current, [target.point]),
                 )?;
                 if window_at(target.point) != receiver {
                     return Err(commit_tracker.failure_as(PreCommitFailureKind::ObservationStale,
@@ -3670,11 +3951,7 @@ pub(super) fn control_window(
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
-                ensure_target_patch_fresh(observed, &current, from.point),
-            )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_target_patch_fresh(observed, &current, to.point),
+                ensure_target_patches_fresh(observed, &current, [from.point, to.point]),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
@@ -3689,14 +3966,14 @@ pub(super) fn control_window(
                 None,
             ))?;
             thread::sleep(INPUT_SETTLE);
-            for target in [&from, &to] {
-                if target.live.is_none() {
-                    commit_tracker.result_as(
-                        PreCommitFailureKind::ObservationStale,
-                        ensure_target_patch_fresh(observed, &current, target.point),
-                    )?;
-                }
-            }
+            let pixel_targets = [&from, &to]
+                .into_iter()
+                .filter(|target| target.live.is_none())
+                .map(|target| target.point);
+            commit_tracker.result_as(
+                PreCommitFailureKind::ObservationStale,
+                ensure_target_patches_fresh(observed, &current, pixel_targets),
+            )?;
             status.show_target(from.point, false, PointerGlyph::Drag { held: true });
             commit_tracker.result(drag_mouse(
                 from.point,
@@ -3731,7 +4008,7 @@ pub(super) fn control_window(
             let scroll_y = args.scroll_y.unwrap_or(0);
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
-                ensure_target_patch_fresh(observed, &current, target.point),
+                ensure_target_patches_fresh(observed, &current, [target.point]),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
@@ -3749,7 +4026,7 @@ pub(super) fn control_window(
             if target.live.is_none() {
                 commit_tracker.result_as(
                     PreCommitFailureKind::ObservationStale,
-                    ensure_target_patch_fresh(observed, &current, target.point),
+                    ensure_target_patches_fresh(observed, &current, [target.point]),
                 )?;
             }
             commit_tracker.result(commit_tracker.ensure_running())?;
@@ -3918,13 +4195,14 @@ pub(super) fn control_window(
     let settle_started = std::time::Instant::now();
     let deadline = settle_started + POST_ACTION_STATE_BUDGET;
     let mut last_snapshot = current.clone();
-    let mut latest_signature: Option<Vec<u8>> = None;
     let mut settled_pixels = None;
-    let mut stable_samples = 0_u8;
-    let mut sampled_frames = 0_u16;
+    let mut samples = PostActionSamples::default();
     let owner_became_disabled =
         || owner_was_enabled && !unsafe { IsWindowEnabled(hwnd(current.id)) }.as_bool();
-    while std::time::Instant::now() < deadline {
+    // The highlight has already disappeared. It cannot mutate the app, so
+    // take a single fresh observation without waiting for an app response.
+    while action != ControlAction::Highlight && std::time::Instant::now() < deadline {
+        commit_tracker.result(commit_tracker.ensure_running())?;
         if !unsafe { IsWindow(Some(hwnd(current.id))) }.as_bool() {
             break;
         }
@@ -3932,36 +4210,35 @@ pub(super) fn control_window(
             if enabled_modal_child(&current).is_some() {
                 break;
             }
-            thread::sleep(POST_ACTION_SAMPLE_INTERVAL);
-            continue;
-        }
-        if let Ok(pixels) = capture_model_pixels(&last_snapshot, None) {
-            sampled_frames = sampled_frames.saturating_add(1);
-            last_snapshot = pixels.snapshot.clone();
-            let signature = super::frame_signature(&pixels.image);
-            if latest_signature
-                .as_deref()
-                .is_some_and(|previous| screenshot_signatures_match(previous, &signature))
-            {
-                stable_samples = stable_samples.saturating_add(1);
-            } else {
-                stable_samples = 0;
+            samples.invalidate();
+        } else if let Ok(pixels) = capture_model_pixels(&last_snapshot, None) {
+            if !same_capture_surface(&last_snapshot, &pixels.snapshot) {
+                samples.invalidate();
             }
-            latest_signature = Some(signature);
-            let materially_changed = pre_action_signature
-                .as_deref()
-                .zip(latest_signature.as_deref())
-                .is_some_and(|(before, after)| !screenshot_signatures_match(before, after));
-            if stable_samples >= 2
-                && (materially_changed || settle_started.elapsed() >= Duration::from_millis(200))
-            {
+            last_snapshot = pixels.snapshot.clone();
+            if samples.settled(
+                super::frame_signature(&pixels.image),
+                pre_action_signature.as_deref(),
+                settle_started.elapsed(),
+                args.expected_window_title
+                    .as_ref()
+                    .map(|title| *title == last_snapshot.title),
+                commit_tracker.mode,
+            ) {
                 settled_pixels = Some(pixels);
                 break;
             }
+        } else {
+            samples.invalidate();
         }
-        thread::sleep(POST_ACTION_SAMPLE_INTERVAL);
+        thread::sleep(
+            samples
+                .interval(commit_tracker.mode)
+                .min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 
+    commit_tracker.result(commit_tracker.ensure_running())?;
     let final_capture = if owner_became_disabled() {
         None
     } else if let Some(pixels) =
@@ -3992,11 +4269,17 @@ pub(super) fn control_window(
             ),
         }
     };
-    if let Some(title) = args.expected_window_title.as_deref() {
-        condition = if capture
-            .as_ref()
-            .is_some_and(|frame| frame.snapshot.title == title)
-        {
+    let window_condition = if action == ControlAction::FocusWindow {
+        Some(capture.as_ref().is_some_and(|frame| frame.snapshot.focused))
+    } else {
+        args.expected_window_title.as_ref().map(|title| {
+            capture
+                .as_ref()
+                .is_some_and(|frame| frame.snapshot.title == *title)
+        })
+    };
+    if let Some(matched) = window_condition {
+        condition = if matched {
             RequestedCondition::Matched
         } else {
             RequestedCondition::Pending
@@ -4004,32 +4287,40 @@ pub(super) fn control_window(
     }
     let window_closed = capture.is_none() && !unsafe { IsWindow(Some(hwnd(current.id))).as_bool() };
     let (modal_owner_handoff, closed_modal_owner) = if window_closed {
-        modal_destination_after_close(&observed.snapshot, deadline)
+        modal_destination_after_close(&observed.snapshot, deadline, commit_tracker)
     } else {
         (None, None)
     };
+    commit_tracker.result(commit_tracker.ensure_running())?;
     let after_signature = capture
         .as_ref()
         .map(|capture| capture.signature.clone())
-        .or(latest_signature);
+        .or(samples.latest);
     let difference = pre_action_signature
         .as_deref()
         .zip(after_signature.as_deref())
         .and_then(|(before, after)| screenshot_difference(before, after));
-    let semantic_changed = capture.as_ref().is_some_and(|capture| {
-        capture.semantic_enabled
-            && capture.semantic_error.is_none()
-            && !observed.elements.is_empty()
-            && observed.elements != capture.elements
-    });
+    // Keep transient probe differences for diagnostics. Only a final
+    // observation, verified closure or modal handoff establishes evidence.
     let state_changed = window_closed
         || modal_child.is_some()
-        || semantic_changed
-        || difference.is_some_and(|difference| difference.materially_changed);
+        || capture.as_ref().is_some_and(|frame| {
+            frame.snapshot.title != observed.snapshot.title
+                || frame.snapshot.focused != was_focused
+                || difference.is_some_and(|difference| difference.materially_changed)
+                || (frame.semantic_enabled
+                    && frame.semantic_error.is_none()
+                    && !observed.elements.is_empty()
+                    && observed.elements != frame.elements)
+        });
     let after_hash = capture
         .as_ref()
-        .map(|capture| blake3::hash(&capture.png).to_hex().to_string());
-    let effect = if modal_child.is_some() {
+        .map(|capture| capture.screenshot_hash().to_hex().to_string());
+    let effect = if guide_dismissed {
+        "highlight_dismissed"
+    } else if action == ControlAction::Highlight {
+        "highlighted"
+    } else if modal_child.is_some() {
         "modal_child_handoff"
     } else if modal_owner_handoff.is_some() {
         "modal_owner_handoff"
@@ -4042,7 +4333,7 @@ pub(super) fn control_window(
             == crate::observed_interaction::InputDelivery::InputSent
     {
         "delivered_unverified"
-    } else if difference.is_some() {
+    } else if capture.is_some() && difference.is_some() {
         "observed_unchanged"
     } else {
         "unverifiable"
@@ -4058,8 +4349,8 @@ pub(super) fn control_window(
             before_hash: pre_action_hash,
             after_hash,
             difference,
-            stable_samples,
-            sampled_frames,
+            stable_samples: samples.stable,
+            sampled_frames: samples.captured,
             elapsed_ms: settle_started
                 .elapsed()
                 .as_millis()
@@ -4079,6 +4370,39 @@ pub(super) fn control_window(
 #[cfg(test)]
 mod native_input_tests {
     use super::*;
+
+    #[test]
+    fn fast_readback_requires_stable_fresh_frames_and_waits_for_the_requested_title() {
+        use ComputerUseMode::{Fast, Standard};
+        let mut samples = PostActionSamples::default();
+        let sample = |samples: &mut PostActionSamples, level: u8, ms, title, mode| {
+            samples.settled(
+                vec![level; 12],
+                Some(&[0; 12]),
+                Duration::from_millis(ms),
+                title,
+                mode,
+            )
+        };
+        assert!(!sample(&mut samples, 200, 1, None, Fast));
+        assert!(samples.interval(Fast) < samples.interval(Standard));
+        assert!(!sample(&mut samples, 201, 23, None, Fast));
+        assert!(!sample(&mut samples, 201, 45, None, Fast));
+        assert!(sample(&mut samples, 201, 67, None, Fast));
+        assert_eq!(samples.interval(Fast), POST_ACTION_SAMPLE_INTERVAL);
+        for mode in [Fast, Standard] {
+            samples.invalidate();
+            assert!(!sample(&mut samples, 0, 2, None, mode));
+            assert!(!sample(&mut samples, 0, 62, None, mode));
+            assert_eq!(sample(&mut samples, 0, 124, None, mode), mode.is_fast());
+            assert!(sample(&mut samples, 0, 201, None, mode));
+            assert!(!sample(&mut samples, 0, 250, Some(false), mode));
+            samples.invalidate(); // dropped frame or title/geometry transition
+            assert!(!sample(&mut samples, 0, 300, Some(true), mode));
+            assert!(!sample(&mut samples, 0, 350, Some(true), mode));
+            assert!(sample(&mut samples, 0, 400, Some(true), mode));
+        }
+    }
 
     #[test]
     fn text_context_requires_a_focused_editor_or_one_unambiguous_document() {
@@ -4121,6 +4445,9 @@ mod native_input_tests {
             }
         }
         let script = r#"
+$ErrorActionPreference = 'Stop'
+$fixtureOwner = [System.Diagnostics.Process]::GetProcessById([int]$env:NEXA_POINTER_FIXTURE_OWNER)
+if ($fixtureOwner.StartTime.ToFileTimeUtc() -ne [long]$env:NEXA_POINTER_FIXTURE_STARTED) { exit 2 }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type 'using System.Runtime.InteropServices; public static class NativeDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'
@@ -4154,16 +4481,28 @@ $form.Add_Shown({
     $form.Activate()
     $form.Text = 'Nexa hover-click fixture'
 })
+# A native crash cannot run the test's Drop impl. Close only this form
+# when the exact process which created it has exited, even on PID reuse.
+$ownerCheck = [System.Windows.Forms.Timer]::new()
+$ownerCheck.Interval = 500
+$ownerCheck.Add_Tick({ if ($fixtureOwner.HasExited) { $ownerCheck.Stop(); $form.Close() } })
+$ownerCheck.Start()
 [System.Windows.Forms.Application]::Run($form)
+$ownerCheck.Dispose()
+$fixtureOwner.Dispose()
 "#;
         let evidence = tempfile::tempdir().unwrap();
         let received = evidence.path().join("button-down.txt");
+        let owner = std::process::id();
+        let (started, ..) = process_identity(owner).unwrap();
         let fixture = Fixture(
             Command::new("powershell.exe")
                 // CREATE_NO_WINDOW hides the shell; the disposable test form must
                 // remain visible for real Windows capture/input acceptance.
                 .args(["-NoProfile", "-STA", "-Command", script])
                 .env("NEXA_POINTER_FIXTURE_POINT", &received)
+                .env("NEXA_POINTER_FIXTURE_OWNER", owner.to_string())
+                .env("NEXA_POINTER_FIXTURE_STARTED", started.to_string())
                 .creation_flags(0x08000000)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -4196,8 +4535,7 @@ $form.Add_Shown({
             }
             .as_bool());
             let blank = (blank.x, blank.y);
-            ensure_point_targets_window(blank, &target).unwrap();
-            send_mouse_click(MouseButton::Left, Some(blank), &[], &setup).unwrap();
+            activate_visible_fixture(&target, fixture.0.id(), blank).unwrap();
             thread::sleep(INPUT_SETTLE);
         }
         focus_window(&target, &setup, true).unwrap();
@@ -4215,18 +4553,15 @@ $form.Add_Shown({
         .unwrap();
         thread::sleep(Duration::from_millis(100));
         let capture = capture_window(&target, CaptureOptions::pixels_only()).unwrap();
-        let observed = ObservedWindow {
-            screen_mapping: None,
-            snapshot: capture.snapshot.clone(),
-            image_width: Some(capture.image_width),
-            image_height: Some(capture.image_height),
-            native_image_width: Some(capture.native_image_width),
-            native_image_height: Some(capture.native_image_height),
-            detail_region: None,
-            screenshot_signature: screenshot_signature(&capture.png),
-            screenshot_guard: screenshot_guard(&capture.png),
-            elements: vec![],
-        };
+        let observed = ObservedWindow::from_capture(&capture);
+        let mut pixels = image::load_from_memory(&capture.png).unwrap().to_rgba8();
+        let hash = blake3::hash(&capture.png);
+        assert_eq!(
+            pre_action_evidence(&pixels, &observed).unwrap(),
+            (hash, capture.signature.clone())
+        );
+        pixels.get_pixel_mut(0, 0).0[0] ^= 1;
+        assert_ne!(pre_action_evidence(&pixels, &observed).unwrap().0, hash);
         let args: ControlArgs = serde_json::from_value(serde_json::json!({
             "action":"click", "observation_id":"native-fixture", "window_id":target.id,
             "point": {
@@ -4234,7 +4569,88 @@ $form.Add_Shown({
                 "y": f64::from(point.y-target.y) * f64::from(capture.image_height-1) / f64::from(target.height-1),
             }
         })).unwrap();
-        let tracker = ControlCommitTracker::default();
+        // Exercise the real single-use, journaled API before taking the same
+        // path with a click. A highlight must leave the pointer and app alone.
+        let mut token = super::super::remember_capture(None, &capture).unwrap();
+        let db = crate::db::Database::open_memory().unwrap();
+        let activities = crate::activity::ActivityRuntime::with_database(db.clone()).unwrap();
+        let registry =
+            crate::tools::ToolRegistry::new().with_computer_use_mode(ComputerUseMode::Fast);
+        let original = cursor_position().unwrap();
+        let focused = unsafe { GetForegroundWindow() };
+        use crate::tools::Tool;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        assert!(!super::super::dismiss_highlight());
+        for style in ["ring", "box", "arrow"] {
+            let mut request = serde_json::json!({
+                "action":"highlight", "observation_id":token, "window_id":target.id,
+                "include_elements":style=="ring"
+            });
+            if style != "ring" {
+                request["highlight_style"] = style.into();
+            }
+            if style == "box" {
+                request["guide_label"] = "Next step · 下一步".into();
+                let previous = super::super::observed_window(None, &token, target.id).unwrap();
+                let element = previous
+                    .elements
+                    .iter()
+                    .find(|e| e.role == "button" && e.name == "Element target")
+                    .unwrap();
+                request["element_id"] = element.id.clone().into();
+            } else {
+                request["x"] = args.x.into();
+                request["y"] = args.y.into();
+            }
+            let highlight = request.to_string();
+            let mut call = crate::tools::ToolExecutionContext::new(style, &highlight, &db, &[])
+                .with_activity_runtime(&activities);
+            call.tool_registry = Some(&registry);
+            // Clear the middle guide through the same user command. An
+            // expired dismissal must never affect the next request.
+            let clear = (style == "box").then(|| {
+                thread::spawn(|| {
+                    let deadline = Instant::now() + Duration::from_secs(16);
+                    while Instant::now() < deadline {
+                        if super::super::dismiss_highlight() {
+                            return true;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    false
+                })
+            });
+            let guided = runtime
+                .block_on(super::super::ComputerControlTool.execute(call))
+                .unwrap();
+            if let Some(worker) = clear {
+                assert!(worker.join().unwrap());
+            }
+            assert!(!guided.is_error, "{style} guide: {}", guided.content);
+            let receipt = guided.output_channels().data.unwrap();
+            assert_eq!(
+                receipt["effect"],
+                if style == "box" {
+                    "highlight_dismissed"
+                } else {
+                    "highlighted"
+                }
+            );
+            assert_eq!(receipt["interaction"]["condition"], "matched");
+            assert_eq!(receipt["inputDelivered"], false);
+            assert_eq!(receipt["interaction"]["observationConsumed"], true);
+            assert!(!super::super::dismiss_highlight());
+            assert_eq!(cursor_position().unwrap(), original);
+            assert_eq!(unsafe { GetForegroundWindow() }, focused);
+            assert!(!received.exists());
+            assert!(super::super::claim_observed_window(None, &token, target.id).is_err());
+            token = receipt["observationId"].as_str().unwrap().to_owned();
+        }
+        let observed = super::super::claim_observed_window(None, &token, target.id).unwrap();
+        let tracker = ControlCommitTracker {
+            mode: ComputerUseMode::Fast,
+            ..Default::default()
+        };
         let outcome = control_window(
             ControlAction::Click,
             &args,
@@ -4347,18 +4763,7 @@ $form.Add_Shown({
             "window_id":target.id, "element_id":button.id,
         }))
         .unwrap();
-        let observed = ObservedWindow {
-            screen_mapping: None,
-            snapshot: tree.snapshot.clone(),
-            image_width: Some(tree.image_width),
-            image_height: Some(tree.image_height),
-            native_image_width: Some(tree.native_image_width),
-            native_image_height: Some(tree.native_image_height),
-            detail_region: None,
-            screenshot_signature: screenshot_signature(&tree.png),
-            screenshot_guard: screenshot_guard(&tree.png),
-            elements: tree.elements.clone(),
-        };
+        let observed = ObservedWindow::from_capture(&tree);
         // The Stop surface can cover an element just as it can a raw pixel.
         // Its owner must move it before UIA's first ElementFromPoint check.
         let bounds = button.screen_bounds;
@@ -4371,10 +4776,14 @@ $form.Add_Shown({
             &element_args,
             &observed,
             CaptureOptions::pixels_only(),
-            &ControlCommitTracker::default(),
+            &ControlCommitTracker {
+                mode: ComputerUseMode::Fast,
+                ..Default::default()
+            },
         )
         .expect("element click with the system cursor");
         assert_ne!(outcome.delivery, "background");
+        assert_eq!(outcome.effect, "observed_change");
         assert_eq!(
             current_window(&target).unwrap().1.title,
             "Nexa element fixture CLICKED"
@@ -4401,10 +4810,10 @@ $form.Add_Shown({
     }
 
     impl HostWindowFixture {
-        fn new() -> Self {
+        fn new(background: u32) -> Self {
             use windows::core::{w, PCWSTR};
-            use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
-            use windows::Win32::Graphics::Gdi::{GetSysColorBrush, COLOR_WINDOW};
+            use windows::Win32::Foundation::{COLORREF, HINSTANCE, LPARAM, LRESULT, WPARAM};
+            use windows::Win32::Graphics::Gdi::CreateSolidBrush;
             use windows::Win32::System::LibraryLoader::GetModuleHandleW;
             use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -4454,7 +4863,9 @@ $form.Add_Shown({
                     lpfnWndProc: Some(window_proc),
                     lpszClassName: PCWSTR(class.as_ptr()),
                     hInstance: instance,
-                    hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
+                    // System frame and background colors can both vary with
+                    // the user's theme. The class owns this fixed brush.
+                    hbrBackground: unsafe { CreateSolidBrush(COLORREF(background)) },
                     ..Default::default()
                 };
                 assert_ne!(unsafe { RegisterClassW(&registration) }, 0);
@@ -4524,6 +4935,75 @@ $form.Add_Shown({
                     panic!("host fixture message loop did not stop within two seconds");
                 }
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "reads two isolated Windows fixtures concurrently without sending input"]
+    fn windows_concurrent_window_observations_and_live_sharing_keep_their_own_pixels() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use windows::Win32::Graphics::Dwm::DwmFlush;
+        let fixtures = [
+            HostWindowFixture::new(0x000000),
+            HostWindowFixture::new(0xffffff),
+        ];
+        unsafe { DwmFlush() }.unwrap();
+        let windows = list_windows().unwrap();
+        let [dark, light] = fixtures.each_ref().map(|fixture| {
+            windows
+                .iter()
+                .find(|target| target.id == fixture.id && target.pid == std::process::id())
+                .unwrap()
+        });
+        let check_center = |pixels: &[u8], expected: &WindowSnapshot| {
+            let image = image::load_from_memory(pixels).unwrap().to_luma8();
+            let value = image.get_pixel(image.width() / 2, image.height() / 2).0[0];
+            assert!(
+                if expected.id == dark.id {
+                    value < 32
+                } else {
+                    value > 223
+                },
+                "wrong surface for {}: center={value}",
+                expected.id
+            );
+        };
+        // Start ordinary observations together, then alternate live JPEG
+        // shares with scoped, accessibility-enriched tool reads.
+        for round in 0..8 {
+            let (first, second) = if round % 2 == 0 {
+                (dark, light)
+            } else {
+                (light, dark)
+            };
+            let barrier = std::sync::Barrier::new(2);
+            let options = CaptureOptions {
+                include_elements: round >= 2,
+                max_elements: 20,
+                ..CaptureOptions::pixels_only()
+            };
+            let (primary, other) = thread::scope(|scope| {
+                let peer = scope.spawn(|| {
+                    let source = STANDARD.encode(serde_json::to_vec(second).unwrap());
+                    barrier.wait();
+                    if round < 2 {
+                        return capture_window(second, CaptureOptions::pixels_only())
+                            .unwrap()
+                            .png;
+                    }
+                    let jpeg = capture_user_share_window(&source).unwrap();
+                    STANDARD.decode(jpeg).unwrap()
+                });
+                barrier.wait();
+                (
+                    capture_window(first, options).unwrap(),
+                    peer.join().unwrap(),
+                )
+            });
+            assert_eq!(primary.snapshot.id, first.id);
+            assert!(primary.snapshot.observation_only);
+            check_center(&primary.png, first);
+            check_center(&other, second);
         }
     }
 
@@ -4643,7 +5123,7 @@ $window.ShowDialog() | Out-Null
             FindWindowExW, SendMessageW, ShowWindow, SW_HIDE, SW_SHOWNA, WM_APP,
         };
 
-        let fixture = HostWindowFixture::new();
+        let fixture = HostWindowFixture::new(0xffffff);
         let target = list_windows()
             .unwrap()
             .into_iter()

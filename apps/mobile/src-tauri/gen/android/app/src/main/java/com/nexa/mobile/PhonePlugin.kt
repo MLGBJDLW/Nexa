@@ -53,6 +53,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     private val meetingBusy get() = meetingStart != null || MeetingCaptureService.busy
     override fun onResume(activity: androidx.appcompat.app.AppCompatActivity) {
         foreground = true
+        TaskService.refreshRemoteAccess(activity)
         MeetingCaptureService.visibility(true)
         if (meetingGranted) meetingStart?.let { openMeeting(it) }
         // Discard the single, unscoped reply posted by older app versions.
@@ -220,7 +221,12 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     @Command fun secureWrite(invoke: Invoke) = guarded(invoke) {
         val args = invoke.getArgs(); secrets.write(args.getString("key"),args.getString("value",null)); JSObject()
     }
-    @Command fun capabilities(invoke: Invoke) = guarded(invoke) { PhoneAccess.status(activity) }
+    @Command fun capabilities(invoke: Invoke) = activity.runOnUiThread {
+        guarded(invoke) {
+            TaskService.refreshRemoteAccess(activity)
+            PhoneAccess.status(activity)
+        }
+    }
     @Command fun requestPermission(invoke: Invoke) = guarded(invoke) {
         when(invoke.getArgs().getString("permission")) {
             "accessibility", "app_info", "battery" -> PhoneAccess.open(activity, invoke.getArgs().getString("permission"))
@@ -274,29 +280,29 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         try {
             val args = invoke.getArgs(); val host = args.getString("hostId", "").orEmpty()
             when (args.getString("action")) {
-                "status" -> invoke.resolve(JSObject().apply { put("enabled", TaskService.remoteHost == host && !TaskService.stopRequested.get()) })
+                "status" -> invoke.resolve(JSObject().apply { put("enabled", TaskService.remoteEnabled(activity, host)) })
                 "enable" -> {
                     require(host.isNotBlank() && host.length <= 128) { "Choose a paired computer." }
                     check(!TaskService.localTaskActive && !foregroundOnly) { "Stop the local phone task before enabling computer control." }
-                      check(TaskService.remoteHost == null || TaskService.remoteHost == host) { "Turn off the current computer's phone control before enabling another computer." }
+                    check(TaskService.remoteHost == null || TaskService.remoteHost == host) { "Turn off the current computer's phone control before enabling another computer." }
                     check(PhoneAccessibilityService.instance != null) { "Enable phone control access first." }
                     check(TaskService.canShowStatus(activity)) { "Enable task notifications so Stop remains reachable." }
                     TaskService.remoteHost = host; TaskService.stopRequested.set(false)
                     try { ContextCompat.startForegroundService(activity, Intent(activity, TaskService::class.java)) }
-                    catch (error: Exception) { TaskService.remoteHost = null; throw error }
+                    catch (error: Exception) { TaskService.requestStop(activity); throw error }
                     invoke.resolve(JSObject())
                 }
                 "disable" -> {
-                    if (TaskService.remoteHost == host) { TaskService.remoteHost = null; TaskService.stopRequested.set(true); TaskService.stopAndWait(activity, invoke) }
+                    if (TaskService.remoteHost == host) { TaskService.requestStop(activity); TaskService.stopAndWait(activity, invoke) }
                     else invoke.resolve(JSObject())
                 }
-                "cancel" -> { PhoneAccessibilityService.instance?.cancelRequest(args.getString("requestId")); invoke.resolve(JSObject()) }
+                "cancel" -> { PhoneAccessibilityService.instance?.cancelRequest(args.getString("requestId"), host); invoke.resolve(JSObject()) }
                 "execute" -> {
-                    check(TaskService.remoteHost == host && !TaskService.stopRequested.get()) { "Phone control was stopped or is not enabled for this computer." }
+                    check(TaskService.remoteEnabled(activity, host)) { "Phone control was stopped or is not enabled for this computer." }
                     val service = PhoneAccessibilityService.instance ?: error("Phone control access disconnected.")
                     val operation = JSObject(args.getJSONObject("arguments").toString())
                     if (operation.getString("action") == "status") invoke.resolve(PhoneAccess.status(activity))
-                    else service.execute(invoke, operation, args.getString("requestId"))
+                    else service.execute(invoke, operation, args.getString("requestId"), host)
                 }
                 else -> error("Unsupported remote control operation.")
             }

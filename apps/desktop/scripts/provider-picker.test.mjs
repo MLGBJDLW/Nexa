@@ -56,7 +56,7 @@ test('native models project current limits and preserve gated preview identity i
     ['open_ai', 'https://api-us.minimax.io/v1', 'MiniMax-M4', 262_144, undefined],
     ['open_ai', 'https://api-us.minimax.io/v1', 'MiniMax-M4-Highspeed', 262_144, undefined],
     ['openrouter', 'https://openrouter.ai/api/v1', 'minimax/minimax-m4', 524_288, true],
-    ['open_ai', 'https://ai-gateway.vercel.sh/v1', 'minimax/minimax-m4', 262_144, true],
+    ['open_ai', 'https://ai-gateway.vercel.sh/v1', 'minimax/minimax-m4', 1_048_576, true],
     ['open_ai', 'https://tokenhub.tencentmaas.com/v1', 'minimax-m4', 262_144, false],
     ['open_ai', 'https://tokenhub-intl.tencentmaas.com/v1', 'minimax-m4', 262_144, false],
     ['open_ai', 'https://tokenhub-intl.tencentcloudmaas.com/v1', 'minimax-m4', 262_144, false],
@@ -67,7 +67,7 @@ test('native models project current limits and preserve gated preview identity i
     const row = find({ provider, baseUrl, model });
     assert.equal(row.id, model);
     assert.equal(row.recommended, false);
-    assert.equal(row.descriptor.limits.contextTokens, 1_000_000);
+    assert.equal(row.descriptor.limits.contextTokens, baseUrl === 'https://ai-gateway.vercel.sh/v1' ? 1_048_576 : 1_000_000);
     assert.equal(row.descriptor.limits.maxOutputTokens, output);
     assert.equal(row.supportsStructuredOutput, structured);
   }
@@ -92,7 +92,36 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   const helium = find({ provider: 'open_ai', baseUrl: 'https://zenmux.ai/api/v1', model: 'google/gemini-helium' });
   assert.equal(helium.descriptor.limits.maxOutputTokens, 65_536);
   assert.deepEqual(helium.capabilities.reasoning.effortLevels, []);
-  for (const model of ['inkling-2-small:latest', 'qwen4:latest', 'muse-glimmer-1.5:latest', 'molmoweb2:latest', 'bonsai-2:latest', 'ornith-1.5:9b']) {
+  const flash = find({ provider: 'open_ai', baseUrl: 'https://api.qnaigc.com/v1', model: 'kimi-k3.2-flash' });
+  assert.equal(flash.id, 'moonshotai/kimi-k3.2-flash');
+  assert.equal(flash.descriptor.lifecycle, 'gated');
+  assert.equal(flash.descriptor.limits.maxOutputTokens, null);
+  assert.equal(find({ provider: 'moonshot', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.2-flash' }), null);
+  // Qiniu can still advertise retired IDs as available in its general list.
+  assert.equal(isRemovedProviderModel('qiniu-ai', 'moonshotai/kimi-k2.5'), true);
+  assert.equal(isRemovedProviderModel('openrouter', 'moonshotai/kimi-k2.5'), false);
+  assert.equal(isRemovedProviderModel('qiniu-ai', 'tencent/hy4-preview'), true);
+  assert.equal(isRemovedProviderModel('qiniu-ai', 'tencent/hy4'), false);
+  for (const [baseUrl, model] of [
+    ['https://ai-gateway.vercel.sh/v1', 'deepseek/deepseek-v4.1-flash-1214-ultrafast'],
+    ['https://api.friendli.ai/serverless/v1', 'deepseek-ai/DeepSeek-V4.1-Flash-1214'],
+    ['https://zenmux.ai/api/v1', 'meituan/longcat-2.6-flash-preview'],
+    ['https://api.qnaigc.com/v1', 'moonshotai/kimi-k3.1-pro'],
+  ]) {
+    const entry = find({ provider: 'open_ai', baseUrl, model });
+    assert.ok(entry.descriptor.capabilities.vision && entry.descriptor.capabilities.toolCalling);
+    assert.equal(entry.recommended, false);
+  }
+  const globalFlow = { provider: 'siliconflow', baseUrl: 'https://api.siliconflow.com/v1' };
+  assert.equal(findProviderPreset(globalFlow).id, 'siliconflow-international');
+  assert.equal(findProviderPreset({provider:'siliconflow'}).id, 'siliconflow');
+  assert.equal(findProviderPreset({ ...globalFlow, baseUrl: globalFlow.baseUrl + '/private' }), null);
+  const revision = 'deepseek-ai/DeepSeek-V4.1-Flash-1214';
+  const hosted = find({ ...globalFlow, model: revision });
+  assert.deepEqual(hosted.descriptor.inputModalities, ['text', 'image']);
+  assert.equal(hosted.descriptor.limits.maxOutputTokens, 393_216);
+  assert.equal(find({ provider: 'siliconflow', baseUrl: 'https://api.siliconflow.cn/v1', model: revision }), null);
+  for (const model of ['inkling-2-small:594b-a17b', 'qwen4:latest', 'muse-glimmer-1.5:latest', 'molmoweb2:latest', 'bonsai-2:latest', 'ornith-1.5:9b']) {
     const local = find({ provider: 'ollama', model });
     assert.equal(local.recommended, false);
     assert.equal(local.descriptor.limits.contextTokens, null);
@@ -232,9 +261,19 @@ test('Qwen4 Max and GLM 5.4 expose their own controls in both Token Plan regions
     assert.deepEqual(glm.descriptor.inputModalities, ['text', 'image']);
     assert.equal(glm.descriptor.limits.maxOutputTokens, null);
     assert.deepEqual(glm.capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
-    assert.equal(find({
+    const compact = find({
       provider: 'qwen', baseUrl: `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`, model: 'qwen4-35b-a3b',
-    }), null);
+    });
+    assert.equal(compact.descriptor.access, 'account_enablement');
+    assert.equal(compact.recommended, false);
+    assert.equal(compact.descriptor.capabilities.toolCalling, true);
+    assert.equal(compact.capabilities.reasoning.effortBudgetExclusive, true);
+    const team = find({
+      provider: 'qwen', baseUrl: `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`, model: 'kimi-k3.1-pro',
+    });
+    assert.equal(team.descriptor.lifecycle, 'gated');
+    assert.deepEqual(team.descriptor.inputModalities, ['text', 'image']);
+    assert.equal(team.descriptor.limits.maxOutputTokens, null);
     const model = find({
       provider: 'qwen', baseUrl: `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`, model: 'qwen4-max',
     });

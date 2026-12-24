@@ -211,6 +211,7 @@ async fn openrouter_speech_preserves_free_ids_and_returns_playable_audio() {
     let server = tokio::spawn(async move {
         for (model, mime, payload) in [
             ("fish-audio/s3-pro:free", "audio/mpeg", "ID3"),
+            ("resembleai/chatterbox-multilingual", "audio/mpeg", "ID3"),
             ("canopylabs/orpheus-3b-0.1-ft", "audio/mp3", "ID3"),
             (
                 "heygen/heygen-voice-1-turbo:free",
@@ -234,10 +235,14 @@ async fn openrouter_speech_preserves_free_ids_and_returns_playable_audio() {
             assert!(json.get("provider").is_none());
             assert_eq!(
                 json.get("speed").is_some(),
-                model.starts_with("canopylabs/")
+                model.starts_with("canopylabs/") || model.starts_with("fish-audio/")
             );
             if model.starts_with("fish-audio/") {
                 assert!(json.get("voice").is_none());
+                assert_eq!(json["response_format"], "mp3");
+                assert_eq!(json["speed"], 1.25);
+            } else if model.starts_with("resembleai/") {
+                assert_eq!(json["voice"], "default");
                 assert_eq!(json["response_format"], "mp3");
             } else if model.starts_with("canopylabs/") {
                 assert_eq!(json["voice"], "tara");
@@ -268,12 +273,23 @@ async fn openrouter_speech_preserves_free_ids_and_returns_playable_audio() {
         "Hello",
         &config.model,
         &config.voice,
-        1.0,
+        1.25,
     )
     .await
     .unwrap();
     assert_eq!(mp3.bytes, b"ID3");
     assert_eq!(mp3.media_type, "audio/mpeg");
+    let chatterbox = synthesize_openai(
+        request(),
+        &config,
+        "Hello",
+        "resembleai/chatterbox-multilingual",
+        "default",
+        1.0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(chatterbox.media_type, "audio/mpeg");
     let orpheus = synthesize_openai(
         request(),
         &config,

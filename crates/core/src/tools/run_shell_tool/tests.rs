@@ -37,30 +37,29 @@ async fn selected_bash_parses_its_own_comments_and_quoting() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let arguments = json!({"command":"printf '%s' 'literal value' # don't reinterpret this quote", "cwd":dir.path()}).to_string();
-    let result = RunShellTool
-        .execute(crate::tools::ToolExecutionContext::new(
+    for (call_id, command, expected) in [
+        (
             "bash-comment",
-            &arguments,
-            &db,
-            &[],
-        ))
-        .await
-        .unwrap();
-    assert!(!result.is_error, "{}", result.content);
-    assert!(result.content.contains("literal value"));
-    let arguments = json!({"command":"./script.sh", "cwd":dir.path()}).to_string();
-    let result = RunShellTool
-        .execute(crate::tools::ToolExecutionContext::new(
-            "bash-relative",
-            &arguments,
-            &db,
-            &[],
-        ))
-        .await
-        .unwrap();
-    assert!(!result.is_error, "{}", result.content);
-    assert!(result.content.contains("RELATIVE_SCRIPT_OK"));
+            "printf '%s' 'literal value' # don't reinterpret this quote",
+            "literal value",
+        ),
+        ("bash-relative", "./script.sh", "RELATIVE_SCRIPT_OK"),
+    ] {
+        // Explicit EOF keeps the probe in the foreground even when Git Bash
+        // startup exceeds the managed process handoff interval.
+        let arguments = json!({"command":command, "cwd":dir.path(), "stdin":""}).to_string();
+        let result = RunShellTool
+            .execute(crate::tools::ToolExecutionContext::new(
+                call_id,
+                &arguments,
+                &db,
+                &[],
+            ))
+            .await
+            .unwrap();
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains(expected), "{}", result.content);
+    }
 }
 
 #[cfg(windows)]

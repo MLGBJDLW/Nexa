@@ -1,7 +1,132 @@
-use crate::{db::Database, error::CoreError, runtime::StartTurnRequest};
+use crate::{
+    conversation::{
+        model_selection::LaunchModelRoute, AgentTaskRun, AgentTurnLaunchRecord,
+        ConversationMessage, PHONE_RETRY_PREFIX, ROOT_PREDICATE,
+    },
+    db::Database,
+    error::CoreError,
+    runtime::StartTurnRequest,
+};
 use serde_json::{json, Value};
 
 impl Database {
+    /// Both phone hosts bind a retry to its source run. A repeated request
+    /// after a lost acknowledgement can only return that replacement.
+    pub fn phone_retry_key(run_id: &str) -> String {
+        format!("{PHONE_RETRY_PREFIX}{run_id}")
+    }
+
+    pub fn phone_retry_receipt(
+        &self,
+        conversation: &str,
+        source_run_id: &str,
+    ) -> Result<Option<AgentTurnLaunchRecord>, CoreError> {
+        self.require_remote_conversation(conversation)?;
+        let latest = self.remote_latest_run(conversation)?;
+        if latest.as_deref() == Some(source_run_id) {
+            return Ok(None);
+        }
+        self.find_agent_turn_by_idempotency_key(
+            conversation,
+            &Self::phone_retry_key(source_run_id),
+        )?
+        .filter(|record| latest.as_deref() == Some(record.run_id.as_str()))
+        .map(Some)
+        .ok_or_else(|| CoreError::Conflict("Refresh the conversation before retrying".into()))
+    }
+
+    pub(in crate::conversation) fn require_phone_retry_source(
+        conn: &rusqlite::Connection,
+        conversation: &str,
+        run_id: &str,
+        prompt_id: &str,
+    ) -> Result<(), CoreError> {
+        let matches: bool = conn.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM agent_task_runs r
+                 WHERE r.id=?2 AND r.conversation_id=?1 AND r.user_message_id=?3
+                   AND r.user_message_id NOT GLOB 'duplex:*'
+                   AND NOT EXISTS(SELECT 1 FROM workflow_automation_runs WHERE task_run_id=r.id)
+                   AND ?3=(SELECT id FROM messages WHERE conversation_id=?1 AND {ROOT_PREDICATE}
+                           ORDER BY sort_order DESC, id DESC LIMIT 1))"
+            ),
+            rusqlite::params![conversation, run_id, prompt_id],
+            |row| row.get(0),
+        )?;
+        if !matches || Self::remote_latest_run_on(conn, conversation)?.as_deref() != Some(run_id) {
+            return Err(CoreError::Conflict(
+                "Retry is available only for the current chat task".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn phone_retry_prompt(
+        &self,
+        conversation: &str,
+        run: &AgentTaskRun,
+    ) -> Result<ConversationMessage, CoreError> {
+        Self::require_phone_retry_source(
+            &self.conn(),
+            conversation,
+            &run.id,
+            &run.user_message_id,
+        )?;
+        self.turn_prompt(conversation, &run.user_message_id)
+    }
+
+    /// Reconstruct the prompt, media and execution policy on the desktop.
+    /// The remote caller cannot supply a rewritten prompt or choose an account.
+    pub fn paired_reply_retry(
+        &self,
+        conversation: &str,
+        run_id: &str,
+        revision: &str,
+        plan_only: bool,
+    ) -> Result<StartTurnRequest, CoreError> {
+        let run = self.get_agent_task_run(run_id)?;
+        let prompt = self.phone_retry_prompt(conversation, &run)?;
+        let checkpoint = self.latest_task_resume_checkpoint(run_id)?;
+        let mut request = self
+            .paired_run_request(
+                &run,
+                Self::phone_retry_key(run_id),
+                checkpoint.as_ref().map(|c| &c.state),
+            )?
+            .ok_or_else(|| {
+                CoreError::InvalidInput("The original model connection is unavailable.".into())
+            })?;
+        request.retry_from_message_id = Some(prompt.id);
+        request.retry_expected_tail =
+            Some(crate::conversation::ReplyRetryTail::for_run(&run, revision));
+        if plan_only {
+            request.execution_mode = crate::agent::AgentExecutionMode::Plan;
+        }
+        request.message = prompt.content;
+        request.attachments = prompt.image_attachments.unwrap_or_default();
+        request.user_artifacts = prompt.artifacts;
+        if let Some(artifacts) = &request.user_artifacts {
+            let images = request
+                .attachments
+                .iter()
+                .filter(|a| a.media_type.starts_with("image/"));
+            if artifacts["visionOverrideAttachmentHashes"]
+                .as_array()
+                .is_some_and(|hashes| {
+                    !hashes.is_empty()
+                        && hashes.iter().all(Value::is_string)
+                        && images
+                            .map(|a| a.attachment_hash.as_deref())
+                            .eq(hashes.iter().map(Value::as_str))
+                })
+            {
+                request.vision_turn_override =
+                    serde_json::from_value(artifacts["visionTurnOverride"].clone())?;
+            }
+        }
+        Ok(request)
+    }
+
     /// Standalone and paired phones both continue only the visible run. The
     /// deterministic key also survives a lost reply or mobile process restart.
     pub fn phone_checkpoint_key(checkpoint_id: &str) -> String {
@@ -113,30 +238,54 @@ impl Database {
                 return Ok(None);
             }
         }
-        let profile = if let Some(id) = runtime
+        // Read the host's launch record alongside the original prompt. A stop
+        // during initialization can predate the first runtimeSession snapshot.
+        let (route, user_metadata): (Option<String>, Option<String>) = self.conn().query_row(
+            "SELECT r.launch_route_json, m.artifacts_json FROM agent_task_runs r
+             JOIN messages m ON m.id=r.user_message_id AND m.conversation_id=r.conversation_id
+             WHERE r.id=?1 AND r.conversation_id=?2 AND m.id=?3 AND m.role='user'",
+            rusqlite::params![run_id, conversation, run.user_message_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let launch: Option<LaunchModelRoute> =
+            route.as_deref().map(serde_json::from_str).transpose()?;
+        let runtime_connection = runtime
             .and_then(|r| r.pointer("/metadata/agentConfigId"))
-            .and_then(Value::as_str)
-        {
+            .and_then(Value::as_str);
+        if launch.as_ref().is_some_and(|route| {
+            route.connection_id.trim().is_empty()
+                || route.selection.model != model
+                || runtime_connection.is_some_and(|id| id != route.connection_id)
+        }) {
+            return Ok(None);
+        }
+        let connection = launch
+            .as_ref()
+            .map(|route| route.connection_id.as_str())
+            .or(runtime_connection);
+        let profile = if let Some(id) = connection {
             match self.get_agent_config(id) {
                 Ok(profile) if profile.provider == provider => Some(profile),
                 Ok(_) | Err(CoreError::NotFound(_)) => None,
                 Err(error) => return Err(error),
             }
         } else {
-            // Legacy snapshots have no connection identity. Ambiguous accounts must not be guessed.
+            // A different account's default model can match a manual choice
+            // on the original account. Count *all* accounts for this provider.
             let mut matching = self
                 .list_agent_configs()?
                 .into_iter()
-                .filter(|p| p.provider == provider && p.model == model);
+                .filter(|p| p.provider == provider);
             let first = matching.next();
-            first.filter(|_| matching.next().is_none())
+            first.filter(|p| {
+                matching.next().is_none()
+                    && p.model == model
+                    && chat.agent_config_id.as_deref() == Some(p.id.as_str())
+            })
         };
         let Some(profile) = profile else {
             return Ok(None);
         };
-        let user_metadata: Option<String> = self.conn().query_row(
-            "SELECT artifacts_json FROM messages WHERE id=?1 AND conversation_id=?2 AND role='user'",
-            rusqlite::params![run.user_message_id, conversation], |row| row.get(0))?;
         let user: Value = user_metadata
             .as_deref()
             .map(serde_json::from_str)
@@ -156,11 +305,13 @@ impl Database {
                 .unwrap_or(default)
                 .to_owned()
         };
-        let mut selection = chat
-            .model_selection
-            .filter(|selection| {
-                chat.agent_config_id.as_deref() == Some(profile.id.as_str())
-                    && selection.model == model
+        let mut selection = launch
+            .map(|route| route.selection)
+            .or_else(|| {
+                chat.model_selection.filter(|selection| {
+                    chat.agent_config_id.as_deref() == Some(profile.id.as_str())
+                        && selection.model == model
+                })
             })
             .unwrap_or_else(|| crate::conversation::TurnModelSelection::from(&profile));
         selection.model = model.into();

@@ -12,6 +12,7 @@ mod chat_ui_preview;
 mod command_dispatch;
 mod commands;
 mod companion_window;
+mod computer_use_shortcut;
 use nexa_agent_runtime::delegation_scheduler;
 mod desktop_agent_session;
 mod desktop_control_status;
@@ -182,6 +183,7 @@ fn persisted_window_state_flags() -> StateFlags {
 }
 
 const TRAY_SHOW_ID: &str = "tray_show";
+const TRAY_COMPUTER_USE_ID: &str = "tray_computer_use";
 const TRAY_SHOW_COMPANION_ID: &str = "tray_show_companion";
 const TRAY_HIDE_COMPANION_ID: &str = "tray_hide_companion";
 const TRAY_LOCK_COMPANION_ID: &str = "tray_lock_companion";
@@ -195,6 +197,7 @@ const TRAY_ID: &str = "nexa-main";
 #[serde(rename_all = "camelCase")]
 struct TrayMenuLabels {
     show_nexa: String,
+    computer_use: Option<String>,
     show_companion: String,
     hide_companion: String,
     lock_companion: String,
@@ -323,6 +326,13 @@ fn build_tray_menu(
     labels: &TrayMenuLabels,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let show_item = MenuItem::with_id(app, TRAY_SHOW_ID, &labels.show_nexa, true, None::<&str>)?;
+    let computer_use_item = MenuItem::with_id(
+        app,
+        TRAY_COMPUTER_USE_ID,
+        labels.computer_use.as_deref().unwrap_or("Computer Use"),
+        true,
+        None::<&str>,
+    )?;
     let show_companion_item = MenuItem::with_id(
         app,
         TRAY_SHOW_COMPANION_ID,
@@ -370,6 +380,7 @@ fn build_tray_menu(
         app,
         &[
             &show_item,
+            &computer_use_item,
             &show_companion_item,
             &hide_companion_item,
             &lock_companion_item,
@@ -396,6 +407,7 @@ fn install_tray(app: &tauri::AppHandle, locale: &str) -> tauri::Result<()> {
                 let app = &app;
                 match id.as_str() {
                     TRAY_SHOW_ID => show_main_window(app),
+                    TRAY_COMPUTER_USE_ID => computer_use_shortcut::toggle(app),
                     TRAY_SHOW_COMPANION_ID => {
                         if let Err(error) = companion_window::show_companion(app) {
                             log::warn!("Failed to show Desktop Pet from tray: {error}");
@@ -621,9 +633,6 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
             log::warn!("MCP credential cleanup is pending: {error}");
         }
     });
-    if let Err(error) = db.recover_pending_file_changes() {
-        log::warn!("Could not settle file changes interrupted by the previous process: {error}");
-    }
     let mcp_config_path = user_extensions.mcp_config_path();
     let canonical_mcp_ready = match nexa_core::mcp::config_file::reload_user_mcp_config(
         &db,
@@ -862,9 +871,11 @@ fn main() {
     let (ready, receiver) = tokio::sync::watch::channel(None);
     let app = tauri::Builder::default()
         .manage(DesktopStartup(receiver))
+        .manage(computer_use_shortcut::ComputerUseShortcut::default())
         .invoke_system(command_dispatch::main_frame_invoke_script())
         .manage(chat_ui_preview::ChatUiPreviewState::default())
         .on_window_event(chat_ui_preview::on_window_event)
+        .on_page_load(desktop_control_status::on_page_load)
         .register_uri_scheme_protocol("nexa-ui", |context, request| {
             chat_ui_preview::respond(context.app_handle(), request)
         })
@@ -1301,6 +1312,7 @@ fn main() {
             commands::prepare_image_attachment,
             // App Config
             async commands::get_app_config_cmd(state, resolve_speech),
+            async commands::save_computer_use_mode_cmd(state, mode),
             commands::save_app_config_cmd,
             async commands::link_provider_capabilities_cmd(state, connection_id, patch),
             async commands::get_appearance_registry_cmd(state),
@@ -1310,6 +1322,7 @@ fn main() {
             commands::rollback_appearance_cmd,
             commands::remove_appearance_cmd,
             update_tray_menu_cmd,
+            computer_use_shortcut::set_computer_use_shortcut_cmd,
             async commands::synthesize_speech_preview_cmd(app_handle, state, text, config),
             async commands::refresh_tts_voice_catalog_cmd(config),
             commands::clear_speech_cache_cmd,
@@ -1393,10 +1406,17 @@ fn main() {
             remote_screen::remote_phone_screen_open_cmd,
             remote_screen::remote_phone_screen_stop_cmd,
             desktop_control_status::desktop_control_status_cmd,
+            desktop_control_status::panel::open_computer_use_panel_cmd,
+            desktop_control_status::panel::sync_computer_use_panel_cmd,
+            desktop_control_status::panel::read_computer_use_panel_cmd,
+            desktop_control_status::panel::fit_computer_use_panel_cmd,
+            desktop_control_status::panel::computer_use_panel_action_cmd,
+            desktop_control_status::panel::dismiss_computer_use_guides_cmd,
             desktop_control_status::set_desktop_control_appearance_cmd,
-            async desktop_control_status::stop_desktop_control_cmd(app, approvals, conversation_id, run_id),
+            async desktop_control_status::stop_desktop_control_cmd(app, webview, approvals, conversation_id, run_id),
             commands::live_snapshot_cmd,
             commands::live_frame_cmd,
+            async commands::live_text_cmd(app, session_id, text),
             async commands::live_audio_cmd(app, request),
             commands::truncate_live_playback_cmd,
             commands::live_resolve_delegation_cmd,
@@ -1556,6 +1576,9 @@ fn main() {
                     }
                 }
             });
+        }
+        tauri::RunEvent::WindowEvent { label, event, .. } => {
+            desktop_control_status::on_window_event(app_handle, &label, &event)
         }
         tauri::RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<commands::AppState>() {

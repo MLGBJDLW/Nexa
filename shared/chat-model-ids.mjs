@@ -12,8 +12,11 @@ let dedicatedIds;
 
 /** Providers with ID-only discovery need the operation catalogs to distinguish
  * speech, image and other dedicated models from conversational models. */
-export function isChatModelId(value) {
+export function isChatModelId(value, presetId) {
   const id = value.trim().toLowerCase().replace(/^models\//, '');
+  // Vercel publishes asynchronous submissions as language models. A private
+  // server can use the same suffix for a synchronous deployment.
+  if (presetId === 'vercel-ai-gateway' && id.endsWith('-batch')) return false;
   if (!id || dedicatedFamily.test(id)) return false;
   if (!dedicatedIds) {
     dedicatedIds = new Set();

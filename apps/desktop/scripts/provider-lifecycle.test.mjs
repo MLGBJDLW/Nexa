@@ -260,6 +260,7 @@ test('retired gateway IDs remain unique and never migrate free selections into b
     'minimax/minimax-m2.1', 'minimax/minimax-m2-her', 'anthracite-org/magnum-v4-72b', 'mancer/weaver',
     'undi95/remm-slerp-l2-13b', 'apodex/apodex-1.1-mini:free', 'inclusionai/ling-3.0-flash-fin',
     'inclusionai/ling-3.0-flash-sante', 'google/gemini-2.5-pro-preview-05-06',
+    'inclusionai/ling-3.0-flash', 'nousresearch/hermes-4-405b', 'nvidia/nemotron-3-nano-30b-a3b',
   ]) {
     const matches = chat.models.filter(row => row.id === id);
     assert.equal(matches.length, 1, id);

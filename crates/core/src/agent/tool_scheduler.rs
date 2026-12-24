@@ -11,7 +11,7 @@ mod interactive_context;
 /// Maximum characters to keep in a generic tool result for LLM context.
 /// This keeps normal read/edit/search results useful while still leaving room
 /// for conversation and follow-up tool calls.
-const MAX_TOOL_RESULT_CONTEXT_CHARS: usize = 24_000;
+pub(super) const MAX_TOOL_RESULT_CONTEXT_CHARS: usize = 24_000;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ToolSchedulerPolicy {
@@ -249,14 +249,30 @@ pub(crate) fn tool_timeout_for_call(
 }
 
 pub(crate) fn compact_tool_result_for_context(tool_name: &str, content: &str) -> String {
+    compact_tool_result_for_channel(tool_name, content, false)
+}
+
+pub(super) fn compact_tool_result_for_channel(
+    tool_name: &str,
+    content: &str,
+    live: bool,
+) -> String {
     // History queries already bound every page at the read boundary. Applying
     // lossy compaction again would silently remove characters while advancing
     // the exact page cursor, especially for CJK or escaped JSON text.
     if tool_name == "context_history" {
         return content.to_string();
     }
+    // The voice transport has a smaller envelope. Project complete controls
+    // once from the original evidence, before a generic string cap could split
+    // a JSON object or omit its handle. Leave room for host recovery guidance.
+    let observation_budget = if live {
+        crate::live_analysis::LIVE_RESULT_CHARS.saturating_sub(512)
+    } else {
+        MAX_TOOL_RESULT_CONTEXT_CHARS
+    };
     if let Some(projected) =
-        interactive_context::project_observation(tool_name, content, MAX_TOOL_RESULT_CONTEXT_CHARS)
+        interactive_context::project_observation(tool_name, content, observation_budget)
     {
         return projected;
     }
@@ -588,6 +604,20 @@ mod tests {
             serde_json::to_string_pretty(&observation).unwrap()
         );
         let projected = compact_tool_result_for_context("browser_session", &content);
+        let voice = compact_tool_result_for_channel("browser_session", &content, true);
+        assert!(voice.len() < crate::live_analysis::LIVE_RESULT_CHARS);
+        let voice: serde_json::Value =
+            serde_json::from_str(voice.split_once("\n\n").unwrap().1).unwrap();
+        assert_eq!(voice["sessionId"], "session-task-form");
+        assert_eq!(voice["tabId"], "tab-task-form");
+        assert_eq!(voice["observationId"], "obs-task-form");
+        assert_eq!(voice["elements"][0]["ref"], "e_0");
+        assert!(
+            voice["contextProjection"]["omittedElements"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
         for required in [
             "obs-task-form",
             "session-task-form",

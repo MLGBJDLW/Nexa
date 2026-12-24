@@ -1084,6 +1084,7 @@ impl Database {
              WHERE id = ?1",
             rusqlite::params![&response_id, &idempotency_key, &message.id],
         )?;
+        crate::conversation::goal::reactivate_blocked(&tx, &message.conversation_id)?;
         if Self::agent_run_has_unresolved_interactions_on_connection(&tx, &run_id)? {
             tx.execute(
                 "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1",

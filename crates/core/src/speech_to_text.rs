@@ -358,6 +358,32 @@ fn transcription_form_fields(config: &SpeechToTextConfig) -> Vec<(&'static str, 
     fields
 }
 
+/// Preserve explicit private deployments even when a public route is withdrawn.
+pub(crate) fn retired_transcription_model(config: &SpeechToTextConfig) -> bool {
+    let Some(base) = config.base_url.as_deref() else {
+        return false;
+    };
+    match config.api_style.as_str() {
+        "dashscope_asr" | "dashscope_realtime_asr" => {
+            crate::dashscope_speech::retired_asr_model(base, &config.api_style, &config.model)
+        }
+        "openai_transcription" => crate::speech_credentials::speech_input_presets()
+            .iter()
+            .any(|preset| {
+                preset.provider == config.provider
+                    && preset.api_style == config.api_style
+                    && preset.retired_model(&config.model)
+                    && reqwest::Url::parse(base.trim()).is_ok_and(|url| {
+                        let endpoint = url.as_str().trim_end_matches('/');
+                        endpoint == preset.base_url
+                            || endpoint.strip_suffix("/audio/transcriptions")
+                                == Some(preset.base_url.as_str())
+                    })
+            }),
+        _ => false,
+    }
+}
+
 fn is_official_transcription_endpoint(config: &SpeechToTextConfig, host: &str) -> bool {
     let Some(base) = config.base_url.as_deref() else {
         return false;

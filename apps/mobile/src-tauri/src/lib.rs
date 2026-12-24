@@ -56,13 +56,9 @@ async fn mobile_state(app: AppHandle, runtime: State<'_, RuntimeSlot>) -> Result
     let phone = runtime.get(&app).await?;
     phone.arm_schedule(&app).await;
     let mut state = connections::public_state(&app).await?;
-    state["experimentalCodeMode"] = json!(
-        phone
-            .db
-            .load_app_config()
-            .map_err(|e| e.to_string())?
-            .experimental_code_mode
-    );
+    let config = phone.db.load_app_config().map_err(|e| e.to_string())?;
+    state["experimentalCodeMode"] = json!(config.experimental_code_mode);
+    state["computerUseMode"] = json!(config.computer_use_mode);
     state["appearance"] = json!(phone
         .db
         .load_appearance_registry()
@@ -71,6 +67,17 @@ async fn mobile_state(app: AppHandle, runtime: State<'_, RuntimeSlot>) -> Result
     state["hosts"] = json!(remote::hosts(&app).await?);
     state["capabilities"] = platform::call(&app, "capabilities", json!({})).await?;
     Ok(state)
+}
+
+#[tauri::command]
+async fn mobile_set_computer_use_mode(
+    app: AppHandle,
+    runtime: State<'_, RuntimeSlot>,
+    mode: nexa_core::app_settings::ComputerUseMode,
+) -> Result<(), String> {
+    let db = runtime.get(&app).await?.db.clone();
+    let _writer = CONFIG_WRITE.lock().await;
+    db.save_computer_use_mode(mode).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -205,6 +212,12 @@ async fn mobile_local(
     input: Value,
 ) -> Result<Value, String> {
     let state = runtime.get(&app).await?;
+    let turn_options = || {
+        serde_json::from_value::<local::TurnOptions>(
+            input.get("options").cloned().unwrap_or_else(|| json!({})),
+        )
+        .map_err(|error| error.to_string())
+    };
     let string = |key: &str| {
         input[key]
             .as_str()
@@ -505,10 +518,24 @@ async fn mobile_local(
                     input["checkpointId"]
                         .as_str()
                         .map(|id| local::Continuation::Checkpoint(id.into())),
-                    serde_json::from_value(
-                        input.get("options").cloned().unwrap_or_else(|| json!({})),
-                    )
-                    .map_err(|e| e.to_string())?,
+                    turn_options()?,
+                    None,
+                )
+                .await
+        }
+        "retry" => {
+            let run_id = string("runId")?;
+            state
+                .start(
+                    local::host::RunHost::Foreground(app),
+                    Some(string("conversationId")?),
+                    String::new(),
+                    run_id.clone(),
+                    Some(local::Continuation::Retry {
+                        run_id,
+                        revision: string("retryRevision")?,
+                    }),
+                    turn_options()?,
                     None,
                 )
                 .await
@@ -546,6 +573,11 @@ async fn mobile_local(
             .map_err(|error| error.to_string())
             .and_then(|items| serde_json::to_value(items).map_err(|error| error.to_string())),
         "respondInteraction" => {
+            let options = turn_options()?;
+            let mut input = input;
+            if let Some(record) = input.as_object_mut() {
+                record.remove("options");
+            }
             let response = state
                 .db
                 .resolve_phone_answer(input)
@@ -568,7 +600,7 @@ async fn mobile_local(
                     String::new(),
                     response.interaction_id.clone(),
                     Some(local::Continuation::Answer(response)),
-                    Default::default(),
+                    options,
                     None,
                 )
                 .await
@@ -1380,6 +1412,7 @@ pub fn run() {
             chat_ui_preview::release_chat_ui_preview_cmd,
             mobile_state,
             mobile_set_code_mode,
+            mobile_set_computer_use_mode,
             mobile_save_settings,
             mobile_connection,
             mobile_sync_connections,

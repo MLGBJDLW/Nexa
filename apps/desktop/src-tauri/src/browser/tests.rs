@@ -24,6 +24,38 @@ use nexa_core::browser_runtime::{
 use nexa_core::tools::run_shell_tool::ManagedLoopbackPermitIssuer;
 
 #[test]
+fn browser_pixels_and_model_grids_follow_the_same_observed_zoom_and_pan() {
+    use super::state::{BrowserCoordinateSpace, BrowserViewportPoint};
+    let viewport = serde_json::json!({
+        "width":1000, "height":600, "deviceScaleFactor":1.75,
+        "visualScale":2., "visualOffsetX":80, "visualOffsetY":40
+    });
+    for (units, x, y) in [
+        ("viewport_css_pixels", 330., 115.),
+        ("captured_image_pixels", 600., 180.),
+        ("normalized_0_1", 0.5, 0.25),
+        ("normalized_0_1000", 500., 250.),
+    ] {
+        let space: BrowserCoordinateSpace =
+            serde_json::from_value(serde_json::json!(units)).unwrap();
+        let projected = space
+            .project(BrowserViewportPoint { x, y }, &viewport, (1200, 720))
+            .unwrap();
+        assert_eq!((projected.x, projected.y), (330., 115.));
+    }
+    for (space, x) in [
+        (BrowserCoordinateSpace::ViewportCssPixels, 1000.),
+        (BrowserCoordinateSpace::CapturedImagePixels, 1200.),
+        (BrowserCoordinateSpace::Thousand, 1001.),
+        (BrowserCoordinateSpace::Unit, -0.1),
+    ] {
+        assert!(space
+            .project(BrowserViewportPoint { x, y: 0. }, &viewport, (1200, 720))
+            .is_err());
+    }
+}
+
+#[test]
 fn screenshot_confirmation_preserves_only_stable_viewport_cells() {
     use super::state::confirmed_coordinate_cells;
     assert_eq!(

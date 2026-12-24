@@ -16,7 +16,7 @@ import {
 } from './markdownComponents';
 import { markdownProse } from '../../lib/markdownCodeProtection';
 import type { CitationCardData } from '../../lib/citationParser';
-import { goalObjectiveFromMessage, isGoalMessage, isSteeringMessage } from '../../lib/chatMessageGuards';
+import { goalObjectiveFromMessage, isGoalMessage, isSteeringMessage, isTurnPrompt } from '../../lib/chatMessageGuards';
 import { buildEvidenceItemsFromContent } from '../../lib/evidenceItems';
 import { MessageActions } from './MessageActions';
 import { UserMessageText } from './UserMessageText';
@@ -511,7 +511,7 @@ function MessageBubbleInner({ msg, chunkIds, queryText, citationLookup, isLastAs
             showFeedback={!isUser}
             chunkIds={chunkIds}
             queryText={queryText}
-            showRetry={Boolean(onRetry && ((isUser && !steering) || isLastAssistant))}
+            showRetry={Boolean(onRetry && !msg.id.startsWith('duplex:') && (isTurnPrompt(msg) || isLastAssistant))}
             onRetry={
               onRetry
                 ? () => {
@@ -522,7 +522,7 @@ function MessageBubbleInner({ msg, chunkIds, queryText, citationLookup, isLastAs
             isUser={isUser}
             messageId={msg.id}
             conversationId={msg.conversationId}
-            onEdit={isUser && !steering && !goalMessage && onEditAndResend ? handleStartEdit : undefined}
+            onEdit={isTurnPrompt(msg) && !msg.id.startsWith('duplex:') && !goalMessage && onEditAndResend ? handleStartEdit : undefined}
             onDelete={onDeleteMessage}
             align={isUser ? 'end' : 'start'}
             showSpeech={msg.role === 'assistant' && msg.toolCalls.length === 0 && actionText.trim().length > 0}

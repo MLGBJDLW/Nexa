@@ -2928,7 +2928,10 @@ pub(crate) fn tool_result_requires_desktop_observation(
         return false;
     }
     if !is_error {
-        return true;
+        // A guide or an already satisfied native condition consumes a token
+        // but commits no input. Do not replace an older pending action with
+        // this no-op, nor clear its gate based on a successful overlay.
+        return !artifacts.is_some_and(verified_no_input_control);
     }
     if tool_result_effect_may_have_occurred(artifacts) {
         return true;
@@ -2939,6 +2942,31 @@ pub(crate) fn tool_result_requires_desktop_observation(
             .and_then(serde_json::Value::as_str),
         Some("computer_action_uncertain" | "computer_action_timeout_uncertain")
     )
+}
+
+fn verified_no_input_control(artifacts: &serde_json::Value) -> bool {
+    let data = &artifacts["data"];
+    let interaction = &data["interaction"];
+    (artifacts["artifacts"]["kind"] == "computerControl"
+        || data["kind"] == "computerControlReceipt")
+        && matches!(
+            (data["action"].as_str(), data["route"].as_str()),
+            (Some("highlight"), Some("window_highlight"))
+                | (Some("focus_window"), Some("window_focus"))
+                | (Some("expand"), Some("expand_pattern"))
+                | (Some("collapse"), Some("collapse_pattern"))
+        )
+        && data["targetVerified"] == true
+        && data["inputDelivered"] == false
+        && data["deliveryStatus"] == "not_committed"
+        && data["effectMayHaveOccurred"] != true
+        && !tool_result_effect_may_have_occurred(Some(artifacts))
+        && has_nonempty_string_at(data, &["/actionReceiptId"])
+        && has_nonempty_string_at(data, &["/targetIdentity"])
+        && data["windowId"].as_u64().is_some_and(|id| id > 0)
+        && interaction["delivery"] == "notCommitted"
+        && interaction["observationConsumed"] == true
+        && interaction["condition"] == "matched"
 }
 
 pub(crate) fn tool_result_effect_may_have_occurred(artifacts: Option<&serde_json::Value>) -> bool {
@@ -4295,6 +4323,36 @@ mod tests {
             after_input.checkpoint.desktop_observation_targets[0].window_id,
             42
         );
+    }
+
+    #[test]
+    fn verified_guidance_and_idempotent_window_actions_do_not_require_another_capture() {
+        for (action, route) in [
+            ("highlight", "window_highlight"),
+            ("expand", "expand_pattern"),
+            ("collapse", "collapse_pattern"),
+            ("focus_window", "window_focus"),
+        ] {
+            let mut receipt = serde_json::json!({"data":{
+                "action": action, "route":route, "kind":"computerControlReceipt",
+                "actionReceiptId":"receipt", "windowId":7, "targetIdentity":"target",
+                "inputDelivered":false, "targetVerified":true, "deliveryStatus":"not_committed",
+                "interaction":{"delivery":"notCommitted","condition":"matched","observationConsumed":true}
+            }});
+            let needs = |value: &serde_json::Value| {
+                tool_result_requires_desktop_observation("computer_control", false, Some(value))
+            };
+            assert!(!needs(&receipt));
+            assert!(!verified_post_action_desktop_observation(
+                None,
+                Some(&receipt)
+            ));
+            receipt["data"]["interaction"]["condition"] = serde_json::json!("pending");
+            assert!(needs(&receipt));
+            receipt["data"]["interaction"]["condition"] = serde_json::json!("matched");
+            receipt["data"]["interaction"]["delivery"] = serde_json::json!("mayHaveOccurred");
+            assert!(needs(&receipt));
+        }
     }
 
     #[test]

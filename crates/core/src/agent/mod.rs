@@ -74,6 +74,7 @@ pub mod loop_guard;
 mod model_attempt;
 mod model_recovery;
 mod model_step;
+mod observed_controls;
 mod output_budget;
 mod output_recovery;
 pub mod power_mode;

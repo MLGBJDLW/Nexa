@@ -1,4 +1,6 @@
 {
+  "typeMessage": "メッセージを入力",
+  "textUnavailable": "通話を終了してチャットで入力を続けてください。",
   "rollingHint": "発言に合わせて要点をまとめ、前のメモを自動で更新します。",
   "nativeDiarization": "話者分離内蔵",
   "localDiarization": "端末で話者を推定（誤認の可能性あり）",

@@ -131,11 +131,11 @@ export function ProvidersSettingsTab({
   const [connectionKind, setConnectionKind] = useState<'api' | 'agents'>('api');
   const surface = useContext(SettingsSurfaceContext);
   useEffect(() => {
-    if (surface && ['image-generation', 'text-to-speech', 'structured-decisions'].includes(surface.id)) {
+    if (requestedDuplex === 'setup' || (surface && ['image-generation', 'text-to-speech', 'speech-to-text', 'structured-decisions'].includes(surface.id))) {
       setConnectionKind('api');
       onProviderViewChange('list');
     }
-  }, [surface, onProviderViewChange]);
+  }, [surface, requestedDuplex, onProviderViewChange]);
   useEffect(() => { if (connectionKind === 'agents') void checkExternalAgentUpdates(false); }, [connectionKind]);
   const displayConfigs = agentConfigs.filter(config => Boolean(findProviderPreset(config)?.runtime) === (connectionKind === 'agents'));
   const [registrySummary, setRegistrySummary] = useState<RegistrySummaryState>({
@@ -213,7 +213,9 @@ export function ProvidersSettingsTab({
       setVoiceSaved(true);
       if (routeState && Object.prototype.hasOwnProperty.call(routeState, 'duplexChatId')) {
         const id = routeState.duplexChatId;
-        navigate(typeof id === 'string' && id ? `/chat/${encodeURIComponent(id)}` : '/chat');
+        const reopen = Object.prototype.hasOwnProperty.call(routeState, 'computerUseChatId');
+        navigate(typeof id === 'string' && id ? `/chat/${encodeURIComponent(id)}` : '/chat',
+          { state: reopen ? {pendingChatAction:'computerUse'} : null });
       }
     } catch (error) {
       setVoiceSaveError(String(error));

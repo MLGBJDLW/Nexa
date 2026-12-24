@@ -59,10 +59,25 @@ pub struct TurnOptions {
 
 pub enum Continuation {
     Checkpoint(String),
+    Retry { run_id: String, revision: String },
     Answer(nexa_core::interaction::SubmitInteractionResponse),
 }
 
 impl TurnOptions {
+    /// A saved turn keeps its account and tool allowlist. Neither an old
+    /// Allow all grant nor a new composer selection can expand the other.
+    fn restrict_to(&mut self, current: &Self) {
+        use ToolApprovalMode::{AllowAll, Ask, DenyAll};
+        self.tool_approval_mode = match (self.tool_approval_mode, current.tool_approval_mode) {
+            (DenyAll, _) | (_, DenyAll) => DenyAll,
+            (Ask, _) | (_, Ask) => Ask,
+            (AllowAll, AllowAll) => AllowAll,
+        };
+        if current.execution_mode.is_plan() {
+            self.execution_mode = AgentExecutionMode::Plan;
+        }
+    }
+
     fn validate_attachments(&self) -> Result<(), String> {
         if self.attachments.len() > 8
             || self
@@ -238,8 +253,26 @@ impl LocalRuntime {
             .map(|schedule| schedule.allowed_tools.clone());
         let mut workflow_run = scheduled.as_ref().map(|schedule| schedule.run_id.clone());
         let mut response_message = None;
+        let retrying = matches!(continuation, Some(Continuation::Retry { .. }));
+        let mut retry_tail = None;
         let resume_provider = if let Some(source) = &continuation {
             let run = match source {
+                Continuation::Retry {
+                    run_id: id,
+                    revision,
+                } => {
+                    let chat = conversation_id
+                        .as_deref()
+                        .ok_or("Choose a chat to retry.")?;
+                    if let Some(receipt) = self.db.phone_retry_receipt(chat, id).map_err(err)? {
+                        return serde_json::to_value(receipt).map_err(err);
+                    }
+                    let run = self.db.get_agent_task_run_presentation(id).map_err(err)?;
+                    retry_tail = Some(nexa_core::conversation::ReplyRetryTail::for_run(
+                        &run, revision,
+                    ));
+                    run
+                }
                 Continuation::Checkpoint(id) => {
                     let checkpoint = self.db.get_task_resume_checkpoint(id).map_err(err)?;
                     text = checkpoint.resume_prompt;
@@ -260,24 +293,31 @@ impl LocalRuntime {
             // A continuation retains the original task's authority. Renderer
             // defaults after restart must never turn Plan + Allow all into a
             // write-capable task or silently select another model account.
-            let messages = self.db.get_messages(&run.conversation_id).map_err(err)?;
-            let original = messages
-                .iter()
-                .find(|message| message.id == run.user_message_id)
-                .ok_or("The original task settings are unavailable; start a new task.")?;
-            options = original
+            let mut original = if retrying {
+                self.db.phone_retry_prompt(&run.conversation_id, &run)
+            } else {
+                self.db
+                    .turn_prompt(&run.conversation_id, &run.user_message_id)
+            }
+            .map_err(err)?;
+            let mut saved_options: TurnOptions = original
                 .artifacts
                 .as_ref()
                 .and_then(|value| value.get("phoneTurnOptions"))
                 .map(|value| serde_json::from_value(value.clone()).map_err(err))
                 .transpose()?
                 .unwrap_or_default();
+            saved_options.restrict_to(&options);
+            options = saved_options;
             if let Some(grants) = original
                 .artifacts
                 .as_ref()
                 .and_then(|value| value.get("phoneScheduledTools"))
                 .filter(|value| !value.is_null())
             {
+                if retrying {
+                    return Err("Retry scheduled tasks from their schedule.".into());
+                }
                 scheduled_tools = Some(serde_json::from_value(grants.clone()).map_err(err)?);
                 let job = self
                     .db
@@ -287,6 +327,11 @@ impl LocalRuntime {
                         "This scheduled task was interrupted before its occurrence was bound.",
                     )?;
                 workflow_run = Some(job.id);
+            }
+            if retrying {
+                text = original.content.clone();
+                options.attachments = original.image_attachments.take().unwrap_or_default();
+                response_message = Some(original);
             }
             run.provider
         } else {
@@ -342,6 +387,10 @@ impl LocalRuntime {
         }
         uuid::Uuid::parse_str(&request_id)
             .map_err(|_| "A stable request ID is required.".to_string())?;
+        let request_id = match &continuation {
+            Some(Continuation::Retry { run_id, .. }) => Database::phone_retry_key(run_id),
+            _ => request_id,
+        };
         let mut active = self.active.lock().await;
         let conversation = self
             .db
@@ -410,42 +459,78 @@ impl LocalRuntime {
             return Err("This conversation already has an active task.".into());
         }
         let app_config = self.db.load_app_config().map_err(err)?;
-        if scheduled_tools.is_some() && app_config.tool_approval_mode == ToolApprovalMode::DenyAll {
+        if (scheduled_tools.is_some() || continuation.is_some())
+            && app_config.tool_approval_mode == ToolApprovalMode::DenyAll
+        {
             options.tool_approval_mode = ToolApprovalMode::DenyAll;
         }
-        let history =
+        // Retry is admitted after preflight. Only the prefix before its
+        // prompt can enter the model request, even for an interrupted reply.
+        let retry_prompt = response_message.as_ref().filter(|_| retrying);
+        let mut projection =
             nexa_core::context_maintenance::load_context_projection(&self.db, &conversation.id)
-                .map_err(err)?
-                .messages
-                .iter()
-                .filter(|m| conversation_message_is_model_history(m))
-                .map(conversation_message_to_llm)
-                .collect();
+                .map_err(err)?;
+        if projection.projected
+            && retry_prompt.is_some_and(|prompt| {
+                !projection
+                    .messages
+                    .iter()
+                    .any(|message| message.id == prompt.id)
+            })
+        {
+            projection.messages = self.db.get_messages(&conversation.id).map_err(err)?;
+        }
+        let history = projection
+            .messages
+            .iter()
+            .filter(|m| retry_prompt.is_none_or(|prompt| m.sort_order < prompt.sort_order))
+            .filter(|m| conversation_message_is_model_history(m))
+            .map(conversation_message_to_llm)
+            .collect();
+        drop(projection);
         let history = nexa_core::llm::message_validation::repair_persisted_message_history(
             history,
             Some(&conversation.id),
         )
         .messages;
-        let message = response_message.unwrap_or(ConversationMessage {
+        let mut message = response_message.unwrap_or_else(|| ConversationMessage {
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: conversation.id.clone(),
             role: Role::User,
             content: text.clone(),
             tool_call_id: None,
             tool_calls: Vec::new(),
-            artifacts: Some(
-                json!({"phoneScheduledTools": scheduled_tools, "phoneTurnOptions":{"connectionId":saved.id,"modelSelection":TurnModelSelection::from(&saved),"executionMode":options.execution_mode,"toolApprovalMode":options.tool_approval_mode,"allowedTools":options.allowed_tools}}),
-            ),
+            artifacts: None,
             token_count: 0,
             created_at: chrono::Utc::now().to_rfc3339(),
-            sort_order: self
-                .db
-                .next_message_sort_order(&conversation.id)
-                .map_err(err)?,
+            // The launch transaction assigns the authoritative order.
+            sort_order: 0,
             thinking: None,
-            image_attachments: (!options.attachments.is_empty())
-                .then(|| options.attachments.clone()),
+            image_attachments: None,
         });
+        if continuation.is_none() || retrying {
+            // Persist the stricter policy on the replacement prompt. A later
+            // Resume, answer or Retry must not restore the previous grant.
+            let artifacts = message
+                .artifacts
+                .get_or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or("The original phone task settings are unavailable.")?;
+            artifacts.insert("phoneScheduledTools".into(), json!(scheduled_tools));
+            artifacts.insert(
+                "phoneTurnOptions".into(),
+                json!({
+                    "connectionId": saved.id,
+                    "modelSelection": TurnModelSelection::from(&saved),
+                    "executionMode": options.execution_mode,
+                    "toolApprovalMode": options.tool_approval_mode,
+                    "allowedTools": options.allowed_tools,
+                }),
+            );
+        }
+        if !options.attachments.is_empty() {
+            message.image_attachments = Some(options.attachments);
+        }
         if previous.is_some() && continuation.is_none() {
             // Re-enter the authoritative payload check, rather than merely
             // returning an old ID for a different message or provider.
@@ -504,8 +589,19 @@ impl LocalRuntime {
                     selection: &selection,
                 }
             };
-            self.db
-                .create_agent_turn_with_route(&message, &text, route, &request_id, None)
+            if retrying {
+                self.db.retry_agent_turn_with_route(
+                    &message,
+                    &message.id,
+                    &text,
+                    route,
+                    &request_id,
+                    retry_tail.as_ref(),
+                )
+            } else {
+                self.db
+                    .create_agent_turn_with_route(&message, &text, route, &request_id, None)
+            }
         };
         let persisted = persisted.and_then(|launch| {
             if let Some(id) = &workflow_run {
@@ -545,6 +641,7 @@ impl LocalRuntime {
         }
         let (steering, receiver) = mpsc::unbounded_channel();
         let mut tools = ToolRegistry::new()
+            .with_computer_use_mode(app_config.computer_use_mode)
             .with_workspace(Some(self.workspace.clone()))
             .with_web_account_keys(host.web_account_keys());
         tools.register(Box::new(self.skills.clone()));
@@ -708,7 +805,7 @@ impl LocalRuntime {
             config,
             self.db.clone(),
         )
-        .with_history(history, message.sort_order + 1)
+        .with_history(history, launch.user_message_sort_order + 1)
         .with_skills_override(skills)
         .with_auto_loaded_skills_override(loaded_skills)
         .with_event_outboxes(self.outboxes.clone())
@@ -754,8 +851,9 @@ impl LocalRuntime {
         let launch_result = serde_json::to_value(&launch).map_err(err)?;
         let mut turn_input = AgentTurnInput::text(text);
         turn_input.mode = options.execution_mode;
-        turn_input.attachments = options
-            .attachments
+        turn_input.attachments = message
+            .image_attachments
+            .unwrap_or_default()
             .into_iter()
             .map(|image| AgentTurnAttachment {
                 id: image

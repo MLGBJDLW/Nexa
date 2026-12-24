@@ -325,7 +325,7 @@ const WEB_PACKAGE: CapabilityPackageDeclaration = CapabilityPackageDeclaration {
         "browser_session",
         "download_asset",
     ],
-    settings_surfaces: &["network", "web-search"],
+    settings_surfaces: &["network", "web-search", "computer-use"],
     workflows: &["research-web", "web-research-context"],
 };
 
@@ -373,7 +373,7 @@ const DESKTOP_AUTOMATION_PACKAGE: CapabilityPackageDeclaration = CapabilityPacka
         "phone_control",
         "terminal_session",
     ],
-    settings_surfaces: &["tool-approvals"],
+    settings_surfaces: &["computer-use", "tool-approvals"],
     workflows: &["run-command", "control-desktop"],
 };
 

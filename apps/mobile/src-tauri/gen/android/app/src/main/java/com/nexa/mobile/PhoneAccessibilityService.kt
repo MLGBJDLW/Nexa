@@ -39,6 +39,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     private var observedEditorSignature: String? = null
     private var lastActionAt = 0L
     private var lastUiEventAt = 0L
+    private var lastTargetUpdateAt = 0L
+    private var fastFeedback = false
     private var approvalResolvedAt = 0L
     private data class ApprovalWait(val id: String, val observation: String, val revision: Long, val started: Long, val resolved: Boolean = false)
     private var approvalWait: ApprovalWait? = null
@@ -48,6 +50,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private val nativeInputWorker = Executors.newSingleThreadExecutor()
     private var activeRequest: Invoke? = null
     private var activeRequestId: String? = null
+    private var activeRemoteHost: String? = null
     private var overlayCapturing = false
     @Volatile private var cancellationEpoch = 0L
     override fun onServiceConnected() {
@@ -65,7 +68,12 @@ class PhoneAccessibilityService : AccessibilityService() {
                 AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_VIEW_LONG_CLICKED)
             // Our overlay and the explicit approval shade are separate from
             // target content. Foreground identity is checked again on return.
-            if ((contentChanged && event.packageName?.toString() == observedPackage && event.windowId == observedWindow)
+            val targetChanged = contentChanged && event.packageName?.toString() == observedPackage && event.windowId == observedWindow
+            if (targetChanged && event.eventType in listOf(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+                AccessibilityEvent.TYPE_VIEW_SCROLLED, AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED, AccessibilityEvent.TYPE_VIEW_SELECTED)) {
+                lastTargetUpdateAt = lastUiEventAt
+            }
+            if (targetChanged
                 || (windowChanged && (!foregroundMatchesObservation() || !captureWindowsSafe()) && !approvalShadeVisible())) revision++
         }
     }
@@ -79,7 +87,12 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     override fun onDestroy() {
         activeRequest?.let { reply(it, JSObject().apply { put("code", "control_disconnected"); put("retryable", false); put("message", "Phone control disconnected. Observe after reconnecting; do not repeat an uncertain action.") }) }
-        capture.close(); nativeInputWorker.shutdownNow(); main.removeCallbacksAndMessages(null); overlay.hide(); invalidate(); instance = null; super.onDestroy()
+        capture.close(); nativeInputWorker.shutdownNow(); main.removeCallbacksAndMessages(null); overlay.hide(); invalidate()
+        if (instance === this) {
+            instance = null
+            TaskService.refreshRemoteAccess(this)
+        }
+        super.onDestroy()
     }
     fun refreshOverlayTheme() = overlay.refreshTheme()
     fun setOverlay(enabled: Boolean) { if (enabled) overlay.show() else overlay.hide() }
@@ -186,27 +199,36 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         return JSObject().apply { put("observationId",observation); put("packageName",observedPackage); put("nodes",result); put("truncated",truncated); put("sensitiveFieldsOmitted",true); put("containsSensitiveFields",sensitive); put("nativeTextInput", safeNativeEditor()) }
     }
+    private fun controlAllowed(): Boolean = !TaskService.stopRequested.get() &&
+        (activeRemoteHost?.let { TaskService.remoteEnabled(this, it) } ?: true)
+    private fun cancelled() = JSObject().apply {
+        put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true)
+        put("message", "Phone control stopped. Observe before continuing; never repeat an uncertain send.")
+    }
     private fun reply(invoke: Invoke, value: JSObject) {
         if (activeRequest !== invoke) return
-        activeRequest = null; activeRequestId = null; overlay.finishControl(); overlay.restore(); invoke.resolve(value)
+        // Clear ownership before rechecking. Revocation can synchronously
+        // cancel all requests and must not resolve the same IPC twice.
+        val host = activeRemoteHost
+        activeRequest = null; activeRequestId = null; activeRemoteHost = null; fastFeedback = false
+        overlay.finishControl(); overlay.restore()
+        invoke.resolve(if (host == null || TaskService.remoteEnabled(this, host)) value else cancelled())
     }
     fun cancelAllRequests() {
         fun cancel() {
             cancellationEpoch++
-            activeRequest?.let { request ->
-                reply(request, JSObject().apply { put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true); put("message", "Phone control stopped. Observe before continuing; never repeat an uncertain send.") })
-            }
+            activeRequest?.let { reply(it, cancelled()) }
             overlay.stopControl(); invalidate(); capture.cancelPending()
         }
         if (Looper.myLooper() == Looper.getMainLooper()) cancel() else main.post { cancel() }
     }
-    fun cancelRequest(id: String) = main.post {
-        if (activeRequestId == id) activeRequest?.let { request ->
+    fun cancelRequest(id: String, remoteHost: String? = null) = main.post {
+        if (activeRequestId == id && activeRemoteHost == remoteHost) activeRequest?.let { request ->
             reply(request, JSObject().apply { put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true); put("message", "Phone operation cancelled. Observe before continuing; never repeat an uncertain send.") })
             overlay.stopControl(); invalidate(); capture.cancelPending()
         }
     }
-    fun execute(invoke: Invoke, arguments: JSObject = invoke.getArgs(), requestId: String? = arguments.getString("requestId", null)) {
+    fun execute(invoke: Invoke, arguments: JSObject = invoke.getArgs(), requestId: String? = arguments.getString("requestId", null), remoteHost: String? = null) {
         val started = android.os.SystemClock.elapsedRealtime()
         val epoch = cancellationEpoch
         fun ready() {
@@ -235,12 +257,21 @@ class PhoneAccessibilityService : AccessibilityService() {
                 put("message", "Phone control stopped before this operation started.")
             })
             else if (activeRequest != null || overlayCapturing) invoke.resolve(JSObject().apply { put("code", "control_busy"); put("retryable", true); put("actionPerformed", false); put("message", "Another phone operation is still finishing. Wait for its result before acting.") })
-            else { activeRequest = invoke; activeRequestId = requestId; overlay.beginControl(arguments.getString("action") !in listOf("observe", "screenshot", "list_apps")); ready() }
+            else {
+                activeRequest = invoke
+                activeRequestId = requestId
+                activeRemoteHost = remoteHost
+                fastFeedback = arguments.optBoolean("nexaFastFeedback", false)
+                overlay.beginControl(arguments.getString("action") !in listOf("observe", "screenshot", "list_apps"))
+                ready()
+            }
         }
     }
     private fun executeNow(invoke: Invoke, args: JSObject) {
         try {
             check(instance === this) { "The accessibility service disconnected. Check phone control access." }
+            // The app may have lost its Stop channel during the settle wait.
+            check(controlAllowed()) { "Phone control stopped." }
             PhoneAccess.screenRecovery(this)?.let { reply(invoke, it); return }
             TaskService.keepControlScreenOn()
             when (args.getString("action")) {
@@ -315,7 +346,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             var previousNodes = emptyList<AccessibilityNodeInfo>()
             @Suppress("DEPRECATION") fun releasePreviousNodes() { previousNodes.forEach { it.recycle() }; previousNodes = emptyList() }
             try {
-                check(instance === this && (!TaskService.stopRequested.get() || overlayCapturing)) { "Phone control stopped." }
+                check(instance === this && (overlayCapturing || controlAllowed())) { "Phone control stopped." }
                 val previousId = observation
                 val previousEvidence = screenshotEvidence
                 val previousEditor = observedEditor
@@ -329,7 +360,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                 val id = observation; val version = revision; val screenRotation = observedRotation
                 val keyboards = keyboardBounds()
                 capture.capture(state, Rect(observedBounds), keyboards, knownFrameId,
-                    { activeRequest === request && observation == id && revision == version && rotation() == screenRotation && (!TaskService.stopRequested.get() || overlayCapturing) && instance === this && foregroundMatchesObservation() && captureWindowsSafe() && keyboardBounds() == keyboards }) { result ->
+                    { activeRequest === request && observation == id && revision == version && rotation() == screenRotation && (overlayCapturing || controlAllowed()) && instance === this && foregroundMatchesObservation() && captureWindowsSafe() && keyboardBounds() == keyboards }) { result ->
                     try {
                         if (activeRequest !== request) return@capture
                         result.onSuccess { frame ->
@@ -354,21 +385,43 @@ class PhoneAccessibilityService : AccessibilityService() {
         }, 120)
     }
 
-    private fun completeAction(invoke: Invoke, accepted: Boolean, pixels: Boolean = false, extra: JSObject = JSObject()) {
+    @Suppress("DEPRECATION")
+    private fun completeAction(
+        invoke: Invoke, accepted: Boolean, pixels: Boolean = false, extra: JSObject = JSObject(),
+        textTarget: Target? = null, expectedText: String? = null
+    ) {
         if (activeRequest !== invoke) return
         lastActionAt = android.os.SystemClock.elapsedRealtime()
+        // Keep an identity witness, not an actionable node. The initial
+        // set-text acknowledgement can precede asynchronous form validation.
+        val witness = textTarget?.takeIf { extra.optBoolean("textMatched", false) }
+            ?.let { AccessibilityNodeInfo.obtain(it.node) }
+        val originalPackage = observedPackage
+        val originalWindow = observedWindow
         invalidate()
         val started = lastActionAt
         fun finish(state: JSObject) {
+            if (witness != null) {
+                val stillMatched = state.has("observationId") && observedPackage == originalPackage &&
+                    observedWindow == originalWindow && nodes.values.any {
+                        it.node == witness && !isProtected(it.node) && it.node.text?.toString() == expectedText
+                    }
+                witness.recycle()
+                if (!stillMatched) markTextUnverified(extra)
+            }
             state.put("actionAccepted", accepted); state.put("verified", extra.optBoolean("textMatched", false))
             state.put("next", "Inspect this post-action observation and use its new observationId for the next operation. Never repeat an uncertain send.")
             extra.keys().forEach { key -> state.put(key, extra.get(key)) }
             reply(invoke, state)
         }
         fun settled() {
-            if (activeRequest !== invoke) return
+            if (activeRequest !== invoke) { witness?.recycle(); return }
             val now = android.os.SystemClock.elapsedRealtime()
-            if (now - started < 1500 && (now - started < 300 || now - lastUiEventAt < 180)) { main.postDelayed({ settled() }, 60); return }
+            val evidence = accepted && (lastTargetUpdateAt > started || extra.optBoolean("textMatched", false))
+            if (waitForPhoneReadback(fastFeedback, evidence, now - started, now - lastUiEventAt)) {
+                main.postDelayed({ settled() }, 60)
+                return
+            }
             if (pixels && android.os.Build.VERSION.SDK_INT >= 30) captureObservation { result ->
                 result.fold({ finish(it.state) }, { finish(try { observe() } catch (_: Exception) { JSObject().apply { put("observationPending", true) } }) })
             } else finish(try { observe() } catch (_: Exception) { JSObject().apply { put("observationPending", true) } })
@@ -399,7 +452,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                 reply(invoke, frame.state); return@fold
             }
             try {
-                checkUnlocked(); check(!TaskService.stopRequested.get() && foregroundMatchesObservation()) { "Phone control stopped or changed target." }
+                checkUnlocked(); check(controlAllowed() && foregroundMatchesObservation()) { "Phone control stopped or changed target." }
                 val path = Path().apply { moveTo(pointX, pointY) }
                 val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build()
                 var answered = false
@@ -478,12 +531,19 @@ class PhoneAccessibilityService : AccessibilityService() {
         connection.commitText(text, 1, null)
         verifyText(invoke, target, text, true)
     }
+    private fun markTextUnverified(result: JSObject) {
+        result.put("textMatched", false)
+        result.put("code", "text_not_verified")
+        result.put("retryable", false)
+        result.put("actionPerformed", true)
+        result.put("message", "Text input was attempted but the final readback did not match. Inspect the screen before proceeding.")
+    }
     private fun verifyText(invoke: Invoke, target: Target?, expected: String, native: Boolean) {
         val started = android.os.SystemClock.elapsedRealtime()
         fun finish(matched: Boolean) = completeAction(invoke, true, extra = JSObject().apply {
             put("textMatched", matched); put("inputMethod", if (native) "native_input_connection" else "accessibility_set_text")
-            if (!matched) { put("code", "text_not_verified"); put("retryable", false); put("actionPerformed", true); put("message", "Text input was attempted but readback did not match. Inspect the returned screen before proceeding.") }
-        })
+            if (!matched) markTextUnverified(this)
+        }, textTarget = target, expectedText = expected)
         fun check() {
             if (activeRequest !== invoke) return
             if (!foregroundMatchesObservation() || TaskService.stopRequested.get()) { finish(false); return }
@@ -498,7 +558,9 @@ class PhoneAccessibilityService : AccessibilityService() {
                 }
             } else finish(false)
         }
-        main.postDelayed({ check() }, 180)
+        // Only a retryable node read can start early. Native editor IPC has
+        // one final read, so keep its original delay and foreground checks.
+        main.postDelayed({ check() }, if (fastFeedback && target != null) 60L else 180L)
     }
 
     private fun action(args: JSObject): Boolean {

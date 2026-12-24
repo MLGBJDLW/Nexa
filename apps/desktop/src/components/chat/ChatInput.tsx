@@ -1,6 +1,8 @@
 import { DuplexCallButton, DuplexMicrophone } from '../../features/live/ChatDuplexControl';
 import { useImageEditor } from './ImageEditContext';
 import { DraftImage } from './DraftImage';
+import { VisionTurnSelector, useVisionDecision } from './VisionTurnSelector';
+import type { PanelLaunch, PanelSubmit } from '../../features/computerUse/panel';
 import { blobFromBase64, DraftAttachment, encodeDraftAttachments } from '../../lib/draftAttachments';
 import { useState, useRef, useCallback, useEffect, useMemo, useImperativeHandle, type Ref, type ReactNode } from "react";
 import {
@@ -73,7 +75,7 @@ import { TaskHome } from '../../features/chat/TaskHome';
 
 const LLM_CONTEXT_CONTENT_ARTIFACT_KEY = "llmContextContent";
 
-export interface ChatInputSendOptions {
+export interface ChatInputSendOptions extends Partial<PanelLaunch> {
   skillIds?: string[];
   userArtifacts?: ArtifactPayload | null;
   executionMode?: AgentExecutionMode;
@@ -95,7 +97,10 @@ interface ChatInputProps {
   onOpenFleet?: () => void;
   duplexAvailable?: boolean;
   duplexActive?: boolean;
-  voiceSendRef?: Ref<(prompt: string) => Promise<boolean>>;
+  panelDictating?: boolean;
+  onDictationChange?: (active: boolean) => void;
+  promotedDraft?: boolean;
+  voiceSendRef?: Ref<PanelSubmit>;
   onSend: (
     message: string,
     attachments?: ImageAttachment[],
@@ -415,6 +420,9 @@ export function ChatInput({
   workspaceHost, workspacePane, onWorkspacePane, onOpenFleet,
   duplexAvailable = false,
   duplexActive = false,
+  panelDictating = false,
+  onDictationChange,
+  promotedDraft,
   voiceSendRef,
   onSend,
   onStop,
@@ -448,7 +456,14 @@ export function ChatInput({
   const [studio,setStudio] = useWorkspaceStudio(projectId);
   const [reviewDisclosure,setReviewDisclosure] = useState(false);
   const [skipPersonalMemory, setSkipPersonalMemory] = useState(false);
-  useEffect(() => setSkipPersonalMemory(false), [conversationId]);
+  const privacyDraft = useRef(conversationId);
+  useEffect(() => {
+    if (privacyDraft.current !== conversationId && !promotedDraft) {
+      setSkipPersonalMemory(false);
+      setReviewDisclosure(false);
+    }
+    privacyDraft.current = conversationId;
+  }, [conversationId, promotedDraft]);
   const shouldReduceMotion = useReducedMotion();
   const draftKey = conversationDraftKey(conversationId, projectId);
 
@@ -502,12 +517,16 @@ export function ChatInput({
   );
   const [nexusDialogOpen, setNexusDialogOpen] = useState(false);
   const [nexusActivationVisible, setNexusActivationVisible] = useState(false);
-  const [visionPolicyMode, setVisionPolicyMode] = useState<'off' | 'ask' | 'auto' | 'always_auxiliary'>('auto');
+  const askAboutVision = useVisionDecision(agentId);
   const [visionTurnOverride, setVisionTurnOverride] = useState<VisionTurnOverride | null>(null);
   const [sendPending, setSendPending] = useState(false);
   const editorRef = useRef<DraftEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dictating, setDictating] = useState(false);
+  useEffect(() => {
+    onDictationChange?.(dictating);
+    return () => onDictationChange?.(false);
+  }, [dictating, onDictationChange]);
   const voiceInputRef = useRef<VoiceInputButtonHandle>(null);
   const slashOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const slashListRef = useRef<HTMLDivElement>(null);
@@ -539,10 +558,10 @@ export function ChatInput({
   // remains fully editable so the user can keep typing while the checkpoint is
   // being built, then send as soon as compaction completes.
   const hasImageAttachments = attachments.some((attachment) => attachment.mediaType.startsWith('image/'));
-  const visionDecisionRequired = hasImageAttachments && visionPolicyMode === 'ask' && visionTurnOverride === null;
+  const visionDecisionRequired = hasImageAttachments && askAboutVision && visionTurnOverride === null;
   const inputLocked = disabled || loadedDraftKey !== draftKey;
   const holdToDictate = useHoldToDictate({
-    enabled: !inputLocked && !duplexActive,
+    enabled: !inputLocked && !duplexActive && !panelDictating,
     pointerTypes: ['mouse'],
     onStart: () => voiceInputRef.current?.startHold(),
     onFinish: () => voiceInputRef.current?.finishHold(),
@@ -565,28 +584,10 @@ export function ChatInput({
 
 
   useEffect(() => {
-    let cancelled = false;
-    if (!agentId) {
-      setVisionPolicyMode('auto');
-      return () => { cancelled = true; };
-    }
-    void api.getCapabilityRegistryProjection({ agentId }).then((projection) => {
-      if (cancelled) return;
-      const mode = projection.capabilities.find((route) => route.capabilityId === 'vision')?.options.mode;
-      setVisionPolicyMode(
-        mode === 'off' || mode === 'ask' || mode === 'always_auxiliary' ? mode : 'auto',
-      );
-    }).catch(() => {
-      if (!cancelled) setVisionPolicyMode('auto');
-    });
-    return () => { cancelled = true; };
-  }, [agentId]);
-
-  useEffect(() => {
     // A per-turn decision authorizes exactly the current attachment set. Any
     // add/remove/replace operation requires a fresh Ask-mode decision.
     setVisionTurnOverride(null);
-  }, [attachments]);
+  }, [attachments, agentId]);
 
   const resetInputHistoryNavigation = useCallback(() => {
     setInputHistoryIndex(-1);
@@ -1151,11 +1152,23 @@ export function ChatInput({
       visionTurnOverride,
     };
   }, [effectivePlanModeEnabled, activeGoalContext, agentRuntime, nativeAgent, reviewDisclosure, skipPersonalMemory, powerMode, collaborationMode, moaPreset, orchestrationProfile, customOrchestration, visionTurnOverride]);
-  useImperativeHandle(voiceSendRef, () => async prompt => {
-    const accepted = await onSend(prompt, undefined, optionsForSend(prompt, null));
-    if (accepted) { setReviewDisclosure(false); setSkipPersonalMemory(false); }
-    return accepted;
-  }, [onSend, optionsForSend]);
+  useImperativeHandle(voiceSendRef, () => async (prompt, panelInstructions, shot, launch) => {
+    if (launch?.signal.aborted || (agentRuntime === 'acp' && planModeEnabled)) return false;
+    if (inputLocked || sendInFlightRef.current || (isCompacting && !isForkWaiting)) return false;
+    if (shot && (isStreaming || shot.agentId !== agentId)) return false;
+    if (shot && askAboutVision && !shot.vision) throw new Error(t('chat.visionTurnRequired'));
+    const options = optionsForSend(prompt, null);
+    options.visionTurnOverride = shot?.vision ?? null;
+    if (panelInstructions?.trim()) {
+      const base = !Array.isArray(options.userArtifacts) ? options.userArtifacts : null;
+      // Keep explicit preferences separate from the transient model context.
+      // The host rebuilds that context on Retry, including after a restart.
+      options.userArtifacts = { ...base, computerUseInstructions: panelInstructions.trim() };
+    }
+    // Preserve the main draft's disclosure and memory choices. A panel turn
+    // may inherit them but never consumes them on the user's behalf.
+    return onSend(prompt, shot ? [shot.image] : undefined, {...options, ...launch});
+  }, [onSend, optionsForSend, inputLocked, isCompacting, isForkWaiting, isStreaming, agentId, askAboutVision, t, agentRuntime, planModeEnabled]);
 
   const handleSend = useCallback(async (suggestion?: string) => {
     if (suggestion && (value.length > 0 || attachments.length > 0 || isStreaming)) return;
@@ -2079,25 +2092,7 @@ export function ChatInput({
             </div>
           ) : null}
         </CollapsibleMotion>
-        {hasImageAttachments && (
-          <div className="flex items-center justify-between gap-3 px-3 pt-2" data-testid="vision-turn-selector">
-            <div className="min-w-0">
-              <p className="text-[11px] font-medium text-text-secondary">{t('chat.visionTurnTitle')}</p>
-              {visionDecisionRequired && <p className="text-[10px] text-warning">{t('chat.visionTurnRequired')}</p>}
-            </div>
-            <NexaSelect
-              className="shrink-0 rounded-md border border-border bg-surface-0 px-2 py-1 text-[11px] text-text-primary"
-              value={visionTurnOverride ?? ''}
-              onChange={(event) => setVisionTurnOverride((event.target.value || null) as VisionTurnOverride | null)}
-              aria-label={t('chat.visionTurnTitle')}
-            >
-              <option value="" disabled={visionPolicyMode === 'ask'}>{t('chat.visionTurnUseSettings')}</option>
-              <option value="auto">{t('chat.visionTurnAuto')}</option>
-              <option value="ocr_only">{t('chat.visionTurnOcr')}</option>
-              <option value="vision_only">{t('chat.visionTurnVision')}</option>
-            </NexaSelect>
-          </div>
-        )}
+        {hasImageAttachments && <VisionTurnSelector ask={askAboutVision} value={visionTurnOverride} onChange={setVisionTurnOverride}/>}
         {attachments.length > 0 && (
           <div data-testid="chat-attachments" className="flex flex-wrap gap-1.5 px-3 pt-2">
             {attachments.map((att, i) => (
@@ -2271,15 +2266,15 @@ export function ChatInput({
             <button type="button" data-testid="chat-more-options" aria-expanded={moreOptionsOpen} aria-controls="chat-advanced-options" aria-label={t("chat.moreOptions")} title={t("chat.moreOptions")} onClick={() => setMoreOptionsOpen(!moreOptionsOpen)} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-surface-2"><Ellipsis className="h-4 w-4" /></button>
           </div>
 
-          <ScreenCaptureButton agentMode={agentMode} draftKey={draftKey} disabled={attachmentLocked} dictating={dictating} onCapture={addAttachmentFromDataUrl} />
+          <ScreenCaptureButton agentMode={agentMode} draftKey={draftKey} disabled={attachmentLocked} dictating={dictating || panelDictating} onCapture={addAttachmentFromDataUrl} />
           <DuplexMicrophone><VoiceInputButton
             ref={voiceInputRef}
             onDictationEvent={handleVoiceDictationEvent}
             onBusyChange={setDictating}
-            disabled={inputLocked}
+            disabled={inputLocked || panelDictating}
           /></DuplexMicrophone>
 
-          {callAction ? <DuplexCallButton className={primaryClass} disabled={dictating} mode={agentMode}/> :
+          {callAction ? <DuplexCallButton className={primaryClass} disabled={dictating || panelDictating} mode={agentMode}/> :
             <button type="button" onClick={stopAction ? onStop : () => void handleSend()}
               disabled={!stopAction && (sendLocked || (!hasDraft && !resumeAction) || (isStreaming && attachments.length > 0))}
               data-testid={stopAction ? 'chat-stop' : 'chat-send'} className={primaryClass}

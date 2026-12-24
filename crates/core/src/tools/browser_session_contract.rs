@@ -4,6 +4,44 @@ use super::ToolResult;
 
 pub(super) const MAX_WAIT_MS: u64 = 120_000;
 
+/// Keep input fingerprints and the compatibility tree on the host. The model
+/// acts through the current observation's refs, never a selector or CSS path.
+/// Borrow the exact fields so large forms are not deep-cloned to remove keys.
+pub fn browser_observation_for_model(data: &serde_json::Value) -> serde_json::Result<String> {
+    use serde_json::Value;
+    use std::collections::BTreeMap;
+    #[derive(serde::Serialize)]
+    struct View<'a> {
+        #[serde(flatten)]
+        fields: BTreeMap<&'a str, &'a Value>,
+        elements: Vec<BTreeMap<&'a str, &'a Value>>,
+    }
+    let (Some(root), Some(elements)) = (data.as_object(), data["elements"].as_array()) else {
+        return serde_json::to_string(data);
+    };
+    let fields = root
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "elements" | "accessibilityTree"))
+        .map(|(key, value)| (key.as_str(), value))
+        .collect();
+    let elements = elements
+        .iter()
+        .map(|element| {
+            element.as_object().map(|object| {
+                object
+                    .iter()
+                    .filter(|(key, _)| key.as_str() != "locatorFingerprint")
+                    .map(|(key, value)| (key.as_str(), value))
+                    .collect()
+            })
+        })
+        .collect::<Option<Vec<_>>>();
+    match elements {
+        Some(elements) => serde_json::to_string(&View { fields, elements }),
+        None => serde_json::to_string(data),
+    }
+}
+
 /// A host must perform an exact, conversation-scoped lookup before issuing
 /// this receipt. A filtered inventory or a transport error cannot prove absence.
 pub fn browser_target_absence_result(

@@ -304,6 +304,12 @@ test('WebView shows the agent travelling to the next target before committing in
   expect(progress.durationMs).toBeGreaterThan(100);
   await expect.poll(() => page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.presentationStatus('two').status)).toBe('arrived');
   expect((await cursor.boundingBox())!.x - start.x).toBeGreaterThan(500);
+  const fast = await page.evaluate(input => {
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    return bridge.previewAction(input);
+  }, { ...first, presentationId: 'fast', fastFeedback: true });
+  expect(fast.durationMs).toBeGreaterThan(0);
+  expect(fast.durationMs).toBeLessThan(progress.durationMs);
   await page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.invalidateForUserTakeover());
   await expect(cursor).toHaveCount(0);
   const fresh = await observe(page);
@@ -447,10 +453,114 @@ test('screenshot confirmation preserves the element references advertised to the
   // This is the native observation path: DOM snapshot, screenshot, then a
   // second snapshot that verifies the captured page before returning refs.
   await observe(page);
+  const probes = await page.evaluate(ref => {
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    const before = bridge.probeAction();
+    bridge.probeAction({ query: 'another control', offset: 25 });
+    return { before, retained: bridge.resolveTargetRef(ref) === document.querySelector('button') };
+  }, ref);
+  expect(probes.before).toEqual({ url: advertised.url, domFingerprint: advertised.domFingerprint, userEpoch: advertised.userEpoch });
+  expect(probes.retained).toBe(true);
   await page.evaluate(value => (
     window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }
   ).__NEXA_BROWSER_RUNTIME__.act(value), actionInput(advertised, 'click', ref));
   expect((await observe(page)).elements.some(element => element.name === 'Verified')).toBe(true);
+  expect(await page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge })
+    .__NEXA_BROWSER_RUNTIME__.probeAction().domFingerprint)).not.toBe(probes.before.domFingerprint);
+});
+
+test('Guidance circles the observed control without input, yields for capture and stops on takeover', async ({ page }) => {
+  await page.setContent('<input autofocus><button style="margin:72px" onclick="this.remove()">Confirm</button>');
+  await page.addScriptTag({ content: runtimeSource });
+  const observed = await observe(page);
+  const button = observed.elements.find(element => element.name === 'Confirm')!;
+  const input = { ...actionInput(observed, 'highlight', button.ref), fastFeedback: true, showCursor: true, presentationId: 'guide',
+    guideLabel: 'Next step · 下一步' };
+  const guide = page.locator('[data-nexa-guide]');
+  const note = page.locator('[data-nexa-guide-label]');
+  await page.evaluate(input => {
+    document.querySelector('input')!.focus();
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    bridge.previewAction(input);
+  }, input);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge })
+    .__NEXA_BROWSER_RUNTIME__.presentationStatus('guide').status)).toBe('arrived');
+  const ring = (await guide.boundingBox())!;
+  expect(ring.x + ring.width / 2).toBeCloseTo(button.bounds.x + button.bounds.width / 2, 0);
+  expect(ring.y + ring.height / 2).toBeCloseTo(button.bounds.y + button.bounds.height / 2, 0);
+  await expect(note).toBeInViewport({ratio:1});
+  expect(await note.evaluate((node, text) => {
+    const bounds = node.getBoundingClientRect();
+    return !document.documentElement.outerHTML.includes(text) && !node.shadowRoot
+      && getComputedStyle(node).pointerEvents === 'none'
+      && !node.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+  }, input.guideLabel)).toBe(true);
+  expect(await page.evaluate(value => {
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    const shown = bridge.confirmHighlight(value);
+    bridge.beginCapture('capture');
+    return shown;
+  }, input)).toBe(true);
+  await expect(guide).toBeHidden();
+  await expect(note).toBeHidden();
+  await page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.endCapture('capture'));
+  await expect(guide).toBeVisible();
+  await expect(note).toBeVisible();
+  await expect(page.locator('input')).toBeFocused();
+  await expect(page.locator('button')).toHaveCount(1);
+  await page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.invalidateForUserTakeover());
+  await expect(guide).toHaveCount(0);
+  await expect(note).toHaveCount(0);
+  await expect(page.evaluate(value => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.confirmHighlight(value), input)).rejects.toThrow(/no longer visible/);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate(() => {
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    const current = bridge.observe();
+    const target = current.elements.find(element => element.name === 'Confirm')!;
+    const args = { ...current, action: 'highlight', targetRef: target.ref, expected: target,
+      presentationId: 'route', button: 'left', modifiers: [], showCursor: true };
+    bridge.previewAction(args);
+    if (!bridge.finishPresentation('route')) throw new Error('Missing guide');
+    history.pushState({}, '', '#other-page');
+  });
+  await expect(guide).toHaveCount(0);
+});
+
+test('a guide stays above a modal across frames and shadow roots and rejects invisible captions', async ({ page }) => {
+  await page.setContent(`<dialog style="width:440px;height:260px;transform:scale(1.1)">
+    <input autofocus><div id="host"></div>
+    <iframe srcdoc="<button>Export</button>" style="width:380px;height:140px;border:none"></iframe>
+  </dialog>`);
+  await page.evaluate(() => {
+    const button = document.createElement('button');
+    button.textContent = 'Preview';
+    document.querySelector('#host')!.attachShadow({mode: 'open'}).appendChild(button);
+    document.querySelector('dialog')!.showModal();
+  });
+  await page.addScriptTag({content: runtimeSource});
+  for (const name of ['Preview', 'Export']) {
+    const observed = await observe(page);
+    const target = observed.elements.find(element => element.name === name)!;
+    const input = {...actionInput(observed, 'highlight', target.ref), showCursor: true,
+      highlightStyle: 'arrow', guideLabel: 'Choose a format', presentationId: name};
+    expect(await page.evaluate(input => {
+      const bridge = (window as unknown as {__NEXA_BROWSER_RUNTIME__: BrowserBridge}).__NEXA_BROWSER_RUNTIME__;
+      const dialog = document.querySelector('dialog')!;
+      const before = [scrollX, scrollY, dialog.scrollLeft, dialog.scrollTop].join();
+      const focus = document.activeElement;
+      bridge.previewAction(input);
+      const note = dialog.querySelector<HTMLElement>('[data-nexa-guide-label]')!;
+      const shown = bridge.confirmHighlight(input);
+      const box = dialog.getBoundingClientRect(), rect = note.getBoundingClientRect();
+      const inside = rect.left >= box.left && rect.right <= box.right && rect.top >= box.top && rect.bottom <= box.bottom;
+      note.style.opacity = '0';
+      let hiddenRejected = false;
+      try { bridge.confirmHighlight(input); } catch { hiddenRejected = true; }
+      bridge.cancelPresentation(input.presentationId);
+      return {shown, inside, hiddenRejected, focus: document.activeElement === focus,
+        still: before === [scrollX, scrollY, dialog.scrollLeft, dialog.scrollTop].join(), cleared: !note.isConnected};
+    }, input)).toEqual({shown:true, inside:true, hiddenRejected:true, focus:true, still:true, cleared:true});
+  }
 });
 
 test('an unrelated live counter does not invalidate an unchanged action target', async ({ page }) => {
@@ -1550,6 +1660,8 @@ test('Trusted drag delivers real held-button pointer events to a canvas', async 
 });
 
 interface BrowserBridge {
+  probeAction(options?: Record<string, unknown>): BrowserVerificationBaseline;
+  confirmHighlight(input: BrowserActionInput): boolean;
   validateAction(input: BrowserActionInput): boolean;
   resolvePointerTarget(input: BrowserActionInput, point: { x: number; y: number }): BrowserElement;
   prepareTrustedDrag(input: BrowserActionInput): { targetRef: string; targetContext: string; endRef: string; endContext: string; bounds: { x: number; y: number; width: number; height: number }; endBounds: { x: number; y: number; width: number; height: number } };

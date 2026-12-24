@@ -261,8 +261,25 @@ impl AgentSessionManager {
     }
 
     pub async fn register(&self, turn: ActiveAgentTurn) {
+        self.install_turn(turn, true).await;
+    }
+
+    /// A failed or replayed continuation may return its original producer
+    /// after Retry has already replaced it under a different run ID.
+    pub async fn restore_if_vacant(&self, turn: ActiveAgentTurn) {
+        self.install_turn(turn, false).await;
+    }
+
+    async fn install_turn(&self, turn: ActiveAgentTurn, replace: bool) {
         let session_id = turn.handle.session_id.clone();
         let mut active = self.active.lock().await;
+        if !replace && active.contains_key(&session_id) {
+            drop(active);
+            turn.cancel();
+            turn.abort();
+            let _ = turn.task.await;
+            return;
+        }
         if self.shutting_down.load(Ordering::SeqCst) {
             drop(active);
             turn.cancel();
@@ -493,11 +510,13 @@ pub struct StartTurnRequest {
     /// Legacy hosts omit this field and continue to allocate a new turn.
     #[serde(default)]
     pub resume_checkpoint_id: Option<String>,
-    /// Optional user-message anchor whose completed suffix should be replaced.
+    /// Optional user-message anchor whose completed or paused suffix should be replaced.
     /// This is distinct from transport idempotency: it models an intentional
     /// reply retry/edit while preserving one durable user bubble.
     #[serde(default)]
     pub retry_from_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_expected_tail: Option<crate::conversation::ReplyRetryTail>,
     #[serde(default)]
     pub attachments: Vec<ImageAttachment>,
     #[serde(default)]
@@ -1310,6 +1329,28 @@ mod tests {
             .await
             .expect("finished suspended turn should retain its open outbox");
         assert!(Arc::ptr_eq(&retained.event_outbox, &outbox));
+
+        let replacement = CancellationToken::new();
+        manager
+            .register(ActiveAgentTurn {
+                handle: AgentTurnHandle::running("session-1", "retry", "turn-2"),
+                cancel_token: replacement.clone(),
+                task: tokio::spawn(std::future::pending::<()>()),
+                steering_tx: retained.steering_tx.clone(),
+                steering_readiness: SteeringReadiness::default(),
+                event_outbox: test_outbox("retry").await,
+                orchestrator_run_id: None,
+                frontend_paint_recorded: AtomicBool::new(false),
+            })
+            .await;
+        manager.restore_if_vacant(retained).await;
+        assert!(!replacement.is_cancelled());
+        manager
+            .take_for_run("session-1", "retry")
+            .await
+            .unwrap()
+            .unwrap()
+            .abort();
     }
 
     #[test]

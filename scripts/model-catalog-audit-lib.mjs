@@ -248,7 +248,7 @@ export function normalizeGoogleCatalog(endpoint, rows) {
 /** Both gateways discover the rest of the chat picker from their live catalog. */
 export function normalizeGatewayChatCatalog(endpointId, rows) {
   if (endpointId === 'text:vercel-ai-gateway') {
-    return rows.filter(row => row.type === 'language').map(row => ({
+    return rows.filter(row => row.type === 'language' && isChatModelId(row.id ?? '', 'vercel-ai-gateway')).map(row => ({
       ...row,
       context_length: row.context_window,
       top_provider: { max_completion_tokens: row.max_tokens },

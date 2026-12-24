@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { listen } from '@tauri-apps/api/event';
 import { connectEventSubscriptions } from './eventSubscriptions';
 import * as api from './api';
-import { isOptimisticSteeringMessage, isSteeringMessage } from './chatMessageGuards';
+import { isOptimisticSteeringMessage, isTurnPrompt, promptRequiresPlan, replyRetryTail } from './chatMessageGuards';
 import { hasPersistedResultAfterLatestUserMessage } from './streaming/chatVisibility';
 import { durableRunReconciler } from './streaming/runReconciliationRuntime';
 import { turnTimingFromTaskRun } from './streaming/durableReplay';
@@ -277,6 +277,7 @@ function buildRuntimeProfile(
 /* ------------------------------------------------------------------ */
 
 export interface UseChatSessionOptions {
+  planModeEnabled?: boolean;
   historyFork?: boolean;
   /** Active conversation id (externally controlled, e.g. from URL params) */
   conversationId?: string;
@@ -333,7 +334,11 @@ interface ChatSendOptionsBase {
   taskOrchestratorRunId?: string | null;
 }
 
-export type ChatSendOptions = ChatSendOptionsBase & (
+export type ChatSendOptions = ChatSendOptionsBase & {
+  /** One local launch only. Never forward to IPC or retain for Retry. */
+  signal?: AbortSignal;
+  onConversationAllocated?: (id: string) => void;
+} & (
   | { interactionContinuation?: boolean; resumeCheckpointId?: never }
   | { interactionContinuation?: never; resumeCheckpointId?: string }
 );
@@ -508,7 +513,9 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     personaId?: string | null;
     options?: ChatSendOptions;
   } | null>(null);
-  const conversationCreationInFlightRef = useRef(false);
+  // Only serialize creation within the same draft. A late release from an
+  // abandoned route must never unlock another draft's pending first send.
+  const creatingDraftRef = useRef<number | null>(null);
   const knownStreamConversationsRef = useRef<Set<string>>(new Set());
   const conversationHydrationGenerationRef = useRef(0);
   const completionHydrationGenerationRef = useRef(0);
@@ -975,6 +982,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
 
   const allocateConversation = useCallback(async (
     config: AgentConfig, personaId: string | null, context: Conversation['collectionContext'], requestedScope: string[],
+    signal?: AbortSignal,
   ): Promise<Conversation> => {
     // Capture the draft's source scope before native creation yields. A
     // subsequent route may have an entirely different project and sources.
@@ -984,7 +992,9 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       ? await api.createConversationWithContext(config.provider, config.model, customSystemPrompt || undefined, context, initialProjectId ?? undefined, personaId)
       : await api.createConversation(config.provider, config.model, customSystemPrompt || undefined, initialProjectId ?? undefined, personaId);
     try {
+      signal?.throwIfAborted();
       if (scope.length) await api.setConversationSources(conv.id, scope);
+      signal?.throwIfAborted();
       return context ? { ...conv, collectionContext: context } : conv;
     } catch (error) {
       await api.deleteConversation(conv.id).catch(() => undefined);
@@ -997,12 +1007,12 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     if (activeIdRef.current) return activeIdRef.current;
     const config = activeAgentConfigRef.current;
     if (!config) throw new Error(t('chat.noConfigError'));
-    if (conversationCreationInFlightRef.current) throw new Error(t('common.retry'));
-    conversationCreationInFlightRef.current = true;
     const generation = navigationGenerationRef.current;
+    if (creatingDraftRef.current === generation) throw new Error(t('common.retry'));
+    creatingDraftRef.current = generation;
     let created: Conversation | undefined;
     try {
-      created = await allocateConversation(config, activePersonaId, initialCollectionContext, []);
+      created = await allocateConversation(config, activePersonaId, initialCollectionContext, [], signal);
       const conversation = await api.updateConversationModel(created.id, config.provider, config.model, config.id, modelSelectionForConfig(config));
       signal.throwIfAborted();
       if (generation !== navigationGenerationRef.current) throw new DOMException('Conversation changed', 'AbortError');
@@ -1015,7 +1025,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       if (created) await api.deleteConversation(created.id).catch(() => undefined);
       throw error;
     } finally {
-      conversationCreationInFlightRef.current = false;
+      if (creatingDraftRef.current === generation) creatingDraftRef.current = null;
     }
   }, [allocateConversation, activePersonaId, initialCollectionContext, onConversationCreated, t]);
 
@@ -1026,7 +1036,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       personaOverrideId?: string | null,
       options?: ChatSendOptions,
     ) => {
-      if (activeIdRef.current !== activeId) return false;
+      const { signal, onConversationAllocated, ...savedOptions } = options ?? {};
+      if (activeIdRef.current !== activeId || signal?.aborted) return false;
       const configForSend = options?.draftConnectionId && !activeId
         ? configs.find((entry) => entry.id === options.draftConnectionId)
         : agentConfig;
@@ -1056,6 +1067,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       let convId = activeId;
       let createdConversationForSend: Conversation | null = null;
       const activationGeneration = navigationGenerationRef.current;
+      const scoped = Boolean(signal || onConversationAllocated);
+      const abandoned = () => signal?.aborted || (scoped && navigationGenerationRef.current !== activationGeneration);
 
       const liveStream = convId ? streamStore.getStream(convId) : undefined;
       const acceptsLiveSteering = Boolean(
@@ -1105,12 +1118,12 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
                 : m,
             ),
           );
-          return true;
+          return !signal?.aborted;
         } catch (e) {
           setMessagesForConversation(steeringConversationId, (prev) =>
             prev.filter((m) => m.id !== optimisticId),
           );
-          if (navigationGenerationRef.current !== activationGeneration || activeAgentConfigRef.current?.id !== configForSend.id) return false;
+          if (signal?.aborted || navigationGenerationRef.current !== activationGeneration || activeAgentConfigRef.current?.id !== configForSend.id) return false;
           if (isNoRunningAgentError(e)) {
             streamStore.clearStream(steeringConversationId);
             knownStreamConversationsRef.current.delete(steeringConversationId);
@@ -1129,13 +1142,14 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       // Auto-create conversation if none active
       const ownsConversationCreation = !convId;
       if (!convId) {
-        if (conversationCreationInFlightRef.current) {
-          return false;
-        }
-        conversationCreationInFlightRef.current = true;
+        if (creatingDraftRef.current === activationGeneration) return false;
+        creatingDraftRef.current = activationGeneration;
         try {
-          const nextConversation = await allocateConversation(configForSend, personaForSend, collectionContextForSend, sourceIdsForSend);
+          const nextConversation = await allocateConversation(configForSend, personaForSend, collectionContextForSend, sourceIdsForSend, signal);
           convId = nextConversation.id;
+          if (abandoned()) throw new DOMException('Conversation changed', 'AbortError');
+          onConversationAllocated?.(convId);
+          signal?.throwIfAborted();
           // Keep the newly allocated row private until the agent command
           // accepts the first turn. This lets a rejected launch roll back to
           // the local draft without flashing or retaining an empty history row.
@@ -1144,13 +1158,15 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
           if (convId) {
             await api.deleteConversation(convId).catch(() => undefined);
           }
-          conversationCreationInFlightRef.current = false;
+          if (creatingDraftRef.current === activationGeneration) creatingDraftRef.current = null;
+          if (abandoned()) return false;
           toast.error(formatUserError(t('chat.createError'), e));
           return false;
         }
       } else {
         if (sourceIdsForSend.length > 0) {
           await api.setConversationSources(convId, sourceIdsForSend).catch(() => undefined);
+          if (abandoned()) return false;
         }
         if (options && 'collectionContext' in options) {
           await api.updateConversationCollectionContext(convId, collectionContextForSend)
@@ -1162,6 +1178,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
               );
             })
             .catch(() => undefined);
+          if (abandoned()) return false;
         }
       }
 
@@ -1189,7 +1206,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       suppressedLiveUsageRef.current.delete(convId);
       const launch = {
         conversationId: convId, messageId: optimisticMessageId, agentConfigId: configForSend.id,
-        personaId: personaForSend, options,
+        personaId: personaForSend, options: options ? savedOptions : undefined,
       };
       lastUserMessageRef.current = launch;
 
@@ -1212,9 +1229,9 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
           userArtifacts: options?.userArtifacts,
           taskOrchestratorRunId: options?.taskOrchestratorRunId,
           resumeCheckpointId: options?.resumeCheckpointId,
-        }, { propagateErrors: true });
+        }, { propagateErrors: true, signal });
         if (lastUserMessageRef.current === launch && handle?.turnId) {
-          lastUserMessageRef.current = { ...launch, turnId: handle.turnId };
+          lastUserMessageRef.current.turnId = handle.turnId;
         }
         if (createdConversationForSend) {
           const committedConversation = { ...createdConversationForSend as Conversation, agentConfigId: configForSend.id,
@@ -1225,7 +1242,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
             onConversationCreated?.(convId);
           }
         }
-        return true;
+        return !signal?.aborted;
       } catch (e) {
         if (lastUserMessageRef.current === launch) lastUserMessageRef.current = null;
         setMessagesForConversation(convId, (prev) =>
@@ -1233,24 +1250,36 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         );
         knownStreamConversationsRef.current.delete(convId);
         suppressedLiveUsageRef.current.delete(convId);
-        if (navigationGenerationRef.current === activationGeneration) {
+        if (!signal?.aborted && navigationGenerationRef.current === activationGeneration) {
           if (ownsConversationCreation) setDraftLaunchError({ generation: activationGeneration, message: String(e) });
           else setChatError({ conversationId: convId, message: String(e) });
         }
         if (ownsConversationCreation) {
+          // A scoped Stop can pause a committed turn before the launch
+          // receipt reaches this view. Do not delete it on an IPC error.
+          if (signal) {
+            const page = await api.getConversationTimelinePage(convId, { limit: 1 }).catch(() => null);
+            if (!page || page.conversation.id !== convId || page.messages.length || page.turns.length || page.taskRuns.length
+              || page.hasMoreBefore || page.hasMoreAfter) {
+              void loadConversations();
+              if (signal.aborted) return false;
+              throw e;
+            }
+          }
           await api.deleteConversation(convId).catch((cleanupError) => {
             toast.error(formatUserError(t('chat.deleteError'), cleanupError));
           });
           streamStore.clearStream(convId);
         }
+        if (signal?.aborted) return false;
         throw e;
       } finally {
-        if (ownsConversationCreation) {
-          conversationCreationInFlightRef.current = false;
+        if (ownsConversationCreation && creatingDraftRef.current === activationGeneration) {
+          creatingDraftRef.current = null;
         }
       }
     },
-    [activeId, activePersonaId, agentConfig, allocateConversation, configs, initialCollectionContext, timeline, streamSend, onConversationCreated, setMessagesForConversation, t],
+    [activeId, activePersonaId, agentConfig, allocateConversation, configs, initialCollectionContext, loadConversations, timeline, streamSend, onConversationCreated, setMessagesForConversation, t],
   );
 
   const stop = useCallback(() => {
@@ -1300,56 +1329,67 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     suppressedLiveUsageRef.current.delete(conversationId);
   }, [setMessagesForConversation, setTurnsForConversation, timeline]);
 
-  const retry = useCallback(async (
-    messageId?: string,
-    visionTurnOverride?: VisionTurnOverride,
-    refreshVision = false,
+  const replaceReply = useCallback(async (
+    messageId: string | undefined,
+    { edit, visionTurnOverride, refreshVision }: { edit?: string; visionTurnOverride?: VisionTurnOverride; refreshVision?: boolean },
   ) => {
-    if (!activeId || !agentConfig || activeIdRef.current !== activeId || streamStore.getStream(activeId)?.isStreaming) return;
+    if (!activeId || !agentConfig || activeIdRef.current !== activeId) return;
+    const stream = streamStore.selectStream(activeId, state => state);
+    let view = timeline.get(activeId);
+    if (stream?.isStreaming || view.hasMoreAfter || view.messages !== messages) return;
+    let retryExpectedTail = replyRetryTail(view.messages, view.turns, view.entries);
+    const last = lastUserMessageRef.current;
+    const generation = navigationGenerationRef.current;
+    const current = () => {
+      const config = activeAgentConfigRef.current;
+      return activeIdRef.current === activeId && generation === navigationGenerationRef.current
+        && lastUserMessageRef.current === last && config?.id === agentConfig.id
+        && config.provider === agentConfig.provider && config.baseUrl === agentConfig.baseUrl
+        && config.model === agentConfig.model
+        && streamStore.selectStream(activeId, next => next === stream && !next?.isStreaming);
+    };
 
-    const messageIndexById = new Map(messages.map((message, index) => [message.id, index]));
-    const explicitUserIdx = messageId
-      ? messages.findIndex((message) => message.id === messageId && message.role === 'user')
-      : -1;
-    const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
-    const turnUserIdx =
-      !messageId && lastTurn
-        ? (messageIndexById.get(lastTurn.userMessageId) ?? -1)
-        : -1;
-    const fallbackUserIdx = !messageId
-      ? (() => {
-          const lastAssistantIdx = messages.map((message) => message.role).lastIndexOf('assistant');
-          const searchUntil = lastAssistantIdx >= 0 ? lastAssistantIdx : messages.length;
-          for (let idx = searchUntil - 1; idx >= 0; idx -= 1) {
-            if (messages[idx].role === 'user' && !isSteeringMessage(messages[idx])) {
-              return idx;
-            }
-          }
-          return -1;
-        })()
-      : -1;
-    const targetUserIdx = explicitUserIdx >= 0
-      ? explicitUserIdx
-      : turnUserIdx >= 0
-        ? turnUserIdx
-        : fallbackUserIdx;
+    // Stop can settle the stream before the timeline has replaced its temporary
+    // user bubble. A second Retry can also be waiting for a new turn on the
+    // same permanent bubble. Only follow this launch's exact turn across the read.
+    let anchor = messageId;
+    if (last?.conversationId === activeId && !retryExpectedTail?.turnId
+        && view.messages.some(message => message.id === last.messageId && isTurnPrompt(message))
+        && !view.turns.some(turn => turn.userMessageId === last.messageId)) {
+      try {
+        const page = await timeline.refreshTail(activeId);
+        if (!current() || !page || page.hasMoreAfter) return;
+        const fresh = replyRetryTail(page.messages, page.turns, page.entries);
+        const turnId = last.turnId ?? stream?.turnHandle?.turnId;
+        if (!turnId || fresh?.turnId !== turnId) {
+          toast.info(t('nativeError.refresh'));
+          return;
+        }
+        if (anchor === last.messageId) anchor = fresh.userMessageId;
+        retryExpectedTail = fresh;
+        view = timeline.get(activeId);
+      } catch (cause) {
+        if (current()) toast.error(formatUserError(t('nativeError.refresh'), cause));
+        return;
+      }
+    }
+    if (!retryExpectedTail) return;
+    const messageIndexById = new Map(view.messages.map((message, index) => [message.id, index]));
+    const targetUserIdx = messageIndexById.get(anchor ?? retryExpectedTail.userMessageId) ?? -1;
     if (targetUserIdx < 0) return;
 
-    const targetMessage = messages[targetUserIdx];
-    if (!targetMessage || targetMessage.conversationId !== activeId || targetMessage.role !== 'user' || isSteeringMessage(targetMessage)) return;
+    const targetMessage = view.messages[targetUserIdx];
+    if (!targetMessage || targetMessage.conversationId !== activeId || !isTurnPrompt(targetMessage) || targetMessage.id.startsWith('duplex:')) return;
 
-    const last = lastUserMessageRef.current;
-    const fallbackRetry = last && last.conversationId === activeId && last.agentConfigId === agentConfig.id
-      && (last.messageId === targetMessage.id || (last.turnId && turns.some(turn =>
-        turn.id === last.turnId && turn.conversationId === activeId && turn.userMessageId === targetMessage.id)))
+    // Another device can edit or retry this same message ID. Its new turn
+    // must never inherit a previous request's expanded prompt or permissions.
+    const fallbackRetry = edit === undefined && last?.turnId && last.conversationId === activeId && last.agentConfigId === agentConfig.id
+      && !last.options?.resumeCheckpointId && !last.options?.interactionContinuation
+      && view.turns.some(turn => turn.id === last.turnId && turn.conversationId === activeId && turn.userMessageId === targetMessage.id)
       ? last : null;
-    const content = targetMessage.content;
+    const content = edit ?? targetMessage.content;
     const sourceAttachments = targetMessage.imageAttachments ?? undefined;
     if (refreshVision) {
-      const generation = navigationGenerationRef.current;
-      const current = () => generation === navigationGenerationRef.current
-        && activeIdRef.current === activeId && activeAgentConfigRef.current === agentConfig
-        && timeline.get(activeId).messages === messages && !streamStore.selectStream(activeId, stream => stream?.isStreaming);
       try {
         await Promise.all((sourceAttachments ?? []).map((attachment) => {
           if (!attachment.attachmentHash || !attachment.visionAnalysis?.profileHash) {
@@ -1364,22 +1404,21 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         if (current()) setChatError({ conversationId: activeId, message: formatUserError(t('chat.deleteError'), cause) });
         return;
       }
-      if (!current()) return;
+      if (!current() || timeline.get(activeId).messages !== view.messages) return;
     }
     const attachments = sourceAttachments?.map((attachment) => (
       refreshVision ? { ...attachment, visionAnalysis: null } : attachment
     ));
     const personaId = fallbackRetry?.personaId ?? activePersonaId;
-    const options: ChatSendOptions = fallbackRetry?.options ?? {
+    const savedOptions: ChatSendOptions = fallbackRetry?.options ?? {
       userArtifacts: targetMessage.artifacts ?? null,
       visionTurnOverride: persistedVisionOverride(targetMessage.artifacts, attachments),
     };
     const retryOptions: ChatSendOptions = {
-      ...options,
-      visionTurnOverride: visionTurnOverride ?? options?.visionTurnOverride,
+      ...savedOptions,
+      executionMode: options.planModeEnabled || promptRequiresPlan(targetMessage) ? 'plan' : savedOptions.executionMode,
+      visionTurnOverride: visionTurnOverride ?? savedOptions.visionTurnOverride,
     };
-    delete retryOptions.resumeCheckpointId;
-    delete retryOptions.interactionContinuation;
 
     const retriedMessage: ConversationMessage = {
       ...targetMessage,
@@ -1387,11 +1426,9 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       artifacts: retryOptions.userArtifacts ?? null,
       imageAttachments: attachments ?? null,
     };
-    const messagesBeforeRetry = messages;
-    const turnsBeforeRetry = turns;
     timeline.invalidate(activeId);
 
-    // Keep the original user identity and replace only the completed suffix.
+    // Keep the original user identity and replace the completed or paused suffix.
     // The backend applies the same operation atomically before launching.
     setMessagesForConversation(activeId, (prev) => [
       ...prev.slice(0, targetUserIdx),
@@ -1404,15 +1441,16 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       }),
     );
     setChatError(null);
-    lastUserMessageRef.current = {
+    const launch = {
       conversationId: activeId, messageId: targetMessage.id, agentConfigId: agentConfig.id, personaId, options: retryOptions,
     };
+    lastUserMessageRef.current = launch;
 
     knownStreamConversationsRef.current.add(activeId);
     suppressedLiveUsageRef.current.delete(activeId);
 
     try {
-      await streamSend({
+      const handle = await streamSend({
         conversationId: activeId,
         message: content,
         attachments,
@@ -1429,14 +1467,21 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         visionTurnOverride: retryOptions.visionTurnOverride,
         userArtifacts: retryOptions.userArtifacts,
         retryFromMessageId: targetMessage.id,
+        retryExpectedTail,
       }, { propagateErrors: true });
+      if (lastUserMessageRef.current === launch && handle?.turnId) lastUserMessageRef.current.turnId = handle.turnId;
     } catch {
+      if (lastUserMessageRef.current !== launch) return;
+      lastUserMessageRef.current = last;
       // A launch error can happen either before or after the backend commits
       // the retry transaction. Re-read durable authority before restoring the
       // optimistic snapshot.
-      await reconcileDurableRetryLaunchFailure(activeId, messagesBeforeRetry, turnsBeforeRetry);
+      await reconcileDurableRetryLaunchFailure(activeId, view.messages, view.turns);
     }
-  }, [activeId, activePersonaId, agentConfig, messages, reconcileDurableRetryLaunchFailure, setMessagesForConversation, setTurnsForConversation, streamSend, timeline, t, turns]);
+  }, [activeId, activePersonaId, agentConfig, messages, options.planModeEnabled, reconcileDurableRetryLaunchFailure, setMessagesForConversation, setTurnsForConversation, streamSend, timeline, t]);
+
+  const retry = useCallback((messageId?: string, visionTurnOverride?: VisionTurnOverride, refreshVision = false) =>
+    replaceReply(messageId, { visionTurnOverride, refreshVision }), [replaceReply]);
 
   /* ── Delete single message (optimistic, local only) ─────────────── */
   const deleteMessage = useCallback((messageId: string) => {
@@ -1444,68 +1489,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     setMessagesForConversation(activeId, (prev) => prev.filter((m) => m.id !== messageId));
   }, [activeId, setMessagesForConversation]);
 
-  /* ── Edit and re-send ───────────────────────────────────────────── */
-  const editAndResend = useCallback(async (messageId: string, newContent: string) => {
-    if (!activeId || !agentConfig || activeIdRef.current !== activeId || streamStore.getStream(activeId)?.isStreaming) return;
-
-    const msgIndex = messages.findIndex((m) => m.id === messageId);
-    if (msgIndex < 0) return;
-
-    const targetMessage = messages[msgIndex];
-    if (!targetMessage || targetMessage.conversationId !== activeId || targetMessage.role !== 'user' || isSteeringMessage(targetMessage)) return;
-
-    const attachments = targetMessage.imageAttachments ?? undefined;
-    const editOptions: ChatSendOptions = {
-      userArtifacts: targetMessage.artifacts ?? null,
-      visionTurnOverride: persistedVisionOverride(targetMessage.artifacts, attachments),
-    };
-    const messagesBeforeEdit = messages;
-    const turnsBeforeEdit = turns;
-    timeline.invalidate(activeId);
-    const retainedUserMessageIds = new Set(
-      messages.slice(0, msgIndex).filter((message) => message.role === 'user').map((message) => message.id),
-    );
-    const editedMessage: ConversationMessage = {
-      ...targetMessage,
-      content: newContent,
-    };
-
-    // Preserve the durable user-message identity and replace only its suffix.
-    setMessagesForConversation(activeId, (prev) => [
-      ...prev.slice(0, msgIndex),
-      editedMessage,
-    ]);
-    setTurnsForConversation(activeId, (prev) =>
-      prev.filter((turn) => retainedUserMessageIds.has(turn.userMessageId)),
-    );
-    setChatError(null);
-
-    lastUserMessageRef.current = {
-      conversationId: activeId,
-      messageId: targetMessage.id,
-      agentConfigId: agentConfig.id,
-      personaId: activePersonaId,
-      options: editOptions,
-    };
-    knownStreamConversationsRef.current.add(activeId);
-    suppressedLiveUsageRef.current.delete(activeId);
-
-    try {
-      await streamSend({
-        conversationId: activeId,
-        message: newContent,
-        attachments,
-        agentConfigId: agentConfig.id,
-        modelSelection: modelSelectionForConfig(agentConfig),
-        personaId: activePersonaId,
-        visionTurnOverride: editOptions.visionTurnOverride,
-        userArtifacts: editOptions.userArtifacts,
-        retryFromMessageId: targetMessage.id,
-      }, { propagateErrors: true });
-    } catch {
-      await reconcileDurableRetryLaunchFailure(activeId, messagesBeforeEdit, turnsBeforeEdit);
-    }
-  }, [activeId, activePersonaId, agentConfig, messages, reconcileDurableRetryLaunchFailure, setMessagesForConversation, setTurnsForConversation, streamSend, timeline, turns]);
+  const editAndResend = useCallback((messageId: string, newContent: string) =>
+    replaceReply(messageId, { edit: newContent }), [replaceReply]);
 
   /* ── Reload messages (e.g. after compaction) ────────────────────── */
   const reloadMessages = useCallback(async (options?: {

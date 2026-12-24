@@ -79,6 +79,7 @@ test.beforeEach(async ({ page }) => {
       releaseRealtimeAudio: () => {},
       pushPcmFrames: (_count: number) => {},
       realtimeFinishCalls: 0,
+      speechFrames: 0,
       grant: () => {},
       rejectExact: () => {},
       grantWorkletModule: () => {},
@@ -93,6 +94,10 @@ test.beforeEach(async ({ page }) => {
     }
     class FakeAnalyserNode extends FakeAudioNode {
       fftSize = 1024;
+      getByteTimeDomainData(samples: Uint8Array) {
+        samples.fill(microphoneControl.speechFrames > 0 ? 148 : 128);
+        if (microphoneControl.speechFrames > 0) microphoneControl.speechFrames--;
+      }
       getFloatTimeDomainData(samples: Float32Array) { samples.fill(0); }
     }
     class FakeTrack {
@@ -395,6 +400,142 @@ test.beforeEach(async ({ page }) => {
       unregisterListener: (_event: string, eventId: number) => listeners.delete(eventId),
     };
   });
+});
+
+test('panel dictation ignores saved recordings and sends one fresh final transcript after a pause', async ({page}) => {
+  await page.goto('/chat/conv-voice-dock');
+  const draft = page.getByTestId('chat-input-textarea');
+  await draft.fill('Private composer draft');
+  await page.evaluate(() => {
+    localStorage.setItem('nexa.computerUse.preferences', JSON.stringify({autoSend:true}));
+    const w = window as any;
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__dictated = [];
+    w.__TAURI_INTERNALS__.invoke = (cmd:string, args:any, options:any) => {
+      if (cmd === 'list_voice_audio_spools_cmd') return Promise.resolve([{sessionId:'previous', state:'ready'}]);
+      if (cmd === 'agent_chat_cmd') w.__dictated.push(args.request.message);
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel = page.getByTestId('computer-use-panel');
+  await panel.getByRole('button', {name:'Start voice input'}).click();
+  await expect(panel.getByRole('button', {name:'Stop recording'})).toBeEnabled();
+  await page.evaluate(() => {
+    (window as any).__EMIT_TAURI_EVENT__('speech-to-text:realtime', {
+      sessionId:'realtime-voice-test',kind:'interim',update:'replaceSnapshot',sequence:1,text:'正在输入',
+    });
+  });
+  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','正在输入');
+  const sent = () => page.evaluate(() => (window as any).__dictated);
+  expect(await sent()).toEqual([]);
+  await page.evaluate(() => {
+    const control = (window as any).__VOICE_MICROPHONE_CONTROL__;
+    control.pushPcmFrames(5);
+    control.speechFrames = 6;
+  });
+  await expect.poll(sent).toEqual(['final voice transcript']);
+  await expect(panel.getByRole('textbox')).toHaveValue('');
+  await expectDraft(draft,'Private composer draft');
+  expect(await page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.voiceSpoolStartCalls)).toBe(1);
+  expect(await sent()).toEqual(['final voice transcript']);
+});
+
+test('hands-free dictation waits for its own receipt and stops listening when the user takes over', async ({page}) => {
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(() => {
+    localStorage.setItem('nexa.computerUse.preferences', JSON.stringify({autoSend:true, continuous:true}));
+    const w = window as any;
+    w.__spokenStops = [];
+    w.__spokenRequests = [];
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd:string, args:any, options:any) => {
+      if (cmd === 'agent_chat_cmd') {
+        w.__spokenRequests.push(args.request.message);
+        await new Promise<void>(resolve => { w.__acceptSpeech = resolve; });
+        return {sessionId:'conv-voice-dock',runId:'dictated-run',turnId:'dictated-turn',state:'starting'};
+      }
+      if (cmd === 'agent_stop_cmd') w.__spokenStops.push(args.target);
+      if (cmd === 'finish_realtime_transcription_cmd' && w.__stopWord) return w.__stopWord;
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel = page.getByTestId('computer-use-panel');
+  const starts = () => page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.voiceSpoolStartCalls);
+  await panel.getByRole('button',{name:'Hands-free dictation'}).click();
+  await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
+  await page.evaluate(() => {
+    const control=(window as any).__VOICE_MICROPHONE_CONTROL__;
+    control.pushPcmFrames(5);
+    control.speechFrames=6;
+  });
+  await page.waitForFunction(() => !!(window as any).__acceptSpeech);
+  expect(await starts()).toBe(1);
+  await page.evaluate(() => (window as any).__acceptSpeech());
+  await expect.poll(starts).toBe(2);
+  await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
+  await panel.getByRole('textbox').fill('I will type instead');
+  await expect.poll(() => page.evaluate(() => (window as any).__VOICE_CANCEL_CALLS__)).toContain('voice-2');
+  await expect(panel.getByRole('button',{name:'Start voice input'})).toBeEnabled();
+  await expect(panel.getByRole('textbox')).toHaveValue('I will type instead');
+  expect(await starts()).toBe(2);
+  await panel.getByRole('textbox').fill('');
+  await panel.getByRole('button',{name:'Hands-free dictation'}).click();
+  await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
+  const partial = (text:string, sequence:number) => page.evaluate(({text,sequence}) => {
+    (window as any).__EMIT_TAURI_EVENT__('speech-to-text:realtime',{
+      sessionId:'realtime-voice-test',kind:'interim',update:'replaceSnapshot',text,sequence,
+    });
+  }, {text, sequence});
+  await partial('stop when ready',1);
+  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','stop when ready');
+  expect(await page.evaluate(() => (window as any).__spokenStops)).toEqual([]);
+  await partial('Nexa，停止！',2);
+  await expect.poll(() => page.evaluate(() => (window as any).__spokenStops)).toEqual([{runId:'dictated-run'}]);
+  await expect.poll(() => page.evaluate(() => (window as any).__VOICE_CANCEL_CALLS__)).toContain('voice-3');
+  await expect(panel.getByRole('button',{name:'Hands-free dictation'})).toBeEnabled();
+  await page.evaluate(() => { (window as any).__stopWord = 'Stop.'; });
+  await panel.getByRole('button',{name:'Hands-free dictation'}).click();
+  await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
+  await page.evaluate(() => {
+    const control=(window as any).__VOICE_MICROPHONE_CONTROL__;
+    control.pushPcmFrames(5); control.speechFrames=6;
+  });
+  await expect(panel.getByRole('button',{name:'Hands-free dictation'})).toBeEnabled();
+  expect(await page.evaluate(() => (window as any).__spokenRequests)).toEqual(['final voice transcript']);
+  expect(await starts()).toBe(4);
+});
+
+test('Stop during final transcription cannot initiate a replay upload or send a late result', async ({page}) => {
+  await page.goto('/chat/conv-voice-dock');
+  await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
+  await page.evaluate(() => {
+    const w=window as any;
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    w.__replayed=[];
+    w.__TAURI_INTERNALS__.invoke = async (cmd:string, args:any, opts:any) => {
+      if (cmd === 'finish_realtime_transcription_cmd') {
+        await new Promise<void>(resolve=>{ w.__finishSpeech=resolve; });
+        throw new Error('Realtime transcription was cancelled');
+      }
+      if (cmd === 'transcribe_voice_audio_spool_cmd' || cmd === 'agent_chat_cmd') w.__replayed.push(cmd);
+      return invoke(cmd,args,opts);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const bar=page.getByTestId('computer-use-panel');
+  await bar.getByRole('button',{name:'Start voice input'}).click();
+  await expect(bar.getByRole('button',{name:'Stop recording'})).toBeEnabled();
+  await page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(5));
+  await bar.getByRole('button',{name:'Stop recording'}).click();
+  await page.waitForFunction(()=>!!(window as any).__finishSpeech);
+  await bar.getByRole('button',{name:'Stop the current chat or call'}).click();
+  await page.evaluate(() => (window as any).__finishSpeech());
+  await expect(bar.getByRole('button',{name:'Start voice input'})).toBeEnabled();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__VOICE_CANCEL_CALLS__)).toEqual(['voice-1']);
+  expect(await page.evaluate(()=>(window as any).__replayed)).toEqual([]);
+  await expect(bar.getByRole('textbox')).toHaveValue('');
 });
 
 test('dictation and next-turn Nexus controls remain usable during an active response', async ({ page }) => {

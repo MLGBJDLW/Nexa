@@ -1021,28 +1021,42 @@ fn build_request_body_with_config(
     let reasoning_profile = &contract.reasoning;
     let reasoning_supported = reasoning_profile.id != "openai-reasoning-v1"
         || is_reasoning_model(&request.model, Some(&provider_type));
-    let requested_reasoning_mode = reasoning_profile
-        .requested_mode(
-            request.reasoning_enabled,
-            request.reasoning_effort.as_ref(),
-            request.thinking_budget,
-        )
-        .or_else(|| {
-            // The trusted Qwen3.8 Chat profile is thinking-enabled at the
-            // provider by default. Make Nexa's interactive `low` default
-            // explicit even for headless/legacy configs whose three controls
-            // are all absent; an explicit false above still wins.
-            (reasoning_profile.id == "alibaba-qwen3.8-chat-v1"
-                || reasoning_profile.id == "alibaba-qwen3.8-omni-chat-v1")
-                .then_some(true)
-                .or(reasoning_profile.default_enabled)
-                .or_else(|| {
-                    (reasoning_profile.id == "openrouter-normalized-reasoning-v1")
-                        .then_some(reasoning_profile.default_effort.as_ref())
-                        .flatten()
-                        .map(|effort| *effort != ReasoningEffort::None)
-                })
-        });
+    let requested_reasoning_mode = if reasoning_profile.id == "siliconflow-international-chat-v1"
+        && request
+            .model
+            .trim()
+            .eq_ignore_ascii_case("deepseek-ai/DeepSeek-V3.1")
+        && request
+            .tools
+            .as_ref()
+            .is_some_and(|tools| !tools.is_empty())
+    {
+        // This version of the hosted model only accepts tools without thinking.
+        Some(false)
+    } else {
+        reasoning_profile
+            .requested_mode(
+                request.reasoning_enabled,
+                request.reasoning_effort.as_ref(),
+                request.thinking_budget,
+            )
+            .or_else(|| {
+                // The trusted Qwen3.8 Chat profile is thinking-enabled at the
+                // provider by default. Make Nexa's interactive `low` default
+                // explicit even for headless/legacy configs whose three controls
+                // are all absent; an explicit false above still wins.
+                (reasoning_profile.id == "alibaba-qwen3.8-chat-v1"
+                    || reasoning_profile.id == "alibaba-qwen3.8-omni-chat-v1")
+                    .then_some(true)
+                    .or(reasoning_profile.default_enabled)
+                    .or_else(|| {
+                        (reasoning_profile.id == "openrouter-normalized-reasoning-v1")
+                            .then_some(reasoning_profile.default_effort.as_ref())
+                            .flatten()
+                            .map(|effort| *effort != ReasoningEffort::None)
+                    })
+            })
+    };
     let effort_can_encode_disabled =
         reasoning_profile.mode_control == ThinkingModeControl::ProviderDefault;
     let requested_effort = if reasoning_profile.id == "mistral-large4-reasoning-v1" {
@@ -1132,6 +1146,19 @@ fn build_request_body_with_config(
                     .is_some_and(|reasoning| !reasoning.trim().is_empty())
         });
     let native_glm_contract = uses_native_glm_wire_format(&reasoning_profile.id);
+    let stream_glm_tools = match reasoning_profile.id.as_str() {
+        "alibaba-glm-effort-v1" => true,
+        "alibaba-token-plan-thinking-v1" => request
+            .model
+            .trim()
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("glm-")),
+        "zhipu-optional-thinking-v1" => matches!(
+            request.model.trim().to_ascii_lowercase().as_str(),
+            "glm-5.2" | "glm-5.1" | "glm-5" | "glm-4.7" | "glm-4.6"
+        ),
+        _ => false,
+    };
     let openrouter_glm53_contract =
         is_openrouter_glm53_profile(&reasoning_profile.id, &request.model);
     let openrouter_glm = reasoning_profile.id == "openrouter-normalized-reasoning-v1";
@@ -1140,6 +1167,13 @@ fn build_request_body_with_config(
         "vercel-glm54-reasoning-v1"
             | "qiniu-glm54-chat-v1"
             | "qiniu-flash-chat-v1"
+            | "qiniu-catalog-chat-v1"
+            | "siliconflow-international-chat-v1"
+            | "zhipu-optional-thinking-v1"
+            | "zhipu-chat-tools-v1"
+            | "baichuan-chat-tools-v1"
+            | "ark-character-chat-v1"
+            | "alibaba-catalog-chat-v1"
             | "zenmux-m4-highspeed-chat-v1"
             | "baseten-glm54-chat-v1"
             | "verda-glm54-chat-v1"
@@ -1153,6 +1187,7 @@ fn build_request_body_with_config(
         && contract.catalog_parallel_tool_calls == Some(false));
     let ling_contract = reasoning_profile.id == "alibaba-antdigital-ling-v1";
     let supports_parallel_tool_calls = !native_glm_contract
+        && !stream_glm_tools
         && !openrouter_glm53_contract
         && !gateway_omits_parallel_tools
         && !ling_contract
@@ -1342,7 +1377,7 @@ fn build_request_body_with_config(
             .tools
             .as_ref()
             .map(|t| convert_tools(t, contract.tool_schema)),
-        tool_stream: ((native_glm_contract || ling_contract)
+        tool_stream: ((native_glm_contract || stream_glm_tools || ling_contract)
             && stream
             && request
                 .tools
@@ -4643,6 +4678,8 @@ mod tests {
                 "glm-5.4",
                 "glm-5.3",
                 "glm-5.2",
+                "glm-5.1",
+                "glm-5",
                 "deepseek-v4.1-flash",
                 "deepseek-v4.1-flash-1017",
                 "deepseek-v4.1-flash-1214",
@@ -4655,6 +4692,11 @@ mod tests {
                 request.reasoning_enabled = Some(true);
                 request.reasoning_effort = Some(ReasoningEffort::Max);
                 request.thinking_budget = Some(4096);
+                request.tools = Some(vec![ToolDefinition {
+                    name: "read_file".into(),
+                    description: "Read a file".into(),
+                    parameters: serde_json::json!({"type":"object","properties":{}}),
+                }]);
                 let body = serde_json::to_value(build_request_body_with_config(
                     &request,
                     true,
@@ -4665,6 +4707,10 @@ mod tests {
                 assert_eq!(body["reasoning_effort"], "max");
                 assert!(body.get("thinking").is_none());
                 assert!(body.get("thinking_budget").is_none());
+                assert_eq!(body.get("tool_stream").is_some(), model.starts_with("glm-"));
+                if model.starts_with("glm-") {
+                    assert!(body.get("parallel_tool_calls").is_none());
+                }
                 assert_eq!(
                     body.get("clear_thinking"),
                     model
@@ -4791,6 +4837,16 @@ mod tests {
             (
                 ProviderType::OpenAi,
                 "https://ai-gateway.vercel.sh/v1",
+                "deepseek/deepseek-v4.1-flash-1214-ultrafast",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://api.qnaigc.com/v1",
+                "moonshotai/kimi-k3.2-flash",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://ai-gateway.vercel.sh/v1",
                 "quiverai/arrow-2.5",
             ),
             (
@@ -4817,6 +4873,16 @@ mod tests {
                 ProviderType::Qwen,
                 "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
                 "auto",
+            ),
+            (
+                ProviderType::Qwen,
+                "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+                "kimi-k3.1-pro",
+            ),
+            (
+                ProviderType::AlibabaModelStudio,
+                "https://work.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "deepseek-v4-pro-0813",
             ),
             (
                 ProviderType::Doubao,
@@ -5256,15 +5322,17 @@ mod tests {
             .unwrap();
             assert_eq!(body["reasoning_effort"], expected);
             assert!(body.get("thinking").is_none());
-            request.model = "deepseek-v4-1-flash-1017".into();
-            let body = serde_json::to_value(build_request_body_with_config(
-                &request,
-                false,
-                Some(&config),
-            ))
-            .unwrap();
-            assert!(body.get("reasoning_effort").is_none());
-            assert!(body.get("thinking").is_none());
+            for model in ["deepseek-v4-1-flash-1017", "deepseek-v4-1-flash-1214"] {
+                request.model = model.into();
+                let body = serde_json::to_value(build_request_body_with_config(
+                    &request,
+                    false,
+                    Some(&config),
+                ))
+                .unwrap();
+                assert!(body.get("reasoning_effort").is_none());
+                assert!(body.get("thinking").is_none());
+            }
         }
     }
 
@@ -9409,6 +9477,24 @@ data: [DONE]
                 assert!(body.get(field).is_none(), "{base}/{id} sent {field}");
             }
         }
+        let international =
+            endpoint_config(ProviderType::SiliconFlow, "https://api.siliconflow.com/v1");
+        request.model = "deepseek-ai/DeepSeek-V4.1-Flash-1214".into();
+        let wire = build_request_body_with_config(&request, true, Some(&international));
+        assert_eq!(wire.enable_thinking, Some(true));
+        assert_eq!(wire.thinking_budget, Some(4096));
+        assert_eq!(wire.reasoning_effort, None);
+        request.model = "deepseek-ai/DeepSeek-V3.1".into();
+        request.tools = Some(vec![ToolDefinition {
+            name: "check".into(),
+            description: "Check work".into(),
+            parameters: serde_json::json!({"type":"object","properties":{}}),
+        }]);
+        let tools = build_request_body_with_config(&request, true, Some(&international));
+        assert_eq!(tools.enable_thinking, Some(false));
+        assert_eq!(tools.thinking_budget, None);
+        assert_eq!(tools.parallel_tool_calls, None);
+        assert!(tools.tools.is_some());
     }
 
     #[test]
@@ -10139,6 +10225,11 @@ data: [DONE]
             ("anthropic/claude-sonnet-5.6", "max_completion_tokens", ""),
             ("meta/muse-ember-1.1", "max_completion_tokens", ""),
             ("google/gemini-helium", "max_completion_tokens", ""),
+            (
+                "meituan/longcat-2.6-flash-preview",
+                "max_completion_tokens",
+                "",
+            ),
         ] {
             let mut chat = request.clone();
             chat.model = model.into();
@@ -10174,6 +10265,11 @@ data: [DONE]
             ("https://tokenhub.tencentmaas.com/plan/v3", "glm-5-3"),
             (ark, "glm-latest"),
             (ark, "minimax-m4"),
+            (
+                "https://api.friendli.ai/serverless/v1",
+                "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            ),
+            (qiniu, "kimi-k3.2-flash"),
         ] {
             assert!(
                 replay_policy(endpoint, model).authorizes_tool_call(false),
@@ -10190,6 +10286,7 @@ data: [DONE]
             (tencent, "hy-mt3-pro"),
             (verda, "unknown-model"),
             (verda, "kimi-k3-1-pro:unlisted"),
+            (qiniu, "moonshotai/kimi-k3.2-flash:unlisted"),
             ("https://inference.verda.com/v1/custom", "kimi-k3-1-pro"),
         ] {
             assert_eq!(

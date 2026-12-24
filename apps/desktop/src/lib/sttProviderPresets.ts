@@ -115,13 +115,22 @@ export function sttModelsForEndpoint(preset: SttProviderPreset, baseUrl?: string
 }
 
 /** A dated deployment can still be served by a user's private gateway. */
-export function retiredDashScopeAsr(config: { apiStyle: string; model?: string; baseUrl?: string | null }): boolean {
-  if (config.apiStyle !== 'dashscope_asr' && config.apiStyle !== 'dashscope_realtime_asr') return false;
+export function retiredSttModel(config: { provider: string; apiStyle: string; model?: string; baseUrl?: string | null }): boolean {
   const id = config.model?.trim();
-  const preset = STT_PROVIDER_PRESETS.find(item => item.apiStyle === config.apiStyle);
-  return Boolean(id && preset?.models.some(model => model.descriptor.lifecycle === 'removed'
-    && (model.id === id || model.descriptor.aliases.includes(id)))
-    && (!config.baseUrl || dashScopeRegion(config.baseUrl)));
+  if (!id) return false;
+  const dashScope = config.apiStyle === 'dashscope_asr' || config.apiStyle === 'dashscope_realtime_asr';
+  if (!dashScope && config.apiStyle !== 'openai_transcription') return false;
+  return STT_PROVIDER_PRESETS.some(preset => {
+    if (preset.apiStyle !== config.apiStyle || (!dashScope && preset.provider !== config.provider)) return false;
+    if (!preset.models.some(model => model.descriptor.lifecycle === 'removed'
+      && (model.id === id || model.descriptor.aliases.includes(id)))) return false;
+    if (dashScope) return !config.baseUrl || Boolean(dashScopeRegion(config.baseUrl));
+    if (!config.baseUrl || !preset.baseUrl) return false;
+    try {
+      const endpoint = new URL(config.baseUrl).href.replace(/\/+$/, '');
+      return endpoint === preset.baseUrl || endpoint === preset.baseUrl + '/audio/transcriptions';
+    } catch { return false; }
+  });
 }
 
 export function sttHasNativeDiarization(config: {
@@ -176,7 +185,7 @@ export function sttRuntimeCapabilities(config: {
   sherpaModelFamily?: string | null;
 } | null | undefined): SttRuntimeCapabilities {
   const preset = findSttProviderPreset(config);
-  if (!preset || !config || retiredDashScopeAsr(config)) return FINAL_ONLY_STT_CAPABILITIES;
+  if (!preset || !config || retiredSttModel(config)) return FINAL_ONLY_STT_CAPABILITIES;
   const modelId = config.model?.trim() ?? '';
   if (
     preset.transcription.transcriptDelivery === 'interimAndFinal'

@@ -256,7 +256,10 @@ impl BrowserActCommitTracker {
         use nexa_core::observed_interaction::{ObservedEvidence, RequestedCondition};
         self.0.completed(
             ObservedEvidence::from_changed(changed),
-            if matches!(action, "set_checked" | "select" | "upload_files") {
+            if matches!(
+                action,
+                "set_checked" | "select" | "upload_files" | "highlight"
+            ) {
                 RequestedCondition::Matched
             } else {
                 RequestedCondition::NotRequested
@@ -269,7 +272,10 @@ impl BrowserActCommitTracker {
         action: &str,
     ) -> nexa_core::observed_interaction::InteractionReceipt {
         let mut receipt = self.0.failure();
-        if matches!(action, "set_checked" | "select" | "upload_files") {
+        if matches!(
+            action,
+            "set_checked" | "select" | "upload_files" | "highlight"
+        ) {
             receipt.condition = nexa_core::observed_interaction::RequestedCondition::Pending;
         }
         receipt
@@ -299,6 +305,7 @@ struct StoredObservation {
     url: String,
     dom_fingerprint: String,
     screenshot_hash: String,
+    screenshot_size: (u32, u32),
     interaction_fingerprint: String,
     coordinate_fingerprint: Option<String>,
     user_epoch: u64,
@@ -605,6 +612,35 @@ pub(crate) fn clear_finished_pointer(
 }
 
 impl BrowserState {
+    pub(crate) fn dismiss_guides(&self, conversation_id: Option<&str>) {
+        let Ok(runtime) = self.inner.lock() else {
+            return;
+        };
+        let targets = runtime
+            .sessions
+            .values()
+            .filter(|session| session.conversation_id.as_deref() == conversation_id)
+            .filter_map(|session| {
+                session
+                    .active_tab_id
+                    .as_ref()
+                    .and_then(|id| session.tabs.get(id))
+            })
+            .filter_map(|tab| {
+                tab.pointer
+                    .as_ref()
+                    .map(|p| (tab.webview.clone(), p.operation_id.clone()))
+            })
+            .collect::<Vec<_>>();
+        drop(runtime);
+        for (webview, id) in targets {
+            let _ = webview.eval(format!(
+                "window.__NEXA_BROWSER_RUNTIME__?.dismissHighlight({})",
+                serde_json::json!(id)
+            ));
+        }
+    }
+
     pub fn refresh_pointer_appearance(&self) {
         let webviews = self
             .inner
@@ -2680,6 +2716,7 @@ impl BrowserState {
                 url: snapshot.url.clone(),
                 dom_fingerprint: snapshot.dom_fingerprint.clone(),
                 screenshot_hash: screenshot.content_hash.clone(),
+                screenshot_size: (screenshot.width, screenshot.height),
                 interaction_fingerprint: snapshot.interaction_fingerprint.clone(),
                 coordinate_fingerprint,
                 user_epoch: snapshot.user_epoch,
@@ -2807,7 +2844,9 @@ impl BrowserState {
         let end_ref = request.end_ref.map(str::to_owned);
         let delivery = request.delivery;
         let commit_tracker = request.commit_tracker.clone();
-        let (observation, mut expected, mut expected_end) = self
+        let (point, end_point, units) =
+            (request.point, request.end_point, request.coordinate_space);
+        let (observation, mut expected, mut expected_end, point, end_point) = self
             .on_ui_commit(move |state| {
                 let current_url = state
                     .webview(&session_id, &tab_id)?
@@ -2854,6 +2893,13 @@ impl BrowserState {
                 if current_url != observation.url {
                     return Err("stale observation: page navigated".to_string());
                 }
+                // Transform both endpoints against one immutable capture, before
+                // consuming its token. Never consult the current monitor DPI.
+                let project = |point| {
+                    units.project(point, &observation.viewport, observation.screenshot_size)
+                };
+                let point = point.map(project).transpose()?;
+                let end_point = end_point.map(project).transpose()?;
                 let expected = target_ref.as_deref().and_then(|target_ref| {
                     observation
                         .elements
@@ -2898,7 +2944,7 @@ impl BrowserState {
                 observation.elements = Arc::default();
                 let observation = observation.clone();
                 commit_tracker.mark_observation_consumed();
-                Ok((observation, expected, expected_end))
+                Ok((observation, expected, expected_end, point, end_point))
             })
             .await?;
         // Resolve screenshot pixels against the claimed observation before any
@@ -2911,21 +2957,16 @@ impl BrowserState {
             x: observation.viewport["width"].as_f64().unwrap_or(0.0) / 2.0,
             y: observation.viewport["height"].as_f64().unwrap_or(0.0) / 2.0,
         });
-        let point = request.point.or(default_scroll_point);
-        let coordinate_only =
-            point.is_some() && (request.action != "drag" || request.end_point.is_some());
+        let point = point.or(default_scroll_point);
+        let coordinate_only = point.is_some() && (request.action != "drag" || end_point.is_some());
         if !coordinate_only && observation.viewport["elementRefInputAvailable"] == false {
             return Err("stale observation: controls changed during screenshot capture; use a stable screenshot point or observe again".into());
         }
-        if (point.is_some() || request.end_point.is_some())
-            && observation.coordinate_fingerprint.is_none()
+        if (point.is_some() || end_point.is_some()) && observation.coordinate_fingerprint.is_none()
         {
             return Err("stale observation: screenshot coordinate geometry changed during capture; use targetRef or observe again".into());
         }
-        for (coordinates, target) in [
-            (point, &mut expected),
-            (request.end_point, &mut expected_end),
-        ] {
+        for (coordinates, target) in [(point, &mut expected), (end_point, &mut expected_end)] {
             if let Some(coordinates) = coordinates {
                 let input = serde_json::json!({
                     "action": request.action,
@@ -2989,17 +3030,29 @@ impl BrowserState {
                 navigation_approval = Some((target, is_form_submitter || implicit_form_submit));
             }
         }
+        if request.guide_label.is_some()
+            && (request.action != "highlight"
+                || expected
+                    .as_ref()
+                    .and_then(|element| element.input_type.as_deref())
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("password")))
+        {
+            return Err("Guide labels require a visible, non-password highlight target.".into());
+        }
         let action_input = serde_json::to_string(&serde_json::json!({
             "action": request.action,
             "presentationId": progress.operation_id(),
             "showCursor": !request.system_pointer(),
             "systemPointer": request.system_pointer(),
+            "fastFeedback": request.mode.is_fast(),
+            "highlightStyle": request.highlight_style,
+            "guideLabel": request.guide_label.map(|label| label.as_str()),
             "pointerAppearance": nexa_core::agent_pointer::browser_appearance(),
             "callId": request.call_id,
             "targetRef": expected.as_ref().map(|element| &element.element_ref),
             "endRef": expected_end.as_ref().map(|element| &element.element_ref),
             "point": point,
-            "endPoint": request.end_point,
+            "endPoint": end_point,
             "text": request.text,
             "value": request.value,
             "values": request.values,
@@ -3056,6 +3109,43 @@ impl BrowserState {
             request.call_id,
             observation.lease_generation,
         )?;
+        if request.action == "highlight" {
+            if !presentation_arrived || request.delivery != BrowserInputDelivery::Webview {
+                return Err(
+                    "Could not display the guide in the selected tab. No input sent.".into(),
+                );
+            }
+            let confirmation = self.dispatch_agent_action(
+                request.session_id,
+                request.tab_id,
+                request.observation_id,
+                request.call_id,
+                &format!("window.__NEXA_BROWSER_RUNTIME__.confirmHighlight({action_input})"),
+            )?;
+            if confirmation.resolve().await? != serde_json::Value::Bool(true) {
+                return Err("Could not confirm the guide. No input sent.".into());
+            }
+            let fresh = self
+                .observe_with_options(
+                    request.session_id,
+                    request.tab_id,
+                    request.call_id,
+                    &observation.options,
+                )
+                .await?;
+            progress.update(
+                BrowserOperationPhase::ConditionMatched,
+                serde_json::json!({
+                    "observationId": fresh.observation_id, "inputSent": false,
+                }),
+            );
+            return Ok(BrowserActOutcome {
+                pointer_delivery: Some("overlay"),
+                observation: fresh,
+                effect_observed: false,
+                interaction: request.commit_tracker.completed(false, request.action),
+            });
+        }
         #[cfg(windows)]
         if matches!(request.action, "move" | "hover") {
             let prepare_expression = format!(
@@ -3172,6 +3262,7 @@ impl BrowserState {
                     request.tab_id,
                     request.call_id,
                     &verification_baseline,
+                    request.mode,
                 )
                 .await?;
             let fresh_observation = self
@@ -3276,6 +3367,7 @@ impl BrowserState {
                     request.tab_id,
                     request.call_id,
                     &verification_baseline,
+                    request.mode,
                 )
                 .await?;
             let fresh_observation = self
@@ -3364,6 +3456,7 @@ impl BrowserState {
                 request.tab_id,
                 request.call_id,
                 &observation.verification_baseline(),
+                request.mode,
             )
             .await?;
         let fresh_observation = self
@@ -3836,11 +3929,24 @@ impl BrowserState {
         tab_id: &str,
         call_id: &str,
         before: &ActionVerificationBaseline,
+        mode: nexa_core::app_settings::ComputerUseMode,
     ) -> Result<bool, String> {
         const SETTLE_LIMIT: Duration = Duration::from_millis(1_500);
-        const CHANGE_QUIET_WINDOW: Duration = Duration::from_millis(150);
-        const UNCHANGED_OBSERVATION_WINDOW: Duration = Duration::from_millis(400);
-        const POLL_INTERVAL: Duration = Duration::from_millis(50);
+        // Fast shortens the quiet window, never the lease, target validation
+        // or the final atomic screenshot and form readback.
+        let (quiet, unchanged, interval) = if mode.is_fast() {
+            (
+                Duration::from_millis(68),
+                Duration::from_millis(204),
+                Duration::from_millis(34),
+            )
+        } else {
+            (
+                Duration::from_millis(150),
+                Duration::from_millis(400),
+                Duration::from_millis(50),
+            )
+        };
 
         let started = Instant::now();
         let deadline = started + SETTLE_LIMIT;
@@ -3848,7 +3954,7 @@ impl BrowserState {
         let mut last_signature: Option<(String, String, u64)> = None;
         let mut stable_since = started;
         let observe_expression = format!(
-            "window.__NEXA_BROWSER_RUNTIME__?.observe({}, false)",
+            "window.__NEXA_BROWSER_RUNTIME__?.probeAction({})",
             serde_json::to_string(&before.observation_options).map_err(|error| error.to_string())?
         );
         loop {
@@ -3874,9 +3980,9 @@ impl BrowserState {
                 eval_json(&webview, &observe_expression)
                     .await
                     .and_then(|value| {
-                        serde_json::from_value::<BrowserPageSnapshot>(value).map_err(|error| {
-                            format!("Could not decode browser settle state: {error}")
-                        })
+                        serde_json::from_value::<ActionVerificationBaseline>(value).map_err(
+                            |error| format!("Could not decode browser settle state: {error}"),
+                        )
                     })
             {
                 let signature = (
@@ -3885,7 +3991,7 @@ impl BrowserState {
                     snapshot.user_epoch,
                 );
                 if last_signature.as_ref() != Some(&signature) {
-                    stable_since = now;
+                    stable_since = Instant::now();
                     last_signature = Some(signature);
                 }
                 effect_observed |= action_snapshot_changed(
@@ -3896,16 +4002,20 @@ impl BrowserState {
                     &snapshot.dom_fingerprint,
                     snapshot.user_epoch,
                 );
-                if (effect_observed && stable_since.elapsed() >= CHANGE_QUIET_WINDOW)
-                    || (!effect_observed && started.elapsed() >= UNCHANGED_OBSERVATION_WINDOW)
+                if (effect_observed && stable_since.elapsed() >= quiet)
+                    || (!effect_observed && started.elapsed() >= unchanged)
                 {
                     return Ok(effect_observed);
                 }
+            } else {
+                // Loss of the page bridge during navigation is not stability.
+                last_signature = None;
             }
-            if now >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Ok(effect_observed);
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            tokio::time::sleep(interval.min(remaining)).await;
         }
     }
 
@@ -3947,7 +4057,7 @@ impl BrowserState {
     }
 
     pub fn action_risk(&self, args: &serde_json::Value) -> BrowserActionRisk {
-        if args.get("downloadTo").is_some() {
+        if args.get("downloadTo").is_some() || args.get("guideLabel").is_some() {
             return BrowserActionRisk::Consequential;
         }
         if args
@@ -5108,6 +5218,58 @@ pub struct BrowserViewportPoint {
     pub y: f64,
 }
 
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserCoordinateSpace {
+    #[default]
+    ViewportCssPixels,
+    CapturedImagePixels,
+    #[serde(rename = "normalized_0_1")]
+    Unit,
+    #[serde(rename = "normalized_0_1000")]
+    Thousand,
+}
+
+impl BrowserCoordinateSpace {
+    pub(super) fn project(
+        self,
+        point: BrowserViewportPoint,
+        viewport: &serde_json::Value,
+        size: (u32, u32),
+    ) -> Result<BrowserViewportPoint, String> {
+        let scale = viewport["visualScale"].as_f64().unwrap_or(1.);
+        let axis = |value: f64, pixels: u32, extent: &str, offset: &str| {
+            let css = viewport[extent].as_f64().unwrap_or_default();
+            let origin = viewport[offset].as_f64().unwrap_or_default();
+            if !value.is_finite() || value < 0. || css <= 0. || scale <= 0. || pixels == 0 {
+                return Err("Invalid observed browser coordinates or image dimensions");
+            }
+            let ratio = match self {
+                Self::ViewportCssPixels if value < css => return Ok(value),
+                Self::CapturedImagePixels if value < f64::from(pixels) => value / f64::from(pixels),
+                Self::Unit if value <= 1. => value,
+                Self::Thousand if value <= 1000. => value / 1000.,
+                _ => return Err("Browser point is outside the selected coordinate space"),
+            };
+            // A normalized endpoint of one refers to the last visible sample.
+            let fraction = if ratio == 1. {
+                1. - 1. / f64::from(pixels)
+            } else {
+                ratio
+            };
+            let projected = origin + fraction * css / scale;
+            (0.0..css)
+                .contains(&projected)
+                .then_some(projected)
+                .ok_or("Browser image point is outside the observed viewport")
+        };
+        Ok(BrowserViewportPoint {
+            x: axis(point.x, size.0, "width", "visualOffsetX")?,
+            y: axis(point.y, size.1, "height", "visualOffsetY")?,
+        })
+    }
+}
+
 pub(super) const FOREGROUND_REQUIRED: &str = "Browser control paused. Restore the Nexa window and return to it before observing the tab again.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
@@ -5121,6 +5283,10 @@ pub enum BrowserInputDelivery {
 }
 
 pub struct BrowserActRequest<'a> {
+    pub mode: nexa_core::app_settings::ComputerUseMode,
+    pub highlight_style: Option<&'a str>,
+    pub guide_label: Option<&'a nexa_core::tools::computer_use_tool::GuideLabel>,
+    pub coordinate_space: BrowserCoordinateSpace,
     pub turn_id: Option<&'a str>,
     pub delivery: BrowserInputDelivery,
     pub call_id: &'a str,

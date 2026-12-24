@@ -20,6 +20,7 @@ import { duplexModels, duplexProviders, isLiveProtocol, readDuplexPreference, se
 import { ConnectionModelPicker } from '../models/ConnectionModelPicker';
 import type { TurnModelSelection } from '../models/modelChoices';
 import { LiveVideoSourcePicker } from './LiveVideoSourcePicker';
+import { LiveTextInput } from './LiveTextInput';
 
 const field = 'w-full rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary outline-none focus:ring-2 focus:ring-accent/50 disabled:opacity-50';
 const button = 'inline-flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:pointer-events-none';
@@ -116,6 +117,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const [source, setSource] = useState<LiveVideoSource>('none');
   const [purpose, setPurpose] = useState(saved.purpose || '');
   const [interval, setInterval] = useState(saved.interval || 2);
+  const [screenInterval, setScreenInterval] = useState<number>();
   const [boundChat, setBoundChat] = useState('');
   const [chatChoices, setChatChoices] = useState<{ id:string; title:string }[]>([]);
   const [summary, setSummary] = useState('');
@@ -170,6 +172,18 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   }, [canBind, transport, background, live.setError]);
   const captureAudio = audioAvailable && (!!skill || microphone || voiceService || !!voiceChat);
   const videoSource = audioOnly || (phone && skill && !protocol) ? 'none' : source;
+  const fastScreen = !skill && selected?.computerUseMode === 'fast' && videoSource !== 'none' && videoSource !== 'camera';
+  const sampleSeconds = fastScreen ? screenInterval ?? 1 : interval;
+  // A previously visited meeting workspace stays mounted. Opening the screen
+  // entry should show the observer without replacing any active recording.
+  useEffect(() => {
+    if (initialObservation && !background && !live.active) setSkill(undefined);
+  }, [initialObservation, background]);
+  useEffect(() => {
+    const refresh = () => setLoadRevision(value => value + 1);
+    window.addEventListener('nexa:computer-use-changed', refresh);
+    return () => window.removeEventListener('nexa:computer-use-changed', refresh);
+  }, []);
   const wasActive = useRef(false);
   const needsSpeech = !!skill && !background && !live.active && !meeting;
   useEffect(() => {
@@ -414,6 +428,8 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
       {live.capture && live.snapshot?.mode === 'incremental' && !live.error && (live.capture.disconnected || live.capture.bufferedMs >= 1500) && <p role="status">{t('live.phoneQueue')} · {stamp(live.capture.bufferedMs)}</p>}
       {!!live.capture?.droppedMs && <p role="alert" className="text-danger">{t('live.audioCaptionGaps')} · {stamp(live.capture.droppedMs)}</p>}
     </aside>}
+    <LiveTextInput key={live.snapshot?.id} active={live.active && !meeting && live.snapshot?.textInput === true}
+      enabled={live.acceptsText} submit={live.submitText}/>
     {live.active && live.playbackOverrun && <p role="status" className="rounded-lg border border-border bg-surface-1 p-3 text-sm text-text-secondary">{t('live.playbackOverrun')}</p>}
     {live.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger/5 p-3 text-sm text-danger"><span>{live.error}</span>{!live.active && <button className={button} onClick={() => { live.setError(''); setLoadRevision(value => value + 1); }}>{t('common.retry')}</button>}</div>}
     {!skill && !live.active && !loading && !connections.length && <p role="status" className="rounded-xl border border-border bg-surface-1 p-4 text-sm text-text-secondary">{t('live.noConnections')}</p>}
@@ -456,7 +472,11 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
             <LiveVideoSourcePicker disabled={audioOnly} nativeScreenCapture={transport.nativeScreenCapture} value={videoSource} onChange={setSource}/>
           </div>}
           {!translating && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.purpose')}</span><textarea className={`${field} resize-y`} rows={3} maxLength={4000} value={purpose} placeholder={t('live.purposeHint')} onChange={event => setPurpose(event.target.value)} /></label>}
-          {(!skill || videoSource !== 'none') && <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={interval} onChange={event => setInterval(Math.min(30, Math.max(1, Number(event.target.value) || 1)))} /></label>}
+          {(!skill || videoSource !== 'none') && <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={sampleSeconds} onChange={event => {
+            const value = Math.min(30, Math.max(1, Number(event.target.value) || 1));
+            if (fastScreen) setScreenInterval(value); else setInterval(value);
+          }} /></label>}
+          {fastScreen && <p className="text-xs leading-5 text-warning" role="status">{t('settings.computerUseCost')}</p>}
         </fieldset>
         </details>
         </div>
@@ -479,7 +499,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
                 ...(voiceChat ? { conversationId:voiceChat, voiceConversation:true, chatTools:true } : {}),
                 ...(skill ? {meeting:{skill,language}} : {}),
                 ...(skill && !protocol && speech ? {asr:speech.selection} : {}),
-                microphone:captureAudio, images:videoSource !== 'none', purpose:translating ? '' : purpose, intervalSeconds:interval,
+                microphone:captureAudio, images:videoSource !== 'none', purpose:translating ? '' : purpose, intervalSeconds:sampleSeconds,
               }, videoSource, Boolean(voiceChat && clientHandlesTasks), !!skill && keepAudio);
               setKeepAudio(false);
             }}><Radio size={17}/>{t(skill ? 'live.startMeeting' : 'live.start')}</button>}

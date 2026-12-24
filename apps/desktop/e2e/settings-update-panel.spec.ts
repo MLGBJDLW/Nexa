@@ -129,6 +129,7 @@ test.beforeEach(async ({ page }) => {
           ], defaultProfileId: "powershell", warnings: [] };
         case "get_app_config_cmd":
           return {
+            computerUseMode: localStorage.getItem('test.computerUseMode') ?? undefined,
             companion: petSettings,
             defaultSearchLimit: 20,
             minSearchSimilarity: 0.2,
@@ -152,6 +153,10 @@ test.beforeEach(async ({ page }) => {
             }
           }
           return petSettings;
+        case "save_computer_use_mode_cmd":
+          if (Object.keys(_args).join() !== 'mode') throw new Error('Unrelated settings in speed update');
+          localStorage.setItem('test.computerUseMode', String(_args.mode));
+          return null;
         case "save_app_config_cmd":
           (window as unknown as { __savedAppConfig?: unknown }).__savedAppConfig = _args.config;
           return null;
@@ -315,6 +320,48 @@ test("close-to-tray is visible in appearance and saves immediately", async ({ pa
   ).__savedAppConfig?.windowCloseBehavior)).toBe("minimize_to_tray");
 });
 
+test('Computer Use is opt-in, preserves approvals and links to the real tools on narrow screens', async ({ page }, info) => {
+  await page.addInitScript(() => localStorage.setItem('e2e-synced-connections', JSON.stringify([
+    {id:'settings-agent',name:'Settings fixture',provider:'open_ai',model:'gpt-4o',apiKey:'',baseUrl:null,isDefault:true},
+  ])));
+  await page.goto('/settings?tab=computer_use&surface=computer-use');
+  const modes = page.getByTestId('computer-use-modes');
+  await expect(modes.getByRole('radio', {name:'Standard'})).toBeChecked();
+  await expect(modes).toContainText('tokens');
+  await modes.getByText('Fast', {exact:true}).click();
+  await expect(modes.getByRole('radio', {name:'Fast'})).toBeChecked();
+  await expect(page.getByRole('link', {name:/Tool Approval/})).toContainText('Allow all');
+  expect(await page.evaluate(() => (window as any).__savedAppConfig)).toBeUndefined();
+  await page.screenshot({path:info.outputPath('computer-use-settings.png')});
+  await page.setViewportSize({width:390,height:820});
+  await page.reload();
+  await expect(modes.getByRole('radio', {name:'Fast'})).toBeChecked();
+  const links = page.getByRole('navigation', {name: 'Computer Use'});
+  const heading = page.getByRole('heading', { name: 'Computer Use' });
+  await expect(heading).toBeInViewport();
+  await expect.poll(async () => {
+    const navigation = await page.getByRole('combobox', { name:'Settings', exact:true }).boundingBox();
+    return !!navigation && (await heading.boundingBox())!.y >= navigation.y + navigation.height;
+  }).toBe(true);
+  await expect(links.getByRole('link', {name:'Browser Workspace'})).toHaveAttribute('href', '/chat');
+  await expect(links.getByRole('link', {name:'Live observation'})).toHaveAttribute('href', '/live');
+  await expect(links.getByRole('link', {name:'Desktop Pets'})).toHaveAttribute('href','/settings?tab=appearance&surface=companion');
+  await expect(links.getByRole('link', {name:'Speech to Text'})).toHaveAttribute('href','/settings?tab=providers&surface=speech-to-text');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({path:info.outputPath('computer-use-settings-narrow.png')});
+  await modes.getByText('Standard', {exact:true}).click();
+  await expect(modes.getByRole('radio', {name:'Standard'})).toBeChecked();
+  await page.getByRole('link', {name:/Tool Approval/}).click();
+  await expect(page.getByTestId('permissions-preferences-trigger')).toHaveAttribute('aria-expanded', 'true');
+  await page.goBack();
+  await links.getByRole('link', {name:'Speech to Text'}).click();
+  await expect(page.getByTestId('speech-to-text-settings-panel')).toBeInViewport();
+  await page.goBack();
+  await page.getByRole('link',{name:'Open Computer Use'}).click();
+  await expect(page).toHaveURL(/\/chat$/);
+  await expect(page.getByTestId('computer-use-panel').getByRole('textbox')).toBeVisible();
+});
+
 test("desktop pet settings are visible and persist locally", async ({ page }) => {
   await page.goto("/settings?tab=appearance&surface=companion");
   const card = page.getByTestId("companion-settings-card");
@@ -438,8 +485,10 @@ test('built-in skills can be disabled, restored, and retain their state after re
 });
 
 test('paired connection changes refresh desktop settings without a reload', async ({ page }) => {
-  await page.goto('/settings');
-  await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
+  await page.goto('/settings?tab=computer_use');
+  await page.getByRole('link', { name: 'Open Computer Use' }).click();
+  await page.getByRole('button', { name: 'Configure Provider' }).click();
+  await expect(page.getByRole('tab', { name: 'AI Providers', exact: true })).toHaveAttribute('aria-selected','true');
   await page.evaluate(() => {
     localStorage.setItem('e2e-synced-connections', JSON.stringify([{id:'synced-phone',name:'Phone connection',provider:'deep_seek',model:'deepseek-chat',apiKey:'',baseUrl:null,isDefault:true}]));
     (window as unknown as { __emitConnectionChange: () => void }).__emitConnectionChange();
@@ -453,6 +502,11 @@ test('paired connection changes refresh desktop settings without a reload', asyn
   });
   await expect(page.getByText('Updated phone connection', { exact: true })).toBeVisible();
   await expect(page.getByText('Phone connection', { exact: true })).toHaveCount(0);
+  // The URL still names Providers after a manual tab change. Following a
+  // fresh setup link must bring back the provider list and open voice setup.
+  await page.getByRole('tab', { name: 'Computer Use', exact: true }).click();
+  await page.getByRole('link', { name: 'Duplex voice models' }).click();
+  await expect(page.getByTestId('duplex-model-setup')).toBeInViewport();
 });
 
 test("settings agent behavior controls use the selected locale", async ({ page }) => {

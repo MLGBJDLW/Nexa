@@ -2,6 +2,137 @@
 
 [Documentation](../README.md) / [Computer Use](COMPUTER_USE.md)
 
+## Fast mode design review, December 24, 2026
+
+[OpenAI describes Skydive](https://openai.com/index/meet-skydive/) as a
+continuous audiovisual inference system. Nexa can stream frames to a compatible
+voice endpoint, sample images for a vision model, or use ordinary tool calls
+with post-action evidence. A chat endpoint's latency and context window still
+govern its speed. The following implementation choices also apply to Standard.
+
+| Question | Implementations reviewed | Nexa decision |
+| --- | --- | --- |
+| When should a screen reach the model? | [Freefall](https://github.com/walidboulanouar/freefall/blob/88520b21c6afdb85ad616d3486ca6cf988a40eeb/app/Sources/FreefallClient/FrameGate.swift#L4-L57) explains why sparse samples can miss text. [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive/blob/71742efba690059208d39fcbf070f58c3f7e0af2/src/skydive_agent/agent/runtime.py#L707-L740) compares encoded frames. [Valen](https://github.com/Valen-Team/open-skydive/blob/52e78fef45a4aafe35f137cf60fb84a0a8ff514a/desktop/visual-stream.mjs#L111-L172) checks capture generation and freshness. | Start immediately after readiness. Compare encoded screen bytes, recheck connection ownership after each asynchronous read, periodically refresh a static screen and let the newest frame replace queued work. Keep window and tab input tokens separate from Live. [Sender](../../apps/desktop/src/features/live/captureVideoFrame.ts) · [Host](../../crates/core/src/live_analysis/mod.rs) |
+| How much context should survive? | [Hermes](https://github.com/NousResearch/hermes-agent/blob/a223631c1d15aa3224aebdb64eb627aaaf1b00c9/tools/computer_use/tool.py#L1497-L1546) addresses repeated screens and auxiliary vision. [Browser Use](https://github.com/browser-use/browser-use/blob/68dd14f0b5203a086dac0f50acee6b3322e4bd7f/browser_use/agent/loop.py#L88-L96) considers the effect of historical image removal on caching. [Codex](https://github.com/openai/codex/blob/c958862a7e88a64c8d3e5854a85a870d8fde3d0f/codex-rs/core/src/tools/handlers/view_image.rs#L196-L214) resolves image detail against model support. | Keep the newest complete observation. Retire old model-only screens and their text interpretations by assistant round. Preserve file evidence, user uploads and multi-image groups. Live gets whole controls within its smaller response envelope. [Tool dispatch](../../crates/core/src/agent/tool_dispatch.rs) |
+| Which control should receive input? | [UI-TARS](https://github.com/bytedance/UI-TARS-desktop/blob/3ac2cb8d946d78d5ff92ad17b318eaafa18c178c/multimodal/agent-tars/core/src/environments/local/browser/browser-control-strategies/browser-hybrid-strategy.ts) combines DOM and visual targeting. [Agent S](https://github.com/simular-ai/Agent-S/blob/ddf7faad737160c3656a11ce447aae2040a99087/gui_agents/s3/agents/grounding.py#L229-L255) separates coordinate grounding. [UFO](https://github.com/microsoft/UFO/blob/eae3c0a8d168c47cb10df0652e293e092eda1078/ufo/automator/ui_control/control_filter.py) filters accessibility candidates. | Prefer a current ref. Map explicit image or normalized browser points at the host using the captured viewport. Recheck hit target, identity and user ownership. A visible guide cannot activate a control. [Tab runtime](../../apps/desktop/src-tauri/src/browser/interaction_runtime.js) · [Windows control](../../crates/core/src/tools/computer_use_tool/windows.rs) |
+| What happens when a user interrupts? | [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive/blob/71742efba690059208d39fcbf070f58c3f7e0af2/src/skydive_agent/agent/runtime.py#L557-L594) handles interruptions. [Freefall for Windows](https://github.com/helihui/freefall-win/blob/40b9f8e084f84ab498eb65a51ba672bb65593c8a/freefall_win/ui/overlay.py) separates guidance from execution. [Haarness](https://github.com/haarness/haarness/blob/49f3e51fa99362917720e97fa49430f33dac115f/crates/haarness-computer/src/tools.rs#L1344-L1388) ties observations to an active lease. | Serialize direct voice controls. Interrupt the pending call on a speech interruption. Keep an uncertain effect pending until the original target is checked. Show recent gesture icons without typed content. [Voice loop](../../crates/core/src/live_analysis/native.rs) · [Stop panel](../../apps/desktop/src-tauri/src/desktop_control_status.rs) |
+
+Retry and Resume have separate identities. [Pi](https://github.com/earendil-works/pi/blob/a6f957f279b5ae6285b0e72070719d962ba17c20/packages/agent/src/agent-loop.ts#L208-L221)
+rechecks steering after long preparation. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/packages/core/agent-loop/src/inbox.ts#L159-L180)
+tracks consumed inputs. [Zed](https://github.com/zed-industries/zed/blob/61d40031a8a0ff4e5ed3cdecdcdc406c4a4336c5/crates/acp_thread/src/acp_thread.rs#L8499)
+handles ACP rewinds and [Hermes](https://github.com/NousResearch/hermes-agent/blob/a223631c1d15aa3224aebdb64eb627aaaf1b00c9/gateway/session_retry_admission.py)
+separates retry admission. Nexa checks the replacement range and commits the
+new turn in one transaction. A phone retry identifies the source run so that
+a lost acknowledgement cannot repeat the replacement.
+
+### Interaction and model requirements
+
+[Skydive's user guide](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)
+describes typing mid-task, a movable bar, voice, visual annotations, custom
+instructions and stopping. These are useful interaction tests. Its continuous
+model, service latency and billing are specific to that service.
+
+| Interaction | Implementation evidence | Nexa behavior and boundary |
+| --- | --- | --- |
+| A small control stays on screen | [MiniSkydive's adaptive bar](https://github.com/MiG-NJU/MiniSkydive/blob/71742efba690059208d39fcbf070f58c3f7e0af2/app/Sources/MiniSkydiveApp/FloatingCompanionView.swift#L71-L126) measures its changing height. [Freefall's overlay](https://github.com/walidboulanouar/freefall/blob/88520b21c6afdb85ad616d3486ca6cf988a40eeb/app/Sources/FreefallClient/UI/Overlay.swift#L54-L118) separates the character, message and controls. | A one-line editor opens below the top edge. The selected desktop pet can reflect task state. Replies, approvals and controls expand as needed. The chat owns the credentials and capture. Private display updates use a channel bound to the local webview. [Bar](../../apps/desktop/src/features/computerUse/ComputerUsePanel.tsx) · [Window](../../apps/desktop/src-tauri/src/desktop_control_status/panel.rs) |
+| Speech or typing with a chat model | [Freefall's ordinary and Live routes](https://github.com/walidboulanouar/freefall/blob/88520b21c6afdb85ad616d3486ca6cf988a40eeb/README.md) and [Codex's realtime loop](https://github.com/openai/codex/blob/main/codex-rs/core/src/realtime_conversation.rs) separate audio, text and tool work. | Dictation supplies one final transcript. The user can review it or enable sending after speech and a pause. Partial hypotheses cannot issue commands. A supported Live session accepts text while muted. Ordinary models act after receiving the request. Acting before the utterance ends depends on the live provider. [Recorder](../../apps/desktop/src/features/computerUse/usePanelDictation.ts) · [Controller](../../apps/desktop/src/features/computerUse/ComputerUseController.tsx) |
+| A small text model selects a visible control | [Playwright MCP snapshots](https://github.com/microsoft/playwright.dev/blob/main/mcp/snapshots.mdx) and [BrowserGym's action space](https://github.com/ServiceNow/BrowserGym/blob/main/docs/src/core/action_space.rst) describe acting by short element references. | Fast can offer a short ID after one successful tab, window or phone observation. A sealed single call expands before approval. Raw provider replay keeps the original sample. No lookup by label, stale ID, alternate app or free-form answer is available. [Binding](../../crates/core/src/agent/observed_controls.rs) · [Agent test](../../crates/core/src/agent/tests/observed_control.rs) |
+| Abort a launch before the first reply | [MiniSkydive's interruption handling](https://github.com/MiG-NJU/MiniSkydive/blob/71742efba690059208d39fcbf070f58c3f7e0af2/src/skydive_agent/agent/runtime.py#L557-L594) and [Freefall's stop controls](https://github.com/walidboulanouar/freefall/security) make cancellation available during work. | The bar can abort creation before sending. After sending it targets the exact launch key, then the confirmed run if the first lookup missed. Another chat's active desktop session retains a separate Stop. [Launch](../../apps/desktop/src/lib/useAgentStream.ts) · [UI tests](../../apps/desktop/e2e/chat-steering.spec.ts) |
+
+### Non-duplex calibration
+
+The reference implementations vary in how they read the screen.
+[Freefall](https://github.com/walidboulanouar/freefall) resolves controls
+through accessibility before visual grounding. [Microsoft UFO](https://github.com/microsoft/UFO/blob/main/documents/docs/ufo2/core_features/control_detection/overview.md)
+supports UI Automation, visual detection and a combination.
+[UI-TARS](https://github.com/bytedance/UI-TARS/blob/main/codes/ui_tars/prompt.py)
+and [MiniSkydive's control plugin](https://github.com/MiG-NJU/MiniSkydive/blob/main/plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md)
+can work from screenshots. [Valen](https://github.com/Valen-Team/open-skydive/blob/main/docs/benchmark.md)
+compares an OCR plus text-model route with a model that accepts pixels.
+Nexa preserves the native image route and skips automatic secondary image
+processing for eligible, named controls on a text-only route. When a visual
+question needs the rest of the image, the user's image policy still applies.
+[Vision routing](../../crates/core/src/vision_router/classifier.rs) · [Tool results](../../crates/core/src/agent/tool_dispatch.rs)
+
+Screen understanding, speech and interruption are separate capabilities. The
+following source checks help distinguish what can be implemented in the host
+from what depends on a particular trained model or transport.
+
+| Implementation | Behavior checked in source | Consequence for Nexa |
+| --- | --- | --- |
+| [OpenSky](https://github.com/saadkamal/opensky/blob/20b21ac1b82d2a05b92a70ff3d1d26b76f81ac3a/app/gemini.js#L383-L405) | A [matching OCR label](https://github.com/saadkamal/opensky/blob/20b21ac1b82d2a05b92a70ff3d1d26b76f81ac3a/app/gemini.js#L555-L568) can refine a pointer or highlight. [Chat models](https://github.com/saadkamal/opensky/blob/20b21ac1b82d2a05b92a70ff3d1d26b76f81ac3a/app/chat-completions.js#L158-L177) can receive images directly. | Keep OCR optional. An OCR label cannot confer input authority. |
+| [DeskDive](https://github.com/lymvista/DeskDive/blob/0baa3fe55e14b1707b11973ef3cca96ea41c6b5a/src/models/routing.rs#L724-L756) and [DiveMakeup](https://github.com/web-casa/divemakeup/blob/4241d9255f8bfbc97f3abdc9b57f09b711dd5395/internal/engine/classic/providers.go#L688-L725) | Transcription, planning and targeting can take different routes. The Classic provider handles image-capable and text-only calls separately. | Dictation can feed an ordinary chat. The host retains approvals and limits the images sent to each route. |
+| [localdive](https://github.com/EschatiaLabs/localdive/blob/d7b161f789077078527242b2f942d705ac7f26b2/src/localdive/session/duplex.py#L452-L554) and [Oxidive](https://github.com/nhtera/oxidive/blob/fc28f2787a0904b9e82238cf23cb31ff64740a4c/core/src/engine.rs#L4691-L4738) | A stop can be recognized in a partial transcript. More speculative actions require additional checks and restrictions. | A standalone addressed stop can cancel hands-free dictation and its own run early. Only a final transcript may start an action. |
+| [iCode Dive](https://github.com/icodehq/icode-dive/blob/519717061c2f8e941ddf4bcd544c2bb482f7e14f/desktop/src/renderer/live/liveController.ts#L470-L498) and [DiveMakeup's bar](https://github.com/web-casa/divemakeup/blob/4241d9255f8bfbc97f3abdc9b57f09b711dd5395/internal/ui/livebar.go#L466-L490) | An interruption belongs to a specific exchange. [iCode uses a realtime service](https://github.com/icodehq/icode-dive/blob/519717061c2f8e941ddf4bcd544c2bb482f7e14f/sidecar/internal/service/service.go#L38-L43). | The bar separates live speech, the current reply and a typed draft. Retired captions cannot overwrite a correction. |
+| [NanoSkydive](https://github.com/TianyuCodings/NanoSkydive/blob/2b945f06a3acd4b567d4beb5f7590cbd526807ac/nano.py#L358-L405), [SkyDuplex](https://github.com/lose4578/skyduplex/blob/2acfc179dca7a5f73ee80f2c3b89018030367fea/src/skydive/mac/voice.py#L691-L738) and [Skydive-Neo](https://arxiv.org/html/2612.36607v1#S3) | Streaming actions, streaming visual observations with separate speech recognition, and jointly processing audio and images have different timing. | Do not infer the ability to act mid-utterance from tool calling, vision support or low latency alone. |
+
+### Small-model trials
+
+A local CPU run used [Qwen3-0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a)
+with [llama.cpp function calling](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md),
+reasoning off and temperature zero. A disposable Chromium page exposed three
+or four real buttons per trial through Nexa's interaction runtime. The model
+received their structured descriptions, no pixels or audio. The test checked
+the requested control and action before delivering input, then read the
+page's own click record and result.
+
+| Fixture | Correct action and exact binding | Observed result |
+| --- | --- | --- |
+| Original full-target prompt | 0 of 4 | The action verbs were correct. Every response omitted the observation ID. No incomplete action ran. |
+| Short control IDs in the page data with full browser parameters available | 4 of 4 | One click each on Calendar, Save draft and a Chinese preview control. Highlighting New note produced zero clicks. |
+
+In a separate run, the same local model supplied the choice inside Nexa's
+agent loop. A three-button test adapter generated a new reference on each
+attempt. Five of five attempts triggered exactly one approval and one Calendar
+click. The test failed on any attempt to call an image processor. The checked-in
+regression uses a deterministic provider for the same approval and replay path.
+
+An expanded browser exercise with four to twelve controls per page used
+English, Chinese, French and Japanese labels. The compact text projection
+and a local test driver delivered seven correct single clicks in eight trials.
+For “Next page” the model proposed navigating to an invented address. That
+response lacked the required target and the driver sent no input. A separate
+wording experiment still failed on English and Chinese pagination. These
+small, single-step exercises do not predict success on an arbitrary site, a
+long task, a live voice call or a different model.
+
+Across 35 adapter combinations and three provider projections, the compact
+Fast descriptions preserved structural constraints after removing annotations
+and repeated identical alternatives. For the Windows browser, native window
+with OCR and paired phone together, the local OpenAI-compatible object-root
+declaration fell from 3,326 to 2,359 o200k_base tokens at this measurement.
+Adding the same guide label and explicit image-analysis fields to the saved
+projections yields 3,400 and 2,433 tokens respectively. Both counts measure
+one tools payload before the observation-specific short references.
+It excludes images, page data, reasoning, model output and cache discounts.
+
+### Local measurements
+
+An offline fixture with 180 visible and offscreen buttons changed its heading
+before each pair of checks. Each engine ran 15 pairs at a 1280 × 800 viewport
+with 1.25 device scale. The table reports one serialized result and the median
+page-side call plus serialization time after three warmups on Windows.
+
+| Engine | Full DOM observation without coordinate grid | Settle probe |
+| --- | --- | --- |
+| Chromium | 95,594 bytes, 21.7 ms | 102 bytes, 8.5 ms |
+| Playwright WebKit | 96,319 bytes, 50 ms | 102 bytes, 26 ms |
+
+Both paths yielded matching URL, content fingerprint and user epoch for
+each pair. The guide caused zero clicks, disappeared after target removal and
+rejected a covered target. The measurements exclude inference, native screen
+capture and network latency. A settle probe cannot authorize input or replace
+the final screenshot. [Browser exercises](../../apps/desktop/e2e/browser-agent-interaction-runtime.spec.ts)
+
+At 150% desktop scaling, a separate WinForms fixture observed a 73 × 73
+physical-pixel guide at (1230, 787). The system pointer stayed at (1088, 919)
+while the guide was present. The subsequent click reached (1230, 787).
+The native inventory also dropped duplicate tokens and JSON indentation.
+For synthetic inventories of 1, 5, 20 and 50 windows, the same fields used
+187, 383, 1,118 and 2,588 tokens with o200k_base, down from 304, 608, 1,748
+and 4,028. This measures only inventory text. Frequent visual calls can raise
+total cost even when individual responses are smaller.
+
 ## DeepSeek Harness comparison, December 14, 2026
 
 The [Harness Windows driver](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/computer-use/cua-windows/native/entry/Accessibility.cs#L23-L78)

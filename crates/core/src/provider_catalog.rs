@@ -1082,11 +1082,21 @@ pub fn model_context_tokens_from_shared_catalog(model: &str) -> Option<u64> {
             let Ok(catalog) = builtin_catalog() else {
                 return context_tokens_by_model;
             };
+            // An earlier gateway can expose a short alias equal to a later
+            // provider's real model ID with a different context limit. Index
+            // exact IDs first, then use aliases only for unclaimed names.
+            for descriptor in &catalog.models {
+                if let Some(tokens) = descriptor.limits.context_tokens {
+                    context_tokens_by_model
+                        .entry(normalize_model_id(&descriptor.id))
+                        .or_insert(tokens);
+                }
+            }
             for descriptor in &catalog.models {
                 let Some(context_tokens) = descriptor.limits.context_tokens else {
                     continue;
                 };
-                for id in std::iter::once(&descriptor.id).chain(&descriptor.aliases) {
+                for id in &descriptor.aliases {
                     context_tokens_by_model
                         .entry(normalize_model_id(id))
                         .or_insert(context_tokens);

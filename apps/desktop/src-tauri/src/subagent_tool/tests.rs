@@ -812,6 +812,7 @@ async fn worker_model_selection_cannot_drop_parent_image_routing_permission() {
     runtime.base_config.native_image_policy = Some(nexa_core::vision_router::NativeImagePolicy {
         local: true,
         remote: false,
+        ..Default::default()
     });
     runtime.provider_config.api_key = Some("test-key".into());
     runtime.set_tool_registry(ToolRegistry::new());

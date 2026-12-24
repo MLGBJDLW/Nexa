@@ -25,7 +25,7 @@ type RecordValue = Record<string, unknown>;
 const record = (value: unknown): RecordValue | null => value && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : null;
 const INTERACTION_ACTIONS = new Set([
   'observe', 'list_windows', 'wait_for_window', 'capture_window', 'wait_for_change', 'cursor_position',
-  'focus_window', 'move_mouse', 'click', 'double_click', 'drag', 'scroll', 'type', 'type_text', 'press', 'key', 'invoke', 'set_value',
+  'focus_window', 'move_mouse', 'highlight', 'click', 'double_click', 'drag', 'scroll', 'type', 'type_text', 'press', 'key', 'invoke', 'set_value', 'expand', 'collapse',
   'create_session', 'list_sessions', 'list_tabs', 'show_workspace', 'hide_workspace', 'open_tab', 'activate_tab',
   'navigate', 'go_back', 'go_forward', 'reload', 'select', 'set_checked', 'wait_for', 'close_tab', 'close_session', 'move', 'hover', 'upload_files',
 ]);
@@ -109,6 +109,11 @@ export function interactionPresentation(tool: ToolInput, parentRunActive = true)
   }
   if (failed) return tool.status === 'cancelled' ? presentations.cancelled
     : tool.status === 'declined' ? presentations.declined : presentations.error;
+
+  if (action === 'wait_for' && (tool.toolName === 'browser_session' || operation?.targetKind === 'browser')) {
+    const wait = record(tool.artifacts);
+    if (typeof wait?.conditionMatched === 'boolean') return wait.conditionMatched ? presentations.matched : presentations.pending;
+  }
 
   const activity = record(records.find(value => value.kind === 'browserActivity')?.activity);
   const activityRecord = record(activity?.record);

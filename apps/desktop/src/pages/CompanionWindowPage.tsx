@@ -1,4 +1,6 @@
 import { PhysicalPosition } from '@tauri-apps/api/dpi';
+import { invoke } from '@tauri-apps/api/core';
+import { ComputerUseGlyph } from '../components/ComputerUseGlyph';
 import { listen } from '@tauri-apps/api/event';
 import { currentMonitor, cursorPosition, getCurrentWindow } from '@tauri-apps/api/window';
 import {
@@ -899,6 +901,10 @@ export function CompanionWindowPage() {
           }}>
           <div className="companion-menu-header">
             <strong>{failedAction ? t('companion.actionFailed') : hint || runtime?.pack.displayName || t('companion.title')}</strong>
+            <button type="button" aria-label={t('settings.computerUseOpen')} title={t('settings.computerUseOpen')}
+              disabled={busy} onClick={() => void act(() => invoke<void>('open_computer_use_panel_cmd'))}>
+              <ComputerUseGlyph size={16}/>
+            </button>
             <button type="button" onClick={closeMenu} aria-label={t('common.close')}><X/></button>
           </div>
           {task && <button type="button" role="menuitem" className="companion-open-task"

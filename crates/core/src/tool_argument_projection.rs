@@ -21,6 +21,8 @@ fn browser_session_arguments_contain_sensitive_input(arguments: &Value) -> bool 
         return true;
     };
     object.contains_key("text")
+        || object.contains_key("guideLabel")
+        || object.contains_key("guide_label")
         || object.contains_key("value")
         || object.contains_key("key")
         || object
@@ -139,6 +141,14 @@ pub fn audit_safe_arguments(tool_name: &str, arguments: &Value) -> Value {
             audit_safe_arguments(route.tool_name, &route.arguments)
         };
         if let Some(object) = projected.as_object_mut() {
+            if let Some(style) = arguments
+                .get("highlight_style")
+                .or_else(|| arguments.get("highlightStyle"))
+                .and_then(Value::as_str)
+                .filter(|style| matches!(*style, "ring" | "arrow" | "box"))
+            {
+                object.insert("highlight_style".into(), json!(style));
+            }
             if object.get("action").is_some_and(Value::is_string) {
                 if let Some(action) = arguments.get("action").and_then(Value::as_str) {
                     object.insert("action".into(), json!(action.to_ascii_lowercase()));
@@ -270,6 +280,7 @@ fn audit_safe_computer_control_arguments(arguments: &Value) -> Value {
                 action.as_str(),
                 "focus_window"
                     | "move_mouse"
+                    | "highlight"
                     | "click"
                     | "drag"
                     | "scroll"
@@ -588,6 +599,11 @@ fn audit_safe_browser_session_arguments(arguments: &Value) -> Value {
                         | "observe"
                         | "move"
                         | "hover"
+                        | "highlight"
+                        | "set_checked"
+                        | "upload_files"
+                        | "show_workspace"
+                        | "hide_workspace"
                         | "click"
                         | "double_click"
                         | "drag"
@@ -804,6 +820,33 @@ pub fn audit_safe_tool_calls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_guide_labels_never_reach_audit_or_provider_replay() {
+        for (tool, request) in [
+            (
+                "browser_session",
+                json!({"action":"highlight","guideLabel":"visible note"}),
+            ),
+            (
+                "browser_session",
+                json!({"action":"highlight","guide_label":"visible note"}),
+            ),
+            (
+                "computer_use",
+                json!({"action":"highlight","target":{"kind":"browser","tab_id":"t","session_id":"s"},"guide_label":"visible note"}),
+            ),
+            (
+                "computer_control",
+                json!({"action":"highlight","guide_label":"visible note"}),
+            ),
+        ] {
+            assert!(tool_arguments_contain_sensitive_input(tool, &request));
+            assert!(!audit_safe_arguments(tool, &request)
+                .to_string()
+                .contains("visible note"));
+        }
+    }
 
     #[test]
     fn unified_control_projects_each_backend_without_storing_sensitive_input() {

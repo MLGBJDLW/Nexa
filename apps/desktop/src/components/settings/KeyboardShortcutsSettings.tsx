@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from '../../i18n';
+import { ComputerShortcutSetting } from '../../features/computerUse/ComputerUsePreferences';
 import { DEFAULT_PALETTE_SHORTCUT, formatPaletteShortcut, setPaletteShortcut, shortcutFromEvent, usePaletteShortcut } from '../../lib/shortcuts';
 
 export function KeyboardShortcutsSettings() {
@@ -20,5 +21,6 @@ export function KeyboardShortcutsSettings() {
       <button type="button" className="rounded px-3 py-2 text-xs text-text-secondary hover:bg-surface-2" onClick={() => { setPaletteShortcut(DEFAULT_PALETTE_SHORTCUT); setInvalid(false); }}>{t('shortcuts.reset')}</button>
     </div>
     {invalid && <p role="alert" className="text-xs text-danger">{t('shortcuts.invalid')}</p>}
+    <ComputerShortcutSetting/>
   </div>;
 }

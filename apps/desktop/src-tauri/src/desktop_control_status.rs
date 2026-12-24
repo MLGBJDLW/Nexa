@@ -8,12 +8,14 @@ use std::sync::{
 use nexa_core::agent_run::{AgentRunEvent, AgentRunEventKind, AgentRunPhase};
 use serde::Serialize;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalRect, PhysicalSize, WebviewUrl,
-    WebviewWindowBuilder,
+    webview::{PageLoadEvent, PageLoadPayload},
+    AppHandle, Emitter, EventTarget, Manager, PhysicalPosition, PhysicalRect, PhysicalSize,
+    Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 const WINDOW_LABEL: &str = "desktop-control-status";
 const EVENT_NAME: &str = "desktop-control:status";
+pub mod panel;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +27,23 @@ pub struct DesktopControlActivity {
     tool_name: String,
     window_id: Option<u64>,
     phase: DesktopControlPhase,
+    gesture: Option<&'static str>,
+    path: Vec<&'static str>,
+}
+
+// The overlay only receives icons from a closed vocabulary. Text, file names,
+// coordinates, titles and observation tokens never become part of the trail.
+fn gesture(action: &str) -> Option<&'static str> {
+    match action {
+        "move_mouse" => Some("move"),
+        "highlight" => Some("highlight"),
+        "click" | "invoke" => Some("click"),
+        "drag" => Some("drag"),
+        "scroll" => Some("scroll"),
+        "type_text" | "set_value" | "key" => Some("keyboard"),
+        "expand" | "collapse" | "focus_window" => Some("window"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -40,6 +59,7 @@ enum DesktopControlPhase {
 struct ControlScope {
     current: DesktopControlActivity,
     pending: VecDeque<DesktopControlActivity>,
+    recent: VecDeque<&'static str>,
     yield_when_idle: bool,
 }
 
@@ -91,13 +111,19 @@ impl Projection {
                 return false;
             };
             let completed = scope.pending.remove(index).expect("pending control exists");
+            let failed = matches!(
+                run.get("status")
+                    .and_then(serde_json::Value::as_str)
+                    .or(event.status.as_deref()),
+                Some("failed" | "declined" | "cancelled" | "timedOut" | "timed_out")
+            );
+            if let Some(icon) = completed.gesture.filter(|_| !failed) {
+                if scope.recent.len() == 3 {
+                    scope.recent.pop_front();
+                }
+                scope.recent.push_back(icon);
+            }
             if scope.pending.is_empty() {
-                let failed = matches!(
-                    run.get("status")
-                        .and_then(serde_json::Value::as_str)
-                        .or(event.status.as_deref()),
-                    Some("failed" | "declined" | "cancelled" | "timedOut" | "timed_out")
-                );
                 if failed || scope.yield_when_idle {
                     self.active.remove(&event.run_id);
                 } else {
@@ -179,6 +205,11 @@ impl Projection {
             // The indicator is an internal native-control projection; the
             // original ToolRun event continues to identify computer_use.
             tool_name: execution_tool.into(),
+            gesture: arguments
+                .and_then(|args| args.get("action")?.as_str())
+                .and_then(gesture)
+                .or_else(|| previous.and_then(|call| call.gesture)),
+            path: Vec::new(),
             phase: match run
                 .pointer("/artifacts/activity/payload/phase")
                 .and_then(serde_json::Value::as_str)
@@ -220,6 +251,7 @@ impl Projection {
             ControlScope {
                 current: activity.clone(),
                 pending: VecDeque::from([activity]),
+                recent: VecDeque::new(),
                 yield_when_idle: false,
             },
         );
@@ -230,7 +262,19 @@ impl Projection {
         let mut values = self
             .active
             .values()
-            .map(|scope| scope.current.clone())
+            .map(|scope| {
+                let mut item = scope.current.clone();
+                item.path = scope.recent.iter().copied().collect();
+                if item.phase != DesktopControlPhase::Waiting {
+                    if let Some(icon) = item.gesture {
+                        if item.path.len() == 3 {
+                            item.path.remove(0);
+                        }
+                        item.path.push(icon);
+                    }
+                }
+                item
+            })
             .collect::<Vec<_>>();
         values.sort_by_key(|item| match item.phase {
             DesktopControlPhase::Controlling
@@ -248,6 +292,7 @@ pub struct DesktopControlStatusState {
     projection: Mutex<Projection>,
     creating: AtomicBool,
     visibility_epoch: AtomicU64,
+    panel: panel::PanelState,
 }
 
 fn top_center(
@@ -259,9 +304,10 @@ fn top_center(
         area.position
             .x
             .saturating_add((area.size.width.saturating_sub(size.width) / 2) as i32),
-        area.position
-            .y
-            .saturating_add((12.0 * scale).round() as i32),
+        area.position.y.saturating_add(
+            ((12.0 * scale).round() as u32).min(area.size.height.saturating_sub(size.height))
+                as i32,
+        ),
     )
 }
 
@@ -282,47 +328,127 @@ fn target_center(_window_id: Option<u64>) -> Option<(f64, f64)> {
     None
 }
 
-fn place_status(window: &tauri::WebviewWindow, window_id: Option<u64>, visible: bool) {
+fn place_status(
+    window: &tauri::WebviewWindow,
+    window_id: Option<u64>,
+    visible: bool,
+    panel: Option<&panel::PanelView>,
+) {
     let current = visible
         .then(|| window.current_monitor().ok().flatten())
         .flatten();
-    let monitor = target_center(window_id)
-        .and_then(|(x, y)| window.monitor_from_point(x, y).ok().flatten())
-        .or_else(|| current.clone())
-        .or_else(|| window.primary_monitor().ok().flatten());
+    // Respect a parked interactive editor, including its monitor, while the
+    // passive emergency Stop can follow the active desktop target.
+    let monitor = if panel.is_some() {
+        current.clone().or_else(|| {
+            let cursor = window.cursor_position().ok()?;
+            window.monitor_from_point(cursor.x, cursor.y).ok().flatten()
+        })
+    } else {
+        target_center(window_id)
+            .and_then(|(x, y)| window.monitor_from_point(x, y).ok().flatten())
+            .or_else(|| current.clone())
+    }
+    .or_else(|| window.primary_monitor().ok().flatten());
     if let Some(monitor) = monitor {
+        let (width, height) = panel.map_or((350., 76.), panel::PanelView::size);
+        let area = monitor.work_area();
         let size = PhysicalSize::new(
-            (350.0 * monitor.scale_factor()).round() as u32,
-            (76.0 * monitor.scale_factor()).round() as u32,
+            ((width * monitor.scale_factor()).round() as u32).min(area.size.width),
+            ((height * monitor.scale_factor()).round() as u32).min(area.size.height),
         );
-        // A phase change must not snap the panel back over the next click.
-        if current
+        // A phase change must never move a parked panel over the next click.
+        let old_size = window.outer_size().ok();
+        let old_position = window.outer_position().ok();
+        let same_monitor = current
             .as_ref()
-            .is_some_and(|here| here.position() == monitor.position())
-            && window.outer_size().ok() == Some(size)
-            && window.outer_position().ok().is_some_and(|position| {
-                let area = monitor.work_area();
-                position.x >= area.position.x
-                    && position.y >= area.position.y
-                    && i64::from(position.x) + i64::from(size.width)
-                        <= i64::from(area.position.x) + i64::from(area.size.width)
-                    && i64::from(position.y) + i64::from(size.height)
-                        <= i64::from(area.position.y) + i64::from(area.size.height)
-            })
-        {
-            return;
+            .is_some_and(|here| here.position() == monitor.position());
+        let position = old_position
+            .zip(old_size)
+            .filter(|(_, old)| same_monitor && (panel.is_some() || *old == size))
+            .map(|(p, old)| panel::fit_to_screen(area, p, old, size))
+            .unwrap_or_else(|| top_center(area, size, monitor.scale_factor()));
+        // Move first. Crossing to a display with a different DPI can change
+        // the native frame size even before the next DOM measurement.
+        if old_position != Some(position) {
+            let _ = window.set_position(position);
         }
-        let _ = window.set_size(size);
-        let _ = window.set_position(top_center(
-            monitor.work_area(),
-            size,
-            monitor.scale_factor(),
-        ));
+        if !same_monitor || old_size != Some(size) {
+            let _ = window.set_size(size);
+        }
     }
 }
 
 pub fn initialize(app: &AppHandle) {
     app.manage(DesktopControlStatusState::default());
+}
+
+// The main webview stays authoritative when a Browser Workspace child is
+// attached. WebviewWindow extraction would reject both at that point.
+fn owns_view<R: tauri::Runtime>(webview: &Webview<R>, label: &str) -> bool {
+    webview.label() == label && webview.window().label() == label
+}
+
+fn check_control_view(webview: &Webview) -> Result<(), String> {
+    if owns_view(webview, "main") || owns_view(webview, WINDOW_LABEL) {
+        Ok(())
+    } else {
+        Err("Computer Use controls are only available in the main chat or its panel.".into())
+    }
+}
+
+/// A reload destroys the renderer that owned the return channel. Retire its
+/// reply and draft before dispatching events into the replacement renderer.
+pub fn on_page_load(webview: &Webview, payload: &PageLoadPayload<'_>) {
+    if !matches!(payload.event(), PageLoadEvent::Started)
+        || !matches!(webview.label(), "main" | WINDOW_LABEL)
+        || webview.label() != webview.window().label()
+    {
+        return;
+    }
+    let Some(state) = webview.try_state::<DesktopControlStatusState>() else {
+        return;
+    };
+    match webview.label() {
+        "main" if state.panel.forget_main_view() => publish_status(webview.app_handle()),
+        WINDOW_LABEL => state.panel.forget_renderer(),
+        _ => {}
+    }
+}
+
+pub fn on_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
+    if !matches!(label, WINDOW_LABEL | "main")
+        || !matches!(
+            event,
+            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+        )
+    {
+        return;
+    }
+    let Some(state) = app.try_state::<DesktopControlStatusState>() else {
+        return;
+    };
+    match (label, event) {
+        (WINDOW_LABEL, WindowEvent::CloseRequested { api, .. }) => {
+            // The shared surface must keep the native emergency stop available.
+            api.prevent_close();
+            state.panel.request_close();
+        }
+        ("main", WindowEvent::Destroyed) => {
+            state.panel.forget_main_view();
+        }
+        (WINDOW_LABEL, WindowEvent::Destroyed) => {
+            #[cfg(target_os = "windows")]
+            nexa_core::tools::computer_use_tool::register_desktop_status_window(0);
+            state.panel.unavailable(app);
+            // The run-event hook is called after Tauri has removed the old
+            // window. Only a still-active native session needs a replacement.
+            if app.get_webview("main").is_some() && !snapshot(app).is_empty() {
+                publish_status(app);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn build_status_window(app: &AppHandle) -> bool {
@@ -338,6 +464,7 @@ fn build_status_window(app: &AppHandle) -> bool {
     .shadow(false)
     .transparent(true)
     .always_on_top(true)
+    .visible_on_all_workspaces(true)
     .skip_taskbar(true)
     .focused(false)
     .focusable(false)
@@ -413,6 +540,7 @@ fn publish_status(app: &AppHandle) {
             return;
         };
         let activities = snapshot(&handle);
+        let panel = state.panel.snapshot();
         #[cfg(target_os = "windows")]
         {
             let ui = handle.clone();
@@ -433,7 +561,9 @@ fn publish_status(app: &AppHandle) {
             // WebView2 creation can deadlock inside a synchronous UI callback.
             // Coalesce all updates until registration has finished, then read
             // the current projection, including any Stop received during load.
-            if !activities.is_empty() && !state.creating.swap(true, Ordering::AcqRel) {
+            if (panel.is_some() || !activities.is_empty())
+                && !state.creating.swap(true, Ordering::AcqRel)
+            {
                 let app = handle.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     let created = build_status_window(&app);
@@ -442,15 +572,21 @@ fn publish_status(app: &AppHandle) {
                         .store(false, Ordering::Release);
                     if created {
                         publish_status(&app);
+                    } else {
+                        app.state::<DesktopControlStatusState>()
+                            .panel
+                            .unavailable(&app);
                     }
                 });
             }
             return;
         };
-        let _ = window.emit_to(WINDOW_LABEL, EVENT_NAME, &activities);
+        let _ = window.emit_to(EventTarget::webview(WINDOW_LABEL), EVENT_NAME, &activities);
+        state.panel.send(panel.clone());
+        state.panel.sync_focusability(&window, panel.as_ref());
         let visible = window.is_visible().unwrap_or(false);
         let epoch = state.visibility_epoch.fetch_add(1, Ordering::Relaxed) + 1;
-        if activities.is_empty() {
+        if activities.is_empty() && panel.is_none() {
             if visible {
                 let _ = window.hide();
             }
@@ -460,10 +596,12 @@ fn publish_status(app: &AppHandle) {
                 &window,
                 activities.first().and_then(|activity| activity.window_id),
                 visible,
+                panel.as_ref(),
             );
             if !visible {
                 let _ = window.show();
             }
+            state.panel.focus_on_request(&window, panel.as_ref());
         }
     }) {
         log::warn!("Could not update computer-use status window: {error}");
@@ -477,13 +615,13 @@ fn retire_idle_status(app: AppHandle, epoch: u64) {
         let ui = app.clone();
         let _ = app.run_on_main_thread(move || {
             let state = ui.state::<DesktopControlStatusState>();
-            if state.visibility_epoch.load(Ordering::Relaxed) != epoch || !snapshot(&ui).is_empty()
+            if state.visibility_epoch.load(Ordering::Relaxed) != epoch
+                || !snapshot(&ui).is_empty()
+                || state.panel.snapshot().is_some()
             {
                 return;
             }
             if let Some(window) = ui.get_webview_window(WINDOW_LABEL) {
-                #[cfg(target_os = "windows")]
-                nexa_core::tools::computer_use_tool::register_desktop_status_window(0);
                 if let Err(error) = window.destroy() {
                     log::warn!("Could not release idle computer-use window: {error}");
                 }
@@ -499,38 +637,37 @@ fn snapshot(app: &AppHandle) -> Vec<DesktopControlActivity> {
 }
 
 #[tauri::command]
-pub fn desktop_control_status_cmd(app: AppHandle) -> Vec<DesktopControlActivity> {
-    snapshot(&app)
+pub fn desktop_control_status_cmd(webview: Webview) -> Result<Vec<DesktopControlActivity>, String> {
+    check_control_view(&webview)?;
+    Ok(snapshot(webview.app_handle()))
 }
 
 #[tauri::command]
-pub fn set_desktop_control_appearance_cmd(
-    window: tauri::WebviewWindow,
-    accent: [u8; 3],
-    reduced_motion: bool,
-) {
+pub fn set_desktop_control_appearance_cmd(webview: Webview, accent: [u8; 3], reduced_motion: bool) {
     // Secondary windows may hydrate an older local appearance before the
     // registry arrives. The main theme provider owns the native projection.
-    if window.label() != "main" {
+    if !owns_view(&webview, "main") {
         return;
     }
     nexa_core::agent_pointer::configure(accent, reduced_motion);
-    if let Some(browser) = window
+    if let Some(browser) = webview
         .app_handle()
         .try_state::<crate::browser::state::BrowserState>()
     {
         browser.refresh_pointer_appearance();
     }
-    publish_status(window.app_handle());
+    publish_status(webview.app_handle());
 }
 
 #[tauri::command]
 pub async fn stop_desktop_control_cmd(
     app: AppHandle,
+    webview: Webview,
     approvals: tauri::State<'_, crate::commands::ApprovalState>,
     conversation_id: String,
     run_id: String,
 ) -> Result<(), String> {
+    check_control_view(&webview)?;
     let state = app.state::<DesktopControlStatusState>();
     {
         let mut projection = state
@@ -630,7 +767,7 @@ mod tests {
 
     #[test]
     fn unified_window_input_keeps_the_existing_stop_surface_through_observation_and_progress() {
-        for action in ["click", "type", "press", "drag"] {
+        for action in ["click", "type", "press", "drag", "highlight"] {
             let mut state = Projection::default();
             let mut control = event(
                 "run",
@@ -648,6 +785,11 @@ mod tests {
             assert!(state.apply("chat", &control));
             assert_eq!(state.snapshot()[0].tool_name, "computer_control");
             assert_eq!(state.snapshot()[0].window_id, Some(42));
+            let snapshot = state.snapshot();
+            assert_eq!(snapshot[0].path.len(), 1);
+            assert!(!serde_json::to_string(&snapshot)
+                .unwrap()
+                .contains("private input"));
             assert_eq!(control.payload["run"]["toolName"], "computer_use");
 
             let mut observe = event(

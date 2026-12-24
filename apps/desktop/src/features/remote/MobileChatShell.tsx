@@ -114,5 +114,6 @@ export interface MobileChatPresentation {
   onConfigure: () => void;
   setPhoneDefault?: (account: ChatConnection, selection: TurnModelSelection) => Promise<void>;
   onConfigureDuplex?: () => void;
+  onComputerUse?: () => void;
   onFiles: () => void;
 }

@@ -405,8 +405,20 @@ fn run_html_pointer_fixture(foreground: bool) {
                 } else {
                     state.verify_fixture_cursor(&session.id,tab_id,&after.viewport,center).await?;
                     let next = after.elements.iter().find(|el| el.name == "WebView action").ok_or("Missing default WebView target")?;
-                    let (_, receipt) = public_browser_fixture_call(&registry, &db, &activity, &conversation, "default-webview-click",
-                        serde_json::json!({"action":"click","target":{"kind":"browser","session_id":session.id,"tab_id":tab_id},"observation_id":after.observation_id,"x":next.bounds.x+next.bounds.width/2.,"y":next.bounds.y+next.bounds.height/2.})).await?;
+                    let fast = registry.clone().with_computer_use_mode(nexa_core::app_settings::ComputerUseMode::Fast);
+                    let (guided, guide) = public_browser_fixture_call(&fast, &db, &activity, &conversation, "guide-webview-target",
+                        serde_json::json!({"action":"highlight","target":{"kind":"browser","session_id":session.id,"tab_id":tab_id},
+                          "observation_id":after.observation_id,"coordinate_space":"normalized_0_1000","guide_label":"Nächster Schritt · 下一步",
+                          "point":[(next.bounds.x+next.bounds.width/2.)*1000./after.viewport["width"].as_f64().ok_or("No viewport width")?,
+                                   (next.bounds.y+next.bounds.height/2.)*1000./after.viewport["height"].as_f64().ok_or("No viewport height")?]})).await?;
+                    if guide.is_none_or(|r| r["pointerDelivery"] != "overlay" || r["delivery"] != "notCommitted" || r["condition"] != "matched")
+                        || state.eval_action(&session.id,tab_id,"!window.defaultWebviewClicks").await? != true {
+                        return Err("The visual guide did not return a no-input receipt".into());
+                    }
+                    state.verify_fixture_cursor(&session.id,tab_id,&after.viewport,center).await?;
+                    let next = guided.elements.iter().find(|el| el.name == "WebView action").ok_or("Guide lost its target")?;
+                    let (_, receipt) = public_browser_fixture_call(&fast, &db, &activity, &conversation, "default-webview-click",
+                        serde_json::json!({"action":"click","target":{"kind":"browser","session_id":session.id,"tab_id":tab_id},"observation_id":guided.observation_id,"x":next.bounds.x+next.bounds.width/2.,"y":next.bounds.y+next.bounds.height/2.})).await?;
                     if receipt.is_none_or(|r| r["pointerDelivery"] != "webview_input")
                         || state.eval_action(&session.id,tab_id,"window.defaultWebviewClicks===1 && window.defaultWebviewFeedback").await? != true {
                         return Err("Default WebView coordinate input did not display its tab cursor and deliver exactly one trusted click".into());
@@ -421,6 +433,10 @@ fn run_html_pointer_fixture(foreground: bool) {
                     let observed = state.observe(&session.id, tab_id, &call_id).await?;
                     let target = observed.elements.iter().find(|element| element.name == name).ok_or("Missing no-op form target")?;
                     let noop = state.act(BrowserActRequest {
+                        highlight_style: None,
+                        guide_label: None,
+                        mode: Default::default(),
+                        coordinate_space: Default::default(),
                         turn_id: Some("fixture"),
                     delivery: if foreground { BrowserInputDelivery::Foreground } else { BrowserInputDelivery::Background },
                         call_id: &call_id, session_id: &session.id, tab_id, observation_id: &observed.observation_id,
@@ -440,6 +456,10 @@ fn run_html_pointer_fixture(foreground: bool) {
                     let editor = observed.elements.iter().find(|element| element.name == "Editor").ok_or("Missing editor")?;
                     let modifiers = if action == "press" { vec!["Control".to_string()] } else { vec![] };
                     let outcome = state.act(BrowserActRequest {
+                        highlight_style: None,
+                        guide_label: None,
+                        mode: nexa_core::app_settings::ComputerUseMode::Fast,
+                        coordinate_space: Default::default(),
                         turn_id: Some("fixture"),
                     delivery: if foreground { BrowserInputDelivery::Foreground } else { BrowserInputDelivery::Background },
                         call_id: &call_id, session_id: &session.id, tab_id, observation_id: &observed.observation_id,
@@ -552,6 +572,10 @@ fn run_html_pointer_fixture(foreground: bool) {
                 state.eval_action(&session.id, tab_id, "(() => { const canvases = document.querySelectorAll('canvas'); canvases[0].style.top = '300px'; canvases[1].style.top = '150px'; return true; })()").await?;
                 let _fresh = state.observe(&session.id, tab_id, "coordinate-race").await?;
                 let stale_action = state.act(BrowserActRequest {
+                    highlight_style: None,
+                    guide_label: None,
+                    mode: nexa_core::app_settings::ComputerUseMode::Fast,
+                    coordinate_space: Default::default(),
                     turn_id: Some("fixture"),
                     delivery: if foreground { BrowserInputDelivery::Foreground } else { BrowserInputDelivery::Background },
                     call_id: "coordinate-race", session_id: &session.id, tab_id, observation_id: &stale.observation_id,

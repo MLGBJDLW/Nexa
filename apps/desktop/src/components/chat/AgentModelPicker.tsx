@@ -309,7 +309,7 @@ export function AgentModelPicker({
           ? { ...originalPreset, models: subscriptionModels[catalogKey] }
           : originalPreset;
         let savedModelRetired = Boolean(originalPreset && isRemovedProviderModel(originalPreset.id, config.model));
-        let canSuggestSavedModel = isChatModelId(config.model);
+        let canSuggestSavedModel = isChatModelId(config.model, originalPreset?.id);
         if (!originalPreset?.runtime) {
           const key = providerModelCatalogCacheKey(config.provider, config.baseUrl, config.apiKey ?? '');
           const cached = discovered?.key === key ? discovered.snapshot : loadProviderModelCatalog(config.provider, config.baseUrl, config.apiKey ?? '');

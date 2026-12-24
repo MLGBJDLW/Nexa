@@ -26,11 +26,20 @@ export function formatKeys(shortcut: Shortcut): string {
 }
 
 const PALETTE_SHORTCUT_KEY = 'nexa-command-palette-shortcut';
+export const COMPUTER_USE_SHORTCUT_KEY = 'nexa-computer-use-shortcut';
 export const DEFAULT_PALETTE_SHORTCUT = 'Mod+Shift+P';
 const RESERVED_SHORTCUTS = new Set(['Mod+Shift+B', 'Mod+Shift+A']);
+export function readComputerShortcut(): string {
+  try { return localStorage.getItem(COMPUTER_USE_SHORTCUT_KEY) ?? ''; } catch { return ''; }
+}
+export function validComputerShortcut(chord: string, palette: string): boolean {
+  return /^Mod\+(?:Shift\+Space|(?:Alt|Shift)\+[A-Z])$/.test(chord)
+    && chord !== palette && chord !== DEFAULT_PALETTE_SHORTCUT && !RESERVED_SHORTCUTS.has(chord);
+}
 export function validPaletteShortcut(value: string): boolean {
   // Require a modified chord so ordinary typing, editing, and chat hotkeys stay intact.
-  return /^Mod\+(?:Alt\+(?:Shift\+)?|Shift\+)[A-Z0-9]$/.test(value) && !RESERVED_SHORTCUTS.has(value);
+  return /^Mod\+(?:Alt\+(?:Shift\+)?|Shift\+)[A-Z0-9]$/.test(value) && !RESERVED_SHORTCUTS.has(value)
+    && value !== readComputerShortcut();
 }
 function readPaletteShortcut() {
   try {

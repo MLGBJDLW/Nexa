@@ -1171,6 +1171,33 @@ fn read_turn(
     .transpose()
 }
 
+impl Database {
+    /// Read one original prompt with its host-owned attachments. A retry must
+    /// not substitute the phone's short text preview or a missing image.
+    pub fn turn_prompt(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+    ) -> Result<ConversationMessage, CoreError> {
+        let conn = self.conn();
+        let prompt = read_message(&conn, conversation_id, message_id, false, None, false)?
+            .filter(ConversationMessage::starts_turn)
+            .ok_or_else(|| CoreError::NotFound(format!("User prompt {message_id}")))?;
+        if prompt.image_attachments.is_none()
+            && conn.query_row(
+                "SELECT image_attachments_json IS NOT NULL FROM messages WHERE id = ?1",
+                [message_id],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(CoreError::InvalidInput(
+                "Original attachments unavailable".into(),
+            ));
+        }
+        Ok(prompt)
+    }
+}
+
 fn read_message(
     connection: &Connection,
     conversation_id: &str,
@@ -1335,8 +1362,7 @@ fn detail_revision(
     turn: Option<&TimelineTurn>,
     before: Option<&ConversationTimelineCursor>,
 ) -> String {
-    format!(
-        "{}:{}:{}:{}:{}",
+    display_version(
         turn.map(|(turn, _, _, _)| turn.id.as_str())
             .unwrap_or_default(),
         turn.map(|(_, _, revision, _)| *revision)
@@ -1347,8 +1373,48 @@ fn detail_revision(
             .unwrap_or_default(),
         before
             .map(|cursor| cursor.message_id.as_str())
-            .unwrap_or_default()
+            .unwrap_or_default(),
     )
+}
+
+pub(super) fn display_version(
+    turn: &str,
+    revision: i64,
+    status: &str,
+    answer: &str,
+    before: &str,
+) -> String {
+    format!("{turn}:{revision}:{status}:{answer}:{before}")
+}
+
+/// Resume keeps both IDs. Only the exact displayed version may authorize
+/// replacement, even when another client resumed and stopped in one second.
+pub(super) fn matches_retry_tail(
+    conn: &Connection,
+    conversation: &str,
+    expected: &super::ReplyRetryTail,
+) -> Result<bool, CoreError> {
+    let latest: Option<String> = conn
+        .query_row(
+            &format!(
+                "SELECT id FROM messages WHERE conversation_id=?1 AND {ROOT_PREDICATE}
+                  ORDER BY sort_order DESC, id DESC LIMIT 1"
+            ),
+            [conversation],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if latest.as_ref() != Some(&expected.user_message_id) {
+        return Ok(false);
+    }
+    let turn = read_turn(conn, conversation, &expected.user_message_id, false)?;
+    Ok(match turn.as_ref() {
+        None => expected.turn_id.is_none(),
+        Some((actual, ..)) => {
+            expected.turn_id.as_ref() == Some(&actual.id)
+                && expected.detail_revision.as_ref() == Some(&detail_revision(turn.as_ref(), None))
+        }
+    })
 }
 
 impl Database {

@@ -190,6 +190,13 @@ pub enum RemoteCommand {
         conversation_id: String,
         run_id: String,
     },
+    #[serde(rename = "chat.retry")]
+    RetryTurn {
+        conversation_id: String,
+        run_id: String,
+        retry_revision: String,
+        plan_only: bool,
+    },
     #[serde(rename = "chat.steer")]
     SteerTurn {
         conversation_id: String,
@@ -224,6 +231,8 @@ pub enum RemoteCommand {
     LiveStart { request: Value },
     #[serde(rename = "live.snapshot")]
     LiveSnapshot { session_id: String },
+    #[serde(rename = "live.text")]
+    LiveText { session_id: String, text: String },
     #[serde(rename = "live.frame")]
     LiveFrame {
         session_id: String,
@@ -396,6 +405,22 @@ pub struct WebAsset {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_live_input_cannot_supply_authority_or_an_existing_turn() {
+        let mut input = serde_json::json!({
+            "method":"live.text", "params":{"sessionId":"active", "text":"Pause here"}
+        });
+        assert!(matches!(
+            serde_json::from_value::<RemoteCommand>(input.clone()),
+            Ok(RemoteCommand::LiveText { session_id, text }) if session_id == "active" && text == "Pause here"
+        ));
+        for field in ["owner", "role", "entryId", "toolApprovalMode", "callId"] {
+            input["params"][field] = Value::String("untrusted".into());
+            assert!(serde_json::from_value::<RemoteCommand>(input.clone()).is_err());
+            input["params"].as_object_mut().unwrap().remove(field);
+        }
+    }
+
     #[test]
     fn remote_native_choices_preserve_explicit_selection_without_persistent_grants() {
         for (decision, valid) in [

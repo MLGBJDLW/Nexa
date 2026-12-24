@@ -9,7 +9,7 @@ import { findProviderPreset } from '../../lib/providerPresets';
 import { portableCommands } from '../../lib/portableChatCommands';
 import { resolveSlashCommandSelection } from '../../lib/slashCommands';
 import { PromptUpgrade } from '../../components/chat/PromptUpgrade';
-import { ClipboardList, Mic, Radio, Slash } from 'lucide-react';
+import { ClipboardList, Mic, Radio, RotateCcw, Slash } from 'lucide-react';
 import { MarkdownDraftEditor, type DraftEditorHandle } from '../../components/chat/MarkdownDraftEditor';
 import { ConversationHistorySearch, type HistoryHit, type HistoryPage } from '../../components/chat/ConversationHistorySearch';
 import { modelTokensPerSecond } from '../../lib/contextUsage';
@@ -49,6 +49,8 @@ import { completeReplayText, mergeRemoteHistory, remoteCharacterCount } from './
 import { useMobileChatProjects } from './useMobileChatProjects';
 import { recoveredDeltaSuffix, utf8ByteLength } from '../../lib/streaming/blockTrace';
 import { isRoutineScratchpad } from '../../lib/streaming/toolStatus';
+import { interactionOperation, isInteractionTool } from '../../lib/streaming/interactionPresentation';
+import { ComputerUseGlyph } from '../../components/ComputerUseGlyph';
 
 // Older hosts expose only the transport name, which cannot identify an OpenAI-compatible gateway.
 function iconRoute(connection: Connection) {
@@ -74,7 +76,7 @@ interface MessagePage {
 }
 type RunEvent = AgentRunEvent;
 interface RunPage {
-  run: { id: string; status: string; phase?: string; userMessageId?: string; finalMessageId?: string | null; errorMessage?: string | null } | null;
+  run: { id: string; status: string; phase?: string; userMessageId?: string; finalMessageId?: string | null; errorMessage?: string | null; retryable?: boolean; retryRevision?: string } | null;
   events: RunEvent[];
   hasMore: boolean;
   nextSequence: number | null;
@@ -387,6 +389,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     };
   }, [markReplyRead, conversationId, timelineRunId, finalMessageId, renderedReply, drawerOpen]);
   const [runStatus, setRunStatus] = useState('');
+  const [retrySource, setRetrySource] = useState<{id:string; revision:string} | null>(null);
+  const hostRetry = client.paired.manifest.capabilities?.includes('chat-retry-v1');
   const generationModel = modelSelection?.model ?? selectedConnection?.model;
   const generationScope = JSON.stringify([serverId, conversationId, connectionId, generationModel]);
   const generationRoute = connectionId && generationModel ? generationScope : null;
@@ -407,15 +411,49 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const [syncingHistory, setSyncingHistory] = useState(false);
   const [progress, setProgress] = useState("");
   // A launch can be acknowledged before its first replay replaces the previous timeline.
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [activeRun, setActiveRun] = useState<{conversationId: string; runId: string} | null>(null);
+  const runOwner = useRef(activeRun);
+  const bindRun = (id: string, runId: string | null) => {
+    const previous = runOwner.current;
+    if (previous?.conversationId === id && previous.runId === runId) return;
+    runOwner.current = runId ? {conversationId:id, runId} : null;
+    setActiveRun(runOwner.current);
+  };
+  const activeRunId = activeRun?.conversationId === conversationId ? activeRun.runId : null;
   const running = !!activeRunId;
+  const pendingStop = useRef<typeof activeRun>(null);
+  const [stopping, setStopping] = useState<typeof activeRun>(null);
+  const stoppingRun = running && (runStatus === 'cancelling' || stopping === activeRun);
+  const control = useMemo(() => {
+    if (!activeRunId || activeRunId !== timelineRunId) return null;
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      const item = timeline[i];
+      if (item.kind !== 'tool' || item.tool.status !== 'running' || !isInteractionTool(item.tool.toolName)) continue;
+      // Keep user input, window names and raw tool parameters out of the status.
+      const operation = interactionOperation(item.tool.toolName, item.tool.arguments);
+      if (operation?.action === 'highlight') return t('chat.computerUseGuiding');
+      if (operation?.targetKind === 'phone' || item.tool.toolName === 'phone_control') {
+        // A paired desktop can select a different connected Android device.
+        return t(client.approvalModeAvailable ? 'remote.mobilePhone' : 'remote.screenTitle');
+      }
+      if (operation?.targetKind === 'browser' || item.tool.toolName === 'browser_session') return t('browser.title');
+      if (operation?.targetKind === 'window') return t('remote.mobileComputer');
+      return t('settings.computerUse');
+    }
+    return null;
+  }, [activeRunId, timelineRunId, timeline, client.approvalModeAvailable, t]);
   const [pendingSteers, setPendingSteers] = useState<{ id: string; runId: string; message: string }[]>([]);
   const [dismissedFollowup, setDismissedFollowup] = useState('');
-  const canSteer = running && runStatus !== 'cancelling' &&
+  const canSteer = running && !stoppingRun &&
     client.paired.manifest.capabilities?.includes('chat-steering-v1');
   const submittingSteer = canSteer && !!draft.trim() && !attachments.length;
   const {executionMode, powerMode, collaborationMode} = composerSettings;
   const agentMode = {executionMode, powerMode, collaborationMode};
+  // Only the standalone phone owns tool approvals. A paired device never
+  // receives this setting or forwards a local permission grant to its host.
+  const localTurnLimits = client.approvalModeAvailable
+    ? {options: {executionMode, toolApprovalMode: composerSettings.toolApprovalMode ?? 'ask'}}
+    : {};
   const hasDraft = Boolean(draft.trim() || attachments.length || preparing);
   const canAttach = client.composerOptionsAvailable !== false && !running && !sending && !preparing && !allocatingVoiceChat;
   function chooseFiles(files: File[]) {
@@ -448,8 +486,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     return () => { current = false; off(); };
   }, [client, conversationId, runStatus, timelineRunId]);
   const resumeAction = !hasDraft && !running && runStatus === 'paused' && !!verifiedPause && verifiedPause === timelineRunId;
-  const stopAction = running && !submittingSteer;
-  const submitLabel = t(stopAction ? 'remote.stop' : resumeAction ? 'chat.resumeTask' : submittingSteer ? 'chat.steeringMessage' : 'remote.send');
+  const submitLabel = t(resumeAction ? 'chat.resumeTask' : submittingSteer ? 'chat.steeringMessage' : 'remote.send');
   const hasFleet = !!conversationId && client.paired.manifest.capabilities?.includes('chat-fleet-v1');
   useEffect(() => { setFleetOpen(false); }, [conversationId]);
   const duplexEnabled = !!liveTransport && !archivePreview && client.paired.manifest.capabilities?.includes('chat-duplex-v1');
@@ -494,7 +531,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [interactions, setInteractions] = useState<Interaction[]>([]);
   const scope = useRef(0);
-  const refreshRef = useRef<(mode?: 'poll') => void>(() => {});
+  const historyRevision = useRef(0);
+  const refreshRef = useRef<(mode?: 'poll' | { replaced: string; runId: string; anchor?: number }) => void>(() => {});
   const pendingSend = useRef<{
     message: string;
     id: string;
@@ -623,10 +661,12 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     let stopped = false;
     let syncing = false;
     let syncAgain = false;
+    let transition = 0;
     let readNeeded = true;
     let historyLoaded = false;
     let runId: string | null = null;
     let finalId: string | null = null;
+    let displayedRetryRevision: string | null = null;
     let status = '';
     let textReplayAttempts = 0;
     const ordering: StreamEventOrderingState = {
@@ -640,7 +680,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     let terminal = false;
     refreshRef.current = () => {};
     setGeneration(undefined); setTimeline([]); setTimelineRunId(null); setRunUserId(null); setRunFinalId(null); setRunStatus('');
-    setProgress(''); setActiveRunId(null); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
+    setProgress(''); bindRun(conversationId, null); setRetrySource(null); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
     setApprovals([]); setInteractions([]); setBeforeOrder(null);
     if (!conversationId) { setSyncingHistory(false); return; }
     if (!archivePreview) localStorage.setItem(`nexa.remote.chat.${client.paired.manifest.serverId}`, conversationId);
@@ -655,7 +695,11 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     const changeRun = (id: string) => {
       if (runId === id) return;
       if (runId) retired.add(runId);
+      historyRevision.current++;
+      setPendingSteers(current => current.filter(item => item.runId === id));
       runId = id; finalId = null; status = ''; textReplayAttempts = 0; terminal = false;
+      displayedRetryRevision = null;
+      setRetrySource(null);
       setApprovals([]); setInteractions([]);
       runRoute.current = selectedRoute.current;
       ordering._orderedRunId = id; ordering._lastEventSeq = 0; ordering._pendingRunEvents.clear();
@@ -670,7 +714,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       const effective = !ended && (phase === 'paused' || phase === 'awaiting_user_input') ? phase : next;
       if (status !== effective) readNeeded = true;
       status = effective; setRunStatus(effective);
-      setActiveRunId(['queued', 'running', 'waiting_approval', 'cancelling'].includes(effective) ? runId : null);
+      bindRun(conversationId, ['queued', 'running', 'waiting_approval', 'cancelling'].includes(effective) ? runId : null);
       if (ended && !terminal) {
         terminal = true;
         setApprovals([]); setInteractions([]);
@@ -679,10 +723,11 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     const anchorOrder = searchAnchor?.id === conversationId ? searchAnchor.messageOrder : null;
     const read = async () => {
       const expectedRun = runId;
+      const before = transition;
       const result = await client.rpc<MessagePage>('chat.read', { conversationId,
         ...(anchorOrder != null ? { beforeOrder: anchorOrder + 1 } : {}),
       });
-      if (!valid() || runId !== expectedRun) return;
+      if (!valid() || runId !== expectedRun || before !== transition) return;
       const firstLoad = !historyLoaded;
       setOpenedChat({ id: conversationId, chat: result.conversation?.id === conversationId ? result.conversation : undefined });
       historyLoaded = true;
@@ -739,7 +784,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       const payload = (event.payload ?? {}) as Record<string, any>;
       if (event.visibility === 'user' && event.label) {
         const tool = event.kind.startsWith('tool') ? payload.run : undefined;
-        setProgress(isRoutineScratchpad(tool?.toolName, tool?.status, tool?.isError)
+        setProgress(isInteractionTool(tool?.toolName) || isRoutineScratchpad(tool?.toolName, tool?.status, tool?.isError)
           || tool?.toolName === 'update_plan' ? '' : event.label);
       }
       if (event.kind === 'usageUpdated' || event.kind === 'done') {
@@ -800,10 +845,14 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         readNeeded = true;
         if (terminalStatus === 'cancelled') setError('');
         else if (event.kind === 'error' && typeof payload.message === 'string') setError(payload.message);
-        if (!syncing) void sync();
+        // Stop can settle while a pre-stop resume/read is in flight. Its
+        // stale page may lack the prompt ID that joins the persisted partial
+        // answer to the live preview. Queue a single fresh replay in that case.
+        if (!replaying) { transition++; void sync(); }
         void list().catch(() => {});
       } else if (event.phase === 'paused' || event.phase === 'awaiting_user_input' || event.phase === 'approval') {
         updateStatus(event.phase === 'approval' ? 'waiting_approval' : event.phase);
+        if (!replaying && event.phase === 'paused') { transition++; void sync(); }
       } else if (event.kind === 'status' && ['queued', 'running', 'recovering'].includes(event.status ?? '')) updateStatus('running');
       // A replay already reads the current queue once after its final page.
       if (!replaying && ['approvalRequested', 'approvalResolved', 'interactionRequested'].includes(event.kind)) void questions().catch(() => {});
@@ -833,23 +882,31 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (!valid()) return;
       if (syncing) { syncAgain = true; return; }
       syncing = true;
+      const before = transition;
       const displaySync = !historyLoaded || readNeeded;
       if (displaySync) setSyncingHistory(true);
       try {
         let cursor = ordering._lastEventSeq;
         let highWater: number | undefined;
+        let retry: {id:string; revision:string} | null = null;
         for (;;) {
           const requestedRun = runId;
           const page = await client.rpc<RunPage>('chat.resume', {
             conversationId, runId: requestedRun, afterSequence: cursor, durableHighWater: highWater,
           });
-          if (!valid()) return;
+          if (!valid() || before !== transition) return;
           if (!page.run) { updateStatus(''); break; }
-          if (retired.has(page.run.id)) { syncAgain = false; return; }
+          if (retired.has(page.run.id)) return;
           if (runId !== page.run.id) changeRun(page.run.id);
           if (requestedRun !== page.run.id) { cursor = 0; highWater = undefined; }
           highWater ??= page.durableHighWater;
           setRunUserId(page.run.userMessageId ?? null);
+          retry = page.run.retryable && page.run.retryRevision
+            ? {id:page.run.id, revision:page.run.retryRevision} : null;
+          if (retry?.revision !== (displayedRetryRevision ?? undefined)) {
+            readNeeded = true;
+            setRetrySource(null);
+          }
           if (page.run.finalMessageId && finalId !== page.run.finalMessageId) {
             finalId = page.run.finalMessageId;
             readNeeded = true;
@@ -873,9 +930,13 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         const shouldRead = readNeeded;
         readNeeded = false;
         await Promise.all([shouldRead ? read() : Promise.resolve(), questions()]);
+        if (valid() && before === transition && (!retry || retry.id === runId) && !readNeeded) {
+          displayedRetryRevision = retry?.revision ?? null;
+          setRetrySource(current => current?.id === retry?.id && current?.revision === retry?.revision ? current : retry);
+        }
       } catch (error) {
         readNeeded = true;
-        if (valid() && client.state.phase === 'connected') errorText(error);
+        if (valid() && before === transition && client.state.phase === 'connected') errorText(error);
       } finally {
         syncing = false;
         if (displaySync && valid()) setSyncingHistory(false);
@@ -884,6 +945,20 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     };
     let nextIdleCheck = 0;
     refreshRef.current = mode => {
+      if (mode && mode !== 'poll' && runId === mode.replaced) {
+        // Retire only after the replacement commits. A delayed read from the
+        // old run must not append its partial answer to the fresh transcript.
+        if (mode.anchor == null) {
+          historyLoaded = false;
+          setMessages([]);
+          setBeforeOrder(null);
+        } else {
+          const anchor = mode.anchor;
+          setMessages(current => current.filter(message => message.sortOrder <= anchor));
+        }
+        changeRun(mode.runId);
+        updateStatus('queued');
+      }
       if (mode === 'poll') {
         if (syncing || client.state.phase !== 'connected' || document.visibilityState === 'hidden') return;
         // The initial read and live events can change the run between heartbeats.
@@ -1044,11 +1119,15 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     }
   }
   async function steer(message: string, runId: string, fromDraft: boolean) {
+    const owner = runOwner.current;
+    if (selectedConversation.current !== conversationId || owner && (
+      owner.conversationId !== conversationId || owner.runId !== runId || pendingStop.current === owner
+    )) throw new Error(t('remote.runCancelled'));
     const item = { id: crypto.randomUUID(), runId, message: message.trim() };
     setPendingSteers(current => [...current, item]);
     try {
       await client.rpc('chat.steer', { conversationId, runId, message: item.message });
-      if (selectedConversation.current === conversationId) {
+      if (selectedConversation.current === conversationId && (!owner || owner === runOwner.current)) {
         if (fromDraft) setDraft(current => current === message ? '' : current);
         refreshRef.current();
       }
@@ -1078,6 +1157,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     setError("");
     try {
       if (activeRunId) {
+        if (runOwner.current !== activeRun) return;
         await steer(message, activeRunId, true);
         return;
       }
@@ -1143,7 +1223,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (pendingSend.current === request) pendingSend.current = null;
       if (selectedConversation.current === id) {
         setSelectedHit(null); followOutput.current = true;
-        setActiveRunId(current => current ?? launch.runId); refreshRef.current();
+        if (runOwner.current?.conversationId !== id) bindRun(id, launch.runId);
+        refreshRef.current();
       }
       if (duplex) return { runId: launch.runId, conversationId: id };
       if (picker.selection) picker.dismiss();
@@ -1163,7 +1244,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       }
     } catch (error) {
       if (duplex) throw error;
-      errorText(error);
+      if (!activeRunId || runOwner.current === activeRun) errorText(error);
     } finally {
       sendLock.current = false;
       setSending(false);
@@ -1224,18 +1305,74 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     });
   }
   async function act(method: string, params: unknown) {
+    const generation = scope.current;
+    const current = () => generation === scope.current && selectedConversation.current === conversationId;
     setError("");
     try {
       await client.rpc(method, params);
-      refreshRef.current();
+      if (current()) refreshRef.current();
     } catch (error) {
-      errorText(error);
+      if (current()) errorText(error);
+    }
+  }
+  async function stopRun() {
+    // The working turn owns this button, even when Send is busy delivering
+    // a correction. A delayed response cannot clear the next run's draft.
+    if (!activeRun || !activeRunId || runOwner.current !== activeRun || selectedConversation.current !== conversationId
+      || stoppingRun || pendingStop.current === activeRun) return;
+    pendingStop.current = activeRun;
+    setStopping(activeRun);
+    setError('');
+    const current = () => runOwner.current === activeRun && selectedConversation.current === conversationId;
+    try {
+      await client.rpc('chat.stop', {
+        conversationId,
+        ...(client.paired.manifest.capabilities?.includes('chat-stop-run-v1') ? {runId:activeRunId} : {}),
+      });
+    } catch (error) {
+      if (current()) errorText(error);
+    } finally {
+      if (pendingStop.current === activeRun) {
+        pendingStop.current = null;
+        setStopping(null);
+      }
+      if (current()) refreshRef.current();
+    }
+  }
+  async function launchSavedTurn(method: 'chat.retry' | 'chat.continue', runId: string) {
+    if (sendLock.current || running || selectedConversation.current !== conversationId) return;
+    if (method === 'chat.retry' && retrySource?.id !== runId) return;
+    const generation = scope.current;
+    const valid = () => scope.current === generation && selectedConversation.current === conversationId;
+    sendLock.current = true;
+    setSending(true);
+    setError('');
+    try {
+      const launch = await client.rpc<{runId: string}>(method, {
+        conversationId, runId, ...localTurnLimits,
+        ...(method === 'chat.retry' && {retryRevision:retrySource?.revision, planOnly:executionMode === 'plan'}),
+      });
+      if (valid()) {
+        followOutput.current = true;
+        pendingSend.current = null;
+        refreshRef.current(method === 'chat.retry' ? {
+          replaced: runId, runId: launch.runId, anchor: messages.find(message => message.id === runUserId)?.sortOrder,
+        } : undefined);
+      }
+    } catch (error) {
+      // An acknowledgement can be lost after the host committed a new tail.
+      if (valid()) { errorText(error); refreshRef.current(); }
+    } finally {
+      sendLock.current = false;
+      setSending(false);
     }
   }
   async function older() {
     const generation = scope.current;
+    const revision = historyRevision.current;
     const valid = () =>
       scope.current === generation &&
+      historyRevision.current === revision &&
       selectedConversation.current === conversationId;
     try {
       const page = await client.rpc<MessagePage>("chat.read", {
@@ -1457,7 +1594,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     {beforeOrder !== null && <button className={remoteButton} onClick={() => void older()}>{t('remote.older')}</button>}
     <div className="remote-transcript" aria-live="polite" aria-busy={syncingHistory}>
       <RemoteTranscript readWhole={readWhole}
-        onRetry={running || sending || preparing || archivePreview || searchAnchor || !connectionId || !!draft || attachments.length ? undefined : text => void send(text)}
+        onRetry={hostRetry || running || sending || preparing || archivePreview || searchAnchor || !connectionId || !!draft || attachments.length ? undefined : text => void send(text)}
         onReuse={archivePreview || running ? undefined : reuseMessage}
         messages={messages} focusMessageId={searchAnchor?.messageId} timeline={transcriptTimeline}
         running={!archivePreview && !searchAnchor && running} finalMessageId={searchAnchor || archivePreview ? null : finalMessageId}
@@ -1567,9 +1704,12 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       {transcript}
       {runStatus && (
         <div role="status" data-testid="remote-run-status" className="remote-run-status">
-          {running && <Loader2 size={14} className="shrink-0 animate-spin text-accent" />}
+          {running && (control ? <span className="inline-flex shrink-0 text-accent" title={t('settings.computerUse')}>
+            <ComputerUseGlyph size={16}/>
+          </span> : <Loader2 size={14} className="shrink-0 animate-spin text-accent" />)}
           <span className="font-medium">{
-            runStatus === 'completed' ? t('remote.runCompleted')
+            stoppingRun ? t('chat.taskRunCancelling')
+              : runStatus === 'completed' ? t('remote.runCompleted')
               : runStatus === 'cancelled' ? t('remote.runCancelled')
                 : ['failed', 'timed_out'].includes(runStatus) ? t('remote.runFailed')
                   : runStatus === 'paused' ? t('remote.runPaused')
@@ -1580,8 +1720,14 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           {generationTps != null && <span data-testid="chat-generation-tps-summary" className="shrink-0 text-xs tabular-nums" title={`${t(generation?.externalTurn ? 'chat.externalTurnSpeed' : 'chat.generationSpeed')}: ${t(generation?.externalTurn ? 'chat.externalTurnSpeedHint' : 'chat.generationSpeedHint')}`}>
             {generationTps.toFixed(1)} tok/s
           </span>}
-          {running && progress && progress !== t('remote.runRunning') && <span className="min-w-0 flex-1 truncate text-text-tertiary">{progress}</span>}
-
+          {control ? <span className="min-w-0 flex-1 truncate text-text-secondary" data-testid="remote-control-status">{control}</span>
+            : running && progress && progress !== t('remote.runRunning') && <span className="min-w-0 flex-1 truncate text-text-tertiary">{progress}</span>}
+          {hostRetry && retrySource && retrySource.id === timelineRunId && !archivePreview && !searchAnchor && !running && !hasDraft
+            && ['completed', 'paused', 'failed', 'timed_out', 'cancelled'].includes(runStatus) &&
+            <button type="button" className="ms-auto inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2 text-text-secondary hover:bg-surface-1 disabled:opacity-50"
+              disabled={sending || dictating || syncingHistory} onClick={() => void launchSavedTurn('chat.retry', retrySource.id)}>
+              <RotateCcw size={15} aria-hidden="true"/>{t('chat.retry')}
+            </button>}
         </div>
       )}
       {approvals.map((item) => (
@@ -1634,7 +1780,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
             const current = scope.current;
             const selected = () => scope.current === current && selectedConversation.current === conversationId;
             try {
-              await client.rpc('interactions.respond', { input: {
+              await client.rpc('interactions.respond', { ...localTurnLimits, input: {
                 interactionId: item.interactionId, resumeToken: item.resumeToken, ...response,
               } });
               if (selected()) setInteractions(items => items.filter(pending => pending.interactionId !== item.interactionId));
@@ -1733,6 +1879,9 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
               showExecutionMode={!mobile} onChoose={chooseFiles} settings={composerSettings} onSettings={setComposerSettings}
               disabled={!canAttach} extendedModes={client.extendedModesAvailable !== false && !(mobile && hasFleet)}
               imagesOnly={client.imagesOnly} commands={mobile && <>
+                {mobile.onComputerUse && <button className="mobile-command-action" type="button" aria-haspopup="dialog" onClick={() => {
+                  setOptionsOpen(false); mobile.onComputerUse?.();
+                }}><ComputerUseGlyph size={17}/>{t('settings.computerUse')}</button>}
                 {!running && <button className="mobile-command-action" type="button" onClick={() => {
                   setOptionsOpen(false); setDraft(current => current || '/'); composerInput.current?.focus();
                 }} disabled={!!draft}><Slash size={17}/>{t('nav.commandPalette')}</button>}
@@ -1767,7 +1916,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
               <ChevronDown size={14}/>
             </button>
             <span className="native-composer-spacer"/>
-            {client.composerOptionsAvailable !== false && <button type="button" className="mobile-plan-chip"
+            {client.composerOptionsAvailable !== false && !submittingSteer && <button type="button" className="mobile-plan-chip"
               aria-label={t('remote.modePlan')} title={t('remote.modePlan')} aria-pressed={composerSettings.executionMode === 'plan'}
               disabled={sending || running} onClick={() => setComposerSettings(current => ({ ...current, executionMode: current.executionMode === 'plan' ? 'normal' : 'plan' }))}>
               <ListChecks size={19}/>
@@ -1784,21 +1933,22 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
             voiceDraft.current = projected.session; draftRef.current = projected.draft; setDraft(projected.draft);
           }} />}
           </DuplexMicrophone>
-          <div className="remote-primary-slot" data-testid="mobile-composer-primary">
+          <div className="remote-primary-slot gap-1" data-testid="mobile-composer-primary">
           {callAction ? <DuplexCallButton mode={agentMode} className={mobile ? 'native-send' : remoteButton + ' rounded-full !border-accent !bg-accent text-white'}/> :
-            <button type={stopAction || resumeAction ? 'button' : 'submit'}
+            (!running || submittingSteer) && <button type={resumeAction ? 'button' : 'submit'}
               className={mobile ? 'native-send composer-submit' : remoteButton + ' composer-submit !border-accent !bg-accent text-white'}
               aria-label={submitLabel}
-              onClick={stopAction ? () => void act('chat.stop', {
-                conversationId,
-                ...(client.paired.manifest.capabilities?.includes('chat-stop-run-v1') ? {runId:activeRunId} : {}),
-              }) : resumeAction
-                ? () => void act('chat.continue', {conversationId, runId:verifiedPause}) : undefined}
-              disabled={!stopAction && (sending || preparing || dictating || (!resumeAction && (!connectionId || !hasDraft || running && !submittingSteer)))}>
-              <span className="composer-submit-icon">{stopAction ? <CircleStop size={20}/> : resumeAction ? <Play size={20}/> : submittingSteer ? <CornerDownRight size={20}/> :
+              onClick={resumeAction ? () => void launchSavedTurn('chat.continue', verifiedPause) : undefined}
+              disabled={sending || preparing || dictating || (!resumeAction && (!connectionId || !hasDraft))}>
+              <span className="composer-submit-icon">{resumeAction ? <Play size={20}/> : submittingSteer ? <CornerDownRight size={20}/> :
                 sending ? <Loader2 size={18} className="animate-spin"/> : mobile ? <ArrowUp size={20}/> : <Send size={16}/>}</span>
               {!mobile && <span className="remote-primary-label">{submitLabel}</span>}
             </button>}
+          {running && <button type="button" aria-label={t('remote.stop')} onClick={() => void stopRun()} disabled={stoppingRun}
+            className={mobile ? 'native-stop' : remoteButton + ' text-danger'}>
+            {stoppingRun ? <Loader2 size={19} className="animate-spin"/> : <CircleStop size={20}/>}
+            {!mobile && <span className="remote-primary-label">{t('remote.stop')}</span>}
+          </button>}
           </div>
         </div>
       </form>

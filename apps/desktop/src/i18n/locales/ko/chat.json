@@ -1,4 +1,5 @@
 {
+  "computerUseGuiding": "대상 위치 표시 중",
   "skipPersonalMemory": "이번에는 개인 메모리 끄기",
   "skipPersonalMemoryHint": "개인 메모 읽기와 쓰기 및 평가 학습을 건너뜁니다. 대화 기록과 프로젝트 정보는 유지됩니다.",
   "rewindUntracked": "파일 스냅샷 없이 실행된 명령이 있습니다. 목록에 있는 파일만 복원할 수 있습니다.",

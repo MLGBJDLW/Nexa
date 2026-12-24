@@ -30,3 +30,36 @@ export async function captureVideoFrame(
     canvas.width = canvas.height = 0;
   }
 }
+
+/** One capture or send in flight. Keep the previous JPEG only in this session
+ * and compare exact bytes so a single changed character still gets through. */
+export function liveFrameSender({
+  read, send, epoch, screen, onError,
+}: {
+  read: () => Promise<string | null>;
+  send: (data: string) => Promise<unknown>;
+  epoch: () => number | null;
+  screen: boolean;
+  onError: (error: unknown) => void;
+}) {
+  let inFlight = false;
+  let previous: { data: string; at: number; epoch: number } | undefined;
+  return async () => {
+    const before = epoch();
+    if (before === null || inFlight) return;
+    inFlight = true;
+    try {
+      const data = await read();
+      if (!data || before !== epoch()) return;
+      // Refresh static screens occasionally for a provider with sliding context.
+      if (screen && previous?.epoch === before && previous.data === data
+        && performance.now() - previous.at < 10_000) return;
+      await send(data);
+      if (screen && before === epoch()) previous = { data, at: performance.now(), epoch: before };
+    } catch (error) {
+      if (before === epoch()) onError(error);
+    } finally {
+      inFlight = false;
+    }
+  };
+}
