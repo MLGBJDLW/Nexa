@@ -542,6 +542,7 @@ fn append_provider_safe_tool_round_context(
     messages: &mut Vec<Message>,
     tool_results: Vec<Message>,
     visual_context: Vec<Message>,
+    mode: crate::app_settings::ComputerUseMode,
 ) {
     // OpenAI-compatible protocols require every result for a parallel tool-call
     // batch to remain contiguous. Synthetic user/image observations are useful
@@ -605,8 +606,13 @@ fn append_provider_safe_tool_round_context(
     }
     // Count assistant tool rounds, so a screenshot of a popup and its parent
     // age together. Real user uploads and ordinary file tools carry no receipt.
+    // Keep a before/after pair in Fast. Only replace *older* evidence, never
+    // omit the latest frame on the assumption that a prior request was cached.
+    // In particular a resume, handoff or provider switch can lose its pixels.
+    let retain_rounds = if mode.is_fast() { 2 } else { 3 };
     let mut screen_rounds = 0;
     let mut in_screen_round = false;
+    let mut newest_visual: Option<Message> = None;
     for message in messages.iter_mut().rev() {
         if message.role == Role::Assistant {
             in_screen_round = false;
@@ -615,8 +621,20 @@ fn append_provider_safe_tool_round_context(
                 screen_rounds += 1;
                 in_screen_round = true;
             }
-            if screen_rounds > 3 {
+            if screen_rounds > retain_rounds {
                 *message = receipt.clone();
+            } else if message.role == Role::User && !message.screen_tool_parts().is_empty() {
+                // Comparing the actual in-request parts includes all labels,
+                // crops and popup images. The receipt preserves non-screen
+                // parts in a mixed batch. The current tool still supplies its
+                // complete, independently validated observation and fresh IDs.
+                if let Some(current) = &newest_visual {
+                    if current.parts == message.parts {
+                        *message = receipt.clone();
+                    }
+                } else {
+                    newest_visual = Some(message.clone());
+                }
             }
         }
     }
@@ -1935,10 +1953,12 @@ impl ToolDispatchRuntime<'_> {
                             ToolRunStatus::Declined,
                         )
                     }
-                    ToolExecutionOutcome::Result(result, status) => {
+                    ToolExecutionOutcome::Result(mut result, status) => {
+                        // Detach the heavy media before reading the textual
+                        // channel. An observation can include several images.
+                        let attachments = take_ephemeral_tool_attachments(&mut result.artifacts);
                         let context_content = result.llm_context_content();
                         let mut artifacts = result.artifacts;
-                        let attachments = take_ephemeral_tool_attachments(&mut artifacts);
                         strip_ephemeral_computer_artifacts(&execution_call.name, &mut artifacts);
                         (
                             result.content,
@@ -2543,12 +2563,16 @@ impl ToolDispatchRuntime<'_> {
                 }
                 // This synthetic message is deliberately current-turn-only. Persisting
                 // screenshots or their interpretation would replay stale pixels later.
-                let visual_message = if is_screen_tool(&completed.execution_name)
-                    && visual_message.has_images()
-                {
-                    let parts = 0..visual_message.parts.len();
-                    visual_message.with_historical_screen(Message::text(Role::User, "Earlier screen capture omitted. Use a fresh observation for current pixels and controls."))
-                        .with_screen_tool_parts(vec![(parts, tc.id.clone())])
+                let visual_message = if is_screen_tool(&completed.execution_name) {
+                    // Text interpretations of screenshots expire with the
+                    // screen too. Only real image parts get provider bindings.
+                    let visual = visual_message.with_historical_screen(Message::text(Role::User, "Earlier screen capture omitted. Use a fresh observation for current pixels and controls."));
+                    if visual.has_images() {
+                        let parts = 0..visual.parts.len();
+                        visual.with_screen_tool_parts(vec![(parts, tc.id.clone())])
+                    } else {
+                        visual
+                    }
                 } else {
                     visual_message
                 };
@@ -2587,6 +2611,7 @@ impl ToolDispatchRuntime<'_> {
             messages,
             provider_tool_results,
             visual_context_messages,
+            self.tools.computer_use_mode(),
         );
         // Settle and persist every admitted call before leaving the batch;
         // do not drop in-flight actions when another admission is fenced.
@@ -2864,7 +2889,12 @@ mod visual_attachment_tests {
             })
             .collect();
 
-        append_provider_safe_tool_round_context(&mut messages, tool_results, visual_context);
+        append_provider_safe_tool_round_context(
+            &mut messages,
+            tool_results,
+            visual_context,
+            Default::default(),
+        );
         assert_eq!(
             messages.last().unwrap().screen_tool_parts(),
             &[(0..2, "call-1".into()), (2..4, "call-2".into())]
@@ -2908,7 +2938,12 @@ mod visual_attachment_tests {
             if index == 0 {
                 visuals.push(image("file evidence"));
             }
-            append_provider_safe_tool_round_context(&mut messages, vec![result], visuals);
+            append_provider_safe_tool_round_context(
+                &mut messages,
+                vec![result],
+                visuals,
+                Default::default(),
+            );
         }
         assert_eq!(messages[0], upload);
         assert_eq!(
@@ -2949,6 +2984,50 @@ mod visual_attachment_tests {
     }
 
     #[test]
+    fn fast_screen_history_keeps_the_latest_binding_and_a_distinct_previous_view() {
+        let mut messages = Vec::new();
+        for (index, pixels) in ["first", "second", "second", "third"].iter().enumerate() {
+            messages.push(Message::text(Role::Assistant, "observe"));
+            let id = format!("capture-{index}");
+            let mut image = Message::text(Role::User, "window 1");
+            image.parts.push(ContentPart::Image {
+                media_type: "image/png".into(),
+                data: pixels.to_string(),
+            });
+            let image = image
+                .with_screen_tool_parts(vec![(0..2, id.clone())])
+                .with_historical_screen(Message::text(Role::User, "earlier view"));
+            let result =
+                Message::text_with_name(Role::Tool, format!("observation-{index}"), id.clone())
+                    .with_historical_screen(Message::text_with_name(
+                        Role::Tool,
+                        "receipt",
+                        id.clone(),
+                    ));
+            append_provider_safe_tool_round_context(
+                &mut messages,
+                vec![result],
+                vec![image],
+                crate::app_settings::ComputerUseMode::Fast,
+            );
+            let newest = messages.last().unwrap();
+            assert_eq!(newest.screen_tool_parts(), &[(0..2, id)]);
+            assert!(newest.has_images());
+            if index == 2 {
+                assert_eq!(messages.iter().filter(|m| m.has_images()).count(), 1);
+            }
+        }
+        assert_eq!(messages.iter().filter(|m| m.has_images()).count(), 2);
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.text_content() == "receipt")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn history_fork_archives_tool_visual_evidence_without_treating_it_as_user_instructions() {
         let mut request =
             Message::text(Role::User, "Compare the screen with my attached reference");
@@ -2985,6 +3064,7 @@ mod visual_attachment_tests {
                 "capture-1",
             )],
             vec![visual],
+            Default::default(),
         );
         messages.push(Message::text(Role::User, "Keep the original layout"));
         let plan =
@@ -3410,6 +3490,7 @@ mod native_document_tests {
                 Message::text_with_name(Role::Tool, "second", "b"),
             ],
             vec![evidence],
+            Default::default(),
         );
         assert_eq!(
             messages.iter().map(|m| m.role.clone()).collect::<Vec<_>>(),

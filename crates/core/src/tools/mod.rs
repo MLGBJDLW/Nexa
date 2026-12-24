@@ -255,7 +255,7 @@ impl ToolResult {
         self.artifacts
             .as_ref()
             .and_then(|artifacts| artifacts.get(Self::OUTPUT_ARTIFACT_KEY))
-            .and_then(|value| serde_json::from_value::<ToolOutput>(value.clone()).ok())
+            .and_then(|value| ToolOutput::deserialize(value).ok())
             .unwrap_or_else(|| ToolOutput {
                 llm_content: self.content.clone(),
                 display_content: self.content.clone(),
@@ -266,7 +266,16 @@ impl ToolResult {
     }
 
     pub fn llm_context_content(&self) -> String {
-        self.output_channels().llm_content
+        // A tool result can contain both screenshots and mirrored trees.
+        // Validate the envelope without materializing those payloads here.
+        self.artifacts
+            .as_ref()
+            .and_then(|value| value.get(Self::OUTPUT_ARTIFACT_KEY))
+            .filter(|value| value["displayContent"].is_string())
+            .and_then(|value| value.get("llmContent"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(&self.content)
+            .to_owned()
     }
 }
 

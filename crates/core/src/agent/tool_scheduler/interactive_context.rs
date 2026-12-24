@@ -21,8 +21,9 @@ pub(super) fn project_observation(tool_name: &str, content: &str, budget: usize)
     };
     let prefix = &content[..start];
     let mut stream = serde_json::Deserializer::from_str(&content[start..]).into_iter::<Value>();
-    let value = stream.next()?.ok()?;
-    let mut root = value.as_object()?.clone();
+    let Value::Object(mut root) = stream.next()?.ok()? else {
+        return None;
+    };
     if !valid_handle(root.get("observationId")) || !root.get("elements")?.is_array() {
         return None;
     }
@@ -46,7 +47,9 @@ pub(super) fn project_observation(tool_name: &str, content: &str, budget: usize)
     } else {
         ""
     };
-    let mut elements = root.remove("elements")?.as_array()?.clone();
+    let Value::Array(mut elements) = root.remove("elements")? else {
+        return None;
+    };
     let input_count = elements.len();
     root.remove("accessibilityTree");
     for element in &mut elements {
