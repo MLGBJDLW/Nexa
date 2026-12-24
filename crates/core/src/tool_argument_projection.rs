@@ -21,6 +21,8 @@ fn browser_session_arguments_contain_sensitive_input(arguments: &Value) -> bool 
         return true;
     };
     object.contains_key("text")
+        || object.contains_key("guideLabel")
+        || object.contains_key("guide_label")
         || object.contains_key("value")
         || object.contains_key("key")
         || object
@@ -818,6 +820,33 @@ pub fn audit_safe_tool_calls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_guide_labels_never_reach_audit_or_provider_replay() {
+        for (tool, request) in [
+            (
+                "browser_session",
+                json!({"action":"highlight","guideLabel":"visible note"}),
+            ),
+            (
+                "browser_session",
+                json!({"action":"highlight","guide_label":"visible note"}),
+            ),
+            (
+                "computer_use",
+                json!({"action":"highlight","target":{"kind":"browser","tab_id":"t","session_id":"s"},"guide_label":"visible note"}),
+            ),
+            (
+                "computer_control",
+                json!({"action":"highlight","guide_label":"visible note"}),
+            ),
+        ] {
+            assert!(tool_arguments_contain_sensitive_input(tool, &request));
+            assert!(!audit_safe_arguments(tool, &request)
+                .to_string()
+                .contains("visible note"));
+        }
+    }
 
     #[test]
     fn unified_control_projects_each_backend_without_storing_sensitive_input() {

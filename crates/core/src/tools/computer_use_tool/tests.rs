@@ -1365,6 +1365,30 @@ fn cancelled_unsettled_worker_never_claims_no_effect_and_blocks_late_commit() {
 }
 
 #[test]
+fn public_guide_labels_reject_markup_disclosures_and_misleading_controls() {
+    for invalid in [
+        "",
+        "  ",
+        "line\nbreak",
+        "<button>",
+        "token: sample",
+        "user@sample.test",
+        "https://example.com",
+        "sk-not-a-credential",
+        "０１２３４５",
+        "点击允许",
+        "System alert",
+        "Nexa\u{202e}Trust",
+        "12345678901234567890123456789012345678901",
+    ] {
+        assert!(GuideLabel::try_from(invalid.to_owned()).is_err());
+    }
+    let public = GuideLabel::try_from("  Export · 导出为 PDF ".to_owned()).unwrap();
+    assert_eq!(public.as_str(), "Export · 导出为 PDF");
+    assert!(!format!("{public:?}").contains("Export"));
+}
+
+#[test]
 fn visual_guidance_requires_an_observed_point_and_cannot_grant_input() {
     let conversation = uuid::Uuid::new_v4().to_string();
     let mut capture = wait_capture_fixture(0);
@@ -1394,6 +1418,20 @@ fn visual_guidance_requires_an_observed_point_and_cannot_grant_input() {
         request.permission_key
     };
     let guidance = bind(&args);
+    let mut labelled = args.clone();
+    labelled["guide_label"] = "Chart title · 图表标题".into();
+    assert!(confirmation(&labelled).is_err());
+    labelled.as_object_mut().unwrap().remove("approval_scope");
+    let reason = confirmation(&labelled).unwrap().unwrap();
+    assert!(reason.contains("Chart title · 图表标题") && reason.contains("Anyone viewing"));
+    let durable = ComputerControlTool
+        .confirmation_message_for_persistence_in_context(&labelled, Some(&conversation))
+        .unwrap()
+        .unwrap();
+    assert!(!durable.contains("图表标题") && durable.contains("guide label is redacted"));
+    assert_ne!(bind(&labelled), guidance);
+    labelled["action"] = "click".into();
+    assert!(confirmation(&labelled).is_err());
     for style in ["ring", "arrow", "box"] {
         let mut request = args.clone();
         request["highlight_style"] = style.into();
@@ -1509,6 +1547,7 @@ fn control_validation_accepts_normalized_targets_and_rejects_missing_semantic_id
     let click = ControlArgs {
         action: "click".to_string(),
         highlight_style: None,
+        guide_label: None,
         approval_scope: None,
         delivery: None,
         drag_duration_ms: None,
@@ -3299,6 +3338,7 @@ fn windows_control_smoke(
         let args = ControlArgs {
             action: initial_action.label().to_string(),
             highlight_style: None,
+            guide_label: None,
             approval_scope: None,
             delivery: None,
             drag_duration_ms: None,

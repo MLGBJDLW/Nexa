@@ -2582,6 +2582,19 @@ fn highlight_window(
             "highlight",
         ),
     )?;
+    if args.guide_label.is_some()
+        && observed.elements.iter().any(|element| {
+            let rect = element.screen_bounds;
+            element.password
+                && (rect.x..rect.x.saturating_add_unsigned(rect.width)).contains(&target.point.0)
+                && (rect.y..rect.y.saturating_add_unsigned(rect.height)).contains(&target.point.1)
+        })
+    {
+        return Err(tracker.failure_as(
+            PreCommitFailureKind::TargetUnavailable,
+            invalid("Password fields cannot receive guide labels."),
+        ));
+    }
     tracker.result_as(
         PreCommitFailureKind::TargetOccluded,
         ensure_point_targets_window(target.point, current),
@@ -2634,9 +2647,15 @@ fn highlight_window(
             bounds,
             args.highlight_style.unwrap_or_default(),
             element,
+            args.guide_label.as_ref(),
         )
         .ok_or_else(unavailable)?;
-    let until = Instant::now() + Duration::from_millis(1_300);
+    let duration_ms = if args.guide_label.is_some() {
+        4_000
+    } else {
+        1_300
+    };
+    let until = Instant::now() + Duration::from_millis(duration_ms);
     loop {
         if marker.dismissed() {
             return Ok(true);
@@ -4556,6 +4575,7 @@ $form.Add_Shown({
                 request["highlight_style"] = style.into();
             }
             if style == "box" {
+                request["guide_label"] = "Next step · 下一步".into();
                 let previous = super::super::observed_window(None, &token, target.id).unwrap();
                 let element = previous
                     .elements

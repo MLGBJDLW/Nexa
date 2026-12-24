@@ -1,6 +1,7 @@
 //! The native stop indicator and monitor edges for Computer Use.
 
 use super::computer_use_tool::HighlightStyle;
+mod guide_note;
 use crate::agent_pointer::accent;
 pub(super) use crate::agent_pointer::reduced_motion;
 use std::cell::RefCell;
@@ -538,6 +539,7 @@ fn highlight_pixels(
 pub(super) struct Highlight {
     surface: FrameSurface,
     dismissed: Arc<AtomicBool>,
+    note: Option<guide_note::Placement>,
 }
 
 // Never keep an expired guide alive or cancel a future guide. The worker
@@ -561,6 +563,9 @@ impl Highlight {
     }
 
     pub(super) fn visible(&self) -> bool {
+        if self.note.as_ref().is_some_and(|note| !note.visible()) {
+            return false;
+        }
         use windows::Win32::UI::WindowsAndMessaging::{
             IsWindowVisible, PeekMessageW, MSG, PM_NOREMOVE,
         };
@@ -833,9 +838,22 @@ impl StatusGuard {
         bounds: (i32, i32, u32, u32),
         style: HighlightStyle,
         element: Option<(i32, i32, u32, u32)>,
+        label: Option<&super::computer_use_tool::GuideLabel>,
     ) -> Option<Highlight> {
-        let (width, height, origin, pixels) =
-            highlight_pixels(point, bounds, self.scale, style, element)?;
+        let mut image = highlight_pixels(point, bounds, self.scale, style, element)?;
+        let note = match label {
+            Some(label) => Some(guide_note::compose(
+                &mut image,
+                label.as_str(),
+                self.target,
+                point,
+                bounds,
+                element,
+                self.scale,
+            )?),
+            None => None,
+        };
+        let (width, height, origin, pixels) = image;
         if self.stopped.load(Ordering::Acquire) {
             return None;
         }
@@ -862,7 +880,11 @@ impl StatusGuard {
         *ACTIVE_HIGHLIGHT
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Arc::downgrade(&dismissed);
-        Some(Highlight { surface, dismissed })
+        Some(Highlight {
+            surface,
+            dismissed,
+            note,
+        })
     }
 
     pub(super) fn show_target(&mut self, point: ScreenPoint, semantic: bool, glyph: PointerGlyph) {

@@ -1187,6 +1187,56 @@ impl HighlightStyle {
     }
 }
 
+/// An explicitly requested, short public annotation. Never derive this text
+/// from the target's title, accessibility values or clipboard.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub struct GuideLabel(String);
+
+impl std::fmt::Debug for GuideLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GuideLabel(redacted)")
+    }
+}
+
+impl TryFrom<String> for GuideLabel {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        use unicode_normalization::UnicodeNormalization;
+        const ERROR: &str = "Use a short public guide_label (1–40 characters of plain guidance). Omit credentials, private data, links, markup and approval prompts.";
+        if value.chars().take(41).count() > 40 || value.trim().is_empty() {
+            return Err(ERROR);
+        }
+        // Screen text can be read by bystanders, displays and page scripts.
+        // Check the compatibility form as well, including full-width digits.
+        static PROTECTED: OnceLock<regex::Regex> = OnceLock::new();
+        let protected = PROTECTED.get_or_init(|| {
+            regex::Regex::new(concat!(
+                r"(?i)[\p{C}\p{Zl}\p{Zp}<>@=]|(?:\d[ .-]?){5}|://|\bwww\.|",
+                r"\b(?:sk[-_]|gh[pousr]_|github_pat_|xox[bpars]-|AKIA|AIza)|",
+                r"\b(?:password|passcode|otp|token|api[ -]?key|secret|bearer|pin)\b\s*[: ]\s*\S|",
+                r"\b(?:windows security|system (?:alert|prompt)|(?:click|tap|press) (?:allow|approve))\b|",
+                r"系统提示|系統提示|点击允许|點擊允許|验证码|驗證碼|密[码碼]\s*[: ]",
+            )).expect("valid guide label filter")
+        });
+        let normalized = value.nfkc().collect::<String>();
+        if protected.is_match(&normalized)
+            || crate::privacy::redact_content(&normalized, &[]) != normalized
+            || crate::sensitive_data::sanitize_diagnostic(&normalized, None) != normalized
+        {
+            return Err(ERROR);
+        }
+        Ok(Self(value.trim().to_owned()))
+    }
+}
+
+impl GuideLabel {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 #[cfg_attr(
@@ -1197,6 +1247,8 @@ struct ControlArgs {
     action: String,
     #[serde(default)]
     highlight_style: Option<HighlightStyle>,
+    #[serde(default)]
+    guide_label: Option<GuideLabel>,
     #[serde(default)]
     approval_scope: Option<DesktopApprovalScope>,
     #[serde(default)]
@@ -1419,7 +1471,9 @@ pub(crate) fn bind_window_session_approval(
             }),
         _ => false,
     };
-    if !eligible || scope == Some("action") {
+    // A grant for simple pointer feedback does not authorize disclosure
+    // of arbitrary text, even when it covers this exact window.
+    if !eligible || scope == Some("action") || arguments.get("guide_label").is_some() {
         return Ok(());
     }
     let (Some(conversation), Some(turn)) = (conversation_id, turn_id) else {
@@ -1946,6 +2000,12 @@ fn computer_control_approval_message(
     validate_observed_targets(args, action, &observed)?;
     validate_observed_coordinates(args, &observed)?;
     let mut details = control_approval_notices(args, action);
+    if let Some(note) = &args.guide_label {
+        details.push(format!(
+            "Display the Nexa note “{}”. Anyone viewing this screen can read it.",
+            note.as_str()
+        ));
+    }
     if let Some(element_id) = args.element_id.as_deref() {
         details.push(format!(
             "Target element: {}.",
@@ -2016,6 +2076,9 @@ fn computer_control_persistent_approval_message(
     validate_observed_targets(args, action, &observed)?;
     validate_observed_coordinates(args, &observed)?;
     let mut details = control_approval_notices(args, action);
+    if let Some(note) = &args.guide_label {
+        details.push(redacted_approval_text("guide label", note.as_str()));
+    }
     if let Some(element_id) = args.element_id.as_deref() {
         details.push(format!(
             "Target element: {}.",
@@ -3346,6 +3409,17 @@ fn validate_shortcut_chord(sequence: &str, key_tip: bool) -> Result<(), CoreErro
 }
 
 fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<(), CoreError> {
+    if args.guide_label.is_some()
+        && (action != ControlAction::Highlight
+            || matches!(
+                args.approval_scope,
+                Some(
+                    DesktopApprovalScope::WindowSession | DesktopApprovalScope::WindowScreenSession
+                )
+            ))
+    {
+        return Err(CoreError::InvalidInput("guide_label requires highlight with action-scoped approval. Omit approval_scope or use action.".into()));
+    }
     if args.highlight_style.is_some() && action != ControlAction::Highlight {
         return Err(CoreError::InvalidInput(
             "highlight_style requires highlight.".into(),
@@ -3711,6 +3785,11 @@ fn validate_observed_targets(
     }
     if let Some(element_id) = args.element_id.as_deref() {
         let element = semantic_element(observed, element_id, action.label())?;
+        if args.guide_label.is_some() && element.password {
+            return Err(CoreError::InvalidInput(
+                "Password fields cannot receive guide labels.".into(),
+            ));
+        }
         if element.menu_target.is_some()
             && (action != ControlAction::Click
                 || args.delivery == Some(ControlDelivery::Background)

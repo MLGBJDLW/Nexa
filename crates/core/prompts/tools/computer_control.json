@@ -27,6 +27,12 @@
         "enum": ["ring", "arrow", "box"],
         "description": "For highlight only. Show a temporary ring (default), arrow or box. A user-cleared guide must not be repeated unless requested again."
       },
+      "guide_label": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 40,
+        "description": "Optional public caption for highlight only. Use plain guidance, never private data, secrets, links or approval prompts."
+      },
       "observation_id": {
         "type": "string",
         "description": "Fresh token returned by computer_observe or the previous computer_control result."
