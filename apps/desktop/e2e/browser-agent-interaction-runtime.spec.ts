@@ -526,6 +526,43 @@ test('Guidance circles the observed control without input, yields for capture an
   await expect(guide).toHaveCount(0);
 });
 
+test('a guide stays above a modal across frames and shadow roots and rejects invisible captions', async ({ page }) => {
+  await page.setContent(`<dialog style="width:440px;height:260px;transform:scale(1.1)">
+    <input autofocus><div id="host"></div>
+    <iframe srcdoc="<button>Export</button>" style="width:380px;height:140px;border:none"></iframe>
+  </dialog>`);
+  await page.evaluate(() => {
+    const button = document.createElement('button');
+    button.textContent = 'Preview';
+    document.querySelector('#host')!.attachShadow({mode: 'open'}).appendChild(button);
+    document.querySelector('dialog')!.showModal();
+  });
+  await page.addScriptTag({content: runtimeSource});
+  for (const name of ['Preview', 'Export']) {
+    const observed = await observe(page);
+    const target = observed.elements.find(element => element.name === name)!;
+    const input = {...actionInput(observed, 'highlight', target.ref), showCursor: true,
+      highlightStyle: 'arrow', guideLabel: 'Choose a format', presentationId: name};
+    expect(await page.evaluate(input => {
+      const bridge = (window as unknown as {__NEXA_BROWSER_RUNTIME__: BrowserBridge}).__NEXA_BROWSER_RUNTIME__;
+      const dialog = document.querySelector('dialog')!;
+      const before = [scrollX, scrollY, dialog.scrollLeft, dialog.scrollTop].join();
+      const focus = document.activeElement;
+      bridge.previewAction(input);
+      const note = dialog.querySelector<HTMLElement>('[data-nexa-guide-label]')!;
+      const shown = bridge.confirmHighlight(input);
+      const box = dialog.getBoundingClientRect(), rect = note.getBoundingClientRect();
+      const inside = rect.left >= box.left && rect.right <= box.right && rect.top >= box.top && rect.bottom <= box.bottom;
+      note.style.opacity = '0';
+      let hiddenRejected = false;
+      try { bridge.confirmHighlight(input); } catch { hiddenRejected = true; }
+      bridge.cancelPresentation(input.presentationId);
+      return {shown, inside, hiddenRejected, focus: document.activeElement === focus,
+        still: before === [scrollX, scrollY, dialog.scrollLeft, dialog.scrollTop].join(), cleared: !note.isConnected};
+    }, input)).toEqual({shown:true, inside:true, hiddenRejected:true, focus:true, still:true, cleared:true});
+  }
+});
+
 test('an unrelated live counter does not invalidate an unchanged action target', async ({ page }) => {
   await page.setContent('<!doctype html><p id="fps">FPS 60</p><button onclick="this.textContent=\'Paused\'">Pause</button>');
   await page.addScriptTag({ content: runtimeSource });

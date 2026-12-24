@@ -902,7 +902,22 @@
     } else stroke(cursorIcons[action]);
     svg.appendChild(badge);
   };
-  const feedbackParent = (el, doc) => el?.closest('dialog[open], [popover]') || doc.fullscreenElement || doc.documentElement;
+  // CSS z-index cannot lift a cursor over a modal top layer. Resolve the
+  // containing iframe in the rendering document, then cross shadow hosts
+  // and slots to find the actual layer containing the observed control.
+  const feedbackParent = (el, doc) => {
+    while (el && el.ownerDocument !== doc) el = el.ownerDocument.defaultView?.frameElement;
+    for (let parent = el; parent; parent = composedParent(parent)) {
+      if (parent === doc.fullscreenElement || parent.matches('dialog[open], [popover]')) return parent;
+    }
+    return doc.fullscreenElement || doc.documentElement;
+  };
+  const visibleFeedback = node => {
+    if (!node?.isConnected || !node.getClientRects().length) return false;
+    const style = getComputedStyle(node);
+    return style.visibility === 'visible' && style.opacity !== '0'
+      && node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false;
+  };
   // A label is public, user-approved text. Paint it as pixels, with a
   // separate Nexa signature. It must not join the DOM text, the next model
   // observation, accessibility controls or the page's input hit targets.
@@ -1129,7 +1144,7 @@
             // A named control can be indicated at its inner edge so its
             // text stays readable. An explicit point keeps its exact tip.
             // Hit testing continues to use the original verified hotspot.
-            const parent = feedbackParent(element?.ownerDocument === document ? element : null, document);
+            const parent = feedbackParent(element, document);
             const clip = parent !== document.documentElement ? parent.getBoundingClientRect() : null;
             const insetX = input.point ? 0 : Math.max(0, Math.min(36, bounds.width/2 - 8));
             const insetY = input.point ? 0 : Math.max(0, Math.min(24, bounds.height/2 - 4));
@@ -1173,7 +1188,7 @@
         if (!guide) addActionBadge(cursor, svg, input, point);
         cursor.appendChild(svg);
         current.cursor = trackFeedback(cursor);
-        feedbackParent(element?.ownerDocument === document ? element : null, document).appendChild(cursor);
+        feedbackParent(element, document).appendChild(cursor);
         const at = positionFeedback(cursor, svg, point, cursorHotspot.x, cursorHotspot.y);
         if (guide) {
           if (input.guideLabel) {
@@ -1265,10 +1280,8 @@
   };
   const confirmHighlight = (input) => {
     if (input.action !== 'highlight' || !presentation?.guide || presentation.id !== input.presentationId
-        || presentation.status !== 'arrived' || !presentation.cursor?.isConnected || document.hidden
-        || getComputedStyle(presentation.cursor).visibility !== 'visible'
-        || (input.guideLabel && (!presentation.note?.host.isConnected ||
-            !presentation.note.host.getClientRects().length || getComputedStyle(presentation.note.host).visibility !== 'visible'))) {
+        || presentation.status !== 'arrived' || document.hidden || !visibleFeedback(presentation.cursor)
+        || (input.guideLabel && !visibleFeedback(presentation.note?.host))) {
       throw new Error('Browser guide is no longer visible');
     }
     const { el } = validateAction(input);
