@@ -439,8 +439,9 @@ pub(super) fn browser_action_names() -> Vec<&'static str> {
         "close_tab",
         "close_session",
     ];
-    #[cfg(target_os = "windows")]
-    actions.extend(["move", "hover", "upload_files"]);
+    if cfg!(windows) {
+        actions.extend(["move", "hover", "upload_files"]);
+    }
     actions
 }
 
