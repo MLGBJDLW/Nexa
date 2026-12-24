@@ -545,6 +545,7 @@ impl LocalRuntime {
         }
         let (steering, receiver) = mpsc::unbounded_channel();
         let mut tools = ToolRegistry::new()
+            .with_computer_use_mode(app_config.computer_use_mode)
             .with_workspace(Some(self.workspace.clone()))
             .with_web_account_keys(host.web_account_keys());
         tools.register(Box::new(self.skills.clone()));

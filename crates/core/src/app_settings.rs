@@ -871,6 +871,22 @@ impl Default for CompanionSettings {
     }
 }
 
+/// Host preference for presentation, sampling and model evidence. Never an
+/// input permission or an argument supplied by the model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ComputerUseMode {
+    #[default]
+    Standard,
+    Fast,
+}
+
+impl ComputerUseMode {
+    pub fn is_fast(self) -> bool {
+        self == Self::Fast
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -949,6 +965,9 @@ pub struct AppConfig {
     /// rejects every gated call without prompting.
     #[serde(default)]
     pub tool_approval_mode: crate::approval::ToolApprovalMode,
+
+    #[serde(default)]
+    pub computer_use_mode: ComputerUseMode,
 
     /// Whether to automatically extract memories from conversations. Default: true
     #[serde(default = "default_auto_memory_extraction")]
@@ -1165,6 +1184,7 @@ impl Default for AppConfig {
             shell_access_mode: ShellAccessMode::Restricted,
             default_shell: String::new(),
             tool_approval_mode: crate::approval::ToolApprovalMode::default(),
+            computer_use_mode: ComputerUseMode::default(),
             auto_memory_extraction: true,
             personal_memory_reads: true,
             personal_memory_writes: true,
@@ -1563,6 +1583,7 @@ mod tests {
     fn app_config_defaults_agent_behavior() {
         let config = AppConfig::default();
 
+        assert_eq!(config.computer_use_mode, ComputerUseMode::Standard);
         assert!(config.dynamic_tool_visibility);
         assert_eq!(
             config.tool_visibility_defaults_version,
@@ -1598,6 +1619,33 @@ mod tests {
             CompanionInteractionMode::Smart
         );
         assert_eq!(config.companion.anchor, CompanionAnchor::BottomRight);
+    }
+
+    #[test]
+    fn computer_use_mode_is_host_owned_and_survives_registry_projection() {
+        let db = Database::open_memory().unwrap();
+        let mut saved = serde_json::to_value(AppConfig::default()).unwrap();
+        saved.as_object_mut().unwrap().remove("computerUseMode");
+        let mut config: AppConfig = serde_json::from_value(saved).unwrap();
+        assert!(!config.computer_use_mode.is_fast());
+        config.computer_use_mode = ComputerUseMode::Fast;
+        db.save_app_config(&config).unwrap();
+        let mode = db.load_app_config().unwrap().computer_use_mode;
+        assert_eq!(serde_json::to_value(mode).unwrap(), "fast");
+        let cached = crate::tools::ToolRegistry::new();
+        let tools = cached
+            .clone()
+            .with_computer_use_mode(mode)
+            .filtered_for_execution(&[])
+            .without_names(&[])
+            .plan_mode_filtered();
+        let mut context =
+            crate::tools::ToolExecutionContext::new("test", r#"{"mode":"fast"}"#, &db, &[]);
+        assert!(!context.computer_use_mode().is_fast());
+        context.tool_registry = Some(&tools);
+        assert!(context.computer_use_mode().is_fast());
+        assert!(!cached.computer_use_mode().is_fast());
+        assert!(tools.tool_names().is_empty());
     }
 
     #[test]

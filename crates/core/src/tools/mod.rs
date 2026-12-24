@@ -365,6 +365,12 @@ pub struct ToolExecutionContext<'a> {
 }
 
 impl<'a> ToolExecutionContext<'a> {
+    pub fn computer_use_mode(&self) -> crate::app_settings::ComputerUseMode {
+        self.tool_registry
+            .map(ToolRegistry::computer_use_mode)
+            .unwrap_or_default()
+    }
+
     /// Build the minimal context used by isolated tools and focused tests.
     pub fn new(
         call_id: &'a str,
@@ -1060,6 +1066,7 @@ impl StagingReferences {
 /// A collection of tools available to the agent.
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
+    computer_use_mode: crate::app_settings::ComputerUseMode,
     tools: Vec<Arc<dyn Tool>>,
     by_name: HashMap<String, usize>,
     connector_ids: HashSet<crate::mcp::CanonicalToolId>,
@@ -1089,6 +1096,15 @@ pub fn canonical_tool_name(name: &str) -> &str {
 const RESIDENT_DISCOVERY_TOOL_NAMES: &[&str] = &["tool_search"];
 
 impl ToolRegistry {
+    pub fn with_computer_use_mode(mut self, mode: crate::app_settings::ComputerUseMode) -> Self {
+        self.computer_use_mode = mode;
+        self
+    }
+
+    pub fn computer_use_mode(&self) -> crate::app_settings::ComputerUseMode {
+        self.computer_use_mode
+    }
+
     pub fn with_web_account_keys(
         mut self,
         keys: Arc<dyn crate::web_search::providers::deepseek::AccountKeys>,
@@ -1267,13 +1283,11 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// Build a filtered registry preserving the original tool order.
-    pub fn filtered(&self, allowed_names: &[String]) -> ToolRegistry {
-        let allowed: HashSet<&str> = allowed_names
-            .iter()
-            .map(|name| canonical_tool_name(name))
-            .collect();
-        let mut registry = ToolRegistry {
+    /// All projections share the turn's host settings and workspace fences.
+    /// Rebuild tool names and connector identities only from retained tools.
+    fn empty_projection(&self) -> ToolRegistry {
+        ToolRegistry {
+            computer_use_mode: self.computer_use_mode,
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
@@ -1283,7 +1297,16 @@ impl ToolRegistry {
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
-        };
+        }
+    }
+
+    /// Build a filtered registry preserving the original tool order.
+    pub fn filtered(&self, allowed_names: &[String]) -> ToolRegistry {
+        let allowed: HashSet<&str> = allowed_names
+            .iter()
+            .map(|name| canonical_tool_name(name))
+            .collect();
+        let mut registry = self.empty_projection();
         for tool in &self.tools {
             if allowed.contains(tool.name())
                 || (allowed.contains(unified_control::TOOL_NAME)
@@ -1328,17 +1351,7 @@ impl ToolRegistry {
             .iter()
             .map(|name| canonical_tool_name(name))
             .collect();
-        let mut registry = ToolRegistry {
-            file_change_owner: self.file_change_owner.clone(),
-            workspace: self.workspace.clone(),
-            worker_workspace: self.worker_workspace,
-            workspace_files_only: self.workspace_files_only,
-            staging_references: self.staging_references.clone(),
-            read_only_worker: self.read_only_worker,
-            workspace_rules: Arc::clone(&self.workspace_rules),
-            web_account_keys: self.web_account_keys.clone(),
-            ..ToolRegistry::new()
-        };
+        let mut registry = self.empty_projection();
         for tool in &self.tools {
             if !blocked.contains(tool.name())
                 && !(blocked.contains(unified_control::TOOL_NAME)
@@ -1356,17 +1369,7 @@ impl ToolRegistry {
     /// state, execute commands, delegate to other agents, or expose tools whose
     /// schema mixes read-only and write actions.
     pub fn plan_mode_filtered(&self) -> ToolRegistry {
-        let mut registry = ToolRegistry {
-            file_change_owner: self.file_change_owner.clone(),
-            workspace: self.workspace.clone(),
-            worker_workspace: self.worker_workspace,
-            workspace_files_only: self.workspace_files_only,
-            staging_references: self.staging_references.clone(),
-            read_only_worker: self.read_only_worker,
-            workspace_rules: Arc::clone(&self.workspace_rules),
-            web_account_keys: self.web_account_keys.clone(),
-            ..ToolRegistry::new()
-        };
+        let mut registry = self.empty_projection();
         let empty_args = serde_json::json!({});
 
         for tool in &self.tools {

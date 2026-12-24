@@ -262,6 +262,9 @@ pub async fn build_desktop_agent_session_dependencies(
         (tools, mcp_sync_ms)
     };
 
+    // The registry cache is shared by conversations. Bind the saved preference
+    // to this turn only, after cloning the cached adapters.
+    tools = tools.with_computer_use_mode(app_cfg.computer_use_mode);
     let delegation_runtime = {
         let mut runtime = DelegationRuntime::new(
             provider_config,

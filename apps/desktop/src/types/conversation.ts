@@ -640,6 +640,7 @@ export interface AppConfig {
   maxAudioFileSize: number;
   dynamicToolVisibility?: boolean;
   experimentalCodeMode?: boolean;
+  computerUseMode?: 'standard' | 'fast';
   contextManagementMode?: 'summary' | 'history' | 'seamless';
   toolVisibilityDefaultsVersion?: number;
   dictationDefaultsVersion?: number;

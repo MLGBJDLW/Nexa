@@ -263,7 +263,9 @@ impl VoiceDirect {
             });
             let host = ExternalToolSession::new(ExternalToolSessionInput {
                 runtime_provider: "live".into(),
-                tools: tools.with_workspace_files_only(workspace.clone()),
+                tools: tools
+                    .with_computer_use_mode(app_cfg.computer_use_mode)
+                    .with_workspace_files_only(workspace.clone()),
                 config: AgentConfig {
                     execution_mode: parent.mode.execution_mode,
                     require_tool_confirmation: true,
