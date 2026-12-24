@@ -3030,6 +3030,15 @@ impl BrowserState {
                 navigation_approval = Some((target, is_form_submitter || implicit_form_submit));
             }
         }
+        if request.guide_label.is_some()
+            && (request.action != "highlight"
+                || expected
+                    .as_ref()
+                    .and_then(|element| element.input_type.as_deref())
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("password")))
+        {
+            return Err("Guide labels require a visible, non-password highlight target.".into());
+        }
         let action_input = serde_json::to_string(&serde_json::json!({
             "action": request.action,
             "presentationId": progress.operation_id(),
@@ -3037,6 +3046,7 @@ impl BrowserState {
             "systemPointer": request.system_pointer(),
             "fastFeedback": request.mode.is_fast(),
             "highlightStyle": request.highlight_style,
+            "guideLabel": request.guide_label.map(|label| label.as_str()),
             "pointerAppearance": nexa_core::agent_pointer::browser_appearance(),
             "callId": request.call_id,
             "targetRef": expected.as_ref().map(|element| &element.element_ref),
@@ -4047,7 +4057,7 @@ impl BrowserState {
     }
 
     pub fn action_risk(&self, args: &serde_json::Value) -> BrowserActionRisk {
-        if args.get("downloadTo").is_some() {
+        if args.get("downloadTo").is_some() || args.get("guideLabel").is_some() {
             return BrowserActionRisk::Consequential;
         }
         if args
@@ -5275,6 +5285,7 @@ pub enum BrowserInputDelivery {
 pub struct BrowserActRequest<'a> {
     pub mode: nexa_core::app_settings::ComputerUseMode,
     pub highlight_style: Option<&'a str>,
+    pub guide_label: Option<&'a nexa_core::tools::computer_use_tool::GuideLabel>,
     pub coordinate_space: BrowserCoordinateSpace,
     pub turn_id: Option<&'a str>,
     pub delivery: BrowserInputDelivery,

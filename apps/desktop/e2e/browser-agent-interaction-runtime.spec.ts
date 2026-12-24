@@ -474,8 +474,10 @@ test('Guidance circles the observed control without input, yields for capture an
   await page.addScriptTag({ content: runtimeSource });
   const observed = await observe(page);
   const button = observed.elements.find(element => element.name === 'Confirm')!;
-  const input = { ...actionInput(observed, 'highlight', button.ref), fastFeedback: true, showCursor: true, presentationId: 'guide' };
+  const input = { ...actionInput(observed, 'highlight', button.ref), fastFeedback: true, showCursor: true, presentationId: 'guide',
+    guideLabel: 'Next step · 下一步' };
   const guide = page.locator('[data-nexa-guide]');
+  const note = page.locator('[data-nexa-guide-label]');
   await page.evaluate(input => {
     document.querySelector('input')!.focus();
     const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
@@ -486,6 +488,13 @@ test('Guidance circles the observed control without input, yields for capture an
   const ring = (await guide.boundingBox())!;
   expect(ring.x + ring.width / 2).toBeCloseTo(button.bounds.x + button.bounds.width / 2, 0);
   expect(ring.y + ring.height / 2).toBeCloseTo(button.bounds.y + button.bounds.height / 2, 0);
+  await expect(note).toBeInViewport({ratio:1});
+  expect(await note.evaluate((node, text) => {
+    const bounds = node.getBoundingClientRect();
+    return !document.documentElement.outerHTML.includes(text) && !node.shadowRoot
+      && getComputedStyle(node).pointerEvents === 'none'
+      && !node.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+  }, input.guideLabel)).toBe(true);
   expect(await page.evaluate(value => {
     const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
     const shown = bridge.confirmHighlight(value);
@@ -493,12 +502,15 @@ test('Guidance circles the observed control without input, yields for capture an
     return shown;
   }, input)).toBe(true);
   await expect(guide).toBeHidden();
+  await expect(note).toBeHidden();
   await page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.endCapture('capture'));
   await expect(guide).toBeVisible();
+  await expect(note).toBeVisible();
   await expect(page.locator('input')).toBeFocused();
   await expect(page.locator('button')).toHaveCount(1);
   await page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.invalidateForUserTakeover());
   await expect(guide).toHaveCount(0);
+  await expect(note).toHaveCount(0);
   await expect(page.evaluate(value => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.confirmHighlight(value), input)).rejects.toThrow(/no longer visible/);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.evaluate(() => {

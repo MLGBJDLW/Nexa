@@ -7,6 +7,7 @@ use nexa_core::activity::{
 };
 use nexa_core::browser_runtime::BROWSER_FINAL_OBSERVATION_TIMEOUT;
 use nexa_core::error::CoreError;
+use nexa_core::tools::computer_use_tool::GuideLabel;
 use nexa_core::tools::{
     Tool, ToolCategory, ToolContractError, ToolExecutionContext, ToolOutput, ToolOutputAttachment,
     ToolResult, ToolSideEffect, TrustBoundary,
@@ -231,6 +232,7 @@ struct BrowserArgs {
     end_ref: Option<String>,
     coordinate_space: Option<super::state::BrowserCoordinateSpace>,
     highlight_style: Option<String>,
+    guide_label: Option<GuideLabel>,
     point: Option<super::state::BrowserViewportPoint>,
     end_point: Option<super::state::BrowserViewportPoint>,
     text: Option<String>,
@@ -477,6 +479,7 @@ impl Tool for NativeBrowserSessionTool {
                 "offset": { "type": "integer", "minimum": 0, "maximum": 9007199254740991_u64, "description": "observe only: start at this matching-control offset, using observationCoverage.nextOffset to continue. Keep the same query and page viewport while paging." },
                 "endRef": { "type": "string", "description": "Observation-scoped destination element ref for drag." },
                 "highlightStyle": { "type":"string", "enum":["ring","arrow","box"], "description":"Temporary guide style for highlight only. Sends no input." },
+                "guideLabel": { "type":"string", "minLength":1, "maxLength":40, "description":"Optional public caption for highlight only. Use plain guidance, never private data, secrets, links or approval prompts." },
                 "coordinateSpace": { "type": "string", "enum":["viewport_css_pixels","captured_image_pixels","normalized_0_1","normalized_0_1000"], "description": "Units for both points. Defaults to CSS pixels. Use captured_image_pixels for the attached tab image, or a normalized grid. The host applies zoom and offsets once." },
                 "point": { "type": "object", "properties": { "x": { "type": "number", "minimum": 0 }, "y": { "type": "number", "minimum": 0 } }, "required": ["x", "y"], "additionalProperties": false, "description": "Windows: visible point instead of targetRef for highlight, move, hover, click, double_click, drag or scroll." },
                 "endPoint": { "type": "object", "properties": { "x": { "type": "number", "minimum": 0 }, "y": { "type": "number", "minimum": 0 } }, "required": ["x", "y"], "additionalProperties": false, "description": "Windows: destination instead of endRef for drag. Both endpoints must be visible together." },
@@ -529,6 +532,15 @@ impl Tool for NativeBrowserSessionTool {
             .get("action")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("interact");
+        if let Some(label) = args.get("guideLabel").filter(|_| action == "highlight") {
+            let Ok(label) = serde_json::from_value::<GuideLabel>(label.clone()) else {
+                return Some("The requested guide label is invalid. No note will be shown.".into());
+            };
+            return Some(format!(
+                "Show a temporary Nexa note “{}” next to a verified control? Anyone viewing the screen and scripts on this page may read it. The guide sends no input.",
+                label.as_str()
+            ));
+        }
         if matches!(action, "close_tab" | "close_session") {
             return Some(format!(
                 "Agent wants to {action} in the shared Browser Workspace. This discards open page state and may delete temporary browsing data."
@@ -566,6 +578,17 @@ impl Tool for NativeBrowserSessionTool {
         ))
     }
 
+    fn confirmation_message_for_persistence_in_context(
+        &self,
+        args: &serde_json::Value,
+        _conversation_id: Option<&str>,
+    ) -> Result<Option<String>, CoreError> {
+        Ok(args
+            .get("guideLabel")
+            .filter(|_| args["action"] == "highlight")
+            .map(|_| "Temporary Nexa browser note. Guide label redacted.".to_string()))
+    }
+
     fn is_read_only(&self, args: &serde_json::Value) -> bool {
         args.get("action")
             .and_then(serde_json::Value::as_str)
@@ -581,6 +604,9 @@ impl Tool for NativeBrowserSessionTool {
             Self::invalid(format!("Invalid browser_session arguments: {error}"))
         })?;
         let action = args.action.trim().to_ascii_lowercase();
+        if args.guide_label.is_some() && action != "highlight" {
+            return Err(Self::invalid("guideLabel is only available for highlight."));
+        }
         if args.highlight_style.as_deref().is_some_and(|style| {
             action != "highlight" || !matches!(style, "ring" | "arrow" | "box")
         }) {
@@ -1094,6 +1120,7 @@ impl Tool for NativeBrowserSessionTool {
                         || args.checked.is_some()
                         || args.value.is_some()
                         || args.values.is_some()
+                        || !args.dialog_responses.is_empty()
                         || args.files.is_some())
                 {
                     return Err(Self::invalid(
@@ -1254,6 +1281,7 @@ impl Tool for NativeBrowserSessionTool {
                     .act(BrowserActRequest {
                         mode: context.computer_use_mode(),
                         highlight_style: args.highlight_style.as_deref(),
+                        guide_label: args.guide_label.as_ref(),
                         coordinate_space: args.coordinate_space.unwrap_or_default(),
                         turn_id: context.turn_id,
                         delivery: args.delivery,

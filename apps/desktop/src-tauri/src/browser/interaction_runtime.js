@@ -740,6 +740,11 @@
     presentation.animation = null;
     presentation.dragEvents?.abort();
     presentation.dragEvents = null;
+    if (presentation.note) {
+      presentation.note.canvas.width = 0;
+      presentation.note.host.remove();
+      presentation.note = null;
+    }
     if (presentation.cursor) {
       presentation.cursor.remove();
       feedbackNodes.delete(presentation.cursor);
@@ -763,7 +768,7 @@
     if (current.guide) {
       if (!cursor.isConnected || !cursor.getClientRects().length) return cancelPresentation(id);
       clearTimeout(current.idleTimer);
-      current.idleTimer = setTimeout(() => cancelPresentation(id), 2200);
+      current.idleTimer = setTimeout(() => cancelPresentation(id), current.note ? 4000 : 2200);
       return true;
     }
     // Clicking a modal can close or unmount the cursor's containing block.
@@ -898,6 +903,85 @@
     svg.appendChild(badge);
   };
   const feedbackParent = (el, doc) => el?.closest('dialog[open], [popover]') || doc.fullscreenElement || doc.documentElement;
+  // A label is public, user-approved text. Paint it as pixels, with a
+  // separate Nexa signature. It must not join the DOM text, the next model
+  // observation, accessibility controls or the page's input hit targets.
+  const paintGuideLabel = (cursor, label, bounds) => {
+    const host = document.createElement('span');
+    host.dataset.nexaGuideLabel = '';
+    host.setAttribute('aria-hidden', 'true');
+    host.inert = true;
+    host.style.cssText = 'all:initial;position:absolute!important;display:block!important;visibility:inherit!important;pointer-events:none!important;overflow:hidden;border-radius:12px;background:#1c1e24;box-shadow:0 0 0 1px #ffffffb8,0 3px 10px #0003;';
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const font = '500 13px system-ui, sans-serif';
+    ctx.font = font;
+    const inset = 8, padding = 11;
+    // A transformed modal or popover becomes its own clipping boundary.
+    // A tooltip can have "visible" CSS while part of its bitmap is cut off.
+    const parent = cursor.parentElement;
+    const clip = parent && parent !== document.documentElement ? parent.getBoundingClientRect() : null;
+    const left = Math.max(0, clip?.left || 0) + inset;
+    const top = Math.max(0, clip?.top || 0) + inset;
+    const right = Math.min(innerWidth, document.documentElement.clientWidth || innerWidth, clip?.right ?? innerWidth) - inset;
+    const bottom = Math.min(innerHeight, document.documentElement.clientHeight || innerHeight, clip?.bottom ?? innerHeight) - inset;
+    const body = Math.ceil(ctx.measureText('Nexa').width) + 2 * padding + 3;
+    const available = Math.min(270, right - left - body - padding);
+    if (available < 40) return null;
+    const lines = [];
+    let line = '';
+    const parts = typeof Intl.Segmenter === 'function'
+      ? Array.from(new Intl.Segmenter(undefined, {granularity:'word'}).segment(label), part => part.segment)
+      : Array.from(label);
+    for (const part of parts) {
+      if (ctx.measureText(line + part).width > available) {
+        if (line.trim()) lines.push(line.trim());
+        line = '';
+        if (ctx.measureText(part).width > available) return null;
+      }
+      line += part;
+    }
+    if (line.trim()) lines.push(line.trim());
+    if (!lines.length) return null;
+    const width = body + Math.ceil(Math.max(...lines.map(l => ctx.measureText(l).width))) + padding;
+    const height = 14 + 19 * lines.length;
+    const shape = cursor.querySelector('[data-nexa-guide]').getBoundingClientRect();
+    const target = bounds.width <= 480 && bounds.height <= 160 ? bounds : shape;
+    const minX = Math.min(shape.left, target.x), maxX = Math.max(shape.right, target.x + target.width);
+    const minY = Math.min(shape.top, target.y), maxY = Math.max(shape.bottom, target.y + target.height);
+    const cx = Math.max(left, Math.min((minX + maxX - width) / 2, right - width));
+    const cy = Math.max(top, Math.min((minY + maxY - height) / 2, bottom - height));
+    const position = [[cx, maxY + inset], [cx, minY - height - inset], [maxX + inset, cy], [minX - inset - width, cy]]
+      .find(([x,y]) => x >= left && y >= top && x + width <= right && y + height <= bottom);
+    if (!position) return null;
+    // Oversample text in transformed WebViews and align the composited
+    // origin to the display pixel grid to avoid blurry fractional edges.
+    const dpr = devicePixelRatio || 1;
+    const dpi = Math.max(2, Math.min(4, Math.ceil(dpr * 2)));
+    canvas.width = Math.ceil(width * dpi);
+    canvas.height = Math.ceil(height * dpi);
+    ctx.scale(dpi, dpi);
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#88eed4';
+    ctx.fillText('Nexa', padding, height / 2);
+    ctx.font = font;
+    ctx.fillStyle = '#fafbfd';
+    lines.forEach((text,i) => ctx.fillText(text, body, 16.5 + i * 19));
+    const origin = cursor.getBoundingClientRect();
+    host.style.left = (Math.round(position[0] * dpr) / dpr - origin.left) + 'px';
+    host.style.top = (Math.round(position[1] * dpr) / dpr - origin.top) + 'px';
+    host.style.width = width + 'px';
+    host.style.height = height + 'px';
+    canvas.style.cssText = 'display:block;width:100%;height:100%;pointer-events:none!important';
+    host.attachShadow({mode:'closed'}).appendChild(canvas);
+    cursor.appendChild(host);
+    const rect = host.getBoundingClientRect();
+    if (Math.abs(rect.x-position[0]) > 1 || Math.abs(rect.y-position[1]) > 1 ||
+        Math.abs(rect.width-width) > 1 || Math.abs(rect.height-height) > 1) return null;
+    return { host, canvas };
+  };
   const pulseAt = (el, point) => {
     const ownerDocument = el.ownerDocument || document;
     const pulse = ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -986,6 +1070,12 @@
     if (guide && (!el || !input.showCursor || input.systemPointer || document.hidden)) {
       throw new Error('Highlight requires an observed target in the visible tab');
     }
+    if (input.guideLabel != null && (!guide || typeof input.guideLabel !== 'string'
+      || !input.guideLabel.trim() || Array.from(input.guideLabel).length > 40
+      || /[\p{C}\p{Zl}\p{Zp}<>]/u.test(input.guideLabel)
+      || el.type === 'password' || /(?:password|one-time-code|cc-number|cc-csc)/i.test(el.autocomplete || ''))) {
+      throw new Error('A guide label requires a non-sensitive highlight target and short plain text');
+    }
     if (input.pointerAppearance) runtime.setPointerAppearance(input.pointerAppearance);
     if (presentation) cancelPresentation(presentation.id);
     const current = presentation = { id: String(input.presentationId || ''), status: 'arrived', guide };
@@ -1006,6 +1096,7 @@
         cursor.setAttribute('aria-hidden', 'true');
         cursor.inert = true;
         cursor.style.cssText = 'all:initial;position:fixed;pointer-events:none;z-index:2147483647;left:0;top:0;width:24px;height:28px;transform-origin:0 0;filter:drop-shadow(0 1px 1px #0006);';
+        if (guide) cursor.style.filter = 'none';
         cursor.style.setProperty('pointer-events', 'none', 'important');
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('viewBox', '0 0 24 28');
@@ -1035,11 +1126,18 @@
           const box = outline || (guide && input.highlightStyle === 'box');
           const ring = document.createElementNS(svg.namespaceURI, arrow ? 'path' : box ? 'rect' : 'circle');
           if (arrow) {
-            const x = cursorHotspot.x, y = cursorHotspot.y;
-            const dx = point.x > 90 ? -1 : 1, dy = point.y > 72 ? -1 : 1;
+            // A named control can be indicated at its inner edge so its
+            // text stays readable. An explicit point keeps its exact tip.
+            // Hit testing continues to use the original verified hotspot.
+            const parent = feedbackParent(element?.ownerDocument === document ? element : null, document);
+            const clip = parent !== document.documentElement ? parent.getBoundingClientRect() : null;
+            const insetX = input.point ? 0 : Math.max(0, Math.min(36, bounds.width/2 - 8));
+            const insetY = input.point ? 0 : Math.max(0, Math.min(24, bounds.height/2 - 4));
+            const dx = point.x - (clip?.left || 0) > 76 + insetX ? -1 : 1;
+            const dy = point.y - (clip?.top || 0) > 54 + insetY ? -1 : 1;
+            const x = cursorHotspot.x + dx * insetX, y = cursorHotspot.y + dy * insetY;
             ring.setAttribute('d', 'M ' + [x + dx*66, y + dy*44] + ' Q ' + [x + dx*25, y + dy*46, x, y]
               + ' M ' + [x + dx*18, y + dy*8] + ' L ' + [x, y, x + dx*2, y + dy*19]);
-            ring.style.strokeLinecap = ring.style.strokeLinejoin = 'round';
           } else if (box) {
             const width = outline ? bounds.width + 6 : 38;
             const height = outline ? bounds.height + 6 : 32;
@@ -1055,11 +1153,20 @@
           }
           ring.setAttribute('data-nexa-accent', '');
           ring.setAttribute('stroke', pointerAppearance.accent);
-          ring.style.cssText = 'fill:none;stroke-width:2;pointer-events:none!important';
+          ring.style.cssText = 'fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none!important';
           if (guide) {
             ring.setAttribute('data-nexa-guide', '');
             ring.style.strokeWidth = outline ? '2.5' : '3';
-            ring.style.filter = 'drop-shadow(0 0 2px #fff) drop-shadow(0 0 1px #111)';
+            // Crisp keylines keep the marker discernible against both
+            // light and dark content at fractional zoom.
+            for (const [ink, stroke] of [['#172126bf', 6], ['#fffffff5', 4.5]]) {
+              const keyline = ring.cloneNode(false);
+              keyline.removeAttribute('data-nexa-accent');
+              keyline.removeAttribute('data-nexa-guide');
+              keyline.style.stroke = ink;
+              keyline.style.strokeWidth = String(stroke);
+              svg.appendChild(keyline);
+            }
           }
           svg.appendChild(ring);
         } else svg.append(tip, accent);
@@ -1069,12 +1176,27 @@
         feedbackParent(element?.ownerDocument === document ? element : null, document).appendChild(cursor);
         const at = positionFeedback(cursor, svg, point, cursorHotspot.x, cursorHotspot.y);
         if (guide) {
+          if (input.guideLabel) {
+            try {
+              current.note = at && paintGuideLabel(cursor, input.guideLabel, bounds);
+              if (!current.note) throw new Error();
+            } catch {
+              cancelPresentation(current.id);
+              throw new Error('Could not fit the guide label beside the verified control. No input was sent.');
+            }
+          }
           const events = current.guideEvents = new AbortController();
           const initialViewport = coordinateHeader();
+          const controlName = element.matches(interactiveSelector) ? textOf(element) : null;
+          const controlRole = roleOf(element);
+          const initialType = element.type;
           const retire = () => { if (presentation === current) cancelPresentation(current.id); };
           const check = () => {
-            if (!element.isConnected || !cursor.isConnected || document.hidden || initialViewport !== coordinateHeader()) return retire();
+            if (!element.isConnected || !cursor.isConnected || document.hidden || initialViewport !== coordinateHeader()
+              || (current.note && !cursor.contains(current.note.host))) return retire();
             try {
+              if (element.type !== initialType || roleOf(element) !== controlRole ||
+                  (controlName !== null && textOf(element) !== controlName)) return retire();
               const next = viewportBoundsOf(element);
               if (['x','y','width','height'].some(key => Math.abs(next[key] - bounds[key]) > 1)) return retire();
               const local = pointInOwnerDocument(element, point);
@@ -1144,7 +1266,9 @@
   const confirmHighlight = (input) => {
     if (input.action !== 'highlight' || !presentation?.guide || presentation.id !== input.presentationId
         || presentation.status !== 'arrived' || !presentation.cursor?.isConnected || document.hidden
-        || getComputedStyle(presentation.cursor).visibility !== 'visible') {
+        || getComputedStyle(presentation.cursor).visibility !== 'visible'
+        || (input.guideLabel && (!presentation.note?.host.isConnected ||
+            !presentation.note.host.getClientRects().length || getComputedStyle(presentation.note.host).visibility !== 'visible'))) {
       throw new Error('Browser guide is no longer visible');
     }
     const { el } = validateAction(input);

@@ -408,7 +408,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                     let fast = registry.clone().with_computer_use_mode(nexa_core::app_settings::ComputerUseMode::Fast);
                     let (guided, guide) = public_browser_fixture_call(&fast, &db, &activity, &conversation, "guide-webview-target",
                         serde_json::json!({"action":"highlight","target":{"kind":"browser","session_id":session.id,"tab_id":tab_id},
-                          "observation_id":after.observation_id,"coordinate_space":"normalized_0_1000",
+                          "observation_id":after.observation_id,"coordinate_space":"normalized_0_1000","guide_label":"Nächster Schritt · 下一步",
                           "point":[(next.bounds.x+next.bounds.width/2.)*1000./after.viewport["width"].as_f64().ok_or("No viewport width")?,
                                    (next.bounds.y+next.bounds.height/2.)*1000./after.viewport["height"].as_f64().ok_or("No viewport height")?]})).await?;
                     if guide.is_none_or(|r| r["pointerDelivery"] != "overlay" || r["delivery"] != "notCommitted" || r["condition"] != "matched")
@@ -434,6 +434,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                     let target = observed.elements.iter().find(|element| element.name == name).ok_or("Missing no-op form target")?;
                     let noop = state.act(BrowserActRequest {
                         highlight_style: None,
+                        guide_label: None,
                         mode: Default::default(),
                         coordinate_space: Default::default(),
                         turn_id: Some("fixture"),
@@ -456,6 +457,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                     let modifiers = if action == "press" { vec!["Control".to_string()] } else { vec![] };
                     let outcome = state.act(BrowserActRequest {
                         highlight_style: None,
+                        guide_label: None,
                         mode: nexa_core::app_settings::ComputerUseMode::Fast,
                         coordinate_space: Default::default(),
                         turn_id: Some("fixture"),
@@ -571,6 +573,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                 let _fresh = state.observe(&session.id, tab_id, "coordinate-race").await?;
                 let stale_action = state.act(BrowserActRequest {
                     highlight_style: None,
+                    guide_label: None,
                     mode: nexa_core::app_settings::ComputerUseMode::Fast,
                     coordinate_space: Default::default(),
                     turn_id: Some("fixture"),
