@@ -3095,9 +3095,10 @@ fn windows_control_smoke(
             );
             if receipt["inputDelivered"] != false
                 || receipt["interaction"]["delivery"] != "notCommitted"
+                || receipt["interaction"]["condition"] != "matched"
             {
                 return Err(format!(
-                    "already-focused window claimed dispatched input: {receipt}"
+                    "the focused window no-op did not verify focus without input: {receipt}"
                 ));
             }
             capture = outcome.capture.ok_or_else(|| {

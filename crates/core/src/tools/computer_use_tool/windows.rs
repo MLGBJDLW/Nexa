@@ -3513,6 +3513,7 @@ pub(super) fn control_window(
         let _ = commit_tracker.modal_target.set(observed.snapshot.clone());
     }
     let owner_was_enabled = unsafe { IsWindowEnabled(hwnd(current.id)) }.as_bool();
+    let was_focused = current.focused;
     let mut status = StatusGuard::begin(current.id, commit_tracker.session_stopped.clone());
     commit_tracker.result(commit_tracker.ensure_running())?;
     use crate::observed_interaction::RequestedCondition;
@@ -3542,7 +3543,7 @@ pub(super) fn control_window(
                 focus_window(&current, commit_tracker, true),
             )?;
             current = commit_tracker.result(current_window(&current))?.1;
-            format!("Focused and restored window {}.", current.id)
+            format!("Requested focus for window {}.", current.id)
         }
         ControlAction::Invoke => {
             delivery = "background";
@@ -4200,11 +4201,17 @@ pub(super) fn control_window(
             ),
         }
     };
-    if let Some(title) = args.expected_window_title.as_deref() {
-        condition = if capture
-            .as_ref()
-            .is_some_and(|frame| frame.snapshot.title == title)
-        {
+    let window_condition = if action == ControlAction::FocusWindow {
+        Some(capture.as_ref().is_some_and(|frame| frame.snapshot.focused))
+    } else {
+        args.expected_window_title.as_ref().map(|title| {
+            capture
+                .as_ref()
+                .is_some_and(|frame| frame.snapshot.title == *title)
+        })
+    };
+    if let Some(matched) = window_condition {
+        condition = if matched {
             RequestedCondition::Matched
         } else {
             RequestedCondition::Pending
@@ -4225,16 +4232,19 @@ pub(super) fn control_window(
         .as_deref()
         .zip(after_signature.as_deref())
         .and_then(|(before, after)| screenshot_difference(before, after));
-    let semantic_changed = capture.as_ref().is_some_and(|capture| {
-        capture.semantic_enabled
-            && capture.semantic_error.is_none()
-            && !observed.elements.is_empty()
-            && observed.elements != capture.elements
-    });
+    // Keep transient probe differences for diagnostics. Only a final
+    // observation, verified closure or modal handoff establishes evidence.
     let state_changed = window_closed
         || modal_child.is_some()
-        || semantic_changed
-        || difference.is_some_and(|difference| difference.materially_changed);
+        || capture.as_ref().is_some_and(|frame| {
+            frame.snapshot.title != observed.snapshot.title
+                || frame.snapshot.focused != was_focused
+                || difference.is_some_and(|difference| difference.materially_changed)
+                || (frame.semantic_enabled
+                    && frame.semantic_error.is_none()
+                    && !observed.elements.is_empty()
+                    && observed.elements != frame.elements)
+        });
     let after_hash = capture
         .as_ref()
         .map(|capture| capture.screenshot_hash().to_hex().to_string());
@@ -4253,7 +4263,7 @@ pub(super) fn control_window(
             == crate::observed_interaction::InputDelivery::InputSent
     {
         "delivered_unverified"
-    } else if difference.is_some() {
+    } else if capture.is_some() && difference.is_some() {
         "observed_unchanged"
     } else {
         "unverifiable"
@@ -4649,6 +4659,7 @@ $form.Add_Shown({
         )
         .expect("element click with the system cursor");
         assert_ne!(outcome.delivery, "background");
+        assert_eq!(outcome.effect, "observed_change");
         assert_eq!(
             current_window(&target).unwrap().1.title,
             "Nexa element fixture CLICKED"
