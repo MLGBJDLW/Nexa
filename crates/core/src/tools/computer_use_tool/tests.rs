@@ -3558,6 +3558,25 @@ fn windows_control_smoke(
                 if screenshot_signatures_match(&fresh.signature, &changed.signature) {
                     return Err("fixture repaint must materially change the whole window".into());
                 }
+                // The unchanged checkbox is still clickable below, but a drag
+                // to the repainted panel must fail before any button press.
+                let bounds = element.screen_bounds;
+                let source = (
+                    bounds.x + (bounds.width / 2) as i32,
+                    bounds.y + (bounds.height / 2) as i32,
+                );
+                let mut panel = POINT { x: 250, y: 120 };
+                if !unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut panel) }
+                    .as_bool()
+                    || platform::ensure_target_patches_fresh(
+                        &observed,
+                        &target,
+                        [source, (panel.x, panel.y)],
+                    )
+                    .is_ok()
+                {
+                    return Err("a stale drag destination passed the paired frame check".into());
+                }
             }
             let clicked = platform::control_window(
                 ControlAction::Click,

@@ -2181,11 +2181,17 @@ fn ensure_observation_fresh_after_focus(
     ensure_target_foreground(window)
 }
 
-fn ensure_target_patch_fresh(
+/// Compare both ends of a drag against a single fresh surface. Checking
+/// each endpoint with a separate read could combine two different paints.
+pub(super) fn ensure_target_patches_fresh(
     observed: &ObservedWindow,
     window: &WindowSnapshot,
-    point: (i32, i32),
+    points: impl IntoIterator<Item = (i32, i32)>,
 ) -> Result<(), CoreError> {
+    let mut points = points.into_iter().peekable();
+    if points.peek().is_none() {
+        return Ok(());
+    }
     let expected = observed.screenshot_guard.as_ref().ok_or_else(|| {
         invalid("Target-local freshness data is unavailable. Capture the window again.")
     })?;
@@ -2195,24 +2201,22 @@ fn ensure_target_patch_fresh(
             "The approved target window moved or changed identity. Observe it again.",
         ));
     }
-    let current = super::frame_guard(&pixels.image);
-    let normalized_x = if window.width <= 1 {
-        0.0
-    } else {
-        (point.0 - window.x) as f64 / window.width.saturating_sub(1) as f64
+    let sampled = matching_png_hash(&pixels.image, observed)
+        .is_none()
+        .then(|| super::frame_guard(&pixels.image));
+    let current = sampled.as_ref().unwrap_or(expected);
+    let normalize = |point: i32, origin: i32, span: u32| {
+        (f64::from(point) - f64::from(origin)) / f64::from(span.saturating_sub(1).max(1))
     };
-    let normalized_y = if window.height <= 1 {
-        0.0
-    } else {
-        (point.1 - window.y) as f64 / window.height.saturating_sub(1) as f64
-    };
-    if !screenshot_guard_patch_matches(
-        expected,
-        &current,
-        normalized_x,
-        normalized_y,
-        !observed.snapshot.focused && pixels.snapshot.focused,
-    ) {
+    if !points.all(|(x, y)| {
+        screenshot_guard_patch_matches(
+            expected,
+            current,
+            normalize(x, window.x, window.width),
+            normalize(y, window.y, window.height),
+            !observed.snapshot.focused && pixels.snapshot.focused,
+        )
+    }) {
         return Err(invalid(
             "The approved target region changed since observation. Capture the window again before further input.",
         ));
@@ -2584,7 +2588,7 @@ fn highlight_window(
     )?;
     tracker.result_as(
         PreCommitFailureKind::ObservationStale,
-        ensure_target_patch_fresh(observed, current, target.point),
+        ensure_target_patches_fresh(observed, current, [target.point]),
     )?;
     if let Some(live) = &target.live {
         tracker.result_as(
@@ -3248,6 +3252,13 @@ pub(super) fn cursor_position() -> Result<(i32, i32), CoreError> {
     Ok((point.x, point.y))
 }
 
+fn matching_png_hash(image: &RgbaImage, observed: &ObservedWindow) -> Option<blake3::Hash> {
+    let (raw, png) = observed.screenshot_guard.as_ref()?.frame_hashes?;
+    (observed.image_width.zip(observed.image_height) == Some(image.dimensions())
+        && blake3::hash(image.as_raw()) == raw)
+        .then_some(png)
+}
+
 /// Preflight needs the signature and the before-image digest, not another
 /// encoded image or target tree. Reuse derived values only after comparing
 /// fresh, same-size RGBA pixels. Input still has its own live target checks.
@@ -3255,18 +3266,11 @@ fn pre_action_evidence(
     image: &RgbaImage,
     observed: &ObservedWindow,
 ) -> Result<(blake3::Hash, Vec<u8>), CoreError> {
-    if let (Some((raw, png)), Some(signature)) = (
-        observed
-            .screenshot_guard
-            .as_ref()
-            .and_then(|guard| guard.frame_hashes),
+    if let (Some(png), Some(signature)) = (
+        matching_png_hash(image, observed),
         observed.screenshot_signature.as_ref(),
     ) {
-        if observed.image_width.zip(observed.image_height) == Some(image.dimensions())
-            && blake3::hash(image.as_raw()) == raw
-        {
-            return Ok((png, signature.clone()));
-        }
+        return Ok((png, signature.clone()));
     }
     Ok((
         blake3::hash(&encode_png(image)?),
@@ -3685,7 +3689,7 @@ pub(super) fn control_window(
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
-                ensure_target_patch_fresh(observed, &current, target.point),
+                ensure_target_patches_fresh(observed, &current, [target.point]),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
@@ -3748,7 +3752,7 @@ pub(super) fn control_window(
             let count = args.click_count.unwrap_or(1);
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
-                ensure_target_patch_fresh(observed, &current, target.point),
+                ensure_target_patches_fresh(observed, &current, [target.point]),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
@@ -3776,7 +3780,7 @@ pub(super) fn control_window(
             if let Some(receiver) = pixel_receiver {
                 commit_tracker.result_as(
                     PreCommitFailureKind::ObservationStale,
-                    ensure_target_patch_fresh(observed, &current, target.point),
+                    ensure_target_patches_fresh(observed, &current, [target.point]),
                 )?;
                 if window_at(target.point) != receiver {
                     return Err(commit_tracker.failure_as(PreCommitFailureKind::ObservationStale,
@@ -3878,11 +3882,7 @@ pub(super) fn control_window(
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
-                ensure_target_patch_fresh(observed, &current, from.point),
-            )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_target_patch_fresh(observed, &current, to.point),
+                ensure_target_patches_fresh(observed, &current, [from.point, to.point]),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
@@ -3897,14 +3897,14 @@ pub(super) fn control_window(
                 None,
             ))?;
             thread::sleep(INPUT_SETTLE);
-            for target in [&from, &to] {
-                if target.live.is_none() {
-                    commit_tracker.result_as(
-                        PreCommitFailureKind::ObservationStale,
-                        ensure_target_patch_fresh(observed, &current, target.point),
-                    )?;
-                }
-            }
+            let pixel_targets = [&from, &to]
+                .into_iter()
+                .filter(|target| target.live.is_none())
+                .map(|target| target.point);
+            commit_tracker.result_as(
+                PreCommitFailureKind::ObservationStale,
+                ensure_target_patches_fresh(observed, &current, pixel_targets),
+            )?;
             status.show_target(from.point, false, PointerGlyph::Drag { held: true });
             commit_tracker.result(drag_mouse(
                 from.point,
@@ -3939,7 +3939,7 @@ pub(super) fn control_window(
             let scroll_y = args.scroll_y.unwrap_or(0);
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
-                ensure_target_patch_fresh(observed, &current, target.point),
+                ensure_target_patches_fresh(observed, &current, [target.point]),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
@@ -3957,7 +3957,7 @@ pub(super) fn control_window(
             if target.live.is_none() {
                 commit_tracker.result_as(
                     PreCommitFailureKind::ObservationStale,
-                    ensure_target_patch_fresh(observed, &current, target.point),
+                    ensure_target_patches_fresh(observed, &current, [target.point]),
                 )?;
             }
             commit_tracker.result(commit_tracker.ensure_running())?;
