@@ -14,6 +14,7 @@ use tauri::{
 
 const WINDOW_LABEL: &str = "desktop-control-status";
 const EVENT_NAME: &str = "desktop-control:status";
+pub mod panel;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -290,6 +291,7 @@ pub struct DesktopControlStatusState {
     projection: Mutex<Projection>,
     creating: AtomicBool,
     visibility_epoch: AtomicU64,
+    panel: panel::PanelState,
 }
 
 fn top_center(
@@ -324,7 +326,12 @@ fn target_center(_window_id: Option<u64>) -> Option<(f64, f64)> {
     None
 }
 
-fn place_status(window: &tauri::WebviewWindow, window_id: Option<u64>, visible: bool) {
+fn place_status(
+    window: &tauri::WebviewWindow,
+    window_id: Option<u64>,
+    visible: bool,
+    panel: Option<&panel::PanelView>,
+) {
     let current = visible
         .then(|| window.current_monitor().ok().flatten())
         .flatten();
@@ -333,9 +340,11 @@ fn place_status(window: &tauri::WebviewWindow, window_id: Option<u64>, visible: 
         .or_else(|| current.clone())
         .or_else(|| window.primary_monitor().ok().flatten());
     if let Some(monitor) = monitor {
+        let (width, height) = panel.map_or((350., 76.), panel::PanelView::size);
+        let area = monitor.work_area();
         let size = PhysicalSize::new(
-            (350.0 * monitor.scale_factor()).round() as u32,
-            (76.0 * monitor.scale_factor()).round() as u32,
+            ((width * monitor.scale_factor()).round() as u32).min(area.size.width),
+            ((height * monitor.scale_factor()).round() as u32).min(area.size.height),
         );
         // A phase change must not snap the panel back over the next click.
         if current
@@ -354,12 +363,24 @@ fn place_status(window: &tauri::WebviewWindow, window_id: Option<u64>, visible: 
         {
             return;
         }
+        // Expanding a parked panel should keep it on the user's chosen side.
+        let previous = panel.is_some()
+            && current
+                .as_ref()
+                .is_some_and(|here| here.position() == monitor.position());
+        let position = if previous {
+            window
+                .outer_position()
+                .ok()
+                .zip(window.outer_size().ok())
+                .map(|(p, old)| panel::fit_to_screen(area, p, old, size))
+        } else {
+            None
+        };
         let _ = window.set_size(size);
-        let _ = window.set_position(top_center(
-            monitor.work_area(),
-            size,
-            monitor.scale_factor(),
-        ));
+        let _ = window.set_position(
+            position.unwrap_or_else(|| top_center(area, size, monitor.scale_factor())),
+        );
     }
 }
 
@@ -380,6 +401,7 @@ fn build_status_window(app: &AppHandle) -> bool {
     .shadow(false)
     .transparent(true)
     .always_on_top(true)
+    .visible_on_all_workspaces(true)
     .skip_taskbar(true)
     .focused(false)
     .focusable(false)
@@ -455,6 +477,7 @@ fn publish_status(app: &AppHandle) {
             return;
         };
         let activities = snapshot(&handle);
+        let panel = state.panel.snapshot();
         #[cfg(target_os = "windows")]
         {
             let ui = handle.clone();
@@ -475,7 +498,9 @@ fn publish_status(app: &AppHandle) {
             // WebView2 creation can deadlock inside a synchronous UI callback.
             // Coalesce all updates until registration has finished, then read
             // the current projection, including any Stop received during load.
-            if !activities.is_empty() && !state.creating.swap(true, Ordering::AcqRel) {
+            if (panel.is_some() || !activities.is_empty())
+                && !state.creating.swap(true, Ordering::AcqRel)
+            {
                 let app = handle.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     let created = build_status_window(&app);
@@ -484,15 +509,19 @@ fn publish_status(app: &AppHandle) {
                         .store(false, Ordering::Release);
                     if created {
                         publish_status(&app);
+                    } else {
+                        app.state::<DesktopControlStatusState>().panel.unavailable();
                     }
                 });
             }
             return;
         };
         let _ = window.emit_to(WINDOW_LABEL, EVENT_NAME, &activities);
+        let _ = window.emit_to(WINDOW_LABEL, panel::EVENT, &panel);
+        state.panel.sync_focusability(&window, panel.as_ref());
         let visible = window.is_visible().unwrap_or(false);
         let epoch = state.visibility_epoch.fetch_add(1, Ordering::Relaxed) + 1;
-        if activities.is_empty() {
+        if activities.is_empty() && panel.is_none() {
             if visible {
                 let _ = window.hide();
             }
@@ -502,10 +531,12 @@ fn publish_status(app: &AppHandle) {
                 &window,
                 activities.first().and_then(|activity| activity.window_id),
                 visible,
+                panel.as_ref(),
             );
             if !visible {
                 let _ = window.show();
             }
+            state.panel.focus_on_request(&window, panel.as_ref());
         }
     }) {
         log::warn!("Could not update computer-use status window: {error}");
@@ -519,7 +550,9 @@ fn retire_idle_status(app: AppHandle, epoch: u64) {
         let ui = app.clone();
         let _ = app.run_on_main_thread(move || {
             let state = ui.state::<DesktopControlStatusState>();
-            if state.visibility_epoch.load(Ordering::Relaxed) != epoch || !snapshot(&ui).is_empty()
+            if state.visibility_epoch.load(Ordering::Relaxed) != epoch
+                || !snapshot(&ui).is_empty()
+                || state.panel.snapshot().is_some()
             {
                 return;
             }
