@@ -1,5 +1,13 @@
 package com.nexa.mobile
 
+/** Fast can finish after an observed update and a quiet screen. A click
+ * acknowledgement alone never shortens the normal post-input observation. */
+internal fun waitForPhoneReadback(fast: Boolean, targetUpdated: Boolean, elapsedMs: Long, quietMs: Long): Boolean {
+    if (elapsedMs >= 1500L) return false
+    return if (fast && targetUpdated) elapsedMs < 120L || quietMs < 90L
+    else elapsedMs < 300L || quietMs < 180L
+}
+
 /** In-memory identity only; never persist native nodes, editor objects or pixels. */
 internal data class PhoneScreenEvidence(
     val packageName: String,

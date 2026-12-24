@@ -204,7 +204,7 @@ impl Tool for PhoneControlTool {
         ))
     }
     async fn execute(&self, context: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
-        let arguments: Value = serde_json::from_str(context.arguments)?;
+        let mut arguments: Value = serde_json::from_str(context.arguments)?;
         if !arguments["action"]
             .as_str()
             .is_some_and(|action| PHONE_ACTIONS.contains(&action))
@@ -214,6 +214,14 @@ impl Tool for PhoneControlTool {
             ));
         }
         let mutation = is_phone_mutation(&arguments);
+        // This is a host-to-adapter scheduling hint, never an input grant or
+        // model parameter. Older Android hosts safely ignore the extra key.
+        if let Some(fields) = arguments.as_object_mut() {
+            fields.remove("nexaFastFeedback");
+            if mutation && context.computer_use_mode().is_fast() {
+                fields.insert("nexaFastFeedback".into(), Value::Bool(true));
+            }
+        }
         let device_id = arguments["deviceId"].as_str().map(str::to_owned);
         let capture = matches!(arguments["action"].as_str(), Some("observe" | "screenshot"));
         let expected_package = arguments["packageName"].as_str().map(str::to_owned);
@@ -327,6 +335,7 @@ mod tests {
 
     struct Host {
         calls: AtomicUsize,
+        fast: std::sync::atomic::AtomicBool,
         response: Value,
         fail: bool,
         pending: bool,
@@ -342,6 +351,8 @@ mod tests {
             _: CancellationToken,
         ) -> Result<Value, CoreError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            self.fast
+                .store(arguments["nexaFastFeedback"] == true, Ordering::SeqCst);
             if is_phone_mutation(&arguments) {
                 let started: u32 = self.db.conn().query_row(
                     "SELECT COUNT(*) FROM activity_events WHERE event_json LIKE '%dispatching%'", [], |row| row.get(0),
@@ -364,6 +375,7 @@ mod tests {
     fn host(db: &Database, response: Value, fail: bool, pending: bool) -> Arc<Host> {
         Arc::new(Host {
             calls: AtomicUsize::new(0),
+            fast: std::sync::atomic::AtomicBool::new(false),
             response,
             fail,
             pending,
@@ -390,7 +402,7 @@ mod tests {
         let observed = tool
             .execute(ToolExecutionContext::new(
                 "observe",
-                r#"{"action":"observe"}"#,
+                r#"{"action":"observe","nexaFastFeedback":true}"#,
                 &db,
                 &[],
             ))
@@ -398,6 +410,7 @@ mod tests {
             .unwrap();
         assert!(!observed.is_error);
         assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+        assert!(!host.fast.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -412,16 +425,16 @@ mod tests {
         let tool = PhoneControlTool(host.clone());
         let args = r#"{"action":"set_text","text":"private-input","observationId":"before","packageName":"test.app"}"#;
         let runtime = ActivityRuntime::with_database(db.clone()).unwrap();
-        let result = tool
-            .execute(
-                ToolExecutionContext::new("call", args, &db, &[])
-                    .with_conversation_id(Some("chat"))
-                    .with_turn_id(Some("turn"))
-                    .with_execution_id("execution")
-                    .with_activity_runtime(&runtime),
-            )
-            .await
-            .unwrap();
+        let registry = crate::tools::ToolRegistry::new()
+            .with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+        let mut action = ToolExecutionContext::new("call", args, &db, &[])
+            .with_conversation_id(Some("chat"))
+            .with_turn_id(Some("turn"))
+            .with_execution_id("execution")
+            .with_activity_runtime(&runtime);
+        action.tool_registry = Some(&registry);
+        let result = tool.execute(action).await.unwrap();
+        assert!(host.fast.load(Ordering::SeqCst));
         assert!(!result.is_error);
         let id = result.artifacts.unwrap()["result"]["actionReceiptId"]
             .as_str()

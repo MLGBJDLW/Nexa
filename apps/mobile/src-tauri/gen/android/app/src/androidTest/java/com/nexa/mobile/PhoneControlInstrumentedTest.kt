@@ -308,10 +308,30 @@ class PhoneControlInstrumentedTest {
         assertEquals("Applied 0", node(response, "Applied 0").getString("text"))
     }
 
+    @Test fun fastInputCannotReportAnEarlyValueAfterTheFormRejectsIt() {
+        val initial = call(JSONObject().put("action", "observe"))
+        instrumentation.runOnMainSync {
+            val field = requireNotNull(PhoneControlFixtureActivity.current).findViewById<android.widget.EditText>(1001)
+            field.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(text: android.text.Editable?) {
+                    if (text?.toString() == "candidate") field.postDelayed({ field.setText("reverted") }, 110)
+                }
+            })
+        }
+        val result = call(args(initial, "set_text").put("nodeId", node(initial, "Semantic message").getInt("nodeId"))
+            .put("text", "candidate").put("nexaFastFeedback", true))
+        assertEquals(summary(result), "text_not_verified", result.optString("code"))
+        assertFalse(result.getBoolean("verified"))
+        assertFalse(result.getBoolean("retryable"))
+        assertEquals("reverted", node(result, "Semantic message").getString("text"))
+    }
+
     @Test fun semanticUnicodeInputReturnsVerifiedTextAndReusableNextObservation() {
         val initial = call(JSONObject().put("action", "observe"))
         val text = "你好 Nexa 🐼\n第二行 — café"
-        val result = call(args(initial, "set_text").put("nodeId", node(initial, "Semantic message").getInt("nodeId")).put("text", text))
+        val result = call(args(initial, "set_text").put("nodeId", node(initial, "Semantic message").getInt("nodeId")).put("text", text).put("nexaFastFeedback", true))
         assertTrue(result.toString(), result.optBoolean("textMatched"))
         assertNotEquals(initial.getString("observationId"), result.optString("observationId"))
         assertEquals(text, node(result, "Semantic message").getString("text"))
