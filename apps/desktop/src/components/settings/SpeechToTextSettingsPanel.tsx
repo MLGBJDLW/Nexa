@@ -14,7 +14,7 @@ import {
   defaultSttItem,
   validTencentAsrCredentials,
   findSttProviderPreset,
-  retiredDashScopeAsr,
+  retiredSttModel,
   STT_PROVIDER_PRESETS,
   sttHasNativeDiarization,
   sttModelsForEndpoint,
@@ -110,7 +110,7 @@ export function SpeechToTextSettingsPanel({
     ? featureCredential(agentConfigs, 'stt', STT_PROVIDER_PRESETS.filter(p => p.provider === config.provider && p.apiStyle === config.apiStyle), config.provider, config.baseUrl, config.connectionId)
     : null;
   const resolvedApiKey = config.apiKey.trim() || sharedKeySource?.apiKey.trim() || '';
-  const retiredModel = retiredDashScopeAsr(config);
+  const retiredModel = retiredSttModel(config);
   const validModel = !retiredModel && (activePreset.transcription.audioInput !== 'chunkStream' || !!selectedModel);
   const configured = scopeActive && validModel
     && (!isTencent || validTencentAsrCredentials(resolvedApiKey)) && (isWhisper || (isSherpa

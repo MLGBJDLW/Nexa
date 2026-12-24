@@ -322,12 +322,7 @@ impl SpeechToTextConfig {
     }
 
     pub fn is_configured(&self) -> bool {
-        if matches!(
-            self.api_style.as_str(),
-            "dashscope_asr" | "dashscope_realtime_asr"
-        ) && self.base_url.as_deref().is_some_and(|base| {
-            crate::dashscope_speech::retired_asr_model(base, &self.api_style, &self.model)
-        }) {
+        if crate::speech_to_text::retired_transcription_model(self) {
             return false;
         }
         match self.api_style.as_str() {

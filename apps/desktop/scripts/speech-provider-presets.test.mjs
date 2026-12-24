@@ -70,6 +70,15 @@ test('explicit speech presets select documented usable models without claiming c
   assert.equal(router.transcription.transcriptDelivery, 'finalOnly');
   assert.equal(router.transcription.transport, 'httpMultipart');
   assert.equal(stt.defaultSttItem(router.models.filter(model => model.id === 'microsoft/mai-transcribe-1.5')), null);
+  const withdrawnTranscription = { provider: router.provider, apiStyle: router.apiStyle, model: 'microsoft/mai-transcribe-1.5' };
+  for (const baseUrl of [router.baseUrl, 'https://OPENROUTER.AI:443/api/v1/audio/transcriptions/']) {
+    assert.equal(stt.retiredSttModel({ ...withdrawnTranscription, baseUrl }), true);
+    assert.equal(stt.retiredSttModel({ ...withdrawnTranscription, baseUrl, model: 'fish-audio/transcribe-1' }), false);
+    assert.equal(stt.retiredSttModel({ ...withdrawnTranscription, baseUrl, provider: 'custom' }), false);
+  }
+  for (const baseUrl of ['https://openrouter.ai/private/v1', 'https://private.example/api/v1', router.baseUrl + '?']) {
+    assert.equal(stt.retiredSttModel({ ...withdrawnTranscription, baseUrl }), false);
+  }
   const dashscope = tts.TTS_PROVIDER_PRESETS.find(p => p.id === 'dashscope-cosyvoice');
   assert.equal(tts.defaultTtsItem(dashscope.models).id, 'qwen-audio-3.1-tts-flash');
   assert.equal(tts.ttsVoiceForModel(dashscope, 'qwen-audio-3.1-tts-flash'), 'longanhuan_v3.1');
@@ -102,7 +111,14 @@ test('TTS model changes replace incompatible system voices and preserve private 
   assert.equal(isTextToSpeechConfigured({ ...withdrawn, voice: 'private-voice' }), true);
   assert.equal(isTextToSpeechConfigured({ ...withdrawn, model: 'private/model' }), true);
   assert.equal(isTextToSpeechConfigured({ ...withdrawn, baseUrl: 'https://private.example/v1' }), true);
-  assert.deepEqual(voicesFor('inworld/inworld-tts-2-flash'), ['Dennis']);
+  const inworld = 'inworld/inworld-tts-2-flash';
+  assert.equal(tts.ttsVoiceForModel(router, inworld), 'Dennis');
+  assert.equal(voicesFor(inworld).length, 499);
+  assert.deepEqual(voicesFor(inworld), voicesFor('inworld/inworld-tts-2'));
+  assert.equal(tts.ttsVoiceForModel(router, inworld, 'Alex'), 'Alex');
+  assert.equal(tts.ttsVoiceForModel(router, 'bytedance-seed/seed-audio-1-5', 'Alex'), 'Alex');
+  assert.equal(tts.ttsVoiceForModel(router, 'resembleai/chatterbox-turbo'), 'default');
+  assert.deepEqual(tts.ttsSpeedRange(router, router.baseUrl, 'resembleai/chatterbox-multilingual'), [1, 1]);
   assert.deepEqual(voicesFor('mistralai/voxtral-mini-tts-3-1'), voicesFor('mistralai/voxtral-mini-tts-3-0'));
   const heygen = 'heygen/heygen-voice-1-turbo:free';
   assert.equal(router.voices.filter(v => tts.ttsVoiceSupportsModel(v, heygen)).length, 10);

@@ -80,12 +80,19 @@ fn openrouter_file_transcription_uses_one_iso_language_and_the_exact_model_id() 
     let mut config = SpeechToTextConfig {
         provider: "openrouter".into(),
         api_style: "openai_transcription".into(),
+        api_key: "test".into(),
         model: "fish-audio/transcribe-2-pro:free".into(),
         language: Some("auto,ZH-Hant,en".into()),
         ..Default::default()
     };
     for path in ["/api/v1", "/api/v1/audio/transcriptions/"] {
         config.base_url = Some(format!("https://openrouter.ai{path}"));
+        assert!(config.is_configured());
+        assert!(!SpeechToTextConfig {
+            model: "microsoft/mai-transcribe-1.5".into(),
+            ..config.clone()
+        }
+        .is_configured());
         assert_eq!(
             transcription_form_fields(&config),
             vec![
@@ -96,6 +103,8 @@ fn openrouter_file_transcription_uses_one_iso_language_and_the_exact_model_id() 
         );
     }
     config.base_url = Some("https://openrouter.ai/private/v1".into());
+    config.model = "microsoft/mai-transcribe-1.5".into();
+    assert!(config.is_configured());
     assert!(transcription_form_fields(&config).contains(&("language", "auto,ZH-Hant,en".into())));
 }
 

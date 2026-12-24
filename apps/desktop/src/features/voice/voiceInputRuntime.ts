@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import * as api from '../../lib/api';
 import { getModelStatus, invalidate as invalidateModelStatus } from '../../lib/modelStatusCache';
 import type { SpeechToTextConfig } from '../../types/conversation';
-import { retiredDashScopeAsr, sttRuntimeCapabilities, validTencentAsrCredentials } from '../../lib/sttProviderPresets';
+import { retiredSttModel, sttRuntimeCapabilities, validTencentAsrCredentials } from '../../lib/sttProviderPresets';
 import type { VideoConfig, WhisperModel } from '../../types/video';
 import { useMicrophoneDevices } from './useMicrophoneDevices';
 import { useVoiceRecorder } from './useVoiceRecorder';
@@ -111,7 +111,7 @@ export function isSpeechToTextConfigured(config?: SpeechToTextConfig | null): bo
       && Boolean(config.apiKey.trim() && config.baseUrl?.trim() && config.model.trim());
   }
   if (['openai_transcription', 'dashscope_asr', 'dashscope_audio_asr', 'gemini_interactions_asr', 'meta_asr'].includes(config.apiStyle)) {
-    return Boolean(config.apiKey.trim() && config.baseUrl?.trim() && config.model.trim() && !retiredDashScopeAsr(config));
+    return Boolean(config.apiKey.trim() && config.baseUrl?.trim() && config.model.trim() && !retiredSttModel(config));
   }
   if (config.apiStyle === 'sherpa_onnx') {
     const common = Boolean(config.executablePath?.trim() && config.tokensPath?.trim());

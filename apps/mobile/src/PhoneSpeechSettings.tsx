@@ -5,7 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { ChevronRight, Mic, Square, Volume2 } from 'lucide-react';
 import { PhoneMeetingSpeech } from './PhoneMeetingSpeech';
 import { useTranslation } from '../../desktop/src/i18n';
-import { retiredDashScopeAsr } from '../../desktop/src/lib/sttProviderPresets';
+import { retiredSttModel } from '../../desktop/src/lib/sttProviderPresets';
 import { removedTtsVoiceIds } from '../../desktop/src/lib/ttsProviderPresets';
 import { PhoneCloudSpeechFields, bindSpeechConnection, inputDefaults, outputDefaults, phoneInputPresets, phoneOutputPresets,
   type PhoneSpeechConnection, type PhoneSpeechInput, type PhoneSpeechOutput } from './PhoneCloudSpeechFields';
@@ -73,7 +73,7 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
     return () => { active = false; generation.current++; stop?.(); window.removeEventListener('focus', focus); void invoke('mobile_speech', { action: 'cancel' }).catch(() => {}); void invoke('mobile_speech', { action: 'stop' }).catch(() => {}); };
   }, [open]);
   const change = (patch: Partial<SpeechState>) => { dirty.current = true; setState(current => current ? { ...current, ...patch } : current); };
-  const inputRemoved = state?.mode === 'cloud' && retiredDashScopeAsr(state.speechToText);
+  const inputRemoved = state?.mode === 'cloud' && retiredSttModel(state.speechToText);
   const voiceRemoved = state?.outputMode === 'cloud'
     && Boolean(removedTtsVoiceIds(state.textToSpeech)?.includes(state.textToSpeech.voice.trim()));
   const save = async (testing?: 'input' | 'output') => {
