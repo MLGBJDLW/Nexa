@@ -174,6 +174,16 @@ impl GraphicsCaptureApiHandler for WindowFrames {
 }
 
 fn start_wgc(window: Window, requests: FrameRequests) -> Result<JoiningCapture, String> {
+    // windows-capture creates a new WinRT thread for each session and drops
+    // that thread's MTA reference on return. Windows can still be executing
+    // GraphicsCapture.dll callbacks after the capture thread has joined.
+    // Keep the apartment alive on our existing WGC pool worker across
+    // one-shot and action captures. Its Drop runs on the same worker.
+    thread_local! {
+        static CAPTURE_APARTMENT: Result<ComApartment, String> =
+            ComApartment::initialize().map_err(|error| error.to_string());
+    }
+    CAPTURE_APARTMENT.with(|owner| owner.as_ref().map(|_| ()).map_err(Clone::clone))?;
     let diagnostic = Arc::new(Mutex::new(None));
     let settings = Settings::new(
         DiagnosticItem {

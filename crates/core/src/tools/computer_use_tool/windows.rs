@@ -679,7 +679,7 @@ impl ComApartment {
     fn initialize() -> Result<Self, CoreError> {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
-            .map_err(|error| platform_error("initialize UI Automation COM apartment", error))?;
+            .map_err(|error| platform_error("initialize Windows COM apartment", error))?;
         Ok(Self)
     }
 }
