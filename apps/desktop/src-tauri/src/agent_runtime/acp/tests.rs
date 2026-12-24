@@ -1106,38 +1106,51 @@ async fn acp_host_question_suspends_the_driver_before_another_effect_or_final_an
     );
 }
 
-#[tokio::test]
-async fn clearing_reasoning_override_reconnects_and_restores_native_default() {
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            pool::discard_test_connections(&self.0.to_string_lossy());
-        }
+struct ClearFixtureSessions(std::path::PathBuf);
+impl Drop for ClearFixtureSessions {
+    fn drop(&mut self) {
+        pool::discard_test_connections(&self.0.to_string_lossy());
     }
-    let directory = tempfile::tempdir().unwrap();
-    let _cleanup = Cleanup(directory.path().to_path_buf());
-    let log = directory.path().join("effective-effort.txt");
+}
+
+fn fixture_launch(
+    directory: &std::path::Path,
+    mode: &str,
+    log: &std::path::Path,
+) -> ExternalAgentLaunch {
     let python = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
         .args(["-c", "import sys; print(sys.executable)"])
         .output()
         .unwrap();
     assert!(python.status.success());
-    let launch = ExternalAgentLaunch {
+    ExternalAgentLaunch {
         executable: Some(String::from_utf8(python.stdout).unwrap().trim().into()),
-        working_directory: directory.path().to_string_lossy().into(),
+        working_directory: directory.to_string_lossy().into(),
         args: Some(vec![
+            "-X".into(),
+            "utf8".into(),
             "-u".into(),
             "-c".into(),
             include_str!("fixture.py").into(),
-            "opaque_record".into(),
+            mode.into(),
             log.to_string_lossy().into(),
         ]),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn clearing_reasoning_override_reconnects_and_restores_native_default() {
+    let directory = tempfile::tempdir().unwrap();
+    let _cleanup = ClearFixtureSessions(directory.path().to_path_buf());
+    let log = directory.path().join("effective-effort.txt");
+    let launch = ExternalAgentLaunch {
         config_options: std::collections::BTreeMap::from([
             ("custom-effort".into(), "eco".into()),
             ("thought_level".into(), "retired".into()),
             ("effort".into(), "fast".into()),
         ]),
-        ..Default::default()
+        ..fixture_launch(directory.path(), "opaque_record", &log)
     };
     let binding = super::super::ExternalAgentBinding {
         profile_id: uuid::Uuid::new_v4().to_string(),
@@ -1579,26 +1592,35 @@ async fn external_protocol_cancellation_terminates_a_pending_prompt() {
 }
 
 #[tokio::test]
-async fn external_protocol_stop_kills_native_descendants_and_retains_partial_text() {
+async fn external_protocol_stop_kills_native_descendants_and_retries_in_a_fresh_session() {
     let directory = tempfile::Builder::new()
         .prefix("acp-多語-Δ-")
         .tempdir()
         .unwrap();
     let marker = directory.path().join("orphan.txt");
-    let (request, mut rx, _, _) = super::super::tests::fixture(
-        super::super::AgentRuntimeKind::Acp("hermes".into()),
-        "vendor/模型",
-    );
+    let _cleanup = ClearFixtureSessions(directory.path().to_path_buf());
+    let binding = super::super::ExternalAgentBinding {
+        profile_id: uuid::Uuid::new_v4().to_string(),
+        launch: fixture_launch(directory.path(), "tree", &marker),
+        reasoning_effort: None,
+    };
+    // Use the real connection pool with identical profile, model, workspace
+    // and conversation on both attempts. A per-turn MCP bridge would bypass it.
+    let fixture = || {
+        let (mut request, events, _, _) = super::super::tests::fixture(
+            super::super::AgentRuntimeKind::Acp("hermes".into()),
+            "vendor/模型",
+        );
+        request.external = Some(binding.clone());
+        request.dependencies.tools = nexa_core::tools::ToolRegistry::new();
+        (request, events)
+    };
+    let (request, mut rx) = fixture();
     let db = request.db.clone();
     let conversation = request.conversation_id.clone();
     let cancellation = request.cancellation.clone();
     let (task, outbox) = super::super::tests::probe_run(&request, "hermes", "vendor/模型").await;
-    let run = tokio::spawn(run_connected(
-        "hermes",
-        request,
-        wire_with_marker("tree", &marker.to_string_lossy()),
-        "C:/test",
-    ));
+    let run = tokio::spawn(super::super::run(request));
     tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(event) = rx.recv().await {
             if matches!(event, AgentEvent::StreamBlockDelta { ref delta, .. } if delta == "child started") { return; }
@@ -1645,6 +1667,58 @@ async fn external_protocol_stop_kills_native_descendants_and_retains_partial_tex
     assert_ne!(retry.run_id, task.id);
     assert_eq!(retry.user_message_id, prompt.id);
     assert_eq!(db.get_messages(&conversation).unwrap().len(), 1);
+
+    let (mut next, events) = fixture();
+    next.db = db.clone();
+    next.conversation_id = conversation.clone();
+    next.turn_id = retry.turn_id.clone();
+    next.next_sort_order = retry.user_message_sort_order + 1;
+    next.user_parts = vec![nexa_core::llm::ContentPart::Text {
+        text: prompt.content.clone(),
+    }];
+    next.history = nexa_core::context_maintenance::load_context_projection(&db, &conversation)
+        .unwrap()
+        .messages
+        .iter()
+        .filter(|m| m.sort_order < retry.user_message_sort_order)
+        .map(nexa_core::conversation::conversation_message_to_llm)
+        .collect();
+    let (fresh, delivery) = super::super::tests::probe_run(&next, "hermes", "vendor/模型").await;
+    assert_eq!(fresh.id, retry.run_id);
+    let bridge = crate::agent_stream_bridge::AgentStreamForwarder::new(
+        conversation.clone(),
+        fresh.id.clone(),
+        retry.turn_id.clone(),
+        delivery.as_ref().clone(),
+        std::time::Instant::now(),
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let forwarding = tokio::spawn(bridge.run(events));
+        let answer = super::super::run(next).await.unwrap();
+        assert_eq!(answer.text_content(), "Fresh answer ✓");
+        forwarding.await.unwrap();
+        delivery.wait_for_terminal_commit().await.unwrap();
+    })
+    .await
+    .expect("second ACP prompt completed");
+    let receipts = std::fs::read_to_string(directory.path().join("orphan.txt.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(receipts.len(), 2);
+    assert_ne!(receipts[0]["session"], receipts[1]["session"]);
+    let sent = receipts[1]["prompt"].to_string();
+    assert!(sent.contains(&prompt.content));
+    assert!(!sent.contains("child started") && !sent.contains("Resume this Nexa task"));
+    let messages = db.get_messages(&conversation).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].id, prompt.id);
+    assert_eq!(messages[1].content, "Fresh answer ✓");
+    assert_eq!(
+        db.get_agent_task_run(&fresh.id).unwrap().status,
+        "completed"
+    );
 }
 
 #[tokio::test]

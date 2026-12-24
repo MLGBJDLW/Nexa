@@ -403,15 +403,19 @@ pub(super) async fn probe_run(
     let db = &request.db;
     let turn = db.get_conversation_turn(&request.turn_id).unwrap();
     let task = db
-        .create_agent_task_run(
-            &request.conversation_id,
-            &request.turn_id,
-            &turn.user_message_id,
-            "Native protocol probe",
-            Some(provider),
-            Some(model),
-        )
-        .unwrap();
+        .get_agent_task_run_by_turn(&turn.id)
+        .unwrap()
+        .unwrap_or_else(|| {
+            db.create_agent_task_run(
+                &request.conversation_id,
+                &request.turn_id,
+                &turn.user_message_id,
+                "Native protocol probe",
+                Some(provider),
+                Some(model),
+            )
+            .unwrap()
+        });
     db.mark_agent_task_run_started(&task.id, "responding")
         .unwrap();
     let executor = nexa_core::db_executor::DatabaseExecutor::new(db.as_ref().clone(), 8).unwrap();
