@@ -64,6 +64,20 @@ pub enum Continuation {
 }
 
 impl TurnOptions {
+    /// A saved turn keeps its account and tool allowlist. Neither an old
+    /// Allow all grant nor a new composer selection can expand the other.
+    fn restrict_to(&mut self, current: &Self) {
+        use ToolApprovalMode::{AllowAll, Ask, DenyAll};
+        self.tool_approval_mode = match (self.tool_approval_mode, current.tool_approval_mode) {
+            (DenyAll, _) | (_, DenyAll) => DenyAll,
+            (Ask, _) | (_, Ask) => Ask,
+            (AllowAll, AllowAll) => AllowAll,
+        };
+        if current.execution_mode.is_plan() {
+            self.execution_mode = AgentExecutionMode::Plan;
+        }
+    }
+
     fn validate_attachments(&self) -> Result<(), String> {
         if self.attachments.len() > 8
             || self
@@ -278,13 +292,15 @@ impl LocalRuntime {
                     .turn_prompt(&run.conversation_id, &run.user_message_id)
             }
             .map_err(err)?;
-            options = original
+            let mut saved_options: TurnOptions = original
                 .artifacts
                 .as_ref()
                 .and_then(|value| value.get("phoneTurnOptions"))
                 .map(|value| serde_json::from_value(value.clone()).map_err(err))
                 .transpose()?
                 .unwrap_or_default();
+            saved_options.restrict_to(&options);
+            options = saved_options;
             if let Some(grants) = original
                 .artifacts
                 .as_ref()
@@ -435,7 +451,9 @@ impl LocalRuntime {
             return Err("This conversation already has an active task.".into());
         }
         let app_config = self.db.load_app_config().map_err(err)?;
-        if scheduled_tools.is_some() && app_config.tool_approval_mode == ToolApprovalMode::DenyAll {
+        if (scheduled_tools.is_some() || continuation.is_some())
+            && app_config.tool_approval_mode == ToolApprovalMode::DenyAll
+        {
             options.tool_approval_mode = ToolApprovalMode::DenyAll;
         }
         // Retry is admitted after preflight. Only the prefix before its
@@ -474,9 +492,7 @@ impl LocalRuntime {
             content: text.clone(),
             tool_call_id: None,
             tool_calls: Vec::new(),
-            artifacts: Some(
-                json!({"phoneScheduledTools": scheduled_tools, "phoneTurnOptions":{"connectionId":saved.id,"modelSelection":TurnModelSelection::from(&saved),"executionMode":options.execution_mode,"toolApprovalMode":options.tool_approval_mode,"allowedTools":options.allowed_tools}}),
-            ),
+            artifacts: None,
             token_count: 0,
             created_at: chrono::Utc::now().to_rfc3339(),
             // The launch transaction assigns the authoritative order.
@@ -484,6 +500,26 @@ impl LocalRuntime {
             thinking: None,
             image_attachments: None,
         });
+        if continuation.is_none() || retrying {
+            // Persist the stricter policy on the replacement prompt. A later
+            // Resume, answer or Retry must not restore the previous grant.
+            let artifacts = message
+                .artifacts
+                .get_or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or("The original phone task settings are unavailable.")?;
+            artifacts.insert("phoneScheduledTools".into(), json!(scheduled_tools));
+            artifacts.insert(
+                "phoneTurnOptions".into(),
+                json!({
+                    "connectionId": saved.id,
+                    "modelSelection": TurnModelSelection::from(&saved),
+                    "executionMode": options.execution_mode,
+                    "toolApprovalMode": options.tool_approval_mode,
+                    "allowedTools": options.allowed_tools,
+                }),
+            );
+        }
         if !options.attachments.is_empty() {
             message.image_attachments = Some(options.attachments);
         }

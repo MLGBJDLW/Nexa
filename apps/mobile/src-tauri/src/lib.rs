@@ -212,6 +212,12 @@ async fn mobile_local(
     input: Value,
 ) -> Result<Value, String> {
     let state = runtime.get(&app).await?;
+    let turn_options = || {
+        serde_json::from_value::<local::TurnOptions>(
+            input.get("options").cloned().unwrap_or_else(|| json!({})),
+        )
+        .map_err(|error| error.to_string())
+    };
     let string = |key: &str| {
         input[key]
             .as_str()
@@ -512,10 +518,7 @@ async fn mobile_local(
                     input["checkpointId"]
                         .as_str()
                         .map(|id| local::Continuation::Checkpoint(id.into())),
-                    serde_json::from_value(
-                        input.get("options").cloned().unwrap_or_else(|| json!({})),
-                    )
-                    .map_err(|e| e.to_string())?,
+                    turn_options()?,
                     None,
                 )
                 .await
@@ -529,7 +532,7 @@ async fn mobile_local(
                     String::new(),
                     run_id.clone(),
                     Some(local::Continuation::Retry(run_id)),
-                    local::TurnOptions::default(),
+                    turn_options()?,
                     None,
                 )
                 .await
@@ -567,6 +570,11 @@ async fn mobile_local(
             .map_err(|error| error.to_string())
             .and_then(|items| serde_json::to_value(items).map_err(|error| error.to_string())),
         "respondInteraction" => {
+            let options = turn_options()?;
+            let mut input = input;
+            if let Some(record) = input.as_object_mut() {
+                record.remove("options");
+            }
             let response = state
                 .db
                 .resolve_phone_answer(input)
@@ -589,7 +597,7 @@ async fn mobile_local(
                     String::new(),
                     response.interaction_id.clone(),
                     Some(local::Continuation::Answer(response)),
-                    Default::default(),
+                    options,
                     None,
                 )
                 .await

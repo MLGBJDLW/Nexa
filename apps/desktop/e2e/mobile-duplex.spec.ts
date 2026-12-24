@@ -5,6 +5,21 @@ import { waterColor } from './duplex-water';
 test.use({hasTouch:true, launchOptions:{args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']}});
 
 test.describe('Android duplex composer', () => {
+  test('standalone retry carries stricter live tool and Plan choices to native admission', async ({page}) => {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&target=phone');
+    const options = page.locator('.native-composer-actions').getByRole('button',{name:'Attach files',exact:true});
+    await options.tap();
+    const approval = page.locator('.mobile-approval-chip select');
+    await approval.selectOption('allow_all');
+    await approval.selectOption('deny_all');
+    await options.tap();
+    await page.locator('.mobile-plan-chip').tap();
+    await page.evaluate(() => (window as any).phoneDuplex.setRun('paused', true));
+    await page.getByTestId('remote-run-status').getByRole('button', {name:'Retry'}).tap();
+    await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.actions.at(-1)))
+      .toEqual({method:'chat.retry',input:{conversationId:'chat',runId:'run',options:{executionMode:'plan',toolApprovalMode:'deny_all'}}});
+  });
   test('standalone phone Live launches a replayed voice task once in its bound chat', async ({page,context}) => {
     await context.grantPermissions(['microphone']);
     await page.setViewportSize({width:390,height:844});
@@ -126,7 +141,8 @@ test.describe('Android duplex composer', () => {
       await expect(retry).toHaveCount(0);
       const saved = {interactionId:'question',resumeToken:'token',retrySaved:{conversationId:'chat',runId:'run'}};
       expect(await page.evaluate(() => (window as any).phoneDuplex.actions.at(-1)))
-        .toEqual({method:'interactions.respond',input:target === 'phone' ? saved : {input:saved}});
+        .toEqual({method:'interactions.respond',input:target === 'phone'
+          ? {...saved, options:{executionMode:'normal',toolApprovalMode:'ask'}} : {input:saved}});
     });
   }
 });

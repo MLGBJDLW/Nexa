@@ -244,8 +244,11 @@ connection. It replaces the interrupted answer and clears that run's Resume
 checkpoint. Retrying does not undo file edits or actions already taken.
 Use **Resume task** to continue from saved progress.
 
-The local phone and paired hosts advertising `chat-retry-v1` accept only a
-conversation ID and the displayed run ID. A lost acknowledgement can be retried
+Standalone Retry, Resume and answers use the stricter of the saved and current
+tool approval settings. Plan stays active if either choice requires it.
+Paired hosts advertising `chat-retry-v1` use the conversation ID and displayed
+run ID to recover the prompt. Approval policy stays on the computer.
+A lost acknowledgement can be retried
 without adding a second turn. If another device has moved the chat forward,
 refresh before choosing an action. Older hosts retain text-only resend.
 

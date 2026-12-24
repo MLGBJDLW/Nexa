@@ -418,6 +418,11 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const submittingSteer = canSteer && !!draft.trim() && !attachments.length;
   const {executionMode, powerMode, collaborationMode} = composerSettings;
   const agentMode = {executionMode, powerMode, collaborationMode};
+  // Only the standalone phone owns tool approvals. A paired device never
+  // receives this setting or forwards a local permission grant to its host.
+  const localTurnLimits = client.approvalModeAvailable
+    ? {options: {executionMode, toolApprovalMode: composerSettings.toolApprovalMode ?? 'ask'}}
+    : {};
   const hasDraft = Boolean(draft.trim() || attachments.length || preparing);
   const canAttach = client.composerOptionsAvailable !== false && !running && !sending && !preparing && !allocatingVoiceChat;
   function chooseFiles(files: File[]) {
@@ -1261,7 +1266,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     setSending(true);
     setError('');
     try {
-      const launch = await client.rpc<{runId: string}>(method, {conversationId, runId});
+      const launch = await client.rpc<{runId: string}>(method, {conversationId, runId, ...localTurnLimits});
       if (valid()) {
         followOutput.current = true;
         pendingSend.current = null;
@@ -1686,7 +1691,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
             const current = scope.current;
             const selected = () => scope.current === current && selectedConversation.current === conversationId;
             try {
-              await client.rpc('interactions.respond', { input: {
+              await client.rpc('interactions.respond', { ...localTurnLimits, input: {
                 interactionId: item.interactionId, resumeToken: item.resumeToken, ...response,
               } });
               if (selected()) setInteractions(items => items.filter(pending => pending.interactionId !== item.interactionId));

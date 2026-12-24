@@ -97,7 +97,7 @@ export class LocalClient implements RemoteChatClient {
       case 'chat.start':
         return local('start',{conversationId:params.conversationId,message:params.message,requestId:params.idempotencyKey,options:params});
       case 'chat.stop': return local('stop', {conversationId:params.conversationId,runId:params.runId});
-      case 'chat.retry': return local('retry', {conversationId:params.conversationId,runId:params.runId});
+      case 'chat.retry': return local('retry', {conversationId:params.conversationId,runId:params.runId,options:params.options});
       case 'chat.steer': return local('steer', params);
       case 'chat.canContinue': {
         const state = await local<{checkpoint?: {id: string}; run: Run | null}>('currentRun', {conversationId: params.conversationId});
@@ -107,14 +107,14 @@ export class LocalClient implements RemoteChatClient {
         const state = await local<{ checkpoint?: { id:string }; run:Run | null }>('currentRun',{conversationId:params.conversationId});
         if (!state.checkpoint || state.run?.id !== params.runId) throw new Error('There is no paused task to resume.');
         if (this.continuation?.checkpointId !== state.checkpoint.id) this.continuation = {checkpointId:state.checkpoint.id,requestId:crypto.randomUUID()};
-        const result = await local('start',{conversationId:params.conversationId,message:'',...this.continuation,options:params});
+        const result = await local('start',{conversationId:params.conversationId,message:'',...this.continuation,options:params.options});
         this.continuation = null; return result;
       }
       case 'chat.resume':
         return local('events',{conversationId:params.conversationId,runId:params.runId,afterSequence:params.afterSequence,durableHighWater:params.durableHighWater});
       case 'approvals.respond': return local('approve',{requestId:params.requestId,decision:params.decision});
       case 'interactions.list': return local('interactions', params);
-      case 'interactions.respond': return local('respondInteraction', params.input);
+      case 'interactions.respond': return local('respondInteraction', {...params.input, options:params.options});
       default: throw new Error(`This operation is unavailable on the phone: ${method}`);
     }
   }
