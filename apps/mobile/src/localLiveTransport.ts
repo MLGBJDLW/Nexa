@@ -68,6 +68,7 @@ export function localLiveTransport(client: LocalClient): LiveTransport {
     speechChoices: () => meeting('speechChoices'),
     start: request => live('start', request),
     snapshot: sessionId => live('snapshot', {sessionId}),
+    text: (sessionId, text) => live('text', {sessionId, text}),
     frame: (sessionId, mimeType, data) => live('frame', {sessionId, mimeType, data}),
     audio: (sessionId, data) => invoke('mobile_live_audio', {sessionId, pcm: encodeLiveAudio(data)}),
     truncatePlayback: (sessionId, position) => live('truncate', {sessionId, ...position}),

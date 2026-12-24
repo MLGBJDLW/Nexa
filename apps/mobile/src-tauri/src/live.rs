@@ -260,6 +260,10 @@ pub(crate) async fn mobile_live(
         )
         .await
         .map(|s| json!(s)),
+        "text" => manager
+            .text(OWNER, text("sessionId")?, text("text")?.to_owned())
+            .await
+            .map(|()| Value::Null),
         "frame" => manager
             .frame(OWNER, text("sessionId")?, text("mimeType")?, text("data")?)
             .map(|()| Value::Null),

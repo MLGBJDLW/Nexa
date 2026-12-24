@@ -154,6 +154,7 @@ async fn paired_phone_reads_source_model_choices_without_transferring_credential
         "chat-duplex-default-v1",
         "chat-continue-v1",
         "chat-retry-v1",
+        "live-text-input-v1",
     ] {
         assert!(capabilities.contains(&json!(expected)));
     }

@@ -1413,6 +1413,7 @@ fn main() {
             async desktop_control_status::stop_desktop_control_cmd(app, approvals, conversation_id, run_id),
             commands::live_snapshot_cmd,
             commands::live_frame_cmd,
+            async commands::live_text_cmd(app, session_id, text),
             async commands::live_audio_cmd(app, request),
             commands::truncate_live_playback_cmd,
             commands::live_resolve_delegation_cmd,

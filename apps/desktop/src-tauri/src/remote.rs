@@ -608,6 +608,7 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "live-record-management-v1".into(),
         "live-meeting-v1".into(),
         "live-meeting-asr-v1".into(),
+        "live-text-input-v1".into(),
     ]
 }
 
@@ -926,6 +927,7 @@ impl RemoteHost for DesktopHost {
                 value(live::start(app, owner, request).await?)
             }
             LiveSnapshot { session_id } => value(app.state::<LiveState>().manager.snapshot(owner, &session_id)?),
+            LiveText { session_id, text } => value(app.state::<LiveState>().manager.text(owner, &session_id, text).await?),
             LiveFrame { session_id, mime_type, data } => {
                 app.state::<LiveState>().manager.frame(owner, &session_id, &mime_type, &data)?;
                 Ok(Value::Null)

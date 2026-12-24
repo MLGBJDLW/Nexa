@@ -15,6 +15,8 @@ export interface MeetingResult { skill: MeetingSkill; language: Locale; text: st
 export interface LiveEntry { speakerId?: string; id: string; role: string; text: string; atMs: number; complete: boolean }
 export interface LiveMetrics { framesReceived: number; framesSubmitted: number; framesReplaced: number; audioMs: number; lastResponseMs: number | null; omittedEntries: number }
 export interface LiveSnapshot {
+  /** The executing host and this exact protocol accept typed turns in this session. */
+  textInput?: boolean;
   meetingResult?: MeetingResult;
   meeting?: MeetingSettings;
   pendingDelegations?: LiveDelegation[];
@@ -98,6 +100,7 @@ export interface LiveTransport {
   models?: ModelChoicesLoader;
   start(request: StartLiveRequest): Promise<LiveSnapshot>;
   snapshot(sessionId: string): Promise<LiveSnapshot>;
+  text?(sessionId: string, text: string): Promise<void>;
   frame(sessionId: string, mimeType: string, data: string): Promise<void>;
   audio(sessionId: string, data: Uint8Array): Promise<void>;
   truncatePlayback?(sessionId: string, position: PlaybackPosition): Promise<void>;

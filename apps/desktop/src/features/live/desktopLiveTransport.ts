@@ -22,6 +22,7 @@ export const desktopLiveTransport: LiveTransport = {
   models: cachedModelChoices((connectionId, probe) => invoke('model_choices_cmd', { connectionId, model: probe?.model })),
   start: request => invoke('start_live_cmd', { request }),
   snapshot: sessionId => invoke('live_snapshot_cmd', { sessionId }),
+  text: (sessionId, text) => invoke('live_text_cmd', { sessionId, text }),
   frame: (sessionId, mimeType, data) => invoke('live_frame_cmd', { sessionId, mimeType, data }),
   audio: (sessionId, data) => invoke('live_audio_cmd', data, { headers: { 'x-nexa-live-session': sessionId } }),
   truncatePlayback: (sessionId, position) => invoke('truncate_live_playback_cmd', { sessionId, ...position }),
