@@ -846,7 +846,7 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (lastRequestedTab.current.tab === requestedTab &&
-        (lastRequestedTab.current.visit === location.key || !searchParams.has('surface'))) return;
+        (lastRequestedTab.current.visit === location.key || !(searchParams.has('surface') || searchParams.has('duplex')))) return;
     lastRequestedTab.current = { tab: requestedTab, visit: location.key };
     handleTabChange(requestedTab);
   }, [requestedTab, handleTabChange, location.key, searchParams]);

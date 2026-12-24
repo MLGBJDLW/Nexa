@@ -643,14 +643,20 @@ export function ChatPage() {
   }, [chat.activeId, speechPlaybackState, t]);
 
   useEffect(() => {
-    let cancelled = false;
-    api.getAppConfig()
-      .then((config) => {
-        if (!cancelled) setAppConfig(config);
-      })
-      .catch(() => undefined);
+    // A settings write can finish after the user returns to the chat. Do
+    // not let the slower initial read put a stale cost indicator on the bar.
+    let revision = 0;
+    const refresh = () => {
+      const request = ++revision;
+      void api.getAppConfig().then(config => {
+        if (revision === request) setAppConfig(config);
+      }).catch(() => undefined);
+    };
+    window.addEventListener('nexa:computer-use-changed', refresh);
+    refresh();
     return () => {
-      cancelled = true;
+      revision++;
+      window.removeEventListener('nexa:computer-use-changed', refresh);
       stopSpeech();
     };
   }, [stopSpeech]);
@@ -1773,13 +1779,21 @@ export function ChatPage() {
     location.state as { pendingChatAction?: string } | null
   )?.pendingChatAction;
   const consumedWorkspaceAction = useRef<string | null>(null);
+  const panelDestination = useRef<string | null>(null);
   useEffect(() => {
+    if (panelDestination.current && location.key !== consumedWorkspaceAction.current) {
+      const open = panelDestination.current === location.pathname && !pendingChatAction;
+      panelDestination.current = null;
+      if (open) openControlPanel();
+    }
     if (!pendingChatAction || !['new','browser','terminal','computerUse'].includes(pendingChatAction) || chat.loadingConfig ||
         (pendingChatAction === 'computerUse' && chat.loadingMsgs) || consumedWorkspaceAction.current === location.key) return;
     consumedWorkspaceAction.current = location.key;
+    // A blank chat's owner includes the navigation key. Bind to the final
+    // route after consuming the action so the replacement cannot close it.
+    if (pendingChatAction === 'computerUse') panelDestination.current = location.pathname;
     navigate(location.pathname, { replace: true, state: null });
     if (pendingChatAction === 'new') handleNewConversation();
-    else if (pendingChatAction === 'computerUse') openControlPanel();
     else if (chat.agentConfig && pendingChatAction === 'browser') handleToggleBrowser();
     else if (chat.agentConfig && pendingChatAction === 'terminal') handleToggleTerminal();
   }, [pendingChatAction, chat.loadingConfig, chat.loadingMsgs, chat.agentConfig, location.key, location.pathname, navigate, handleNewConversation, handleToggleBrowser, handleToggleTerminal, openControlPanel]);
@@ -1814,7 +1828,7 @@ export function ChatPage() {
           description={t('chat.noProviderDesc')}
           action={{
             label: t('chat.configureProvider'),
-            onClick: () => navigate('/settings'),
+            onClick: () => navigate('/settings?tab=providers'),
           }}
         />
       </div>
@@ -2071,11 +2085,11 @@ export function ChatPage() {
               turnTiming={chat.turnTiming}
               isStreaming={chat.isStreaming}
               error={chat.error}
-              onRetry={isArchivedConversation || !chat.activeId || chat.hasNewerMessages ? undefined : chat.retry}
+              onRetry={isArchivedConversation || duplexActive || !chat.activeId || chat.hasNewerMessages ? undefined : chat.retry}
               onDismissError={chat.clearError}
               onDeleteMessage={isArchivedConversation ? undefined : chat.deleteMessage}
               onRewindBranch={isArchivedConversation ? undefined : handleCheckpointBranch}
-              onEditAndResend={isArchivedConversation || chat.hasNewerMessages ? undefined : chat.editAndResend}
+              onEditAndResend={isArchivedConversation || duplexActive || chat.hasNewerMessages ? undefined : chat.editAndResend}
               onApprovePlan={isArchivedConversation ? undefined : handleApprovePlan}
               onQuestionSubmit={isArchivedConversation ? undefined : handleQuestionSubmit}
               loadingMsgs={chat.loadingMsgs}

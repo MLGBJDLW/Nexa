@@ -35,7 +35,7 @@ export function ComputerUseSettingsTab({ config, busy, onSave, chatId }: {
         { icon: Globe2, label: t('browser.title'), to: chat, state: { pendingChatAction: 'browser' } },
         { icon: Radio, label: t('live.title'), to: '/live', state: { computerUse: true } },
         { icon: Mic, label: t('settings.speechToText'), to: '/settings?tab=providers&surface=speech-to-text' },
-        { icon: AudioLines, label: t('live.duplexModels'), to: '/settings?tab=providers&duplex=setup', state: { duplexChatId: chatId } },
+        { icon: AudioLines, label: t('live.duplexModels'), to: '/settings?tab=providers&duplex=setup', state: { duplexChatId: chatId, computerUseChatId: chatId } },
         { icon: PawPrint, label: t('companion.title'), to: '/settings?tab=appearance&surface=companion' },
         { icon: Smartphone, label: t('remote.title'), to: '/remote' },
       ].map(({ icon: Icon, label, to, state }) => <Link key={label} to={to} state={state}
