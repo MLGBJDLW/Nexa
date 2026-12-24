@@ -423,6 +423,77 @@ fn pointer_pixels(semantic: bool, scale: f64) -> Option<(i32, i32, ScreenPoint, 
     Some((width as i32, height as i32, hotspot, pixels))
 }
 
+/// A hollow accent ring with light and dark edges for arbitrary app content.
+/// Clip in physical coordinates, including at negative display origins. The
+/// model controls the hotspot only, never the overlay's text, shape or size.
+fn highlight_pixels(
+    point: ScreenPoint,
+    bounds: (i32, i32, u32, u32),
+    scale: f64,
+) -> Option<(i32, ScreenPoint, Vec<u8>)> {
+    let radius = (24.0 * scale).ceil() as i32;
+    let size = 2 * radius + 1;
+    let origin = (point.0.checked_sub(radius)?, point.1.checked_sub(radius)?);
+    let (left, top, width, height) = bounds;
+    let inside = |x: i64, y: i64| {
+        (0..i64::from(width)).contains(&(x - i64::from(left)))
+            && (0..i64::from(height)).contains(&(y - i64::from(top)))
+    };
+    if !inside(i64::from(point.0), i64::from(point.1)) {
+        return None;
+    }
+    let [r, g, b] = accent();
+    let mut pixels = vec![0; (size * size * 4) as usize];
+    let mut visible = false;
+    for (index, bgra) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (index as i32 % size, index as i32 / size);
+        if !inside(
+            i64::from(origin.0) + i64::from(x),
+            i64::from(origin.1) + i64::from(y),
+        ) {
+            continue;
+        }
+        let distance = f64::from(x - radius).hypot(f64::from(y - radius)) / scale;
+        let edge = (distance - 19.0).abs();
+        let alpha = ((4.0 - edge) * scale).clamp(0., 1.);
+        if alpha == 0. {
+            continue;
+        }
+        let color = if edge <= 1.6 {
+            visible = true;
+            [b, g, r]
+        } else if edge <= 2.6 {
+            [255; 3]
+        } else {
+            [40, 33, 28]
+        };
+        for (output, value) in bgra.iter_mut().zip(color.into_iter().chain([255])) {
+            *output = (f64::from(value) * alpha).round() as u8;
+        }
+    }
+    visible.then_some((size, origin, pixels))
+}
+
+/// Unlike optional click feedback, a requested highlight must actually be
+/// visible. Its worker owns the surface until Stop, takeover or expiry. No
+/// queued callback can display a stale marker after cancellation.
+pub(super) struct Highlight(FrameSurface);
+
+impl Highlight {
+    pub(super) fn visible(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsWindowVisible, PeekMessageW, MSG, PM_NOREMOVE,
+        };
+        let handle = self.0.handle;
+        unsafe {
+            // Service synchronous messages for this short-lived layered
+            // window without consuming unrelated work on a shared worker.
+            let _ = PeekMessageW(&mut MSG::default(), Some(handle), 0, 0, PM_NOREMOVE);
+            IsWindowVisible(handle).as_bool()
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PointerGlyph {
     Idle,
@@ -676,6 +747,38 @@ impl StatusGuard {
         }
     }
 
+    pub(super) fn highlight(
+        &self,
+        point: ScreenPoint,
+        bounds: (i32, i32, u32, u32),
+    ) -> Option<Highlight> {
+        let (size, origin, pixels) = highlight_pixels(point, bounds, self.scale)?;
+        if self.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        // Do not point at a previous click and this guide simultaneously.
+        // Ignore a queued cleanup once a later action can own the pointer.
+        let dispatch = CONTROL_UI.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let (Some(dispatch), Some(action)) = (dispatch, FEEDBACK.with_borrow(Clone::clone)) {
+            let stopped = self.stopped.clone();
+            dispatch(Box::new(move || {
+                if action.ended.load(Ordering::Acquire) {
+                    return;
+                }
+                FRAMES.with(|state| {
+                    if let Ok(mut frames) = state.try_borrow_mut() {
+                        let _ = frames
+                            .pointer
+                            .take_if(|pointer| Arc::ptr_eq(&pointer.marker.stopped, &stopped));
+                    }
+                });
+            }));
+        }
+        FrameSurface::create_surface(size, size, origin, &pixels)
+            .ok()
+            .map(Highlight)
+    }
+
     pub(super) fn show_target(&mut self, point: ScreenPoint, semantic: bool, glyph: PointerGlyph) {
         let marker = PointerMarker {
             target: self.target,
@@ -910,6 +1013,27 @@ impl Drop for FrameSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn highlight_preserves_the_hotspot_and_never_crosses_the_window_edge() {
+        for scale in [1.0, 1.5, 2.0] {
+            let (size, origin, pixels) =
+                highlight_pixels((-200, -20), (-200, -100, 200, 200), scale).unwrap();
+            let radius = size / 2;
+            assert_eq!((origin.0 + radius, origin.1 + radius), (-200, -20));
+            let at = |x, y| pixels[((y * size + x) * 4 + 3) as usize];
+            assert_eq!(at(radius, radius), 0);
+            assert_eq!(at(radius + (19.0 * scale) as i32, radius), 255);
+            for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                if index as i32 % size < radius {
+                    assert_eq!(*pixel, [0; 4]);
+                }
+                assert!(pixel[..3].iter().all(|channel| *channel <= pixel[3]));
+            }
+        }
+        assert!(highlight_pixels((0, 0), (0, 0, 1, 1), 1.0).is_none());
+        assert!(highlight_pixels((-1, 0), (0, 0, 100, 100), 1.0).is_none());
+    }
+
     #[test]
     fn screen_frame_fades_inward_from_every_edge_without_an_opaque_center() {
         for (width, height, edge, outer, inner) in [

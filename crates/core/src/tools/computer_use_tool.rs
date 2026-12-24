@@ -1433,12 +1433,20 @@ pub(crate) fn bind_window_session_approval(
                 && owner.session_id == target.session_id
         })
         .unwrap_or(target);
+    // A person allowing visual guidance must never grant clicks or typing.
+    let highlight_only = request.tool_name == "computer_control"
+        && arguments
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|action| action.trim().eq_ignore_ascii_case("highlight"));
+    let grant = match (highlight_only, scope == Some("window_screen_session")) {
+        (true, true) => "highlight_with_screen_v1",
+        (true, false) => "highlight_with_owned_modal_v1",
+        (false, true) => "window_with_screen_v1",
+        (false, false) => "window_with_owned_modal_v1",
+    };
     let identity = serde_json::json!([
-        if scope == Some("window_screen_session") {
-            "window_with_screen_v1"
-        } else {
-            "window_with_owned_modal_v1"
-        },
+        grant,
         conversation,
         turn,
         window.id,
@@ -1461,8 +1469,13 @@ pub(crate) fn bind_window_session_approval(
     if scope == Some("window_screen_session") {
         request.append_scope_reason(" Session approval also includes desktop screenshots with all visible apps on subsequent screen-enabled calls.");
     }
+    let access = if highlight_only {
+        "visual highlights only"
+    } else {
+        "this tool"
+    };
     request.append_scope_reason(&format!(
-        " Choosing Allow for session authorizes this tool for window {} and its verified same-process modal dialogs during this task.",
+        " Choosing Allow for session authorizes {access} for window {} and its verified same-process modal dialogs during this task.",
         window.id
     ));
     Ok(())
@@ -1543,6 +1556,7 @@ fn bounded_max_elements(value: Option<usize>) -> Result<usize, CoreError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ControlAction {
     FocusWindow,
+    Highlight,
     MoveMouse,
     Click,
     Drag,
@@ -1559,6 +1573,7 @@ impl ControlAction {
     fn parse(value: &str) -> Result<Self, CoreError> {
         match value.trim().to_ascii_lowercase().as_str() {
             "focus_window" => Ok(Self::FocusWindow),
+            "highlight" => Ok(Self::Highlight),
             "move_mouse" => Ok(Self::MoveMouse),
             "click" => Ok(Self::Click),
             "drag" => Ok(Self::Drag),
@@ -1578,6 +1593,7 @@ impl ControlAction {
     fn label(self) -> &'static str {
         match self {
             Self::FocusWindow => "focus_window",
+            Self::Highlight => "highlight",
             Self::MoveMouse => "move_mouse",
             Self::Click => "click",
             Self::Drag => "drag",
@@ -1865,6 +1881,17 @@ fn persistent_approval_element_label(
     ))
 }
 
+fn control_approval_notices(args: &ControlArgs, action: ControlAction) -> Vec<String> {
+    let mut details = Vec::new();
+    if action == ControlAction::Highlight {
+        details.push("Show a temporary, click-through ring without moving the cursor, focusing the app or sending input.".into());
+    }
+    if let Some(DesktopApprovalScope::WindowScreenSession) = args.approval_scope {
+        details.push(screen_notice(args.approval_scope).to_string());
+    }
+    details
+}
+
 fn computer_control_approval_message(
     args: &ControlArgs,
     conversation_id: Option<&str>,
@@ -1886,10 +1913,8 @@ fn computer_control_approval_message(
         Some(args.window_id),
     )?;
     validate_observed_targets(args, action, &observed)?;
-    let mut details = Vec::new();
-    if let Some(DesktopApprovalScope::WindowScreenSession) = args.approval_scope {
-        details.push(screen_notice(args.approval_scope).to_string());
-    }
+    validate_observed_coordinates(args, &observed)?;
+    let mut details = control_approval_notices(args, action);
     if let Some(element_id) = args.element_id.as_deref() {
         details.push(format!(
             "Target element: {}.",
@@ -1958,10 +1983,8 @@ fn computer_control_persistent_approval_message(
         Some(args.window_id),
     )?;
     validate_observed_targets(args, action, &observed)?;
-    let mut details = Vec::new();
-    if let Some(DesktopApprovalScope::WindowScreenSession) = args.approval_scope {
-        details.push(screen_notice(args.approval_scope).to_string());
-    }
+    validate_observed_coordinates(args, &observed)?;
+    let mut details = control_approval_notices(args, action);
     if let Some(element_id) = args.element_id.as_deref() {
         details.push(format!(
             "Target element: {}.",
@@ -2359,6 +2382,7 @@ impl ControlProgress {
 struct ControlCommitTracker {
     #[cfg(all(windows, feature = "desktop-control"))]
     mode: ComputerUseMode,
+    highlight_only: bool,
     interaction: crate::observed_interaction::InteractionCommit,
     cancelled: Arc<AtomicBool>,
     call_cancel: crate::agent::CancellationToken,
@@ -2484,6 +2508,11 @@ impl ControlCommitTracker {
 
     #[cfg(any(all(target_os = "windows", feature = "desktop-control"), test))]
     fn mark(&self) -> Result<(), CoreError> {
+        if self.highlight_only {
+            return Err(CoreError::Internal(
+                "Visual highlights cannot send input.".into(),
+            ));
+        }
         self.ensure_running()?;
         // Durable progress may wait on the database. Recheck the actual input
         // boundary after that wait, even if the async caller hasn't run yet.
@@ -2508,7 +2537,9 @@ impl ControlCommitTracker {
             .is_err_and(|state| state == WORKER_STARTED);
         let mut failure = self.failure_as(PreCommitFailureKind::Cancelled, cause);
         if already_started {
-            failure.phase = ControlFailurePhase::EffectMayHaveOccurred;
+            if !self.highlight_only {
+                failure.phase = ControlFailurePhase::EffectMayHaveOccurred;
+            }
             failure.observation_consumed = true;
         }
         failure
@@ -3284,6 +3315,15 @@ fn validate_shortcut_chord(sequence: &str, key_tip: bool) -> Result<(), CoreErro
 }
 
 fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<(), CoreError> {
+    if action == ControlAction::Highlight
+        && args
+            .delivery
+            .is_some_and(|delivery| delivery != ControlDelivery::Auto)
+    {
+        return Err(CoreError::InvalidInput(
+            "highlight does not send input. Omit delivery or use auto.".into(),
+        ));
+    }
     if args
         .drag_duration_ms
         .is_some_and(|duration| action != ControlAction::Drag || !(100..=3000).contains(&duration))
@@ -3380,7 +3420,10 @@ fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<()
         ));
     }
     match action {
-        ControlAction::MoveMouse | ControlAction::Click | ControlAction::Scroll => {
+        ControlAction::Highlight
+        | ControlAction::MoveMouse
+        | ControlAction::Click
+        | ControlAction::Scroll => {
             source_target()?;
         }
         ControlAction::Drag => {
@@ -3480,7 +3523,7 @@ fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<()
                 ));
             }
         }
-        ControlAction::MoveMouse => {
+        ControlAction::Highlight | ControlAction::MoveMouse => {
             if args.to_element_id.is_some()
                 || destination_coordinates_present
                 || has_mouse_options
@@ -3488,9 +3531,10 @@ fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<()
                 || has_text
                 || has_key
             {
-                return Err(CoreError::InvalidInput(
-                    "move_mouse accepts only one source target plus capture options.".to_string(),
-                ));
+                return Err(CoreError::InvalidInput(format!(
+                    "{} accepts only one source target plus capture options.",
+                    action.label()
+                )));
             }
         }
         ControlAction::Click => {
@@ -3622,6 +3666,11 @@ fn validate_observed_targets(
     if observed.snapshot.observation_only {
         return Err(CoreError::InvalidInput(
             "Nexa windows are observation-only; computer_control cannot interact with the host or its approval surfaces.".into(),
+        ));
+    }
+    if action == ControlAction::Highlight && observed.screenshot_guard.is_none() {
+        return Err(CoreError::InvalidInput(
+            "Observe this window before asking for a highlight.".into(),
         ));
     }
     if let Some(element_id) = args.element_id.as_deref() {
@@ -4468,9 +4517,17 @@ impl Tool for ComputerControlTool {
         if session.stopped.is_cancelled() {
             return Ok(desktop_stopped_result(context.call_id));
         }
+        let parsed = serde_json::from_str::<ControlArgs>(context.arguments)
+            .map_err(|error| {
+                CoreError::InvalidInput(format!(
+                    "Invalid computer_use window input arguments: {error}"
+                ))
+            })
+            .and_then(|args| ControlAction::parse(&args.action).map(|action| (args, action)));
         let commit_tracker = ControlCommitTracker {
             #[cfg(all(windows, feature = "desktop-control"))]
             mode: context.computer_use_mode(),
+            highlight_only: matches!(&parsed, Ok((_, ControlAction::Highlight))),
             escape_baseline: Arc::new(AtomicU64::new(super::computer_input::escape_epoch())),
             call_cancel: context.cancel_token.cloned().unwrap_or_default(),
             session_stopped: session.input_stopped.clone(),
@@ -4483,7 +4540,6 @@ impl Tool for ComputerControlTool {
         let action = async move {
             let crate::tools::ToolExecutionContext {
                 call_id,
-                arguments,
                 db: _db,
                 source_scope: _source_scope,
                 conversation_id,
@@ -4503,13 +4559,7 @@ impl Tool for ComputerControlTool {
                     ));
                 }
             };
-            let args: ControlArgs =
-                before_control_commit(serde_json::from_str(arguments).map_err(|error| {
-                    CoreError::InvalidInput(format!(
-                        "Invalid computer_use window input arguments: {error}"
-                    ))
-                }))?;
-            let action = before_control_commit(ControlAction::parse(&args.action))?;
+            let (args, action) = before_control_commit(parsed)?;
             before_control_commit(validate_control_args(&args, action))?;
             let capture_options = before_control_commit(CaptureOptions::from_control(&args))?;
             let preflight_observation = before_control_commit_as(

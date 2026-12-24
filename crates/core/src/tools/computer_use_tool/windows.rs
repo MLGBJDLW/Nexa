@@ -2386,7 +2386,7 @@ fn window_at(point: (i32, i32)) -> HWND {
     }
 }
 
-fn ensure_point_targets_window(
+pub(super) fn ensure_point_targets_window(
     point: (i32, i32),
     window: &WindowSnapshot,
 ) -> Result<(), CoreError> {
@@ -2554,6 +2554,88 @@ fn resolve_pointer_target(
         point: image_point(x, y, coordinate_space, observed, current, label)?,
         live: None,
     })
+}
+
+/// Visual guidance uses a verified receiver but never activates an app,
+/// changes the system cursor or dispatches mouse, keyboard or UIA input.
+fn highlight_window(
+    args: &ControlArgs,
+    observed: &ObservedWindow,
+    current: &WindowSnapshot,
+    space: CoordinateSpace,
+    status: &StatusGuard,
+    tracker: &ControlCommitTracker,
+) -> Result<(), ControlFailure> {
+    let target = tracker.result_as(
+        PreCommitFailureKind::CoordinateTransform,
+        resolve_pointer_target(
+            args.element_id.as_deref(),
+            args.x,
+            args.y,
+            space,
+            observed,
+            current,
+            "highlight",
+        ),
+    )?;
+    tracker.result_as(
+        PreCommitFailureKind::TargetOccluded,
+        ensure_point_targets_window(target.point, current),
+    )?;
+    tracker.result_as(
+        PreCommitFailureKind::ObservationStale,
+        ensure_target_patch_fresh(observed, current, target.point),
+    )?;
+    if let Some(live) = &target.live {
+        tracker.result_as(
+            PreCommitFailureKind::ObservationStale,
+            ensure_point_matches_live_element(live, target.point),
+        )?;
+    }
+    let check = || {
+        tracker.result(tracker.ensure_running())?;
+        let (_, live) = tracker.result_as(
+            PreCommitFailureKind::TargetUnavailable,
+            current_window(current),
+        )?;
+        if !same_capture_surface(current, &live) {
+            return Err(tracker.failure_as(
+                PreCommitFailureKind::ObservationStale,
+                invalid("The highlighted window moved or changed."),
+            ));
+        }
+        if unsafe { GetAncestor(window_at(target.point), GA_ROOT) } != hwnd(current.id) {
+            return Err(tracker.failure_as(
+                PreCommitFailureKind::TargetOccluded,
+                invalid("The highlight target is obscured."),
+            ));
+        }
+        Ok(())
+    };
+    check()?;
+    let bounds = (current.x, current.y, current.width, current.height);
+    let unavailable = || {
+        tracker.failure_as(
+            PreCommitFailureKind::RuntimeUnavailable,
+            invalid("A visible highlight could not be drawn."),
+        )
+    };
+    let marker = status
+        .highlight(target.point, bounds)
+        .ok_or_else(unavailable)?;
+    let until = Instant::now() + Duration::from_millis(1_300);
+    loop {
+        check()?;
+        if !marker.visible() {
+            return Err(unavailable());
+        }
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(32)));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -3313,6 +3395,23 @@ pub(super) fn control_window(
         ));
     }
 
+    // Start the physical-input fence before the first slow capture or UIA
+    // lookup. A user moving the mouse during preflight must win too. Explicit
+    // background clicks never fall back to foreground delivery.
+    let foreground = args.delivery != Some(ControlDelivery::Background)
+        && !matches!(
+            action,
+            ControlAction::Highlight
+                | ControlAction::Expand
+                | ControlAction::Collapse
+                | ControlAction::Invoke
+                | ControlAction::SetValue
+        );
+    commit_tracker.result(commit_tracker.begin_input_watch(
+        observed.snapshot.id,
+        window_epoch,
+        foreground,
+    ))?;
     let (pre_action_hash, pre_action_signature) = if current.minimized {
         if requires_captured_state {
             return Err(ControlFailure::pre_commit_as(
@@ -3410,23 +3509,28 @@ pub(super) fn control_window(
         let _ = commit_tracker.modal_target.set(observed.snapshot.clone());
     }
     let owner_was_enabled = unsafe { IsWindowEnabled(hwnd(current.id)) }.as_bool();
-    let foreground = !matches!(
-        effective_action,
-        ControlAction::Expand
-            | ControlAction::Collapse
-            | ControlAction::Invoke
-            | ControlAction::SetValue
-    );
-    commit_tracker.result(commit_tracker.begin_input_watch(
-        observed.snapshot.id,
-        window_epoch,
-        foreground,
-    ))?;
     let mut status = StatusGuard::begin(current.id, commit_tracker.session_stopped.clone());
     commit_tracker.result(commit_tracker.ensure_running())?;
     use crate::observed_interaction::RequestedCondition;
     let mut condition = RequestedCondition::NotRequested;
     let summary = match effective_action {
+        ControlAction::Highlight => {
+            highlight_window(
+                args,
+                observed,
+                &current,
+                coordinate_space,
+                &status,
+                commit_tracker,
+            )?;
+            route = "window_highlight";
+            delivery = "overlay";
+            condition = RequestedCondition::Matched;
+            format!(
+                "Displayed a temporary ring in window {}. No input was sent.",
+                current.id
+            )
+        }
         ControlAction::FocusWindow => {
             route = "window_focus";
             commit_tracker.result_as(
@@ -4026,7 +4130,9 @@ pub(super) fn control_window(
     let mut samples = PostActionSamples::default();
     let owner_became_disabled =
         || owner_was_enabled && !unsafe { IsWindowEnabled(hwnd(current.id)) }.as_bool();
-    while std::time::Instant::now() < deadline {
+    // The highlight has already disappeared. It cannot mutate the app, so
+    // take a single fresh observation without waiting for an app response.
+    while action != ControlAction::Highlight && std::time::Instant::now() < deadline {
         commit_tracker.result(commit_tracker.ensure_running())?;
         if !unsafe { IsWindow(Some(hwnd(current.id))) }.as_bool() {
             break;
@@ -4132,7 +4238,9 @@ pub(super) fn control_window(
     let after_hash = capture
         .as_ref()
         .map(|capture| capture.screenshot_hash().to_hex().to_string());
-    let effect = if modal_child.is_some() {
+    let effect = if action == ControlAction::Highlight {
+        "highlighted"
+    } else if modal_child.is_some() {
         "modal_child_handoff"
     } else if modal_owner_handoff.is_some() {
         "modal_owner_handoff"
@@ -4367,6 +4475,44 @@ $form.Add_Shown({
                 "y": f64::from(point.y-target.y) * f64::from(capture.image_height-1) / f64::from(target.height-1),
             }
         })).unwrap();
+        // Exercise the real single-use, journaled API before taking the same
+        // path with a click. A highlight must leave the pointer and app alone.
+        let token = super::super::remember_capture(None, &capture).unwrap();
+        let highlight = serde_json::json!({
+            "action":"highlight", "observation_id":token, "window_id":target.id,
+            "x":args.x, "y":args.y, "include_elements":false,
+        })
+        .to_string();
+        let db = crate::db::Database::open_memory().unwrap();
+        let activities = crate::activity::ActivityRuntime::with_database(db.clone()).unwrap();
+        let registry =
+            crate::tools::ToolRegistry::new().with_computer_use_mode(ComputerUseMode::Fast);
+        let mut call = crate::tools::ToolExecutionContext::new("guide", &highlight, &db, &[])
+            .with_activity_runtime(&activities);
+        call.tool_registry = Some(&registry);
+        let original = cursor_position().unwrap();
+        let focused = unsafe { GetForegroundWindow() };
+        use crate::tools::Tool;
+        let guided = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(super::super::ComputerControlTool.execute(call))
+            .unwrap();
+        assert!(!guided.is_error, "{}", guided.content);
+        let receipt = guided.output_channels().data.unwrap();
+        assert_eq!(receipt["effect"], "highlighted");
+        assert_eq!(receipt["interaction"]["condition"], "matched");
+        assert_eq!(receipt["inputDelivered"], false);
+        assert_eq!(receipt["interaction"]["observationConsumed"], true);
+        assert_eq!(cursor_position().unwrap(), original);
+        assert_eq!(unsafe { GetForegroundWindow() }, focused);
+        assert!(!received.exists());
+        assert!(super::super::claim_observed_window(None, &token, target.id).is_err());
+        let observed = super::super::claim_observed_window(
+            None,
+            receipt["observationId"].as_str().unwrap(),
+            target.id,
+        )
+        .unwrap();
         let tracker = ControlCommitTracker {
             mode: ComputerUseMode::Fast,
             ..Default::default()

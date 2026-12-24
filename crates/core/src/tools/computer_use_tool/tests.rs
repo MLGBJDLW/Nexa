@@ -1346,6 +1346,69 @@ fn cancelled_unsettled_worker_never_claims_no_effect_and_blocks_late_commit() {
 }
 
 #[test]
+fn visual_guidance_requires_an_observed_point_and_cannot_grant_input() {
+    let conversation = uuid::Uuid::new_v4().to_string();
+    let mut capture = wait_capture_fixture(0);
+    capture.snapshot.input_epoch = super::super::computer_input::window_epoch(capture.snapshot.id);
+    let token = remember_capture(Some(&conversation), &capture).unwrap();
+    let mut args = serde_json::json!({
+        "action":"highlight", "observation_id":token, "window_id":capture.snapshot.id,
+        "point":[16,16], "approval_scope":"window_session"
+    });
+    let confirmation = |args: &serde_json::Value| {
+        ComputerControlTool.confirmation_message_in_context(args, Some(&conversation))
+    };
+    assert!(confirmation(&args)
+        .unwrap()
+        .unwrap()
+        .contains("without moving"));
+    let bind = |args: &serde_json::Value| {
+        let mut request = crate::approval::ApprovalRequest::new(
+            "req",
+            "computer_control",
+            args,
+            crate::approval::ApprovalRisk::High,
+            "Highlight",
+        );
+        bind_window_session_approval(&mut request, args, Some(&conversation), Some("turn"))
+            .unwrap();
+        request.permission_key
+    };
+    let guidance = bind(&args);
+    for fields in [
+        serde_json::json!({"button":"left"}),
+        serde_json::json!({"text":"no"}),
+        serde_json::json!({"delivery":"foreground"}),
+        serde_json::json!({"point":[32,0]}),
+        serde_json::json!({"element_id":"e1"}),
+    ] {
+        let mut invalid = args.clone();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert!(confirmation(&invalid).is_err());
+    }
+    args["approval_scope"] = "window_screen_session".into();
+    assert_ne!(bind(&args), guidance);
+    args["approval_scope"] = "window_session".into();
+    args["action"] = "click".into();
+    assert_ne!(bind(&args), guidance);
+    let tracker = ControlCommitTracker {
+        highlight_only: true,
+        ..Default::default()
+    };
+    tracker
+        .worker_state
+        .store(WORKER_STARTED, AtomicOrdering::Release);
+    assert!(tracker.mark().is_err());
+    let failure = tracker.cancel_unsettled_worker(CoreError::Cancelled("stop".into()));
+    assert!(!failure.phase.effect_may_have_occurred());
+    assert!(failure.observation_consumed);
+    release_desktop_session(&conversation, "turn");
+}
+
+#[test]
 fn dropping_one_call_does_not_poison_the_turn_but_explicit_stop_does() {
     let session = ControlSession::default();
     let tracker = ControlCommitTracker {
@@ -1986,6 +2049,7 @@ fn control_actions_always_require_confirmation() {
     let tool = ComputerControlTool;
     for action in [
         "focus_window",
+        "highlight",
         "move_mouse",
         "click",
         "drag",
@@ -2833,6 +2897,11 @@ fn windows_control_smoke(
             target.x.saturating_add((target.width / 2) as i32),
             target.y.saturating_add(16),
         );
+        let verify = || {
+            platform::ensure_point_targets_window(point, target)
+                .map_err(|error| format!("isolated fixture is occluded: {error}"))
+        };
+        verify()?;
         unsafe { SetCursorPos(point.0, point.1) }
             .map_err(|error| format!("move cursor to isolated helper: {error}"))?;
         let inputs = [
@@ -2855,6 +2924,10 @@ fn windows_control_smoke(
                 },
             },
         ];
+        verify()?;
+        if platform::cursor_position().map_err(|error| error.to_string())? != point {
+            return Err("Cursor left the isolated helper before activation".into());
+        }
         let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
         if sent != inputs.len() as u32 {
             return Err(format!(
@@ -3459,7 +3532,14 @@ fn windows_control_smoke(
                     )
                 };
             }
-            let click_tracker = ControlCommitTracker::default();
+            let click_tracker = ControlCommitTracker {
+                mode: if verify_hover_change {
+                    ComputerUseMode::Fast
+                } else {
+                    ComputerUseMode::Standard
+                },
+                ..Default::default()
+            };
             if !verify_hover_change {
                 let painted = unsafe {
                     SendMessageW(
