@@ -33146,7 +33146,7 @@
               "xhigh",
               "max"
             ],
-            "defaultEffort": "max",
+            "defaultEffort": "medium",
             "thinkingBudget": {
               "enabled": false
             },
@@ -33968,7 +33968,7 @@
               "xhigh",
               "max"
             ],
-            "defaultEffort": "max",
+            "defaultEffort": "medium",
             "thinkingBudget": {
               "enabled": false
             },
