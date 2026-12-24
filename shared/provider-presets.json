@@ -2883,11 +2883,11 @@
         "id": "fireworks/ember-1",
         "name": "Fireworks: Ember-1",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://openrouter.ai/fireworks/ember-1",
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://openrouter.ai/api/v1/models",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
         "inputModalities": [
@@ -2936,7 +2936,8 @@
           "top_k",
           "top_logprobs",
           "top_p"
-        ]
+        ],
+        "deprecationDate": "2027-01-19"
       },
       {
         "id": "perceptron/perceptron-mk1.5",
@@ -6469,8 +6470,8 @@
         "contextTokens": 1000000,
         "maxOutputTokens": 900000,
         "source": "official",
-        "status": "active",
-        "lastVerifiedAt": "2026-11-28",
+        "status": "deprecated",
+        "lastVerifiedAt": "2026-12-24",
         "modalities": [
           "text"
         ],
@@ -6520,7 +6521,9 @@
           "top_logprobs",
           "top_p"
         ],
-        "documentationRef": "https://openrouter.ai/qwen/qwen3.8-2.4t-a95b"
+        "documentationRef": "https://openrouter.ai/api/v1/models",
+        "recommended": false,
+        "deprecationDate": "2027-01-19"
       },
       {
         "id": "qwen/qwen3.8-27b",
@@ -12679,9 +12682,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://openrouter.ai/nvidia/nemotron-3-nano-30b-a3b",
-        "maxOutputTokens": 235929
+        "maxOutputTokens": 235929,
+        "status": "removed",
+        "recommended": false,
+        "deprecationDate": "2026-12-22"
       },
       {
         "id": "openai/gpt-5.2-chat",
@@ -15307,9 +15313,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://openrouter.ai/nousresearch/hermes-4-405b",
-        "maxOutputTokens": 117964
+        "maxOutputTokens": 117964,
+        "status": "removed",
+        "recommended": false,
+        "deprecationDate": "2026-12-22"
       },
       {
         "id": "deepseek/deepseek-chat-v3.1",
@@ -22605,7 +22614,7 @@
       {
         "id": "inclusionai/ling-3.0-flash",
         "name": "inclusionAI: Ling 3.0 Flash",
-        "status": "active",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
@@ -22637,7 +22646,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-19",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://openrouter.ai/inclusionai/ling-3.0-flash",
         "maxOutputTokens": 32768,
         "capabilities": {
@@ -22651,7 +22660,8 @@
             "effortBudgetExclusive": true,
             "defaultEnabled": true
           }
-        }
+        },
+        "deprecationDate": "2026-12-22"
       },
       {
         "id": "poolside/laguna-s-2.1",
@@ -26588,7 +26598,7 @@
       },
       {"id":"juice/juice-1","name":"MagicPath: Juice 1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/juice/juice-1/endpoints","contextTokens":32000,"maxOutputTokens":28800,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"supportedParameters":[],"capabilities":{"vision":true}},
       {"id":"nex-agi/nex-ic","name":"Nex AGI: Nex-IC","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"documentationRef":"https://openrouter.ai/api/v1/models/nex-agi/nex-ic/endpoints","contextTokens":262144,"maxOutputTokens":235929,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_logprobs","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}},"lastVerifiedAt":"2026-12-19"},
-      {"id":"scaledown/toolcall-fast:free","name":"ScaleDown: Toolcall Fast (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/scaledown/toolcall-fast:free/endpoints","contextTokens":100000,"maxOutputTokens":90000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","tool_choice"]},
+      {"id":"scaledown/toolcall-fast:free","name":"ScaleDown: Toolcall Fast (free)","source":"official","status":"removed","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://openrouter.ai/scaledown/toolcall-fast","contextTokens":100000,"maxOutputTokens":90000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","tool_choice"]},
       {"id":"meta/muse-ember-1.1","name":"Meta: Muse Ember 1.1 (paid)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints","contextTokens":1048576,"maxOutputTokens":524288,"inputModalities":["text","image","video","file","audio"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"prime-intellect/intellect-4","name":"Prime Intellect: INTELLECT-4","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/prime-intellect/intellect-4/endpoints","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"prime-intellect/intellect-4:free","name":"Prime Intellect: INTELLECT-4 (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/prime-intellect/intellect-4:free/endpoints","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},

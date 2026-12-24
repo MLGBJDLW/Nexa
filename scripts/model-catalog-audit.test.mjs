@@ -509,6 +509,7 @@ assert.equal(orStt.models.find(model => model.recommended).id, 'openai/whisper-l
 for (const [id, deadline] of [
   ['nace-ai/drex-v1.5', '2026-12-15'], ['nace-ai/drex-v2.0', '2026-12-15'],
   ['nace-ai/drex-max', '2026-12-19'], ['nace-ai/drex-max-finance', '2026-12-19'],
+  ['togethercomputer/tev1-4b-experimental', '2026-12-22'],
 ]) {
   const model = openRouterDecision.models.find(model => model.id === id);
   assert.equal(model.status, 'removed');
@@ -536,6 +537,8 @@ assert.deepEqual(
     'openai/gpt-4.1-mini': '2027-01-14',
     'anthropic/claude-opus-4.1': '2027-01-08',
     'moonshotai/kimi-k2.5': '2027-01-26',
+    'fireworks/ember-1': '2027-01-19',
+    'qwen/qwen3.8-2.4t-a95b': '2027-01-19',
   };
   for (const [id, date] of Object.entries(openRouterDates)) {
     assert.equal(model('openrouter', id).status, 'deprecated', id);
@@ -561,15 +564,17 @@ assert.deepEqual(
       [contextTokens, inputs, ['decisions'], false]);
   }
   const decisions = openRouterDecision.models;
-  for (const [id, context, max, inputs, tools] of [
-    ['juice/juice-1', 32000, 28800, ['text', 'image'], false],
-    ['scaledown/toolcall-fast:free', 100000, 90000, ['text'], true],
-  ]) {
-    const row = orText(id);
-    assert.deepEqual([row.contextTokens, row.maxOutputTokens, row.inputModalities, row.outputModalities, row.supportsTools, row.supportsStructuredOutput, row.recommended],
-      [context, max, inputs, ['text'], tools, false, false]);
+  const juice = orText('juice/juice-1');
+  assert.deepEqual([juice.contextTokens, juice.maxOutputTokens, juice.inputModalities, juice.outputModalities, juice.supportsTools, juice.supportsStructuredOutput, juice.recommended],
+    [32000, 28800, ['text', 'image'], ['text'], false, false, false]);
+  // A constrained tool selector always returns exactly one call. It cannot
+  // produce a final chat answer, even when the gateway reports text output.
+  for (const id of ['scaledown/toolcall:free', 'scaledown/toolcall-fast', 'scaledown/toolcall-fast:free']) {
+    assert.equal(isChatModelId(id), false);
     assert.ok(!decisions.some(model => model.id === id), id);
   }
+  assert.equal(orText('scaledown/toolcall-fast:free').status, 'removed');
+  assert.equal(orText('scaledown/toolcall-fast:free').replacementModelId, undefined);
   for (const [id, context, max, inputs] of [
     ['google/gemini-decision-2', 262144, 235929, ['text', 'image', 'audio', 'video', 'file']],
     ['liquid/d1.3', 65536, 58982, ['text', 'image']],

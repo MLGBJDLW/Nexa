@@ -8,6 +8,6 @@
   "(?:^|/)(?:qwen3(?:-vl)?-reranker-|jina-(?:reranker-|colbert-v[0-9]|decision-v[0-9]))",
   "(?:^|/)(?:embeddinggemma(?:-2|-biomed)?|nemotron-3[.]5-decision|clef-2)(?::|$)",
   "(?:^|/)(?:gemini-(?:[0-9][a-z0-9.-]*-live|live-(?:duplex-)?[0-9]+)(?:-|$)|qwen-audio-[0-9.]+-(?:realtime|live|understanding)(?:-|$)|qwen[0-9.]+-(?:omni|livetranslate)-[a-z0-9.-]+-realtime(?:-|$))",
-  "^scaledown/toolcall:free$",
+  "^scaledown/toolcall(?:-fast)?(?::free)?$",
   ":batch$"
 ]
