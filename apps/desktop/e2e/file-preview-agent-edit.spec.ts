@@ -646,6 +646,9 @@ test.beforeEach(async ({ page }) => {
 
 test('CRLF preview selects the requested line and preserves exact text in agent handoff',async({page})=>{
   await page.goto('/chat/conv-agent-edit');
+  // Install the CRLF override after startup has mounted this conversation.
+  // The selection assertion should measure the preview, not cold app loading.
+  await page.getByRole('button', {name:/agent-edit\.md/i}).waitFor();
   await page.evaluate(()=>{
     const runtime=(window as any).__TAURI_INTERNALS__;
     const original=runtime.invoke;
@@ -656,6 +659,7 @@ test('CRLF preview selects the requested line and preserves exact text in agent 
     (window as any).__emitAgentPreview('crlf-line','D:\\Vault\\notes\\agent-edit.md',5);
   });
   const text=page.getByTestId('file-preview-text-view');
+  await text.waitFor();
   await expect.poll(()=>text.evaluate(node=>{const input=node as HTMLTextAreaElement;return input.value.slice(input.selectionStart,input.selectionEnd);})).toBe('ANCHOR');
   await expect.poll(()=>page.evaluate(()=>(window as any).__previewAcks[0]?.receipt?.displayMode)).toBe('text');
   await page.getByTestId('file-preview-agent-instruction').fill('Clarify the selected word.');
