@@ -2,6 +2,7 @@ import { ServiceAccountSharing } from '../../src/features/remote/ServiceAccountS
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC } from '@tauri-apps/api/mocks';
 import { createRoot } from 'react-dom/client';
+import { useState } from 'react';
 import { I18nProvider, useTranslation } from '../../src/i18n';
 import PhoneSettingsSheet from '../../../mobile/src/PhoneSettingsSheet';
 import { PhoneWebSettings } from '../../../mobile/src/PhoneWebSettings';
@@ -133,9 +134,17 @@ export function renderMobileSettings(kind = 'web') {
       id:String(i),token:'',endpoint:'https://example.org',device:{id:'phone',name:'Phone'},
       manifest:{serverId:String(i),hostName:name,endpoints:[],reconnectGraceSeconds:0,capabilities:i?['phone-control-v1']:[]},
     })) : [];
-    createRoot(host).render(<I18nProvider><PhoneSettingsSheet open initialGroup={control ? 'computer' : undefined} host={hosts[0]}
-      state={{version:'fixture',settings:null,activeConnectionId:saved.id,connections:[saved],hosts,capabilities:{accessibility:!control,notifications:!control,remoteControlHost:hosts[0]?.id}}}
-      syncBusy={{}} syncErrors={{}} onSync={async()=>({supported:true,checkedAt:'',connections:0,received:0,sent:0,conflicts:0,deviceOnly:0})} onClose={()=>{}} onChanged={async()=>{}} onForgot={()=>{}}/></I18nProvider>);
+    function Settings() {
+      const [granted, setGranted] = useState<string | undefined>(hosts[0]?.id);
+      return <PhoneSettingsSheet open initialGroup={control ? 'computer' : undefined} host={hosts[0]}
+        state={{version:'fixture',settings:null,activeConnectionId:saved.id,connections:[saved],hosts,capabilities:{accessibility:!control,notifications:!control,remoteControlHost:granted}}}
+        syncBusy={{}} syncErrors={{}} onSync={async()=>({supported:true,checkedAt:'',connections:0,received:0,sent:0,conflicts:0,deviceOnly:0})} onClose={()=>{}}
+        onChanged={async()=>{
+          const last = calls.at(-1) as {command:string;args:{hostId:string;enabled:boolean}};
+          if (last?.command === 'mobile_phone_control') setGranted(last.args.enabled ? last.args.hostId : undefined);
+        }} onForgot={()=>{}}/>;
+    }
+    createRoot(host).render(<I18nProvider><Settings/></I18nProvider>);
     return;
   }
   const searchAccounts = ['one', 'two'].map(id => ({id, name:'DeepSeek', model:'deepseek-flash', provider:'deep_seek',baseUrl:null,supportsDeepseekSearch:true}));
