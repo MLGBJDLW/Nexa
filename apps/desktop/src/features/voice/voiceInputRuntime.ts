@@ -189,13 +189,12 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
   const realtimeUploadQueueRef = useRef<BoundedAudioUploadQueue | null>(null);
   const realtimeUploadErrorRef = useRef<string | null>(null);
   const realtimeAcceptingAudioRef = useRef(false);
-  const realtimeFinishPromiseRef = useRef<Promise<VoiceRuntimeActionResult> | null>(null);
   const realtimeEventSequenceRef = useRef(0);
   const realtimeSafeStopHandlerRef = useRef<() => void>(() => {});
   const voiceSpoolUploadRef = useRef<NativeVoiceSpoolUpload | null>(null);
   const pendingVoiceSpoolIdsRef = useRef<string[]>([]);
   const pendingVoiceCleanupIdsRef = useRef<string[]>([]);
-  const voiceSpoolFinishPromiseRef = useRef<Promise<VoiceRuntimeActionResult> | null>(null);
+  const finishing = useRef<{ result: Promise<VoiceRuntimeActionResult>; cancel: () => void } | null>(null);
   const voiceSpoolSafeStopHandlerRef = useRef<() => void>(() => {});
   const startInProgressRef = useRef(false);
   const startupGenerationRef = useRef(0);
@@ -356,10 +355,12 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
 
   const transcribeManagedVoiceSpool = useCallback(async (
     sessionId: string,
+    current: () => boolean = () => true,
   ): Promise<VoiceRuntimeActionResult> => {
     setTranscribing(true);
     try {
       const result = await api.transcribeVoiceAudioSpool(sessionId);
+      if (!current()) return { status: 'empty' };
       const transcript = normalizeTranscript(result.transcript);
       pendingVoiceSpoolIdsRef.current = forgetPendingVoiceSpool(
         pendingVoiceSpoolIdsRef.current,
@@ -378,7 +379,9 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
       );
       return transcript ? { status: 'transcribed', text: transcript } : { status: 'empty' };
     } catch (error) {
+      if (!current()) return { status: 'empty' };
       const entries = await api.listVoiceAudioSpools().catch(() => null);
+      if (!current()) return { status: 'empty' };
       const cleanupPending = entries?.some(
         (entry) => entry.sessionId === sessionId && entry.state === 'deletionPending',
       ) ?? false;
@@ -405,146 +408,23 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
         message: String(error),
       };
     } finally {
-      setTranscribing(false);
+      if (current()) setTranscribing(false);
     }
   }, []);
 
-  const finishRealtimeRecording = useCallback(async (): Promise<VoiceRuntimeActionResult> => {
-    if (realtimeFinishPromiseRef.current) return realtimeFinishPromiseRef.current;
-
-    const sessionId = realtimeSessionIdRef.current;
-    const uploadQueue = realtimeUploadQueueRef.current;
-    const voiceSpool = voiceSpoolUploadRef.current;
-    const detachRealtimeProjection = (reason: string) => {
-      uploadQueue?.cancel(reason);
-      if (realtimeSessionIdRef.current === sessionId) {
-        realtimeSessionIdRef.current = null;
-        realtimeEventSequenceRef.current = 0;
-        if (realtimeUploadQueueRef.current === uploadQueue) {
-          realtimeUploadQueueRef.current = null;
-        }
-        realtimeUploadErrorRef.current = null;
-      }
-      // Keep the last readable draft until replay succeeds. Detaching the
-      // transport is not a provider correction to an empty transcript.
-    };
-    const finishPromise = (async (): Promise<VoiceRuntimeActionResult> => {
-      try {
-        await recorder.stopRecording();
-      } catch (error) {
-        detachRealtimeProjection('Realtime recording stopped with an error');
-        if (sessionId) void api.cancelRealtimeTranscription(sessionId);
-        if (voiceSpool) void voiceSpool.cancel();
-        return {
-          status: 'error',
-          code: 'recording_failed',
-          message: String(error),
-        };
-      } finally {
-        // stopRecording drains worklet PCM before resolving. Keep the live
-        // sink open for that tail; overload still falls back to the full spool.
-        realtimeAcceptingAudioRef.current = false;
-      }
-      if (!voiceSpool) {
-        detachRealtimeProjection('Realtime recording ended without a managed spool');
-        if (sessionId) void api.cancelRealtimeTranscription(sessionId);
-        return { status: 'empty' };
-      }
-
-      setTranscribing(true);
-      let descriptor: api.VoiceAudioSpoolDescriptor;
-      try {
-        descriptor = await voiceSpool.finish();
-      } catch (error) {
-        try {
-          descriptor = await voiceSpool.finishAcceptedAudio();
-        } catch (recoveryError) {
-          if (voiceSpoolUploadRef.current === voiceSpool) voiceSpoolUploadRef.current = null;
-          detachRealtimeProjection('Realtime recording could not finalize accepted audio');
-          if (sessionId) void api.cancelRealtimeTranscription(sessionId);
-          setTranscribing(false);
-          return {
-            status: 'error',
-            code: 'recording_failed',
-            message: `${String(error)}. Accepted audio remains checkpointed: ${String(recoveryError)}`,
-          };
-        }
-      }
-      if (voiceSpoolUploadRef.current === voiceSpool) voiceSpoolUploadRef.current = null;
-      pendingVoiceSpoolIdsRef.current = queuePendingVoiceSpool(
-        pendingVoiceSpoolIdsRef.current,
-        descriptor.sessionId,
-      );
-      setHasPendingVoiceSpool(true);
-      const transcribeRealtimeFallback = () => {
-        // The managed spool becomes the sole transcript authority once the
-        // realtime terminal path fails. Detach the realtime actor before the
-        // slower batch call so queued provider events cannot repopulate its
-        // stale interim hypothesis or publish it into another draft later.
-        detachRealtimeProjection('Realtime finalization fell back to managed voice spool');
-        if (sessionId) void api.cancelRealtimeTranscription(sessionId);
-        return transcribeManagedVoiceSpool(descriptor.sessionId);
-      };
-
-      if (!sessionId || realtimeUploadErrorRef.current) {
-        return transcribeRealtimeFallback();
-      }
-      let transcript: string;
-      try {
-        await uploadQueue?.flush();
-        if (realtimeUploadErrorRef.current) {
-          throw new Error(realtimeUploadErrorRef.current);
-        }
-        transcript = normalizeTranscript(await api.finishRealtimeTranscription(sessionId));
-        // The accepted terminal transcript becomes the sole text authority
-        // before private-spool cleanup. Cleanup may be slow or retryable, but
-        // it must never keep the final realtime hypothesis publishable.
-        detachRealtimeProjection('Realtime transcription finalized');
-      } catch {
-        return transcribeRealtimeFallback();
-      }
-      try {
-        await api.cancelVoiceAudioSpool(descriptor.sessionId);
-        pendingVoiceSpoolIdsRef.current = forgetPendingVoiceSpool(
-          pendingVoiceSpoolIdsRef.current,
-          descriptor.sessionId,
-        );
-        setHasPendingVoiceSpool(
-          pendingVoiceSpoolIdsRef.current.length > 0
-            || pendingVoiceCleanupIdsRef.current.length > 0,
-        );
-        return transcript ? { status: 'transcribed', text: transcript } : { status: 'empty' };
-      } catch {
-        pendingVoiceSpoolIdsRef.current = forgetPendingVoiceSpool(
-          pendingVoiceSpoolIdsRef.current,
-          descriptor.sessionId,
-        );
-        pendingVoiceCleanupIdsRef.current = queuePendingVoiceSpool(
-          pendingVoiceCleanupIdsRef.current,
-          descriptor.sessionId,
-        );
-        setHasPendingVoiceSpool(true);
-        setRuntimeNotice('voice_cleanup_pending');
-        return transcript ? { status: 'transcribed', text: transcript } : { status: 'empty' };
-      } finally {
-        if (realtimeSessionIdRef.current === sessionId) {
-          realtimeSessionIdRef.current = null;
-          realtimeEventSequenceRef.current = 0;
-          realtimeUploadQueueRef.current = null;
-          realtimeUploadErrorRef.current = null;
-        }
-        setTranscribing(false);
-      }
-    })();
-    realtimeFinishPromiseRef.current = finishPromise;
+  const removeRecording = useCallback(async (upload: NativeVoiceSpoolUpload) => {
+    const { sessionId } = upload;
+    pendingVoiceSpoolIdsRef.current = forgetPendingVoiceSpool(pendingVoiceSpoolIdsRef.current, sessionId);
     try {
-      return await finishPromise;
-    } finally {
-      if (realtimeFinishPromiseRef.current === finishPromise) {
-        realtimeFinishPromiseRef.current = null;
-      }
+      // Idempotent even when a user cancels during successful cleanup.
+      await upload.cancel();
+      pendingVoiceCleanupIdsRef.current = forgetPendingVoiceSpool(pendingVoiceCleanupIdsRef.current, sessionId);
+    } catch {
+      pendingVoiceCleanupIdsRef.current = queuePendingVoiceSpool(pendingVoiceCleanupIdsRef.current, sessionId);
+      setRuntimeNotice('voice_cleanup_pending');
     }
-  }, [recorder, transcribeManagedVoiceSpool]);
+    setHasPendingVoiceSpool(pendingVoiceSpoolIdsRef.current.length > 0 || pendingVoiceCleanupIdsRef.current.length > 0);
+  }, []);
 
   const degradeRealtimeToSpool = useCallback((showNotice: boolean) => {
     const sessionId = realtimeSessionIdRef.current;
@@ -573,33 +453,58 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
     realtimeUploadQueueRef.current?.enqueue(chunk);
   }, []);
 
-  const finishManagedRecording = useCallback(async (): Promise<VoiceRuntimeActionResult> => {
-    if (voiceSpoolFinishPromiseRef.current) return voiceSpoolFinishPromiseRef.current;
+  const finishActiveRecording = useCallback(async (): Promise<VoiceRuntimeActionResult> => {
+    // A failed realtime queue may switch to managed audio while Stop drains.
+    // The same recording must have only one finish operation across both paths.
+    if (finishing.current) return finishing.current.result;
+    const generation = startupGenerationRef.current;
     const upload = voiceSpoolUploadRef.current;
-    const finishPromise = (async (): Promise<VoiceRuntimeActionResult> => {
+    const sessionId = realtimeSessionIdRef.current;
+    const uploadQueue = realtimeUploadQueueRef.current;
+    const current = () => startupGenerationRef.current === generation && voiceSpoolUploadRef.current === upload;
+    const empty: VoiceRuntimeActionResult = { status: 'empty' };
+    const detachRealtime = (cancel: boolean) => {
+      if (!sessionId || realtimeSessionIdRef.current !== sessionId) return;
+      realtimeSessionIdRef.current = null;
+      realtimeEventSequenceRef.current = 0;
+      realtimeUploadQueueRef.current = null;
+      realtimeUploadErrorRef.current = null;
+      uploadQueue?.cancel();
+      if (cancel) void api.cancelRealtimeTranscription(sessionId);
+    };
+
+    setSafeStopping(true);
+    setTransportState('processing');
+    const finish = async (): Promise<VoiceRuntimeActionResult> => {
       try {
+        // Leave the realtime sink open until the worklet releases its last PCM.
         await recorder.stopRecording();
       } catch (error) {
-        if (upload) void upload.cancel();
-        if (voiceSpoolUploadRef.current === upload) voiceSpoolUploadRef.current = null;
-        return {
-          status: 'error',
-          code: 'recording_failed',
-          message: String(error),
-        };
+        if (!current()) return empty;
+        detachRealtime(true);
+        if (upload) void removeRecording(upload);
+        return { status: 'error', code: 'recording_failed', message: String(error) };
+      } finally {
+        if (current()) realtimeAcceptingAudioRef.current = false;
       }
-      if (!upload) return { status: 'empty' };
+      if (!current()) return empty;
+      if (!upload) {
+        detachRealtime(true);
+        return empty;
+      }
 
+      // Sealing the native file does not end cancellation ownership. Keep
+      // this exact upload available to cancelRecording through transcription.
       setTranscribing(true);
-      let descriptor: api.VoiceAudioSpoolDescriptor;
       try {
-        descriptor = await upload.finish();
+        await upload.finish();
       } catch (error) {
+        if (!current()) return empty;
         try {
-          descriptor = await upload.finishAcceptedAudio();
+          await upload.finishAcceptedAudio();
         } catch (recoveryError) {
-          if (voiceSpoolUploadRef.current === upload) voiceSpoolUploadRef.current = null;
-          setTranscribing(false);
+          if (!current()) return empty;
+          detachRealtime(true);
           return {
             status: 'error',
             code: 'recording_failed',
@@ -607,39 +512,52 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
           };
         }
       }
+      if (!current()) return empty;
 
-      if (voiceSpoolUploadRef.current === upload) voiceSpoolUploadRef.current = null;
-      pendingVoiceSpoolIdsRef.current = queuePendingVoiceSpool(
-        pendingVoiceSpoolIdsRef.current,
-        descriptor.sessionId,
-      );
-      setHasPendingVoiceSpool(true);
-      return transcribeManagedVoiceSpool(descriptor.sessionId);
-    })();
-    voiceSpoolFinishPromiseRef.current = finishPromise;
+      // Cancellation can itself reject flush() or the provider's final
+      // receipt. Only a live owner may start a new transcription request.
+      const fallback = () => {
+        if (!current()) return empty;
+        detachRealtime(true);
+        return transcribeManagedVoiceSpool(upload.sessionId, current);
+      };
+      if (!sessionId || realtimeUploadErrorRef.current) return fallback();
+      let transcript: string;
+      try {
+        await uploadQueue?.flush();
+        if (!current()) return empty;
+        if (realtimeUploadErrorRef.current) return fallback();
+        transcript = normalizeTranscript(await api.finishRealtimeTranscription(sessionId));
+      } catch {
+        return fallback();
+      }
+      if (!current()) return empty;
+      // Do not let interim text supersede an accepted final result while
+      // the file is being deleted. A cleanup error must never cause replay.
+      detachRealtime(false);
+      await removeRecording(upload);
+      return transcript ? { status: 'transcribed', text: transcript } : empty;
+    };
+
+    // Stop must release every waiter even if the native receipt never comes.
+    // The owner checks above also fence any later settlement of that request.
+    let cancel!: () => void;
+    const cancelled = new Promise<VoiceRuntimeActionResult>(resolve => { cancel = () => resolve(empty); });
+    const result = Promise.race([finish(), cancelled]).then(value => current() ? value : empty);
+    finishing.current = { result, cancel };
     try {
-      return await finishPromise;
+      return await result;
     } finally {
-      if (voiceSpoolFinishPromiseRef.current === finishPromise) {
-        voiceSpoolFinishPromiseRef.current = null;
+      if (current()) voiceSpoolUploadRef.current = null;
+      if (finishing.current?.result === result) {
+        finishing.current = null;
+        setTranscribing(false);
+        setSafeStopping(false);
+        setRecordingContext(null);
+        setActiveMicrophoneLabel(null);
       }
     }
-  }, [recorder, transcribeManagedVoiceSpool]);
-
-  const finishActiveRecording = useCallback(async (): Promise<VoiceRuntimeActionResult> => {
-    setSafeStopping(true);
-    setTransportState('processing');
-    const finish = realtimeSessionIdRef.current
-      ? finishRealtimeRecording
-      : finishManagedRecording;
-    try {
-      return await finish();
-    } finally {
-      setSafeStopping(false);
-      setRecordingContext(null);
-      setActiveMicrophoneLabel(null);
-    }
-  }, [finishManagedRecording, finishRealtimeRecording]);
+  }, [recorder, removeRecording, transcribeManagedVoiceSpool]);
 
   const stopVoiceSpoolSafely = useCallback(() => {
     if (!voiceSpoolUploadRef.current) return;
@@ -660,7 +578,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
   const clearAutomaticResult = useCallback(() => setAutomaticResult(null), []);
 
   const toggleRecording = useCallback(async (): Promise<VoiceRuntimeActionResult> => {
-    if (transcribing || whisperChecking || safeStopping || startInProgressRef.current) {
+    if (transcribing || whisperChecking || safeStopping || startInProgressRef.current || finishing.current) {
       return { status: 'error', code: 'busy' };
     }
 
@@ -697,6 +615,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
       const realtime = isRealtimeTranscriptionConfig(speechConfig);
       const sampleRate = sttRuntimeCapabilities(speechConfig).sampleRateHz;
       const handleCaptureStateChange = (state: 'capturing' | 'interrupted') => {
+        if (!startupIsCurrent()) return;
         if (state === 'interrupted') {
           setTransportState('buffering');
         } else {
@@ -706,6 +625,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
         }
       };
       const handleCaptureIssue = (state: 'interrupted' | 'disconnected') => {
+        if (!startupIsCurrent()) return;
         setTransportState(state === 'disconnected' ? 'offline' : 'buffering');
         voiceSpoolSafeStopHandlerRef.current();
       };
@@ -720,7 +640,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
       setTransportState(realtime ? 'buffering' : 'local');
       const upload = await startManagedVoiceSpool(
         sampleRate,
-        () => voiceSpoolSafeStopHandlerRef.current(),
+        () => { if (startupIsCurrent()) voiceSpoolSafeStopHandlerRef.current(); },
       );
       if (!startupIsCurrent()) {
         releaseStaleUpload(upload);
@@ -753,6 +673,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
               preserveAudio: true,
               onRejected: () => degradeRealtimeToSpool(true),
               onError: (error) => {
+                if (!startupIsCurrent() || realtimeSessionIdRef.current !== sessionId) return;
                 realtimeUploadErrorRef.current = error.message;
                 degradeRealtimeToSpool(true);
               },
@@ -917,6 +838,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
   const cancelRecording = useCallback(() => {
     startupAbortModeRef.current = 'cancel';
     startupGenerationRef.current += 1;
+    finishing.current?.cancel();
     recorder.cancelRecording();
     const sessionId = realtimeSessionIdRef.current;
     realtimeSessionIdRef.current = null;
@@ -934,10 +856,8 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
     if (sessionId) void api.cancelRealtimeTranscription(sessionId);
     const voiceSpool = voiceSpoolUploadRef.current;
     voiceSpoolUploadRef.current = null;
-    if (voiceSpool) {
-      void voiceSpool.cancel().catch(() => setRuntimeNotice('voice_cleanup_pending'));
-    }
-  }, [recorder]);
+    if (voiceSpool) void removeRecording(voiceSpool);
+  }, [recorder, removeRecording]);
 
   const toggleRecordingPause = useCallback(async (): Promise<VoiceRuntimeActionResult> => {
     if (!recorder.isRecording || transcribing || safeStopping) {
