@@ -224,6 +224,8 @@ export default function PhoneSettingsSheet({ open, initialGroup, state, host, sy
     return () => cancelAnimationFrame(frame);
   }, [open, reveal]);
   const action = async (run: () => Promise<void>) => { setError(''); setBusy(true); try { await run(); await onChanged(); } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); } };
+  // Older Android builds report only the application-wide permission.
+  const taskNotifications = state.capabilities.notifications && state.capabilities.taskNotifications !== false;
   const groups = {
     connections: [t('remote.mobileConnections'), t('settings.provider'), t('remote.model'), t('settings.apiKey'), t('settings.baseUrl'), 'LLM', ...choices.map(item => item.name), ...(state.connections ?? []).map(item => `${item.name} ${item.model}`)],
     sync: [t('remote.mobileConnectionSync'), ...state.hosts.map(hostLabel)],
@@ -344,7 +346,7 @@ export default function PhoneSettingsSheet({ open, initialGroup, state, host, sy
       </section>)}
       {group('permissions', <section className="mobile-settings-section"><h3>{t('remote.mobilePermissions')}</h3><p className="mobile-section-hint">{t('remote.mobileControlHint')}</p>
         <p role="status" className="mobile-permission-status">{t(state.capabilities.accessibility ? 'remote.mobileAccessConnected' : state.capabilities.accessibilityEnabled ? 'remote.mobileAccessDisconnected' : 'remote.mobileAccessDisabled')}</p>
-        <button onClick={() => void action(async () => { await invoke('mobile_permission', { permission: 'notifications' }); })}>{t('remote.mobileNotifications')}{state.capabilities.notifications ? <Check size={17}/> : <ChevronRight size={17}/>}</button>
+        <button onClick={() => void action(async () => { await invoke('mobile_permission', { permission: 'notifications' }); })}>{t('remote.mobileNotifications')}{taskNotifications ? <Check size={17}/> : <ChevronRight size={17}/>}</button>
         <button onClick={() => void action(async () => { await invoke('mobile_permission', { permission: 'accessibility' }); })}>{t('remote.mobileAccessibility')}{state.capabilities.accessibility ? <Check size={17}/> : <ChevronRight size={17}/>}</button>
         <label className="mobile-overlay-toggle"><span>{t('remote.mobileFloatingAssistant')}</span><input type="checkbox" checked={state.capabilities.assistantOverlay ?? false} disabled={busy || (!state.capabilities.accessibility && !state.capabilities.assistantOverlay)} onChange={event => { const enabled = event.target.checked; void action(async () => { await invoke('mobile_overlay', { enabled }); }); }}/></label><p className="mobile-section-hint">{t('remote.mobileFloatingAssistantHint')}</p>
         {!state.capabilities.accessibility && <div className="mobile-permission-help"><p>{t(state.capabilities.accessibilityEnabled ? 'remote.mobileReconnectAccessHint' : 'remote.mobileEnableAccessHint')}</p>{state.capabilities.restrictedSettingsMayApply && <p>{t('remote.mobileRestrictedSettingsHint')}</p>}<button onClick={() => void action(async () => { await invoke('mobile_permission', { permission: 'app_info' }); })}>{t('remote.mobileAppInfo')}<ChevronRight size={17}/></button></div>}
@@ -360,7 +362,7 @@ export default function PhoneSettingsSheet({ open, initialGroup, state, host, sy
             {t('remote.mobilePermissions')}
             <small className="mobile-section-hint">{t(state.capabilities.accessibility ? 'remote.mobileAccessConnected'
               : state.capabilities.accessibilityEnabled ? 'remote.mobileAccessDisconnected' : 'remote.mobileAccessDisabled')}</small>
-            {!state.capabilities.notifications && <small className="mobile-section-hint">{t('remote.mobileNotifications')} · {t('remote.disabled')}</small>}
+            {!taskNotifications && <small className="mobile-section-hint">{t('remote.mobileNotifications')} · {t('remote.disabled')}</small>}
           </span>
           <ChevronRight size={17}/>
         </button>
@@ -370,7 +372,7 @@ export default function PhoneSettingsSheet({ open, initialGroup, state, host, sy
             const supported = computer.manifest.capabilities?.includes('phone-control-v1');
             // Missing access, an older host, or another grant prevents a new
             // connection. The current owner must always remain revocable.
-            const canGrant = supported && state.capabilities.accessibility && state.capabilities.notifications && !state.capabilities.remoteControlHost;
+            const canGrant = supported && state.capabilities.accessibility && taskNotifications && !state.capabilities.remoteControlHost;
             return <label className="mobile-overlay-toggle" key={computer.id}>
               <span className="min-w-0">
                 <strong className="block text-text-primary">{hostLabel(computer)}</strong>

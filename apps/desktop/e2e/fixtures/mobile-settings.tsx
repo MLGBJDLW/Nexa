@@ -137,7 +137,7 @@ export function renderMobileSettings(kind = 'web') {
     function Settings() {
       const [granted, setGranted] = useState<string | undefined>(hosts[0]?.id);
       return <PhoneSettingsSheet open initialGroup={control ? 'computer' : undefined} host={hosts[0]}
-        state={{version:'fixture',settings:null,activeConnectionId:saved.id,connections:[saved],hosts,capabilities:{accessibility:!control,notifications:!control,remoteControlHost:granted}}}
+        state={{version:'fixture',settings:null,activeConnectionId:saved.id,connections:[saved],hosts,capabilities:{accessibility:true,notifications:true,taskNotifications:!control,remoteControlHost:granted}}}
         syncBusy={{}} syncErrors={{}} onSync={async()=>({supported:true,checkedAt:'',connections:0,received:0,sent:0,conflicts:0,deviceOnly:0})} onClose={()=>{}}
         onChanged={async()=>{
           const last = calls[calls.length-1] as {command:string;args:{hostId:string;enabled:boolean}};

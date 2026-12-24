@@ -31,6 +31,7 @@ object PhoneAccess {
             put("batteryOptimized", !context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName))
             put("backgroundRestricted", context.getSystemService(ActivityManager::class.java).isBackgroundRestricted)
             put("notifications", context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+            put("taskNotifications", TaskService.canShowStatus(context))
             put("screenCapture", connected && Build.VERSION.SDK_INT >= 30)
             put("screenInteractive", context.getSystemService(PowerManager::class.java).isInteractive)
             put("screenLocked", context.getSystemService(KeyguardManager::class.java).isKeyguardLocked)
@@ -42,8 +43,8 @@ object PhoneAccess {
     }
 
     fun screenRecovery(context: Context): JSObject? {
-        val state = status(context)
-        if (state.getBoolean("screenInteractive") && !state.getBoolean("screenLocked")) return null
+        if (context.getSystemService(PowerManager::class.java).isInteractive &&
+            !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return null
         return JSObject().apply {
             put("code", "screen_locked_or_asleep"); put("requiresUserAction", true); put("retryable", false)
             put("message", "Wake and unlock the phone to continue phone control. Accessibility is still connected; no new permission is needed.")
@@ -74,7 +75,11 @@ object PhoneAccess {
             "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             "speech" -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
             "tts" -> Intent("com.android.settings.TTS_SETTINGS")
-            "notifications" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+            "notifications" -> if (activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled() && !TaskService.canShowStatus(activity)) {
+                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, TaskService.STATUS_CHANNEL)
+            } else Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
             else -> error("Unsupported settings destination.")
         }
         try { activity.startActivity(intent) }

@@ -1,5 +1,6 @@
 package com.nexa.mobile
 
+import android.app.NotificationManager
 import android.content.Intent
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -212,22 +213,49 @@ class PhoneControlInstrumentedTest {
         android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("pm grant com.nexa.mobile android.permission.POST_NOTIFICATIONS")).use { it.readBytes() }
         lateinit var plugin: PhonePlugin
         instrumentation.runOnMainSync { plugin = PhonePlugin(requireNotNull(PhoneControlFixtureActivity.current)) }
-        fun remote(action: String, host: String): JSONObject {
+        fun blocked(channel: String) = Intent(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+            .putExtra(NotificationManager.EXTRA_NOTIFICATION_CHANNEL_ID, channel)
+            .putExtra(NotificationManager.EXTRA_BLOCKED_STATE, true)
+        fun remote(action: String, host: String, interrupt: Boolean = false): JSONObject {
             val done = CountDownLatch(1); var result = JSONObject()
-            val args = JSONObject().put("action",action).put("hostId",host).put("requestId",java.util.UUID.randomUUID().toString()).put("arguments",JSONObject().put("action","observe"))
+            val args = JSONObject().put("action",action).put("hostId",host).put("requestId",java.util.UUID.randomUUID().toString()).put("arguments",JSONObject().put("action", if (interrupt) "screenshot" else "observe"))
             val invoke = Invoke(1,"remoteControl",1,2,{ callback,data -> result=JSONObject(data).apply { if(callback==2L)put("nativeError",true) }; done.countDown() },args.toString(),ObjectMapper())
-            instrumentation.runOnMainSync { plugin.remoteControl(invoke) }
+            instrumentation.runOnMainSync {
+                plugin.remoteControl(invoke)
+                // Deliver the channel event while the screenshot is pending.
+                // Leave the emulator's real notification preferences intact.
+                if (interrupt) android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    TaskService.refreshRemoteAccess(service, blocked(TaskService.STATUS_CHANNEL))
+                }
+            }
             assertTrue(done.await(8,TimeUnit.SECONDS)); return result
         }
-        try {
+        fun enable() {
             val enabled = remote("enable","computer-a")
             assertFalse(enabled.toString(), enabled.optBoolean("nativeError"))
-            assertTrue(remote("status","computer-a").optBoolean("enabled"))
+            val deadline = SystemClock.elapsedRealtime() + 5_000
+            while (!remote("status","computer-a").optBoolean("enabled")) {
+                assertTrue("The foreground Stop notification was never posted", SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(50)
+            }
+        }
+        try {
+            enable()
             assertTrue(remote("enable","computer-b").optBoolean("nativeError"))
             assertTrue(remote("status","computer-a").optBoolean("enabled"))
             assertTrue(remote("execute","computer-b").optBoolean("nativeError"))
             assertEquals("com.nexa.mobile",remote("execute","computer-a").optString("packageName"))
             assertFalse(remote("disable","computer-a").optBoolean("nativeError"))
+            assertFalse(remote("status","computer-a").optBoolean("enabled"))
+            assertTrue(remote("execute","computer-a").optBoolean("nativeError"))
+            enable()
+            instrumentation.runOnMainSync { TaskService.refreshRemoteAccess(service, blocked(TaskService.CHANNEL)) }
+            assertTrue(remote("status","computer-a").optBoolean("enabled"))
+            val stopped = remote("execute","computer-a", interrupt = true)
+            assertEquals(summary(stopped), "phone_control_cancelled", stopped.optString("code"))
+            assertFalse(stopped.has("nodes") || stopped.has("image"))
+            assertTrue(PhoneAccess.status(service).getBoolean("taskNotifications"))
+            assertNull(TaskService.remoteHost)
             assertFalse(remote("status","computer-a").optBoolean("enabled"))
             assertTrue(remote("execute","computer-a").optBoolean("nativeError"))
         } finally { remote("disable","computer-a") }

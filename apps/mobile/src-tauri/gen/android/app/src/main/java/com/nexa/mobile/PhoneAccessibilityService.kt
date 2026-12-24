@@ -50,6 +50,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private val nativeInputWorker = Executors.newSingleThreadExecutor()
     private var activeRequest: Invoke? = null
     private var activeRequestId: String? = null
+    private var activeRemoteHost: String? = null
     private var overlayCapturing = false
     @Volatile private var cancellationEpoch = 0L
     override fun onServiceConnected() {
@@ -86,7 +87,12 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     override fun onDestroy() {
         activeRequest?.let { reply(it, JSObject().apply { put("code", "control_disconnected"); put("retryable", false); put("message", "Phone control disconnected. Observe after reconnecting; do not repeat an uncertain action.") }) }
-        capture.close(); nativeInputWorker.shutdownNow(); main.removeCallbacksAndMessages(null); overlay.hide(); invalidate(); instance = null; super.onDestroy()
+        capture.close(); nativeInputWorker.shutdownNow(); main.removeCallbacksAndMessages(null); overlay.hide(); invalidate()
+        if (instance === this) {
+            instance = null
+            TaskService.refreshRemoteAccess(this)
+        }
+        super.onDestroy()
     }
     fun refreshOverlayTheme() = overlay.refreshTheme()
     fun setOverlay(enabled: Boolean) { if (enabled) overlay.show() else overlay.hide() }
@@ -193,28 +199,36 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         return JSObject().apply { put("observationId",observation); put("packageName",observedPackage); put("nodes",result); put("truncated",truncated); put("sensitiveFieldsOmitted",true); put("containsSensitiveFields",sensitive); put("nativeTextInput", safeNativeEditor()) }
     }
+    private fun controlAllowed(): Boolean = !TaskService.stopRequested.get() &&
+        (activeRemoteHost?.let { TaskService.remoteEnabled(this, it) } ?: true)
+    private fun cancelled() = JSObject().apply {
+        put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true)
+        put("message", "Phone control stopped. Observe before continuing; never repeat an uncertain send.")
+    }
     private fun reply(invoke: Invoke, value: JSObject) {
         if (activeRequest !== invoke) return
-        activeRequest = null; activeRequestId = null; fastFeedback = false
-        overlay.finishControl(); overlay.restore(); invoke.resolve(value)
+        // Clear ownership before rechecking. Revocation can synchronously
+        // cancel all requests and must not resolve the same IPC twice.
+        val host = activeRemoteHost
+        activeRequest = null; activeRequestId = null; activeRemoteHost = null; fastFeedback = false
+        overlay.finishControl(); overlay.restore()
+        invoke.resolve(if (host == null || TaskService.remoteEnabled(this, host)) value else cancelled())
     }
     fun cancelAllRequests() {
         fun cancel() {
             cancellationEpoch++
-            activeRequest?.let { request ->
-                reply(request, JSObject().apply { put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true); put("message", "Phone control stopped. Observe before continuing; never repeat an uncertain send.") })
-            }
+            activeRequest?.let { reply(it, cancelled()) }
             overlay.stopControl(); invalidate(); capture.cancelPending()
         }
         if (Looper.myLooper() == Looper.getMainLooper()) cancel() else main.post { cancel() }
     }
-    fun cancelRequest(id: String) = main.post {
-        if (activeRequestId == id) activeRequest?.let { request ->
+    fun cancelRequest(id: String, remoteHost: String? = null) = main.post {
+        if (activeRequestId == id && activeRemoteHost == remoteHost) activeRequest?.let { request ->
             reply(request, JSObject().apply { put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true); put("message", "Phone operation cancelled. Observe before continuing; never repeat an uncertain send.") })
             overlay.stopControl(); invalidate(); capture.cancelPending()
         }
     }
-    fun execute(invoke: Invoke, arguments: JSObject = invoke.getArgs(), requestId: String? = arguments.getString("requestId", null)) {
+    fun execute(invoke: Invoke, arguments: JSObject = invoke.getArgs(), requestId: String? = arguments.getString("requestId", null), remoteHost: String? = null) {
         val started = android.os.SystemClock.elapsedRealtime()
         val epoch = cancellationEpoch
         fun ready() {
@@ -246,6 +260,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             else {
                 activeRequest = invoke
                 activeRequestId = requestId
+                activeRemoteHost = remoteHost
                 fastFeedback = arguments.optBoolean("nexaFastFeedback", false)
                 overlay.beginControl(arguments.getString("action") !in listOf("observe", "screenshot", "list_apps"))
                 ready()
@@ -255,6 +270,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     private fun executeNow(invoke: Invoke, args: JSObject) {
         try {
             check(instance === this) { "The accessibility service disconnected. Check phone control access." }
+            // The app may have lost its Stop channel during the settle wait.
+            check(controlAllowed()) { "Phone control stopped." }
             PhoneAccess.screenRecovery(this)?.let { reply(invoke, it); return }
             TaskService.keepControlScreenOn()
             when (args.getString("action")) {
@@ -329,7 +346,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             var previousNodes = emptyList<AccessibilityNodeInfo>()
             @Suppress("DEPRECATION") fun releasePreviousNodes() { previousNodes.forEach { it.recycle() }; previousNodes = emptyList() }
             try {
-                check(instance === this && (!TaskService.stopRequested.get() || overlayCapturing)) { "Phone control stopped." }
+                check(instance === this && (overlayCapturing || controlAllowed())) { "Phone control stopped." }
                 val previousId = observation
                 val previousEvidence = screenshotEvidence
                 val previousEditor = observedEditor
@@ -343,7 +360,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                 val id = observation; val version = revision; val screenRotation = observedRotation
                 val keyboards = keyboardBounds()
                 capture.capture(state, Rect(observedBounds), keyboards, knownFrameId,
-                    { activeRequest === request && observation == id && revision == version && rotation() == screenRotation && (!TaskService.stopRequested.get() || overlayCapturing) && instance === this && foregroundMatchesObservation() && captureWindowsSafe() && keyboardBounds() == keyboards }) { result ->
+                    { activeRequest === request && observation == id && revision == version && rotation() == screenRotation && (overlayCapturing || controlAllowed()) && instance === this && foregroundMatchesObservation() && captureWindowsSafe() && keyboardBounds() == keyboards }) { result ->
                     try {
                         if (activeRequest !== request) return@capture
                         result.onSuccess { frame ->
@@ -435,7 +452,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                 reply(invoke, frame.state); return@fold
             }
             try {
-                checkUnlocked(); check(!TaskService.stopRequested.get() && foregroundMatchesObservation()) { "Phone control stopped or changed target." }
+                checkUnlocked(); check(controlAllowed() && foregroundMatchesObservation()) { "Phone control stopped or changed target." }
                 val path = Path().apply { moveTo(pointX, pointY) }
                 val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build()
                 var answered = false
