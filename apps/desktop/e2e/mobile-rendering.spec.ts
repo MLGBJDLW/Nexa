@@ -68,7 +68,16 @@ test('phone steers its active run and accepts a follow-up into an editable draft
   await expect(input.locator('.draft-strong').filter({hasText: 'Review'})).toBeVisible();
   await page.getByRole('button', {name:'Send', exact:true}).click();
   await expect(input).toHaveAttribute('aria-placeholder', 'Steering message');
+  await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.emit('toolStarted',{run:{
+    callId:'control',toolName:'computer_use',status:'running',
+    arguments:JSON.stringify({target:{kind:'phone'},action:'set_text',text:'Private value'}),
+  }},{label:'Private value'}));
+  await expect(page.getByTestId('remote-control-status')).toHaveText('Device screen');
+  await expect(page.getByTestId('remote-run-status')).not.toContainText('Private value');
+  await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.emit('toolCompleted',{run:{callId:'control',toolName:'computer_use',status:'completed'}}));
+  await expect(page.getByTestId('remote-control-status')).toHaveCount(0);
   await input.fill('Check the totals first.');
+  await expect(page.getByRole('button',{name:'Stop',exact:true})).toBeVisible();
   await page.getByRole('button', {name:'Steering message',exact:true}).click();
   await expect(page.locator('article.remote-steering')).toContainText('Check the totals first.');
   await expectDraft(input, '');
@@ -90,6 +99,30 @@ test('phone steers its active run and accepts a follow-up into an editable draft
   await page.keyboard.insertText(' Include totals.');
   await expectDraft(input, next + ' Include totals.');
   expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.filter((call:any) => call.method === 'chat.start').length)).toBe(1);
+});
+
+test('a delayed Stop belongs only to its original mobile chat and leaves the correction draft editable', async ({page}) => {
+  await page.setViewportSize({width:320,height:640});
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer=1');
+  const input = page.getByRole('textbox',{name:'Message',exact:true});
+  await input.fill('Check my calendar');
+  await page.getByRole('button',{name:'Send',exact:true}).click();
+  const stop = page.getByRole('button',{name:'Stop',exact:true});
+  await expect(stop).toBeEnabled();
+  await page.evaluate(() => { (window as any).__MOBILE_CONTINUITY__.holdStop = true; });
+  await input.fill('只标出下周的日期');
+  await stop.click();
+  await expect(stop).toBeDisabled();
+  await expectDraft(input,'只标出下周的日期');
+  await page.getByRole('button',{name:'Conversation',exact:true}).click();
+  await page.getByRole('button',{name:'Previous work',exact:true}).click();
+  await expect(stop).toHaveCount(0);
+  await input.fill('Other chat draft');
+  await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.rejectStop());
+  await expectDraft(input,'Other chat draft');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.filter((a:any)=>a.method==='chat.stop')))
+    .toEqual([{method:'chat.stop',params:{conversationId:'created'}}]);
 });
 
 test('native phone groups activity once per turn during the run and after reloading history', async ({page}, info) => {

@@ -315,6 +315,22 @@ test('left swipe offers archive without dismissing the history drawer',async({pa
 });
 
 
+test('phone control settings name the active computer and allow revocation after permissions change', async ({page}) => {
+  await page.setViewportSize({width:320,height:640});
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=all&control');
+  const settings = page.getByTestId('mobile-computer-use');
+  await expect(settings.getByText('Execution target · Desk')).toBeInViewport();
+  const old = settings.getByRole('checkbox',{name:/Desk/});
+  await expect(old).toBeChecked();
+  await expect(settings.getByRole('checkbox',{name:/Studio/})).toBeDisabled();
+  await old.uncheck();
+  await settings.getByRole('button',{name:/Task permissions/}).click();
+  await expect(page.getByRole('button',{name:'Phone control access',exact:true})).toBeInViewport();
+  const calls = await page.evaluate(() => (window as any).__MOBILE_SETTINGS__.filter((item:any) =>
+    ['mobile_permission','mobile_phone_control','mobile_overlay','mobile_set_computer_use_mode'].includes(item.command)));
+  expect(calls).toEqual([{command:'mobile_phone_control',args:{hostId:'0',enabled:false}}]);
+});
+
 test('phone settings search reveals matching sections and keeps other groups collapsed',async({page},info)=>{
   await page.setViewportSize({width:360,height:780});await page.goto('/e2e/fixtures/mobile-shell.html?kind=all');
   const search=page.getByRole('searchbox',{name:'Search settings'});

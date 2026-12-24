@@ -128,7 +128,14 @@ export function renderMobileSettings(kind = 'web') {
       : params.has('gated')
       ? {id:'imported', name:'Imported account', provider:'anthropic', model:'claude-mythos-5-2', baseUrl:'https://api.anthropic.com/v1'}
       : {id:'imported', name:'Imported account', provider:'legacy_protocol', model:'private-model', baseUrl:'https://models.example/v1'};
-    createRoot(host).render(<I18nProvider><PhoneSettingsSheet open state={{version:'fixture',settings:null,activeConnectionId:saved.id,connections:[saved],hosts:[],capabilities:{accessibility:true,notifications:true}}} syncBusy={{}} syncErrors={{}} onSync={async()=>({supported:true,checkedAt:'',connections:0,received:0,sent:0,conflicts:0,deviceOnly:0})} onClose={()=>{}} onChanged={async()=>{}} onForgot={()=>{}}/></I18nProvider>);
+    const control = params.has('control');
+    const hosts = control ? ['Desk', 'Studio'].map((name, i) => ({
+      id:String(i),token:'',endpoint:'https://example.org',device:{id:'phone',name:'Phone'},
+      manifest:{serverId:String(i),hostName:name,endpoints:[],reconnectGraceSeconds:0,capabilities:i?['phone-control-v1']:[]},
+    })) : [];
+    createRoot(host).render(<I18nProvider><PhoneSettingsSheet open initialGroup={control ? 'computer' : undefined} host={hosts[0]}
+      state={{version:'fixture',settings:null,activeConnectionId:saved.id,connections:[saved],hosts,capabilities:{accessibility:!control,notifications:!control,remoteControlHost:hosts[0]?.id}}}
+      syncBusy={{}} syncErrors={{}} onSync={async()=>({supported:true,checkedAt:'',connections:0,received:0,sent:0,conflicts:0,deviceOnly:0})} onClose={()=>{}} onChanged={async()=>{}} onForgot={()=>{}}/></I18nProvider>);
     return;
   }
   const searchAccounts = ['one', 'two'].map(id => ({id, name:'DeepSeek', model:'deepseek-flash', provider:'deep_seek',baseUrl:null,supportsDeepseekSearch:true}));

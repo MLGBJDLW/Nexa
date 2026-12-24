@@ -225,7 +225,12 @@ export function renderMobileContinuity() {
         emit('status', {}, {displayKind:'steering', label:params.message});
         return {};
       }
-      if (method==='chat.stop') { run.status='cancelled';emit('done',{status:'cancelled'});return {}; }
+      if (method==='chat.stop') {
+        if ((window as any).__MOBILE_CONTINUITY__.holdStop) return new Promise((_,reject) => {
+          (window as any).__MOBILE_CONTINUITY__.rejectStop=()=>reject(new Error('Late Stop failure'));
+        });
+        run.status='cancelled';emit('done',{status:'cancelled'});return {};
+      }
       if (method==='chat.resume') return {run:params.conversationId==='created'?run:failedRun,events:events.filter(event=>event.eventSeq>(params.afterSequence||0)),hasMore:false,nextSequence:events.length,durableHighWater:events.length};
       if (method==='chat.read') return {messages,beforeOrder:pagedActivity ? 10 : null};
       if (method==='chat.deleteArchived') {const previous=archived.length;archived=archived.filter(item=>item.id!==params.conversationId);return previous-archived.length;}
