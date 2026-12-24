@@ -2,6 +2,14 @@
 
 ## [0.22.25](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.24...nexa-monorepo-v0.22.25) (2026-12-24)
 
+### Highlights
+
+- Choose **Retry** after stopping an ACP, subscription or API chat. Retry keeps the prompt and attachments and replaces the selected answer and later messages. **Resume** continues the existing task from its checkpoint. Nexa checks for newer activity before replacing history.
+- Choose Standard or Fast under **Settings → Computer Use**. Standard remains the default. Fast reduces feedback delays and samples shared screens more often, which can use tokens and plan quota quickly. Both modes keep your approval settings.
+- Open a movable bar from your chat, tray, shortcut or Desktop Pet. Type corrections, review a screenshot, or dictate a request without disturbing your chat draft. Check the current task’s reported token count in More options.
+- Use hands-free dictation with ordinary chat models. Say “Nexa, stop” on its own to stop the task and turn off dictation. Supported voice calls also accept typed corrections while the microphone is muted.
+- Ask Nexa to point at a control with a ring, box, arrow or short label without clicking. Text models can use named controls directly. Compatible vision models can inspect approved images without a separate OCR step.
+- Windows screen capture is more stable. Browser targeting handles zoom, dialogs and embedded pages more reliably. The updated catalog reflects regional model availability and newer external agent versions.
 
 ### Features
 
