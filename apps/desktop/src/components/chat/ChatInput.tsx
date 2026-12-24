@@ -1161,11 +1161,9 @@ export function ChatInput({
     options.visionTurnOverride = shot?.vision ?? null;
     if (panelInstructions?.trim()) {
       const base = !Array.isArray(options.userArtifacts) ? options.userArtifacts : null;
-      const body = base?.[LLM_CONTEXT_CONTENT_ARTIFACT_KEY];
-      options.userArtifacts = {
-        ...base,
-        [LLM_CONTEXT_CONTENT_ARTIFACT_KEY]: `${typeof body === 'string' ? body : prompt}\n\nComputer Use preferences from the user\n${panelInstructions.trim()}`,
-      };
+      // Keep explicit preferences separate from the transient model context.
+      // The host rebuilds that context on Retry, including after a restart.
+      options.userArtifacts = { ...base, computerUseInstructions: panelInstructions.trim() };
     }
     // Preserve the main draft's disclosure and memory choices. A panel turn
     // may inherit them but never consumes them on the user's behalf.

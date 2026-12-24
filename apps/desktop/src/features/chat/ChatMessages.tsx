@@ -576,7 +576,7 @@ const PersistedTrace = memo(function PersistedTrace({ group, expanded, renderTra
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
           <div className="min-w-0 flex-1">
             <p>{t("chat.finalAnswerMissing")}</p>
-            {onRetry && group.rootMessageId && (
+            {onRetry && group.rootMessageId && !group.rootMessageId.startsWith('duplex:') && (
               <button
                 type="button"
                 onClick={() => onRetry(group.rootMessageId)}

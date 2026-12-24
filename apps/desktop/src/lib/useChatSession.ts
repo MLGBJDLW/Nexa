@@ -1231,7 +1231,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
           resumeCheckpointId: options?.resumeCheckpointId,
         }, { propagateErrors: true, signal });
         if (lastUserMessageRef.current === launch && handle?.turnId) {
-          lastUserMessageRef.current = { ...launch, turnId: handle.turnId };
+          lastUserMessageRef.current.turnId = handle.turnId;
         }
         if (createdConversationForSend) {
           const committedConversation = { ...createdConversationForSend as Conversation, agentConfigId: configForSend.id,
@@ -1329,38 +1329,67 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     suppressedLiveUsageRef.current.delete(conversationId);
   }, [setMessagesForConversation, setTurnsForConversation, timeline]);
 
-  const retry = useCallback(async (
-    messageId?: string,
-    visionTurnOverride?: VisionTurnOverride,
-    refreshVision = false,
+  const replaceReply = useCallback(async (
+    messageId: string | undefined,
+    { edit, visionTurnOverride, refreshVision }: { edit?: string; visionTurnOverride?: VisionTurnOverride; refreshVision?: boolean },
   ) => {
-    if (!activeId || !agentConfig || activeIdRef.current !== activeId || streamStore.getStream(activeId)?.isStreaming) return;
+    if (!activeId || !agentConfig || activeIdRef.current !== activeId) return;
+    const stream = streamStore.selectStream(activeId, state => state);
+    let view = timeline.get(activeId);
+    if (stream?.isStreaming || view.hasMoreAfter || view.messages !== messages) return;
+    let retryExpectedTail = replyRetryTail(view.messages, view.turns, view.entries);
+    const last = lastUserMessageRef.current;
+    const generation = navigationGenerationRef.current;
+    const current = () => {
+      const config = activeAgentConfigRef.current;
+      return activeIdRef.current === activeId && generation === navigationGenerationRef.current
+        && lastUserMessageRef.current === last && config?.id === agentConfig.id
+        && config.provider === agentConfig.provider && config.baseUrl === agentConfig.baseUrl
+        && config.model === agentConfig.model
+        && streamStore.selectStream(activeId, next => next === stream && !next?.isStreaming);
+    };
 
-    if (timeline.get(activeId).hasMoreAfter || timeline.get(activeId).messages !== messages) return;
-    const retryExpectedTail = replyRetryTail(messages, turns);
+    // Stop can settle the stream before the timeline has replaced its temporary
+    // user bubble. A second Retry can also be waiting for a new turn on the
+    // same permanent bubble. Only follow this launch's exact turn across the read.
+    let anchor = messageId;
+    if (last?.conversationId === activeId && !retryExpectedTail?.turnId
+        && view.messages.some(message => message.id === last.messageId && isTurnPrompt(message))
+        && !view.turns.some(turn => turn.userMessageId === last.messageId)) {
+      try {
+        const page = await timeline.refreshTail(activeId);
+        if (!current() || !page || page.hasMoreAfter) return;
+        const fresh = replyRetryTail(page.messages, page.turns, page.entries);
+        const turnId = last.turnId ?? stream?.turnHandle?.turnId;
+        if (!turnId || fresh?.turnId !== turnId) {
+          toast.info(t('nativeError.refresh'));
+          return;
+        }
+        if (anchor === last.messageId) anchor = fresh.userMessageId;
+        retryExpectedTail = fresh;
+        view = timeline.get(activeId);
+      } catch (cause) {
+        if (current()) toast.error(formatUserError(t('nativeError.refresh'), cause));
+        return;
+      }
+    }
     if (!retryExpectedTail) return;
-    const messageIndexById = new Map(messages.map((message, index) => [message.id, index]));
-    // A pause can arrive before the first assistant message is persisted.
-    // In that case an older answer must never become the retry anchor.
-    const targetUserIdx = messageIndexById.get(messageId ?? retryExpectedTail.userMessageId) ?? -1;
+    const messageIndexById = new Map(view.messages.map((message, index) => [message.id, index]));
+    const targetUserIdx = messageIndexById.get(anchor ?? retryExpectedTail.userMessageId) ?? -1;
     if (targetUserIdx < 0) return;
 
-    const targetMessage = messages[targetUserIdx];
-    if (!targetMessage || targetMessage.conversationId !== activeId || !isTurnPrompt(targetMessage)) return;
+    const targetMessage = view.messages[targetUserIdx];
+    if (!targetMessage || targetMessage.conversationId !== activeId || !isTurnPrompt(targetMessage) || targetMessage.id.startsWith('duplex:')) return;
 
-    const last = lastUserMessageRef.current;
-    const fallbackRetry = last && last.conversationId === activeId && last.agentConfigId === agentConfig.id
+    // Another device can edit or retry this same message ID. Its new turn
+    // must never inherit a previous request's expanded prompt or permissions.
+    const fallbackRetry = edit === undefined && last?.turnId && last.conversationId === activeId && last.agentConfigId === agentConfig.id
       && !last.options?.resumeCheckpointId && !last.options?.interactionContinuation
-      && (last.messageId === targetMessage.id || (last.turnId && turns.some(turn =>
-        turn.id === last.turnId && turn.conversationId === activeId && turn.userMessageId === targetMessage.id)))
+      && view.turns.some(turn => turn.id === last.turnId && turn.conversationId === activeId && turn.userMessageId === targetMessage.id)
       ? last : null;
-    const content = targetMessage.content;
+    const content = edit ?? targetMessage.content;
     const sourceAttachments = targetMessage.imageAttachments ?? undefined;
     if (refreshVision) {
-      const generation = navigationGenerationRef.current;
-      const current = () => generation === navigationGenerationRef.current
-        && activeIdRef.current === activeId && activeAgentConfigRef.current === agentConfig
-        && timeline.get(activeId).messages === messages && !streamStore.selectStream(activeId, stream => stream?.isStreaming);
       try {
         await Promise.all((sourceAttachments ?? []).map((attachment) => {
           if (!attachment.attachmentHash || !attachment.visionAnalysis?.profileHash) {
@@ -1375,7 +1404,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         if (current()) setChatError({ conversationId: activeId, message: formatUserError(t('chat.deleteError'), cause) });
         return;
       }
-      if (!current()) return;
+      if (!current() || timeline.get(activeId).messages !== view.messages) return;
     }
     const attachments = sourceAttachments?.map((attachment) => (
       refreshVision ? { ...attachment, visionAnalysis: null } : attachment
@@ -1397,8 +1426,6 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       artifacts: retryOptions.userArtifacts ?? null,
       imageAttachments: attachments ?? null,
     };
-    const messagesBeforeRetry = messages;
-    const turnsBeforeRetry = turns;
     timeline.invalidate(activeId);
 
     // Keep the original user identity and replace the completed or paused suffix.
@@ -1414,15 +1441,16 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       }),
     );
     setChatError(null);
-    lastUserMessageRef.current = {
+    const launch = {
       conversationId: activeId, messageId: targetMessage.id, agentConfigId: agentConfig.id, personaId, options: retryOptions,
     };
+    lastUserMessageRef.current = launch;
 
     knownStreamConversationsRef.current.add(activeId);
     suppressedLiveUsageRef.current.delete(activeId);
 
     try {
-      await streamSend({
+      const handle = await streamSend({
         conversationId: activeId,
         message: content,
         attachments,
@@ -1441,13 +1469,19 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         retryFromMessageId: targetMessage.id,
         retryExpectedTail,
       }, { propagateErrors: true });
+      if (lastUserMessageRef.current === launch && handle?.turnId) lastUserMessageRef.current.turnId = handle.turnId;
     } catch {
+      if (lastUserMessageRef.current !== launch) return;
+      lastUserMessageRef.current = last;
       // A launch error can happen either before or after the backend commits
       // the retry transaction. Re-read durable authority before restoring the
       // optimistic snapshot.
-      await reconcileDurableRetryLaunchFailure(activeId, messagesBeforeRetry, turnsBeforeRetry);
+      await reconcileDurableRetryLaunchFailure(activeId, view.messages, view.turns);
     }
-  }, [activeId, activePersonaId, agentConfig, messages, options.planModeEnabled, reconcileDurableRetryLaunchFailure, setMessagesForConversation, setTurnsForConversation, streamSend, timeline, t, turns]);
+  }, [activeId, activePersonaId, agentConfig, messages, options.planModeEnabled, reconcileDurableRetryLaunchFailure, setMessagesForConversation, setTurnsForConversation, streamSend, timeline, t]);
+
+  const retry = useCallback((messageId?: string, visionTurnOverride?: VisionTurnOverride, refreshVision = false) =>
+    replaceReply(messageId, { visionTurnOverride, refreshVision }), [replaceReply]);
 
   /* ── Delete single message (optimistic, local only) ─────────────── */
   const deleteMessage = useCallback((messageId: string) => {
@@ -1455,74 +1489,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     setMessagesForConversation(activeId, (prev) => prev.filter((m) => m.id !== messageId));
   }, [activeId, setMessagesForConversation]);
 
-  /* ── Edit and re-send ───────────────────────────────────────────── */
-  const editAndResend = useCallback(async (messageId: string, newContent: string) => {
-    if (!activeId || !agentConfig || activeIdRef.current !== activeId || streamStore.getStream(activeId)?.isStreaming) return;
-    if (timeline.get(activeId).hasMoreAfter || timeline.get(activeId).messages !== messages) return;
-    const retryExpectedTail = replyRetryTail(messages, turns);
-    if (!retryExpectedTail) return;
-
-    const msgIndex = messages.findIndex((m) => m.id === messageId);
-    if (msgIndex < 0) return;
-
-    const targetMessage = messages[msgIndex];
-    if (!targetMessage || targetMessage.conversationId !== activeId || !isTurnPrompt(targetMessage)) return;
-
-    const attachments = targetMessage.imageAttachments ?? undefined;
-    const editOptions: ChatSendOptions = {
-      executionMode: options.planModeEnabled || promptRequiresPlan(targetMessage) ? 'plan' : undefined,
-      userArtifacts: targetMessage.artifacts ?? null,
-      visionTurnOverride: persistedVisionOverride(targetMessage.artifacts, attachments),
-    };
-    const messagesBeforeEdit = messages;
-    const turnsBeforeEdit = turns;
-    timeline.invalidate(activeId);
-    const retainedUserMessageIds = new Set(
-      messages.slice(0, msgIndex).filter((message) => message.role === 'user').map((message) => message.id),
-    );
-    const editedMessage: ConversationMessage = {
-      ...targetMessage,
-      content: newContent,
-    };
-
-    // Preserve the durable user-message identity and replace only its suffix.
-    setMessagesForConversation(activeId, (prev) => [
-      ...prev.slice(0, msgIndex),
-      editedMessage,
-    ]);
-    setTurnsForConversation(activeId, (prev) =>
-      prev.filter((turn) => retainedUserMessageIds.has(turn.userMessageId)),
-    );
-    setChatError(null);
-
-    lastUserMessageRef.current = {
-      conversationId: activeId,
-      messageId: targetMessage.id,
-      agentConfigId: agentConfig.id,
-      personaId: activePersonaId,
-      options: editOptions,
-    };
-    knownStreamConversationsRef.current.add(activeId);
-    suppressedLiveUsageRef.current.delete(activeId);
-
-    try {
-      await streamSend({
-        conversationId: activeId,
-        message: newContent,
-        attachments,
-        agentConfigId: agentConfig.id,
-        modelSelection: modelSelectionForConfig(agentConfig),
-        personaId: activePersonaId,
-        visionTurnOverride: editOptions.visionTurnOverride,
-        executionMode: editOptions.executionMode,
-        userArtifacts: editOptions.userArtifacts,
-        retryFromMessageId: targetMessage.id,
-        retryExpectedTail,
-      }, { propagateErrors: true });
-    } catch {
-      await reconcileDurableRetryLaunchFailure(activeId, messagesBeforeEdit, turnsBeforeEdit);
-    }
-  }, [activeId, activePersonaId, agentConfig, messages, options.planModeEnabled, reconcileDurableRetryLaunchFailure, setMessagesForConversation, setTurnsForConversation, streamSend, timeline, turns]);
+  const editAndResend = useCallback((messageId: string, newContent: string) =>
+    replaceReply(messageId, { edit: newContent }), [replaceReply]);
 
   /* ── Reload messages (e.g. after compaction) ────────────────────── */
   const reloadMessages = useCallback(async (options?: {

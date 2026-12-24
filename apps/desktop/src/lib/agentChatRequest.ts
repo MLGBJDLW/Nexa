@@ -39,7 +39,7 @@ export interface AgentChatRequestInput {
   taskOrchestratorRunId?: string | null;
   resumeCheckpointId?: string | null;
   retryFromMessageId?: string | null;
-  retryExpectedTail?: { userMessageId: string; turnId: string | null };
+  retryExpectedTail?: { userMessageId: string; turnId: string | null; detailRevision?: string };
 }
 
 export interface AgentChatRequest {

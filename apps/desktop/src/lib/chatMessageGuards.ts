@@ -1,4 +1,4 @@
-import type { ConversationMessage, ConversationTurn } from '../types/conversation';
+import type { ConversationMessage, ConversationTimelineEntry, ConversationTurn } from '../types/conversation';
 
 function artifactKind(message: ConversationMessage): string | null {
   const artifacts = message.artifacts;
@@ -30,12 +30,14 @@ export function promptRequiresPlan(message: ConversationMessage): boolean {
     || (!!marker && typeof marker === 'object' && (marker as Record<string, unknown>).mode === 'plan');
 }
 
-export function replyRetryTail(messages: ConversationMessage[], turns: ConversationTurn[]) {
+export function replyRetryTail(messages: ConversationMessage[], turns: ConversationTurn[], entries: ConversationTimelineEntry[] = []) {
   for (let index = messages.length - 1; index >= 0; index--) {
     if (!isTurnPrompt(messages[index])) continue;
     const userMessageId = messages[index].id;
     const turn = turns.find(item => item.userMessageId === userMessageId && item.conversationId === messages[index].conversationId);
-    return { userMessageId, turnId: turn?.id ?? null };
+    const entry = entries.find(item => item.anchor.messageId === userMessageId);
+    if (entry && entry.turnId !== (turn?.id ?? null)) return undefined;
+    return { userMessageId, turnId: turn?.id ?? null, ...(entry && {detailRevision: entry.detailRevision}) };
   }
   return undefined;
 }
