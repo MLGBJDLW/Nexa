@@ -54,6 +54,20 @@ processing for eligible, named controls on a text-only route. When a visual
 question needs the rest of the image, the user's image policy still applies.
 [Vision routing](../../crates/core/src/vision_router/classifier.rs) · [Tool results](../../crates/core/src/agent/tool_dispatch.rs)
 
+Screen understanding, speech and interruption are separate capabilities. The
+following source checks help distinguish what can be implemented in the host
+from what depends on a particular trained model or transport.
+
+| Implementation | Behavior checked in source | Consequence for Nexa |
+| --- | --- | --- |
+| [OpenSky](https://github.com/saadkamal/opensky/blob/20b21ac1b82d2a05b92a70ff3d1d26b76f81ac3a/app/gemini.js#L383-L405) | A [matching OCR label](https://github.com/saadkamal/opensky/blob/20b21ac1b82d2a05b92a70ff3d1d26b76f81ac3a/app/gemini.js#L555-L568) can refine a pointer or highlight. [Chat models](https://github.com/saadkamal/opensky/blob/20b21ac1b82d2a05b92a70ff3d1d26b76f81ac3a/app/chat-completions.js#L158-L177) can receive images directly. | Keep OCR optional. An OCR label cannot confer input authority. |
+| [DeskDive](https://github.com/lymvista/DeskDive/blob/0baa3fe55e14b1707b11973ef3cca96ea41c6b5a/src/models/routing.rs#L724-L756) and [DiveMakeup](https://github.com/web-casa/divemakeup/blob/4241d9255f8bfbc97f3abdc9b57f09b711dd5395/internal/engine/classic/providers.go#L688-L725) | Transcription, planning and targeting can take different routes. The Classic provider handles image-capable and text-only calls separately. | Dictation can feed an ordinary chat. The host retains approvals and limits the images sent to each route. |
+| [localdive](https://github.com/EschatiaLabs/localdive/blob/d7b161f789077078527242b2f942d705ac7f26b2/src/localdive/session/duplex.py#L452-L554) and [Oxidive](https://github.com/nhtera/oxidive/blob/fc28f2787a0904b9e82238cf23cb31ff64740a4c/core/src/engine.rs#L4691-L4738) | A stop can be recognized in a partial transcript. More speculative actions require additional checks and restrictions. | A standalone addressed stop can cancel hands-free dictation and its own run early. Only a final transcript may start an action. |
+| [iCode Dive](https://github.com/icodehq/icode-dive/blob/519717061c2f8e941ddf4bcd544c2bb482f7e14f/desktop/src/renderer/live/liveController.ts#L470-L498) and [DiveMakeup's bar](https://github.com/web-casa/divemakeup/blob/4241d9255f8bfbc97f3abdc9b57f09b711dd5395/internal/ui/livebar.go#L466-L490) | An interruption belongs to a specific exchange. [iCode uses a realtime service](https://github.com/icodehq/icode-dive/blob/519717061c2f8e941ddf4bcd544c2bb482f7e14f/sidecar/internal/service/service.go#L38-L43). | The bar separates live speech, the current reply and a typed draft. Retired captions cannot overwrite a correction. |
+| [NanoSkydive](https://github.com/TianyuCodings/NanoSkydive/blob/2b945f06a3acd4b567d4beb5f7590cbd526807ac/nano.py#L358-L405), [SkyDuplex](https://github.com/lose4578/skyduplex/blob/2acfc179dca7a5f73ee80f2c3b89018030367fea/src/skydive/mac/voice.py#L691-L738) and [Skydive-Neo](https://arxiv.org/html/2612.36607v1#S3) | Streaming actions, streaming visual observations with separate speech recognition, and jointly processing audio and images have different timing. | Do not infer the ability to act mid-utterance from tool calling, vision support or low latency alone. |
+
+### Small-model trials
+
 A local CPU run used [Qwen3-0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a)
 with [llama.cpp function calling](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md),
 reasoning off and temperature zero. A disposable Chromium page exposed three

@@ -17,6 +17,8 @@ Android also has a **Computer Use** section for tasks run on the phone itself.
 
 **Fast can consume tokens and plan quota quickly**, particularly on pages
 with constant motion. Both modes keep the latest live frame under backpressure.
+Open **More options** during a chat task to see the latest reported token
+count for that run, when available. It does not measure remaining plan credit.
 Screen sharing skips exact repeats between periodic refreshes. A change to
 one character can still produce a new frame. Cameras and meeting capture keep
 their own settings. Selecting Fast starts neither a capture nor a paid request.
@@ -51,6 +53,14 @@ minimizing, stopping, an approval request or a change of model ends the loop.
 Speech services and model requests can consume quota quickly. The bar
 suppresses automatic read-aloud while listening.
 
+While hands-free dictation is armed, say **“Nexa, stop”** by itself to
+cancel the recording and stop the task it was listening to. An interim
+transcript can only trigger this addressed stop. A single **“stop”** also
+works when the final transcript arrives. The bar recognizes the command on
+the device after transcription. Your selected speech service may still
+process audio remotely. Use the Stop button if recognition is delayed.
+Typing these words or using ordinary dictation leaves them as text.
+
 Open **More options** to configure or start a voice conversation and reach
 settings. Saving the voice model from the bar returns to the same chat
 without starting a call. Use the screen button for a single screenshot or the Live source
@@ -59,6 +69,11 @@ extraction, **Vision only** for a visual interpretation, or use the configured
 policy. Attaching the preview does not send it. Removing the attachment or
 changing the model discards that selection. Screen sharing requires a separate
 start action.
+
+During a Live call, interim speech can appear as a hint in an empty editor.
+It never replaces a draft. Speaking or typing a new instruction retires
+the previous reply. Collapsing the bar leaves the status visible and keeps
+the body of the reply out of the collapsed view.
 
 **Show my pet in the bar** follows the Desktop Pets preference until you set
 an override. Select the character in **Desktop Pets**. The bar uses the same
