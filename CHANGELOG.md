@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.22.25](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.24...nexa-monorepo-v0.22.25) (2026-12-24)
+
+### Highlights
+
+- Choose **Retry** after stopping an ACP, subscription or API chat. Retry keeps the prompt and attachments and replaces the selected answer and later messages. **Resume** continues the existing task from its checkpoint. Nexa checks for newer activity before replacing history.
+- Choose Standard or Fast under **Settings → Computer Use**. Standard remains the default. Fast reduces feedback delays and samples shared screens more often, which can use tokens and plan quota quickly. Both modes keep your approval settings.
+- Open a movable bar from your chat, tray, shortcut or Desktop Pet. Type corrections, review a screenshot, or dictate a request without disturbing your chat draft. Check the current task’s reported token count in More options.
+- Use hands-free dictation with ordinary chat models. Say “Nexa, stop” on its own to stop the task and turn off dictation. Supported voice calls also accept typed corrections while the microphone is muted.
+- Ask Nexa to point at a control with a ring, box, arrow or short label without clicking. Text models can use named controls directly. Compatible vision models can inspect approved images without a separate OCR step.
+- Windows screen capture is more stable. Browser targeting handles zoom, dialogs and embedded pages more reliably. The updated catalog reflects regional model availability and newer external agent versions.
+
+### Features
+
+* **computer-use:** add Fast controls and retry interrupted turns ([#700](https://github.com/MLGBJDLW/Nexa/issues/700)) ([ac968fd](https://github.com/MLGBJDLW/Nexa/commit/ac968fdb4bf7f81b4759a98c61e416a61b16d07f))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at ac968fdb4bf7f81b4759a98c61e416a61b16d07f -->
+
+### What's Changed
+* feat(computer-use): add Fast controls and retry interrupted turns by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/700
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.24...nexa-monorepo-v0.22.25
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.24](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.23...nexa-monorepo-v0.22.24) (2026-12-22)
 
 ### Highlights
