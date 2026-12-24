@@ -159,8 +159,8 @@ function PhoneDuplexSettings({ activeId, onConfigure }: { activeId?: string | nu
     error={error} savedNotice={saved ? t('live.duplexSaved') : undefined} onEdit={() => setSaved(false)} onUse={save} onConfigure={onConfigure}/>;
 }
 
-export default function PhoneSettingsSheet({ open, initialDuplex = false, state, host, syncBusy, syncErrors, onSync, onClose, onChanged, onForgot }: {
-  open: boolean; initialDuplex?: boolean; state: MobileState; host?: NativeHost; syncBusy: Record<string, boolean>; syncErrors: Record<string, string>;
+export default function PhoneSettingsSheet({ open, initialGroup, state, host, syncBusy, syncErrors, onSync, onClose, onChanged, onForgot }: {
+  open: boolean; initialGroup?: 'duplex' | 'computer'; state: MobileState; host?: NativeHost; syncBusy: Record<string, boolean>; syncErrors: Record<string, string>;
   onSync: (id: string) => Promise<ConnectionSyncSummary>; onClose: () => void; onChanged: () => Promise<void>; onForgot: () => void;
 }) {
   const { t, locale, setLocale, availableLocales } = useTranslation();
@@ -178,6 +178,8 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
   const [search, setSearch] = useState('');
   const [tab, setTab] = useState<'general' | 'data_privacy'>('general');
   const [expanded, setExpanded] = useState<Record<string, boolean>>(defaultExpandedGroups);
+  const sections = useRef(new Map<string, HTMLDetailsElement>());
+  const [reveal, setReveal] = useState<string>();
   const [searchCollapsed, setSearchCollapsed] = useState<Record<string, boolean>>({});
   const [editingConnection, setEditingConnection] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
@@ -207,16 +209,27 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
     if (open) {
       setSavedKey(null);
       loadRecord(state.connections?.find(record => record.id === state.activeConnectionId));
-      setEditingConnection(null); setExpanded(initialDuplex ? {duplex:true} : defaultExpandedGroups); setSearchCollapsed({}); setSearch(''); setTab('general');
+      setEditingConnection(null); setExpanded(initialGroup ? {[initialGroup]:true} : defaultExpandedGroups); setSearchCollapsed({}); setSearch(''); setTab('general');
+      setReveal(initialGroup);
     }
-  }, [open, initialDuplex]);
+  }, [open, initialGroup]);
+  useEffect(() => {
+    if (!open || !reveal) return;
+    const frame = requestAnimationFrame(() => {
+      const section = sections.current.get(reveal);
+      section?.querySelector('summary')?.focus({preventScroll:true});
+      section?.scrollIntoView({block:'start', behavior:'instant'});
+      setReveal(undefined);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, reveal]);
   const action = async (run: () => Promise<void>) => { setError(''); setBusy(true); try { await run(); await onChanged(); } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); } };
   const groups = {
     connections: [t('remote.mobileConnections'), t('settings.provider'), t('remote.model'), t('settings.apiKey'), t('settings.baseUrl'), 'LLM', ...choices.map(item => item.name), ...(state.connections ?? []).map(item => `${item.name} ${item.model}`)],
-    sync: [t('remote.mobileConnectionSync'), t('remote.mobileAllowComputerControl'), ...state.hosts.map(hostLabel)],
+    sync: [t('remote.mobileConnectionSync'), ...state.hosts.map(hostLabel)],
     permissions: [t('remote.mobilePermissions'), t('remote.mobileNotifications'), t('remote.mobileAccessibility'), t('remote.mobileFloatingAssistant'), t('remote.mobileBatterySettings')],
     duplex: [t('live.duplexModels'), t('live.voiceSettings'), 'duplex voice 双工'],
-    computer: [t('settings.computerUse'), t('settings.computerUseFast'), t('settings.computerUseStandard'), 'Computer Use fast screen control 电脑操作 屏幕控制'],
+    computer: [t('settings.computerUse'), t('settings.computerUseFast'), t('settings.computerUseStandard'), t('remote.mobileAllowComputerControl'), ...state.hosts.map(hostLabel), 'Computer Use fast screen control 电脑操作 屏幕控制'],
     speech: [t('remote.mobileSpeechSettings'), t('settings.speechToText'), t('remote.mobileSpeechOutput'), t('settings.apiKey'), 'microphone voice audio 语音 麦克风'],
     web: [t('settings.webSearchTitle'), 'search fetch DeepSeek 搜索 联网'],
     agent: [t('settings.agentBehaviorGroup'), t('settings.codeMode'), t('settings.codeModeDesc')],
@@ -230,7 +243,8 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
   const editorOpen = !selectedId || (editingConnection ?? query.length > 0);
   const group = (id: GroupId, children: ReactNode) => {
     const Icon = groupIcons[id];
-    return <details className="mobile-settings-group nexa-tab-panel" hidden={!matches(id)} open={isExpanded(id)}>
+    return <details className="mobile-settings-group nexa-tab-panel" hidden={!matches(id)} open={isExpanded(id)}
+      ref={node => { if (node) sections.current.set(id, node); else sections.current.delete(id); }}>
       <summary onClick={event => { event.preventDefault(); (query.length ? setSearchCollapsed : setExpanded)(current => ({ ...current, [id]: !current[id] })); }}>
         <Icon size={18} aria-hidden/>
         <span>{groups[id][0]}{id === 'connections' && initialRecord && !isExpanded(id) && <small>{initialRecord.defaultSelection?.model ?? initialRecord.model}</small>}</span>
@@ -319,9 +333,6 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
         {state.hosts.map(computer => {
           const summary = state.connectionSync?.[computer.id];
           return <div className="mobile-sync-host" key={computer.id}><strong>{hostLabel(computer)}</strong>
-            <label className="mobile-overlay-toggle"><span>{t('remote.mobileAllowComputerControl')}</span><input type="checkbox" checked={state.capabilities.remoteControlHost === computer.id}
-              disabled={busy || !computer.manifest.capabilities?.includes('phone-control-v1')} onChange={event => { const enabled=event.target.checked; void action(async () => { await invoke('mobile_phone_control',{hostId:computer.id,enabled}); }); }}/></label>
-            <p className="mobile-section-hint">{t('remote.mobileComputerControlHint')}</p>
             {summary && <p className="mobile-section-hint">{summary.supported ? t('remote.mobileSyncSummary', { count: summary.connections }) : t('remote.mobileSyncUnsupported')}</p>}
             {!!summary?.conflicts && <p className="mobile-section-hint">{t('remote.mobileSyncConflicts', { count: summary.conflicts })}</p>}
             {!!summary?.deviceOnly && <p className="mobile-section-hint">{t('remote.mobileSyncDeviceOnly', { count: summary.deviceOnly })}</p>}
@@ -340,7 +351,41 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
         <details className="mobile-permission-help"><summary>{t('remote.mobileBackgroundHelp')}</summary><p>{t('remote.mobileBackgroundHint')}</p>{/samsung/i.test(state.capabilities.manufacturer ?? '') && <p>{t('remote.mobileSamsungBatteryHint')}</p>}{/xiaomi|redmi|poco|oppo|vivo|oneplus|huawei|honor/i.test(state.capabilities.manufacturer ?? '') && <p>{t('remote.mobileVendorBatteryHint')}</p>}{state.capabilities.backgroundRestricted && <p>{t('remote.mobileBackgroundRestricted')}</p>}<button onClick={() => void action(async () => { await invoke('mobile_permission', { permission: 'battery' }); })}>{t('remote.mobileBatterySettings')}<ChevronRight size={17}/></button></details>
         <button disabled={busy} onClick={() => void action(onChanged)}>{t('remote.mobileRefreshPermissions')}<RefreshCw size={17}/></button>
       </section>)}
-      {group('computer', <div className="space-y-3 py-2">
+      {group('computer', <div className="mobile-settings-section space-y-3 py-2" data-testid="mobile-computer-use">
+        <p className="mobile-section-hint">{t('remote.mobileTarget')} · <strong>{host ? hostLabel(host) : t('remote.mobilePhone')}</strong></p>
+        <button type="button" onClick={() => {
+          setSearch(''); setTab('general'); setExpanded({permissions:true}); setReveal('permissions');
+        }}>
+          <span className="flex min-w-0 flex-col items-start gap-1 py-2 text-start">
+            {t('remote.mobilePermissions')}
+            <small className="mobile-section-hint">{t(state.capabilities.accessibility ? 'remote.mobileAccessConnected'
+              : state.capabilities.accessibilityEnabled ? 'remote.mobileAccessDisconnected' : 'remote.mobileAccessDisabled')}</small>
+            {!state.capabilities.notifications && <small className="mobile-section-hint">{t('remote.mobileNotifications')} · {t('remote.disabled')}</small>}
+          </span>
+          <ChevronRight size={17}/>
+        </button>
+        {!!state.hosts.length && <div className="mobile-control-hosts">
+          {state.hosts.map(computer => {
+            const granted = state.capabilities.remoteControlHost === computer.id;
+            const supported = computer.manifest.capabilities?.includes('phone-control-v1');
+            // Missing access, an older host, or another grant prevents a new
+            // connection. The current owner must always remain revocable.
+            const canGrant = supported && state.capabilities.accessibility && state.capabilities.notifications && !state.capabilities.remoteControlHost;
+            return <label className="mobile-overlay-toggle" key={computer.id}>
+              <span className="min-w-0">
+                <strong className="block text-text-primary">{hostLabel(computer)}</strong>
+                {t('remote.mobileAllowComputerControl')}
+                {!supported && <small className="block text-warning">{t('settings.computerUsePhoneUpdate')}</small>}
+              </span>
+              <input type="checkbox" checked={granted} disabled={busy || (!granted && !canGrant)}
+                onChange={event => { const enabled = event.target.checked; void action(async () => {
+                  await invoke('mobile_phone_control', {hostId:computer.id, enabled});
+                }); }}/>
+            </label>;
+          })}
+          <p className="mobile-section-hint">{t('remote.mobileComputerControlHint')}</p>
+        </div>}
+        {host && <strong className="block text-sm">{t('remote.mobilePhone')}</strong>}
         <p className="mobile-section-hint">{t('settings.computerUsePhone')}</p>
         <ComputerUseModePicker mode={state.computerUseMode} disabled={busy}
           onChange={mode => void action(async () => {

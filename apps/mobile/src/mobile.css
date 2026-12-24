@@ -180,7 +180,7 @@
 }
 .native-composer-spacer { flex: 1; }
 .native-send, .native-stop { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--color-text-primary); color: var(--color-surface-0); box-shadow: none; }
-.native-stop { background: var(--color-surface-2); color: var(--color-text-primary); }
+.native-stop { background: color-mix(in srgb, var(--color-danger) 11%, var(--color-surface-0)); color: var(--color-danger); }
 .native-chat-caption { flex: none; font-size: 11px; line-height: 15px; color: var(--color-text-secondary); padding: 8px 16px max(8px,env(safe-area-inset-bottom)); text-align: center; }
 /* The shared bottom-sheet stylesheet can load after this one on cold start. */
 .mobile-dialog.mobile-drawer { width: min(calc(100vw - 36px),372px); max-height: var(--mobile-viewport-height,100dvh); height: var(--mobile-viewport-height,100dvh); margin: 0 auto 0 0; border-radius: 0; border-width: 0 1px 0 0; }
@@ -237,6 +237,9 @@
 .mobile-settings-section { border-top: 1px solid var(--color-border); margin-top: 24px; padding-top: 20px; }
 .mobile-settings-section h3 { font-size: 13px; font-weight: 600; margin-bottom: 9px; }
 .mobile-permission-status { margin: 12px 0; font-size: 12px; color: var(--color-text-secondary); }
+.mobile-control-hosts { display: grid; gap: 9px; padding: 12px; border-radius: 14px; background: var(--color-surface-1); }
+.mobile-control-hosts label + label { border-top: 1px solid var(--color-border); padding-top: 9px; }
+.mobile-app [data-testid=computer-use-modes] label { flex-direction: row; }
 .mobile-permission-help { margin-top: 14px; padding: 12px; border-radius: 10px; background: var(--color-surface-1); font-size: 12px; line-height: 1.65; }
 .mobile-permission-help p { margin: 8px 0; }
 .mobile-permission-help summary { cursor: pointer; min-height: 32px; }
