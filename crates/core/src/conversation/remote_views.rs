@@ -15,6 +15,8 @@ struct PhoneRun {
     final_message_id: Option<String>,
     error_message: Option<String>,
     retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_revision: Option<String>,
 }
 
 // Never load the plan, private tool results or turn trace just to poll status.
@@ -27,20 +29,34 @@ fn current_phone_run(
     Ok(conn.prepare_cached(
         "SELECT r.id,r.status,r.phase,r.turn_id,r.user_message_id,t.assistant_message_id,r.error_message,
                 r.status IN ('completed','paused','failed','timed_out','cancelled')
-                AND NOT EXISTS(SELECT 1 FROM workflow_automation_runs WHERE task_run_id=r.id)
+                AND r.user_message_id NOT GLOB 'duplex:*'
+                AND r.model IS NOT NULL AND r.provider IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM workflow_automation_runs WHERE task_run_id=r.id),
+                t.display_revision,t.status
          FROM agent_task_runs r
          LEFT JOIN conversation_turns t ON t.id=r.turn_id AND t.conversation_id=r.conversation_id
          WHERE r.conversation_id=?1 ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1",
-    )?.query_row([conversation_id], |row| Ok(PhoneRun {
+    )?.query_row([conversation_id], |row| {
+        let turn_id: String = row.get(3)?;
+        let final_message_id: Option<String> = row.get(5)?;
+        let retryable: bool = row.get(7)?;
+        let revision: Option<i64> = row.get(8)?;
+        let turn_status: Option<String> = row.get(9)?;
+        let retry_revision = revision.filter(|_| retryable).map(|revision| {
+            super::timeline::display_version(&turn_id, revision, turn_status.as_deref().unwrap_or_default(),
+                final_message_id.as_deref().unwrap_or_default(), "")
+        });
+        Ok(PhoneRun {
         id: row.get(0)?,
         status: row.get(1)?,
         phase: row.get(2)?,
-        turn_id: row.get(3)?,
+        turn_id,
         user_message_id: row.get(4)?,
-        final_message_id: row.get(5)?,
+        final_message_id,
         error_message: row.get(6)?,
-        retryable: row.get(7)?,
-    })).optional()?)
+        retryable: retry_revision.is_some(),
+        retry_revision,
+    })}).optional()?)
 }
 
 fn has_duplex_allocations(conn: &rusqlite::Connection) -> Result<bool, CoreError> {
@@ -526,6 +542,13 @@ mod tests {
         conversation::{ConversationMessage, CreateConversationInput},
         llm::Role,
     };
+    fn phone_revision(db: &Database, chat: &str) -> String {
+        current_phone_run(&db.conn(), chat)
+            .unwrap()
+            .unwrap()
+            .retry_revision
+            .unwrap()
+    }
     #[test]
     fn discard_empty_duplex_chat_requires_an_unused_allocation_from_the_same_phone() {
         let db = Database::open_memory().unwrap();
@@ -860,6 +883,103 @@ mod tests {
     }
 
     #[test]
+    fn paired_retry_before_runtime_setup_keeps_the_launch_account_and_selection() {
+        use crate::conversation::{TurnModelRoute, TurnModelSelection};
+        let db = Database::open_memory().unwrap();
+        let profile = |id: &str, model: &str| {
+            db.save_agent_config(
+                &serde_json::from_value(json!({
+                    "id":id, "name":id, "provider":"open_ai", "model":model,
+                    "baseUrl":format!("https://{id}.example.test"), "apiKey":"private-key",
+                    "isDefault":id=="original"
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let original = profile("original", "gpt-5");
+        let other = profile("other", "gpt-5-mini");
+        let selection = TurnModelSelection {
+            model: other.model.clone(),
+            reasoning_effort: Some("high".into()),
+            ..TurnModelSelection::from(&original)
+        };
+        let chat = db
+            .create_routed_conversation(&original.provider, &original.id, &selection)
+            .unwrap();
+        let prompt: ConversationMessage = serde_json::from_value(json!({
+            "id":"image", "conversationId":chat.id, "role":"user", "content":"Describe",
+            "toolCalls":[],"tokenCount":1,"createdAt":"","sortOrder":0,
+            "imageAttachments":[{"mediaType":"image/png","base64Data":"AQID","originalName":"example.png"}]
+        })).unwrap();
+        let route = TurnModelRoute::Conversation {
+            provider: &original.provider,
+            connection_id: &original.id,
+            selection: &selection,
+        };
+        let mut run = db
+            .create_agent_turn_with_route(&prompt, "Describe", route, "start", None)
+            .unwrap();
+        for attempt in 0..2 {
+            db.finish_agent_task_run(&run.run_id, "cancelled", None, None, None)
+                .unwrap();
+            db.finalize_conversation_turn(&run.turn_id, "cancelled", None, None)
+                .unwrap();
+            db.persist_conversation_model(&chat.id, &other).unwrap();
+            let revision = phone_revision(&db, &chat.id);
+            let retry = db
+                .paired_reply_retry(&chat.id, &run.run_id, &revision, false)
+                .unwrap();
+            assert_eq!(retry.agent_config_id.as_deref(), Some(original.id.as_str()));
+            assert_eq!(retry.model_selection.as_ref(), Some(&selection));
+            assert_eq!(retry.attachments[0].base64_data, "AQID");
+            if attempt == 0 {
+                run = db
+                    .retry_agent_turn_with_route(
+                        &prompt,
+                        &prompt.id,
+                        "Describe",
+                        route,
+                        &retry.idempotency_key,
+                        retry.retry_expected_tail.as_ref(),
+                    )
+                    .unwrap();
+            }
+        }
+        // An old run with no identity is ambiguous even if only one account
+        // has the selected model as its default. A removed account stays gone.
+        let raw: String = db
+            .conn()
+            .query_row(
+                "SELECT launch_route_json FROM agent_task_runs WHERE id=?1",
+                [&run.run_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!raw.contains("private-key") && !raw.contains("example.test"));
+        db.conn()
+            .execute(
+                "UPDATE agent_task_runs SET launch_route_json=NULL WHERE id=?1",
+                [&run.run_id],
+            )
+            .unwrap();
+        let revision = phone_revision(&db, &chat.id);
+        assert!(db
+            .paired_reply_retry(&chat.id, &run.run_id, &revision, false)
+            .is_err());
+        db.conn()
+            .execute(
+                "UPDATE agent_task_runs SET launch_route_json=?2 WHERE id=?1",
+                [&run.run_id, &raw],
+            )
+            .unwrap();
+        db.delete_agent_config(&original.id).unwrap();
+        assert!(db
+            .paired_reply_retry(&chat.id, &run.run_id, &revision, false)
+            .is_err());
+    }
+
+    #[test]
     fn phone_retry_keeps_the_original_attachment_and_rechecks_the_visible_run() {
         let db = Database::open_memory().unwrap();
         db.save_agent_config(
@@ -895,7 +1015,20 @@ mod tests {
                 .unwrap();
         };
         finish(&launch.run_id, &launch.turn_id);
-        let retry = db.paired_reply_retry(&chat.id, &launch.run_id).unwrap();
+        let revision = phone_revision(&db, &chat.id);
+        let retry = db
+            .paired_reply_retry(&chat.id, &launch.run_id, &revision, true)
+            .unwrap();
+        assert_eq!(retry.execution_mode.as_str(), "plan");
+        assert_eq!(
+            retry
+                .retry_expected_tail
+                .as_ref()
+                .unwrap()
+                .detail_revision
+                .as_deref(),
+            Some(revision.as_str())
+        );
         assert_eq!(retry.agent_config_id.as_deref(), Some("source"));
         assert_eq!(retry.message, prompt.content);
         assert_eq!(retry.attachments[0].base64_data, "AQID".repeat(8192));
@@ -919,7 +1052,10 @@ mod tests {
             next.run_id
         );
         finish(&next.run_id, &next.turn_id);
-        let stale = db.paired_reply_retry(&chat.id, &next.run_id).unwrap();
+        let revision = phone_revision(&db, &chat.id);
+        let stale = db
+            .paired_reply_retry(&chat.id, &next.run_id, &revision, false)
+            .unwrap();
         let newer = replace("desktop-retry").unwrap();
         finish(&newer.run_id, &newer.turn_id);
         assert!(matches!(

@@ -58,7 +58,31 @@ pub enum TurnModelRoute<'a> {
     },
 }
 
+/// Durable host routing identity only. No URL, key, prompt or phone-supplied
+/// metadata is involved. Runtime artifacts may arrive later or be replaced.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LaunchModelRoute {
+    pub(super) connection_id: String,
+    pub(super) selection: TurnModelSelection,
+}
+
 impl TurnModelRoute<'_> {
+    pub(super) fn launch_route_json(&self) -> Result<Option<String>, CoreError> {
+        let Self::Conversation {
+            connection_id,
+            selection,
+            ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::to_string(&LaunchModelRoute {
+            connection_id: (*connection_id).to_owned(),
+            selection: (*selection).clone(),
+        })?))
+    }
+
     pub(super) fn provider_model(&self) -> (Option<&str>, Option<&str>) {
         match self {
             Self::RunOnly { provider, model } => (*provider, *model),

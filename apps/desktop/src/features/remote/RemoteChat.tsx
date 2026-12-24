@@ -76,7 +76,7 @@ interface MessagePage {
 }
 type RunEvent = AgentRunEvent;
 interface RunPage {
-  run: { id: string; status: string; phase?: string; userMessageId?: string; finalMessageId?: string | null; errorMessage?: string | null; retryable?: boolean } | null;
+  run: { id: string; status: string; phase?: string; userMessageId?: string; finalMessageId?: string | null; errorMessage?: string | null; retryable?: boolean; retryRevision?: string } | null;
   events: RunEvent[];
   hasMore: boolean;
   nextSequence: number | null;
@@ -389,7 +389,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     };
   }, [markReplyRead, conversationId, timelineRunId, finalMessageId, renderedReply, drawerOpen]);
   const [runStatus, setRunStatus] = useState('');
-  const [retryRunId, setRetryRunId] = useState<string | null>(null);
+  const [retrySource, setRetrySource] = useState<{id:string; revision:string} | null>(null);
   const hostRetry = client.paired.manifest.capabilities?.includes('chat-retry-v1');
   const generationModel = modelSelection?.model ?? selectedConnection?.model;
   const generationScope = JSON.stringify([serverId, conversationId, connectionId, generationModel]);
@@ -666,6 +666,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     let historyLoaded = false;
     let runId: string | null = null;
     let finalId: string | null = null;
+    let displayedRetryRevision: string | null = null;
     let status = '';
     let textReplayAttempts = 0;
     const ordering: StreamEventOrderingState = {
@@ -679,7 +680,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     let terminal = false;
     refreshRef.current = () => {};
     setGeneration(undefined); setTimeline([]); setTimelineRunId(null); setRunUserId(null); setRunFinalId(null); setRunStatus('');
-    setProgress(''); bindRun(conversationId, null); setRetryRunId(null); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
+    setProgress(''); bindRun(conversationId, null); setRetrySource(null); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
     setApprovals([]); setInteractions([]); setBeforeOrder(null);
     if (!conversationId) { setSyncingHistory(false); return; }
     if (!archivePreview) localStorage.setItem(`nexa.remote.chat.${client.paired.manifest.serverId}`, conversationId);
@@ -697,6 +698,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       historyRevision.current++;
       setPendingSteers(current => current.filter(item => item.runId === id));
       runId = id; finalId = null; status = ''; textReplayAttempts = 0; terminal = false;
+      displayedRetryRevision = null;
+      setRetrySource(null);
       setApprovals([]); setInteractions([]);
       runRoute.current = selectedRoute.current;
       ordering._orderedRunId = id; ordering._lastEventSeq = 0; ordering._pendingRunEvents.clear();
@@ -885,6 +888,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       try {
         let cursor = ordering._lastEventSeq;
         let highWater: number | undefined;
+        let retry: {id:string; revision:string} | null = null;
         for (;;) {
           const requestedRun = runId;
           const page = await client.rpc<RunPage>('chat.resume', {
@@ -897,7 +901,12 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           if (requestedRun !== page.run.id) { cursor = 0; highWater = undefined; }
           highWater ??= page.durableHighWater;
           setRunUserId(page.run.userMessageId ?? null);
-          setRetryRunId(page.run.retryable ? page.run.id : null);
+          retry = page.run.retryable && page.run.retryRevision
+            ? {id:page.run.id, revision:page.run.retryRevision} : null;
+          if (retry?.revision !== (displayedRetryRevision ?? undefined)) {
+            readNeeded = true;
+            setRetrySource(null);
+          }
           if (page.run.finalMessageId && finalId !== page.run.finalMessageId) {
             finalId = page.run.finalMessageId;
             readNeeded = true;
@@ -921,6 +930,10 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         const shouldRead = readNeeded;
         readNeeded = false;
         await Promise.all([shouldRead ? read() : Promise.resolve(), questions()]);
+        if (valid() && before === transition && (!retry || retry.id === runId) && !readNeeded) {
+          displayedRetryRevision = retry?.revision ?? null;
+          setRetrySource(current => current?.id === retry?.id && current?.revision === retry?.revision ? current : retry);
+        }
       } catch (error) {
         readNeeded = true;
         if (valid() && before === transition && client.state.phase === 'connected') errorText(error);
@@ -1328,13 +1341,17 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   }
   async function launchSavedTurn(method: 'chat.retry' | 'chat.continue', runId: string) {
     if (sendLock.current || running || selectedConversation.current !== conversationId) return;
+    if (method === 'chat.retry' && retrySource?.id !== runId) return;
     const generation = scope.current;
     const valid = () => scope.current === generation && selectedConversation.current === conversationId;
     sendLock.current = true;
     setSending(true);
     setError('');
     try {
-      const launch = await client.rpc<{runId: string}>(method, {conversationId, runId, ...localTurnLimits});
+      const launch = await client.rpc<{runId: string}>(method, {
+        conversationId, runId, ...localTurnLimits,
+        ...(method === 'chat.retry' && {retryRevision:retrySource?.revision, planOnly:executionMode === 'plan'}),
+      });
       if (valid()) {
         followOutput.current = true;
         pendingSend.current = null;
@@ -1705,10 +1722,10 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           </span>}
           {control ? <span className="min-w-0 flex-1 truncate text-text-secondary" data-testid="remote-control-status">{control}</span>
             : running && progress && progress !== t('remote.runRunning') && <span className="min-w-0 flex-1 truncate text-text-tertiary">{progress}</span>}
-          {hostRetry && retryRunId && retryRunId === timelineRunId && !archivePreview && !searchAnchor && !running && !hasDraft
+          {hostRetry && retrySource && retrySource.id === timelineRunId && !archivePreview && !searchAnchor && !running && !hasDraft
             && ['completed', 'paused', 'failed', 'timed_out', 'cancelled'].includes(runStatus) &&
             <button type="button" className="ms-auto inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2 text-text-secondary hover:bg-surface-1 disabled:opacity-50"
-              disabled={sending || dictating} onClick={() => void launchSavedTurn('chat.retry', retryRunId)}>
+              disabled={sending || dictating || syncingHistory} onClick={() => void launchSavedTurn('chat.retry', retrySource.id)}>
               <RotateCcw size={15} aria-hidden="true"/>{t('chat.retry')}
             </button>}
         </div>

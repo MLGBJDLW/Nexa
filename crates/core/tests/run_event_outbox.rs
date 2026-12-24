@@ -365,6 +365,17 @@ async fn retry_after_user_pause_replaces_the_checkpoint_instead_of_resuming() {
         .pause_with_checkpoint(&turn_id, "user_stop")
         .await
         .unwrap();
+    let visible_revision = || {
+        database
+            .conversation_timeline_page(&conversation_id, None, None, None, None)
+            .unwrap()
+            .entries
+            .last()
+            .unwrap()
+            .detail_revision
+            .clone()
+    };
+    let prior_pause = visible_revision();
     let resume = |id: &str, prompt: &str| {
         database.resume_agent_turn_from_checkpoint(
             &ConversationMessage {
@@ -402,7 +413,7 @@ async fn retry_after_user_pause_replaces_the_checkpoint_instead_of_resuming() {
 
     // A stale desktop may still show an older version of the same user bubble.
     // A refused replacement must leave the valid paused checkpoint intact.
-    let replace = |user_id: &str, turn: &str| {
+    let replace_at = |user_id: &str, turn: Option<&str>, revision: &str| {
         database.retry_agent_turn_with_route(
             &message,
             &message.id,
@@ -414,10 +425,22 @@ async fn retry_after_user_pause_replaces_the_checkpoint_instead_of_resuming() {
             "shown-tail",
             Some(&nexa_core::conversation::ReplyRetryTail {
                 user_message_id: user_id.into(),
-                turn_id: Some(turn.into()),
+                turn_id: turn.map(str::to_owned),
+                detail_revision: Some(revision.into()),
             }),
         )
     };
+    let current = visible_revision();
+    assert_ne!(prior_pause, current);
+    assert!(matches!(
+        replace_at(&message.id, Some(&turn_id), &prior_pause),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        replace_at(&message.id, None, &current),
+        Err(CoreError::Conflict(_))
+    ));
+    let replace = |user_id: &str, turn: &str| replace_at(user_id, Some(turn), &current);
     assert!(matches!(
         replace("stale-user", &turn_id),
         Err(CoreError::Conflict(_))

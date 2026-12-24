@@ -194,6 +194,8 @@ pub enum RemoteCommand {
     RetryTurn {
         conversation_id: String,
         run_id: String,
+        retry_revision: String,
+        plan_only: bool,
     },
     #[serde(rename = "chat.steer")]
     SteerTurn {

@@ -298,7 +298,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
           }
           value = {
             run: runEvents.length
-              ? { id: currentRunId, status: runStatus, userMessageId: interrupted ? 'prompt' : undefined, retryable: true,
+              ? { id: currentRunId, status: runStatus, userMessageId: interrupted ? 'prompt' : undefined, retryable: true, retryRevision:`${currentRunId}:8:${runStatus}::`,
                   errorMessage: runStatus === 'cancelled' ? 'Request cancelled by user.' : null, finalMessageId: finalAnswer == null ? null : 'final-message' }
               : null,
             events: runEvents.filter(
@@ -1008,16 +1008,17 @@ test('phone presents user cancellation as stopped across live updates and reload
   await expect(page.getByText('Different progress',{exact:true})).toBeVisible();
   const resume = page.getByRole('button', {name:'Resume task'});
   await expect(resume).toBeEnabled();
+  await selectControl(page.getByLabel('Execution mode', {exact:true}), 'plan');
   app.holdLaunch();
   app.uncertain();
   await page.getByTestId('remote-run-status').getByRole('button', {name:'Retry'}).click();
   await expect.poll(() => app.counts().actions.filter(action => action.method === 'chat.retry'))
-    .toEqual([{method:'chat.retry', params:{conversationId:'chat-1', runId:'run-2'}}]);
+    .toEqual([{method:'chat.retry', params:{conversationId:'chat-1', runId:'run-2',retryRevision:'run-2:8:paused::',planOnly:true}}]);
   await expect(resume).toBeDisabled();
   await expect(page.getByText('Saved answer received once.',{exact:true})).toBeVisible();
   app.releaseLaunch();
   await expect.poll(() => app.counts().actions.filter(action => action.method === 'chat.retry').map(action => action.params))
-    .toEqual(Array(2).fill({conversationId:'chat-1', runId:'run-2'}));
+    .toEqual(Array(2).fill({conversationId:'chat-1', runId:'run-2',retryRevision:'run-2:8:paused::',planOnly:true}));
   await expect(page.getByText('Fresh answer',{exact:true})).toBeVisible();
   await expect(page.getByText('Review this report',{exact:true})).toHaveCount(1);
   await expect(page.getByText('report.pdf',{exact:true})).toHaveCount(1);

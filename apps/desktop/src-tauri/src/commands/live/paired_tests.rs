@@ -57,6 +57,22 @@ impl RemoteHost for SourceHost {
                     .map_err(|e| e.to_string())?;
                 Ok(json!({"runId":record.run_id,"turnId":record.turn_id}))
             }
+            RemoteCommand::RetryTurn {
+                conversation_id,
+                run_id,
+                retry_revision,
+                plan_only,
+            } => {
+                let request = self
+                    .0
+                    .paired_reply_retry(&conversation_id, &run_id, &retry_revision, plan_only)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "mode":request.execution_mode.as_str(),
+                    "revision":request.retry_expected_tail.unwrap().detail_revision,
+                    "source":request.agent_config_id,
+                }))
+            }
             _ => Err("Unsupported fixture operation".into()),
         }
     }
@@ -191,11 +207,30 @@ async fn paired_phone_reads_source_model_choices_without_transferring_credential
             .status(),
         400
     );
+    let retry_params = json!({"conversationId":chat.id, "runId":run.id,
+        "retryRevision":"shown-version","planOnly":true});
+    let preview: Value = rpc("chat.retry")
+        .json(&json!({"method":"chat.retry","params":retry_params}))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        preview["result"],
+        json!({"mode":"plan","revision":"shown-version","source":"source"})
+    );
     for method in ["chat.continue", "chat.retry"] {
+        let mut params = if method == "chat.retry" {
+            retry_params.clone()
+        } else {
+            json!({"conversationId":chat.id, "runId":run.id})
+        };
+        params["connectionId"] = json!("alternate-account");
         assert!(!rpc(method)
-            .json(&json!({"method":method,"params":{
-                "conversationId":chat.id, "runId":run.id, "connectionId":"alternate-account"
-            }}))
+            .json(&json!({"method":method,"params":params}))
             .bearer_auth(token)
             .send()
             .await

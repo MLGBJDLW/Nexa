@@ -531,7 +531,10 @@ async fn mobile_local(
                     Some(string("conversationId")?),
                     String::new(),
                     run_id.clone(),
-                    Some(local::Continuation::Retry(run_id)),
+                    Some(local::Continuation::Retry {
+                        run_id,
+                        revision: string("retryRevision")?,
+                    }),
                     turn_options()?,
                     None,
                 )

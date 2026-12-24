@@ -146,6 +146,17 @@ pub(crate) const ROOT_PREDICATE: &str = "role = 'user' AND COALESCE(display_arti
 pub struct ReplyRetryTail {
     pub user_message_id: String,
     pub turn_id: Option<String>,
+    pub detail_revision: Option<String>,
+}
+
+impl ReplyRetryTail {
+    pub fn for_run(run: &AgentTaskRun, revision: &str) -> Self {
+        Self {
+            user_message_id: run.user_message_id.clone(),
+            turn_id: Some(run.turn_id.clone()),
+            detail_revision: Some(revision.to_owned()),
+        }
+    }
 }
 
 pub fn artifacts_require_plan(artifacts: Option<&serde_json::Value>) -> bool {
@@ -2484,6 +2495,11 @@ impl Database {
                 "Agent retry requires a user message anchor".to_string(),
             ));
         }
+        if retry_from_user_message_id.starts_with("duplex:") {
+            return Err(CoreError::InvalidInput(
+                "A Live transcript cannot be replaced. Send a new message in this chat.".into(),
+            ));
+        }
         if !message.starts_turn() || message.conversation_id.trim().is_empty() {
             return Err(CoreError::InvalidInput(
                 "Agent retry requires a conversation-scoped user prompt".to_string(),
@@ -2574,26 +2590,7 @@ impl Database {
             )?;
         }
         if let Some(expected) = expected_tail {
-            let current: bool = tx.query_row(
-                &format!(
-                    "SELECT EXISTS(
-                    SELECT 1 FROM (
-                        SELECT id FROM messages WHERE conversation_id=?1 AND {ROOT_PREDICATE}
-                        ORDER BY sort_order DESC, id DESC LIMIT 1
-                    ) latest WHERE latest.id=?2 AND (?3 IS NULL OR EXISTS(
-                        SELECT 1 FROM conversation_turns t WHERE t.id=?3 AND t.conversation_id=?1
-                        AND t.user_message_id=latest.id
-                    ))
-                )"
-                ),
-                rusqlite::params![
-                    message.conversation_id,
-                    expected.user_message_id,
-                    expected.turn_id
-                ],
-                |row| row.get(0),
-            )?;
-            if !current {
+            if !timeline::matches_retry_tail(&tx, &message.conversation_id, expected)? {
                 return Err(CoreError::Conflict(
                     "The conversation changed. Review its latest messages before trying again."
                         .into(),
@@ -2627,8 +2624,10 @@ impl Database {
 
         // Start with the indexed message range. Joining every historical run
         // to its prompt made a last-answer retry scan the whole chat.
+        // Use the timeline's full cursor. Legacy imports can have equal sort
+        // orders and must retain every prompt preceding the selected bubble.
         const SUFFIX: &str = "t.conversation_id = ?1 AND t.user_message_id IN (
-            SELECT id FROM messages WHERE conversation_id = ?1 AND role = 'user' AND sort_order >= ?2
+            SELECT id FROM messages WHERE conversation_id = ?1 AND role = 'user' AND (sort_order,id) >= (?2,?3)
         )";
         // Stop fences the producer and commits both paused projections together.
         // Resume claims that same run by re-queuing it. Under this immediate
@@ -2640,6 +2639,7 @@ impl Database {
              LEFT JOIN agent_task_runs r ON r.turn_id = t.id
              WHERE {SUFFIX} AND (
                   r.status NOT IN ('completed', 'failed', 'timed_out', 'cancelled', 'paused', 'success', 'cached')
+               OR (r.id IS NULL AND t.status NOT IN ('completed','success','failed','timed_out','cancelled','cached'))
                OR (r.status = 'paused' AND (t.status <> 'paused' OR EXISTS (
                    SELECT 1 FROM workflow_automation_runs WHERE task_run_id = r.id
                )))
@@ -2650,7 +2650,7 @@ impl Database {
                    SELECT 1 FROM turn_file_change_events e
                    WHERE e.conversation_id=t.conversation_id AND e.turn_id=t.id AND e.pending=1
                )))"),
-            rusqlite::params![&message.conversation_id, anchor_sort_order],
+            rusqlite::params![&message.conversation_id, anchor_sort_order, retry_from_user_message_id],
             |row| row.get(0),
         )?;
         if active_suffix {
@@ -2659,15 +2659,24 @@ impl Database {
             ));
         }
 
+        goal::apply_prompt(&tx, message)?;
         // The turn owns the task, its ledger, and checkpoints by cascade.
         tx.execute(
             &format!("DELETE FROM conversation_turns AS t WHERE {SUFFIX}"),
-            rusqlite::params![&message.conversation_id, anchor_sort_order],
+            rusqlite::params![
+                &message.conversation_id,
+                anchor_sort_order,
+                retry_from_user_message_id
+            ],
         )?;
         tx.execute(
             "DELETE FROM messages
-             WHERE conversation_id = ?1 AND sort_order > ?2",
-            rusqlite::params![&message.conversation_id, anchor_sort_order],
+             WHERE conversation_id = ?1 AND (sort_order,id) > (?2,?3)",
+            rusqlite::params![
+                &message.conversation_id,
+                anchor_sort_order,
+                retry_from_user_message_id
+            ],
         )?;
         // Only the edited root can own a prior review. Keep the JSON work
         // off ordinary assistant and streaming content updates.
@@ -2722,8 +2731,8 @@ impl Database {
         }
         tx.execute(
             "INSERT INTO agent_task_runs
-             (id, conversation_id, turn_id, user_message_id, status, phase, title, provider, model, idempotency_key)
-             VALUES (?1, ?2, ?3, ?4, 'queued', 'queued', ?5, ?6, ?7, ?8)",
+             (id, conversation_id, turn_id, user_message_id, status, phase, title, provider, model, idempotency_key, launch_route_json)
+             VALUES (?1, ?2, ?3, ?4, 'queued', 'queued', ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 &run_id,
                 &message.conversation_id,
@@ -2733,6 +2742,7 @@ impl Database {
                 provider,
                 model,
                 idempotency_key,
+                route.launch_route_json()?,
             ],
         )?;
         tx.commit()?;
@@ -2933,6 +2943,9 @@ impl Database {
             });
         }
 
+        if !reuse_duplex {
+            goal::apply_prompt(&tx, message)?;
+        }
         let existing_order = if reuse_duplex {
             tx.query_row("SELECT sort_order FROM messages WHERE id = ?1 AND conversation_id = ?2 AND role = 'user'", rusqlite::params![&message.id, &message.conversation_id], |row| row.get::<_, i64>(0)).optional()?
         } else {
@@ -2983,8 +2996,8 @@ impl Database {
         }
         tx.execute(
             "INSERT INTO agent_task_runs
-             (id, conversation_id, turn_id, user_message_id, status, phase, title, provider, model, idempotency_key)
-             VALUES (?1, ?2, ?3, ?4, 'queued', 'queued', ?5, ?6, ?7, ?8)",
+             (id, conversation_id, turn_id, user_message_id, status, phase, title, provider, model, idempotency_key, launch_route_json)
+             VALUES (?1, ?2, ?3, ?4, 'queued', 'queued', ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 &run_id,
                 &message.conversation_id,
@@ -2994,6 +3007,7 @@ impl Database {
                 provider,
                 model,
                 idempotency_key,
+                route.launch_route_json()?,
             ],
         )?;
         tx.commit()?;
@@ -7272,6 +7286,72 @@ mod tests {
         let messages = db.get_messages(&conversation.id).unwrap();
         assert_eq!(messages[0].sort_order, 0);
         assert_eq!(messages[1].sort_order, 1);
+    }
+
+    #[test]
+    fn retry_respects_tied_message_order_and_a_turn_without_a_task_row() {
+        let db = Database::open_memory().unwrap();
+        let chat = db
+            .create_conversation(&CreateConversationInput {
+                provider: "open_ai".into(),
+                model: "fixture".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let mut roots = vec![];
+        for id in ["a", "b", "c"] {
+            let prompt = serde_json::from_value::<ConversationMessage>(serde_json::json!({
+                "id":id,"conversationId":chat.id,"role":"user","content":id,
+                "toolCalls":[],"tokenCount":1,"createdAt":"","sortOrder":0,
+            }))
+            .unwrap();
+            db.add_message(&prompt).unwrap();
+            let turn = db.create_conversation_turn(&chat.id, id, None).unwrap();
+            roots.push((prompt, turn));
+        }
+        let goal = db.set_conversation_goal(&chat.id, "Original goal").unwrap();
+        db.update_conversation_goal(&chat.id, ConversationGoalStatus::Blocked, None)
+            .unwrap();
+        let retry = |prompt: &ConversationMessage| {
+            db.retry_agent_turn_and_run(
+                prompt,
+                "b",
+                "Retry",
+                Some("open_ai"),
+                Some("fixture"),
+                "retry-tied",
+            )
+        };
+        assert!(matches!(retry(&roots[1].0), Err(CoreError::Conflict(_))));
+        for (_, turn) in &roots[1..] {
+            db.finalize_conversation_turn(&turn.id, "success", None, None)
+                .unwrap();
+        }
+        let mut invalid_goal = roots[1].0.clone();
+        invalid_goal.artifacts = Some(serde_json::json!({"kind":"goal","objective":" "}));
+        assert!(matches!(
+            retry(&invalid_goal),
+            Err(CoreError::InvalidInput(_))
+        ));
+        let blocked = db.get_conversation_goal(&chat.id).unwrap().unwrap();
+        assert_eq!(blocked.id, goal.id);
+        assert_eq!(blocked.status, ConversationGoalStatus::Blocked);
+        assert_eq!(db.get_messages(&chat.id).unwrap().len(), 3);
+        retry(&roots[1].0).unwrap();
+        assert_eq!(
+            db.get_conversation_goal(&chat.id).unwrap().unwrap().status,
+            ConversationGoalStatus::Active
+        );
+        assert_eq!(
+            db.get_conversation_turn(&roots[0].1.id).unwrap().status,
+            "running"
+        );
+        let messages = db.get_messages(&chat.id).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages.iter().all(|msg| msg.id == "a" || msg.id == "b"));
     }
 
     #[test]

@@ -59,7 +59,7 @@ pub struct TurnOptions {
 
 pub enum Continuation {
     Checkpoint(String),
-    Retry(String),
+    Retry { run_id: String, revision: String },
     Answer(nexa_core::interaction::SubmitInteractionResponse),
 }
 
@@ -253,17 +253,25 @@ impl LocalRuntime {
             .map(|schedule| schedule.allowed_tools.clone());
         let mut workflow_run = scheduled.as_ref().map(|schedule| schedule.run_id.clone());
         let mut response_message = None;
-        let retrying = matches!(continuation, Some(Continuation::Retry(_)));
+        let retrying = matches!(continuation, Some(Continuation::Retry { .. }));
+        let mut retry_tail = None;
         let resume_provider = if let Some(source) = &continuation {
             let run = match source {
-                Continuation::Retry(id) => {
+                Continuation::Retry {
+                    run_id: id,
+                    revision,
+                } => {
                     let chat = conversation_id
                         .as_deref()
                         .ok_or("Choose a chat to retry.")?;
                     if let Some(receipt) = self.db.phone_retry_receipt(chat, id).map_err(err)? {
                         return serde_json::to_value(receipt).map_err(err);
                     }
-                    self.db.get_agent_task_run_presentation(id).map_err(err)?
+                    let run = self.db.get_agent_task_run_presentation(id).map_err(err)?;
+                    retry_tail = Some(nexa_core::conversation::ReplyRetryTail::for_run(
+                        &run, revision,
+                    ));
+                    run
                 }
                 Continuation::Checkpoint(id) => {
                     let checkpoint = self.db.get_task_resume_checkpoint(id).map_err(err)?;
@@ -380,7 +388,7 @@ impl LocalRuntime {
         uuid::Uuid::parse_str(&request_id)
             .map_err(|_| "A stable request ID is required.".to_string())?;
         let request_id = match &continuation {
-            Some(Continuation::Retry(id)) => Database::phone_retry_key(id),
+            Some(Continuation::Retry { run_id, .. }) => Database::phone_retry_key(run_id),
             _ => request_id,
         };
         let mut active = self.active.lock().await;
@@ -588,7 +596,7 @@ impl LocalRuntime {
                     &text,
                     route,
                     &request_id,
-                    None,
+                    retry_tail.as_ref(),
                 )
             } else {
                 self.db

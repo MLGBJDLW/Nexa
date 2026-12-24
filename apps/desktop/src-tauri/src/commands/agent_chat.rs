@@ -205,6 +205,30 @@ fn capability_registry_may_select_text_route(agent_config_override_is_authoritat
     !agent_config_override_is_authoritative
 }
 
+fn apply_computer_use_instructions(prompt: &str, artifacts: &mut Option<serde_json::Value>) {
+    use nexa_core::conversation::LLM_CONTEXT_CONTENT_ARTIFACT_KEY as CONTEXT;
+    let Some(fields) = artifacts
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    let Some(instructions) = fields
+        .get("computerUseInstructions")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    let body = fields
+        .get(CONTEXT)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(prompt);
+    let context = format!("{body}\n\nComputer Use preferences from the user\n{instructions}");
+    fields.insert(CONTEXT.into(), context.into());
+}
+
 fn launch_model_route<'a>(
     config: &'a DbAgentConfig,
     selection: &'a nexa_core::conversation::TurnModelSelection,
@@ -533,12 +557,6 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 .to_string(),
         );
     }
-    sync_conversation_goal_from_user_artifacts(
-        state.db.as_ref(),
-        &conversation_id,
-        user_artifacts.as_ref(),
-    )?;
-
     // 2. Resolve the best matching agent config for this conversation.
     if agent_config_override_is_authoritative && agent_config_override.is_none() {
         return Err(
@@ -556,6 +574,24 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     } else {
         select_agent_config_for_conversation(&state.db, &conv, agent_config_id.as_deref())?
     };
+    // Reject known runtime incompatibilities before Retry can replace a
+    // paused task, its checkpoint and any subsequent conversation turns.
+    let runtime_kind = crate::agent_runtime::AgentRuntimeKind::from_provider(&db_config.provider);
+    if nexa_core::external_agent::registry::is_retired(&db_config.provider) {
+        return Err(
+            "This external agent is no longer supported. Select another agent profile.".into(),
+        );
+    }
+    if matches!(
+        runtime_kind,
+        Some(crate::agent_runtime::AgentRuntimeKind::Acp(_))
+    ) && (root_allowed_tools.is_some() || execution_mode.is_plan())
+    {
+        return Err("Native ACP agents cannot enforce Nexa's tool allowlist or read-only Plan policy. Select a direct API agent for this workflow.".into());
+    }
+    if runtime_kind.is_some() && (collaboration_mode.is_moa() || force_workspace_isolation) {
+        return Err("Subscription agents use their official runtime directly. Select a direct chat without Mixture of Agents or scheduled workspace isolation.".to_string());
+    }
     conv.provider = db_config.provider.clone();
     conv.model = db_config.model.clone();
     conv.agent_config_id = Some(db_config.id.clone());
@@ -634,10 +670,9 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         user_artifacts.as_ref(),
     )?;
     let resumes_interaction = interaction_response.is_some();
-    if resumes_interaction && resume_checkpoint_id.is_some() {
+    if resumes_interaction && (resume_checkpoint_id.is_some() || retry_from_message_id.is_some()) {
         return Err(
-            "Interaction responses and task checkpoints are mutually exclusive continuations."
-                .to_string(),
+            "An interaction response cannot also resume a checkpoint or retry a reply.".to_string(),
         );
     }
     if resume_checkpoint_id.is_some() && attachments.is_some() {
@@ -705,6 +740,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         moa_preset,
         orchestration_profile,
     );
+    apply_computer_use_instructions(&message, &mut persisted_user_artifacts);
     if let Some(turn_override) = vision_turn_override {
         let artifacts = persisted_user_artifacts
             .get_or_insert_with(|| serde_json::json!({ "kind": "messageContextChannels" }));
@@ -1015,7 +1051,6 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     let cancel_token = stream_event_seq.turn_cancellation_token();
     let cancel_token_clone = cancel_token.clone();
     let (steering_tx, steering_rx) = tokio::sync::mpsc::unbounded_channel::<AgentSteeringMessage>();
-    let runtime_kind = crate::agent_runtime::AgentRuntimeKind::from_provider(&db_config.provider);
     let steering_readiness = if runtime_kind.is_some() {
         SteeringReadiness::starting()
     } else {
@@ -1118,17 +1153,6 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 task_id: Some(task_run_id.clone()),
             };
             let mut effective_db_config = db_config.clone();
-            if nexa_core::external_agent::registry::is_retired(&db_config.provider) {
-                return Err("This external agent is no longer supported. Select another agent profile.".into());
-            }
-            if matches!(runtime_kind, Some(crate::agent_runtime::AgentRuntimeKind::Acp(_)))
-                && (root_allowed_tools.is_some() || execution_mode.is_plan())
-            {
-                return Err("Native ACP agents cannot enforce Nexa's tool allowlist or read-only Plan policy. Select a direct API agent for this workflow.".into());
-            }
-            if runtime_kind.is_some() && (collaboration_mode.is_moa() || force_workspace_isolation) {
-                return Err("Subscription agents use their official runtime directly. Select a direct chat without Mixture of Agents or scheduled workspace isolation.".to_string());
-            }
             let registry_resolution = if runtime_kind.is_none() && capability_registry_may_select_text_route(
                 agent_config_override_is_authoritative,
             ) {
@@ -1905,6 +1929,28 @@ mod initialization_error_tests {
     use std::sync::Arc;
 
     #[test]
+    fn retry_rebuilds_panel_preferences_without_reusing_prior_screen_context() {
+        let mut data = Some(
+            serde_json::json!({"computerUseInstructions":"  Confirm before sharing.  ","llmContextContent":"Original\nTransient analysis"}),
+        );
+        super::apply_computer_use_instructions("Original", &mut data);
+        let mut prompt = serde_json::from_value::<ConversationMessage>(serde_json::json!({
+            "id":"first","conversationId":"chat","role":"user","content":"Original","artifacts":data,
+            "toolCalls":[],"tokenCount":1,"createdAt":"","sortOrder":0,
+        })).unwrap();
+        let context = nexa_core::conversation::conversation_message_llm_context_content(&prompt);
+        assert!(
+            context.contains("Transient analysis") && context.ends_with("Confirm before sharing.")
+        );
+        prompt = nexa_core::conversation::conversation_message_for_display(prompt);
+        super::apply_computer_use_instructions("Edited", &mut prompt.artifacts);
+        assert_eq!(
+            nexa_core::conversation::conversation_message_llm_context_content(&prompt),
+            "Edited\n\nComputer Use preferences from the user\nConfirm before sharing."
+        );
+    }
+
+    #[test]
     fn authoritative_scheduled_config_cannot_be_replaced_by_registry_resolution() {
         assert!(!capability_registry_may_select_text_route(true));
         assert!(capability_registry_may_select_text_route(false));
@@ -2559,59 +2605,6 @@ fn desktop_agent_chat_launch(
             state,
         },
     }
-}
-
-fn sync_conversation_goal_from_user_artifacts(
-    db: &Database,
-    conversation_id: &str,
-    user_artifacts: Option<&serde_json::Value>,
-) -> Result<(), String> {
-    let artifact = user_artifacts.and_then(serde_json::Value::as_object);
-    let is_goal_command = artifact
-        .and_then(|value| value.get("kind"))
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|kind| matches!(kind, "goal" | "agentGoal"));
-
-    if is_goal_command {
-        let status = artifact
-            .and_then(|value| value.get("status"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("active")
-            .trim()
-            .to_ascii_lowercase();
-        if matches!(
-            status.as_str(),
-            "clear" | "cleared" | "cancel" | "cancelled"
-        ) {
-            return db
-                .clear_conversation_goal(conversation_id)
-                .map_err(|error| error.to_string());
-        }
-
-        let objective = artifact
-            .and_then(|value| value.get("objective"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| "Goal objective cannot be empty.".to_string())?;
-        db.set_conversation_goal(conversation_id, objective)
-            .map_err(|error| error.to_string())?;
-        return Ok(());
-    }
-
-    if db
-        .get_conversation_goal(conversation_id)
-        .map_err(|error| error.to_string())?
-        .is_some_and(|goal| goal.status == nexa_core::conversation::ConversationGoalStatus::Blocked)
-    {
-        db.update_conversation_goal(
-            conversation_id,
-            nexa_core::conversation::ConversationGoalStatus::Active,
-            None,
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    Ok(())
 }
 
 // ── Model Context Window ─────────────────────────────────────────────────

@@ -863,13 +863,13 @@ impl RemoteHost for DesktopHost {
                     app.clone(), request,
                 ).await?)
             }
-            RetryTurn { conversation_id, run_id } => {
+            RetryTurn { conversation_id, run_id, retry_revision, plan_only } => {
                 let (chat, source) = (conversation_id.clone(), run_id.clone());
                 if let Some(accepted) = state.db_executor.read(move |db| db.phone_retry_receipt(&chat, &source))
                     .await.map_err(|e| e.to_string())?.value {
                     return Ok(json!({"runId":accepted.run_id, "turnId":accepted.turn_id}));
                 }
-                let request = state.db_executor.read(move |db| db.paired_reply_retry(&conversation_id, &run_id))
+                let request = state.db_executor.read(move |db| db.paired_reply_retry(&conversation_id, &run_id, &retry_revision, plan_only))
                     .await.map_err(|e| e.to_string())?.value;
                 let launch = commands::agent_chat_cmd(
                     app.state(), app.state(), app.state(), app.state(), app.state(), app.state(),

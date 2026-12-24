@@ -42,7 +42,7 @@ export async function renderMobileDuplex() {
     setRun: async (status:string, checkpoint:boolean) => {runStatus=status;verified=checkpoint;await resync();},
   }});
   function rpc(method:string, input:Record<string,unknown>) {
-    const run = runStatus ? {id:'run',status:runStatus,retryable:runStatus === 'paused'} : null;
+    const run = runStatus ? {id:'run',status:runStatus,retryable:runStatus === 'paused',retryRevision:'turn:8:paused::'} : null;
     switch (method) {
       case 'connections.list': return [account];
       case 'chat.list': return {items:[chat],nextCursor:null};

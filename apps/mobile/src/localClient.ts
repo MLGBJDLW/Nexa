@@ -97,7 +97,7 @@ export class LocalClient implements RemoteChatClient {
       case 'chat.start':
         return local('start',{conversationId:params.conversationId,message:params.message,requestId:params.idempotencyKey,options:params});
       case 'chat.stop': return local('stop', {conversationId:params.conversationId,runId:params.runId});
-      case 'chat.retry': return local('retry', {conversationId:params.conversationId,runId:params.runId,options:params.options});
+      case 'chat.retry': return local('retry', {conversationId:params.conversationId,runId:params.runId,retryRevision:params.retryRevision,options:params.options});
       case 'chat.steer': return local('steer', params);
       case 'chat.canContinue': {
         const state = await local<{checkpoint?: {id: string}; run: Run | null}>('currentRun', {conversationId: params.conversationId});

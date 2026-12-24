@@ -19,7 +19,7 @@ test.describe('Android duplex composer', () => {
     await page.evaluate(() => (window as any).phoneDuplex.setRun('paused', true));
     await page.getByTestId('remote-run-status').getByRole('button', {name:'Retry'}).tap();
     await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.actions.at(-1)))
-      .toEqual({method:'chat.retry',input:{conversationId:'chat',runId:'run',options:{executionMode:'plan',toolApprovalMode:'deny_all'}}});
+      .toEqual({method:'chat.retry',input:{conversationId:'chat',runId:'run',retryRevision:'turn:8:paused::',options:{executionMode:'plan',toolApprovalMode:'deny_all'}}});
   });
   test('standalone phone Live launches a replayed voice task once in its bound chat', async ({page,context}) => {
     await context.grantPermissions(['microphone']);
