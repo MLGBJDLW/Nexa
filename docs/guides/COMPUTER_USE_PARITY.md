@@ -25,6 +25,73 @@ separates retry admission. Nexa checks the replacement range and commits the
 new turn in one transaction. A phone retry identifies the source run so that
 a lost acknowledgement cannot repeat the replacement.
 
+### Interaction and model requirements
+
+[Skydive's user guide](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)
+describes typing mid-task, a movable bar, voice, visual annotations, custom
+instructions and stopping. These are useful interaction tests. Its continuous
+model, service latency and billing are specific to that service.
+
+| Interaction | Implementation evidence | Nexa behavior and boundary |
+| --- | --- | --- |
+| A small control stays on screen | [MiniSkydive's adaptive bar](https://github.com/MiG-NJU/MiniSkydive/blob/71742efba690059208d39fcbf070f58c3f7e0af2/app/Sources/MiniSkydiveApp/FloatingCompanionView.swift#L71-L126) measures its changing height. [Freefall's overlay](https://github.com/walidboulanouar/freefall/blob/88520b21c6afdb85ad616d3486ca6cf988a40eeb/app/Sources/FreefallClient/UI/Overlay.swift#L54-L118) separates the character, message and controls. | A one-line editor opens below the top edge. The selected desktop pet can reflect task state. Replies, approvals and controls expand as needed. The chat owns the credentials and capture. Private display updates use a channel bound to the local webview. [Bar](../../apps/desktop/src/features/computerUse/ComputerUsePanel.tsx) · [Window](../../apps/desktop/src-tauri/src/desktop_control_status/panel.rs) |
+| Speech or typing with a chat model | [Freefall's ordinary and Live routes](https://github.com/walidboulanouar/freefall/blob/88520b21c6afdb85ad616d3486ca6cf988a40eeb/README.md) and [Codex's realtime loop](https://github.com/openai/codex/blob/main/codex-rs/core/src/realtime_conversation.rs) separate audio, text and tool work. | Dictation supplies one final transcript. The user can review it or enable sending after speech and a pause. Partial hypotheses cannot issue commands. A supported Live session accepts text while muted. Ordinary models act after receiving the request. Acting before the utterance ends depends on the live provider. [Recorder](../../apps/desktop/src/features/computerUse/usePanelDictation.ts) · [Controller](../../apps/desktop/src/features/computerUse/ComputerUseController.tsx) |
+| A small text model selects a visible control | [Playwright MCP snapshots](https://github.com/microsoft/playwright.dev/blob/main/mcp/snapshots.mdx) and [BrowserGym's action space](https://github.com/ServiceNow/BrowserGym/blob/main/docs/src/core/action_space.rst) describe acting by short element references. | Fast can offer a short ID after one successful tab, window or phone observation. A sealed single call expands before approval. Raw provider replay keeps the original sample. No lookup by label, stale ID, alternate app or free-form answer is available. [Binding](../../crates/core/src/agent/observed_controls.rs) · [Agent test](../../crates/core/src/agent/tests/observed_control.rs) |
+| Abort a launch before the first reply | [MiniSkydive's interruption handling](https://github.com/MiG-NJU/MiniSkydive/blob/71742efba690059208d39fcbf070f58c3f7e0af2/src/skydive_agent/agent/runtime.py#L557-L594) and [Freefall's stop controls](https://github.com/walidboulanouar/freefall/security) make cancellation available during work. | The bar can abort creation before sending. After sending it targets the exact launch key, then the confirmed run if the first lookup missed. Another chat's active desktop session retains a separate Stop. [Launch](../../apps/desktop/src/lib/useAgentStream.ts) · [UI tests](../../apps/desktop/e2e/chat-steering.spec.ts) |
+
+### Non-duplex calibration
+
+The reference implementations vary in how they read the screen.
+[Freefall](https://github.com/walidboulanouar/freefall) resolves controls
+through accessibility before visual grounding. [Microsoft UFO](https://github.com/microsoft/UFO/blob/main/documents/docs/ufo2/core_features/control_detection/overview.md)
+supports UI Automation, visual detection and a combination.
+[UI-TARS](https://github.com/bytedance/UI-TARS/blob/main/codes/ui_tars/prompt.py)
+and [MiniSkydive's control plugin](https://github.com/MiG-NJU/MiniSkydive/blob/main/plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md)
+can work from screenshots. [Valen](https://github.com/Valen-Team/open-skydive/blob/main/docs/benchmark.md)
+compares an OCR plus text-model route with a model that accepts pixels.
+Nexa preserves the native image route and skips automatic secondary image
+processing for eligible, named controls on a text-only route. When a visual
+question needs the rest of the image, the user's image policy still applies.
+[Vision routing](../../crates/core/src/vision_router/classifier.rs) · [Tool results](../../crates/core/src/agent/tool_dispatch.rs)
+
+A local CPU run used [Qwen3-0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a)
+with [llama.cpp function calling](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md),
+reasoning off and temperature zero. A disposable Chromium page exposed three
+or four real buttons per trial through Nexa's interaction runtime. The model
+received their structured descriptions, no pixels or audio. The test checked
+the requested control and action before delivering input, then read the
+page's own click record and result.
+
+| Fixture | Correct action and exact binding | Observed result |
+| --- | --- | --- |
+| Original full-target prompt | 0 of 4 | The action verbs were correct. Every response omitted the observation ID. No incomplete action ran. |
+| Short control IDs in the page data with full browser parameters available | 4 of 4 | One click each on Calendar, Save draft and a Chinese preview control. Highlighting New note produced zero clicks. |
+
+In a separate run, the same local model supplied the choice inside Nexa's
+agent loop. A three-button test adapter generated a new reference on each
+attempt. Five of five attempts triggered exactly one approval and one Calendar
+click. The test failed on any attempt to call an image processor. The checked-in
+regression uses a deterministic provider for the same approval and replay path.
+
+An expanded browser exercise with four to twelve controls per page used
+English, Chinese, French and Japanese labels. The compact text projection
+and a local test driver delivered seven correct single clicks in eight trials.
+For “Next page” the model proposed navigating to an invented address. That
+response lacked the required target and the driver sent no input. A separate
+wording experiment still failed on English and Chinese pagination. These
+small, single-step exercises do not predict success on an arbitrary site, a
+long task, a live voice call or a different model.
+
+Across 35 adapter combinations and three provider projections, the compact
+Fast descriptions preserved structural constraints after removing annotations
+and repeated identical alternatives. For the Windows browser, native window
+with OCR and paired phone together, the local OpenAI-compatible object-root
+declaration fell from 3,326 to 2,359 o200k_base tokens at this measurement.
+Adding the same guide label and explicit image-analysis fields to the saved
+projections yields 3,400 and 2,433 tokens respectively. Both counts measure
+one tools payload before the observation-specific short references.
+It excludes images, page data, reasoning, model output and cache discounts.
+
 ### Local measurements
 
 An offline fixture with 180 visible and offscreen buttons changed its heading

@@ -128,6 +128,21 @@ screen after about ten seconds at the default intervals. Reconnecting drops
 in-flight samples from the previous connection. End a minimized screen call
 with its Stop button or press Escape twice while the chat has focus.
 
+### Type during a call
+
+Look for the input field below the conversation or in the Computer Use bar.
+Press Enter to send or Shift+Enter for a new line. Typing works while muted.
+The correction goes to that same session. If delivery fails, your draft
+remains editable. Check the transcript after a lost acknowledgement on a
+paired device before sending the same words again.
+
+The host advertises text input for incremental observation, supported
+OpenAI Realtime conversations, standard Gemini Live, Qwen Realtime and
+Qwen Audio Live. A meeting, translation, Gemini Live Duplex or an audio-only
+client-delegation connection such as GPT-Live does not expose this control.
+Starting an ordinary chat, typing into the floating bar and dictating through
+speech-to-text work independently of duplex voice. See [Computer Use](COMPUTER_USE.md).
+
 For longer requests, voice can start the selected chat agent and announce its
 run ID, approval requests and completion while you continue speaking.
 

@@ -20,7 +20,9 @@ For a document or spreadsheet task, first check which file or live-document tool
 
 ## Act and verify
 
-When the user wants guidance, use `highlight` where advertised to point to a visible observed control without clicking it. Use a tab's `target_ref` or a window's `element_id`. For browser points the default unit is viewport CSS pixels. If the model reads the attached image directly, use `coordinate_space: "captured_image_pixels"` or a supported normalized grid for both endpoints. Do not rescale these positions yourself.
+When the current tool and observation both offer `control`, copy that exact ID for one click, highlight or text operation. Include `text` for writing. Use a single call. The ID expires after this response. Use full target and observation fields for other actions. Never invent a reference or reuse one from an older screen.
+
+When the user wants guidance, use `highlight` where advertised to point to a visible observed control without clicking it. Choose a ring, box or arrow with `highlight_style`. Use a tab's `target_ref` or a window's `element_id`. For browser points the default unit is viewport CSS pixels. If the model reads the attached image directly, use `coordinate_space: "captured_image_pixels"` or a supported normalized grid for both endpoints. Do not rescale these positions yourself.
 
 For a Windows control advertising `expand` or `collapse`, send that action with its current `element_id`. Check `interaction.condition` for the requested state. During an open native menu, keep the parent as the target. An item's `menuImage` identifies the matching menu attachment and its bounds within that image. Use the item's `element_id` for a single left click. If the command has a known resulting window title, send `expected_window_title`. Otherwise inspect the fresh parent observation for the requested result. A dismissed menu alone only confirms dismissal.
 
@@ -30,7 +32,7 @@ When asked to inspect selected text or read a visible document, use Windows `obs
 
 For small text or dense cells on Windows, request a window observation with a native-pixel `detail_region` (`x`, `y`, `width`, `height`). For exact input within that crop, set `coordinate_space: "detail_pixels"` and use its local pixels. The host applies its native offset once. A drag must use the same image for both endpoints.
 
-When supported, add `include_visual_text: true` to ground text in a custom-drawn control. OCR uses the installed local models and returns overview coordinates, including when it reads a detail crop. Check the label and surrounding pixels before acting.
+Start with named controls. For a chart, canvas or unlabeled icon that needs visual interpretation, request `include_visual_analysis: true` on browser or window `observe` where offered. An Android `screenshot` requests pixels. The configured image policy applies. For exact text on a custom Windows control, `include_visual_text: true` can request optional local OCR with overview coordinates. Check the label and surrounding pixels before acting.
 
 For a Windows Ribbon or menu access sequence, use `press` with `key_steps` such as `["alt","h","b"]` when those letters are visible in the intended application. Use `key_sequence` for a single chord. Use a foreground click with `modifiers` when the task calls for extending or toggling a selection.
 
