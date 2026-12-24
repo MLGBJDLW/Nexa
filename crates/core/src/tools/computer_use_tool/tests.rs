@@ -628,20 +628,32 @@ fn computer_wait_scales_default_polling_for_long_requests_and_honors_explicit_in
         "action": "wait_for_window", "process_id": 7,
     }))
     .unwrap();
-    for (timeout, poll) in [(3_000, 100), (10_000, 100), (60_000, 600)] {
+    for (timeout, standard, fast) in [
+        (3_000, 100, 50),
+        (8_000, 100, 80),
+        (10_000, 100, 100),
+        (60_000, 600, 600),
+    ] {
         args.timeout_ms = Some(timeout);
-        assert_eq!(
-            window_wait_timing(&args, 2_500).unwrap(),
-            (Duration::from_millis(timeout), Duration::from_millis(poll))
-        );
+        for (mode, poll) in [
+            (ComputerUseMode::Standard, standard),
+            (ComputerUseMode::Fast, fast),
+        ] {
+            assert_eq!(
+                window_wait_timing(&args, 2_500, mode).unwrap(),
+                (Duration::from_millis(timeout), Duration::from_millis(poll))
+            );
+        }
     }
     args.poll_interval_ms = Some(250);
-    assert_eq!(
-        window_wait_timing(&args, 2_500).unwrap().1,
-        Duration::from_millis(250)
-    );
+    for mode in [ComputerUseMode::Standard, ComputerUseMode::Fast] {
+        assert_eq!(
+            window_wait_timing(&args, 2_500, mode).unwrap().1,
+            Duration::from_millis(250)
+        );
+    }
     args.timeout_ms = Some(60_001);
-    assert!(window_wait_timing(&args, 2_500).is_err());
+    assert!(window_wait_timing(&args, 2_500, ComputerUseMode::Fast).is_err());
 }
 
 #[test]
@@ -769,7 +781,7 @@ async fn window_inventory_pages_filtered_results_and_waits_for_the_requested_pro
     let mut other = target.clone();
     other.pid = 8;
     let mut calls = 0;
-    let found = matching_window_inventory(&args, true, || {
+    let found = matching_window_inventory(&args, true, ComputerUseMode::Fast, || {
         calls += 1;
         std::future::ready(Ok(if calls == 1 {
             vec![other.clone()]
@@ -793,10 +805,11 @@ async fn window_inventory_pages_filtered_results_and_waits_for_the_requested_pro
         let args: ObserveArgs = serde_json::from_value(serde_json::json!({
             "action":"list_windows", "process_id":7, "app_name":"editor", "max_results":100, "offset":offset
         })).unwrap();
-        let page =
-            matching_window_inventory(&args, false, || std::future::ready(Ok(windows.clone())))
-                .await
-                .unwrap();
+        let page = matching_window_inventory(&args, false, ComputerUseMode::Standard, || {
+            std::future::ready(Ok(windows.clone()))
+        })
+        .await
+        .unwrap();
         assert_eq!(page.windows.len(), expected_count);
         assert_eq!(page.total_matches, 151);
         assert_eq!(
@@ -816,11 +829,13 @@ async fn window_inventory_pages_filtered_results_and_waits_for_the_requested_pro
         serde_json::json!({"action":"wait_for_window","process_id":7,"offset":1}),
     )
     .unwrap();
-    assert!(matching_window_inventory(&args, true, || async {
-        panic!("wait cannot use an inventory cursor")
-    })
-    .await
-    .is_err());
+    assert!(
+        matching_window_inventory(&args, true, ComputerUseMode::Standard, || async {
+            panic!("wait cannot use an inventory cursor")
+        })
+        .await
+        .is_err()
+    );
 }
 
 #[tokio::test]
@@ -831,7 +846,9 @@ async fn window_wait_times_out_even_when_inventory_stalls_and_rejects_unscoped_w
     .unwrap();
     let found = tokio::time::timeout(
         Duration::from_millis(500),
-        matching_window_inventory(&args, true, || std::future::pending()),
+        matching_window_inventory(&args, true, ComputerUseMode::Fast, || {
+            std::future::pending()
+        }),
     )
     .await
     .unwrap()
@@ -839,11 +856,13 @@ async fn window_wait_times_out_even_when_inventory_stalls_and_rejects_unscoped_w
     assert!(found.windows.is_empty());
     let args: ObserveArgs =
         serde_json::from_value(serde_json::json!({"action":"wait_for_window"})).unwrap();
-    assert!(matching_window_inventory(&args, true, || async {
-        panic!("unscoped wait must not enumerate")
-    })
-    .await
-    .is_err());
+    assert!(
+        matching_window_inventory(&args, true, ComputerUseMode::Standard, || async {
+            panic!("unscoped wait must not enumerate")
+        })
+        .await
+        .is_err()
+    );
 }
 
 #[tokio::test]
