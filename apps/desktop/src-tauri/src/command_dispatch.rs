@@ -62,6 +62,7 @@ struct DispatchCapacity {
     ordinary: Arc<Semaphore>,
     control: Arc<Semaphore>,
     terminal_input: Arc<Semaphore>,
+    panel: Arc<Semaphore>,
 }
 
 impl Default for DispatchCapacity {
@@ -70,27 +71,59 @@ impl Default for DispatchCapacity {
             ordinary: Arc::new(Semaphore::new(64)),
             control: Arc::new(Semaphore::new(8)),
             terminal_input: Arc::new(Semaphore::new(16)),
+            panel: Arc::new(Semaphore::new(8)),
         }
     }
 }
 
 impl DispatchCapacity {
-    fn admit(&self, command: &str) -> Result<OwnedSemaphorePermit, String> {
+    fn admit(
+        &self,
+        command: &str,
+        body: &tauri::ipc::InvokeBody,
+    ) -> Result<OwnedSemaphorePermit, String> {
+        // Keep resizing and text updates out of the emergency queue. An
+        // unmount must still retire the old view during a burst of updates.
+        let panel_stop = match (command, body) {
+            ("sync_computer_use_panel_cmd", tauri::ipc::InvokeBody::Json(args)) => {
+                args["view"].is_null()
+            }
+            ("computer_use_panel_action_cmd", tauri::ipc::InvokeBody::Json(args)) => matches!(
+                args["action"]["kind"].as_str(),
+                Some("stop" | "close" | "endVoice" | "setMute" | "cancelDictation")
+            ),
+            _ => false,
+        };
         // A backlog of slow reads must leave capacity to stop work, dismiss
         // approvals, close a blocked pipe, or return browser control.
-        let pool = if matches!(
-            command,
-            "agent_stop_cmd"
-                | "approve_tool_call_cmd"
-                | "stop_desktop_control_cmd"
-                | "terminal_close_session_cmd"
-                | "browser_close_tab_cmd"
-                | "browser_close_session_cmd"
-                | "browser_stop_cmd"
-                | "browser_acquire_control_cmd"
-                | "cancel_model_download_cmd"
-        ) {
+        let pool = if panel_stop
+            || matches!(
+                command,
+                "agent_stop_cmd"
+                    | "approve_tool_call_cmd"
+                    | "stop_desktop_control_cmd"
+                    | "stop_live_cmd"
+                    | "cancel_voice_audio_spool_cmd"
+                    | "cancel_realtime_transcription_cmd"
+                    | "terminal_close_session_cmd"
+                    | "browser_close_tab_cmd"
+                    | "browser_close_session_cmd"
+                    | "browser_stop_cmd"
+                    | "browser_acquire_control_cmd"
+                    | "cancel_model_download_cmd"
+            ) {
             &self.control
+        } else if matches!(
+            command,
+            "sync_computer_use_panel_cmd"
+                | "fit_computer_use_panel_cmd"
+                | "read_computer_use_panel_cmd"
+                | "open_computer_use_panel_cmd"
+                | "computer_use_panel_action_cmd"
+                | "desktop_control_status_cmd"
+                | "dismiss_computer_use_guides_cmd"
+        ) {
+            &self.panel
         } else if matches!(
             command,
             "terminal_write_session_cmd" | "terminal_resize_session_cmd"
@@ -183,7 +216,7 @@ pub(crate) fn route_commands(
                 }
             }
         }
-        let permit = match capacity.admit(&command) {
+        let permit = match capacity.admit(&command, invoke.message.payload()) {
             Ok(permit) => permit,
             Err(error) => {
                 resolver.reject(error);
@@ -301,28 +334,39 @@ mod tests {
     #[test]
     fn repeated_slow_requests_leave_stop_capacity_and_release_their_slots() {
         let capacity = DispatchCapacity::default();
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!({}));
+        let admit = |command: &str| capacity.admit(command, &body);
         let requests = (0..64)
-            .map(|_| capacity.admit("search").unwrap())
+            .map(|_| admit("search").unwrap())
             .collect::<Vec<_>>();
-        assert!(capacity.admit("search").is_err());
-        let stop = capacity
-            .admit("agent_stop_cmd")
-            .expect("slow reads must not exclude cancellation");
+        assert!(admit("search").is_err());
+        let stop = admit("agent_stop_cmd").expect("slow reads must not exclude cancellation");
         let close = [
             "terminal_close_session_cmd",
             "browser_close_tab_cmd",
             "browser_close_session_cmd",
         ]
-        .map(|command| {
-            capacity
-                .admit(command)
-                .expect("closing a surface must stay available")
-        });
-        let input = capacity
-            .admit("terminal_write_session_cmd")
+        .map(|command| admit(command).expect("closing a surface must stay available"));
+        let input = admit("terminal_write_session_cmd")
             .expect("slow reads must not reject terminal typing");
-        let resize = capacity.admit("terminal_resize_session_cmd").unwrap();
+        let resize = admit("terminal_resize_session_cmd").unwrap();
+        let panel = (0..8)
+            .map(|_| admit("fit_computer_use_panel_cmd").unwrap())
+            .collect::<Vec<_>>();
+        assert!(admit("read_computer_use_panel_cmd").is_err());
+        assert!(admit("stop_live_cmd").is_ok());
+        for kind in ["stop", "endVoice", "cancelDictation"] {
+            let action = tauri::ipc::InvokeBody::Json(serde_json::json!({"action":{"kind": kind}}));
+            assert!(capacity
+                .admit("computer_use_panel_action_cmd", &action)
+                .is_ok());
+        }
+        let unmount = tauri::ipc::InvokeBody::Json(serde_json::json!({"view": null}));
+        assert!(capacity
+            .admit("sync_computer_use_panel_cmd", &unmount)
+            .is_ok());
+        drop(panel);
         drop((requests, stop, close, input, resize));
-        assert!(capacity.admit("search").is_ok());
+        assert!(admit("search").is_ok());
     }
 }
