@@ -1,7 +1,7 @@
 //! A user-opened editor shares the non-activating Stop window. Its main
 //! webview owns the existing chat and live transport. This window has no
 //! database, provider credentials, screen stream or independent executor.
-use super::{publish_status, DesktopControlStatusState, WINDOW_LABEL};
+use super::{owns_view, publish_status, DesktopControlStatusState, WINDOW_LABEL};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::{
@@ -61,13 +61,13 @@ impl PanelView {
 struct Binding {
     view: PanelView,
     actions: Channel<Value>,
+    request_focus: bool,
 }
 
 #[derive(Default)]
 pub(super) struct PanelState {
     active: Mutex<Option<Binding>>,
     updates: Mutex<Option<Channel<Option<PanelView>>>>,
-    focus: AtomicBool,
     interactive: AtomicBool,
     resizing: AtomicBool,
 }
@@ -82,9 +82,7 @@ impl PanelState {
     }
 
     fn detach(&self) -> Option<Binding> {
-        let mut active = self.active.lock().ok()?;
-        self.focus.store(false, Ordering::Release);
-        active.take()
+        self.active.lock().ok()?.take()
     }
 
     pub(super) fn forget_main_view(&self) -> bool {
@@ -121,10 +119,15 @@ impl PanelState {
         }
     }
 
-    pub(super) fn unavailable(&self) {
+    pub(super) fn unavailable(&self, app: &AppHandle) {
         self.forget_renderer();
         self.interactive.store(false, Ordering::Release);
         if let Some(binding) = self.detach() {
+            if binding.request_focus {
+                // A user requested this editor from another app or the tray.
+                // A hidden main window would make its fallback unreachable.
+                crate::show_main_window(app);
+            }
             let _ = binding.actions.send(json!({"kind":"inline"}));
         }
     }
@@ -152,7 +155,19 @@ impl PanelState {
     }
 
     pub(super) fn focus_on_request(&self, window: &WebviewWindow, view: Option<&PanelView>) {
-        if self.focus.swap(false, Ordering::AcqRel) && view.is_some_and(|view| !view.collapsed) {
+        let Some(view) = view.filter(|view| !view.collapsed) else {
+            return;
+        };
+        // A queued paint for the previous owner must never steal the new
+        // owner's focus request or activate an editor already folded again.
+        let focus = self.active.lock().is_ok_and(|mut active| {
+            active.as_mut().is_some_and(|binding| {
+                binding.view.owner == view.owner
+                    && !binding.view.collapsed
+                    && std::mem::take(&mut binding.request_focus)
+            })
+        });
+        if focus {
             let _ = window.set_focus();
         }
     }
@@ -163,14 +178,14 @@ impl PanelState {
 #[tauri::command]
 pub fn open_computer_use_panel_cmd(webview: Webview) -> Result<(), String> {
     let label = crate::companion_window::COMPANION_WINDOW_LABEL;
-    if webview.label() != label || webview.window().label() != label {
+    if !owns_view(&webview, label) {
         return Err("Only the desktop companion can open this panel.".into());
     }
     let app = webview.app_handle();
     let main = app
         .get_webview("main")
         .ok_or("The main chat is unavailable.")?;
-    if main.window().label() != "main" {
+    if !owns_view(&main, "main") {
         return Err("The main chat is unavailable.".into());
     }
     app.emit_to(EventTarget::webview("main"), "computer-use:open", ())
@@ -217,11 +232,7 @@ pub fn sync_computer_use_panel_cmd(
     view: Option<PanelView>,
     actions: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<bool, String> {
-    if webview.label() != "main"
-        || webview.window().label() != "main"
-        || owner.is_empty()
-        || owner.len() > 128
-    {
+    if !owns_view(&webview, "main") || owner.is_empty() || owner.len() > 128 {
         return Err("Only the main chat can open Computer Use.".into());
     }
     let state = app.state::<DesktopControlStatusState>();
@@ -238,8 +249,8 @@ pub fn sync_computer_use_panel_cmd(
             }) {
                 return Ok(true);
             }
-            state.panel.focus.store(!view.collapsed, Ordering::Release);
             retired = active.replace(Binding {
+                request_focus: !view.collapsed,
                 view,
                 actions: actions.channel_on(webview),
             });
@@ -249,17 +260,13 @@ pub fn sync_computer_use_panel_cmd(
             };
             placement_changed = changed;
             if changed {
-                state
-                    .panel
-                    .focus
-                    .store(!binding.view.collapsed, Ordering::Release);
+                binding.request_focus = !binding.view.collapsed;
             }
         } else {
             return Ok(false);
         }
     } else if active.as_ref().is_some_and(|b| b.view.owner == owner) {
         retired = active.take();
-        state.panel.focus.store(false, Ordering::Release);
     } else {
         return Ok(false);
     }
@@ -290,7 +297,7 @@ pub fn fit_computer_use_panel_cmd(
     height: f64,
     collapsed: Option<bool>,
 ) -> Result<(), String> {
-    if webview.label() != WINDOW_LABEL || webview.window().label() != WINDOW_LABEL {
+    if !owns_view(&webview, WINDOW_LABEL) {
         return Err("Unknown panel".into());
     }
     let app = webview.app_handle();
@@ -331,7 +338,7 @@ pub fn read_computer_use_panel_cmd(
     webview: Webview,
     updates: tauri::ipc::JavaScriptChannelId,
 ) -> Result<Option<PanelView>, String> {
-    if webview.label() != WINDOW_LABEL || webview.window().label() != WINDOW_LABEL {
+    if !owns_view(&webview, WINDOW_LABEL) {
         return Err("Unknown panel".into());
     }
     let state = app.state::<DesktopControlStatusState>();
@@ -346,7 +353,7 @@ pub fn computer_use_panel_action_cmd(
     owner: String,
     action: Value,
 ) -> Result<(), String> {
-    if webview.label() != WINDOW_LABEL || webview.window().label() != WINDOW_LABEL {
+    if !owns_view(&webview, WINDOW_LABEL) {
         return Err("Unknown panel".into());
     }
     let state = app.state::<DesktopControlStatusState>();
@@ -381,7 +388,7 @@ pub fn dismiss_computer_use_guides_cmd(
     owner: String,
     conversation_id: Option<String>,
 ) -> Result<(), String> {
-    if webview.label() != "main" || webview.window().label() != "main" {
+    if !owns_view(&webview, "main") {
         return Err("Only the main chat can clear Computer Use guides.".into());
     }
     let state = app.state::<DesktopControlStatusState>();

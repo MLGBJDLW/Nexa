@@ -1413,7 +1413,7 @@ fn main() {
             desktop_control_status::panel::computer_use_panel_action_cmd,
             desktop_control_status::panel::dismiss_computer_use_guides_cmd,
             desktop_control_status::set_desktop_control_appearance_cmd,
-            async desktop_control_status::stop_desktop_control_cmd(app, approvals, conversation_id, run_id),
+            async desktop_control_status::stop_desktop_control_cmd(app, webview, approvals, conversation_id, run_id),
             commands::live_snapshot_cmd,
             commands::live_frame_cmd,
             async commands::live_text_cmd(app, session_id, text),

@@ -339,11 +339,17 @@ fn place_status(
         .flatten();
     // Respect a parked interactive editor, including its monitor, while the
     // passive emergency Stop can follow the active desktop target.
-    let follow = panel.is_none() || current.is_none();
-    let monitor = target_center(window_id.filter(|_| follow))
-        .and_then(|(x, y)| window.monitor_from_point(x, y).ok().flatten())
-        .or_else(|| current.clone())
-        .or_else(|| window.primary_monitor().ok().flatten());
+    let monitor = if panel.is_some() {
+        current.clone().or_else(|| {
+            let cursor = window.cursor_position().ok()?;
+            window.monitor_from_point(cursor.x, cursor.y).ok().flatten()
+        })
+    } else {
+        target_center(window_id)
+            .and_then(|(x, y)| window.monitor_from_point(x, y).ok().flatten())
+            .or_else(|| current.clone())
+    }
+    .or_else(|| window.primary_monitor().ok().flatten());
     if let Some(monitor) = monitor {
         let (width, height) = panel.map_or((350., 76.), panel::PanelView::size);
         let area = monitor.work_area();
@@ -354,21 +360,21 @@ fn place_status(
         // A phase change must never move a parked panel over the next click.
         let old_size = window.outer_size().ok();
         let old_position = window.outer_position().ok();
+        let same_monitor = current
+            .as_ref()
+            .is_some_and(|here| here.position() == monitor.position());
         let position = old_position
             .zip(old_size)
-            .filter(|(_, old)| {
-                (panel.is_some() || *old == size)
-                    && current
-                        .as_ref()
-                        .is_some_and(|here| here.position() == monitor.position())
-            })
+            .filter(|(_, old)| same_monitor && (panel.is_some() || *old == size))
             .map(|(p, old)| panel::fit_to_screen(area, p, old, size))
             .unwrap_or_else(|| top_center(area, size, monitor.scale_factor()));
-        if old_size != Some(size) {
-            let _ = window.set_size(size);
-        }
+        // Move first. Crossing to a display with a different DPI can change
+        // the native frame size even before the next DOM measurement.
         if old_position != Some(position) {
             let _ = window.set_position(position);
+        }
+        if !same_monitor || old_size != Some(size) {
+            let _ = window.set_size(size);
         }
     }
 }
@@ -377,10 +383,25 @@ pub fn initialize(app: &AppHandle) {
     app.manage(DesktopControlStatusState::default());
 }
 
+// The main webview stays authoritative when a Browser Workspace child is
+// attached. WebviewWindow extraction would reject both at that point.
+fn owns_view<R: tauri::Runtime>(webview: &Webview<R>, label: &str) -> bool {
+    webview.label() == label && webview.window().label() == label
+}
+
+fn check_control_view(webview: &Webview) -> Result<(), String> {
+    if owns_view(webview, "main") || owns_view(webview, WINDOW_LABEL) {
+        Ok(())
+    } else {
+        Err("Computer Use controls are only available in the main chat or its panel.".into())
+    }
+}
+
 /// A reload destroys the renderer that owned the return channel. Retire its
 /// reply and draft before dispatching events into the replacement renderer.
 pub fn on_page_load(webview: &Webview, payload: &PageLoadPayload<'_>) {
     if !matches!(payload.event(), PageLoadEvent::Started)
+        || !matches!(webview.label(), "main" | WINDOW_LABEL)
         || webview.label() != webview.window().label()
     {
         return;
@@ -419,7 +440,7 @@ pub fn on_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
         (WINDOW_LABEL, WindowEvent::Destroyed) => {
             #[cfg(target_os = "windows")]
             nexa_core::tools::computer_use_tool::register_desktop_status_window(0);
-            state.panel.unavailable();
+            state.panel.unavailable(app);
             // The run-event hook is called after Tauri has removed the old
             // window. Only a still-active native session needs a replacement.
             if app.get_webview("main").is_some() && !snapshot(app).is_empty() {
@@ -552,7 +573,9 @@ fn publish_status(app: &AppHandle) {
                     if created {
                         publish_status(&app);
                     } else {
-                        app.state::<DesktopControlStatusState>().panel.unavailable();
+                        app.state::<DesktopControlStatusState>()
+                            .panel
+                            .unavailable(&app);
                     }
                 });
             }
@@ -599,8 +622,6 @@ fn retire_idle_status(app: AppHandle, epoch: u64) {
                 return;
             }
             if let Some(window) = ui.get_webview_window(WINDOW_LABEL) {
-                #[cfg(target_os = "windows")]
-                nexa_core::tools::computer_use_tool::register_desktop_status_window(0);
                 if let Err(error) = window.destroy() {
                     log::warn!("Could not release idle computer-use window: {error}");
                 }
@@ -616,38 +637,37 @@ fn snapshot(app: &AppHandle) -> Vec<DesktopControlActivity> {
 }
 
 #[tauri::command]
-pub fn desktop_control_status_cmd(app: AppHandle) -> Vec<DesktopControlActivity> {
-    snapshot(&app)
+pub fn desktop_control_status_cmd(webview: Webview) -> Result<Vec<DesktopControlActivity>, String> {
+    check_control_view(&webview)?;
+    Ok(snapshot(webview.app_handle()))
 }
 
 #[tauri::command]
-pub fn set_desktop_control_appearance_cmd(
-    window: tauri::WebviewWindow,
-    accent: [u8; 3],
-    reduced_motion: bool,
-) {
+pub fn set_desktop_control_appearance_cmd(webview: Webview, accent: [u8; 3], reduced_motion: bool) {
     // Secondary windows may hydrate an older local appearance before the
     // registry arrives. The main theme provider owns the native projection.
-    if window.label() != "main" {
+    if !owns_view(&webview, "main") {
         return;
     }
     nexa_core::agent_pointer::configure(accent, reduced_motion);
-    if let Some(browser) = window
+    if let Some(browser) = webview
         .app_handle()
         .try_state::<crate::browser::state::BrowserState>()
     {
         browser.refresh_pointer_appearance();
     }
-    publish_status(window.app_handle());
+    publish_status(webview.app_handle());
 }
 
 #[tauri::command]
 pub async fn stop_desktop_control_cmd(
     app: AppHandle,
+    webview: Webview,
     approvals: tauri::State<'_, crate::commands::ApprovalState>,
     conversation_id: String,
     run_id: String,
 ) -> Result<(), String> {
+    check_control_view(&webview)?;
     let state = app.state::<DesktopControlStatusState>();
     {
         let mut projection = state
