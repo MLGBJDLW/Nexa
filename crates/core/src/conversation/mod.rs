@@ -46,6 +46,7 @@ use crate::llm::reasoning_profile::ReasoningEnvelope;
 use crate::llm::{Role, ToolCallRequest};
 
 const CONVERSATION_DELETE_BIND_CHUNK: usize = 400;
+const PHONE_RETRY_PREFIX: &str = "phone-retry:";
 
 // ---------------------------------------------------------------------------
 // Domain types
@@ -2543,6 +2544,16 @@ impl Database {
         }
 
         ensure_conversation_writable(&tx, &message.conversation_id)?;
+        // A phone may be showing an obsolete tail. A later desktop turn or
+        // another device's replacement invalidates that particular Retry.
+        if let Some(source_run_id) = idempotency_key.strip_prefix(PHONE_RETRY_PREFIX) {
+            Self::require_phone_retry_source(
+                &tx,
+                &message.conversation_id,
+                source_run_id,
+                retry_from_user_message_id,
+            )?;
+        }
         let anchor_sort_order: i64 = tx
             .query_row(
                 &format!(

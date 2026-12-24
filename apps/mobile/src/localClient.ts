@@ -24,7 +24,7 @@ export class LocalClient implements RemoteChatClient {
   readonly exportFile = (path: string) => invoke('mobile_files', { action: 'share', relativePath: path });
   readonly approvalModeAvailable = true;
   readonly resumeAvailable = true;
-  readonly paired: PairedRemote = { token: '', device: { id: 'phone', name: 'Phone' }, manifest: { serverId: 'local-phone', endpoints: [], reconnectGraceSeconds: 0, capabilities: ['chat-search-v1', 'chat-archive-search-v1', 'chat-steering-v1', 'chat-stop-run-v1', 'interaction-retry-v1', 'chat-schedules-v1', 'chat-tasks-v1', 'chat-fleet-v1', 'chat-refine-v1', 'chat-duplex-v1'] } };
+  readonly paired: PairedRemote = { token: '', device: { id: 'phone', name: 'Phone' }, manifest: { serverId: 'local-phone', endpoints: [], reconnectGraceSeconds: 0, capabilities: ['chat-search-v1', 'chat-archive-search-v1', 'chat-steering-v1', 'chat-stop-run-v1', 'interaction-retry-v1', 'chat-retry-v1', 'chat-schedules-v1', 'chat-tasks-v1', 'chat-fleet-v1', 'chat-refine-v1', 'chat-duplex-v1'] } };
   state: RemoteConnection = { phase: 'connected', endpoint: null };
   private listeners = new Set<(event: RemoteEnvelope) => void>();
   private subscription: { pending: Promise<void>; off: UnlistenFn[] } | null = null;
@@ -97,6 +97,7 @@ export class LocalClient implements RemoteChatClient {
       case 'chat.start':
         return local('start',{conversationId:params.conversationId,message:params.message,requestId:params.idempotencyKey,options:params});
       case 'chat.stop': return local('stop', {conversationId:params.conversationId,runId:params.runId});
+      case 'chat.retry': return local('retry', {conversationId:params.conversationId,runId:params.runId});
       case 'chat.steer': return local('steer', params);
       case 'chat.canContinue': {
         const state = await local<{checkpoint?: {id: string}; run: Run | null}>('currentRun', {conversationId: params.conversationId});

@@ -153,6 +153,7 @@ async fn paired_phone_reads_source_model_choices_without_transferring_credential
         "chat-duplex-v1",
         "chat-duplex-default-v1",
         "chat-continue-v1",
+        "chat-retry-v1",
     ] {
         assert!(capabilities.contains(&json!(expected)));
     }
@@ -189,16 +190,18 @@ async fn paired_phone_reads_source_model_choices_without_transferring_credential
             .status(),
         400
     );
-    assert!(!rpc("chat.continue")
-        .json(&json!({"method":"chat.continue","params":{
-            "conversationId":chat.id, "runId":run.id, "connectionId":"alternate-account"
-        }}))
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .status()
-        .is_success());
+    for method in ["chat.continue", "chat.retry"] {
+        assert!(!rpc(method)
+            .json(&json!({"method":method,"params":{
+                "conversationId":chat.id, "runId":run.id, "connectionId":"alternate-account"
+            }}))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success());
+    }
     for _ in 0..2 {
         let launched: Value = action("chat.continue", &chat.id)
             .bearer_auth(token)

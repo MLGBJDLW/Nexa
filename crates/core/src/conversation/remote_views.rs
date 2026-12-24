@@ -14,6 +14,7 @@ struct PhoneRun {
     user_message_id: String,
     final_message_id: Option<String>,
     error_message: Option<String>,
+    retryable: bool,
 }
 
 // Never load the plan, private tool results or turn trace just to poll status.
@@ -24,7 +25,9 @@ fn current_phone_run(
 ) -> Result<Option<PhoneRun>, CoreError> {
     require_conversation_scope(conn, conversation_id, true)?;
     Ok(conn.prepare_cached(
-        "SELECT r.id,r.status,r.phase,r.turn_id,r.user_message_id,t.assistant_message_id,r.error_message
+        "SELECT r.id,r.status,r.phase,r.turn_id,r.user_message_id,t.assistant_message_id,r.error_message,
+                r.status IN ('completed','paused','failed','timed_out','cancelled')
+                AND NOT EXISTS(SELECT 1 FROM workflow_automation_runs WHERE task_run_id=r.id)
          FROM agent_task_runs r
          LEFT JOIN conversation_turns t ON t.id=r.turn_id AND t.conversation_id=r.conversation_id
          WHERE r.conversation_id=?1 ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1",
@@ -36,6 +39,7 @@ fn current_phone_run(
         user_message_id: row.get(4)?,
         final_message_id: row.get(5)?,
         error_message: row.get(6)?,
+        retryable: row.get(7)?,
     })).optional()?)
 }
 
@@ -853,6 +857,77 @@ mod tests {
         assert!(db
             .remote_message_thinking("other", "thinking-history", 0)
             .is_err());
+    }
+
+    #[test]
+    fn phone_retry_keeps_the_original_attachment_and_rechecks_the_visible_run() {
+        let db = Database::open_memory().unwrap();
+        db.save_agent_config(
+            &serde_json::from_value(json!({
+                "id":"source","name":"source","provider":"open_ai","model":"fixture",
+                "apiKey":"fixture","isDefault":true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let saved = db.get_agent_config("source").unwrap();
+        let chat = db
+            .create_routed_conversation(&saved.provider, &saved.id, &(&saved).into())
+            .unwrap();
+        let prompt: ConversationMessage = serde_json::from_value(json!({
+            "id":"root","conversationId":chat.id,"role":"user","content":"Review".repeat(1600),
+            "toolCalls":[],"tokenCount":1,"createdAt":"","sortOrder":0,
+            "imageAttachments":[{"mediaType":"image/png","base64Data":"AQID".repeat(8192),"originalName":"report.png"}],
+        })).unwrap();
+        let launch = db
+            .create_agent_turn_and_run(
+                &prompt,
+                "Review",
+                Some(&saved.provider),
+                Some(&saved.model),
+                "first",
+            )
+            .unwrap();
+        let finish = |run: &str, turn: &str| {
+            db.finish_agent_task_run(run, "completed", None, None, None)
+                .unwrap();
+            db.finalize_conversation_turn(turn, "success", None, None)
+                .unwrap();
+        };
+        finish(&launch.run_id, &launch.turn_id);
+        let retry = db.paired_reply_retry(&chat.id, &launch.run_id).unwrap();
+        assert_eq!(retry.agent_config_id.as_deref(), Some("source"));
+        assert_eq!(retry.message, prompt.content);
+        assert_eq!(retry.attachments[0].base64_data, "AQID".repeat(8192));
+        assert!(retry.resume_checkpoint_id.is_none());
+        let replace = |key: &str| {
+            db.retry_agent_turn_and_run(
+                &prompt,
+                &prompt.id,
+                "Review",
+                Some(&saved.provider),
+                Some(&saved.model),
+                key,
+            )
+        };
+        let next = replace(&retry.idempotency_key).unwrap();
+        assert_eq!(
+            db.phone_retry_receipt(&chat.id, &launch.run_id)
+                .unwrap()
+                .unwrap()
+                .run_id,
+            next.run_id
+        );
+        finish(&next.run_id, &next.turn_id);
+        let stale = db.paired_reply_retry(&chat.id, &next.run_id).unwrap();
+        let newer = replace("desktop-retry").unwrap();
+        finish(&newer.run_id, &newer.turn_id);
+        assert!(matches!(
+            replace(&stale.idempotency_key),
+            Err(CoreError::Conflict(_))
+        ));
+        assert_eq!(db.remote_latest_run(&chat.id).unwrap(), Some(newer.run_id));
+        assert!(db.phone_retry_receipt(&chat.id, &launch.run_id).is_err());
     }
 
     #[test]

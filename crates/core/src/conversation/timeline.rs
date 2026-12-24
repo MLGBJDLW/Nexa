@@ -1171,6 +1171,33 @@ fn read_turn(
     .transpose()
 }
 
+impl Database {
+    /// Read one original prompt with its host-owned attachments. A retry must
+    /// not substitute the phone's short text preview or a missing image.
+    pub fn turn_prompt(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+    ) -> Result<ConversationMessage, CoreError> {
+        let conn = self.conn();
+        let prompt = read_message(&conn, conversation_id, message_id, false, None, false)?
+            .filter(ConversationMessage::starts_turn)
+            .ok_or_else(|| CoreError::NotFound(format!("User prompt {message_id}")))?;
+        if prompt.image_attachments.is_none()
+            && conn.query_row(
+                "SELECT image_attachments_json IS NOT NULL FROM messages WHERE id = ?1",
+                [message_id],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(CoreError::InvalidInput(
+                "Original attachments unavailable".into(),
+            ));
+        }
+        Ok(prompt)
+    }
+}
+
 fn read_message(
     connection: &Connection,
     conversation_id: &str,

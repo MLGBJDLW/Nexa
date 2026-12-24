@@ -520,6 +520,20 @@ async fn mobile_local(
                 )
                 .await
         }
+        "retry" => {
+            let run_id = string("runId")?;
+            state
+                .start(
+                    local::host::RunHost::Foreground(app),
+                    Some(string("conversationId")?),
+                    String::new(),
+                    run_id.clone(),
+                    Some(local::Continuation::Retry(run_id)),
+                    local::TurnOptions::default(),
+                    None,
+                )
+                .await
+        }
         "stop" => {
             state
                 .stop(&string("conversationId")?, input["runId"].as_str())

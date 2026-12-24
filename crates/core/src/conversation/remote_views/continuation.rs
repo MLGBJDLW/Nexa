@@ -1,7 +1,124 @@
-use crate::{db::Database, error::CoreError, runtime::StartTurnRequest};
+use crate::{
+    conversation::{
+        AgentTaskRun, AgentTurnLaunchRecord, ConversationMessage, PHONE_RETRY_PREFIX,
+        ROOT_PREDICATE,
+    },
+    db::Database,
+    error::CoreError,
+    runtime::StartTurnRequest,
+};
 use serde_json::{json, Value};
 
 impl Database {
+    /// Both phone hosts bind a retry to its source run. A repeated request
+    /// after a lost acknowledgement can only return that replacement.
+    pub fn phone_retry_key(run_id: &str) -> String {
+        format!("{PHONE_RETRY_PREFIX}{run_id}")
+    }
+
+    pub fn phone_retry_receipt(
+        &self,
+        conversation: &str,
+        source_run_id: &str,
+    ) -> Result<Option<AgentTurnLaunchRecord>, CoreError> {
+        self.require_remote_conversation(conversation)?;
+        let latest = self.remote_latest_run(conversation)?;
+        if latest.as_deref() == Some(source_run_id) {
+            return Ok(None);
+        }
+        self.find_agent_turn_by_idempotency_key(
+            conversation,
+            &Self::phone_retry_key(source_run_id),
+        )?
+        .filter(|record| latest.as_deref() == Some(record.run_id.as_str()))
+        .map(Some)
+        .ok_or_else(|| CoreError::Conflict("Refresh the conversation before retrying".into()))
+    }
+
+    pub(in crate::conversation) fn require_phone_retry_source(
+        conn: &rusqlite::Connection,
+        conversation: &str,
+        run_id: &str,
+        prompt_id: &str,
+    ) -> Result<(), CoreError> {
+        let matches: bool = conn.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM agent_task_runs r
+                 WHERE r.id=?2 AND r.conversation_id=?1 AND r.user_message_id=?3
+                   AND NOT EXISTS(SELECT 1 FROM workflow_automation_runs WHERE task_run_id=r.id)
+                   AND ?3=(SELECT id FROM messages WHERE conversation_id=?1 AND {ROOT_PREDICATE}
+                           ORDER BY sort_order DESC, id DESC LIMIT 1))"
+            ),
+            rusqlite::params![conversation, run_id, prompt_id],
+            |row| row.get(0),
+        )?;
+        if !matches || Self::remote_latest_run_on(conn, conversation)?.as_deref() != Some(run_id) {
+            return Err(CoreError::Conflict(
+                "Retry is available only for the current chat task".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn phone_retry_prompt(
+        &self,
+        conversation: &str,
+        run: &AgentTaskRun,
+    ) -> Result<ConversationMessage, CoreError> {
+        Self::require_phone_retry_source(
+            &self.conn(),
+            conversation,
+            &run.id,
+            &run.user_message_id,
+        )?;
+        self.turn_prompt(conversation, &run.user_message_id)
+    }
+
+    /// Reconstruct the prompt, media and execution policy on the desktop.
+    /// The remote caller cannot supply a rewritten prompt or choose an account.
+    pub fn paired_reply_retry(
+        &self,
+        conversation: &str,
+        run_id: &str,
+    ) -> Result<StartTurnRequest, CoreError> {
+        let run = self.get_agent_task_run(run_id)?;
+        let prompt = self.phone_retry_prompt(conversation, &run)?;
+        let checkpoint = self.latest_task_resume_checkpoint(run_id)?;
+        let mut request = self
+            .paired_run_request(
+                &run,
+                Self::phone_retry_key(run_id),
+                checkpoint.as_ref().map(|c| &c.state),
+            )?
+            .ok_or_else(|| {
+                CoreError::InvalidInput("The original model connection is unavailable.".into())
+            })?;
+        request.retry_from_message_id = Some(prompt.id);
+        request.message = prompt.content;
+        request.attachments = prompt.image_attachments.unwrap_or_default();
+        request.user_artifacts = prompt.artifacts;
+        if let Some(artifacts) = &request.user_artifacts {
+            let images = request
+                .attachments
+                .iter()
+                .filter(|a| a.media_type.starts_with("image/"));
+            if artifacts["visionOverrideAttachmentHashes"]
+                .as_array()
+                .is_some_and(|hashes| {
+                    !hashes.is_empty()
+                        && hashes.iter().all(Value::is_string)
+                        && images
+                            .map(|a| a.attachment_hash.as_deref())
+                            .eq(hashes.iter().map(Value::as_str))
+                })
+            {
+                request.vision_turn_override =
+                    serde_json::from_value(artifacts["visionTurnOverride"].clone())?;
+            }
+        }
+        Ok(request)
+    }
+
     /// Standalone and paired phones both continue only the visible run. The
     /// deterministic key also survives a lost reply or mobile process restart.
     pub fn phone_checkpoint_key(checkpoint_id: &str) -> String {

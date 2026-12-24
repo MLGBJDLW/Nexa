@@ -602,6 +602,7 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "chat-stop-run-v1".into(),
         "interaction-retry-v1".into(),
         "chat-continue-v1".into(),
+        "chat-retry-v1".into(),
         "chat-duplex-v1".into(),
         "chat-duplex-default-v1".into(),
         "live-record-management-v1".into(),
@@ -629,6 +630,9 @@ impl RemoteHost for DesktopHost {
             conversation_id, ..
         }
         | ContinueTurn {
+            conversation_id, ..
+        }
+        | RetryTurn {
             conversation_id, ..
         }
         | SteerTurn {
@@ -857,6 +861,20 @@ impl RemoteHost for DesktopHost {
                     app.state(), app.state(), app.state(), app.state(), app.state(), app.state(),
                     app.clone(), request,
                 ).await?)
+            }
+            RetryTurn { conversation_id, run_id } => {
+                let (chat, source) = (conversation_id.clone(), run_id.clone());
+                if let Some(accepted) = state.db_executor.read(move |db| db.phone_retry_receipt(&chat, &source))
+                    .await.map_err(|e| e.to_string())?.value {
+                    return Ok(json!({"runId":accepted.run_id, "turnId":accepted.turn_id}));
+                }
+                let request = state.db_executor.read(move |db| db.paired_reply_retry(&conversation_id, &run_id))
+                    .await.map_err(|e| e.to_string())?.value;
+                let launch = commands::agent_chat_cmd(
+                    app.state(), app.state(), app.state(), app.state(), app.state(), app.state(),
+                    app.clone(), request,
+                ).await?;
+                Ok(json!({"runId":launch.run_id, "turnId":launch.turn_id}))
             }
             StopTurn { conversation_id, run_id } => {
                 commands::agent_stop_cmd(app.state(), app.state(), app.state(), app.clone(), conversation_id,
