@@ -446,11 +446,17 @@ test('hands-free dictation waits for its own receipt and stops listening when th
   await page.evaluate(() => {
     localStorage.setItem('nexa.computerUse.preferences', JSON.stringify({autoSend:true, continuous:true}));
     const w = window as any;
+    w.__spokenStops = [];
+    w.__spokenRequests = [];
     const invoke = w.__TAURI_INTERNALS__.invoke;
     w.__TAURI_INTERNALS__.invoke = async (cmd:string, args:any, options:any) => {
       if (cmd === 'agent_chat_cmd') {
+        w.__spokenRequests.push(args.request.message);
         await new Promise<void>(resolve => { w.__acceptSpeech = resolve; });
+        return {sessionId:'conv-voice-dock',runId:'dictated-run',turnId:'dictated-turn',state:'starting'};
       }
+      if (cmd === 'agent_stop_cmd') w.__spokenStops.push(args.target);
+      if (cmd === 'finish_realtime_transcription_cmd' && w.__stopWord) return w.__stopWord;
       return invoke(cmd,args,options);
     };
   });
@@ -474,6 +480,31 @@ test('hands-free dictation waits for its own receipt and stops listening when th
   await expect(panel.getByRole('button',{name:'Start voice input'})).toBeEnabled();
   await expect(panel.getByRole('textbox')).toHaveValue('I will type instead');
   expect(await starts()).toBe(2);
+  await panel.getByRole('textbox').fill('');
+  await panel.getByRole('button',{name:'Hands-free dictation'}).click();
+  await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
+  const partial = (text:string, sequence:number) => page.evaluate(({text,sequence}) => {
+    (window as any).__EMIT_TAURI_EVENT__('speech-to-text:realtime',{
+      sessionId:'realtime-voice-test',kind:'interim',update:'replaceSnapshot',text,sequence,
+    });
+  }, {text, sequence});
+  await partial('stop when ready',1);
+  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','stop when ready');
+  expect(await page.evaluate(() => (window as any).__spokenStops)).toEqual([]);
+  await partial('Nexa，停止！',2);
+  await expect.poll(() => page.evaluate(() => (window as any).__spokenStops)).toEqual([{runId:'dictated-run'}]);
+  await expect.poll(() => page.evaluate(() => (window as any).__VOICE_CANCEL_CALLS__)).toContain('voice-3');
+  await expect(panel.getByRole('button',{name:'Hands-free dictation'})).toBeEnabled();
+  await page.evaluate(() => { (window as any).__stopWord = 'Stop.'; });
+  await panel.getByRole('button',{name:'Hands-free dictation'}).click();
+  await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
+  await page.evaluate(() => {
+    const control=(window as any).__VOICE_MICROPHONE_CONTROL__;
+    control.pushPcmFrames(5); control.speechFrames=6;
+  });
+  await expect(panel.getByRole('button',{name:'Hands-free dictation'})).toBeEnabled();
+  expect(await page.evaluate(() => (window as any).__spokenRequests)).toEqual(['final voice transcript']);
+  expect(await starts()).toBe(4);
 });
 
 test('Stop during final transcription cannot initiate a replay upload or send a late result', async ({page}) => {

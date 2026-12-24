@@ -112,10 +112,17 @@ test('desktop computer-use status identifies active control and stops only its o
   await page.getByRole('button', { name: 'Stop Computer Use', exact: true }).click();
   expect(await page.evaluate(() => (window as unknown as { __desktopStops: string[] }).__desktopStops)).toEqual(['desktop-task:desktop-run']);
   await expect(panel.getByRole('button',{name:'Stop the current chat or call'})).toBeVisible();
+  await page.evaluate(() => (window as any).__panelView({
+    owner:'another-chat',revision:5,collapsed:false,data:{epoch:'actor',busy:true,canSend:true,runId:'chat-run',
+      fast:true,runTokens:312,reply:'',model:'Local',notice:''},
+  }));
+  await panel.getByRole('button',{name:'More options'}).click();
+  await expect(panel.getByTestId('computer-use-usage')).toHaveText('Live from this run · 312 tokens');
+  await panel.getByRole('button',{name:'More options'}).click();
   // Hold the renderer acknowledgement. Stop and typing must retire the
   // new ID even before the recording state comes back from the main chat.
   await page.evaluate(() => (window as any).__panelView({
-    owner:'another-chat',revision:5,collapsed:false,data:{epoch:'new',canSend:true,continuous:true,notice:'',reply:'',model:'Local'},
+    owner:'another-chat',revision:6,collapsed:false,data:{epoch:'new',canSend:true,continuous:true,notice:'',reply:'',model:'Local'},
   }));
   const mic = panel.getByRole('button',{name:'Hands-free dictation'});
   await mic.click();
