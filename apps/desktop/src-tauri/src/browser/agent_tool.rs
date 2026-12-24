@@ -505,6 +505,9 @@ impl Tool for NativeBrowserSessionTool {
                 properties.remove("point");
                 properties.remove("endPoint");
                 properties.remove("coordinateSpace");
+                properties.remove("files");
+                properties.remove("dialogResponses");
+                properties.remove("downloadTo");
             }
         }
         schema
