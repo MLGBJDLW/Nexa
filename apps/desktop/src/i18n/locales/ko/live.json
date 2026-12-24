@@ -1,4 +1,6 @@
 {
+  "typeMessage": "메시지 입력",
+  "textUnavailable": "통화를 종료하고 채팅에서 계속 입력하세요.",
   "rollingHint": "발언에 맞춰 요약을 자동으로 갱신합니다.",
   "nativeDiarization": "모델의 화자 분리",
   "localDiarization": "기기에서 화자 추정 (오차 가능)",

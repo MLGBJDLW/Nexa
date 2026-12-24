@@ -589,7 +589,20 @@ export function useLiveSession(
       }
     }
   }, [transport, fail, stop, stopSession, syncMicrophone, t, trackRecording]);
+  const acceptsText = !!transport.text && snapshot?.textInput === true
+    && snapshot.id === active.current && connected.current && !reconnecting
+    && (snapshot.phase === 'listening' || snapshot.phase === 'analyzing');
+  const submitText = useCallback(async (text: string) => {
+    const id = active.current;
+    if (!id || id !== snapshot?.id || !acceptsText || !transport.text || !connected.current || !text.trim()) {
+      throw new Error(t('live.textUnavailable'));
+    }
+    const mine = generation.current;
+    await transport.text(id, text);
+    if (mine === generation.current && active.current === id) void refresh(id);
+  }, [acceptsText, refresh, snapshot?.id, t, transport]);
   return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, startLocalRecording,
+    acceptsText, submitText,
     localOnly, finalizing: !!finalizing, reconnecting: !localOnly && reconnecting, speaking, muted, audioState, analyser: voice.analyser,
     outputAnalyser: playback.current?.analyser ?? null, setMicrophoneMuted, playbackOverrun,
     active: localOnly || busy || speaking || Boolean(snapshot && !liveEnded(snapshot.phase)) };

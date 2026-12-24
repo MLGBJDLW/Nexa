@@ -1,4 +1,6 @@
 {
+  "typeMessage": "Écrire un message",
+  "textUnavailable": "Terminez cet appel pour continuer à écrire dans le chat.",
   "rollingHint": "Les notes se mettent à jour automatiquement et remplacent la version précédente.",
   "nativeDiarization": "Identification intégrée des locuteurs",
   "localDiarization": "Locuteurs estimés sur cet appareil",

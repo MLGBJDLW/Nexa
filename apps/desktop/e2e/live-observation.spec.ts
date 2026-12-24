@@ -65,6 +65,13 @@ test.beforeEach(async ({ page, context }) => {
           Object.assign(window, { __liveRequest: args.request });state.starts++;if(state.snapshot.phase==='stopped'){state.snapshot.phase='connecting';state.snapshot.id='live-'+state.starts;}if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
         case 'truncate_live_playback_cmd':Object.assign(window, { __truncatedPlayback: args });return null;
         case 'live_snapshot_cmd':state.snapshots++;if(!holdReady)state.snapshot.phase='listening';return structuredClone(state.snapshot);
+        case 'live_text_cmd': {
+          const fixture = (window as any).__typedLive;
+          if (!fixture || args.sessionId !== state.snapshot.id) throw Error('Wrong Live session');
+          fixture.sent.push(args);
+          if (fixture.fail) throw Error('Receipt unavailable');
+          return null;
+        }
         case 'live_audio_cmd':if (!(args instanceof Uint8Array) || !args.byteLength || args.byteLength % 2 || new Headers(options?.headers).get('x-nexa-live-session') !== state.snapshot.id) throw new Error('Expected session-scoped raw PCM16 bytes');(window as any).__measureMic?.(args);state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
         case 'live_frame_cmd':Object.assign(window,{__submittedFrame:args.data});state.frames++;state.snapshot.metrics.framesSubmitted=state.frames;state.snapshot.metrics.lastResponseMs=85;state.snapshot.entries=[{id:'observation',role:'assistant',text:'A diagram is visible. The speaker proposes a Friday deadline.',atMs:1400,complete:false}];emit({type:'entry',entry:state.snapshot.entries[0]});emit({type:'metrics',metrics:state.snapshot.metrics});return null;
         case 'stop_live_cmd':
@@ -299,6 +306,42 @@ test('a delayed speaker loopback stays silent on the wire and the user can talk 
   await page.evaluate(() => { (window as any).__peaks.length = 0; (window as any).__talk(); });
   await expect.poll(() => page.evaluate(() => (window as any).__peaks.filter((p: number) => p > 4000).length)).toBeGreaterThanOrEqual(3);
   await page.getByRole('button', { name: 'End voice chat' }).click();
+});
+
+test('typed Live corrections use the muted session, keep rejected drafts and respect IME composition', async ({ page }) => {
+  await page.goto('/chat');
+  const voice = page.getByTestId('chat-duplex-control');
+  await expect(voice.getByRole('button', {name:'Start voice chat', exact:true})).toBeEnabled();
+  await page.evaluate(() => {
+    (window as any).__live.snapshot.textInput = true;
+    (window as any).__typedLive = {sent:[], fail:true};
+  });
+  await voice.getByRole('button', {name:'Start voice chat', exact:true}).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  await voice.getByRole('button', {name:'Mute microphone', exact:true}).click();
+  const editor = voice.getByTestId('live-text-input');
+  const input = editor.getByRole('textbox');
+  await input.fill('先别点击，标出这个按钮');
+  await input.dispatchEvent('keydown', {key:'Enter', code:'Enter', isComposing:true});
+  await input.press('Shift+Enter');
+  await input.pressSequentially('Please');
+  const sent = () => page.evaluate(() => (window as any).__typedLive.sent);
+  expect(await sent()).toEqual([]);
+  await input.press('Enter');
+  await expect(editor.getByRole('alert')).toContainText('Receipt unavailable');
+  await expect(input).toHaveValue('先别点击，标出这个按钮\nPlease');
+  await page.evaluate(() => { (window as any).__typedLive.fail = false; });
+  await input.fill('只标记，不点击');
+  await editor.getByRole('button', {name:'Send'}).click();
+  await expect(input).toHaveValue('');
+  expect(await sent()).toEqual([
+    {sessionId:'live-1', text:'先别点击，标出这个按钮\nPlease'},
+    {sessionId:'live-1', text:'只标记，不点击'},
+  ]);
+  expect(await state(page)).toMatchObject({starts:1,stopped:0});
+  await expect(voice.getByRole('button', {name:'Unmute microphone'})).toHaveAttribute('aria-pressed','true');
+  await voice.getByRole('button', {name:'End voice chat', exact:true}).click();
+  await expect(editor).toHaveCount(0);
 });
 
 test('mute keeps the call open, hang up closes the mic, and restart needs one click', async ({ page }, info) => {
