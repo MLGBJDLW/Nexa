@@ -102,6 +102,7 @@ test.beforeEach(async ({ page }) => {
       stops: [] as Array<Record<string, unknown>>,
       chatMessages: [] as string[],
       retryFromMessageIds: [] as Array<string | null>,
+      retryRequests: [] as Array<Record<string, unknown>>,
       steerCalls: [] as Array<{ conversationId: string; message: string }>,
       titleCalls: [] as string[],
       retryDurableReadbacks: 0,
@@ -224,7 +225,7 @@ test.beforeEach(async ({ page }) => {
         content: 'Continue this task after a durable pause',
         toolCallId: null,
         toolCalls: [],
-        artifacts: null,
+        artifacts: {kind:'chatSendContext', executionMode:{kind:'executionMode',version:1,mode:'plan'}},
         tokenCount: 0,
         createdAt: nowIso,
         sortOrder: 0,
@@ -490,6 +491,7 @@ test.beforeEach(async ({ page }) => {
               : args
           ) as Record<string, unknown>;
           if (request.resumeCheckpointId) diagnostics.resumeRequests.push(clone(request));
+          if (request.retryFromMessageId) diagnostics.retryRequests.push(clone(request));
           const conversationId = String(request.conversationId ?? '');
           const message = String(request.message ?? '');
           diagnostics.chatMessages.push(message);
@@ -925,6 +927,147 @@ test('generates the initial empty chat title once and keeps it stable on later t
   await expect(page.getByText('Focused edge case analysis', { exact: true })).toBeVisible();
 });
 
+test('Computer Use types and steers an ordinary chat without starting voice or consuming its draft', async ({ page }, info) => {
+  await page.addInitScript(() => localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({pet:true})));
+  await page.goto('/chat/conv-steering');
+  const draft = page.getByRole('textbox', {name:'Type a message...',exact:true});
+  await draft.fill('Keep this private draft');
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel = page.getByTestId('computer-use-panel');
+  const input = panel.getByRole('textbox');
+  await expect(input).toBeFocused();
+  await expect(panel.getByLabel('Miso')).toHaveAttribute('data-animation','idle');
+  await panel.screenshot({path:info.outputPath('pet-idle.png')});
+  await input.fill('Show me where to open the calendar');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).__STEERING_E2E__.chatMessages)).toEqual(['Show me where to open the calendar']);
+  await expect(input).toHaveValue('');
+  await input.fill('Highlight it without clicking');
+  await panel.getByRole('button', {name:'Send',exact:true}).click();
+  await expect(panel.getByTestId('computer-use-reply')).toContainText('Adjusted answer after steering.');
+  await expect.poll(() => page.evaluate(() => (window as any).__STEERING_E2E__.steerCalls)).toEqual([
+    {conversationId:'conv-steering',message:'Highlight it without clicking'},
+  ]);
+  await expect(draft).toHaveText('Keep this private draft');
+  await input.fill('Keep this next request');
+  await expect(panel).toBeInViewport({ratio: 1});
+  expect((await panel.boundingBox())?.y).toBeLessThan(100);
+  await page.screenshot({path:info.outputPath('computer-use-panel.png')});
+  await page.getByTestId('open-computer-use-panel').click();
+  await expect(panel).toHaveAttribute('data-collapsed','true');
+  await panel.screenshot({path:info.outputPath('pet-collapsed.png')});
+  await page.getByTestId('open-computer-use-panel').click();
+  await expect(input).toHaveValue('Keep this next request');
+  await panel.getByRole('button', {name:'Clear the reply and visual guides'}).click();
+  await expect(panel.getByTestId('computer-use-reply')).toHaveCount(0);
+  await page.setViewportSize({width:360,height:680});
+  await panel.getByRole('button',{name:'More options'}).click();
+  await expect(panel.getByRole('button',{name:'Settings'})).toBeInViewport();
+  expect(await panel.evaluate(node=>node.scrollWidth <= node.clientWidth)).toBe(true);
+  await panel.screenshot({path:info.outputPath('pet-narrow.png')});
+  await expect(page.getByTestId('chat-duplex-control').locator('dialog')).toHaveCount(0);
+});
+
+test('panel reviews one screenshot, asks for OCR and sends only its own attachment', async ({page}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable:true, value: async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 360; canvas.height = 144;
+      const context = canvas.getContext('2d')!;
+      context.font = '22px sans-serif';
+      context.fillText('Temporary notebook', 12, 60);
+      const stream = canvas.captureStream(10);
+      (window as any).__shotTrack = stream.getVideoTracks()[0];
+      return stream;
+    }});
+  });
+  await page.goto('/chat/conv-steering');
+  const draft = page.getByRole('textbox', {name:'Type a message...',exact:true});
+  await draft.fill('Private draft');
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    host.invoke = (cmd:string, args:any, options:any) => {
+      if (cmd === 'get_capability_registry_projection_cmd') return Promise.resolve({capabilities:[{capabilityId:'vision',options:{mode:'ask'}}]});
+      if (cmd === 'agent_chat_cmd') (window as any).__shotRequest = args.request;
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel = page.getByTestId('computer-use-panel');
+  await panel.getByRole('button', {name:'Screen and voice'}).click();
+  await page.getByRole('button', {name:'Window / system picker…'}).click();
+  const preview = page.getByTestId('computer-use-preview');
+  await expect(preview.locator('img')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__shotTrack.readyState)).toBe('ended');
+  const attach = preview.getByRole('button',{name:'Attach image'});
+  await expect(attach).toBeDisabled();
+  await preview.getByLabel('Image processing for this turn').click();
+  await page.getByText('OCR only',{exact:true}).last().click();
+  await attach.click();
+  await expect(panel.getByRole('button', {name:'Remove attachment'})).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__shotRequest)).toBeUndefined();
+  await panel.getByRole('textbox').fill('Read the notebook');
+  await panel.getByRole('textbox').press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).__shotRequest?.visionTurnOverride)).toBe('ocr_only');
+  expect(await page.evaluate(() => (window as any).__shotRequest.attachments.map((a:any) => [a.mediaType,a.base64Data.length>0]))).toEqual([['image/jpeg',true]]);
+  await expect(panel.getByRole('button', {name:'Remove attachment'})).toHaveCount(0);
+  await expect(draft).toHaveText('Private draft');
+});
+
+test('Stop during the first panel request cancels creation or its exact launch and preserves both drafts', async ({page}) => {
+  await page.goto('/chat');
+  const input = page.getByTestId('chat-input-textarea');
+  await input.fill('Keep my main text');
+  await page.evaluate(() => {
+    const w = window as any;
+    const host = w.__TAURI_INTERNALS__;
+    const original = host.invoke;
+    const db = w.__firstLaunch = {created:0,deleted:[],key:'',requests:0};
+    host.invoke = async (cmd:string, args:any, options:any) => {
+      if (cmd === 'create_conversation_cmd') {
+        db.created++;
+        if (db.created === 1) await new Promise<void>(resolve => {db.release = resolve;});
+        return {...(await original('list_conversations_cmd',{}))[0],id:'fresh-'+db.created};
+      }
+      if (cmd === 'delete_conversation_cmd') { db.deleted.push(args.id); return null; }
+      if (cmd === 'agent_chat_cmd') {
+        db.requests++;
+        db.key = args.request.idempotencyKey;
+        if ('signal' in args.request || 'onConversationAllocated' in args.request) throw Error('local state crossed IPC');
+        await new Promise<void>(resolve => {db.release = resolve;});
+        return {sessionId:'fresh-2',turnId:'turn-2',runId:'run-2',state:'starting'};
+      }
+      if (cmd === 'get_conversation_cmd' && args.id === 'fresh-2') return [{...(await original('list_conversations_cmd',{}))[0],id:'fresh-2'},[]];
+      return original(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel = page.getByTestId('computer-use-panel');
+  const field = panel.getByRole('textbox');
+  await field.fill('Read this surface');
+  const stop = panel.getByRole('button',{name:'Stop the current chat or call'});
+  const release = () => page.evaluate(() => (window as any).__firstLaunch.release());
+  await field.press('Enter');
+  await expect.poll(()=>page.evaluate(() => (window as any).__firstLaunch.created)).toBe(1);
+  await stop.click();
+  await release();
+  await expect.poll(()=>page.evaluate(() => (window as any).__firstLaunch.deleted)).toEqual(['fresh-1']);
+  await expect(field).toHaveValue('Read this surface');
+  await field.press('Enter');
+  await expect.poll(()=>page.evaluate(() => (window as any).__firstLaunch.key)).toBeTruthy();
+  await stop.click();
+  const key = await page.evaluate(() => (window as any).__firstLaunch.key);
+  await expect.poll(()=>page.evaluate(() => (window as any).__STEERING_E2E__.stops)).toEqual([
+    {conversationId:'fresh-2',target:{idempotencyKey:key}},
+  ]);
+  await release();
+  await expect(page).toHaveURL(/\/chat\/fresh-2$/);
+  await expect(field).toHaveValue('Read this surface');
+  await expect(input).toHaveText('Keep my main text');
+  expect(await page.evaluate(() => (window as any).__firstLaunch.requests)).toBe(1);
+});
+
 test('retry of a paused answer uses the original prompt without resuming the checkpoint', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('e2e-paused-hydration', '1'));
   await page.goto('/chat/conv-steering');
@@ -935,6 +1078,7 @@ test('retry of a paused answer uses the original prompt without resuming the che
     resumeRequests: [],
     chatMessages: ['Continue this task after a durable pause'],
     retryFromMessageIds: ['m-paused-user'],
+    retryRequests: [{ executionMode: 'plan', retryExpectedTail: { userMessageId:'m-paused-user' } }],
   });
   await expect(page.getByText('Partial durable answer before pause')).toHaveCount(0);
   await expect(page.getByTestId('chat-stop')).toBeEnabled();

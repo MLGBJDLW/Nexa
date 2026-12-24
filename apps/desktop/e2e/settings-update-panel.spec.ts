@@ -342,12 +342,17 @@ test('Computer Use is opt-in, preserves approvals and links to the real tools on
   }).toBe(true);
   await expect(links.getByRole('link', {name:'Browser Workspace'})).toHaveAttribute('href', '/chat');
   await expect(links.getByRole('link', {name:'Live observation'})).toHaveAttribute('href', '/live');
+  await expect(links.getByRole('link', {name:'Desktop Pets'})).toHaveAttribute('href','/settings?tab=appearance&surface=companion');
+  await expect(links.getByRole('link', {name:'Speech to Text'})).toHaveAttribute('href','/settings?tab=providers&surface=speech-to-text');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({path:info.outputPath('computer-use-settings-narrow.png')});
   await modes.getByText('Standard', {exact:true}).click();
   await expect(modes.getByRole('radio', {name:'Standard'})).toBeChecked();
   await page.getByRole('link', {name:/Tool Approval/}).click();
   await expect(page.getByTestId('permissions-preferences-trigger')).toHaveAttribute('aria-expanded', 'true');
+  await page.goBack();
+  await links.getByRole('link', {name:'Speech to Text'}).click();
+  await expect(page.getByTestId('speech-to-text-settings-panel')).toBeInViewport();
 });
 
 test("desktop pet settings are visible and persist locally", async ({ page }) => {

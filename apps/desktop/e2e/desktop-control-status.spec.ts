@@ -9,9 +9,11 @@ test('desktop computer-use status identifies active control and stops only its o
     let seq = 1;
     const active = [{ conversationId: 'desktop-task', runId: 'desktop-run', callId: 'control', toolName: 'computer_control', path: ['highlight', 'click', 'keyboard'] }];
     const stopped: string[] = [];
+    const commands: unknown[] = [];
     const appearances: Record<string, unknown>[] = [];
     let registry: Record<string, unknown> = { version: 2, revision: 1, initialized: true, activeThemeId: 'dark', plugins: [] };
-    Object.assign(window, { __desktopStops: stopped, __desktopAppearances: appearances, __desktopTheme(accent: string, revisionOnly = false) {
+    Object.assign(window, { __desktopStops: stopped, __desktopAppearances: appearances, __panelCommands: commands,
+    __desktopTheme(accent: string, revisionOnly = false) {
       registry = { version: 2, revision: Number(registry.revision) + 1, initialized: true, activeThemeId: 'control-theme', plugins: [{
         manifestVersion: 2, kind: 'theme-resource', id: 'control-theme', name: 'Control theme',
         theme: { baseTheme: 'dark', mode: 'dark', colors: { accent }, effects: {}, typography: {}, motion: {}, brand: {}, content: {}, components: {}, background: { kind: 'none' } },
@@ -31,6 +33,11 @@ test('desktop computer-use status identifies active control and stops only its o
         if (command === 'plugin:event|listen') { const id = seq++; listeners.set(id, { event: String(args.event), handler: Number(args.handler) }); return id; }
         if (command === 'plugin:event|unlisten') { listeners.delete(Number(args.eventId)); return null; }
         if (command === 'desktop_control_status_cmd') return active;
+        if (command === 'read_computer_use_panel_cmd') {
+          (window as any).__panelView = (args.updates as any).onmessage;
+          return null;
+        }
+        if (command === 'computer_use_panel_action_cmd') { commands.push(args); return null; }
         if (command === 'get_appearance_registry_cmd' || command === 'hydrate_appearance_registry_cmd') return registry;
         if (command === 'set_desktop_control_appearance_cmd') { appearances.push(args); return null; }
         if (command === 'stop_desktop_control_cmd') {
@@ -78,8 +85,33 @@ test('desktop computer-use status identifies active control and stops only its o
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(() => page.evaluate(() => (window as unknown as { __desktopAppearances: { reducedMotion: boolean }[] }).__desktopAppearances.at(-1)?.reducedMotion)).toBe(true);
   await expect.poll(() => page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
+  await page.setViewportSize({width:496,height:320});
+  await page.evaluate(() => {
+    const show = (window as any).__panelView;
+    show({owner:'another-chat', revision:4, collapsed:false, data:{
+      epoch:'actor', busy:true, canSend:true, runId:'chat-run', fast:true, muted:true, voiceId:'live-id',
+      reply:'**Current** task', model:'Local', notice:'', sharing:true, frames:3,
+    }});
+    show({owner:'another-chat', revision:3, collapsed:true, data:{reply:'stale'}});
+  });
+  const panel = page.getByTestId('computer-use-panel');
+  await expect(panel.getByTestId('computer-use-path').locator('svg')).toHaveCount(3);
+  await expect(panel.locator('strong').getByText('stale')).toHaveCount(0);
+  await expect(panel.getByTestId('computer-use-reply')).toHaveText('Current task');
+  await panel.getByRole('button', {name:'Unmute microphone'}).click();
+  await panel.getByRole('button', {name:'End voice chat'}).click();
+  await panel.getByRole('button', {name:'Stop the current chat or call'}).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__panelCommands)).toEqual([
+    {owner:'another-chat',action:{kind:'setMute',voiceId:'live-id',muted:false,epoch:'actor'}},
+    {owner:'another-chat',action:{kind:'endVoice',voiceId:'live-id',epoch:'actor'}},
+    {owner:'another-chat',action:{kind:'stop',voiceId:'live-id',runId:'chat-run',epoch:'actor'}},
+  ]);
+  expect(await page.evaluate(() => (window as any).__desktopStops)).toEqual([]);
+  await panel.screenshot({path:testInfo.outputPath('active-and-call.png')});
   await page.getByRole('button', { name: 'Stop Computer Use', exact: true }).click();
   expect(await page.evaluate(() => (window as unknown as { __desktopStops: string[] }).__desktopStops)).toEqual(['desktop-task:desktop-run']);
+  await expect(panel.getByRole('button',{name:'Stop the current chat or call'})).toBeVisible();
+  await page.evaluate(() => (window as any).__panelView(null));
   await expect(page.getByTestId('computer-use-status')).toHaveCount(0);
   for (const tool of ['computer_observe', 'browser']) {
     await page.evaluate(toolName => (window as unknown as { __desktopTools(toolName: string): void }).__desktopTools(toolName), tool);

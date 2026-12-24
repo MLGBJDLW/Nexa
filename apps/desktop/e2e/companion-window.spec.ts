@@ -60,6 +60,7 @@ test.beforeEach(async ({ page }) => {
           return listenerSeq++;
         case 'plugin:event|unlisten': return null;
         case 'get_companion_settings_cmd': return loadPetSettings();
+        case 'open_computer_use_panel_cmd': (window as any).__panelOpened = true; return null;
         case 'scan_companion_packs_cmd':
           if (!packVersion) return { packs: [], errors: [] };
           return {
@@ -268,6 +269,10 @@ test('companion route is independent, task-aware, and privacy-safe', async ({ pa
   await page.getByRole('menuitem', { name: 'Next pet' }).click();
   await expect(page.locator('.companion-sprite')).toHaveAttribute('aria-label', 'Miso');
   expect(await page.evaluate(() => (window as any).__companionAssetReads())).toBe(1);
+  await page.getByRole('button', {name:'Pet actions'}).click();
+  await page.getByRole('button', {name:'Open Computer Use'}).click();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__panelOpened)).toBe(true);
 });
 
 test('does not announce renderer readiness when the first asset cannot decode', async ({ page }) => {
