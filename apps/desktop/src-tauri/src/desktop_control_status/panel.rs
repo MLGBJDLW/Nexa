@@ -9,8 +9,8 @@ use std::sync::{
     Mutex,
 };
 use tauri::{
-    ipc::Channel, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalRect, PhysicalSize,
-    Webview, WebviewWindow,
+    ipc::Channel, AppHandle, Emitter, EventTarget, Manager, PhysicalPosition, PhysicalRect,
+    PhysicalSize, Webview, WebviewWindow,
 };
 
 pub(super) const EVENT: &str = "desktop-control:panel";
@@ -23,19 +23,40 @@ pub struct PanelView {
     collapsed: bool,
     // Plain display data only. The main view supplies no HTML or raw media.
     data: Value,
+    // The status renderer measures its own content, including menus and local
+    // error messages. A streamed chat update cannot reset the measured size.
+    #[serde(skip)]
+    height: Option<u16>,
 }
 
 impl PanelView {
     pub(super) fn size(&self) -> (f64, f64) {
         if self.collapsed {
-            (360., 76.)
-        } else if self.data["reply"].as_str().is_some_and(|s| !s.is_empty())
-            || self.data["notice"].as_str().is_some_and(|s| !s.is_empty())
-        {
-            (480., 292.)
+            (284., self.height.unwrap_or(68).into())
         } else {
-            (480., 174.)
+            (496., self.height.unwrap_or(76).into())
         }
+    }
+
+    fn measure(&mut self, height: f64) -> Result<bool, String> {
+        if !height.is_finite() || height <= 0. {
+            return Err("Invalid Computer Use height.".into());
+        }
+        let old = self.size();
+        self.height = Some(height.ceil().clamp(48., 430.) as u16);
+        Ok(old != self.size())
+    }
+
+    fn update(&mut self, mut next: PanelView) -> Option<bool> {
+        if self.owner != next.owner || next.revision <= self.revision {
+            return None;
+        }
+        let changed = self.collapsed != next.collapsed;
+        if !changed {
+            next.height = self.height;
+        }
+        *self = next;
+        Some(changed)
     }
 }
 
@@ -49,6 +70,7 @@ pub(super) struct PanelState {
     active: Mutex<Option<Binding>>,
     focus: AtomicBool,
     interactive: AtomicBool,
+    resizing: AtomicBool,
 }
 
 impl PanelState {
@@ -60,10 +82,33 @@ impl PanelState {
             .map(|binding| binding.view.clone())
     }
 
+    fn detach(&self) -> Option<Binding> {
+        let mut active = self.active.lock().ok()?;
+        self.focus.store(false, Ordering::Release);
+        active.take()
+    }
+
+    pub(super) fn forget_main_view(&self) -> bool {
+        self.detach().is_some()
+    }
+
     pub(super) fn unavailable(&self) {
-        let binding = self.active.lock().ok().and_then(|mut active| active.take());
-        if let Some(binding) = binding {
+        self.interactive.store(false, Ordering::Release);
+        if let Some(binding) = self.detach() {
             let _ = binding.actions.send(json!({"kind":"inline"}));
+        }
+    }
+
+    pub(super) fn request_close(&self) {
+        // Alt+F4 is a request to the owner. The main chat may still have
+        // capture or a launch pending and needs a chance to stop it.
+        let channel = self
+            .active
+            .lock()
+            .ok()
+            .and_then(|active| active.as_ref().map(|binding| binding.actions.clone()));
+        if let Some(channel) = channel {
+            let _ = channel.send(json!({"kind":"nativeClose"}));
         }
     }
 
@@ -83,13 +128,40 @@ impl PanelState {
     }
 }
 
+/// Only the built-in companion renderer can raise the interactive panel.
+/// Never broadcast to browser children or toggle an already open editor.
+#[tauri::command]
+pub fn open_computer_use_panel_cmd(webview: Webview) -> Result<(), String> {
+    let label = crate::companion_window::COMPANION_WINDOW_LABEL;
+    if webview.label() != label || webview.window().label() != label {
+        return Err("Only the desktop companion can open this panel.".into());
+    }
+    let app = webview.app_handle();
+    let main = app
+        .get_webview("main")
+        .ok_or("The main chat is unavailable.")?;
+    if main.window().label() != "main" {
+        return Err("The main chat is unavailable.".into());
+    }
+    app.emit_to(EventTarget::webview("main"), "computer-use:open", ())
+        .map_err(|err| err.to_string())
+}
+
 pub(super) fn fit_to_screen(
     area: &PhysicalRect<i32, u32>,
     previous: PhysicalPosition<i32>,
     old: PhysicalSize<u32>,
     next: PhysicalSize<u32>,
 ) -> PhysicalPosition<i32> {
-    let x = i64::from(previous.x) + (i64::from(old.width) - i64::from(next.width)) / 2;
+    let left = i64::from(area.position.x);
+    let right = left + i64::from(area.size.width);
+    let x = if i64::from(previous.x) == left {
+        left
+    } else if i64::from(previous.x) + i64::from(old.width) == right {
+        right - i64::from(next.width)
+    } else {
+        i64::from(previous.x) + (i64::from(old.width) - i64::from(next.width)) / 2
+    };
     let fit = |p: i64, origin: i32, width: u32, needed: u32| {
         let start = i64::from(origin);
         p.clamp(start, start + i64::from(width.saturating_sub(needed))) as i32
@@ -125,43 +197,95 @@ pub fn sync_computer_use_panel_cmd(
     let state = app.state::<DesktopControlStatusState>();
     let mut active = state.panel.active.lock().map_err(|_| "Panel unavailable")?;
     let mut placement_changed = true;
+    let mut retired = None;
     if let Some(view) = view {
         if view.owner != owner || !view.data.is_object() {
             return Err("Invalid Computer Use display.".into());
         }
         if let Some(actions) = actions {
             state.panel.focus.store(!view.collapsed, Ordering::Release);
-            *active = Some(Binding {
+            retired = active.replace(Binding {
                 view,
                 actions: actions.channel_on(webview),
             });
         } else if let Some(binding) = active.as_mut().filter(|b| b.view.owner == owner) {
-            if view.revision <= binding.view.revision {
+            let Some(changed) = binding.view.update(view) else {
                 return Ok(true);
+            };
+            placement_changed = changed;
+            if changed {
+                state
+                    .panel
+                    .focus
+                    .store(!binding.view.collapsed, Ordering::Release);
             }
-            placement_changed = binding.view.size() != view.size();
-            if binding.view.collapsed && !view.collapsed {
-                state.panel.focus.store(true, Ordering::Release);
-            }
-            binding.view = view;
         } else {
             return Ok(false);
         }
     } else if active.as_ref().is_some_and(|b| b.view.owner == owner) {
-        *active = None;
+        retired = active.take();
         state.panel.focus.store(false, Ordering::Release);
     } else {
         return Ok(false);
     }
     drop(active);
+    // Dropping a JavaScript channel sends its final callback to the webview.
+    // Never hold the active binding lock across that call.
+    drop(retired);
     if placement_changed {
         publish_status(&app);
     } else {
         // Streaming text never moves the window or takes keyboard focus.
-        app.emit_to(WINDOW_LABEL, EVENT, state.panel.snapshot())
-            .map_err(|e| e.to_string())?;
+        app.emit_to(
+            EventTarget::webview(WINDOW_LABEL),
+            EVENT,
+            state.panel.snapshot(),
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(true)
+}
+
+#[tauri::command]
+pub fn fit_computer_use_panel_cmd(
+    webview: Webview,
+    owner: String,
+    height: f64,
+    collapsed: Option<bool>,
+) -> Result<(), String> {
+    if webview.label() != WINDOW_LABEL || webview.window().label() != WINDOW_LABEL {
+        return Err("Unknown panel".into());
+    }
+    let app = webview.app_handle();
+    let state = app.state::<DesktopControlStatusState>();
+    let mut active = state.panel.active.lock().map_err(|_| "Panel unavailable")?;
+    let Some(binding) = active.as_mut().filter(|binding| {
+        binding.view.owner == owner && collapsed.is_none_or(|mode| mode == binding.view.collapsed)
+    }) else {
+        // A resize from the old renderer can arrive after switching chats.
+        return Ok(());
+    };
+    let changed = binding.view.measure(height)?;
+    drop(active);
+    if !changed || state.panel.resizing.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    let ui = app.clone();
+    app.run_on_main_thread(move || {
+        let state = ui.state::<DesktopControlStatusState>();
+        state.panel.resizing.store(false, Ordering::Release);
+        if let (Some(window), Some(view)) =
+            (ui.get_webview_window(WINDOW_LABEL), state.panel.snapshot())
+        {
+            if window.is_visible().unwrap_or(false) {
+                super::place_status(&window, None, true, Some(&view));
+            }
+        }
+    })
+    .map_err(|error| {
+        state.panel.resizing.store(false, Ordering::Release);
+        error.to_string()
+    })
 }
 
 #[tauri::command]
@@ -201,9 +325,11 @@ pub fn computer_use_panel_action_cmd(
             crate::show_main_window(&app);
             channel.send(action).map_err(|e| e.to_string())
         }
-        Some("submit" | "stop" | "voice" | "mute" | "collapse" | "expand" | "close" | "clear") => {
-            channel.send(action).map_err(|e| e.to_string())
-        }
+        Some(
+            "submit" | "stop" | "startVoice" | "endVoice" | "setMute" | "startDictation"
+            | "finishDictation" | "cancelDictation" | "collapse" | "expand" | "close" | "clear"
+            | "detach",
+        ) => channel.send(action).map_err(|e| e.to_string()),
         _ => Err("Unsupported Computer Use control".into()),
     }
 }
@@ -238,6 +364,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_current_panel_content_can_change_a_measured_layout() {
+        let view = |owner: &str, revision: u64, collapsed: bool| {
+            serde_json::from_value::<PanelView>(json!({
+                "owner":owner, "revision":revision,"collapsed":collapsed,
+                "height":9999,"data":{"reply":"text"}
+            }))
+            .unwrap()
+        };
+        let mut panel = view("a", 1, false);
+        assert_eq!(panel.size(), (496., 76.));
+        assert!(panel.measure(193.4).unwrap());
+        assert!(!panel.measure(193.8).unwrap());
+        assert_eq!(panel.update(view("a", 2, false)), Some(false));
+        assert_eq!(panel.update(view("a", 1, true)), None);
+        assert_eq!(panel.update(view("b", 3, true)), None);
+        assert_eq!(panel.size(), (496., 194.));
+        assert_eq!(panel.update(view("a", 3, true)), Some(true));
+        assert_eq!(panel.size(), (284., 68.));
+        assert!(panel.measure(9999.).unwrap());
+        assert_eq!(panel.size(), (284., 430.));
+        assert!(panel.measure(f64::NAN).is_err());
+        assert!(panel.measure(0.).is_err());
+        assert!(serde_json::to_value(&panel)
+            .unwrap()
+            .get("height")
+            .is_none());
+    }
+
+    #[test]
     fn expanding_a_docked_panel_respects_negative_monitor_origins() {
         let area = PhysicalRect {
             position: PhysicalPosition::new(-1440, 24),
@@ -252,6 +407,10 @@ mod tests {
         assert_eq!(
             fit_to_screen(&area, PhysicalPosition::new(-1440, 38), old, next),
             PhysicalPosition::new(-1440, 38)
+        );
+        assert_eq!(
+            fit_to_screen(&area, PhysicalPosition::new(-480, 38), next, old),
+            PhysicalPosition::new(-360, 38)
         );
     }
 }

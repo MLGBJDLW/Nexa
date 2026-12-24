@@ -8,8 +8,9 @@ use std::sync::{
 use nexa_core::agent_run::{AgentRunEvent, AgentRunEventKind, AgentRunPhase};
 use serde::Serialize;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalRect, PhysicalSize, WebviewUrl,
-    WebviewWindowBuilder,
+    webview::{PageLoadEvent, PageLoadPayload},
+    AppHandle, Emitter, EventTarget, Manager, PhysicalPosition, PhysicalRect, PhysicalSize,
+    Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 const WINDOW_LABEL: &str = "desktop-control-status";
@@ -303,9 +304,10 @@ fn top_center(
         area.position
             .x
             .saturating_add((area.size.width.saturating_sub(size.width) / 2) as i32),
-        area.position
-            .y
-            .saturating_add((12.0 * scale).round() as i32),
+        area.position.y.saturating_add(
+            ((12.0 * scale).round() as u32).min(area.size.height.saturating_sub(size.height))
+                as i32,
+        ),
     )
 }
 
@@ -335,7 +337,10 @@ fn place_status(
     let current = visible
         .then(|| window.current_monitor().ok().flatten())
         .flatten();
-    let monitor = target_center(window_id)
+    // Respect a parked interactive editor, including its monitor, while the
+    // passive emergency Stop can follow the active desktop target.
+    let follow = panel.is_none() || current.is_none();
+    let monitor = target_center(window_id.filter(|_| follow))
         .and_then(|(x, y)| window.monitor_from_point(x, y).ok().flatten())
         .or_else(|| current.clone())
         .or_else(|| window.primary_monitor().ok().flatten());
@@ -346,46 +351,79 @@ fn place_status(
             ((width * monitor.scale_factor()).round() as u32).min(area.size.width),
             ((height * monitor.scale_factor()).round() as u32).min(area.size.height),
         );
-        // A phase change must not snap the panel back over the next click.
-        if current
-            .as_ref()
-            .is_some_and(|here| here.position() == monitor.position())
-            && window.outer_size().ok() == Some(size)
-            && window.outer_position().ok().is_some_and(|position| {
-                let area = monitor.work_area();
-                position.x >= area.position.x
-                    && position.y >= area.position.y
-                    && i64::from(position.x) + i64::from(size.width)
-                        <= i64::from(area.position.x) + i64::from(area.size.width)
-                    && i64::from(position.y) + i64::from(size.height)
-                        <= i64::from(area.position.y) + i64::from(area.size.height)
+        // A phase change must never move a parked panel over the next click.
+        let old_size = window.outer_size().ok();
+        let old_position = window.outer_position().ok();
+        let position = old_position
+            .zip(old_size)
+            .filter(|(_, old)| {
+                (panel.is_some() || *old == size)
+                    && current
+                        .as_ref()
+                        .is_some_and(|here| here.position() == monitor.position())
             })
-        {
-            return;
+            .map(|(p, old)| panel::fit_to_screen(area, p, old, size))
+            .unwrap_or_else(|| top_center(area, size, monitor.scale_factor()));
+        if old_size != Some(size) {
+            let _ = window.set_size(size);
         }
-        // Expanding a parked panel should keep it on the user's chosen side.
-        let previous = panel.is_some()
-            && current
-                .as_ref()
-                .is_some_and(|here| here.position() == monitor.position());
-        let position = if previous {
-            window
-                .outer_position()
-                .ok()
-                .zip(window.outer_size().ok())
-                .map(|(p, old)| panel::fit_to_screen(area, p, old, size))
-        } else {
-            None
-        };
-        let _ = window.set_size(size);
-        let _ = window.set_position(
-            position.unwrap_or_else(|| top_center(area, size, monitor.scale_factor())),
-        );
+        if old_position != Some(position) {
+            let _ = window.set_position(position);
+        }
     }
 }
 
 pub fn initialize(app: &AppHandle) {
     app.manage(DesktopControlStatusState::default());
+}
+
+/// A reload destroys the renderer that owned the return channel. Retire its
+/// reply and draft before dispatching events into the replacement renderer.
+pub fn on_page_load(webview: &Webview, payload: &PageLoadPayload<'_>) {
+    if webview.label() == "main"
+        && webview.window().label() == "main"
+        && matches!(payload.event(), PageLoadEvent::Started)
+        && webview
+            .try_state::<DesktopControlStatusState>()
+            .is_some_and(|state| state.panel.forget_main_view())
+    {
+        publish_status(webview.app_handle());
+    }
+}
+
+pub fn on_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
+    if !matches!(label, WINDOW_LABEL | "main")
+        || !matches!(
+            event,
+            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+        )
+    {
+        return;
+    }
+    let Some(state) = app.try_state::<DesktopControlStatusState>() else {
+        return;
+    };
+    match (label, event) {
+        (WINDOW_LABEL, WindowEvent::CloseRequested { api, .. }) => {
+            // The shared surface must keep the native emergency stop available.
+            api.prevent_close();
+            state.panel.request_close();
+        }
+        ("main", WindowEvent::Destroyed) => {
+            state.panel.forget_main_view();
+        }
+        (WINDOW_LABEL, WindowEvent::Destroyed) => {
+            #[cfg(target_os = "windows")]
+            nexa_core::tools::computer_use_tool::register_desktop_status_window(0);
+            state.panel.unavailable();
+            // The run-event hook is called after Tauri has removed the old
+            // window. Only a still-active native session needs a replacement.
+            if app.get_webview("main").is_some() && !snapshot(app).is_empty() {
+                publish_status(app);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn build_status_window(app: &AppHandle) -> bool {
@@ -516,8 +554,8 @@ fn publish_status(app: &AppHandle) {
             }
             return;
         };
-        let _ = window.emit_to(WINDOW_LABEL, EVENT_NAME, &activities);
-        let _ = window.emit_to(WINDOW_LABEL, panel::EVENT, &panel);
+        let _ = window.emit_to(EventTarget::webview(WINDOW_LABEL), EVENT_NAME, &activities);
+        let _ = window.emit_to(EventTarget::webview(WINDOW_LABEL), panel::EVENT, &panel);
         state.panel.sync_focusability(&window, panel.as_ref());
         let visible = window.is_visible().unwrap_or(false);
         let epoch = state.visibility_epoch.fetch_add(1, Ordering::Relaxed) + 1;

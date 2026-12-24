@@ -875,6 +875,7 @@ fn main() {
         .invoke_system(command_dispatch::main_frame_invoke_script())
         .manage(chat_ui_preview::ChatUiPreviewState::default())
         .on_window_event(chat_ui_preview::on_window_event)
+        .on_page_load(desktop_control_status::on_page_load)
         .register_uri_scheme_protocol("nexa-ui", |context, request| {
             chat_ui_preview::respond(context.app_handle(), request)
         })
@@ -1405,8 +1406,10 @@ fn main() {
             remote_screen::remote_phone_screen_open_cmd,
             remote_screen::remote_phone_screen_stop_cmd,
             desktop_control_status::desktop_control_status_cmd,
+            desktop_control_status::panel::open_computer_use_panel_cmd,
             desktop_control_status::panel::sync_computer_use_panel_cmd,
             desktop_control_status::panel::read_computer_use_panel_cmd,
+            desktop_control_status::panel::fit_computer_use_panel_cmd,
             desktop_control_status::panel::computer_use_panel_action_cmd,
             desktop_control_status::panel::dismiss_computer_use_guides_cmd,
             desktop_control_status::set_desktop_control_appearance_cmd,
@@ -1573,6 +1576,9 @@ fn main() {
                     }
                 }
             });
+        }
+        tauri::RunEvent::WindowEvent { label, event, .. } => {
+            desktop_control_status::on_window_event(app_handle, &label, &event)
         }
         tauri::RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<commands::AppState>() {
