@@ -98,14 +98,37 @@ impl Drop for TurnLedger {
 }
 
 impl VoiceDirect {
-    pub(super) fn new(app: &AppHandle, mode: AgentExecutionMode) -> Result<Self, String> {
+    pub(super) fn new(
+        app: &AppHandle,
+        mode: AgentExecutionMode,
+        visual: bool,
+    ) -> Result<Self, String> {
         let assembler = PackageRuntimeAssembler::database_builtin(&app.state::<AppState>().db)
             .map_err(|e| e.to_string())?;
         let mut tools = assembler.builtin_tool_registry();
         tools.register(Box::new(TerminalAgentTool::new(
             app.state::<TerminalState>().inner().clone(),
         )));
-        let names = DIRECT.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let mut names = DIRECT.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        if visual && !mode.is_plan() {
+            // A visual call uses the user's existing tab and device leases.
+            // Never silently fall back to a private headless session.
+            tools = tools.without_names(&["browser_session"]);
+            if let Some(browser) = app.try_state::<crate::browser::BrowserState>() {
+                tools.register(Box::new(
+                    crate::browser::agent_tool::NativeBrowserSessionTool::new(
+                        browser.inner().clone(),
+                    ),
+                ));
+                names.push("browser_session".into());
+            }
+            tools.register(Box::new(
+                nexa_core::tools::phone_control_tool::PhoneControlTool(Arc::new(
+                    crate::phone_control::PairedPhoneHost(app.clone()),
+                )),
+            ));
+            names.push("phone_control".into());
+        }
         let tools = assembler
             .assemble_available_tool_registry(tools.filtered_for_execution(&names))
             .tools;
@@ -125,7 +148,7 @@ impl VoiceDirect {
             .iter_mut()
             .find(|definition| definition.name == "computer_use")
         {
-            control.description.push_str(" Live tool results contain text. Use separately enabled screen sharing for live pixels.");
+            control.description.push_str(" Live tool results contain text. Screen sharing is separate and never supplies an input token. Follow only the caller. Use one action at a time and inspect its returned observation.");
         }
         definitions
     }

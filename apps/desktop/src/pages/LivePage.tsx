@@ -30,6 +30,7 @@ export function LivePage({inline = false, onClose}: {inline?: boolean; onClose?:
     className={inline ? 'fixed inset-0 m-auto h-fit max-h-[85dvh] w-[min(94vw,58rem)] overflow-auto rounded-xl border border-border bg-surface-0 shadow-xl' : 'contents'}>
     {inline && <button className="sticky top-2 z-10 float-right mr-2 grid size-9 place-items-center rounded-full bg-surface-2" aria-label={t('common.close')} onClick={onClose}><X size={18}/></button>}
     <OverlayProvider local><LiveWorkspace transport={desktopLiveTransport} background={!inline && location.pathname !== '/live'}
+    initialObservation={inline || location.state?.computerUse === true}
     onReturn={() => navigate('/live')} onSendToChat={initialMessage => {
       if (inline) {
         window.dispatchEvent(new CustomEvent('nexa:live-handoff', {detail: initialMessage}));

@@ -21,7 +21,7 @@ pub(super) const DIRECT_TOOL_INSTRUCTIONS: &str = concat!(
     "A background task receipt confirms it was accepted. Wait for its outcome before reporting completion."
 );
 const MAX_PROMPT_CHARS: usize = 4_000;
-pub(super) const MAX_RESULT_CHARS: usize = 8_000;
+pub(crate) const MAX_RESULT_CHARS: usize = 8_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LiveDelegation {

@@ -1,4 +1,4 @@
-import { captureVideoFrame } from './captureVideoFrame';
+import { captureVideoFrame, liveFrameSender } from './captureVideoFrame';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
 import { useVoiceRecorder } from '../voice/useVoiceRecorder';
@@ -71,6 +71,7 @@ export function useLiveSession(
   const eventSequence = useRef(0);
   const connected = useRef(true);
   const providerReady = useRef(true);
+  const frameEpoch = useRef(0);
   const captureTransition = useRef<Promise<void>>(Promise.resolve());
   const reconnectDeadline = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voice = useVoiceRecorder();
@@ -253,6 +254,7 @@ export function useLiveSession(
     if (!snapshot || snapshot.id !== active.current || liveEnded(snapshot.phase)) return;
     const ready = snapshot.phase === 'listening' || snapshot.phase === 'analyzing';
     if (providerReady.current === ready) return;
+    frameEpoch.current++;
     providerReady.current = ready;
     if (audioQueue.current) syncMicrophone();
   }, [snapshot?.id, snapshot?.phase, syncMicrophone]);
@@ -297,6 +299,7 @@ export function useLiveSession(
     finally { refreshing.current = false; }
   }, [transport, endedByHost, fail]);
   useEffect(() => transport.connection?.(state => {
+    if (connected.current !== (state === 'connected')) frameEpoch.current++;
     connected.current = state === 'connected'; setReconnecting(state === 'reconnecting');
     if (localId.current) return;
     if (state === 'closed') {
@@ -564,14 +567,16 @@ export function useLiveSession(
         sample = () => captureFrame(element);
       }
       if (sample) {
-        let sending = false;
-        timer.current = setInterval(() => {
-          if (!sample || sending || generation.current !== mine || !connected.current || !providerReady.current) return;
-          sending = true;
-          void sample().then(data => {
-            if (data && generation.current === mine) return transport.frame(opened.id, 'image/jpeg', data);
-          }).catch(err => { if (generation.current === mine) fail(err); }).finally(() => { sending = false; });
-        }, Math.max(1, request.intervalSeconds) * 1000);
+        const tick = liveFrameSender({
+          read: sample,
+          send: data => transport.frame(opened.id, 'image/jpeg', data),
+          epoch: () => generation.current === mine && active.current === opened.id
+            && connected.current && providerReady.current ? frameEpoch.current : null,
+          screen: !request.meeting && source !== 'camera',
+          onError: fail,
+        });
+        timer.current = setInterval(tick, Math.max(1, request.intervalSeconds) * 1000);
+        void tick();
       }
       if (generation.current !== mine) return;
       starting.current = false;

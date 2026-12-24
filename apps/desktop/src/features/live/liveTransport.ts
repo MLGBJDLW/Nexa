@@ -25,6 +25,8 @@ export interface LiveSnapshot {
 }
 export interface LiveRecord { snapshot: LiveSnapshot; summary: string | null }
 export interface LiveConnection {
+  /** The host executing tools owns the preference, including for a paired client. */
+  computerUseMode?: 'standard' | 'fast';
   id: string; name: string; model: string; isDefault: boolean; externalAgent?: boolean;
   nativeProtocols: LiveProtocol[];
   duplexModels?: Partial<Record<LiveProtocol, string[]>>;

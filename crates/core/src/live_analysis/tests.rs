@@ -1482,15 +1482,18 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
 async fn duplex_followup_tools_keep_the_original_spoken_request() {
     use tokio_tungstenite::tungstenite::Message;
 
-    struct ReadSelection;
+    struct ReadSelection(Arc<Notify>);
     #[async_trait]
     impl LiveToolBridge for ReadSelection {
         fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
-            vec![crate::llm::ToolDefinition {
-                name: "read_selection".into(),
-                description: "Read the current selection".into(),
-                parameters: json!({"type":"object","properties":{}}),
-            }]
+            ["read_selection", "computer_use"]
+                .into_iter()
+                .map(|name| crate::llm::ToolDefinition {
+                    name: name.into(),
+                    description: "Read the current selection".into(),
+                    parameters: json!({"type":"object","properties":{}}),
+                })
+                .collect()
         }
         async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
             unreachable!()
@@ -1504,6 +1507,10 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
         ) -> Result<String, String> {
             assert_eq!(args, json!({}));
             let (_, request) = speech.ok_or("Speech required")?;
+            if call == "pending-control" {
+                self.0.notify_one();
+                return std::future::pending().await;
+            }
             if call == "retryable" {
                 return Err("Selection is not ready".into());
             }
@@ -1521,6 +1528,7 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
             async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
         );
         let manager = LiveSessionManager::default();
+        let started_control = Arc::new(Notify::new());
         let opened = manager
             .start(
                 "desktop",
@@ -1534,7 +1542,7 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
                     socket: Box::new(client.unwrap()),
                 },
                 LiveOptions {
-                    tool_bridge: Some(Arc::new(ReadSelection)),
+                    tool_bridge: Some(Arc::new(ReadSelection(started_control.clone()))),
                     voice_conversation: true,
                     chat_tools: true,
                     ..Default::default()
@@ -1563,6 +1571,25 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
             peer.send(packet(ready)).await.unwrap();
             peer.send(packet(speech)).await.unwrap();
             for id in ["first", "retryable", "second", "after-interruption"] {
+                if id == "after-interruption" {
+                    let control = if gemini {
+                        json!({"toolCall":{"functionCalls":[{"id":"pending-control","name":"computer_use","args":{}}]}})
+                    } else {
+                        json!({"type":"response.done","response":{"id":"control","status":"completed","output":[
+                            {"type":"function_call","call_id":"pending-control","name":"computer_use","arguments":"{}"}
+                        ]}})
+                    };
+                    peer.send(packet(control)).await.unwrap();
+                    started_control.notified().await;
+                    let interrupt = if gemini {
+                        json!({"serverContent":{"interrupted":true}})
+                    } else {
+                        json!({"type":"input_audio_buffer.speech_started"})
+                    };
+                    peer.send(packet(interrupt)).await.unwrap();
+                    let interrupted = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                    assert!(interrupted.contains("pending-control") && interrupted.contains("Interrupted by the user"), "{interrupted}");
+                }
                 if gemini {
                     if id == "second" {
                         // A filler and a model-only turn can complete before the next tool call.
@@ -2959,6 +2986,34 @@ async fn meeting_switches_to_translation_without_replaying_finalized_turns_or_wa
     let stopped = manager.stop("owner", &opened.id).await.unwrap();
     assert_eq!(stopped.entries[0].text, "First decision");
     assert!(submit("three", "late", true).is_err());
+}
+
+#[tokio::test]
+async fn idle_capture_wakes_with_the_latest_frame_and_keeps_the_next_interval() {
+    let (tx, mut rx) = watch::channel(None);
+    let mut ticker = tokio::time::interval(Duration::from_secs(30));
+    ticker.tick().await;
+    for sequence in 1..=2 {
+        tx.send_replace(Some(Frame {
+            sequence,
+            mime_type: "image/png".into(),
+            data: png(sequence as u8),
+        }));
+    }
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        observation_tick(&mut ticker, &mut rx, true),
+    )
+    .await
+    .expect("a first capture must not wait 30 seconds");
+    assert_eq!(rx.borrow().as_ref().unwrap().sequence, 2);
+    tx.send_replace(None);
+    assert!(tokio::time::timeout(
+        Duration::from_millis(20),
+        observation_tick(&mut ticker, &mut rx, false),
+    )
+    .await
+    .is_err());
 }
 
 #[tokio::test]

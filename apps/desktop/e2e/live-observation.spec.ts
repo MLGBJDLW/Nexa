@@ -34,6 +34,7 @@ test.beforeEach(async ({ page, context }) => {
         case 'list_desktop_monitors_cmd':return [{ id:'test-monitor', width:1280, height:720, primary:true }];
         case 'capture_desktop_monitor_cmd':{
           if (args.monitorId !== 'test-monitor') throw new Error('Wrong monitor');
+          (window as any).__monitorReads = ((window as any).__monitorReads ?? 0) + 1;
           const canvas=document.createElement('canvas');canvas.width=(window as any).__monitorWidth ?? 32;canvas.height=32;
           const jpeg=canvas.toDataURL('image/jpeg').split(',')[1];
           Object.assign(window,{__capturedMonitor:jpeg});return jpeg;
@@ -147,8 +148,11 @@ test('saves a voice default in Settings without starting capture; one click star
   await expect(toolbar.getByRole('button', {name:'Start voice chat'})).toBeVisible();
   await expect(shelf).toHaveCount(0);
   await expect(page.getByLabel('Visual input')).toHaveCount(0);
-  await page.getByTestId('screen-capture-toggle').click();
-  await page.locator('[data-radix-popper-content-wrapper]').getByRole('button', {name:'Live observation',exact:true}).click();
+  await page.getByTestId('computer-use-toggle').click();
+  await page.getByRole('button', {name:'Screen and voice', exact:true}).click();
+  const capture = page.getByRole('dialog', {name:'Take screenshot'});
+  await expect(page.getByRole('dialog', {name:'Computer Use'})).toBeHidden();
+  await capture.getByRole('button', {name:'Live observation',exact:true}).click();
   await expect(page.getByTestId('live-workspace')).toBeVisible();
   await expect(page).toHaveURL(/\/chat$/);
   await page.getByRole('region', {name:'Live observation'}).getByRole('button', {name:'Close', exact:true}).click();
@@ -560,11 +564,19 @@ test('captures real browser PCM and frames only after ready, then stops and summ
 });
 
 test('sends the selected native monitor JPEG unchanged and previews the same capture', async ({ page }) => {
-  await page.addInitScript(() => Object.assign(window, { isTauri: true }));
+  await page.addInitScript(() => {
+    Object.assign(window, { isTauri: true });
+    sessionStorage.setItem('test.workspaceVoice', JSON.stringify({id:'qwen',name:'Qwen',model:'qwen-vl',
+      isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported',computerUseMode:'fast'}));
+  });
   await chooseQwen(page);
   await selectControl(page.getByLabel('Visual input'), 'monitor:test-monitor');
+  await expect(page.getByLabel('Observation interval (seconds)',{exact:true})).toHaveValue('1');
+  await expect(page.getByText(/Fast can use tokens/)).toBeVisible();
   await page.getByRole('button', { name: 'Start Live', exact: true }).click();
   await expect.poll(async () => (await state(page)).frames).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => (window as any).__monitorReads)).toBeGreaterThanOrEqual(4);
+  expect((await state(page)).frames).toBe(1);
   const bytes = await page.evaluate(() => [(window as any).__capturedMonitor, (window as any).__submittedFrame]);
   expect(bytes[1]).toBe(bytes[0]);
   await expect(page.locator('img[src^="data:image/jpeg;base64,"]').first()).toHaveAttribute('src', 'data:image/jpeg;base64,' + bytes[0]);

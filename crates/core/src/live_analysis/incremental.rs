@@ -42,7 +42,7 @@ pub(super) async fn run(
         let stopping = tokio::select! {
             biased;
             _ = session.cancel.cancelled() => true,
-            _ = ticker.tick() => false,
+            _ = super::observation_tick(&mut ticker, &mut frames, frame_sequence == 0 && options.meeting.is_none()) => false,
         };
         if stopping && !session.drains_on_stop() {
             return Ok(());

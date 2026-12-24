@@ -4,6 +4,7 @@ mod archive;
 mod checkpoint;
 mod delegation;
 pub use checkpoint::forward_persisted_live_events;
+pub(crate) use delegation::MAX_RESULT_CHARS as LIVE_RESULT_CHARS;
 mod gemini_duplex;
 mod gpt_live;
 mod history;
@@ -226,6 +227,22 @@ struct Frame {
     mime_type: String,
     data: String,
 }
+
+// The periodic tick still drives deadlines, speech and progress. If the live
+// screen was idle (including startup), wake on the next fresh frame instead
+// of adding up to another full sampling period after capture. Subsequent
+// frames coalesce in the watch slot until the next tick.
+async fn observation_tick(
+    ticker: &mut tokio::time::Interval,
+    frames: &mut watch::Receiver<Option<Frame>>,
+    idle: bool,
+) {
+    tokio::select! {
+        _ = ticker.tick() => {},
+        Ok(()) = frames.changed(), if idle => ticker.reset(),
+    }
+}
+
 enum Input {
     Audio(Vec<u8>),
     DelegationResult {

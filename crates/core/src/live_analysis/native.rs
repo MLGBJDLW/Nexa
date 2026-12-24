@@ -361,13 +361,14 @@ pub(super) async fn run_socket(
     let mut delegations = super::delegation::Delegations::default();
     let mut host_calls = futures::stream::FuturesUnordered::new();
     let mut progress = futures::stream::FuturesUnordered::new();
-    let mut active_calls = HashMap::new();
+    let mut active_calls = HashMap::<String, (futures::future::AbortHandle, bool)>::new();
     let mut speech_id: Option<String> = None;
     let mut seen_calls = HashSet::new();
     let mut response_started = Instant::now();
     let mut last_progress = response_started;
     let mut previous_frame_id: Option<String> = None;
     let mut frame_sequence = 0;
+    let mut screen_idle = true;
     let mut pending_audio_bytes: usize = 0;
     let mut awaiting_commit = false;
     let mut pending_transcripts = 0usize;
@@ -538,7 +539,8 @@ pub(super) async fn run_socket(
                                 // issue a new action before this call hears its caller.
                                 let restored = !options.history.is_empty() || resume_count > 0 || interaction.is_some();
                                 let speech = speech_id.as_deref().and_then(|id| session.user_speech(id));
-                                let error = if restored && speech.is_none() {
+                                let control = name == crate::tools::unified_control::TOOL_NAME;
+                                let error = if (restored || control) && speech.is_none() {
                                     seen_calls.insert(id.clone());
                                     Some("Wait for a new spoken request before using tools.".into())
                                 } else if let Some(bridge) = host {
@@ -547,6 +549,8 @@ pub(super) async fn run_socket(
                                         Some("This tool is unavailable in the current voice session".into())
                                     } else if qwen_live && name == "delegate_agent_task" && speech_revision == delegated_revision {
                                         Some("No new spoken request is available for this task.".into())
+                                    } else if control && active_calls.values().any(|(_, pending)| *pending) {
+                                        Some("Computer Use is still active. Inspect its result before requesting a new action.".into())
                                     } else if active_calls.len() >= 16 {
                                         Some("Too many pending voice tools; wait for their results".into())
                                     } else if !args.is_object() || args.to_string().len() > 32 * 1024 {
@@ -554,7 +558,7 @@ pub(super) async fn run_socket(
                                     } else {
                                         if qwen_live && name == "delegate_agent_task" { delegated_revision = speech_revision; }
                                         let (abort, registration) = futures::future::AbortHandle::new_pair();
-                                        active_calls.insert(id.clone(), abort);
+                                        active_calls.insert(id.clone(), (abort, control));
                                         let call_id = id.clone();
                                         let tool_name = name.clone();
                                         let bridge = bridge.clone();
@@ -575,7 +579,7 @@ pub(super) async fn run_socket(
                                 }
                             }
                             NativeEvent::CancelDelegation(id) => {
-                                if let Some(abort) = active_calls.remove(&id) {abort.abort();}
+                                if let Some((abort, _)) = active_calls.remove(&id) {abort.abort();}
                                 session.finish_delegation(&id);
                             }
                             NativeEvent::Entry { id, role, text, append, complete } => {
@@ -608,6 +612,15 @@ pub(super) async fn run_socket(
                             NativeEvent::Interrupted => {
                                 draft.clear();
                                 speech_id = None;
+                                // A new utterance takes priority even on providers
+                                // that cancel speech but send no tool cancellation.
+                                // Dropping VoiceDirect's future cancels admission,
+                                // while the dispatcher still journals any input.
+                                for (abort, control) in active_calls.values() {
+                                    if *control {
+                                        abort.abort();
+                                    }
+                                }
                                 if voice {
                                     session.update(|_| LiveEventKind::PlaybackInterrupted);
                                     if responding && muted_item.is_none() && config.protocol == NativeLiveProtocol::QwenRealtime && !config.protocol.is_voice_only(&config.model) {
@@ -650,13 +663,21 @@ pub(super) async fn run_socket(
                 }
             }
             Some((id, name, completed)) = host_calls.next(), if !closing && !host_calls.is_empty() => {
-                active_calls.remove(&id);
+                let pending = active_calls.remove(&id);
                 if let Ok(result) = completed {
                     let receipt = if result.is_ok() { "completed" } else { "failed" };
                     session.entry(&format!("tool:{id}"), "notice", &format!("{name} · {receipt}"), false, true);
                     let outcome = result.as_deref().map_err(String::as_str);
                     outbound.push(super::delegation::tool_result(config, &name, &id, outcome));
                     needs_tool_response = response_control;
+                    last_progress = Instant::now();
+                } else if matches!(pending, Some((_, true))) {
+                    // Close the function call without prompting a response over
+                    // the caller. An explicit provider cancellation was removed
+                    // above and needs no additional wire response.
+                    session.entry(&format!("tool:{id}"), "notice", "computer_use · interrupted", false, true);
+                    outbound.push(super::delegation::tool_result(config, &name, &id,
+                        Err("Interrupted by the user. Input may have occurred. Wait for their request and observe before further action.")));
                     last_progress = Instant::now();
                 }
             }
@@ -705,7 +726,7 @@ pub(super) async fn run_socket(
                 }
                 None => return Ok(()),
             },
-            _ = ticker.tick(), if !closing => {
+            _ = super::observation_tick(&mut ticker, &mut frames, screen_idle), if !closing => {
                 if progress.is_empty() {
                     if let Some(poll) = host.and_then(|bridge| bridge.background_updates()) { progress.push(poll); }
                 }
@@ -716,9 +737,12 @@ pub(super) async fn run_socket(
                 if active_calls.is_empty() && (responding || awaiting_commit) && last_progress.elapsed() > Duration::from_secs(60)
                     && session.snapshot.lock().unwrap_or_else(|e| e.into_inner()).pending_delegations.is_empty()
                 { return Err("The live model did not finish its response; reconnect to continue".into()); }
+                screen_idle = false;
                 if voice || (!responding && !awaiting_commit) {
-                    let frame = frames.borrow_and_update().clone();
-                    if let Some(frame) = frame.filter(|frame| frame.sequence > frame_sequence && (config.protocol != NativeLiveProtocol::QwenRealtime || pending_audio_bytes >= 3200)) {
+                    let frame = frames.borrow_and_update().as_ref()
+                        .filter(|frame| frame.sequence > frame_sequence).cloned();
+                    screen_idle = frame.is_none();
+                    if let Some(frame) = frame.filter(|_| config.protocol != NativeLiveProtocol::QwenRealtime || pending_audio_bytes >= 3200) {
                         let id = format!("frame_{}", uuid::Uuid::new_v4().simple());
                         if interaction.is_some() {
                             outbound.push(Interaction::frame(&frame));

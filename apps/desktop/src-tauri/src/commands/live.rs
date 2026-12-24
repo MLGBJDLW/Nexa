@@ -52,6 +52,7 @@ impl Drop for PendingLiveStart {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveConnection {
+    computer_use_mode: nexa_core::app_settings::ComputerUseMode,
     id: String,
     name: String,
     model: String,
@@ -292,6 +293,7 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
         .map(|vision| if vision { "supported" } else { "unsupported" })
         .unwrap_or("unknown");
     LiveConnection {
+        computer_use_mode: Default::default(),
         id: config.id.clone(),
         name: config.name.clone(),
         model: config.model.clone(),
@@ -373,6 +375,7 @@ pub async fn meeting_asr_choices_cmd(app: AppHandle) -> Result<Vec<MeetingAsrCho
 fn saved_connections(
     db: &nexa_core::db::Database,
 ) -> Result<Vec<LiveConnection>, nexa_core::error::CoreError> {
+    let computer_use_mode = db.load_computer_use_mode()?;
     let mut configs = db.list_agent_configs()?;
     configs.extend(db.dedicated_voice_connections()?);
     Ok(configs
@@ -380,7 +383,10 @@ fn saved_connections(
         .filter(|config| {
             crate::agent_runtime::AgentRuntimeKind::from_provider(&config.provider).is_none()
         })
-        .map(connection)
+        .map(|config| LiveConnection {
+            computer_use_mode,
+            ..connection(config)
+        })
         .collect())
 }
 
@@ -534,7 +540,7 @@ pub async fn start(
                 collaboration_mode: Default::default(),
             });
             Some(Arc::new(DesktopLiveTools {
-                direct: direct::VoiceDirect::new(app, mode.execution_mode)?,
+                direct: direct::VoiceDirect::new(app, mode.execution_mode, input.images)?,
                 app: app.clone(),
                 conversation: conversation.clone(),
                 session_key: uuid::Uuid::new_v4(),
@@ -894,7 +900,8 @@ pub async fn test_live_handshake_cmd(
     let mut definitions =
         LocalLiveTools::new(app.state::<AppState>().db.clone(), String::new()).definitions();
     definitions.extend(
-        direct::VoiceDirect::new(&app, nexa_core::agent::AgentExecutionMode::Normal)?.definitions(),
+        direct::VoiceDirect::new(&app, nexa_core::agent::AgentExecutionMode::Normal, true)?
+            .definitions(),
     );
     let definitions = desktop_voice_definitions(definitions);
     NativeLiveConfig {

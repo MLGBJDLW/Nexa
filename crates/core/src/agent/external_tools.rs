@@ -2094,6 +2094,7 @@ impl ExternalToolSession {
         } = &mut *state;
         let outcome = ToolDispatchRuntime {
             native_vision: Some(self.input.native_vision),
+            live_voice: self.input.runtime_provider == "live",
             tools: &self.input.tools,
             config: &self.input.config,
             context_window_resolution: self.input.config.context_window_resolution,

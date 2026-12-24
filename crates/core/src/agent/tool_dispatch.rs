@@ -896,6 +896,7 @@ impl ToolDispatchBlock {
 /// validation, approval, cancellation, receipts, or result persistence.
 pub(super) struct ToolDispatchRuntime<'a> {
     pub(super) native_vision: Option<bool>,
+    pub(super) live_voice: bool,
     pub(super) tools: &'a ToolRegistry,
     pub(super) config: &'a AgentConfig,
     pub(super) context_window_resolution:
@@ -919,6 +920,7 @@ impl AgentExecutor {
     ) -> Result<ToolDispatchOutcome, CoreError> {
         ToolDispatchRuntime {
             native_vision: self.config.native_vision,
+            live_voice: false,
             tools: &self.tools,
             config: &self.config,
             context_window_resolution: self.context_window_resolution(),
@@ -2481,8 +2483,11 @@ impl ToolDispatchRuntime<'_> {
         let mut visual_context_messages = Vec::new();
         for completed in completed_for_context.into_iter().flatten() {
             let tc = completed.call;
-            let mut content =
-                compact_tool_result_for_context(&completed.execution_name, &completed.content);
+            let mut content = tool_scheduler::compact_tool_result_for_channel(
+                &completed.execution_name,
+                &completed.content,
+                self.live_voice,
+            );
             let mut persisted_content = compact_tool_result_for_context(
                 &completed.execution_name,
                 &completed.persisted_content,
