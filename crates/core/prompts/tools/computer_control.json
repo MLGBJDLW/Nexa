@@ -1,6 +1,6 @@
 {
   "name": "computer_control",
-  "description": "Perform one approved Windows action against a fresh, single-use observation. Use captured-image coordinates or observation-scoped UI Automation element ids. The host revalidates identity, freshness and input ownership. Inspect the result and reuse its new observationId. Change alone does not prove the goal. If the capture is missing or effects are uncertain, observe before further input.\n\nUse highlight to show the user a temporary ring on a visible target without focusing, clicking or moving the cursor. Clicks use the system cursor by default. expand/collapse/invoke/set_value use semantic patterns. set_value replaces or clears writable values, including multiline text. type_text uses the keyboard. Background delivery never falls back to foreground input.",
+  "description": "Perform one approved Windows action against a fresh, single-use observation. Use captured-image coordinates or observation-scoped UI Automation element ids. The host revalidates identity, freshness and input ownership. Inspect the result and reuse its new observationId. Change alone does not prove the goal. If the capture is missing or effects are uncertain, observe before further input.\n\nUse highlight for visual guidance without focusing, clicking or moving the cursor. Clicks use the system cursor by default. expand/collapse/invoke/set_value use semantic patterns. set_value replaces or clears writable values, including multiline text. type_text uses the keyboard. Background delivery never falls back to foreground input.",
   "parameters": {
     "type": "object",
     "properties": {
@@ -21,6 +21,11 @@
           "set_value"
         ],
         "description": "Approved desktop action. highlight is visual guidance only."
+      },
+      "highlight_style": {
+        "type": "string",
+        "enum": ["ring", "arrow", "box"],
+        "description": "For highlight only. Show a temporary ring (default), arrow or box. A user-cleared guide must not be repeated unless requested again."
       },
       "observation_id": {
         "type": "string",

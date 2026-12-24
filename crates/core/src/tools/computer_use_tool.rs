@@ -98,6 +98,19 @@ pub fn release_desktop_session(conversation_id: &str, turn_id: &str) {
     }
 }
 
+/// Clear only the native guide that is visible now. This user command never
+/// dispatches input or changes the turn's Stop token.
+pub fn dismiss_highlight() -> bool {
+    #[cfg(all(windows, feature = "desktop-control"))]
+    {
+        super::computer_pointer_feedback::dismiss_highlight()
+    }
+    #[cfg(not(all(windows, feature = "desktop-control")))]
+    {
+        false
+    }
+}
+
 fn desktop_stopped_result(call_id: &str) -> ToolResult {
     ToolResult::from_output(call_id, true, ToolOutput {
         llm_content: "The user stopped Computer Use for this turn. Do not request further desktop observations or input. Continue the conversation without controlling the computer; only a new user turn can resume Computer Use.".into(),
@@ -1155,6 +1168,25 @@ impl ScreenshotPoint {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum HighlightStyle {
+    #[default]
+    Ring,
+    Arrow,
+    Box,
+}
+
+impl HighlightStyle {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ring => "ring",
+            Self::Arrow => "arrow",
+            Self::Box => "box",
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 #[cfg_attr(
@@ -1163,6 +1195,8 @@ impl ScreenshotPoint {
 )]
 struct ControlArgs {
     action: String,
+    #[serde(default)]
+    highlight_style: Option<HighlightStyle>,
     #[serde(default)]
     approval_scope: Option<DesktopApprovalScope>,
     #[serde(default)]
@@ -1878,7 +1912,10 @@ fn persistent_approval_element_label(
 fn control_approval_notices(args: &ControlArgs, action: ControlAction) -> Vec<String> {
     let mut details = Vec::new();
     if action == ControlAction::Highlight {
-        details.push("Show a temporary, click-through ring without moving the cursor, focusing the app or sending input.".into());
+        details.push(format!(
+            "Show a temporary, click-through {} without moving the cursor, focusing the app or sending input.",
+            args.highlight_style.unwrap_or_default().label()
+        ));
     }
     if let Some(DesktopApprovalScope::WindowScreenSession) = args.approval_scope {
         details.push(screen_notice(args.approval_scope).to_string());
@@ -3309,6 +3346,11 @@ fn validate_shortcut_chord(sequence: &str, key_tip: bool) -> Result<(), CoreErro
 }
 
 fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<(), CoreError> {
+    if args.highlight_style.is_some() && action != ControlAction::Highlight {
+        return Err(CoreError::InvalidInput(
+            "highlight_style requires highlight.".into(),
+        ));
+    }
     if action == ControlAction::Highlight
         && args
             .delivery

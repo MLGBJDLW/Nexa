@@ -2569,7 +2569,7 @@ fn highlight_window(
     space: CoordinateSpace,
     status: &StatusGuard,
     tracker: &ControlCommitTracker,
-) -> Result<(), ControlFailure> {
+) -> Result<bool, ControlFailure> {
     let target = tracker.result_as(
         PreCommitFailureKind::CoordinateTransform,
         resolve_pointer_target(
@@ -2624,11 +2624,23 @@ fn highlight_window(
             invalid("A visible highlight could not be drawn."),
         )
     };
+    let element = target.live.as_ref().map(|live| {
+        let area = live.snapshot.screen_bounds;
+        (area.x, area.y, area.width, area.height)
+    });
     let marker = status
-        .highlight(target.point, bounds)
+        .highlight(
+            target.point,
+            bounds,
+            args.highlight_style.unwrap_or_default(),
+            element,
+        )
         .ok_or_else(unavailable)?;
     let until = Instant::now() + Duration::from_millis(1_300);
     loop {
+        if marker.dismissed() {
+            return Ok(true);
+        }
         check()?;
         if !marker.visible() {
             return Err(unavailable());
@@ -2639,7 +2651,7 @@ fn highlight_window(
         }
         thread::sleep(remaining.min(Duration::from_millis(32)));
     }
-    Ok(())
+    Ok(marker.dismissed())
 }
 
 #[derive(Clone, Copy)]
@@ -3549,9 +3561,10 @@ pub(super) fn control_window(
     commit_tracker.result(commit_tracker.ensure_running())?;
     use crate::observed_interaction::RequestedCondition;
     let mut condition = RequestedCondition::NotRequested;
+    let mut guide_dismissed = false;
     let summary = match effective_action {
         ControlAction::Highlight => {
-            highlight_window(
+            guide_dismissed = highlight_window(
                 args,
                 observed,
                 &current,
@@ -3562,10 +3575,15 @@ pub(super) fn control_window(
             route = "window_highlight";
             delivery = "overlay";
             condition = RequestedCondition::Matched;
-            format!(
-                "Displayed a temporary ring in window {}. No input was sent.",
-                current.id
-            )
+            let style = args.highlight_style.unwrap_or_default().label();
+            if guide_dismissed {
+                format!("The user cleared the {style}. No input was sent. Do not show it again unless the user asks.")
+            } else {
+                format!(
+                    "Displayed a temporary {style} in window {}. No input was sent.",
+                    current.id
+                )
+            }
         }
         ControlAction::FocusWindow => {
             route = "window_focus";
@@ -4279,7 +4297,9 @@ pub(super) fn control_window(
     let after_hash = capture
         .as_ref()
         .map(|capture| capture.screenshot_hash().to_hex().to_string());
-    let effect = if action == ControlAction::Highlight {
+    let effect = if guide_dismissed {
+        "highlight_dismissed"
+    } else if action == ControlAction::Highlight {
         "highlighted"
     } else if modal_child.is_some() {
         "modal_child_handoff"
@@ -4517,42 +4537,81 @@ $form.Add_Shown({
         })).unwrap();
         // Exercise the real single-use, journaled API before taking the same
         // path with a click. A highlight must leave the pointer and app alone.
-        let token = super::super::remember_capture(None, &capture).unwrap();
-        let highlight = serde_json::json!({
-            "action":"highlight", "observation_id":token, "window_id":target.id,
-            "x":args.x, "y":args.y, "include_elements":false,
-        })
-        .to_string();
+        let mut token = super::super::remember_capture(None, &capture).unwrap();
         let db = crate::db::Database::open_memory().unwrap();
         let activities = crate::activity::ActivityRuntime::with_database(db.clone()).unwrap();
         let registry =
             crate::tools::ToolRegistry::new().with_computer_use_mode(ComputerUseMode::Fast);
-        let mut call = crate::tools::ToolExecutionContext::new("guide", &highlight, &db, &[])
-            .with_activity_runtime(&activities);
-        call.tool_registry = Some(&registry);
         let original = cursor_position().unwrap();
         let focused = unsafe { GetForegroundWindow() };
         use crate::tools::Tool;
-        let guided = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(super::super::ComputerControlTool.execute(call))
-            .unwrap();
-        assert!(!guided.is_error, "{}", guided.content);
-        let receipt = guided.output_channels().data.unwrap();
-        assert_eq!(receipt["effect"], "highlighted");
-        assert_eq!(receipt["interaction"]["condition"], "matched");
-        assert_eq!(receipt["inputDelivered"], false);
-        assert_eq!(receipt["interaction"]["observationConsumed"], true);
-        assert_eq!(cursor_position().unwrap(), original);
-        assert_eq!(unsafe { GetForegroundWindow() }, focused);
-        assert!(!received.exists());
-        assert!(super::super::claim_observed_window(None, &token, target.id).is_err());
-        let observed = super::super::claim_observed_window(
-            None,
-            receipt["observationId"].as_str().unwrap(),
-            target.id,
-        )
-        .unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        assert!(!super::super::dismiss_highlight());
+        for style in ["ring", "box", "arrow"] {
+            let mut request = serde_json::json!({
+                "action":"highlight", "observation_id":token, "window_id":target.id,
+                "include_elements":style=="ring"
+            });
+            if style != "ring" {
+                request["highlight_style"] = style.into();
+            }
+            if style == "box" {
+                let previous = super::super::observed_window(None, &token, target.id).unwrap();
+                let element = previous
+                    .elements
+                    .iter()
+                    .find(|e| e.role == "button" && e.name == "Element target")
+                    .unwrap();
+                request["element_id"] = element.id.clone().into();
+            } else {
+                request["x"] = args.x.into();
+                request["y"] = args.y.into();
+            }
+            let highlight = request.to_string();
+            let mut call = crate::tools::ToolExecutionContext::new(style, &highlight, &db, &[])
+                .with_activity_runtime(&activities);
+            call.tool_registry = Some(&registry);
+            // Clear the middle guide through the same user command. An
+            // expired dismissal must never affect the next request.
+            let clear = (style == "box").then(|| {
+                thread::spawn(|| {
+                    let deadline = Instant::now() + Duration::from_secs(16);
+                    while Instant::now() < deadline {
+                        if super::super::dismiss_highlight() {
+                            return true;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    false
+                })
+            });
+            let guided = runtime
+                .block_on(super::super::ComputerControlTool.execute(call))
+                .unwrap();
+            if let Some(worker) = clear {
+                assert!(worker.join().unwrap());
+            }
+            assert!(!guided.is_error, "{}", guided.content);
+            let receipt = guided.output_channels().data.unwrap();
+            assert_eq!(
+                receipt["effect"],
+                if style == "box" {
+                    "highlight_dismissed"
+                } else {
+                    "highlighted"
+                }
+            );
+            assert_eq!(receipt["interaction"]["condition"], "matched");
+            assert_eq!(receipt["inputDelivered"], false);
+            assert_eq!(receipt["interaction"]["observationConsumed"], true);
+            assert!(!super::super::dismiss_highlight());
+            assert_eq!(cursor_position().unwrap(), original);
+            assert_eq!(unsafe { GetForegroundWindow() }, focused);
+            assert!(!received.exists());
+            assert!(super::super::claim_observed_window(None, &token, target.id).is_err());
+            token = receipt["observationId"].as_str().unwrap().to_owned();
+        }
+        let observed = super::super::claim_observed_window(None, &token, target.id).unwrap();
         let tracker = ControlCommitTracker {
             mode: ComputerUseMode::Fast,
             ..Default::default()

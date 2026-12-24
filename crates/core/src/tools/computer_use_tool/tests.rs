@@ -1394,7 +1394,16 @@ fn visual_guidance_requires_an_observed_point_and_cannot_grant_input() {
         request.permission_key
     };
     let guidance = bind(&args);
+    for style in ["ring", "arrow", "box"] {
+        let mut request = args.clone();
+        request["highlight_style"] = style.into();
+        assert!(confirmation(&request).unwrap().unwrap().contains(style));
+        assert_eq!(bind(&request), guidance);
+        request["action"] = "click".into();
+        assert!(confirmation(&request).is_err());
+    }
     for fields in [
+        serde_json::json!({"highlight_style":"label"}),
         serde_json::json!({"button":"left"}),
         serde_json::json!({"text":"no"}),
         serde_json::json!({"delivery":"foreground"}),
@@ -1499,6 +1508,7 @@ fn screenshot_point_aliases_share_the_flat_coordinate_validation() {
 fn control_validation_accepts_normalized_targets_and_rejects_missing_semantic_ids() {
     let click = ControlArgs {
         action: "click".to_string(),
+        highlight_style: None,
         approval_scope: None,
         delivery: None,
         drag_duration_ms: None,
@@ -3288,6 +3298,7 @@ fn windows_control_smoke(
         };
         let args = ControlArgs {
             action: initial_action.label().to_string(),
+            highlight_style: None,
             approval_scope: None,
             delivery: None,
             drag_duration_ms: None,
