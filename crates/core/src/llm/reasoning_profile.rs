@@ -2031,7 +2031,9 @@ pub fn resolve_reasoning_profile(
                 ReasoningBudgetField::None,
             );
             value.preserve_reasoning_history = true;
-            value.send_preserve_thinking = true;
+            // Team accepts the prior assistant turn. Only Model Studio's
+            // pay-as-you-go contract documents this extra request switch.
+            value.send_preserve_thinking = qwen_payg;
             value.omit_temperature_when_reasoning = true;
             return value;
         }
