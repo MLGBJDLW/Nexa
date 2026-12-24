@@ -72,7 +72,9 @@ impl RawModelEntry {
     fn available_for_gateway_chat(&self, preset_id: Option<&str>) -> bool {
         match preset_id {
             Some("vercel-ai-gateway") => {
+                // The gateway requires a separate asynchronous API for these IDs.
                 self.fields.get("type").and_then(|v| v.as_str()) == Some("language")
+                    && !self.id.trim().to_ascii_lowercase().ends_with("-batch")
             }
             Some("qiniu-ai") => {
                 self.fields.get("service_status").and_then(|v| v.as_str()) == Some("available")
@@ -1429,6 +1431,7 @@ mod tests {
         let rows: Vec<RawModelEntry> = serde_json::from_value(serde_json::json!([
             {"id":"another-chat", "type":"language", "service_status":"available", "status":"online", "mode":"chat", "output_modalities":["text","decisions"]},
             {"id":"offline-chat", "type":"language", "service_status":"unavailable", "status":"offline"},
+            {"id":"anthropic/claude-sonnet-5.6-batch", "type":"language"},
             {"id":"quality-evaluation", "type":"evaluation"},
             {"id":"live-audio", "type":"realtime"},
             {"id":"image-ranker", "type":"reranking", "mode":"rerank", "output_modalities":["rerank"]}

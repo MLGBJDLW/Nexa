@@ -361,11 +361,11 @@ export function resolveProviderModelCatalog(snapshot: ProviderModelCatalogSnapsh
       }
     }
   }
-  const isChat = (model: ProviderModelPreset) => isChatModelId(model.id)
+  const isChat = (model: ProviderModelPreset) => isChatModelId(model.id, preset?.id)
     && model.descriptor.inputModalities.includes('text') && model.descriptor.outputModalities.includes('text');
   const canSuggest = (id: string) => {
     const model = byId.get(normalizeModelId(id));
-    return !isRemoved(id) && (model ? isChat(model) : isChatModelId(id));
+    return !isRemoved(id) && (model ? isChat(model) : isChatModelId(id, preset?.id));
   };
   return { models: [...byId.values()].filter(model => !isRemoved(model.id) && isChat(model)), isRemoved, canSuggest };
 }

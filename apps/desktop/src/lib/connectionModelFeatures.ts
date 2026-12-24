@@ -42,7 +42,7 @@ export function savedConnectionModelFeatures(
 
   const rawModel = connection.model.trim();
   const model = (provider === 'google' || provider === 'vertex' ? rawModel.replace(/^models\//, '') : rawModel).toLowerCase();
-  if (!provider || !isChatModelId(model) || (preset && isRemovedProviderModel(preset.id, model))) return features;
+  if (!provider || !isChatModelId(model, preset?.id) || (preset && isRemovedProviderModel(preset.id, model))) return features;
   const matchesModel = (candidate: ModelDescriptor) =>
     [candidate.id, ...candidate.aliases].some(id => id.toLowerCase() === model);
   const bundled = preset?.models.find(candidate => matchesModel(candidate.descriptor))?.descriptor;

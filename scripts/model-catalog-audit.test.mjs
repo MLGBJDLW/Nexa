@@ -33,6 +33,7 @@ for (const [endpointId, id, extra, excluded, limits] of [
 ]) {
   const rows = normalizeGatewayChatCatalog(endpointId, [
     {id, ...extra}, {id:'another-chat', ...extra}, {id:'excluded', ...excluded},
+    {id:'anthropic/claude-sonnet-5.6-batch', type:'language'},
   ]);
   assert.deepEqual(rows.map(row => row.id), [id, 'another-chat']);
   const model = normalizeDiscoveredModel(endpointId, rows[0]);
@@ -46,6 +47,8 @@ for (const [endpointId, id, extra, excluded, limits] of [
   assert.equal(comparison.dynamicallyDiscoveredCount, 1);
   assert.deepEqual(compareCatalogInventory(endpoint, []).missingIds, [id]);
 }
+assert.ok(isChatModelId('private/model-batch'));
+assert.ok(!isChatModelId('anthropic/claude-sonnet-5.6-batch', 'vercel-ai-gateway'));
 
 const endpoint = {
   endpointId: 'text:tenant-a',
