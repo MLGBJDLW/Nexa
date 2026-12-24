@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.22](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.21...nexa-mobile-v0.6.22) (2026-12-24)
+
+
+### Features
+
+* **computer-use:** add Fast controls and retry interrupted turns ([#700](https://github.com/MLGBJDLW/Nexa/issues/700)) ([ac968fd](https://github.com/MLGBJDLW/Nexa/commit/ac968fdb4bf7f81b4759a98c61e416a61b16d07f))
+
 ## [0.6.21](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.20...nexa-mobile-v0.6.21) (2026-12-22)
 
 ### Highlights
