@@ -139,6 +139,14 @@ pub fn audit_safe_arguments(tool_name: &str, arguments: &Value) -> Value {
             audit_safe_arguments(route.tool_name, &route.arguments)
         };
         if let Some(object) = projected.as_object_mut() {
+            if let Some(style) = arguments
+                .get("highlight_style")
+                .or_else(|| arguments.get("highlightStyle"))
+                .and_then(Value::as_str)
+                .filter(|style| matches!(*style, "ring" | "arrow" | "box"))
+            {
+                object.insert("highlight_style".into(), json!(style));
+            }
             if object.get("action").is_some_and(Value::is_string) {
                 if let Some(action) = arguments.get("action").and_then(Value::as_str) {
                     object.insert("action".into(), json!(action.to_ascii_lowercase()));

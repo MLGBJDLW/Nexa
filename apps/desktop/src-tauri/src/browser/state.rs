@@ -612,6 +612,35 @@ pub(crate) fn clear_finished_pointer(
 }
 
 impl BrowserState {
+    pub(crate) fn dismiss_guides(&self, conversation_id: Option<&str>) {
+        let Ok(runtime) = self.inner.lock() else {
+            return;
+        };
+        let targets = runtime
+            .sessions
+            .values()
+            .filter(|session| session.conversation_id.as_deref() == conversation_id)
+            .filter_map(|session| {
+                session
+                    .active_tab_id
+                    .as_ref()
+                    .and_then(|id| session.tabs.get(id))
+            })
+            .filter_map(|tab| {
+                tab.pointer
+                    .as_ref()
+                    .map(|p| (tab.webview.clone(), p.operation_id.clone()))
+            })
+            .collect::<Vec<_>>();
+        drop(runtime);
+        for (webview, id) in targets {
+            let _ = webview.eval(format!(
+                "window.__NEXA_BROWSER_RUNTIME__?.dismissHighlight({})",
+                serde_json::json!(id)
+            ));
+        }
+    }
+
     pub fn refresh_pointer_appearance(&self) {
         let webviews = self
             .inner
@@ -3007,6 +3036,7 @@ impl BrowserState {
             "showCursor": !request.system_pointer(),
             "systemPointer": request.system_pointer(),
             "fastFeedback": request.mode.is_fast(),
+            "highlightStyle": request.highlight_style,
             "pointerAppearance": nexa_core::agent_pointer::browser_appearance(),
             "callId": request.call_id,
             "targetRef": expected.as_ref().map(|element| &element.element_ref),
@@ -5244,6 +5274,7 @@ pub enum BrowserInputDelivery {
 
 pub struct BrowserActRequest<'a> {
     pub mode: nexa_core::app_settings::ComputerUseMode,
+    pub highlight_style: Option<&'a str>,
     pub coordinate_space: BrowserCoordinateSpace,
     pub turn_id: Option<&'a str>,
     pub delivery: BrowserInputDelivery,

@@ -1366,6 +1366,7 @@ fn desktop_closure_command_in_context(query: &str, start: usize, end: usize) -> 
 
 fn query_requests_desktop_operation(query: &str) -> bool {
     query_requests_desktop_terminal_closure(query)
+        || query_requests_desktop_guidance(query)
         || (contains_any(query, &["窗口", "对话框", "app window", "dialog"])
             && contains_any(query, &["截图", "截屏", "screenshot"]))
         || (contains_any(query, DESKTOP_TERMS)
@@ -1422,8 +1423,48 @@ fn query_requests_desktop_overview(query: &str) -> bool {
     })
 }
 
+fn query_requests_desktop_guidance(query: &str) -> bool {
+    // "Highlight the main findings" and a code syntax highlighter are not
+    // requests to use accessibility or a screen. Require a surface and control.
+    (contains_any(query, DESKTOP_TERMS) || contains_any(query, NATIVE_DESKTOP_APP_TERMS))
+        && contains_any(
+            query,
+            &[
+                "highlight",
+                "point out",
+                "circle the",
+                "show me where",
+                "圈出",
+                "标出",
+                "标记",
+                "指出",
+                "標出",
+                "標示",
+            ],
+        )
+        && contains_any(
+            query,
+            &[
+                "button",
+                "menu",
+                "toolbar",
+                "checkbox",
+                "control",
+                "按钮",
+                "菜单",
+                "工具栏",
+                "复选框",
+                "控件",
+                "按鈕",
+                "選單",
+                "工具列",
+            ],
+        )
+}
+
 fn query_requests_desktop_interaction(query: &str) -> bool {
     query_requests_desktop_terminal_closure(query)
+        || query_requests_desktop_guidance(query)
         || contains_any(query, DESKTOP_INTERACTION_TERMS)
         || (contains_any(query, NATIVE_DESKTOP_APP_TERMS)
             && contains_any(query, DESKTOP_OPERATION_INTENT_TERMS)
@@ -3245,7 +3286,12 @@ mod tests {
 
     #[test]
     fn natural_native_app_commands_activate_desktop_observe_control_observe() {
+        assert!(!query_requests_desktop_guidance(
+            "Highlight the main findings in Excel"
+        ));
         for query in [
+            "在计算器窗口圈出百分号按钮",
+            "Highlight the File menu in Notepad",
             "帮我在微信里点击发送按钮",
             "请在 Excel 里把 A1 输入为 42",
             "Open Calculator",

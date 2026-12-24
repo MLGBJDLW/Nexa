@@ -1028,15 +1028,25 @@
         if (input.systemPointer || guide) {
           // Outline the whole control when possible, keeping the label legible.
           // An explicit point or a large canvas needs a precise local marker.
-          const outline = guide && !input.point && bounds.width > 32 && bounds.width <= 480
+          const arrow = guide && input.highlightStyle === 'arrow';
+          const outline = guide && !arrow && input.highlightStyle !== 'ring' && !input.point && bounds.width > 32 && bounds.width <= 480
             && bounds.height <= 160 && bounds.x >= 4 && bounds.y >= 4
             && bounds.x + bounds.width <= innerWidth - 4 && bounds.y + bounds.height <= innerHeight - 4;
-          const ring = document.createElementNS(svg.namespaceURI, outline ? 'rect' : 'circle');
-          if (outline) {
-            ring.setAttribute('x', String(cursorHotspot.x - bounds.width / 2 - 3));
-            ring.setAttribute('y', String(cursorHotspot.y - bounds.height / 2 - 3));
-            ring.setAttribute('width', String(bounds.width + 6));
-            ring.setAttribute('height', String(bounds.height + 6));
+          const box = outline || (guide && input.highlightStyle === 'box');
+          const ring = document.createElementNS(svg.namespaceURI, arrow ? 'path' : box ? 'rect' : 'circle');
+          if (arrow) {
+            const x = cursorHotspot.x, y = cursorHotspot.y;
+            const dx = point.x > 90 ? -1 : 1, dy = point.y > 72 ? -1 : 1;
+            ring.setAttribute('d', 'M ' + [x + dx*66, y + dy*44] + ' Q ' + [x + dx*25, y + dy*46, x, y]
+              + ' M ' + [x + dx*18, y + dy*8] + ' L ' + [x, y, x + dx*2, y + dy*19]);
+            ring.style.strokeLinecap = ring.style.strokeLinejoin = 'round';
+          } else if (box) {
+            const width = outline ? bounds.width + 6 : 38;
+            const height = outline ? bounds.height + 6 : 32;
+            ring.setAttribute('x', String(cursorHotspot.x - width / 2));
+            ring.setAttribute('y', String(cursorHotspot.y - height / 2));
+            ring.setAttribute('width', String(width));
+            ring.setAttribute('height', String(height));
             ring.setAttribute('rx', '8');
           } else {
             ring.setAttribute('cx', String(cursorHotspot.x));
@@ -1639,6 +1649,7 @@
     setPointerAppearance: (appearance) => runtime.setPointerAppearance(appearance),
     previewAction: (input) => runtime.previewAction(input),
     confirmHighlight,
+    dismissHighlight: id => presentation?.guide && presentation.id === id && cancelPresentation(id),
     presentationStatus: (id) => runtime.presentationStatus(id),
     cancelPresentation: (id) => runtime.cancelPresentation(id),
     finishPresentation: (id) => finishPresentation(id),

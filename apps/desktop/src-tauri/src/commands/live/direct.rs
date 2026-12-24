@@ -103,9 +103,16 @@ impl VoiceDirect {
         mode: AgentExecutionMode,
         visual: bool,
     ) -> Result<Self, String> {
-        let assembler = PackageRuntimeAssembler::database_builtin(&app.state::<AppState>().db)
+        let state = app.state::<AppState>();
+        let assembler =
+            PackageRuntimeAssembler::database_builtin(&state.db).map_err(|e| e.to_string())?;
+        let feedback = state
+            .db
+            .load_computer_use_mode()
             .map_err(|e| e.to_string())?;
-        let mut tools = assembler.builtin_tool_registry();
+        let mut tools = assembler
+            .builtin_tool_registry()
+            .with_computer_use_mode(feedback);
         tools.register(Box::new(TerminalAgentTool::new(
             app.state::<TerminalState>().inner().clone(),
         )));
@@ -286,9 +293,7 @@ impl VoiceDirect {
             });
             let host = ExternalToolSession::new(ExternalToolSessionInput {
                 runtime_provider: "live".into(),
-                tools: tools
-                    .with_computer_use_mode(app_cfg.computer_use_mode)
-                    .with_workspace_files_only(workspace.clone()),
+                tools: tools.with_workspace_files_only(workspace.clone()),
                 config: AgentConfig {
                     execution_mode: parent.mode.execution_mode,
                     require_tool_confirmation: true,

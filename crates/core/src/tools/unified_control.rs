@@ -609,7 +609,10 @@ pub(super) fn discovery_examples(schema: &Value) -> Vec<String> {
 
 /// Build from registered, already-scoped backend definitions. Disabled adapters
 /// contribute neither actions nor parameter shapes to the public interface.
-pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> {
+pub(crate) fn definition(
+    backends: &[ToolDefinition],
+    mode: crate::app_settings::ComputerUseMode,
+) -> Option<ToolDefinition> {
     if backends.is_empty() {
         return None;
     }
@@ -750,7 +753,11 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
             "For guidance use highlight on a visible observed target to point without clicking. ",
         );
     }
-    description.push_str("Use the latest observation of the same target. Verify the requested effect. After uncertain input, observe before acting again.");
+    description.push_str(if mode.is_fast() {
+        "In Fast mode act once and reuse the fresh target view and IDs. Prefer available waits to repeated reads. Verify effects. Observe after uncertain input."
+    } else {
+        "Use the latest observation of the same target. Verify the requested effect. After uncertain input, observe before acting again."
+    });
     targets.insert("kind".into(), json!({"type":"string","enum":kinds}));
     properties.insert("action".into(), json!({"type":"string","enum":actions,
         "description":"Choose one operation for the explicit target kind. Browser scrolling uses CSS pixels; window scrolling uses wheel steps. Browser refs and window UIA element IDs belong only to their own fresh observation."}));
@@ -762,11 +769,14 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
     })
 }
 
-pub(crate) fn collapse_definitions(definitions: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
+pub(crate) fn collapse_definitions(
+    definitions: Vec<ToolDefinition>,
+    mode: crate::app_settings::ComputerUseMode,
+) -> Vec<ToolDefinition> {
     let (backends, mut other): (Vec<_>, Vec<_>) = definitions
         .into_iter()
         .partition(|definition| is_backend(&definition.name));
-    if let Some(definition) = definition(&backends) {
+    if let Some(definition) = definition(&backends, mode) {
         other.push(definition);
     }
     other

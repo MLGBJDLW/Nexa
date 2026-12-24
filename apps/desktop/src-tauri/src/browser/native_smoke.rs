@@ -433,6 +433,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                     let observed = state.observe(&session.id, tab_id, &call_id).await?;
                     let target = observed.elements.iter().find(|element| element.name == name).ok_or("Missing no-op form target")?;
                     let noop = state.act(BrowserActRequest {
+                        highlight_style: None,
                         mode: Default::default(),
                         coordinate_space: Default::default(),
                         turn_id: Some("fixture"),
@@ -454,6 +455,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                     let editor = observed.elements.iter().find(|element| element.name == "Editor").ok_or("Missing editor")?;
                     let modifiers = if action == "press" { vec!["Control".to_string()] } else { vec![] };
                     let outcome = state.act(BrowserActRequest {
+                        highlight_style: None,
                         mode: nexa_core::app_settings::ComputerUseMode::Fast,
                         coordinate_space: Default::default(),
                         turn_id: Some("fixture"),
@@ -568,6 +570,7 @@ fn run_html_pointer_fixture(foreground: bool) {
                 state.eval_action(&session.id, tab_id, "(() => { const canvases = document.querySelectorAll('canvas'); canvases[0].style.top = '300px'; canvases[1].style.top = '150px'; return true; })()").await?;
                 let _fresh = state.observe(&session.id, tab_id, "coordinate-race").await?;
                 let stale_action = state.act(BrowserActRequest {
+                    highlight_style: None,
                     mode: nexa_core::app_settings::ComputerUseMode::Fast,
                     coordinate_space: Default::default(),
                     turn_id: Some("fixture"),

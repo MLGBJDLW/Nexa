@@ -1235,6 +1235,7 @@ impl ToolRegistry {
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         stable_tool_definitions(unified_control::collapse_definitions(
             self.tools.iter().map(|t| t.definition()).collect(),
+            self.computer_use_mode,
         ))
     }
 
@@ -1251,7 +1252,7 @@ impl ToolRegistry {
                 .filter(|tool| unified_control::is_backend(tool.name()))
                 .map(|tool| tool.definition())
                 .collect::<Vec<_>>();
-            unified_control::definition(&backends)
+            unified_control::definition(&backends, self.computer_use_mode)
         } else {
             self.get(name).map(Tool::definition)
         }
@@ -1528,6 +1529,7 @@ impl ToolRegistry {
                 .filter(|t| t.categories().iter().any(|c| active.contains(c)))
                 .map(|t| t.definition())
                 .collect(),
+            self.computer_use_mode,
         ))
     }
 
@@ -3516,11 +3518,14 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!("drag"));
-        let public = unified_control::definition(&[crate::llm::ToolDefinition {
-            name: "browser_session".into(),
-            description: String::new(),
-            parameters: browser.clone(),
-        }])
+        let public = unified_control::definition(
+            &[crate::llm::ToolDefinition {
+                name: "browser_session".into(),
+                description: String::new(),
+                parameters: browser.clone(),
+            }],
+            Default::default(),
+        )
         .unwrap()
         .parameters;
         let args = r#"{"action":"drag","target":{"kind":"browser","session_id":"s","tab_id":"t"},"observation_id":"obs","x":4.5,"y":17,"to_x":18,"to_y":32}"#;

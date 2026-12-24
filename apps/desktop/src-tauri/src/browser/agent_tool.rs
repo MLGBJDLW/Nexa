@@ -230,6 +230,7 @@ struct BrowserArgs {
     target_ref: Option<String>,
     end_ref: Option<String>,
     coordinate_space: Option<super::state::BrowserCoordinateSpace>,
+    highlight_style: Option<String>,
     point: Option<super::state::BrowserViewportPoint>,
     end_point: Option<super::state::BrowserViewportPoint>,
     text: Option<String>,
@@ -475,6 +476,7 @@ impl Tool for NativeBrowserSessionTool {
                 "query": { "type": "string", "maxLength": 240, "description": "observe only: case-insensitive substring filter on accessible name, role, or tag. Use this to locate controls omitted from a large observation; the result returns fresh refs and coverage." },
                 "offset": { "type": "integer", "minimum": 0, "maximum": 9007199254740991_u64, "description": "observe only: start at this matching-control offset, using observationCoverage.nextOffset to continue. Keep the same query and page viewport while paging." },
                 "endRef": { "type": "string", "description": "Observation-scoped destination element ref for drag." },
+                "highlightStyle": { "type":"string", "enum":["ring","arrow","box"], "description":"Temporary guide style for highlight only. Sends no input." },
                 "coordinateSpace": { "type": "string", "enum":["viewport_css_pixels","captured_image_pixels","normalized_0_1","normalized_0_1000"], "description": "Units for both points. Defaults to CSS pixels. Use captured_image_pixels for the attached tab image, or a normalized grid. The host applies zoom and offsets once." },
                 "point": { "type": "object", "properties": { "x": { "type": "number", "minimum": 0 }, "y": { "type": "number", "minimum": 0 } }, "required": ["x", "y"], "additionalProperties": false, "description": "Windows: visible point instead of targetRef for highlight, move, hover, click, double_click, drag or scroll." },
                 "endPoint": { "type": "object", "properties": { "x": { "type": "number", "minimum": 0 }, "y": { "type": "number", "minimum": 0 } }, "required": ["x", "y"], "additionalProperties": false, "description": "Windows: destination instead of endRef for drag. Both endpoints must be visible together." },
@@ -576,6 +578,13 @@ impl Tool for NativeBrowserSessionTool {
             Self::invalid(format!("Invalid browser_session arguments: {error}"))
         })?;
         let action = args.action.trim().to_ascii_lowercase();
+        if args.highlight_style.as_deref().is_some_and(|style| {
+            action != "highlight" || !matches!(style, "ring" | "arrow" | "box")
+        }) {
+            return Err(Self::invalid(
+                "highlightStyle is only available for highlight.",
+            ));
+        }
         if args.coordinate_space.is_some() && args.point.is_none() && args.end_point.is_none() {
             return Err(Self::invalid("coordinateSpace requires a browser point."));
         }
@@ -1241,6 +1250,7 @@ impl Tool for NativeBrowserSessionTool {
                     .state
                     .act(BrowserActRequest {
                         mode: context.computer_use_mode(),
+                        highlight_style: args.highlight_style.as_deref(),
                         coordinate_space: args.coordinate_space.unwrap_or_default(),
                         turn_id: context.turn_id,
                         delivery: args.delivery,
