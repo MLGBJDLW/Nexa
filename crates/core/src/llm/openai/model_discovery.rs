@@ -1361,6 +1361,11 @@ mod tests {
             provider.model_catalog_url().unwrap().as_str(),
             "https://api.siliconflow.cn/v1/models?sub_type=chat"
         );
+        provider.config.base_url = Some("https://api.siliconflow.com/v1/".into());
+        assert_eq!(
+            provider.model_catalog_url().unwrap().as_str(),
+            "https://api.siliconflow.com/v1/models?sub_type=chat"
+        );
         provider.config.base_url = Some("https://tenant.example/v1".into());
         assert!(provider.model_catalog_url().unwrap().query().is_none());
         provider.config.provider_type = ProviderType::Custom;

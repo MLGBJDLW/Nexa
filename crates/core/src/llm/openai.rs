@@ -1021,28 +1021,42 @@ fn build_request_body_with_config(
     let reasoning_profile = &contract.reasoning;
     let reasoning_supported = reasoning_profile.id != "openai-reasoning-v1"
         || is_reasoning_model(&request.model, Some(&provider_type));
-    let requested_reasoning_mode = reasoning_profile
-        .requested_mode(
-            request.reasoning_enabled,
-            request.reasoning_effort.as_ref(),
-            request.thinking_budget,
-        )
-        .or_else(|| {
-            // The trusted Qwen3.8 Chat profile is thinking-enabled at the
-            // provider by default. Make Nexa's interactive `low` default
-            // explicit even for headless/legacy configs whose three controls
-            // are all absent; an explicit false above still wins.
-            (reasoning_profile.id == "alibaba-qwen3.8-chat-v1"
-                || reasoning_profile.id == "alibaba-qwen3.8-omni-chat-v1")
-                .then_some(true)
-                .or(reasoning_profile.default_enabled)
-                .or_else(|| {
-                    (reasoning_profile.id == "openrouter-normalized-reasoning-v1")
-                        .then_some(reasoning_profile.default_effort.as_ref())
-                        .flatten()
-                        .map(|effort| *effort != ReasoningEffort::None)
-                })
-        });
+    let requested_reasoning_mode = if reasoning_profile.id == "siliconflow-international-chat-v1"
+        && request
+            .model
+            .trim()
+            .eq_ignore_ascii_case("deepseek-ai/DeepSeek-V3.1")
+        && request
+            .tools
+            .as_ref()
+            .is_some_and(|tools| !tools.is_empty())
+    {
+        // This version of the hosted model only accepts tools without thinking.
+        Some(false)
+    } else {
+        reasoning_profile
+            .requested_mode(
+                request.reasoning_enabled,
+                request.reasoning_effort.as_ref(),
+                request.thinking_budget,
+            )
+            .or_else(|| {
+                // The trusted Qwen3.8 Chat profile is thinking-enabled at the
+                // provider by default. Make Nexa's interactive `low` default
+                // explicit even for headless/legacy configs whose three controls
+                // are all absent; an explicit false above still wins.
+                (reasoning_profile.id == "alibaba-qwen3.8-chat-v1"
+                    || reasoning_profile.id == "alibaba-qwen3.8-omni-chat-v1")
+                    .then_some(true)
+                    .or(reasoning_profile.default_enabled)
+                    .or_else(|| {
+                        (reasoning_profile.id == "openrouter-normalized-reasoning-v1")
+                            .then_some(reasoning_profile.default_effort.as_ref())
+                            .flatten()
+                            .map(|effort| *effort != ReasoningEffort::None)
+                    })
+            })
+    };
     let effort_can_encode_disabled =
         reasoning_profile.mode_control == ThinkingModeControl::ProviderDefault;
     let requested_effort = if reasoning_profile.id == "mistral-large4-reasoning-v1" {
@@ -1154,6 +1168,7 @@ fn build_request_body_with_config(
             | "qiniu-glm54-chat-v1"
             | "qiniu-flash-chat-v1"
             | "qiniu-catalog-chat-v1"
+            | "siliconflow-international-chat-v1"
             | "zhipu-optional-thinking-v1"
             | "zhipu-chat-tools-v1"
             | "baichuan-chat-tools-v1"
@@ -9462,6 +9477,24 @@ data: [DONE]
                 assert!(body.get(field).is_none(), "{base}/{id} sent {field}");
             }
         }
+        let international =
+            endpoint_config(ProviderType::SiliconFlow, "https://api.siliconflow.com/v1");
+        request.model = "deepseek-ai/DeepSeek-V4.1-Flash-1214".into();
+        let wire = build_request_body_with_config(&request, true, Some(&international));
+        assert_eq!(wire.enable_thinking, Some(true));
+        assert_eq!(wire.thinking_budget, Some(4096));
+        assert_eq!(wire.reasoning_effort, None);
+        request.model = "deepseek-ai/DeepSeek-V3.1".into();
+        request.tools = Some(vec![ToolDefinition {
+            name: "check".into(),
+            description: "Check work".into(),
+            parameters: serde_json::json!({"type":"object","properties":{}}),
+        }]);
+        let tools = build_request_body_with_config(&request, true, Some(&international));
+        assert_eq!(tools.enable_thinking, Some(false));
+        assert_eq!(tools.thinking_budget, None);
+        assert_eq!(tools.parallel_tool_calls, None);
+        assert!(tools.tools.is_some());
     }
 
     #[test]

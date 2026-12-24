@@ -112,7 +112,16 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
     assert.ok(entry.descriptor.capabilities.vision && entry.descriptor.capabilities.toolCalling);
     assert.equal(entry.recommended, false);
   }
-  for (const model of ['inkling-2-small:latest', 'qwen4:latest', 'muse-glimmer-1.5:latest', 'molmoweb2:latest', 'bonsai-2:latest', 'ornith-1.5:9b']) {
+  const globalFlow = { provider: 'siliconflow', baseUrl: 'https://api.siliconflow.com/v1' };
+  assert.equal(findProviderPreset(globalFlow).id, 'siliconflow-international');
+  assert.equal(findProviderPreset({provider:'siliconflow'}).id, 'siliconflow');
+  assert.equal(findProviderPreset({ ...globalFlow, baseUrl: globalFlow.baseUrl + '/private' }), null);
+  const revision = 'deepseek-ai/DeepSeek-V4.1-Flash-1214';
+  const hosted = find({ ...globalFlow, model: revision });
+  assert.deepEqual(hosted.descriptor.inputModalities, ['text', 'image']);
+  assert.equal(hosted.descriptor.limits.maxOutputTokens, 393_216);
+  assert.equal(find({ provider: 'siliconflow', baseUrl: 'https://api.siliconflow.cn/v1', model: revision }), null);
+  for (const model of ['inkling-2-small:594b-a17b', 'qwen4:latest', 'muse-glimmer-1.5:latest', 'molmoweb2:latest', 'bonsai-2:latest', 'ornith-1.5:9b']) {
     const local = find({ provider: 'ollama', model });
     assert.equal(local.recommended, false);
     assert.equal(local.descriptor.limits.contextTokens, null);

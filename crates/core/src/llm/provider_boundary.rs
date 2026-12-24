@@ -285,7 +285,12 @@ pub(super) fn is_siliconflow_public_endpoint(
     provider: ProviderType,
     base_url: Option<&str>,
 ) -> bool {
-    endpoint_matches(provider, base_url, &["api.siliconflow.cn"], &["/v1"])
+    endpoint_matches(
+        provider,
+        base_url,
+        &["api.siliconflow.cn", "api.siliconflow.com"],
+        &["/v1"],
+    )
 }
 
 pub(super) fn is_zhipu_model_api_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
@@ -413,6 +418,7 @@ pub(super) fn endpoint_id(provider: ProviderType, base_url: Option<&str>) -> Str
             Some("alibaba-us-virginia")
         }
         "api.siliconflow.cn" if path_is(&url, &["/v1"]) => Some("siliconflow-public"),
+        "api.siliconflow.com" if path_is(&url, &["/v1"]) => Some("siliconflow-international"),
         _ => None,
     };
     if let Some(known) = known {

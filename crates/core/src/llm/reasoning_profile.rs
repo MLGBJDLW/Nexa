@@ -2233,6 +2233,37 @@ pub fn resolve_reasoning_profile(
     }
 
     if provider == ProviderType::SiliconFlow && is_siliconflow_public_endpoint(provider, base_url) {
+        if key.endpoint_id == "siliconflow-international" {
+            let Some(preset) = catalog_tool_model("siliconflow", base_url, &model) else {
+                return ReasoningProfile::unsupported(key);
+            };
+            let mut value = chat_tool_profile(key, "siliconflow-international-chat-v1");
+            let Some(reasoning) = preset
+                .capabilities
+                .as_ref()
+                .and_then(|caps| caps.reasoning.as_ref())
+            else {
+                return value;
+            };
+            let (levels, default, mandatory) = reasoning_effort_policy(reasoning);
+            value.mode_control = if mandatory {
+                ThinkingModeControl::AlwaysOn
+            } else {
+                ThinkingModeControl::EnableThinking
+            };
+            value.default_enabled = reasoning.default_enabled;
+            if !levels.is_empty() {
+                value.effort_field = ReasoningEffortField::TopLevel;
+                value.accepted_efforts = levels;
+                value.default_effort = default;
+            }
+            if let Some(budget) = reasoning.thinking_budget.as_ref().filter(|b| b.enabled) {
+                value.budget_field = ReasoningBudgetField::ThinkingBudget;
+                value.min_budget_tokens = budget.min_tokens;
+                value.max_budget_tokens = budget.max_tokens;
+            }
+            return value;
+        }
         if model == "deepseek-ai/deepseek-v4-flash" {
             return profile(
                 key,
