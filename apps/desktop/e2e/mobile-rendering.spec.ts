@@ -116,8 +116,11 @@ test('a delayed Stop belongs only to its original mobile chat and leaves the cor
   await expectDraft(input,'只标出下周的日期');
   await page.getByRole('button',{name:'Conversation',exact:true}).click();
   await page.getByRole('button',{name:'Previous work',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'Conversation',exact:true})).toHaveCount(0);
   await expect(stop).toHaveCount(0);
+  await input.click();
   await input.fill('Other chat draft');
+  await expectDraft(input,'Other chat draft');
   await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.rejectStop());
   await expectDraft(input,'Other chat draft');
   await expect(page.getByRole('alert')).toHaveCount(0);

@@ -79,7 +79,7 @@ export function renderMobileSettings(kind = 'web') {
       if (command === 'mobile_storage' && args.action === 'usage') return {
         totalBytes: 1024, categories: [{ id: 'chats', bytes: 1024 }], partial: false,
         activeConversations: 1, archivedConversations: 0,
-        database: { allocatedBytes: 1024, reusableBytes: 0, mainFileBytes: 1024, walBytes: 0 },
+        database: { allocatedBytes: 1024, reusableBytes: 0, optimizationTempBytes: 0, mainFileBytes: 1024, walBytes: 0 },
       } satisfies StorageUsage;
       if (command === 'mobile_speech') {
         if (args.action === 'publicVoiceCatalog') {
@@ -140,7 +140,7 @@ export function renderMobileSettings(kind = 'web') {
         state={{version:'fixture',settings:null,activeConnectionId:saved.id,connections:[saved],hosts,capabilities:{accessibility:!control,notifications:!control,remoteControlHost:granted}}}
         syncBusy={{}} syncErrors={{}} onSync={async()=>({supported:true,checkedAt:'',connections:0,received:0,sent:0,conflicts:0,deviceOnly:0})} onClose={()=>{}}
         onChanged={async()=>{
-          const last = calls.at(-1) as {command:string;args:{hostId:string;enabled:boolean}};
+          const last = calls[calls.length-1] as {command:string;args:{hostId:string;enabled:boolean}};
           if (last?.command === 'mobile_phone_control') setGranted(last.args.enabled ? last.args.hostId : undefined);
         }} onForgot={()=>{}}/>;
     }

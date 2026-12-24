@@ -101,6 +101,7 @@ test.describe('Android duplex composer', () => {
       await scenery.selectOption('stream');
       await surface.tap({position:{x:70,y:215}});
       const sampleWater = () => surface.evaluate(canvas => {
+        if (!(canvas instanceof HTMLCanvasElement)) throw new Error('Missing voice canvas');
         const sample = document.createElement('canvas');
         sample.width = 36; sample.height = 48;
         sample.getContext('2d')!.drawImage(canvas, 0, 0, 36, 48);
