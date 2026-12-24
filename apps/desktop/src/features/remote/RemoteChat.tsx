@@ -661,6 +661,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     let stopped = false;
     let syncing = false;
     let syncAgain = false;
+    let transition = 0;
     let readNeeded = true;
     let historyLoaded = false;
     let runId: string | null = null;
@@ -719,10 +720,11 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     const anchorOrder = searchAnchor?.id === conversationId ? searchAnchor.messageOrder : null;
     const read = async () => {
       const expectedRun = runId;
+      const before = transition;
       const result = await client.rpc<MessagePage>('chat.read', { conversationId,
         ...(anchorOrder != null ? { beforeOrder: anchorOrder + 1 } : {}),
       });
-      if (!valid() || runId !== expectedRun) return;
+      if (!valid() || runId !== expectedRun || before !== transition) return;
       const firstLoad = !historyLoaded;
       setOpenedChat({ id: conversationId, chat: result.conversation?.id === conversationId ? result.conversation : undefined });
       historyLoaded = true;
@@ -840,11 +842,14 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         readNeeded = true;
         if (terminalStatus === 'cancelled') setError('');
         else if (event.kind === 'error' && typeof payload.message === 'string') setError(payload.message);
-        if (!syncing) void sync();
+        // Stop can settle while a pre-stop resume/read is in flight. Its
+        // stale page may lack the prompt ID that joins the persisted partial
+        // answer to the live preview. Queue a single fresh replay in that case.
+        if (!replaying) { transition++; void sync(); }
         void list().catch(() => {});
       } else if (event.phase === 'paused' || event.phase === 'awaiting_user_input' || event.phase === 'approval') {
         updateStatus(event.phase === 'approval' ? 'waiting_approval' : event.phase);
-        if (!replaying && event.phase === 'paused') void sync();
+        if (!replaying && event.phase === 'paused') { transition++; void sync(); }
       } else if (event.kind === 'status' && ['queued', 'running', 'recovering'].includes(event.status ?? '')) updateStatus('running');
       // A replay already reads the current queue once after its final page.
       if (!replaying && ['approvalRequested', 'approvalResolved', 'interactionRequested'].includes(event.kind)) void questions().catch(() => {});
@@ -874,6 +879,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (!valid()) return;
       if (syncing) { syncAgain = true; return; }
       syncing = true;
+      const before = transition;
       const displaySync = !historyLoaded || readNeeded;
       if (displaySync) setSyncingHistory(true);
       try {
@@ -884,7 +890,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           const page = await client.rpc<RunPage>('chat.resume', {
             conversationId, runId: requestedRun, afterSequence: cursor, durableHighWater: highWater,
           });
-          if (!valid()) return;
+          if (!valid() || before !== transition) return;
           if (!page.run) { updateStatus(''); break; }
           if (retired.has(page.run.id)) return;
           if (runId !== page.run.id) changeRun(page.run.id);
@@ -917,7 +923,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         await Promise.all([shouldRead ? read() : Promise.resolve(), questions()]);
       } catch (error) {
         readNeeded = true;
-        if (valid() && client.state.phase === 'connected') errorText(error);
+        if (valid() && before === transition && client.state.phase === 'connected') errorText(error);
       } finally {
         syncing = false;
         if (displaySync && valid()) setSyncingHistory(false);

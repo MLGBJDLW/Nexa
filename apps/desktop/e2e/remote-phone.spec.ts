@@ -61,6 +61,8 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let finalAnswer: string | null = null;
   let interrupted: {text: string; continuation?: string} | null = null;
   let resumeCalls = 0;
+  let holdResume = false;
+  let releaseResume: (() => void) | undefined;
   let currentRunId = "run-1";
   let approvalItems: any[] = [];
   let interactionItems: any[] = [];
@@ -308,6 +310,10 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
             durableHighWater: eventSequence,
             nextSequence: runEvents.at(-1)?.eventSeq ?? null,
           };
+          if (holdResume) {
+            holdResume = false;
+            await new Promise<void>(resolve => { releaseResume = resolve; });
+          }
           break;
         case "chat.canContinue":
           value = params.runId === currentRunId && runStatus === 'paused';
@@ -534,6 +540,9 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     },
     enableScreen: () => { manifest.capabilities.push('screen-view-v2'); },
     enableRunStop: () => { manifest.capabilities.push('chat-stop-run-v1', 'chat-continue-v1', 'chat-retry-v1'); },
+    holdResume: () => { holdResume = true; },
+    resumePending: () => Boolean(releaseResume),
+    releaseResume: () => releaseResume?.(),
     enableSavedRetry: () => { manifest.capabilities.push('interaction-retry-v1'); },
     liveEvent: (event: Record<string, unknown>) => {
       socket?.send(JSON.stringify({event:'live:event',payload:{...event,sessionId:live.id,sequence:++live.sequence}}));
@@ -969,11 +978,14 @@ test('phone presents user cancellation as stopped across live updates and reload
   await selectControl(page.getByLabel('Conversation', { exact: true }), 'chat-1');
   app.emit('outputDelta', {blockId:'answer',channel:'answer',offset:0,delta:'Partial work'});
   await expect(page.getByText('Partial work',{exact:true})).toBeVisible();
+  app.holdResume();
   await page.getByRole('button',{name:'Stop',exact:true}).click();
   await expect.poll(() => app.counts().actions.find(action => action.method === 'chat.stop')?.params)
     .toEqual({conversationId:'chat-1',runId:'run-1'});
+  await expect.poll(app.resumePending).toBe(true);
   app.interruptRun('cancelled', 'Partial work');
   await expect(page.getByText('Stopped',{exact:true})).toBeVisible();
+  app.releaseResume();
   await expect(page.locator('[data-message-id="stored"]')).toContainText('Partial work');
   await expect(page.getByText('Partial work',{exact:true})).toHaveCount(1);
   await expect(page.getByText('Request cancelled by user.',{exact:true})).toHaveCount(0);
