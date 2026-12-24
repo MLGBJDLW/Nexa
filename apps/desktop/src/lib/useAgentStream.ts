@@ -19,6 +19,7 @@ const EMPTY_TASK_EVENTS: StreamState['taskEvents'] = [];
 // A late task snapshot alone does not identify a pending local launch.
 interface PendingLaunch {
   key: string;
+  stopRequested?: boolean;
   stopTimer?: number;
   stopByKey?: Promise<boolean>;
 }
@@ -26,7 +27,7 @@ const pendingLaunches = new WeakMap<StreamState, PendingLaunch>();
 const stopping = new WeakSet<StreamState>();
 const streamOwner = (id: string) => streamStore.selectStream(id, state => state);
 
-async function stopRun(conversationId: string, owner: StreamState, target: api.AgentStopTarget) {
+async function stopRun(conversationId: string, owner: StreamState, target: api.AgentStopTarget, deferErrorToReceipt = false) {
   if (stopping.has(owner)) return false;
   stopping.add(owner);
   const stillCurrent = () => streamOwner(conversationId) === owner
@@ -46,10 +47,29 @@ async function stopRun(conversationId: string, owner: StreamState, target: api.A
         }
       } catch { /* Retain live state if the backend cannot be reached. */ }
     }
-    if (stillCurrent()) toast.error(String(error));
+    if (!deferErrorToReceipt && stillCurrent()) toast.error(String(error));
     return false;
   } finally {
     stopping.delete(owner);
+  }
+}
+
+function stopPendingLaunch(conversationId: string, owner: StreamState, launch: PendingLaunch, immediate = false) {
+  launch.stopRequested = true;
+  if (launch.stopByKey) return;
+  const byKey = () => {
+    launch.stopTimer = undefined;
+    if (!launch.key) return;
+    launch.stopByKey = stopRun(conversationId, owner, { idempotencyKey: launch.key }, immediate);
+    // A pre-commit lookup may miss. Allow another attempt while retaining
+    // the stop intent for the authoritative run ID in a later reply.
+    void launch.stopByKey.then(stopped => { if (!stopped) launch.stopByKey = undefined; });
+  };
+  if (immediate) {
+    window.clearTimeout(launch.stopTimer);
+    byKey();
+  } else {
+    launch.stopTimer ??= window.setTimeout(byKey, 1_000);
   }
 }
 
@@ -120,8 +140,10 @@ export function useSessionAgentStream(watchConversationId?: string | null) {
 
   const send = useCallback(async (
     input: AgentChatRequestInput,
-    options: { propagateErrors?: boolean } = {},
+    options: { propagateErrors?: boolean; signal?: AbortSignal } = {},
   ) => {
+    const { signal } = options;
+    signal?.throwIfAborted();
     const { conversationId } = input;
     activeConversationRef.current = conversationId;
     setSentId(conversationId);
@@ -129,12 +151,18 @@ export function useSessionAgentStream(watchConversationId?: string | null) {
     const launched = streamOwner(conversationId)!;
     const launch: PendingLaunch = { key: '' };
     pendingLaunches.set(launched, launch);
+    // A new conversation has no displayed owner until its first request
+    // returns. Keep Stop scoped to this exact launch across navigation.
+    const abort = () => stopPendingLaunch(conversationId, launched, launch, true);
 
     try {
-      const handle = await api.agentChat(input, key => { launch.key = key; });
+      const request = api.agentChat(input, key => { launch.key = key; });
+      if (signal?.aborted) abort();
+      else signal?.addEventListener('abort', abort, { once: true });
+      const handle = await request;
       const ownsView = streamOwner(conversationId) === launched;
       if (ownsView) streamStore.bindTurnHandle(conversationId, handle);
-      if ((launch.stopTimer !== undefined || launch.stopByKey) && handle?.runId) {
+      if (launch.stopRequested && handle?.runId) {
         // Binding may replace a projection claimed by a stale early event.
         // A superseded launch can still honor its own Stop without rebinding.
         const bound = ownsView ? streamOwner(conversationId)! : launched;
@@ -150,9 +178,20 @@ export function useSessionAgentStream(watchConversationId?: string | null) {
       }
       return handle;
     } catch (err) {
-      if (streamOwner(conversationId) === launched) streamStore.sendError(conversationId, String(err));
+      if (signal?.aborted && launch.key) {
+        // A missing receipt can follow a successful commit. Retry a missed
+        // lookup only with this same key. A newer run is never a substitute.
+        const stopped = await launch.stopByKey
+          || await stopRun(conversationId, launched, { idempotencyKey: launch.key });
+        // The host only accepts an exact key after its transaction commits.
+        // Preserve that paused conversation even if the start reply was lost.
+        if (stopped) return;
+      } else if (streamOwner(conversationId) === launched) {
+        streamStore.sendError(conversationId, String(err));
+      }
       if (options.propagateErrors) throw err;
     } finally {
+      signal?.removeEventListener('abort', abort);
       window.clearTimeout(launch.stopTimer);
       pendingLaunches.delete(launched);
     }
@@ -164,12 +203,7 @@ export function useSessionAgentStream(watchConversationId?: string | null) {
     if (launch) {
       // Prefer the acknowledgement. A slow or lost reply can still be
       // stopped via the exact key committed by this launch transaction.
-      launch.stopTimer ??= window.setTimeout(() => {
-        launch.stopByKey = stopRun(conversationId, owner, { idempotencyKey: launch.key });
-        // A failed lookup leaves Stop available even if the acknowledgement
-        // never arrives. The original intent also survives a late reply.
-        void launch.stopByKey.then(stopped => { if (!stopped) launch.stopTimer = undefined; });
-      }, 1_000);
+      stopPendingLaunch(conversationId, owner, launch);
       return;
     }
     const runId = owner.turnHandle?.runId ?? displayedRunId;
