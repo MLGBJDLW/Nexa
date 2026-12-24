@@ -590,6 +590,40 @@ test('sends the selected native monitor JPEG unchanged and previews the same cap
   await page.getByRole('button', { name: 'Stop capture' }).click();
 });
 
+test('Fast visual calls require an explicit source start and yield to double Escape', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { isTauri: true });
+    sessionStorage.setItem('test.workspaceVoice', JSON.stringify({
+      id:'openai', name:'Fixture', model:'chat', isDefault:true, voiceConversation:true,
+      nativeProtocols:['openAiRealtime'], vision:'supported', computerUseMode:'fast',
+      duplexModels:{openAiRealtime:['gpt-realtime-2.1']}, toolModels:['gpt-realtime-2.1'],
+    }));
+  });
+  await page.goto('/chat');
+  const picker = page.getByRole('dialog',{name:'Take screenshot'});
+  await page.getByTestId('screen-capture-toggle').click();
+  await selectControl(picker.getByLabel('Visual input'), 'monitor:test-monitor');
+  await expect(picker).toContainText('Fast can use tokens');
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+  await page.getByTestId('composer-voice-action').click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as any).__liveRequest.images)).toBe(false);
+  expect(await page.evaluate(() => (window as any).__monitorReads)).toBeUndefined();
+  await page.getByRole('dialog').getByRole('button', {name:'End voice chat'}).click();
+  await expect.poll(async () => (await state(page)).stopped).toBe(1);
+  await page.getByTestId('screen-capture-toggle').click();
+  await selectControl(picker.getByLabel('Visual input'), 'monitor:test-monitor');
+  await picker.getByRole('button', {name:/Start voice chat/}).click();
+  await expect(page.getByTestId('duplex-call-chip').getByRole('button',{name:'Stop capture'})).toBeVisible();
+  await expect.poll(async () => (await state(page)).frames).toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as any).__liveRequest)).toMatchObject({images:true,intervalSeconds:1});
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect.poll(async () => (await state(page)).stopped).toBe(2);
+  await expect.poll(async () => (await state(page)).tracks.every(track => track === 'ended')).toBe(true);
+});
+
 test('cancels a pending start and closes media when the late session arrives',async({page})=>{
   await chooseQwen(page);
   await page.evaluate(()=>(window as unknown as {__delayLive:()=>void}).__delayLive());

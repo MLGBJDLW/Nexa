@@ -334,6 +334,12 @@ test('Computer Use is opt-in, preserves approvals and links to the real tools on
   await page.reload();
   await expect(modes.getByRole('radio', {name:'Fast'})).toBeChecked();
   const links = page.getByRole('navigation', {name: 'Computer Use'});
+  const heading = page.getByRole('heading', { name: 'Computer Use' });
+  await expect(heading).toBeInViewport();
+  await expect.poll(async () => {
+    const navigation = await page.getByRole('combobox', { name:'Settings', exact:true }).boundingBox();
+    return !!navigation && (await heading.boundingBox())!.y >= navigation.y + navigation.height;
+  }).toBe(true);
   await expect(links.getByRole('link', {name:'Browser Workspace'})).toHaveAttribute('href', '/chat');
   await expect(links.getByRole('link', {name:'Live observation'})).toHaveAttribute('href', '/live');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

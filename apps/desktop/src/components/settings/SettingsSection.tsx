@@ -68,7 +68,7 @@ export function Section({
       initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={shouldReduceMotion ? INSTANT_TRANSITION : { duration: 0.24, delay, ease: [0.16, 1, 0.3, 1] }}
-      className="overflow-hidden rounded-xl border border-border bg-surface-1"
+      className="scroll-mt-16 overflow-hidden rounded-xl border border-border bg-surface-1 md:scroll-mt-24"
       data-theme-surface="panel"
     >
       {collapsible ? (

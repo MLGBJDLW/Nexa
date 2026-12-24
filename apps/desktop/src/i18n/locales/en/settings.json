@@ -5,7 +5,7 @@
   "computerUseHint": "Choose how Nexa works with an app, browser tab or phone. Changes apply to new turns and calls.",
   "computerUseStandardHint": "Check the result of each action and keep more previous views for comparison.",
   "computerUseFastHint": "Use recent views and quicker pointer feedback. Live screen sharing defaults to one update per second.",
-  "computerUseCost": "Fast can use tokens and plan limits quickly, especially while sharing your screen.",
+  "computerUseCost": "Fast can use tokens and exhaust your plan quota quickly, especially while sharing your screen.",
   "computerUseSafety": "Changing mode never starts screen sharing or the microphone. Tool permissions still apply. Stop from chat or the on-screen control.",
   "computerUsePhone": "This setting applies to tasks run on this phone. Paired tasks use the computer’s setting. Accessibility access is managed separately.",
   "computerUseCapture": "Screen and voice",
