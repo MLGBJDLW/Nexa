@@ -54,6 +54,9 @@ export type VoiceRuntimeActionResult =
 
 export interface UseVoiceInputRuntimeOptions {
   videoConfig?: VideoConfig | null;
+  /** Auto-send surfaces may only use a recording started by this gesture.
+   * Leave saved audio available for explicit recovery in the composer. */
+  freshRecordingOnly?: boolean;
 }
 
 function whisperStatusKey(config: VideoConfig): string {
@@ -166,6 +169,7 @@ export function withWhisperModel(config: VideoConfig, whisperModel: WhisperModel
 }
 
 export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) {
+  const freshRecordingOnly = options.freshRecordingOnly === true;
   const microphones = useMicrophoneDevices();
   const recorder = useVoiceRecorder(microphones.selectedDeviceId);
   const [whisperModelExists, setWhisperModelExists] = useState<boolean | null>(null);
@@ -232,7 +236,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
       // The listener is unavailable outside the Tauri runtime (for example in
       // isolated component tests); command failures still surface to callers.
     });
-    void api.listVoiceAudioSpools().then((spools) => {
+    if (!freshRecordingOnly) void api.listVoiceAudioSpools().then((spools) => {
       if (disposed) return;
       pendingVoiceSpoolIdsRef.current = spools
         .filter((spool) => spool.state === 'ready')
@@ -260,7 +264,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
       voiceSpoolUploadRef.current = null;
       if (voiceSpool) void voiceSpool.preserveAcceptedAudio().catch(() => {});
     };
-  }, []);
+  }, [freshRecordingOnly]);
 
   const resolveVideoConfig = useCallback(
     async (configOverride?: VideoConfig | null): Promise<VideoConfig> =>
@@ -639,7 +643,10 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
 
   const stopVoiceSpoolSafely = useCallback(() => {
     if (!voiceSpoolUploadRef.current) return;
-    void finishActiveRecording().then(setAutomaticResult);
+    const generation = startupGenerationRef.current;
+    void finishActiveRecording().then(result => {
+      if (startupGenerationRef.current === generation) setAutomaticResult(result);
+    });
   }, [finishActiveRecording]);
 
   useEffect(() => {
@@ -675,7 +682,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
     setStarting(true);
     try {
       const pendingVoiceSpoolId = pendingVoiceSpoolIdsRef.current[0];
-      if (pendingVoiceSpoolId) {
+      if (pendingVoiceSpoolId && !freshRecordingOnly) {
         const result = await transcribeManagedVoiceSpool(pendingVoiceSpoolId);
         return startupIsCurrent() ? result : { status: 'empty' };
       }
@@ -848,6 +855,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
     degradeRealtimeToSpool,
     ensureSpeechProviderReadyForRecording,
     finishActiveRecording,
+    freshRecordingOnly,
     microphones,
     queueRealtimeAudio,
     safeStopping,
