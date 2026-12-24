@@ -1301,6 +1301,7 @@ fn main() {
             commands::prepare_image_attachment,
             // App Config
             async commands::get_app_config_cmd(state, resolve_speech),
+            async commands::save_computer_use_mode_cmd(state, mode),
             commands::save_app_config_cmd,
             async commands::link_provider_capabilities_cmd(state, connection_id, patch),
             async commands::get_appearance_registry_cmd(state),

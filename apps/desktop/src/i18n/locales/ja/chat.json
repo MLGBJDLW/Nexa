@@ -1,4 +1,5 @@
 {
+  "computerUseGuiding": "操作位置を表示中",
   "skipPersonalMemory": "今回は個人メモリを使わない",
   "skipPersonalMemoryHint": "個人メモの読み書きと評価からの学習を無効化します。履歴とプロジェクト情報は利用できます。",
   "rewindUntracked": "ファイルのスナップショットを保存せずに実行されたコマンドがあります。復元できるのは一覧のファイルのみです。",

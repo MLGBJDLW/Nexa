@@ -59,6 +59,19 @@ pub async fn link_provider_capabilities_cmd(
 }
 
 #[tauri::command]
+pub async fn save_computer_use_mode_cmd(
+    state: tauri::State<'_, AppState>,
+    mode: nexa_core::app_settings::ComputerUseMode,
+) -> Result<(), String> {
+    state
+        .db_executor
+        .write(move |db| db.save_computer_use_mode(mode))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn save_app_config_cmd(
     state: tauri::State<'_, AppState>,
     config: AppConfig,

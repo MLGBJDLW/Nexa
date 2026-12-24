@@ -1,4 +1,5 @@
 {
+  "computerUseGuiding": "Pointing to the control",
   "skipPersonalMemory": "Skip personal memory this turn",
   "skipPersonalMemoryHint": "Skip personal notes and feedback learning. Chat history and project context stay available.",
   "rewindUntracked": "A command in this range ran without a file snapshot. Only the listed files can be restored.",

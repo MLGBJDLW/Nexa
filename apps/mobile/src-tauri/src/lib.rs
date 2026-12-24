@@ -77,9 +77,7 @@ async fn mobile_set_computer_use_mode(
 ) -> Result<(), String> {
     let db = runtime.get(&app).await?.db.clone();
     let _writer = CONFIG_WRITE.lock().await;
-    let mut config = db.load_app_config().map_err(|e| e.to_string())?;
-    config.computer_use_mode = mode;
-    db.save_app_config(&config).map_err(|e| e.to_string())
+    db.save_computer_use_mode(mode).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

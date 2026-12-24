@@ -25,6 +25,23 @@ pub struct DesktopControlActivity {
     tool_name: String,
     window_id: Option<u64>,
     phase: DesktopControlPhase,
+    gesture: Option<&'static str>,
+    path: Vec<&'static str>,
+}
+
+// The overlay only receives icons from a closed vocabulary. Text, file names,
+// coordinates, titles and observation tokens never become part of the trail.
+fn gesture(action: &str) -> Option<&'static str> {
+    match action {
+        "move_mouse" => Some("move"),
+        "highlight" => Some("highlight"),
+        "click" | "invoke" => Some("click"),
+        "drag" => Some("drag"),
+        "scroll" => Some("scroll"),
+        "type_text" | "set_value" | "key" => Some("keyboard"),
+        "expand" | "collapse" | "focus_window" => Some("window"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -40,6 +57,7 @@ enum DesktopControlPhase {
 struct ControlScope {
     current: DesktopControlActivity,
     pending: VecDeque<DesktopControlActivity>,
+    recent: VecDeque<&'static str>,
     yield_when_idle: bool,
 }
 
@@ -91,13 +109,19 @@ impl Projection {
                 return false;
             };
             let completed = scope.pending.remove(index).expect("pending control exists");
+            let failed = matches!(
+                run.get("status")
+                    .and_then(serde_json::Value::as_str)
+                    .or(event.status.as_deref()),
+                Some("failed" | "declined" | "cancelled" | "timedOut" | "timed_out")
+            );
+            if let Some(icon) = completed.gesture.filter(|_| !failed) {
+                if scope.recent.len() == 3 {
+                    scope.recent.pop_front();
+                }
+                scope.recent.push_back(icon);
+            }
             if scope.pending.is_empty() {
-                let failed = matches!(
-                    run.get("status")
-                        .and_then(serde_json::Value::as_str)
-                        .or(event.status.as_deref()),
-                    Some("failed" | "declined" | "cancelled" | "timedOut" | "timed_out")
-                );
                 if failed || scope.yield_when_idle {
                     self.active.remove(&event.run_id);
                 } else {
@@ -179,6 +203,11 @@ impl Projection {
             // The indicator is an internal native-control projection; the
             // original ToolRun event continues to identify computer_use.
             tool_name: execution_tool.into(),
+            gesture: arguments
+                .and_then(|args| args.get("action")?.as_str())
+                .and_then(gesture)
+                .or_else(|| previous.and_then(|call| call.gesture)),
+            path: Vec::new(),
             phase: match run
                 .pointer("/artifacts/activity/payload/phase")
                 .and_then(serde_json::Value::as_str)
@@ -220,6 +249,7 @@ impl Projection {
             ControlScope {
                 current: activity.clone(),
                 pending: VecDeque::from([activity]),
+                recent: VecDeque::new(),
                 yield_when_idle: false,
             },
         );
@@ -230,7 +260,19 @@ impl Projection {
         let mut values = self
             .active
             .values()
-            .map(|scope| scope.current.clone())
+            .map(|scope| {
+                let mut item = scope.current.clone();
+                item.path = scope.recent.iter().copied().collect();
+                if item.phase != DesktopControlPhase::Waiting {
+                    if let Some(icon) = item.gesture {
+                        if item.path.len() == 3 {
+                            item.path.remove(0);
+                        }
+                        item.path.push(icon);
+                    }
+                }
+                item
+            })
             .collect::<Vec<_>>();
         values.sort_by_key(|item| match item.phase {
             DesktopControlPhase::Controlling
@@ -630,7 +672,7 @@ mod tests {
 
     #[test]
     fn unified_window_input_keeps_the_existing_stop_surface_through_observation_and_progress() {
-        for action in ["click", "type", "press", "drag"] {
+        for action in ["click", "type", "press", "drag", "highlight"] {
             let mut state = Projection::default();
             let mut control = event(
                 "run",
@@ -648,6 +690,11 @@ mod tests {
             assert!(state.apply("chat", &control));
             assert_eq!(state.snapshot()[0].tool_name, "computer_control");
             assert_eq!(state.snapshot()[0].window_id, Some(42));
+            let snapshot = state.snapshot();
+            assert_eq!(snapshot[0].path.len(), 1);
+            assert!(!serde_json::to_string(&snapshot)
+                .unwrap()
+                .contains("private input"));
             assert_eq!(control.payload["run"]["toolName"], "computer_use");
 
             let mut observe = event(

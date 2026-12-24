@@ -23,6 +23,8 @@ import type { LiveConnection, LiveProtocol } from '../../desktop/src/features/li
 import { phoneDuplexScope } from './localLiveTransport';
 import { PhoneSpeechSettings } from './PhoneSpeechSettings';
 import { StorageUsageCard } from '../../desktop/src/components/settings/StorageUsageCard';
+import { ComputerUseModePicker } from '../../desktop/src/components/settings/ComputerUseModePicker';
+import { ComputerUseGlyph } from '../../desktop/src/components/ComputerUseGlyph';
 import type { StorageService } from '../../desktop/src/lib/api';
 
 const phoneStorage: StorageService = {
@@ -54,6 +56,7 @@ function PhoneStorageSettings() {
 
 const defaultExpandedGroups = { connections: true, storage: true };
 const groupIcons = {
+  computer: ComputerUseGlyph,
   connections: Plug, sync: RefreshCw, permissions: ShieldCheck, duplex: AudioLines,
   speech: Mic, web: Globe, agent: Bot, storage: HardDrive, language: Languages,
 };
@@ -213,6 +216,7 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
     sync: [t('remote.mobileConnectionSync'), t('remote.mobileAllowComputerControl'), ...state.hosts.map(hostLabel)],
     permissions: [t('remote.mobilePermissions'), t('remote.mobileNotifications'), t('remote.mobileAccessibility'), t('remote.mobileFloatingAssistant'), t('remote.mobileBatterySettings')],
     duplex: [t('live.duplexModels'), t('live.voiceSettings'), 'duplex voice 双工'],
+    computer: [t('settings.computerUse'), t('settings.computerUseFast'), t('settings.computerUseStandard'), 'Computer Use fast screen control 电脑操作 屏幕控制'],
     speech: [t('remote.mobileSpeechSettings'), t('settings.speechToText'), t('remote.mobileSpeechOutput'), t('settings.apiKey'), 'microphone voice audio 语音 麦克风'],
     web: [t('settings.webSearchTitle'), 'search fetch DeepSeek 搜索 联网'],
     agent: [t('settings.agentBehaviorGroup'), t('settings.codeMode'), t('settings.codeModeDesc')],
@@ -336,6 +340,14 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
         <details className="mobile-permission-help"><summary>{t('remote.mobileBackgroundHelp')}</summary><p>{t('remote.mobileBackgroundHint')}</p>{/samsung/i.test(state.capabilities.manufacturer ?? '') && <p>{t('remote.mobileSamsungBatteryHint')}</p>}{/xiaomi|redmi|poco|oppo|vivo|oneplus|huawei|honor/i.test(state.capabilities.manufacturer ?? '') && <p>{t('remote.mobileVendorBatteryHint')}</p>}{state.capabilities.backgroundRestricted && <p>{t('remote.mobileBackgroundRestricted')}</p>}<button onClick={() => void action(async () => { await invoke('mobile_permission', { permission: 'battery' }); })}>{t('remote.mobileBatterySettings')}<ChevronRight size={17}/></button></details>
         <button disabled={busy} onClick={() => void action(onChanged)}>{t('remote.mobileRefreshPermissions')}<RefreshCw size={17}/></button>
       </section>)}
+      {group('computer', <div className="space-y-3 py-2">
+        <p className="mobile-section-hint">{t('settings.computerUsePhone')}</p>
+        <ComputerUseModePicker mode={state.computerUseMode} disabled={busy}
+          onChange={mode => void action(async () => {
+            await invoke('mobile_set_computer_use_mode', { mode });
+            window.dispatchEvent(new Event('nexa:computer-use-changed'));
+          })}/>
+      </div>)}
       {group('duplex', open && matches('duplex') && isExpanded('duplex') && <PhoneDuplexSettings activeId={state.activeConnectionId} onConfigure={protocol => {
         loadRecord(undefined, choices.find(item => item.id === duplexProviders[protocol].preset));
         setSavedKey(null); setSearch(''); setExpanded({connections:true}); setEditingConnection(true);

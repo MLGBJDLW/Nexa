@@ -1,4 +1,5 @@
 {
+  "computerUseGuiding": "Steuerelement markieren",
   "skipPersonalMemory": "Persönliche Notizen pausieren",
   "skipPersonalMemoryHint": "Für diese Anfrage keine persönlichen Notizen oder Feedback-Lernen. Verlauf und Projektkontext bleiben verfügbar.",
   "rewindUntracked": "Ein Befehl lief ohne Dateisicherung. Nur die aufgeführten Dateien können wiederhergestellt werden.",

@@ -7,7 +7,7 @@ test('desktop computer-use status identifies active control and stops only its o
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<number, { event: string; handler: number }>();
     let seq = 1;
-    const active = [{ conversationId: 'desktop-task', runId: 'desktop-run', callId: 'control', toolName: 'computer_control' }];
+    const active = [{ conversationId: 'desktop-task', runId: 'desktop-run', callId: 'control', toolName: 'computer_control', path: ['highlight', 'click', 'keyboard'] }];
     const stopped: string[] = [];
     const appearances: Record<string, unknown>[] = [];
     let registry: Record<string, unknown> = { version: 2, revision: 1, initialized: true, activeThemeId: 'dark', plugins: [] };
@@ -45,6 +45,7 @@ test('desktop computer-use status identifies active control and stops only its o
   await page.goto('/desktop-control-status');
   await expect(page.getByRole('status')).toContainText('Nexa');
   await expect(page.getByRole('status')).toContainText('Controlling the computer');
+  await expect(page.getByTestId('computer-use-path').locator('svg')).toHaveCount(3);
   await expect(page.getByRole('button', { name: 'Stop Computer Use', exact: true })).toBeInViewport();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __desktopAppearances: { accent: number[] }[] }).__desktopAppearances.at(-1)?.accent)).toEqual([20, 184, 166]);
   await page.evaluate(() => (window as unknown as { __desktopTheme(color: string): void }).__desktopTheme('#e06c32'));

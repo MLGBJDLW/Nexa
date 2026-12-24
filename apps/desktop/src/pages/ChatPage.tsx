@@ -1,4 +1,5 @@
 import { ChatDuplexControl, type ChatVoiceDelegate } from '../features/live/ChatDuplexControl';
+import { ComputerUseMenu } from '../components/chat/ComputerUseMenu';
 import { desktopLiveTransport } from '../features/live/desktopLiveTransport';
 import { chatVoiceResult } from '../features/live/chatVoiceResult';
 import { discardChatDrafts, promoteVoiceChatDraft } from '../components/chat/ChatInput';
@@ -1842,7 +1843,7 @@ export function ChatPage() {
       >
         <div ref={setFleetHost} data-testid="chat-capsule-host" className="pointer-events-none absolute inset-x-3 top-14 bottom-3 z-30 md:inset-x-4"/>
         {!chat.activeId && (
-          <div className="absolute top-2 left-2 z-20">
+          <div className="absolute top-2 left-2 z-20 flex items-center gap-1.5">
             <button
               type="button"
               data-theme-surface="panel"
@@ -1855,6 +1856,8 @@ export function ChatPage() {
             >
               {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
             </button>
+            <ComputerUseMenu mode={appConfig?.computerUseMode} inCall={duplexActive}
+              onBrowser={chat.agentConfig && !chat.loadingConfig ? () => handleBrowserOpenChange(true) : undefined}/>
           </div>
         )}
         <>
@@ -1924,6 +1927,8 @@ export function ChatPage() {
                           </div>}
                         </details>
                       </div>
+                      <ComputerUseMenu mode={appConfig?.computerUseMode} conversationId={chat.activeId} inCall={duplexActive}
+                        onBrowser={chat.agentConfig && !chat.loadingConfig ? () => handleBrowserOpenChange(true) : undefined}/>
                       <button
                         type="button"
                         data-testid="chat-auto-tts-toggle"

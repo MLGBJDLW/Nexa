@@ -2353,6 +2353,9 @@ export const linkProviderCapabilities = (connectionId: string, patch: import('./
 export const saveAppConfig = (config: AppConfig) =>
   invoke<void>('save_app_config_cmd', { config });
 
+export const saveComputerUseMode = (mode: NonNullable<AppConfig['computerUseMode']>) =>
+  invoke<void>('save_computer_use_mode_cmd', { mode });
+
 export const updateTrayMenu = (locale: string) =>
   invoke<void>('update_tray_menu_cmd', { locale });
 

@@ -1,4 +1,5 @@
 {
+  "computerUseGuiding": "Mise en évidence de la commande",
   "skipPersonalMemory": "Suspendre la mémoire personnelle",
   "skipPersonalMemoryHint": "Pour cette demande, ignorer les notes personnelles et les évaluations. Historique et contexte du projet restent disponibles.",
   "rewindUntracked": "Une commande a été exécutée sans instantané. Seuls les fichiers indiqués peuvent être restaurés.",

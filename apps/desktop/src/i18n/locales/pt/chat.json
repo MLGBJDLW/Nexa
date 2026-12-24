@@ -1,4 +1,5 @@
 {
+  "computerUseGuiding": "Destacando o controle",
   "skipPersonalMemory": "Pausar memória pessoal neste turno",
   "skipPersonalMemoryHint": "Sem notas pessoais nem aprendizado por avaliações. O histórico e o contexto do projeto permanecem disponíveis.",
   "rewindUntracked": "Um comando foi executado sem uma cópia dos arquivos. Apenas os arquivos listados podem ser restaurados.",

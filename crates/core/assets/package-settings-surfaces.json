@@ -1,6 +1,7 @@
 {
   "agent-quality": { "route": "/settings?tab=agent_quality", "label": "settings.tabAgentQuality" },
   "tool-approvals": { "route": "/settings?tab=appearance", "label": "settings.packageHost.permissions" },
+  "computer-use": { "route": "/settings?tab=computer_use", "label": "settings.computerUse" },
   "appearance": { "route": "/settings?tab=appearance", "label": "settings.appearance" },
   "companion": { "route": "/settings?tab=appearance", "label": "companion.title" },
   "sources": { "route": "/sources", "label": "nav.sources" },

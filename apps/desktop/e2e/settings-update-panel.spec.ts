@@ -129,6 +129,7 @@ test.beforeEach(async ({ page }) => {
           ], defaultProfileId: "powershell", warnings: [] };
         case "get_app_config_cmd":
           return {
+            computerUseMode: localStorage.getItem('test.computerUseMode') ?? undefined,
             companion: petSettings,
             defaultSearchLimit: 20,
             minSearchSimilarity: 0.2,
@@ -152,6 +153,10 @@ test.beforeEach(async ({ page }) => {
             }
           }
           return petSettings;
+        case "save_computer_use_mode_cmd":
+          if (Object.keys(_args).join() !== 'mode') throw new Error('Unrelated settings in speed update');
+          localStorage.setItem('test.computerUseMode', String(_args.mode));
+          return null;
         case "save_app_config_cmd":
           (window as unknown as { __savedAppConfig?: unknown }).__savedAppConfig = _args.config;
           return null;
@@ -313,6 +318,29 @@ test("close-to-tray is visible in appearance and saves immediately", async ({ pa
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __savedAppConfig?: { windowCloseBehavior?: string } }
   ).__savedAppConfig?.windowCloseBehavior)).toBe("minimize_to_tray");
+});
+
+test('Computer Use is opt-in, preserves approvals and links to the real tools on narrow screens', async ({ page }, info) => {
+  await page.goto('/settings?tab=computer_use&surface=computer-use');
+  const modes = page.getByTestId('computer-use-modes');
+  await expect(modes.getByRole('radio', {name:'Standard'})).toBeChecked();
+  await expect(modes).toContainText('tokens');
+  await modes.getByText('Fast', {exact:true}).click();
+  await expect(modes.getByRole('radio', {name:'Fast'})).toBeChecked();
+  await expect(page.getByRole('link', {name:/Tool Approval/})).toContainText('Allow all');
+  expect(await page.evaluate(() => (window as any).__savedAppConfig)).toBeUndefined();
+  await page.screenshot({path:info.outputPath('computer-use-settings.png')});
+  await page.setViewportSize({width:390,height:820});
+  await page.reload();
+  await expect(modes.getByRole('radio', {name:'Fast'})).toBeChecked();
+  await expect(page.getByRole('link', {name:'Browser Workspace'})).toHaveAttribute('href', '/chat');
+  await expect(page.getByRole('link', {name:'Live observation'})).toHaveAttribute('href', '/live');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({path:info.outputPath('computer-use-settings-narrow.png')});
+  await modes.getByText('Standard', {exact:true}).click();
+  await expect(modes.getByRole('radio', {name:'Standard'})).toBeChecked();
+  await page.getByRole('link', {name:/Tool Approval/}).click();
+  await expect(page.getByTestId('permissions-preferences-trigger')).toHaveAttribute('aria-expanded', 'true');
 });
 
 test("desktop pet settings are visible and persist locally", async ({ page }) => {

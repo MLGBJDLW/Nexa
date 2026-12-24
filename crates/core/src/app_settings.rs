@@ -1328,7 +1328,50 @@ fn read_companion_settings(conn: &rusqlite::Connection) -> Result<CompanionSetti
     Ok(settings)
 }
 
+fn read_computer_use_mode(conn: &rusqlite::Connection) -> Result<ComputerUseMode, CoreError> {
+    if !conn.table_exists(None, "app_config")? {
+        return Ok(ComputerUseMode::default());
+    }
+    let mode = conn
+        .query_row(
+            "SELECT json_extract(value,'$.computerUseMode') FROM app_config WHERE key=?1",
+            [APP_CONFIG_KEY],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(if mode.as_deref() == Some("fast") {
+        ComputerUseMode::Fast
+    } else {
+        ComputerUseMode::Standard
+    })
+}
+
 impl Database {
+    /// Reading live routing must not decrypt provider keys or migrate settings.
+    pub fn load_computer_use_mode(&self) -> Result<ComputerUseMode, CoreError> {
+        read_computer_use_mode(&self.conn())
+    }
+
+    /// A speed toggle must never commit edits to approval policy, credentials
+    /// or another settings form that the user has not saved.
+    pub fn save_computer_use_mode(&self, mode: ComputerUseMode) -> Result<(), CoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if read_computer_use_mode(&tx)? != mode {
+            if tx.table_exists(None, "app_config")? && tx.execute(
+                "UPDATE app_config SET value=json_set(value,'$.computerUseMode',json(?2)), updated_at=datetime('now') WHERE key=?1",
+                params![APP_CONFIG_KEY, serde_json::to_string(&mode)?],
+            )? != 0 {
+                crate::settings_schema_v2::sync_legacy_app_config_in_transaction(&tx)?;
+            } else {
+                write_app_config(&tx, &AppConfig { computer_use_mode: mode, ..AppConfig::default() })?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Read-only projection for the renderer and task events. Never migrate
     /// unrelated preferences or open provider secrets on this path.
     pub fn load_companion_settings(&self) -> Result<CompanionSettings, CoreError> {
@@ -1424,7 +1467,7 @@ impl Database {
     }
 
     /// The main webview can hold a snapshot from before a tray action or drag.
-    /// Companion settings have their own writer, independent of that snapshot.
+    /// Companion and Computer Use preferences have their own writers.
     pub fn save_app_config_preserving_companion(
         &self,
         mut config: AppConfig,
@@ -1433,6 +1476,7 @@ impl Database {
         let transaction =
             conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         config.companion = read_companion_settings(&transaction)?;
+        config.computer_use_mode = read_computer_use_mode(&transaction)?;
         write_app_config(&transaction, &config)?;
         transaction.commit()?;
         Ok(())
@@ -1628,9 +1672,17 @@ mod tests {
         saved.as_object_mut().unwrap().remove("computerUseMode");
         let mut config: AppConfig = serde_json::from_value(saved).unwrap();
         assert!(!config.computer_use_mode.is_fast());
-        config.computer_use_mode = ComputerUseMode::Fast;
+        config.tool_approval_mode = crate::approval::ToolApprovalMode::DenyAll;
         db.save_app_config(&config).unwrap();
-        let mode = db.load_app_config().unwrap().computer_use_mode;
+        db.save_computer_use_mode(ComputerUseMode::Fast).unwrap();
+        db.save_app_config_preserving_companion(config).unwrap();
+        let persisted = db.load_app_config().unwrap();
+        assert_eq!(
+            persisted.tool_approval_mode,
+            crate::approval::ToolApprovalMode::DenyAll
+        );
+        let mode = db.load_computer_use_mode().unwrap();
+        assert_eq!(persisted.computer_use_mode, mode);
         assert_eq!(serde_json::to_value(mode).unwrap(), "fast");
         let cached = crate::tools::ToolRegistry::new();
         let tools = cached
