@@ -2,7 +2,7 @@ import { Camera, ChevronRight, Globe2, Radio, Settings2 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useTranslation } from '../../i18n';
-import { useAppCommand, useAppCommands } from '../../lib/appCommands';
+import { runAppCommand, useAppCommands } from '../../lib/appCommands';
 import type { AppConfig } from '../../types/conversation';
 import { ComputerUseGlyph } from '../ComputerUseGlyph';
 import { NexaPopover, NexaPopoverContent, NexaPopoverTrigger } from '../ui/overlay/Popover';
@@ -19,9 +19,8 @@ export function ComputerUseMenu({ mode, conversationId, onBrowser, inCall }: {
   const fast = mode === 'fast';
   const title = t('settings.computerUse');
   const modeName = t(fast ? 'settings.computerUseFast' : 'settings.computerUseStandard');
-  useAppCommand({ id: 'chat.computerUse', label: 'settings.computerUse',
-    keywords: 'computer use fast screen control browser 电脑操作 实时观察 浏览器', run: () => setOpen(true) });
   const actions = [
+    { icon: ComputerUseGlyph, label: t('settings.computerUseOpen'), run: () => runAppCommand('chat.computerUse') },
     { icon: Camera, label: t('settings.computerUseCapture'), run: screen?.run },
     { icon: Radio, label: t('live.title'), run: inCall ? undefined : () => window.dispatchEvent(new Event('nexa:open-live-observation')) },
     { icon: Globe2, label: t('browser.title'), run: onBrowser },

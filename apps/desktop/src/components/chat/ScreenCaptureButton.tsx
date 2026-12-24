@@ -5,7 +5,7 @@ import { Camera, Loader2, Monitor, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppCommand } from '../../lib/appCommands';
 import { useTranslation } from '../../i18n';
-import { captureScreenSnapshot, useDesktopMonitors, useDesktopWindows } from '../../lib/screenCapture';
+import { captureScreenSnapshot, useDesktopMonitors, useDesktopWindows, type DesktopMonitor } from '../../lib/screenCapture';
 import { NexaPopover, NexaPopoverTrigger, NexaPopoverContent } from '../ui/overlay/Popover';
 
 /** Chat captures once into its normal attachment draft. Live owns continuous capture. */
@@ -74,6 +74,20 @@ export function ScreenCaptureButton({ draftKey, disabled, dictating, onCapture, 
       </button>
     </NexaPopoverTrigger>
     <NexaPopoverContent side="top" align="start" aria-label={t('chat.captureScreen')} className="w-72 rounded-lg border border-border bg-surface-1 p-2 text-text-primary shadow-xl">
+      <ScreenCaptureSources monitors={monitors} desktopWindows={desktopWindows} capture={capture}/>
+      {duplex?.(() => setPickerOpen(false), agentMode, dictating)}
+    </NexaPopoverContent>
+  </NexaPopover>;
+}
+
+export function ScreenCaptureSources({monitors, desktopWindows, capture}: {
+  monitors: DesktopMonitor[];
+  desktopWindows: ReturnType<typeof useDesktopWindows>;
+  capture: (monitorId?: string, windowId?: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const browserSupported = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+  return <>
       <p className="px-2 py-1 text-xs font-medium">{t('chat.captureScreen')}</p>
       <p className="px-2 pb-2 text-xs text-text-tertiary">{t('chat.captureScreenHint')}</p>
       {monitors.map((monitor, index) => <button type="button" key={monitor.id} className="flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-surface-2" onClick={() => void capture(monitor.id)}>
@@ -84,7 +98,5 @@ export function ScreenCaptureButton({ draftKey, disabled, dictating, onCapture, 
       </button>)}</div>
       {desktopWindows.supported === null && <Loader2 size={15} className="m-2 animate-spin" />}
       {browserSupported && desktopWindows.supported === false && <button type="button" className="w-full rounded-md p-2 text-left text-sm hover:bg-surface-2" onClick={() => void capture()}>{t('chat.shareWindow')}</button>}
-      {duplex?.(() => setPickerOpen(false), agentMode, dictating)}
-    </NexaPopoverContent>
-  </NexaPopover>;
+  </>;
 }

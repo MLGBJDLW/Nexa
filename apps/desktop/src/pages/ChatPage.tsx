@@ -1,5 +1,7 @@
 import { ChatDuplexControl, type ChatVoiceDelegate } from '../features/live/ChatDuplexControl';
 import { ComputerUseMenu } from '../components/chat/ComputerUseMenu';
+import { ComputerUseController } from '../features/computerUse/ComputerUseController';
+import type { PanelSubmit } from '../features/computerUse/panel';
 import { desktopLiveTransport } from '../features/live/desktopLiveTransport';
 import { chatVoiceResult } from '../features/live/chatVoiceResult';
 import { discardChatDrafts, promoteVoiceChatDraft } from '../components/chat/ChatInput';
@@ -520,9 +522,18 @@ export function ChatPage() {
   const location = useLocation();
   const focusMessageId = useMemo(() => new URLSearchParams(location.search).get('message'), [location.search]);
   const { activeProjectId, setProject } = useActiveProject();
+  const promotedVoiceDraft = useRef<string | null>(null);
+  const panelAllocation = useRef<{id: string; projectId: string | null} | null>(null);
 
   const onConversationCreated = useCallback(
-    (id: string) => navigate(`/chat/${id}`, { replace: true }),
+    (id: string) => {
+      if (panelAllocation.current?.id === id) {
+        promoteVoiceChatDraft(panelAllocation.current.projectId, id);
+        promotedVoiceDraft.current = id;
+        panelAllocation.current = null;
+      }
+      navigate(`/chat/${id}`, { replace: true });
+    },
     [navigate],
   );
 
@@ -564,7 +575,9 @@ export function ChatPage() {
   }, []);
   const [appConfig, setAppConfig] = useState<AppConfig | null>(null);
   const historyFork = appConfig?.contextManagementMode === "history";
+  const [planModeEnabled, setPlanModeEnabled] = useState(false);
   const chat = useChatSession({
+    planModeEnabled,
     historyFork,
     conversationId,
     anchorMessageId: focusMessageId,
@@ -601,6 +614,8 @@ export function ChatPage() {
   }, []);
 
   const [duplexActive, setDuplexActive] = useState(false);
+  const [panelDictating, setPanelDictating] = useState(false);
+  const [composerDictating, setComposerDictating] = useState(false);
   const [autoSpeechSaving, setAutoSpeechSaving] = useState(false);
   const { state: speechPlaybackState, speakMessage, stop: stopSpeech } = useSpeechPlayback();
   const finalSpeechCandidateRef = useRef<{ conversationId: string; text: string } | null>(null);
@@ -609,11 +624,12 @@ export function ChatPage() {
     phase: 'streaming' | 'settled';
     existingAssistantIds: Set<string>;
   } | null>(null);
-  const autoSpeechEnabled = !duplexActive && appConfig?.textToSpeech?.autoSpeakFinalAnswers === true;
+  const microphoneActive = duplexActive || panelDictating || composerDictating;
+  const autoSpeechEnabled = !microphoneActive && appConfig?.textToSpeech?.autoSpeakFinalAnswers === true;
   const autoVoiceOn = duplexActive || autoSpeechEnabled;
   useEffect(() => {
-    if (duplexActive) stopSpeech();
-  }, [duplexActive, stopSpeech]);
+    if (microphoneActive) stopSpeech();
+  }, [microphoneActive, stopSpeech]);
   useEffect(() => {
     if (speechPlaybackState.status === 'error'
       && speechPlaybackState.inputLimit
@@ -750,9 +766,6 @@ export function ChatPage() {
   const [pendingGraphContext, setPendingGraphContext] = useState<GraphAgentContext | null>(
     () => readGraphAgentContext(),
   );
-  const [planModeEnabled, setPlanModeEnabled] = useState(false);
-  const promotedVoiceDraft = useRef<string | null>(null);
-
   useEffect(() => {
     if (!chat.activeId || promotedVoiceDraft.current !== chat.activeId) setPlanModeEnabled(false);
     promotedVoiceDraft.current = null;
@@ -852,6 +865,8 @@ export function ChatPage() {
               visionTurnOverride: inputOptions?.visionTurnOverride,
               taskOrchestratorRunId: inputOptions?.taskOrchestratorRunId,
               interactionContinuation: isDurableInteractionResponse,
+              signal: inputOptions?.signal,
+              onConversationAllocated: inputOptions?.onConversationAllocated,
             }
           : undefined,
       );
@@ -899,7 +914,29 @@ export function ChatPage() {
     return true;
   }, [activeInteraction, chat.reloadMessages, handleChatSend, t]);
 
-  const voiceSendRef = useRef<((prompt: string) => Promise<boolean>) | null>(null);
+  const voiceSendRef = useRef<PanelSubmit | null>(null);
+  const [controlPanel, setControlPanel] = useState<{owner: string; collapsed: boolean} | null>(null);
+  const toggleControlPanel = useCallback(() => {
+    setControlPanel(current => current
+      ? {...current, collapsed: !current.collapsed}
+      : {owner: crypto.randomUUID(), collapsed: false});
+  }, []);
+  const closeControlPanel = useCallback(() => setControlPanel(null), []);
+  const openControlPanel = useCallback(() => {
+    setControlPanel(current => ({owner: current?.owner ?? crypto.randomUUID(), collapsed:false}));
+  }, []);
+  useEffect(() => {
+    if (chat.activeConversation?.archivedAt) return;
+    const open = (event: Event) => { event.preventDefault(); openControlPanel(); };
+    window.addEventListener('nexa:open-computer-use', open);
+    return () => window.removeEventListener('nexa:open-computer-use', open);
+  }, [chat.activeConversation?.archivedAt, openControlPanel]);
+  const collapseControlPanel = useCallback((collapsed: boolean) => {
+    setControlPanel(current => current && {...current, collapsed});
+  }, []);
+  useAppCommand({ id: 'chat.computerUse', label: 'settings.computerUseOpen',
+    keywords: 'computer use fast screen control voice 电脑操作 浮窗 快速 屏幕 语音', enabled: !chat.activeConversation?.archivedAt,
+    run: toggleControlPanel });
   const voiceLaunchQueue = useRef<Promise<void>>(Promise.resolve());
   const delegateVoiceTask = useCallback<ChatVoiceDelegate>(async (prompt, signal) => {
     const id = chat.activeId;
@@ -1054,6 +1091,7 @@ export function ChatPage() {
     setRememberedModels(current => current?.route === modelPickerRoute && current.connections === savedAgentConfigs ? current : null);
   }, [modelPickerRoute, savedAgentConfigs]);
   const selectedAgentConfig = chat.agentConfig;
+  const acpAgent = selectedAgentConfig && findProviderPreset(selectedAgentConfig)?.runtime === 'acp';
   const manualCompactionAvailable = !selectedAgentConfig || !findProviderPreset(selectedAgentConfig)?.runtime;
   const selectedPersona = personas.find((persona) => persona.id === activePersonaId);
   const selectedPersonaLabel = selectedPersona?.name || activePersonaId;
@@ -1064,6 +1102,10 @@ export function ChatPage() {
       const apply = async () => {
         try {
           if (!chat.activeId && currentModelRoute.current !== modelPickerRoute) return false;
+          if (planModeEnabled && findProviderPreset(selection.config)?.runtime === 'acp') {
+            toast.info(t('settings.computerUsePlanUnavailable'));
+            return false;
+          }
           const nextConfig = { ...selection.config, model: selection.model, modelId: selection.model,
             reasoningEnabled: selection.reasoningEnabled, reasoningEffort: selection.reasoningEffort,
             thinkingBudget: selection.thinkingBudget, serviceTier: selection.serviceTier ?? null };
@@ -1091,7 +1133,7 @@ export function ChatPage() {
       modelSelectionQueue.current = result.then(() => undefined, () => undefined);
       return result;
     },
-    [chat, t, modelPickerRoute, savedAgentConfigs],
+    [chat, t, modelPickerRoute, savedAgentConfigs, planModeEnabled],
   );
   const sessionControls = agentConfigs.length > 0 || personas.length > 0 ? (
     <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -1732,13 +1774,15 @@ export function ChatPage() {
   )?.pendingChatAction;
   const consumedWorkspaceAction = useRef<string | null>(null);
   useEffect(() => {
-    if (!pendingChatAction || !['new','browser','terminal'].includes(pendingChatAction) || chat.loadingConfig || consumedWorkspaceAction.current === location.key) return;
+    if (!pendingChatAction || !['new','browser','terminal','computerUse'].includes(pendingChatAction) || chat.loadingConfig ||
+        (pendingChatAction === 'computerUse' && chat.loadingMsgs) || consumedWorkspaceAction.current === location.key) return;
     consumedWorkspaceAction.current = location.key;
     navigate(location.pathname, { replace: true, state: null });
     if (pendingChatAction === 'new') handleNewConversation();
+    else if (pendingChatAction === 'computerUse') openControlPanel();
     else if (chat.agentConfig && pendingChatAction === 'browser') handleToggleBrowser();
     else if (chat.agentConfig && pendingChatAction === 'terminal') handleToggleTerminal();
-  }, [pendingChatAction, chat.loadingConfig, chat.agentConfig, location.key, location.pathname, navigate, handleNewConversation, handleToggleBrowser, handleToggleTerminal]);
+  }, [pendingChatAction, chat.loadingConfig, chat.loadingMsgs, chat.agentConfig, location.key, location.pathname, navigate, handleNewConversation, handleToggleBrowser, handleToggleTerminal, openControlPanel]);
 
   useEffect(() => {
     if (pendingChatAction !== 'compact') return;
@@ -2027,11 +2071,11 @@ export function ChatPage() {
               turnTiming={chat.turnTiming}
               isStreaming={chat.isStreaming}
               error={chat.error}
-              onRetry={isArchivedConversation || !chat.activeId ? undefined : chat.retry}
+              onRetry={isArchivedConversation || !chat.activeId || chat.hasNewerMessages ? undefined : chat.retry}
               onDismissError={chat.clearError}
               onDeleteMessage={isArchivedConversation ? undefined : chat.deleteMessage}
               onRewindBranch={isArchivedConversation ? undefined : handleCheckpointBranch}
-              onEditAndResend={isArchivedConversation ? undefined : chat.editAndResend}
+              onEditAndResend={isArchivedConversation || chat.hasNewerMessages ? undefined : chat.editAndResend}
               onApprovePlan={isArchivedConversation ? undefined : handleApprovePlan}
               onQuestionSubmit={isArchivedConversation ? undefined : handleQuestionSubmit}
               loadingMsgs={chat.loadingMsgs}
@@ -2178,14 +2222,28 @@ export function ChatPage() {
                   bind(id);
                 })}
                 onFinish={conversationId => { void chat.reloadMessages({ conversationId }); }}
-                disabled={chat.loadingConfig || chat.loadingMsgs || !chat.agentConfig} onActiveChange={setDuplexActive}>
+                disabled={chat.loadingConfig || chat.loadingMsgs || !chat.agentConfig || !!acpAgent && planModeEnabled} onActiveChange={setDuplexActive}>
+              {controlPanel && !isArchivedConversation && <ComputerUseController key={controlPanel.owner}
+                {...controlPanel} chat={chat} fast={appConfig?.computerUseMode === 'fast'} plan={planModeEnabled && !acpAgent}
+                route={modelPickerRoute} promoted={!!chat.activeId && promotedVoiceDraft.current === chat.activeId}
+                planUnavailable={!!acpAgent && planModeEnabled} composerDictating={composerDictating}
+                onDictationChange={setPanelDictating}
+                onBrowser={() => handleBrowserOpenChange(true)}
+                needsReview={!!activeInteraction || chat.taskRun?.status === 'waiting_approval' || chat.toolCalls.some(call => call.status === 'approvalPending')}
+                submit={async (text, instructions, shot, launch) => await voiceSendRef.current?.(text, instructions, shot, launch && {
+                  signal:launch.signal, onConversationAllocated:id => { panelAllocation.current = {id, projectId:initialProjectId}; },
+                }) ?? false}
+                onCollapse={collapseControlPanel} onClose={closeControlPanel}/>}
               <ChatInput
               workspaceHost={fleetHost} workspacePane={workspacePane && workspacePane.owner === chat.activeId ? workspacePane.view : null}
               onWorkspacePane={openWorkspacePane} onOpenFleet={chat.activeId ? () => handleFleetOpenChange(true) : undefined}
               duplexAvailable
               duplexActive={duplexActive}
+              onDictationChange={setComposerDictating}
+              panelDictating={panelDictating}
+              promotedDraft={!!chat.activeId && promotedVoiceDraft.current === chat.activeId}
               voiceSendRef={voiceSendRef}
-              agentRuntime={selectedAgentConfig && findProviderPreset(selectedAgentConfig)?.runtime === 'acp' ? 'acp' : manualCompactionAvailable ? 'api' : 'subscription'}
+              agentRuntime={acpAgent ? 'acp' : manualCompactionAvailable ? 'api' : 'subscription'}
               onSend={handleComposerSend}
               onStop={chat.stop}
               onResume={resumableRunId === chat.taskRun?.id && chat.taskRun?.status === 'paused' && !chat.isStreaming ? handleResumePaused : undefined}

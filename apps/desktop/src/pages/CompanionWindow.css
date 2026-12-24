@@ -126,7 +126,7 @@
   justify-content: space-between;
   padding-inline-start: 4px;
 }
-.companion-menu-header strong { font-weight: 550; }
+.companion-menu-header strong { font-weight: 550; margin-right: auto; }
 .companion-menu-header button {
   width: clamp(28px, 18vw, 36px);
   aspect-ratio: 1;

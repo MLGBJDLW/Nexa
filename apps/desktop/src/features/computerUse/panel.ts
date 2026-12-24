@@ -1,0 +1,80 @@
+import type { ImageAttachment, VisionTurnOverride } from '../../types/conversation';
+import type { Gesture } from './GestureTrail';
+
+export interface PanelScreenshot {
+  id: string;
+  agentId: string;
+  image: ImageAttachment;
+  vision: VisionTurnOverride | null;
+}
+export interface PanelLaunch {
+  signal: AbortSignal;
+  onConversationAllocated?: (id: string) => void;
+}
+export type PanelSubmit = (text: string, instructions?: string, shot?: PanelScreenshot, launch?: PanelLaunch) => Promise<boolean>;
+
+export type ComputerPanelCommand =
+  | { kind: 'submit'; id: string; text: string; voiceId?: string; screenshotId?: string }
+  | { kind: 'detach'; screenshotId: string }
+  | { kind: 'stop'; launchId?: string; runId?: string; voiceId?: string; dictationId?: string }
+  | { kind: 'startDictation' | 'finishDictation' | 'cancelDictation'; id: string }
+  | { kind: 'setMute'; voiceId: string; muted: boolean }
+  | { kind: 'endVoice'; voiceId: string }
+  | { kind: 'settings'; section?: 'voice' | 'dictation' }
+  | { kind: 'startVoice' | 'chat' | 'source' | 'clear' | 'collapse' | 'expand' | 'drag' | 'close' };
+
+export type ComputerPanelAction =
+  | (ComputerPanelCommand & {epoch: string})
+  | {kind: 'inline' | 'nativeClose'};
+
+export interface ComputerPanelData {
+  epoch: string;
+  runId?: string;
+  fast: boolean;
+  plan: boolean;
+  model: string;
+  busy: boolean;
+  canSend: boolean;
+  approval: boolean;
+  path?: Gesture[];
+  voiceReady: boolean;
+  voiceId?: string;
+  screenshotId?: string;
+  voiceBusy: boolean;
+  muted: boolean;
+  sharing: boolean;
+  frames: number;
+  reply: string;
+  notice: string;
+  response?: {id: string; accepted: boolean};
+  micBlocked: boolean;
+  dictation?: { id: string; recording: boolean; processing: boolean; partial: string };
+  transcript?: { id: string; text: string; auto: boolean };
+  pet?: boolean;
+}
+
+export interface ComputerPanelView {
+  owner: string;
+  revision: number;
+  collapsed: boolean;
+  data: ComputerPanelData;
+}
+
+export const TOGGLE_EVENT = 'nexa:toggle-computer-use';
+export const PANEL_PREFERENCES = 'nexa.computerUse.preferences';
+
+export interface ComputerPreferences {
+  autoSend: boolean;
+  instructions: string;
+  pet?: boolean;
+}
+
+export function readComputerPreferences(): ComputerPreferences {
+  try {
+    const value = JSON.parse(localStorage.getItem(PANEL_PREFERENCES) || '{}');
+    return { autoSend: value.autoSend === true, instructions: typeof value.instructions === 'string' ? value.instructions : '',
+      pet: typeof value.pet === 'boolean' ? value.pet : undefined };
+  } catch {
+    return { autoSend: false, instructions: '' };
+  }
+}

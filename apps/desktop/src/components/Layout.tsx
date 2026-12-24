@@ -34,6 +34,7 @@ import { NexaPopover, NexaPopoverTrigger, NexaPopoverContent } from './ui/overla
 import { AttentionInboxButton } from './chat/AttentionInboxButton';
 import { WorkspaceRadialMenu } from './WorkspaceRadialMenu';
 import { RemoteScreenStatus } from '../features/remote/RemoteScreenStatus';
+import { ComputerUseLauncher } from '../features/computerUse/ComputerUseLauncher';
 
 const PersistentLivePage = lazy(() => import('../pages/LivePage').then(module => ({ default: module.LivePage })));
 function LiveSessionHost() {
@@ -294,6 +295,7 @@ export function Layout() {
         {/* Footer tools */}
         <div className="flex shrink-0 flex-col items-center border-t border-border" data-theme-density-part="rail-footer">
           <AttentionInboxButton />
+          <ComputerUseLauncher />
           <RemoteSidebarLink />
           <Tooltip content={t('nav.settings')} side="right" delay={180}>
             <NavLink
