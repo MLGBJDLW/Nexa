@@ -11,7 +11,7 @@ mod interactive_context;
 /// Maximum characters to keep in a generic tool result for LLM context.
 /// This keeps normal read/edit/search results useful while still leaving room
 /// for conversation and follow-up tool calls.
-const MAX_TOOL_RESULT_CONTEXT_CHARS: usize = 24_000;
+pub(super) const MAX_TOOL_RESULT_CONTEXT_CHARS: usize = 24_000;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ToolSchedulerPolicy {

@@ -1755,6 +1755,7 @@ pub struct ExternalToolSession {
 }
 
 struct ExternalToolState {
+    needs_screen_pixels: bool,
     plan: AgentTaskPlan,
     recorder: TurnLoopRecorder,
     guard: AgentLoopGuard,
@@ -1880,6 +1881,9 @@ impl ExternalToolSession {
             action_reconciliation.retain_unknown_action();
         }
         let state = ExternalToolState {
+            needs_screen_pixels: crate::vision_router::NativeImagePolicy::needs_screen_pixels(
+                &input.user_prompt,
+            ),
             plan,
             recorder: TurnLoopRecorder::new(route.kind, input.config.max_iterations),
             guard: AgentLoopGuard::new(),
@@ -2080,6 +2084,7 @@ impl ExternalToolSession {
         let mut started = HashSet::new();
         let approval = Some(self.input.approval.clone());
         let ExternalToolState {
+            needs_screen_pixels,
             plan,
             recorder,
             guard,
@@ -2108,6 +2113,7 @@ impl ExternalToolSession {
         }
         .dispatch_tool_calls(
             ToolDispatchContext {
+                needs_screen_pixels: *needs_screen_pixels,
                 delegated_recovery: self.delegated_recovery(),
                 db: &self.input.db,
                 tx: &self.input.events,
@@ -2337,6 +2343,8 @@ impl ExternalToolSession {
             steering.content.clone(),
             steering.image_attachments.clone(),
         ))?;
+        state.needs_screen_pixels |=
+            crate::vision_router::NativeImagePolicy::needs_screen_pixels(&steering.content);
         // No suspension point between the commit and the receipt. A hard
         // stop joins the driver before recovering any remaining messages.
         if let Some(receipt) = &steering.receipt {

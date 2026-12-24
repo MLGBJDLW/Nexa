@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) struct SteeringDrainContext<'a> {
+    pub(super) needs_screen_pixels: &'a mut bool,
     pub(super) db: &'a Database,
     pub(super) conversation_id: Option<&'a str>,
     pub(super) tx: &'a mpsc::Sender<AgentEvent>,
@@ -128,6 +129,8 @@ impl AgentExecutor {
             if text.is_empty() && steering.parts.is_empty() {
                 continue;
             }
+            *ctx.needs_screen_pixels |=
+                crate::vision_router::NativeImagePolicy::needs_screen_pixels(&text);
 
             let _ = ctx
                 .tx

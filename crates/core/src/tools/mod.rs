@@ -2484,6 +2484,9 @@ fn normalize_tool_arguments(
         ));
     }
     normalize_tool_argument_value(&mut value, schema);
+    if tool_name == unified_control::TOOL_NAME && value.get("control").is_some() {
+        return Err(("unbound_control", unified_control::UNBOUND_CONTROL.into()));
+    }
     if tool_name == "browser_session"
         || (tool_name == unified_control::TOOL_NAME
             && value

@@ -249,7 +249,7 @@ impl AgentExecutor {
         &self,
         ctx: AssistantTurnPersistenceContext<'_>,
         assistant_msg: &Message,
-        tool_calls: &[ToolCallRequest],
+        verified: &tool_protocol::VerifiedToolCallBatch,
         assistant_reasoning_content: Option<String>,
         iteration_thinking: &str,
     ) -> Result<crate::llm::provider_turn::ProviderTurnEnvelope, CoreError> {
@@ -268,13 +268,22 @@ impl AgentExecutor {
                 "tool-call assistant message is missing its provider turn envelope".into(),
             )
         })?;
-        if envelope.tool_calls != tool_calls {
+        if envelope.tool_calls != verified.sampled() {
             return Err(CoreError::Internal(
                 "provider turn tool ledger differs from assistant tool calls".into(),
             ));
         }
         let sensitive_interaction_turn = envelope.contains_sensitive_interaction_input();
-        let persistence_envelope = envelope.audit_safe_for_persistence();
+        let persistence_envelope = if envelope.tool_calls == verified.as_slice() {
+            envelope.audit_safe_for_persistence()
+        } else {
+            // Only the sealed batch can substitute a bound control. The live
+            // provider envelope keeps its exact sample and signatures. The
+            // durable redacted copy describes the actual approved operation.
+            let mut audit = envelope.clone();
+            audit.tool_calls = verified.as_slice().to_vec();
+            audit.audit_safe_for_persistence()
+        };
         let persistence_tool_calls = persistence_envelope.tool_calls.clone();
         if !sensitive_interaction_turn {
             append_persisted_trace_thinking(persisted_trace_items, iteration_thinking);

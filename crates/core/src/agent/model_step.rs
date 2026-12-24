@@ -88,6 +88,8 @@ pub(super) struct ModelStepRequestOptions<'a> {
 }
 
 pub(super) struct ModelStepContext<'a> {
+    pub(super) control_offer: &'a mut Option<observed_controls::ControlOffer>,
+    pub(super) needs_screen_pixels: &'a mut bool,
     pub(super) native_search_plan: NativeSearchPlan,
     pub(super) db: &'a Database,
     pub(super) tx: &'a mpsc::Sender<AgentEvent>,
@@ -412,6 +414,8 @@ impl AgentExecutor {
         ctx: ModelStepContext<'_>,
     ) -> Result<ModelStepOutcome, CoreError> {
         let ModelStepContext {
+            control_offer,
+            needs_screen_pixels,
             native_search_plan,
             db,
             tx,
@@ -1133,6 +1137,11 @@ impl AgentExecutor {
                             refresh_request_context = true;
                             current_request.messages =
                                 prompt_ir::messages_for_model_step(messages, force_answer_only);
+                            observed_controls::ControlOffer::reconcile(
+                                control_offer,
+                                &mut current_request,
+                                tool_defs,
+                            );
                             model_attempt = model_attempt::ModelAttempt::new(
                                 self.provider.as_ref(),
                                 current_request.clone(),
@@ -1318,6 +1327,7 @@ impl AgentExecutor {
             }
             let steering_texts = {
                 let mut steering_ctx = SteeringDrainContext {
+                    needs_screen_pixels,
                     db,
                     conversation_id,
                     tx,
@@ -1550,6 +1560,11 @@ impl AgentExecutor {
                                 }
                                 safe_request.messages =
                                     prompt_ir::messages_for_model_step(messages, force_answer_only);
+                                observed_controls::ControlOffer::reconcile(
+                                    control_offer,
+                                    &mut safe_request,
+                                    tool_defs,
+                                );
                             }
                             ContextOverflowRecoveryDecision::GiveUp { user_message } => {
                                 emit_error_and_finalize_turn(
@@ -1817,6 +1832,7 @@ impl AgentExecutor {
                 Some(&accepted_route_snapshot),
             );
             current_request.messages = safe_request.messages;
+            current_request.tools = safe_request.tools;
             if completion_has_semantic_output(&response) {
                 *context_recovery_attempts = 0;
             }

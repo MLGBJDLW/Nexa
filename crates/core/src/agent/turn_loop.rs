@@ -1403,6 +1403,8 @@ impl AgentExecutor {
         append_persisted_trace_loaded_skills(&mut persisted_trace_items, &auto_loaded_skills);
         // --- 3c. Extract user query text -----------------
         let user_query_text = &user_query_text_for_tools;
+        let mut needs_screen_pixels =
+            crate::vision_router::NativeImagePolicy::needs_screen_pixels(user_query_text);
 
         check_delegated_action_recovery!();
         // --- 3c'. Try direct dispatch (skip LLM for simple commands) ---------
@@ -1514,6 +1516,7 @@ impl AgentExecutor {
 
         // --- 4. ReAct loop ----------------------------------------------------
         let mut last_tool_calls: Option<Vec<ToolCallRequest>> = None;
+        let mut next_controls: Option<observed_controls::ObservedControls> = None;
         let mut context_recovery_attempts = 0u32;
         let context_window = ContextWindow::new_with_resolution(
             model,
@@ -1652,7 +1655,7 @@ impl AgentExecutor {
                         sort_order: &mut sort_order,
                     },
                     &synthetic_assistant,
-                    verified_call.as_slice(),
+                    &verified_call,
                     None,
                     "Nexus runtime scheduled the first Workflow IR reconnaissance wave.",
                 )?;
@@ -1679,6 +1682,7 @@ impl AgentExecutor {
                 let dispatch_outcome = match self
                     .dispatch_tool_calls(
                         tool_dispatch::ToolDispatchContext {
+                            needs_screen_pixels,
                             delegated_recovery,
                             workspace_isolation: workspace_isolation.is_some(),
                             db,
@@ -1880,6 +1884,7 @@ impl AgentExecutor {
             );
             let steering_texts = {
                 let mut steering_ctx = SteeringDrainContext {
+                    needs_screen_pixels: &mut needs_screen_pixels,
                     db,
                     conversation_id,
                     tx: &tx,
@@ -1954,6 +1959,14 @@ impl AgentExecutor {
             let suppress_tools_for_step = clean_final_retry_active
                 || !step_permit.allows_tools()
                 || !self.provider.permits_client_tools(model);
+            // Only a single subsequent model step may use short IDs. A new
+            // request, user correction or context replacement retires them.
+            let controls = next_controls.take().filter(|bindings| {
+                !suppress_tools_for_step
+                    && steering_texts.is_empty()
+                    && bindings.present_in(&messages)
+            });
+            let mut control_offer = controls.and_then(|bindings| bindings.offer(&mut tool_defs));
             let effective_tool_defs =
                 effective_tool_surface(tool_defs.as_slice(), suppress_tools_for_step);
             // New tool documents and a newly selected fallback route must use
@@ -2026,6 +2039,11 @@ impl AgentExecutor {
             }
             // Keep the canonical payload for fallback dispatch, while charging
             // only the route-specific input and its valid measured prefix.
+            observed_controls::ControlOffer::reconcile(
+                &mut control_offer,
+                &mut prepared_request,
+                &mut tool_defs,
+            );
             let prepared_context =
                 self.request_context_usage(&prepared_request, context_window, None);
             let request_messages = prepared_request.messages;
@@ -2099,6 +2117,8 @@ impl AgentExecutor {
             check_delegated_action_recovery!();
             let model_step_result = self
                 .run_model_step(model_step::ModelStepContext {
+                    control_offer: &mut control_offer,
+                    needs_screen_pixels: &mut needs_screen_pixels,
                     native_search_plan,
                     db,
                     tx: &tx,
@@ -2132,6 +2152,7 @@ impl AgentExecutor {
                     last_context_breakdown: &mut last_context_breakdown,
                 })
                 .await;
+            let controls = control_offer.map(|offer| offer.restore(&mut tool_defs));
             let model_step = match model_step_result {
                 Ok(step) => step,
                 Err(error) => {
@@ -2637,7 +2658,10 @@ impl AgentExecutor {
             }
 
             let protocol_guard_calls = tool_calls.clone();
-            let verified_tool_calls = match VerifiedToolCallBatch::seal(
+            let control_choice = controls
+                .filter(|bindings| bindings.present_in(&messages))
+                .and_then(|bindings| bindings.resolve(&tool_calls));
+            let mut verified_tool_calls = match VerifiedToolCallBatch::seal(
                 tool_calls,
                 tool_call_assembly_rejected || tool_round_rejection_cause.is_some(),
                 step_finish_reason_kind
@@ -2830,7 +2854,7 @@ impl AgentExecutor {
                     .await;
                 full_content = visible_delta;
             }
-            let tool_calls = verified_tool_calls.as_slice().to_vec();
+            let mut tool_calls = verified_tool_calls.as_slice().to_vec();
 
             last_iteration_content = full_content.clone();
 
@@ -2877,6 +2901,10 @@ impl AgentExecutor {
                 Some(privacy_lease.policy.fingerprint().to_owned());
             assistant_msg.set_provider_turn(provider_turn_envelope);
             messages.push(assistant_msg.clone());
+            if let Some(choice) = control_choice {
+                verified_tool_calls.bind_control(choice);
+                tool_calls.clone_from_slice(verified_tool_calls.as_slice());
+            }
             let loop_guard_intervention =
                 loop_guard.observe_model_step(&assistant_msg.text_content(), &tool_calls);
 
@@ -2997,6 +3025,7 @@ impl AgentExecutor {
                 }
                 let steering_texts = {
                     let mut steering_ctx = SteeringDrainContext {
+                        needs_screen_pixels: &mut needs_screen_pixels,
                         db,
                         conversation_id,
                         tx: &tx,
@@ -3358,7 +3387,7 @@ impl AgentExecutor {
                     sort_order: &mut sort_order,
                 },
                 &assistant_msg,
-                &tool_calls,
+                &verified_tool_calls,
                 assistant_reasoning_content.clone(),
                 &display_iteration_thinking,
             )?;
@@ -3454,6 +3483,7 @@ impl AgentExecutor {
             let dispatch_outcome = match self
                 .dispatch_tool_calls(
                     tool_dispatch::ToolDispatchContext {
+                        needs_screen_pixels,
                         delegated_recovery,
                         workspace_isolation: workspace_isolation.is_some(),
                         db,
@@ -3501,6 +3531,7 @@ impl AgentExecutor {
                     return Err(error);
                 }
             };
+            next_controls = dispatch_outcome.controls;
             let dispatch_summaries = dispatch_outcome.summaries;
             if dispatch_consumes_tool_round {
                 turn_budget.record_verified_tool_round();

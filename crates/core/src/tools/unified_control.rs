@@ -189,6 +189,8 @@ pub(super) fn normalize_browser_coordinates(
     Ok(())
 }
 
+pub(super) const UNBOUND_CONTROL: &str = "This short control is stale, ambiguous or mixed with other arguments. No input was sent. Observe the same surface again and use one new control, or use the full target and observation_id.";
+
 /// Route a public request without granting authority or retrying another host.
 /// Legacy backend calls are deliberately left untouched for replay compatibility.
 pub fn route_call(name: &str, args: &Value) -> Result<Option<RoutedControlCall>, String> {
@@ -208,6 +210,11 @@ fn route_call_impl(
         .as_object()
         .cloned()
         .ok_or_else(|| "computer_use arguments must be one object.".to_string())?;
+    // Only a sealed, current model step can expand a short control. No other
+    // route, including replay of a full target with a leftover ID, can use it.
+    if body.contains_key("control") {
+        return Err(UNBOUND_CONTROL.into());
+    }
     let action = body
         .get("action")
         .and_then(Value::as_str)
@@ -222,6 +229,18 @@ fn route_call_impl(
         .remove("kind")
         .and_then(|kind| kind.as_str().map(str::to_ascii_lowercase))
         .ok_or_else(|| "computer_use target.kind must name an available surface.".to_string())?;
+    // This hint affects the ephemeral model view only. The adapter still
+    // takes the same approved observation and never sees a new input flag.
+    if let Some(detail) = body.remove("include_visual_analysis") {
+        if !detail.is_boolean()
+            || action != "observe"
+            || !matches!(kind.as_str(), "browser" | "window")
+        {
+            return Err(
+                "include_visual_analysis is a boolean for browser or window observe only.".into(),
+            );
+        }
+    }
     if [
         "session_id",
         "tab_id",
@@ -399,6 +418,7 @@ pub fn route_receipt_str(name: &str, args: Option<&str>) -> Option<RoutedControl
     for key in [
         "action",
         "target",
+        "control",
         "session_id",
         "tab_id",
         "window_id",
@@ -930,6 +950,12 @@ pub(crate) fn definition(
         return None;
     }
     let description = control_description(&kinds, &actions, window_input, mode.is_fast());
+    if actions.contains("observe") && (kinds.contains("browser") || kinds.contains("window")) {
+        properties.insert("include_visual_analysis".into(), json!({
+            "type":"boolean",
+            "description":"For browser or window observe, request image analysis when named controls alone cannot answer. Image policy still applies."
+        }));
+    }
     targets.insert("kind".into(), json!({"type":"string","enum":kinds}));
     let mut action = json!({"type":"string","enum":actions});
     if !mode.is_fast() {
@@ -1204,6 +1230,31 @@ mod tests {
         assert!(registry
             .argument_error_for_scheduling(TOOL_NAME, "session", &args.to_string())
             .is_some());
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unresolved_short_control_cannot_fall_back_to_other_arguments() {
+        let (registry, calls) = registry();
+        for args in [
+            json!({"action":"click","control":"old"}),
+            json!({"action":"click","control":"old","target":{"kind":"browser","tab_id":"t","session_id":"s"},"observation_id":"fresh","target_ref":"e1"}),
+        ] {
+            let raw = args.to_string();
+            let result = registry
+                .argument_error_for_scheduling(TOOL_NAME, "stale", &raw)
+                .unwrap();
+            assert_eq!(
+                result.artifacts.as_ref().unwrap()["code"],
+                "unbound_control"
+            );
+            assert_eq!(
+                result.artifacts.as_ref().unwrap()["sideEffect"],
+                "not_started"
+            );
+            assert!(route_call(TOOL_NAME, &args).is_err());
+            assert!(route_receipt_str(TOOL_NAME, Some(&raw)).is_none());
+        }
         assert!(calls.lock().unwrap().is_empty());
     }
 

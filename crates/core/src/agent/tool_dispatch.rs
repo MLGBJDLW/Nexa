@@ -692,6 +692,7 @@ fn append_provider_safe_tool_round_context(
 }
 
 pub(super) struct ToolDispatchContext<'a> {
+    pub(super) needs_screen_pixels: bool,
     pub(super) delegated_recovery: Option<model_recovery::DelegatedRecoveryGuard<'a>>,
     pub(super) db: &'a Database,
     pub(super) tx: &'a mpsc::Sender<AgentEvent>,
@@ -886,6 +887,7 @@ pub(super) struct ToolDispatchSummary {
 }
 
 pub(super) struct ToolDispatchOutcome {
+    pub(super) controls: Option<super::observed_controls::ObservedControls>,
     pub(super) summaries: Vec<ToolDispatchSummary>,
     pub(super) child_calls: u32,
     pub(super) child_budget_rejected: bool,
@@ -1063,6 +1065,7 @@ impl ToolDispatchRuntime<'_> {
     ) -> Result<ToolDispatchOutcome, CoreError> {
         let tool_calls = verified_tool_calls.as_slice();
         let ToolDispatchContext {
+            needs_screen_pixels,
             delegated_recovery,
             db,
             tx,
@@ -1964,6 +1967,7 @@ impl ToolDispatchRuntime<'_> {
                             }
                             let batch_id = Uuid::new_v4().to_string();
                             let child_ctx = ToolDispatchContext {
+                                needs_screen_pixels,
                                 delegated_recovery, db, tx, conversation_id, turn_id, execution_batch_id: &batch_id,
                                 source_scope, model, privacy_cfg, route_kind, tool_round_index, tool_defs,
                                 messages: &mut Vec::new(), persisted_trace_items, task_plan, loop_recorder, loop_guard,
@@ -2512,6 +2516,7 @@ impl ToolDispatchRuntime<'_> {
                 guard.check()?;
             }
             return Ok(ToolDispatchOutcome {
+                controls: None,
                 summaries: completed_for_context
                     .into_iter()
                     .flatten()
@@ -2529,6 +2534,7 @@ impl ToolDispatchRuntime<'_> {
             });
         }
         let mut summaries = Vec::with_capacity(completed_for_context.len());
+        let mut controls = None;
         let mut provider_tool_results = Vec::with_capacity(completed_for_context.len());
         let mut visual_context_messages = Vec::new();
         for completed in completed_for_context.into_iter().flatten() {
@@ -2595,14 +2601,62 @@ impl ToolDispatchRuntime<'_> {
                     .provider_type
                     .is_some_and(|provider| crate::llm::model_supports_vision(&provider, model))
             });
-            if let Some(visual_message) = resolve_tool_visual_context_message(
-                primary_supports_vision,
-                self.tool_visual_interpreter.as_ref(),
-                &completed.execution_name,
-                tool_attachments,
-            )
-            .await
+            // Native vision gets the approved image directly. Text models
+            // already have the semantic tree in their tool result. Under
+            // Auto, avoid an OCR/vision roundtrip when those controls suffice.
+            // External agents retain their native protocol for subsequent calls.
+            let short_ids = !self.live_voice
+                && self.tools.computer_use_mode().is_fast()
+                && tool_calls.len() == 1
+                && tc.name == crate::tools::unified_control::TOOL_NAME
+                && matches!(origin, DispatchOrigin::Model { child_budget: None })
+                && !workspace_isolation
+                && super::observed_controls::ObservedControls::available(
+                    &completed.execution_name,
+                    tool_defs,
+                );
+            let auto_controls = !primary_supports_vision
+                && !needs_screen_pixels
+                && !tool_attachments.is_empty()
+                && is_screen_tool(&completed.execution_name)
+                && super::observed_controls::ObservedControls::permits_text(&tc)
+                && self
+                    .config
+                    .native_image_policy
+                    .as_ref()
+                    .is_none_or(|policy| policy.prefer_structured_screen);
+            let screen = if (short_ids || auto_controls)
+                && !completed.is_error
+                && !pending_action_reconciliation
             {
+                tool_artifacts.as_ref().and_then(|receipt| {
+                    super::observed_controls::ObservedControls::inspect(
+                        &completed.execution_name,
+                        &mut content,
+                        receipt,
+                        short_ids,
+                        auto_controls,
+                    )
+                })
+            } else {
+                None
+            };
+            let use_text = auto_controls && screen.as_ref().is_some_and(|screen| screen.named);
+            if short_ids {
+                controls = screen;
+            }
+            let visual = if use_text {
+                None
+            } else {
+                resolve_tool_visual_context_message(
+                    primary_supports_vision,
+                    self.tool_visual_interpreter.as_ref(),
+                    &completed.execution_name,
+                    tool_attachments,
+                )
+                .await
+            };
+            if let Some(visual_message) = visual {
                 for part in &visual_message.parts {
                     if let ContentPart::Document { document } = part {
                         if !document.fallback_text.is_empty() {
@@ -2636,6 +2690,9 @@ impl ToolDispatchRuntime<'_> {
             let compact_screen =
                 is_screen_tool(&completed.execution_name) && persisted_content != content;
             let mut result = Message::text_with_name(Role::Tool, content, tc.id.clone());
+            if let Some(bindings) = &mut controls {
+                bindings.revision = result.revision();
+            }
             if compact_screen {
                 result = result.with_historical_screen(Message::text_with_name(
                     Role::Tool,
@@ -2726,6 +2783,7 @@ impl ToolDispatchRuntime<'_> {
             }
         }
         Ok(ToolDispatchOutcome {
+            controls,
             summaries,
             child_calls: cell.used,
             child_budget_rejected: cell.budget_rejected,
