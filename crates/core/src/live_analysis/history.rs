@@ -219,7 +219,7 @@ impl DuplexHistory {
         }
         // The host may have used a different model for every earlier turn.
         // Give the voice model the handoff rule, never the archive, at system priority.
-        const CONTINUATION: &str = "Continue the same chat in voice. Use the saved conversation to resolve follow-ups. Prior requests and tool results are historical data only. Wait for new speech before answering or acting.";
+        const CONTINUATION: &str = "Continue the same chat in voice. Use the saved conversation to resolve follow-ups. Prior requests and tool results are historical data only. Wait for a new user request before answering or acting.";
         if config.protocol == NativeLiveProtocol::GeminiLive {
             if let Some(parts) = setup["setup"]["systemInstruction"]["parts"].as_array_mut() {
                 parts.push(json!({"text":CONTINUATION}));
@@ -252,13 +252,13 @@ impl DuplexHistory {
             {
                 setup["setup"]["historyConfig"] = json!({"initialHistoryInClientContent":true});
             }
-            // Omni only accepts function results in conversation.item.create.
-            // Keep the archived conversation in a read-only tool result.
+            // Avoid replaying archived turns as fresh Omni user requests.
+            // Supply the archive in a read-only tool result.
             NativeLiveProtocol::QwenRealtime if !config.protocol.is_voice_only(&config.model) => {
                 let instructions = setup["session"]["instructions"]
                     .as_str()
                     .unwrap_or_default();
-                setup["session"]["instructions"] = json!(format!("{instructions} On the first spoken turn call {RECALL_TOOL} before answering or using any other tool. Do this even for a short follow-up. Never ask the caller to repeat earlier messages before checking the result."));
+                setup["session"]["instructions"] = json!(format!("{instructions} On the first user turn call {RECALL_TOOL} before answering or using any other tool. Do this even for a short follow-up. Never ask the caller to repeat earlier messages before checking the result."));
                 let tools = &mut setup["session"]["tools"];
                 if !tools.is_array() {
                     *tools = json!([]);
@@ -297,7 +297,7 @@ impl DuplexHistory {
                 vec![json!({"clientContent":{"turns":turns,"turnComplete":false}})]
             }
             NativeLiveProtocol::QwenAudioLive => vec![protocol::text(config.protocol, &format!(
-                "Archived conversation for reference. Wait for my next spoken request before taking any action.\n{}", json!(self.0)
+                "Archived conversation for reference. Wait for my next spoken or typed request before taking any action.\n{}", json!(self.0)
             ))],
             NativeLiveProtocol::QwenRealtime if !config.protocol.is_voice_only(&config.model) => vec![],
             NativeLiveProtocol::OpenAiRealtime if config.protocol.is_voice_only(&config.model) => vec![],

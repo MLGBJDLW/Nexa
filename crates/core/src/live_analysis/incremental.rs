@@ -15,7 +15,7 @@ pub(super) async fn run(
     provider: Arc<dyn LlmProvider>,
     mut request: CompletionRequest,
     options: LiveOptions,
-    _input: mpsc::Receiver<Input>,
+    mut input: mpsc::Receiver<Input>,
     mut frames: watch::Receiver<Option<Frame>>,
 ) -> Result<(), String> {
     super::host::prepare_live_request(&mut request);
@@ -34,6 +34,7 @@ pub(super) async fn run(
     let mut retry_at = Instant::now();
     let mut backoff = 2;
     let mut pending = false;
+    let mut typed = None;
     session.phase(LivePhase::Listening, None);
     loop {
         // ASR can publish its last final immediately before stop. Run the
@@ -42,6 +43,11 @@ pub(super) async fn run(
         let stopping = tokio::select! {
             biased;
             _ = session.cancel.cancelled() => true,
+            _ = std::future::ready(()), if typed.is_some() => false,
+            Some(Input::Typed(turn)) = input.recv(), if options.meeting.is_none() => {
+                typed = Some(turn);
+                false
+            }
             _ = super::observation_tick(&mut ticker, &mut frames, frame_sequence == 0 && options.meeting.is_none()) => false,
         };
         if stopping && !session.drains_on_stop() {
@@ -50,6 +56,15 @@ pub(super) async fn run(
         if session.expired() {
             return Ok(());
         }
+        let typed_request = typed
+            .take()
+            .filter(|turn| !turn.accepted.is_closed())
+            .map(|turn| {
+                let request = (turn.id.clone(), turn.text.clone());
+                turn.commit(session);
+                ticker.reset();
+                request
+            });
         let frame = frames.borrow_and_update().clone();
         let frame_changed = !stopping
             && frame
@@ -176,17 +191,35 @@ pub(super) async fn run(
             continue;
         }
         transcript_revision = current_revision;
-        let mut recent_speech = snapshot
+        let mut recent_inputs = snapshot
             .entries
             .iter()
             .rev()
-            .filter(|entry| entry.role == "user")
+            .filter(|entry| {
+                entry.role == "user" && typed_request.as_ref().is_none_or(|(id, _)| entry.id != *id)
+            })
             .take(6)
             .map(|entry| entry.text.as_str())
             .collect::<Vec<_>>();
-        recent_speech.reverse();
-        let speech = recent_speech.join("\n");
-        let mut user = Message::text(Role::User, format!("Recent speech (may be incomplete):\n{}\nPrevious observation:\n{}\nDescribe only the useful changes visible or audible now.", speech.chars().take(8_000).collect::<String>(), last_observation));
+        recent_inputs.reverse();
+        // Keep the user's new instruction intact. Omit oldest context first
+        // when a transcript is long, without replaying old directions as new.
+        let history = recent_inputs.join("\n");
+        let budget = super::MAX_ENTRY_CHARS.saturating_sub(
+            typed_request
+                .as_ref()
+                .map_or(0, |(_, text)| text.chars().count()),
+        );
+        let start = history
+            .char_indices()
+            .rev()
+            .nth(budget)
+            .map_or(0, |(index, c)| index + c.len_utf8());
+        let instruction = typed_request.as_ref().map_or(
+            "Describe only the useful changes visible or audible now.",
+            |(_, text)| text.as_str(),
+        );
+        let mut user = Message::text(Role::User, format!("Recent user context (speech may be incomplete):\n{}\nPrevious observation:\n{}\nCurrent request:\n{instruction}", &history[start..], last_observation));
         if let Some(frame) = frame {
             user.parts.push(ContentPart::Image {
                 media_type: frame.mime_type.clone(),
@@ -203,7 +236,17 @@ pub(super) async fn run(
             ),
             user,
         ];
-        let output = observe(session, provider.as_ref(), &request, false).await?;
+        let output = tokio::select! {
+            biased;
+            _ = session.cancel.cancelled() => return Ok(()),
+            Some(Input::Typed(turn)) = input.recv() => {
+                // Dropping the superseded stream stops its output immediately,
+                // without restarting the microphone, ASR or frame capture.
+                typed = Some(turn);
+                continue;
+            }
+            result = observe(session, provider.as_ref(), &request, false) => result?,
+        };
         last_observation = output;
         session.phase(LivePhase::Listening, None);
     }

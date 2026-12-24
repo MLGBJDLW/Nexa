@@ -927,6 +927,11 @@ fn duplex_decoders_preserve_qwen_hypotheses_and_gemini_turn_boundaries() {
     assert!(!cancelled
         .iter()
         .any(|e| matches!(e, NativeEvent::ToolCall { .. })));
+    assert!(decoder.parse(realtime, &json!({
+        "type":"response.done","response":{"id":"cancel-me","status":"completed","output":[
+            {"type":"function_call","call_id":"too-late","name":"computer_use","arguments":"{}"}
+        ]}
+    })).is_empty());
     let qwen = decoder.parse(NativeLiveProtocol::QwenRealtime, &json!({
         "type":"conversation.item.input_audio_transcription.delta","item_id":"u","text":"turn ","stash":"left"
     }));
@@ -1397,6 +1402,13 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
             json!({"type":"session.item.create","item":{"type":"function_call_output","call_id":"same","output":"lookup_note finished"}})
         );
         tx.send(packet(json!({"type":"session.output_audio.delta","delta":"AwAEAA==","start_ms":400,"end_ms":420}))).await.unwrap();
+        let typed = events.next().await.unwrap();
+        assert_eq!(typed["type"], "session.item.create");
+        assert_eq!(typed["item"]["role"], "user");
+        assert_eq!(
+            typed["item"]["content"][0],
+            json!({"type":"input_text","text":"Read next"})
+        );
         let close = events.next().await.unwrap();
         assert_eq!(close["type"], "session.close");
         assert!(close["event_id"].is_string());
@@ -1469,6 +1481,11 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
     })
     .await
     .unwrap();
+    assert!(opened.text_input);
+    manager
+        .text("phone", &opened.id, "Read next".into())
+        .await
+        .unwrap();
     let ended = manager.stop("phone", &opened.id).await.unwrap();
     assert_eq!(ended.phase, LivePhase::Stopped);
     assert!(ended
@@ -1482,7 +1499,7 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
 async fn duplex_followup_tools_keep_the_original_spoken_request() {
     use tokio_tungstenite::tungstenite::Message;
 
-    struct ReadSelection(Arc<Notify>);
+    struct ReadSelection(Arc<Notify>, Arc<Notify>);
     #[async_trait]
     impl LiveToolBridge for ReadSelection {
         fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
@@ -1511,6 +1528,9 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
                 self.0.notify_one();
                 return std::future::pending().await;
             }
+            if call == "slow-read" {
+                self.1.notified().await;
+            }
             if call == "retryable" {
                 return Err("Selection is not ready".into());
             }
@@ -1529,6 +1549,7 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
         );
         let manager = LiveSessionManager::default();
         let started_control = Arc::new(Notify::new());
+        let release_read = Arc::new(Notify::new());
         let opened = manager
             .start(
                 "desktop",
@@ -1542,7 +1563,10 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
                     socket: Box::new(client.unwrap()),
                 },
                 LiveOptions {
-                    tool_bridge: Some(Arc::new(ReadSelection(started_control.clone()))),
+                    tool_bridge: Some(Arc::new(ReadSelection(
+                        started_control.clone(),
+                        release_read.clone(),
+                    ))),
                     voice_conversation: true,
                     chat_tools: true,
                     ..Default::default()
@@ -1573,14 +1597,23 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
             for id in ["first", "retryable", "second", "after-interruption"] {
                 if id == "after-interruption" {
                     let control = if gemini {
-                        json!({"toolCall":{"functionCalls":[{"id":"pending-control","name":"computer_use","args":{}}]}})
+                        json!({"toolCall":{"functionCalls":[
+                            {"id":"pending-control","name":"computer_use","args":{}},
+                            {"id":"slow-read","name":"read_selection","args":{}}
+                        ]}})
                     } else {
                         json!({"type":"response.done","response":{"id":"control","status":"completed","output":[
-                            {"type":"function_call","call_id":"pending-control","name":"computer_use","arguments":"{}"}
+                            {"type":"function_call","call_id":"pending-control","name":"computer_use","arguments":"{}"},
+                            {"type":"function_call","call_id":"second-control","name":"computer_use","arguments":"{}"},
+                            {"type":"function_call","call_id":"slow-read","name":"read_selection","arguments":"{}"}
                         ]}})
                     };
                     peer.send(packet(control)).await.unwrap();
                     started_control.notified().await;
+                    if !gemini {
+                        let busy = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                        assert!(busy.contains("second-control") && busy.contains("still active"));
+                    }
                     let interrupt = if gemini {
                         json!({"serverContent":{"interrupted":true}})
                     } else {
@@ -1589,6 +1622,12 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
                     peer.send(packet(interrupt)).await.unwrap();
                     let interrupted = peer.next().await.unwrap().unwrap().into_text().unwrap();
                     assert!(interrupted.contains("pending-control") && interrupted.contains("Interrupted by the user"), "{interrupted}");
+                    release_read.notify_one();
+                    let late = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                    assert!(late.contains("slow-read"), "{late}");
+                    if gemini {
+                        assert!(interrupted.contains("SILENT") && late.contains("SILENT"));
+                    }
                 }
                 if gemini {
                     if id == "second" {
@@ -1629,6 +1668,48 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
                 };
                 assert_eq!(output, expected, "{protocol:?} {id}");
             }
+            // An explicit typed correction interrupts generation but cannot
+            // authorize a late function from that old response.
+            let start = if gemini {
+                json!({"serverContent":{"outputTranscription":{"text":"I will continue"}}})
+            } else {
+                json!({"type":"response.created","response":{"id":"old-answer"}})
+            };
+            peer.send(packet(start)).await.unwrap();
+            until(|| manager.snapshot("desktop",&opened.id).unwrap().phase == LivePhase::Analyzing).await;
+            let note = "改用右侧按钮，先不要点击";
+            assert!(opened.text_input);
+            assert!(manager.text("other", &opened.id, note.into()).await.is_err());
+            assert!(manager.text("desktop", &opened.id, " ".into()).await.is_err());
+            manager.text("desktop", &opened.id, note.into()).await.unwrap();
+            let typed = manager.snapshot("desktop",&opened.id).unwrap();
+            let user = typed.entries.iter().filter(|e|e.id.starts_with("typed:")).collect::<Vec<_>>();
+            assert_eq!(user.len(),1);
+            assert!(user[0].complete && user[0].text == note && user[0].role == "user");
+            if !gemini {
+                let abort: Value = serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(abort["type"],"response.cancel");
+                if protocol == NativeLiveProtocol::OpenAiRealtime {
+                    assert_eq!(abort["response_id"],"old-answer");
+                }
+            }
+            let text: Value = serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(text, protocol::text(protocol, note));
+            let call = json!({"type":"function_call","call_id":"fresh","name":"read_selection","arguments":"{}"});
+            if gemini {
+                peer.send(packet(json!({"serverContent":{"interrupted":true,"turnComplete":true}}))).await.unwrap();
+                peer.send(packet(json!({"toolCall":{"functionCalls":[{"id":"fresh","name":"read_selection","args":{}}]}}))).await.unwrap();
+            } else {
+                peer.send(packet(json!({"type":"response.done","response":{"id":"old-answer","status":"completed","output":[
+                    {"type":"function_call","call_id":"old","name":"read_selection","arguments":"{}"}
+                ]}}))).await.unwrap();
+                let resume: Value = serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(resume["type"],"response.create");
+                peer.send(packet(json!({"type":"response.created","response":{"id":"new-answer"}}))).await.unwrap();
+                peer.send(packet(json!({"type":"response.done","response":{"id":"new-answer","status":"completed","output":[call]}}))).await.unwrap();
+            }
+            let reply = peer.next().await.unwrap().unwrap().into_text().unwrap();
+            assert!(reply.contains(&format!("fresh for {note}")), "{protocol:?} {reply}");
         }).await.unwrap();
         manager.stop("desktop", &opened.id).await.unwrap();
     }
@@ -2340,6 +2421,7 @@ async fn live_records_preserve_summary_and_enforce_device_ownership() {
     let db = crate::db::Database::new(&path).unwrap();
     let record = LiveRecord {
         snapshot: LiveSnapshot {
+            text_input: false,
             meeting_result: None,
             meeting: None,
             pending_delegations: vec![],
@@ -2793,8 +2875,9 @@ impl LlmProvider for SlowObserver {
             .boxed());
         }
         let release = self.release.clone();
+        let wait = count == 1 || (request.model == "steering" && count == 2);
         Ok(futures::stream::once(async move {
-            if count == 1 {
+            if wait {
                 release.notified().await;
             }
             ProviderStreamEvent::Chunk {
@@ -3019,6 +3102,8 @@ async fn idle_capture_wakes_with_the_latest_frame_and_keeps_the_next_interval() 
 #[tokio::test]
 async fn slow_observer_consumes_latest_frame_and_speech_without_a_backlog() {
     let manager = LiveSessionManager::default();
+    let db = crate::db::Database::open_memory().unwrap();
+    let executor = crate::db_executor::DatabaseExecutor::new(db, 2).unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let release = Arc::new(Notify::new());
     let session = manager
@@ -3030,11 +3115,13 @@ async fn slow_observer_consumes_latest_frame_and_speech_without_a_backlog() {
                     release: release.clone(),
                 }),
                 request: CompletionRequest {
+                    model: "steering".into(),
                     reasoning_effort: Some(crate::llm::ReasoningEffort::High),
                     ..persistent_chat_request()
                 },
             },
             LiveOptions {
+                archive_db: Some(executor),
                 interval: Duration::from_secs(1),
                 ..Default::default()
             },
@@ -3074,10 +3161,47 @@ async fn slow_observer_consumes_latest_frame_and_speech_without_a_backlog() {
     assert!(request.messages[1].parts.iter().any(
         |part| matches!(part, crate::llm::ContentPart::Image { data, .. } if data == &png(3))
     ));
+    // The second request is still blocked. Typing can supersede it without
+    // another microphone, frame capture or full sampling interval.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        manager.text(
+            "owner",
+            &session.id,
+            "For reader@example.test. Which window changed?".into(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    until(|| requests.lock().unwrap().len() == 3).await;
+    let steered = requests.lock().unwrap()[2].clone();
+    assert!(steered.tools.is_none());
+    assert!(steered.messages[1].text_content().contains("speech 99"));
+    assert!(!steered.messages[1].text_content().contains("example.test"));
+    assert!(steered.messages[1]
+        .text_content()
+        .ends_with("Which window changed?"));
+    assert!(steered.messages[1].has_images());
+    let snapshot = manager.snapshot("owner", &session.id).unwrap();
+    let typed = snapshot
+        .entries
+        .iter()
+        .find(|e| e.id.starts_with("typed:"))
+        .unwrap();
+    assert!(!typed.text.contains("example.test"));
+    assert!(typed.speaker_id.is_none());
+    assert!(manager
+        .transcript("owner", &session.id, &typed.id, "overwrite", false, true)
+        .is_err());
     assert_eq!(
         manager.stop("owner", &session.id).await.unwrap().phase,
         LivePhase::Stopped
     );
+    assert!(manager
+        .text("owner", &session.id, "late".into())
+        .await
+        .is_err());
 }
 
 #[test]
@@ -3151,6 +3275,7 @@ fn duplex_transcript_survives_disconnect_and_repeated_stop_in_the_bound_chat() {
         at_ms: 125,
     };
     let mut snapshot = LiveSnapshot {
+        text_input: true,
         meeting_result: None,
         meeting: None,
         conversation_id: Some(chat.clone()),

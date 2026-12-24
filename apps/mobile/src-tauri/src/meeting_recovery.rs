@@ -141,6 +141,7 @@ pub(crate) async fn recover(
         .collect();
     let record = LiveRecord {
         snapshot: LiveSnapshot {
+            text_input: false,
             meeting_result: None,
             meeting: Some(meeting),
             conversation_id: None,

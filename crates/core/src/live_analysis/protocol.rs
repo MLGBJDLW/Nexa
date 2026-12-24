@@ -578,6 +578,7 @@ pub(super) enum NativeEvent {
 pub(super) struct Decoder {
     receive_audio: bool,
     recent_audio_events: std::collections::VecDeque<String>,
+    completed_responses: std::collections::VecDeque<String>,
     qwen_audio_end_ms: Option<f64>,
     turn: u64,
     generating: bool,
@@ -657,6 +658,17 @@ impl Decoder {
                 )
             }
             NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
+                // A delayed duplicate of the cancelled turn must not finish
+                // its successor or issue calls under the new user's request.
+                let response_id = value["response_id"]
+                    .as_str()
+                    .or_else(|| value.pointer("/response/id").and_then(Value::as_str));
+                if field("type").starts_with("response.")
+                    && response_id
+                        .is_some_and(|id| self.completed_responses.iter().any(|seen| seen == id))
+                {
+                    return events;
+                }
                 match field("type") {
                     "response.function_call_arguments.done" => {
                         if value["response_id"]
@@ -759,8 +771,15 @@ impl Decoder {
                         {
                             return events;
                         }
+                        if let Some(id) = response_id.filter(|id| !id.is_empty() && id.len() <= 256)
+                        {
+                            if self.completed_responses.len() == 32 {
+                                self.completed_responses.pop_front();
+                            }
+                            self.completed_responses.push_back(id.to_owned());
+                        }
                         self.active_response = None;
-                        if status == Some("completed") {
+                        if status == Some("completed") && !self.interrupted {
                             if let Some(items) =
                                 value.pointer("/response/output").and_then(Value::as_array)
                             {
