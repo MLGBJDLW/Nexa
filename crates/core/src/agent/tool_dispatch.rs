@@ -190,6 +190,57 @@ fn approval_context_failure(
     }
 }
 
+/// The authorized step already has its model channel. Do not also copy a
+/// rendered DOM, form values or the phone accessibility tree through every
+/// event, checkpoint and future replay of this conversation.
+fn retain_screen_receipt(tool_name: &str, result: &mut crate::tools::ToolResult) {
+    use serde_json::Value;
+    let Some(root) = result.artifacts.as_mut() else {
+        return;
+    };
+    match tool_name {
+        "browser_session" if root["artifacts"]["kind"] == "browserObservation" => {
+            // Both the native and headless adapters have compatibility
+            // mirrors. Preserve the original hashes, tab, timestamps, wait
+            // outcome, opening receipt and any download/interaction facts.
+            for slot in [
+                "/data",
+                "/artifacts/observation",
+                "/toolOutput/data",
+                "/toolOutput/artifacts/observation",
+            ] {
+                let Some(view) = root.pointer_mut(slot).and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                if !view.get("observationId").is_some_and(Value::is_string) {
+                    continue;
+                }
+                if let Some(Value::Array(elements)) = view.remove("elements") {
+                    view.insert("semanticElementCount".into(), elements.len().into());
+                }
+                for field in ["accessibilityTree", "text", "diagnostics"] {
+                    view.remove(field);
+                }
+            }
+            if let Some(model) = root.pointer_mut("/toolOutput/llmContent") {
+                *model = Value::String(result.content.clone());
+            }
+        }
+        "phone_control" if root["kind"] == "phoneObservation" => {
+            if let Some(view) = root.get_mut("result").and_then(Value::as_object_mut) {
+                if let Some(Value::Array(nodes)) = view.remove("nodes") {
+                    view.insert("nodeCount".into(), nodes.len().into());
+                    result.content = Value::Object(view.clone()).to_string();
+                }
+            }
+        }
+        "computer_observe" | "computer_control" => {
+            strip_ephemeral_computer_artifacts(tool_name, &mut result.artifacts);
+        }
+        _ => {}
+    }
+}
+
 fn strip_ephemeral_computer_artifacts(tool_name: &str, artifacts: &mut Option<serde_json::Value>) {
     if tool_name != "computer_observe" && tool_name != "computer_control" {
         return;
@@ -1960,12 +2011,11 @@ impl ToolDispatchRuntime<'_> {
                         // channel. An observation can include several images.
                         let attachments = take_ephemeral_tool_attachments(&mut result.artifacts);
                         let context_content = result.llm_context_content();
-                        let mut artifacts = result.artifacts;
-                        strip_ephemeral_computer_artifacts(&execution_call.name, &mut artifacts);
+                        retain_screen_receipt(&execution_call.name, &mut result);
                         (
                             result.content,
                             context_content,
-                            artifacts,
+                            result.artifacts,
                             attachments,
                             result.is_error,
                             status,
@@ -3180,6 +3230,55 @@ mod visual_attachment_tests {
             }],
         )
         .is_none());
+    }
+
+    #[test]
+    fn browser_and_phone_receipts_keep_target_and_action_facts_without_mirrored_controls() {
+        use crate::tools::{ToolOutput, ToolResult};
+        let page = serde_json::json!({"sessionId":"s", "tabId":"t","observationId":"fresh",
+            "contentHash":"dom","screenshot":{"contentHash":"pixels"},"text":"private",
+            "elements":[{"ref":"e1","value":"private"}],"accessibilityTree":[{"value":"private"}],
+            "interaction":{"condition":"matched"}});
+        let mut browser = ToolResult::from_output(
+            "capture",
+            false,
+            ToolOutput {
+                llm_content: page.to_string(),
+                display_content: "Observed tab".into(),
+                data: Some(page.clone()),
+                artifacts: Some(
+                    serde_json::json!({"kind":"browserObservation","observation":page}),
+                ),
+                attachments: vec![],
+            },
+        );
+        let step = browser.llm_context_content();
+        retain_screen_receipt("browser_session", &mut browser);
+        assert!(step.contains("private"));
+        let stored = serde_json::to_value(&browser).unwrap();
+        assert!(!stored.to_string().contains("private"));
+        assert_eq!(
+            stored["artifacts"]["data"]["interaction"]["condition"],
+            "matched"
+        );
+        assert_eq!(
+            stored["artifacts"]["artifacts"]["observation"]["screenshot"]["contentHash"],
+            "pixels"
+        );
+        assert_eq!(stored["artifacts"]["data"]["semanticElementCount"], 1);
+        let phone_view = serde_json::json!({"packageName":"app","observationId":"next","verified":true,
+            "actionReceiptId":"ack","nodes":[{"text":"private"}]});
+        let mut phone = ToolResult {
+            call_id: "phone".into(),
+            is_error: false,
+            content: phone_view.to_string(),
+            artifacts: Some(serde_json::json!({"kind":"phoneObservation","result":phone_view})),
+        };
+        let step = phone.llm_context_content();
+        retain_screen_receipt("phone_control", &mut phone);
+        assert!(step.contains("private"));
+        assert!(!serde_json::to_string(&phone).unwrap().contains("private"));
+        assert_eq!(phone.artifacts.unwrap()["result"]["actionReceiptId"], "ack");
     }
 
     #[test]
