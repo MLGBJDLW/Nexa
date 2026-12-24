@@ -97,10 +97,16 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   assert.equal(flash.descriptor.lifecycle, 'gated');
   assert.equal(flash.descriptor.limits.maxOutputTokens, null);
   assert.equal(find({ provider: 'moonshot', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.2-flash' }), null);
+  // Qiniu can still advertise retired IDs as available in its general list.
+  assert.equal(isRemovedProviderModel('qiniu-ai', 'moonshotai/kimi-k2.5'), true);
+  assert.equal(isRemovedProviderModel('openrouter', 'moonshotai/kimi-k2.5'), false);
+  assert.equal(isRemovedProviderModel('qiniu-ai', 'tencent/hy4-preview'), true);
+  assert.equal(isRemovedProviderModel('qiniu-ai', 'tencent/hy4'), false);
   for (const [baseUrl, model] of [
     ['https://ai-gateway.vercel.sh/v1', 'deepseek/deepseek-v4.1-flash-1214-ultrafast'],
     ['https://api.friendli.ai/serverless/v1', 'deepseek-ai/DeepSeek-V4.1-Flash-1214'],
     ['https://zenmux.ai/api/v1', 'meituan/longcat-2.6-flash-preview'],
+    ['https://api.qnaigc.com/v1', 'moonshotai/kimi-k3.1-pro'],
   ]) {
     const entry = find({ provider: 'open_ai', baseUrl, model });
     assert.ok(entry.descriptor.capabilities.vision && entry.descriptor.capabilities.toolCalling);
