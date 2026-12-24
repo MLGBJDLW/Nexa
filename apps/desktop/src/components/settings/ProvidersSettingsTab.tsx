@@ -131,7 +131,7 @@ export function ProvidersSettingsTab({
   const [connectionKind, setConnectionKind] = useState<'api' | 'agents'>('api');
   const surface = useContext(SettingsSurfaceContext);
   useEffect(() => {
-    if (surface && ['image-generation', 'text-to-speech', 'structured-decisions'].includes(surface.id)) {
+    if (surface && ['image-generation', 'text-to-speech', 'speech-to-text', 'structured-decisions'].includes(surface.id)) {
       setConnectionKind('api');
       onProviderViewChange('list');
     }

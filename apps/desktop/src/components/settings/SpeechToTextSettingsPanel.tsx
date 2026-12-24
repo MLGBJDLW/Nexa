@@ -1,6 +1,7 @@
 import { SettingsRow } from './SettingsRow';
 import { SpeechSettingsHeader } from './SpeechSettingsHeader';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSettingsSurface } from '../../features/settings/packageSettingsSurfaces';
 import { NexaSelect } from '../ui/overlay';
 import { Cloud, Eye, EyeOff, Laptop, Mic2, RefreshCw, Save } from 'lucide-react';
 
@@ -80,6 +81,8 @@ export function SpeechToTextSettingsPanel({
 }: SpeechToTextSettingsPanelProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const {target, ref:surfaceRef} = useSettingsSurface<HTMLDivElement>('speech-to-text');
+  useEffect(() => { if (target) setExpanded(true); }, [target]);
   const [showKey, setShowKey] = useState(false);
   const config = appConfig.speechToText ?? DEFAULT_STT_CONFIG;
   const scopedPresets = useMemo(
@@ -147,7 +150,7 @@ export function SpeechToTextSettingsPanel({
   };
 
   return (
-    <div className="rounded-lg border border-border bg-surface-2" data-testid="speech-to-text-settings-panel">
+    <div ref={surfaceRef} tabIndex={target ? -1 : undefined} className="rounded-lg border border-border bg-surface-2" data-testid="speech-to-text-settings-panel">
       <SpeechSettingsHeader icon={<Mic2 size={18} />} title={t('settings.speechToText')}
         summary={`${activePreset.name} · ${config.model}`}
         expanded={expanded} onToggle={() => setExpanded((value) => !value)}>

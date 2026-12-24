@@ -9,6 +9,7 @@
   "office-runtime": { "route": "/settings?tab=models_embedding", "label": "settings.documentTools" },
   "image-generation": { "route": "/settings?tab=providers", "label": "settings.providerCategoryImage" },
   "text-to-speech": { "route": "/settings?tab=providers", "label": "settings.textToSpeech" },
+  "speech-to-text": { "route": "/settings?tab=providers", "label": "settings.speechToText" },
   "structured-decisions": { "route": "/settings?tab=providers", "label": "settings.systemOneTitle" },
   "network": { "route": "/settings?tab=models_embedding", "label": "settings.networkMirrors" },
   "web-search": { "route": "/settings?tab=extensions", "label": "settings.webSearchTitle" },
