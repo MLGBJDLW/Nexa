@@ -2,6 +2,51 @@
 
 [Documentation](../README.md) / [Category overview](README.md) / [Computer Use capability review](COMPUTER_USE_PARITY.md)
 
+## Choose how to work
+
+Open **Settings → Computer Use** or select the pointer and trail at the top
+of a chat. Changing speed takes effect on the next turn or call. The preference
+belongs to the device running the task. A paired chat uses the desktop setting.
+Android also has a **Computer Use** section for tasks run on the phone itself.
+
+| | Standard (default) | Fast |
+| --- | --- | --- |
+| Chat | Inspect one approved action and its result at a time. Keep up to three recent screen rounds. | Keep up to two recent rounds for before-and-after checks. Move the pointer faster and check earlier for a stable result. |
+| Browser | Check the tab's content and wait for a quiet period before taking the final screenshot. | Shorten the quiet period. Keep the same ownership, navigation, hit, form and final screenshot checks. |
+| Screen sharing | Use the configured Live interval. A chat voice call samples every two seconds. | Start with a one-second interval for a shared screen. Live observation also allows a slower interval before starting. |
+
+**Fast can consume tokens and plan quota quickly**, particularly on pages
+with constant motion. Both modes keep the latest live frame under backpressure.
+Screen sharing skips exact repeats between periodic refreshes. A change to
+one character can still produce a new frame. Cameras and meeting capture keep
+their own settings. Selecting Fast starts neither a capture nor a paid request.
+
+1. For a typed task, describe the app or page in chat. To work with an existing
+   page, open **Browser Workspace** from the trail menu and select the tab.
+   The agent can use visual and semantic evidence through the same tool.
+2. For guidance, ask “Show me where the export button is without clicking it.”
+   A supported browser tab or Windows window can show a temporary ring using
+   `highlight`. It takes a current observation and a visible control or a
+   supported point. The ring sends no mouse or keyboard input. Inspect the
+   returned observation before choosing a subsequent action.
+3. For a live conversation, configure a [duplex voice model](LIVE.md), open
+   **Screen and voice**, choose a source and start the call in that picker.
+   The ordinary voice button starts without video. In Fast the shared screen
+   call starts minimized. The chip shows sharing and offers a stop button.
+   Press Escape twice in the focused chat to end a screen call. On a phone
+   the source picker is in the attachment controls.
+4. For a read-only explanation, open **Live observation**. A vision model
+   without native duplex support can analyze selected frames. It can also
+   work in an ordinary tool-capable chat using observation results. An
+   observation-only session does not acquire input authority.
+
+The host advertises only the available adapters. Vision-capable chat models
+receive the current tool images. A text model can use structured controls
+and an available visual interpreter. ACP and subscription agents depend on
+the capabilities of their own bridge. Native window input requires Windows.
+The browser and phone paths have their own capabilities and consent. A frame
+from a camera or Live screen share never substitutes for an input token.
+
 The paired-device Screen viewer reuses these observation, target-validation and
 action-receipt paths. A local user grants one Windows window, with a separate
 control toggle, from Connect. Human input is checked against its displayed
@@ -98,6 +143,17 @@ to action receipts without claiming that a requested condition was satisfied.
 Browser frame coordinates share one forward/inverse conversion for borders,
 padding and positive axis-aligned scaling. Rotated, skewed, mirrored or perspective
 frames reject trusted pointer positioning rather than sending guessed coordinates.
+
+On Windows browser coordinates default to `viewport_css_pixels`. A model can
+also send `captured_image_pixels`, `normalized_0_1` or `normalized_0_1000`
+in `coordinate_space` for the current screenshot. Both endpoints of a drag
+use that same space. The host maps the image size, visual zoom and pan from
+the claimed observation once. For example, this points to the middle of the
+visible tab image using a thousand-unit grid.
+
+```json
+{"action":"highlight","target":{"kind":"browser","session_id":"<session>","tab_id":"<tab>"},"observation_id":"<current observation>","coordinate_space":"normalized_0_1000","point":{"x":500,"y":500}}
+```
 
 Windows observations can request `text_context: "selection"` or `"visible"`.
 The focused editor or unique visible document can return `state.textRanges` on
@@ -217,6 +273,8 @@ the current activity.
 The banner enters with a short eased slide/scale and uses the shared Nexa logo
 with a flowing orbit and soft accent light. Reduced motion removes those effects.
 The window stays non-activating, with transparency around its rounded surface.
+Its trail shows up to three recent gestures for the current run. It never
+displays typed text, paths, coordinates or titles.
 
 Choose pointer delivery according to what the target needs.
 
@@ -378,9 +436,11 @@ Each text box uses `captured_image_pixels` in the overview, so its position can
 be compared directly with the screenshot. Recognized text is a visual hint.
 Input still requires a fresh observation and a verified target.
 
-Within a running turn, the three most recent screen observation rounds keep
-their full images. Older rounds retain their action receipts. File evidence
-and images attached by the user remain available.
+Within a running turn, the host keeps the latest complete visual batch.
+Identical older batches and expired screen interpretations give way to short
+receipts. File evidence and images attached by the user remain available.
+After a pause or handoff, inspect a fresh observation before acting.
+
 ## Turn a completed browser task into a local practice
 
 Choose **Handoff practice** beside the Browser Workspace action trail.

@@ -86,8 +86,10 @@ across the surface to leave a wake. The waves meet in the same water. Expand
 The water, ripples and controls
 follow the active theme on desktop and phone, including during a call. Reduced
 motion keeps a still view. Minimize the call to work in the chat, or end it to release the
-microphone. Choose a camera or screen from **Take screenshot** before starting
-a video-capable call. On a phone, open that menu from the attachment controls.
+microphone. Choose a camera or screen from **Take screenshot** and start a
+video-capable call inside that picker. Closing the picker and pressing the
+ordinary voice button starts an audio-only call. On a phone, open that menu
+from the attachment controls.
 The standalone phone stores its default under **Settings → Duplex voice models**.
 
 Replies play automatically. Fast bursts wait in a bounded, in-memory PCM queue.
@@ -109,6 +111,22 @@ controls. The current chat's Plan
 mode, tool permissions and Attention Inbox govern these calls. A desktop
 observation can return textual UI state. Share a screen or camera when the
 voice model needs live pixels.
+
+For [Computer Use](COMPUTER_USE.md), a visual chat call with a supported
+function model can also use the desktop host's visible Browser Workspace
+and enabled paired phone. Window, browser and phone tools require fresh
+target-specific observations. Only one Computer Use call can be pending in
+a voice session. When the provider reports a speech interruption, Nexa cancels
+that call and preserves the host's action record. An input already sent
+may have taken effect. Verify the result before asking for another action.
+
+**Fast** initially samples a shared screen once per second and can use
+tokens and plan quota quickly. The host can send the first frame as soon as
+the model is ready. A slow connection keeps only the latest queued frame.
+Screen sharing compares the actual encoded frames and refreshes an unchanged
+screen after about ten seconds at the default intervals. Reconnecting drops
+in-flight samples from the previous connection. End a minimized screen call
+with its Stop button or press Escape twice while the chat has focus.
 
 For longer requests, voice can start the selected chat agent and announce its
 run ID, approval requests and completion while you continue speaking.

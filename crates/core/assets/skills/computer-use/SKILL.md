@@ -20,9 +20,11 @@ For a document or spreadsheet task, first check which file or live-document tool
 
 ## Act and verify
 
+When the user wants guidance, use `highlight` where advertised to point to a visible observed control without clicking it. Use a tab's `target_ref` or a window's `element_id`. For browser points the default unit is viewport CSS pixels. If the model reads the attached image directly, use `coordinate_space: "captured_image_pixels"` or a supported normalized grid for both endpoints. Do not rescale these positions yourself.
+
 For a Windows control advertising `expand` or `collapse`, send that action with its current `element_id`. Check `interaction.condition` for the requested state. During an open native menu, keep the parent as the target. An item's `menuImage` identifies the matching menu attachment and its bounds within that image. Use the item's `element_id` for a single left click. If the command has a known resulting window title, send `expected_window_title`. Otherwise inspect the fresh parent observation for the requested result. A dismissed menu alone only confirms dismissal.
 
-Use one grounded action, then inspect its receipt. A successful Windows control action can return the next observation and screenshot in the same receipt. Reuse them while the target remains current. When the app is still updating, wait for a change on that window or a relevant condition on that tab. Verify the user's requested outcome from the resulting screen, document or explicit condition.
+Use one grounded action, then inspect its receipt. When it returns a fresh observation for that target, use its new IDs directly. A separate capture is unnecessary. When the app is still updating, wait for a change on that window or a relevant condition on that tab. Verify the user's requested outcome from the resulting screen, document or explicit condition.
 
 When asked to inspect selected text or read a visible document, use Windows `observe` with `text_context=selection` or `visible`. Inspect the element’s `state.textRanges`. An empty range list means no text in the requested ranges. A missing field means the provider could not supply that evidence. Use the most recent capture of that window for input.
 

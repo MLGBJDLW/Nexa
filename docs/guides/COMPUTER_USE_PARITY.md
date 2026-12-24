@@ -2,6 +2,56 @@
 
 [Documentation](../README.md) / [Computer Use](COMPUTER_USE.md)
 
+## Fast mode design review, December 24, 2026
+
+[OpenAI describes Skydive](https://openai.com/index/meet-skydive/) as a
+continuous audiovisual inference system. Nexa can stream frames to a compatible
+voice endpoint, sample images for a vision model, or use ordinary tool calls
+with post-action evidence. A chat endpoint's latency and context window still
+govern its speed. The following implementation choices also apply to Standard.
+
+| Question | Implementations reviewed | Nexa decision |
+| --- | --- | --- |
+| When should a screen reach the model? | [Freefall](https://github.com/walidboulanouar/freefall/blob/88520b21c6afdb85ad616d3486ca6cf988a40eeb/app/Sources/FreefallClient/FrameGate.swift#L4-L57) explains why sparse samples can miss text. [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive/blob/71742efba690059208d39fcbf070f58c3f7e0af2/src/skydive_agent/agent/runtime.py#L707-L740) compares encoded frames. [Valen](https://github.com/Valen-Team/open-skydive/blob/52e78fef45a4aafe35f137cf60fb84a0a8ff514a/desktop/visual-stream.mjs#L111-L172) checks capture generation and freshness. | Start immediately after readiness. Compare encoded screen bytes, recheck connection ownership after each asynchronous read, periodically refresh a static screen and let the newest frame replace queued work. Keep window and tab input tokens separate from Live. [Sender](../../apps/desktop/src/features/live/captureVideoFrame.ts) · [Host](../../crates/core/src/live_analysis/mod.rs) |
+| How much context should survive? | [Hermes](https://github.com/NousResearch/hermes-agent/blob/a223631c1d15aa3224aebdb64eb627aaaf1b00c9/tools/computer_use/tool.py#L1497-L1546) addresses repeated screens and auxiliary vision. [Browser Use](https://github.com/browser-use/browser-use/blob/68dd14f0b5203a086dac0f50acee6b3322e4bd7f/browser_use/agent/loop.py#L88-L96) considers the effect of historical image removal on caching. [Codex](https://github.com/openai/codex/blob/c958862a7e88a64c8d3e5854a85a870d8fde3d0f/codex-rs/core/src/tools/handlers/view_image.rs#L196-L214) resolves image detail against model support. | Keep the newest complete observation. Retire old model-only screens and their text interpretations by assistant round. Preserve file evidence, user uploads and multi-image groups. Live gets whole controls within its smaller response envelope. [Tool dispatch](../../crates/core/src/agent/tool_dispatch.rs) |
+| Which control should receive input? | [UI-TARS](https://github.com/bytedance/UI-TARS-desktop/blob/3ac2cb8d946d78d5ff92ad17b318eaafa18c178c/multimodal/agent-tars/core/src/environments/local/browser/browser-control-strategies/browser-hybrid-strategy.ts) combines DOM and visual targeting. [Agent S](https://github.com/simular-ai/Agent-S/blob/ddf7faad737160c3656a11ce447aae2040a99087/gui_agents/s3/agents/grounding.py#L229-L255) separates coordinate grounding. [UFO](https://github.com/microsoft/UFO/blob/eae3c0a8d168c47cb10df0652e293e092eda1078/ufo/automator/ui_control/control_filter.py) filters accessibility candidates. | Prefer a current ref. Map explicit image or normalized browser points at the host using the captured viewport. Recheck hit target, identity and user ownership. A visible guide cannot activate a control. [Tab runtime](../../apps/desktop/src-tauri/src/browser/interaction_runtime.js) · [Windows control](../../crates/core/src/tools/computer_use_tool/windows.rs) |
+| What happens when a user interrupts? | [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive/blob/71742efba690059208d39fcbf070f58c3f7e0af2/src/skydive_agent/agent/runtime.py#L557-L594) handles interruptions. [Freefall for Windows](https://github.com/helihui/freefall-win/blob/40b9f8e084f84ab498eb65a51ba672bb65593c8a/freefall_win/ui/overlay.py) separates guidance from execution. [Haarness](https://github.com/haarness/haarness/blob/49f3e51fa99362917720e97fa49430f33dac115f/crates/haarness-computer/src/tools.rs#L1344-L1388) ties observations to an active lease. | Serialize direct voice controls. Interrupt the pending call on a speech interruption. Keep an uncertain effect pending until the original target is checked. Show recent gesture icons without typed content. [Voice loop](../../crates/core/src/live_analysis/native.rs) · [Stop panel](../../apps/desktop/src-tauri/src/desktop_control_status.rs) |
+
+Retry and Resume have separate identities. [Pi](https://github.com/earendil-works/pi/blob/a6f957f279b5ae6285b0e72070719d962ba17c20/packages/agent/src/agent-loop.ts#L208-L221)
+rechecks steering after long preparation. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/packages/core/agent-loop/src/inbox.ts#L159-L180)
+tracks consumed inputs. [Zed](https://github.com/zed-industries/zed/blob/61d40031a8a0ff4e5ed3cdecdcdc406c4a4336c5/crates/acp_thread/src/acp_thread.rs#L8499)
+handles ACP rewinds and [Hermes](https://github.com/NousResearch/hermes-agent/blob/a223631c1d15aa3224aebdb64eb627aaaf1b00c9/gateway/session_retry_admission.py)
+separates retry admission. Nexa checks the replacement range and commits the
+new turn in one transaction. A phone retry identifies the source run so that
+a lost acknowledgement cannot repeat the replacement.
+
+### Local measurements
+
+An offline fixture with 180 visible and offscreen buttons changed its heading
+before each pair of checks. Each engine ran 15 pairs at a 1280 × 800 viewport
+with 1.25 device scale. The table reports one serialized result and the median
+page-side call plus serialization time after three warmups on Windows.
+
+| Engine | Full DOM observation without coordinate grid | Settle probe |
+| --- | --- | --- |
+| Chromium | 95,594 bytes, 21.7 ms | 102 bytes, 8.5 ms |
+| Playwright WebKit | 96,319 bytes, 50 ms | 102 bytes, 26 ms |
+
+Both paths yielded matching URL, content fingerprint and user epoch for
+each pair. The guide caused zero clicks, disappeared after target removal and
+rejected a covered target. The measurements exclude inference, native screen
+capture and network latency. A settle probe cannot authorize input or replace
+the final screenshot. [Browser exercises](../../apps/desktop/e2e/browser-agent-interaction-runtime.spec.ts)
+
+At 150% desktop scaling, a separate WinForms fixture observed a 73 × 73
+physical-pixel guide at (1230, 787). The system pointer stayed at (1088, 919)
+while the guide was present. The subsequent click reached (1230, 787).
+The native inventory also dropped duplicate tokens and JSON indentation.
+For synthetic inventories of 1, 5, 20 and 50 windows, the same fields used
+187, 383, 1,118 and 2,588 tokens with o200k_base, down from 304, 608, 1,748
+and 4,028. This measures only inventory text. Frequent visual calls can raise
+total cost even when individual responses are smaller.
+
 ## DeepSeek Harness comparison, December 14, 2026
 
 The [Harness Windows driver](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/computer-use/cua-windows/native/entry/Accessibility.cs#L23-L78)
