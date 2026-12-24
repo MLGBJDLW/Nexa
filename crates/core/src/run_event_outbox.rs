@@ -1,8 +1,9 @@
 //! Durable, ordered publication for one Agent Run's Run Events.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, TransactionBehavior};
@@ -164,6 +165,9 @@ struct AgentRunEventOutboxesInner {
     database: DatabaseExecutor,
     delivery: Arc<dyn AgentRunEventDelivery>,
     active: tokio::sync::Mutex<HashMap<String, Weak<AgentRunEventOutbox>>>,
+    // None records an unavailable lock so a later call cannot mistake an
+    // already running process for a fresh startup.
+    live_host: OnceLock<Option<File>>,
 }
 
 /// Result of reconciling incomplete Agent Runs before the host accepts new
@@ -176,7 +180,7 @@ pub struct AgentRunStartupRecovery {
     pub cancelled_runs: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct StartupRecoveryPlan {
     recovery: AgentRunStartupRecovery,
     interrupted: Vec<(InterruptedRun, Interruption)>,
@@ -211,6 +215,7 @@ impl AgentRunEventOutboxes {
                 database,
                 delivery,
                 active: tokio::sync::Mutex::new(HashMap::new()),
+                live_host: OnceLock::new(),
             }),
         }
     }
@@ -340,10 +345,11 @@ impl AgentRunEventOutboxes {
         &self,
         checkpoint_chat: bool,
     ) -> Result<AgentRunStartupRecovery, CoreError> {
+        let host = Arc::clone(&self.inner);
         let plan = self
             .inner
             .database
-            .write_control(build_startup_recovery_plan)
+            .write_control(move |db| build_startup_recovery_plan(db, &host.live_host))
             .await?
             .value;
         let mut recovery = plan.recovery;
@@ -432,10 +438,54 @@ impl AgentRunEventOutboxes {
     }
 }
 
-fn build_startup_recovery_plan(database: &Database) -> Result<StartupRecoveryPlan, CoreError> {
+// The caller's IMMEDIATE transaction serializes the exclusive probe and
+// registration with other hosts and turn launches. A shared lock survives for
+// each host's lifetime, including when the first of several windows exits.
+fn register_agent_host(path: &std::path::Path) -> std::io::Result<(File, bool)> {
+    let mut marker = path.canonicalize()?.into_os_string();
+    marker.push(".agent-hosts");
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(marker)?;
+    let first = match file.try_lock() {
+        Ok(()) => {
+            file.unlock()?;
+            true
+        }
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        Err(error) => return Err(error.into()),
+    };
+    file.try_lock_shared()?;
+    Ok((file, first))
+}
+
+fn build_startup_recovery_plan(
+    database: &Database,
+    live_host: &OnceLock<Option<File>>,
+) -> Result<StartupRecoveryPlan, CoreError> {
     let mut connection = database.conn();
     crate::interaction::expire_due_requests(&mut connection)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(path) = database.db_path() {
+        if live_host.get().is_some() {
+            return Ok(StartupRecoveryPlan::default());
+        }
+        let (file, first) = match register_agent_host(path) {
+            Ok(registration) => registration,
+            Err(error) => {
+                let _ = live_host.set(None);
+                tracing::warn!(%error, "Could not verify exclusive startup. Leaving agent runs intact");
+                return Ok(StartupRecoveryPlan::default());
+            }
+        };
+        if live_host.set(Some(file)).is_err() || !first {
+            return Ok(StartupRecoveryPlan::default());
+        }
+    }
+    Database::recover_pending_file_changes_on(&transaction)?;
     // A process exit can bypass a worker's drop guard. No such executor
     // survives startup. Keep its evidence and stop advertising it as live
     // work that would otherwise block Retry and workspace rewind forever.

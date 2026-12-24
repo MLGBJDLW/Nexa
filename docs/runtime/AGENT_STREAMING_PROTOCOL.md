@@ -313,6 +313,12 @@ Stopping a running turn creates a resumable checkpoint. Stopping while the run
 is awaiting user input instead cancels the pending interaction and terminalizes
 the run; an already paused run remains resumable and is not silently cancelled.
 
+Each file-backed host registers under the startup transaction using a shared
+OS lock beside the database. Only the first live host recovers interrupted
+runs, workers and pending file writes. A second host keeps its own shared
+lock until exit. An unavailable lock leaves existing ownership intact and
+logs a warning. In-memory databases need no filesystem registration.
+
 Before accepting launches after process restart, recovery compares active task
 projections with their durable Run Event boundaries. A paused or
 awaiting-user-input boundary is restored only when no later `Agent started` or

@@ -261,6 +261,84 @@ async fn pause_checkpoint_event_and_projections_commit_as_one_boundary() {
 }
 
 #[tokio::test]
+async fn only_the_first_live_host_recovers_abandoned_runs_and_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.db");
+    let database = Database::new(&path).unwrap();
+    let host = || {
+        let db = Database::new(&path).unwrap();
+        AgentRunEventOutboxes::new(
+            DatabaseExecutor::new(db.clone(), 8).unwrap(),
+            Arc::new(CaptureDelivery::new(db)),
+        )
+    };
+    let first = host();
+    first
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    let (conversation, _, run) = create_started_run(&database);
+    let worker = database
+        .create_agent_subtask_run(&run, "worker", "review", None, None)
+        .unwrap();
+    database
+        .mark_agent_subtask_run_started(&worker.id, "running")
+        .unwrap();
+    let prompt = &database.get_messages(&conversation).unwrap()[0];
+    let retry = || {
+        database.retry_agent_turn_and_run(prompt, &prompt.id, &prompt.content, None, None, "retry")
+    };
+    let assert_live = || {
+        assert_eq!(database.get_agent_task_run(&run).unwrap().status, "running");
+        assert_eq!(
+            database.get_agent_subtask_run(&worker.id).unwrap().status,
+            "running"
+        );
+        assert!(matches!(retry(), Err(CoreError::Conflict(_))));
+    };
+    first
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    let second = host();
+    second
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    assert_live();
+    drop(first);
+    let third = host();
+    third
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    assert_live();
+    drop((second, third));
+
+    // An unsupported or unavailable lock must leave all live guards intact.
+    let marker = dir.path().join("chat.db.agent-hosts");
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::create_dir(&marker).unwrap();
+    host()
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    assert_live();
+    std::fs::remove_dir(marker).unwrap();
+    let restarted = host();
+    restarted
+        .recover_after_restart_with_checkpoints()
+        .await
+        .unwrap();
+    assert_eq!(database.get_agent_task_run(&run).unwrap().status, "paused");
+    assert_eq!(
+        database.get_agent_subtask_run(&worker.id).unwrap().status,
+        "cancelled"
+    );
+    assert_ne!(retry().unwrap().run_id, run);
+}
+
+#[tokio::test]
 async fn retry_after_user_pause_replaces_the_checkpoint_instead_of_resuming() {
     let database = Database::open_memory().expect("in-memory database");
     let (conversation_id, turn_id, run_id) = create_started_run(&database);
