@@ -13,8 +13,6 @@ use tauri::{
     PhysicalSize, Webview, WebviewWindow,
 };
 
-pub(super) const EVENT: &str = "desktop-control:panel";
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelView {
@@ -68,6 +66,7 @@ struct Binding {
 #[derive(Default)]
 pub(super) struct PanelState {
     active: Mutex<Option<Binding>>,
+    updates: Mutex<Option<Channel<Option<PanelView>>>>,
     focus: AtomicBool,
     interactive: AtomicBool,
     resizing: AtomicBool,
@@ -92,7 +91,38 @@ impl PanelState {
         self.detach().is_some()
     }
 
+    fn subscribe(&self, updates: Channel<Option<PanelView>>) -> Result<(), String> {
+        let previous = self
+            .updates
+            .lock()
+            .map_err(|_| "Panel unavailable")?
+            .replace(updates);
+        drop(previous);
+        Ok(())
+    }
+
+    pub(super) fn forget_renderer(&self) {
+        let previous = self
+            .updates
+            .lock()
+            .ok()
+            .and_then(|mut updates| updates.take());
+        drop(previous);
+    }
+
+    // A Tauri event targeted to a webview also matches global JS listeners.
+    // Deliver reply text only over a channel belonging to the status renderer.
+    pub(super) fn send(&self, view: Option<PanelView>) {
+        let updates = self.updates.lock().ok().and_then(|updates| updates.clone());
+        if let Some(channel) = updates {
+            if let Err(error) = channel.send(view) {
+                log::warn!("Computer Use renderer did not receive an update: {error}");
+            }
+        }
+    }
+
     pub(super) fn unavailable(&self) {
+        self.forget_renderer();
         self.interactive.store(false, Ordering::Release);
         if let Some(binding) = self.detach() {
             let _ = binding.actions.send(json!({"kind":"inline"}));
@@ -203,6 +233,11 @@ pub fn sync_computer_use_panel_cmd(
             return Err("Invalid Computer Use display.".into());
         }
         if let Some(actions) = actions {
+            if active.as_ref().is_some_and(|binding| {
+                binding.view.owner == owner && binding.view.revision >= view.revision
+            }) {
+                return Ok(true);
+            }
             state.panel.focus.store(!view.collapsed, Ordering::Release);
             retired = active.replace(Binding {
                 view,
@@ -236,11 +271,13 @@ pub fn sync_computer_use_panel_cmd(
         publish_status(&app);
     } else {
         // Streaming text never moves the window or takes keyboard focus.
-        app.emit_to(
-            EventTarget::webview(WINDOW_LABEL),
-            EVENT,
-            state.panel.snapshot(),
-        )
+        // Serialize with mount/close on the UI thread, reading the newest
+        // owner only when the queued update is actually delivered.
+        let ui = app.clone();
+        app.run_on_main_thread(move || {
+            let state = ui.state::<DesktopControlStatusState>();
+            state.panel.send(state.panel.snapshot());
+        })
         .map_err(|e| e.to_string())?;
     }
     Ok(true)
@@ -292,11 +329,14 @@ pub fn fit_computer_use_panel_cmd(
 pub fn read_computer_use_panel_cmd(
     app: AppHandle,
     webview: Webview,
+    updates: tauri::ipc::JavaScriptChannelId,
 ) -> Result<Option<PanelView>, String> {
     if webview.label() != WINDOW_LABEL || webview.window().label() != WINDOW_LABEL {
         return Err("Unknown panel".into());
     }
-    Ok(app.state::<DesktopControlStatusState>().panel.snapshot())
+    let state = app.state::<DesktopControlStatusState>();
+    state.panel.subscribe(updates.channel_on(webview))?;
+    Ok(state.panel.snapshot())
 }
 
 #[tauri::command]
@@ -362,6 +402,25 @@ pub fn dismiss_computer_use_guides_cmd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_current_renderer_receives_panel_updates() {
+        let state = PanelState::default();
+        let (send, receive) = std::sync::mpsc::channel();
+        for renderer in ["old", "new"] {
+            let send = send.clone();
+            state
+                .subscribe(Channel::new(move |_| {
+                    let _ = send.send(renderer);
+                    Ok(())
+                }))
+                .unwrap();
+        }
+        state.send(None);
+        state.forget_renderer();
+        state.send(None);
+        assert_eq!(receive.try_iter().collect::<Vec<_>>(), ["new"]);
+    }
 
     #[test]
     fn only_current_panel_content_can_change_a_measured_layout() {

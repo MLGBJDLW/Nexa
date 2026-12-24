@@ -380,14 +380,18 @@ pub fn initialize(app: &AppHandle) {
 /// A reload destroys the renderer that owned the return channel. Retire its
 /// reply and draft before dispatching events into the replacement renderer.
 pub fn on_page_load(webview: &Webview, payload: &PageLoadPayload<'_>) {
-    if webview.label() == "main"
-        && webview.window().label() == "main"
-        && matches!(payload.event(), PageLoadEvent::Started)
-        && webview
-            .try_state::<DesktopControlStatusState>()
-            .is_some_and(|state| state.panel.forget_main_view())
+    if !matches!(payload.event(), PageLoadEvent::Started)
+        || webview.label() != webview.window().label()
     {
-        publish_status(webview.app_handle());
+        return;
+    }
+    let Some(state) = webview.try_state::<DesktopControlStatusState>() else {
+        return;
+    };
+    match webview.label() {
+        "main" if state.panel.forget_main_view() => publish_status(webview.app_handle()),
+        WINDOW_LABEL => state.panel.forget_renderer(),
+        _ => {}
     }
 }
 
@@ -555,7 +559,7 @@ fn publish_status(app: &AppHandle) {
             return;
         };
         let _ = window.emit_to(EventTarget::webview(WINDOW_LABEL), EVENT_NAME, &activities);
-        let _ = window.emit_to(EventTarget::webview(WINDOW_LABEL), panel::EVENT, &panel);
+        state.panel.send(panel.clone());
         state.panel.sync_focusability(&window, panel.as_ref());
         let visible = window.is_visible().unwrap_or(false);
         let epoch = state.visibility_epoch.fetch_add(1, Ordering::Relaxed) + 1;
