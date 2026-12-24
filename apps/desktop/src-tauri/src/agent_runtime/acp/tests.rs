@@ -1592,6 +1592,7 @@ async fn external_protocol_stop_kills_native_descendants_and_retains_partial_tex
     let db = request.db.clone();
     let conversation = request.conversation_id.clone();
     let cancellation = request.cancellation.clone();
+    let (task, outbox) = super::super::tests::probe_run(&request, "hermes", "vendor/模型").await;
     let run = tokio::spawn(run_connected(
         "hermes",
         request,
@@ -1620,6 +1621,30 @@ async fn external_protocol_stop_kills_native_descendants_and_retains_partial_tex
         .unwrap()
         .iter()
         .any(|message| message.content == "child started"));
+
+    outbox
+        .pause_with_checkpoint(
+            &task.turn_id,
+            "user_stop_requires_action_reconciliation:external_agent_interrupted",
+        )
+        .await
+        .unwrap();
+    let prompt = db
+        .turn_prompt(&conversation, &task.user_message_id)
+        .unwrap();
+    let retry = db
+        .retry_agent_turn_and_run(
+            &prompt,
+            &prompt.id,
+            &prompt.content,
+            task.provider.as_deref(),
+            task.model.as_deref(),
+            "retry-stopped-acp",
+        )
+        .unwrap();
+    assert_ne!(retry.run_id, task.id);
+    assert_eq!(retry.user_message_id, prompt.id);
+    assert_eq!(db.get_messages(&conversation).unwrap().len(), 1);
 }
 
 #[tokio::test]
