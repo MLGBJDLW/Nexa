@@ -400,11 +400,42 @@ async fn retry_after_user_pause_replaces_the_checkpoint_instead_of_resuming() {
         .finish_agent_subtask_run(&child.id, "cancelled", None, None)
         .unwrap();
 
-    let fresh = retry("retry-paused").expect("retry after user pause must create a fresh run");
+    // A stale desktop may still show an older version of the same user bubble.
+    // A refused replacement must leave the valid paused checkpoint intact.
+    let replace = |user_id: &str, turn: &str| {
+        database.retry_agent_turn_with_route(
+            &message,
+            &message.id,
+            &message.content,
+            nexa_core::conversation::TurnModelRoute::RunOnly {
+                provider: Some("test"),
+                model: Some("test-model"),
+            },
+            "shown-tail",
+            Some(&nexa_core::conversation::ReplyRetryTail {
+                user_message_id: user_id.into(),
+                turn_id: Some(turn.into()),
+            }),
+        )
+    };
+    assert!(matches!(
+        replace("stale-user", &turn_id),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        replace(&message.id, "prior-turn"),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(database
+        .latest_task_resume_checkpoint(&run_id)
+        .unwrap()
+        .is_some());
+    let fresh =
+        replace(&message.id, &turn_id).expect("retry after user pause must create a fresh run");
     assert_ne!(fresh.run_id, run_id);
     assert_ne!(fresh.turn_id, turn_id);
     assert_eq!(fresh.user_message_id, message.id);
-    assert_eq!(retry("retry-paused").unwrap().run_id, fresh.run_id);
+    assert_eq!(replace(&message.id, &turn_id).unwrap().run_id, fresh.run_id);
     assert!(matches!(retry("double-click"), Err(CoreError::Conflict(_))));
     assert!(matches!(
         resume(&checkpoint.id, &checkpoint.resume_prompt),

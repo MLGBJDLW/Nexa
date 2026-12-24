@@ -139,6 +139,23 @@ const INTERNAL_RUNTIME_CONTEXT_KIND: &str = "replayableRuntimeContext";
 // The final guard also covers imported runtime context with a user role.
 pub(crate) const ROOT_PREDICATE: &str = "role = 'user' AND COALESCE(display_artifact_kind, '') NOT IN ('steering', 'questionResponse', 'checkpointContinuation') AND COALESCE(display_artifact_kind, '') <> 'replayableRuntimeContext'";
 
+/// The tail the caller actually saw before asking to replace part of the chat.
+/// Retrying the same prompt keeps its ID but creates a new turn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyRetryTail {
+    pub user_message_id: String,
+    pub turn_id: Option<String>,
+}
+
+pub fn artifacts_require_plan(artifacts: Option<&serde_json::Value>) -> bool {
+    artifacts.is_some_and(|value| {
+        value["executionMode"]["mode"] == "plan"
+            || (value["kind"] == "executionMode" && value["mode"] == "plan")
+            || value["phoneTurnOptions"]["executionMode"] == "plan"
+    })
+}
+
 impl ConversationMessage {
     /// A continuation belongs to the prompt it amends, even with a user role.
     pub(crate) fn starts_turn(&self) -> bool {
@@ -2441,6 +2458,7 @@ impl Database {
             title,
             TurnModelRoute::RunOnly { provider, model },
             idempotency_key,
+            None,
         )
     }
 
@@ -2451,6 +2469,7 @@ impl Database {
         title: &str,
         route: TurnModelRoute<'_>,
         idempotency_key: &str,
+        expected_tail: Option<&ReplyRetryTail>,
     ) -> Result<AgentTurnLaunchRecord, CoreError> {
         let (provider, model) = route.provider_model();
         let idempotency_key = idempotency_key.trim();
@@ -2554,19 +2573,57 @@ impl Database {
                 retry_from_user_message_id,
             )?;
         }
-        let anchor_sort_order: i64 = tx
+        if let Some(expected) = expected_tail {
+            let current: bool = tx.query_row(
+                &format!(
+                    "SELECT EXISTS(
+                    SELECT 1 FROM (
+                        SELECT id FROM messages WHERE conversation_id=?1 AND {ROOT_PREDICATE}
+                        ORDER BY sort_order DESC, id DESC LIMIT 1
+                    ) latest WHERE latest.id=?2 AND (?3 IS NULL OR EXISTS(
+                        SELECT 1 FROM conversation_turns t WHERE t.id=?3 AND t.conversation_id=?1
+                        AND t.user_message_id=latest.id
+                    ))
+                )"
+                ),
+                rusqlite::params![
+                    message.conversation_id,
+                    expected.user_message_id,
+                    expected.turn_id
+                ],
+                |row| row.get(0),
+            )?;
+            if !current {
+                return Err(CoreError::Conflict(
+                    "The conversation changed. Review its latest messages before trying again."
+                        .into(),
+                ));
+            }
+        }
+        let (anchor_sort_order, original_artifacts): (i64, Option<String>) = tx
             .query_row(
                 &format!(
-                    "SELECT sort_order FROM messages
+                    "SELECT sort_order, artifacts_json FROM messages
                      WHERE id = ?1 AND conversation_id = ?2 AND {ROOT_PREDICATE}"
                 ),
                 rusqlite::params![retry_from_user_message_id, &message.conversation_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
             .ok_or_else(|| {
                 CoreError::NotFound(format!("Retry user message {retry_from_user_message_id}"))
             })?;
+        let original = original_artifacts
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?;
+        if artifacts_require_plan(original.as_ref())
+            && !artifacts_require_plan(message.artifacts.as_ref())
+        {
+            return Err(CoreError::Conflict(
+                "A Plan turn cannot be retried with broader access. Start a new turn to execute it.".into()
+            ));
+        }
 
         // Start with the indexed message range. Joining every historical run
         // to its prompt made a last-answer retry scan the whole chat.

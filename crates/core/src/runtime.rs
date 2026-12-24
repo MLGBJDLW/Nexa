@@ -515,6 +515,8 @@ pub struct StartTurnRequest {
     /// reply retry/edit while preserving one durable user bubble.
     #[serde(default)]
     pub retry_from_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_expected_tail: Option<crate::conversation::ReplyRetryTail>,
     #[serde(default)]
     pub attachments: Vec<ImageAttachment>,
     #[serde(default)]

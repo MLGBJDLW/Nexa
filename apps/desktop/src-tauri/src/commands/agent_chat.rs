@@ -197,6 +197,7 @@ pub(super) struct DesktopAgentChatLaunchRequest<'a> {
     pub task_orchestrator_run_id: Option<String>,
     pub resume_checkpoint_id: Option<String>,
     pub retry_from_message_id: Option<String>,
+    pub retry_expected_tail: Option<nexa_core::conversation::ReplyRetryTail>,
     pub idempotency_key: String,
 }
 
@@ -381,6 +382,7 @@ pub async fn agent_chat_cmd(
         task_orchestrator_run_id: request.task_orchestrator_run_id,
         resume_checkpoint_id: request.resume_checkpoint_id,
         retry_from_message_id: request.retry_from_message_id,
+        retry_expected_tail: request.retry_expected_tail,
         idempotency_key: request.idempotency_key,
     })
     .await
@@ -465,6 +467,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         task_orchestrator_run_id,
         resume_checkpoint_id,
         retry_from_message_id,
+        retry_expected_tail,
         idempotency_key,
     } = request;
     let workspace_lease = nexa_core::chat_worktrees::activity(&state.db, &conversation_id)
@@ -496,6 +499,13 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_string);
+    let execution_mode = if retry_from_message_id.is_some()
+        && nexa_core::conversation::artifacts_require_plan(user_artifacts.as_ref())
+    {
+        AgentExecutionMode::Plan
+    } else {
+        execution_mode
+    };
     if retry_from_message_id.is_some()
         && (resume_checkpoint_id.is_some() || task_orchestrator_run_id.is_some())
     {
@@ -749,6 +759,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             &task_title_from_message(&message),
             route,
             &idempotency_key,
+            retry_expected_tail.as_ref(),
         )
     } else if let Some(checkpoint_id) = resume_checkpoint_id.as_deref() {
         state.db.resume_agent_turn_from_checkpoint(

@@ -588,6 +588,7 @@ impl LocalRuntime {
                     &text,
                     route,
                     &request_id,
+                    None,
                 )
             } else {
                 self.db

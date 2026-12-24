@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { listen } from '@tauri-apps/api/event';
 import { connectEventSubscriptions } from './eventSubscriptions';
 import * as api from './api';
-import { isOptimisticSteeringMessage, isTurnPrompt } from './chatMessageGuards';
+import { isOptimisticSteeringMessage, isTurnPrompt, promptRequiresPlan, replyRetryTail } from './chatMessageGuards';
 import { hasPersistedResultAfterLatestUserMessage } from './streaming/chatVisibility';
 import { durableRunReconciler } from './streaming/runReconciliationRuntime';
 import { turnTimingFromTaskRun } from './streaming/durableReplay';
@@ -277,6 +277,7 @@ function buildRuntimeProfile(
 /* ------------------------------------------------------------------ */
 
 export interface UseChatSessionOptions {
+  planModeEnabled?: boolean;
   historyFork?: boolean;
   /** Active conversation id (externally controlled, e.g. from URL params) */
   conversationId?: string;
@@ -1307,11 +1308,13 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   ) => {
     if (!activeId || !agentConfig || activeIdRef.current !== activeId || streamStore.getStream(activeId)?.isStreaming) return;
 
+    if (timeline.get(activeId).hasMoreAfter || timeline.get(activeId).messages !== messages) return;
+    const retryExpectedTail = replyRetryTail(messages, turns);
+    if (!retryExpectedTail) return;
     const messageIndexById = new Map(messages.map((message, index) => [message.id, index]));
-    let targetUserIdx = messageId ? (messageIndexById.get(messageId) ?? -1) : messages.length - 1;
     // A pause can arrive before the first assistant message is persisted.
     // In that case an older answer must never become the retry anchor.
-    while (!messageId && targetUserIdx >= 0 && !isTurnPrompt(messages[targetUserIdx])) targetUserIdx--;
+    const targetUserIdx = messageIndexById.get(messageId ?? retryExpectedTail.userMessageId) ?? -1;
     if (targetUserIdx < 0) return;
 
     const targetMessage = messages[targetUserIdx];
@@ -1350,13 +1353,14 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       refreshVision ? { ...attachment, visionAnalysis: null } : attachment
     ));
     const personaId = fallbackRetry?.personaId ?? activePersonaId;
-    const options: ChatSendOptions = fallbackRetry?.options ?? {
+    const savedOptions: ChatSendOptions = fallbackRetry?.options ?? {
       userArtifacts: targetMessage.artifacts ?? null,
       visionTurnOverride: persistedVisionOverride(targetMessage.artifacts, attachments),
     };
     const retryOptions: ChatSendOptions = {
-      ...options,
-      visionTurnOverride: visionTurnOverride ?? options?.visionTurnOverride,
+      ...savedOptions,
+      executionMode: options.planModeEnabled || promptRequiresPlan(targetMessage) ? 'plan' : savedOptions.executionMode,
+      visionTurnOverride: visionTurnOverride ?? savedOptions.visionTurnOverride,
     };
 
     const retriedMessage: ConversationMessage = {
@@ -1407,6 +1411,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         visionTurnOverride: retryOptions.visionTurnOverride,
         userArtifacts: retryOptions.userArtifacts,
         retryFromMessageId: targetMessage.id,
+        retryExpectedTail,
       }, { propagateErrors: true });
     } catch {
       // A launch error can happen either before or after the backend commits
@@ -1414,7 +1419,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       // optimistic snapshot.
       await reconcileDurableRetryLaunchFailure(activeId, messagesBeforeRetry, turnsBeforeRetry);
     }
-  }, [activeId, activePersonaId, agentConfig, messages, reconcileDurableRetryLaunchFailure, setMessagesForConversation, setTurnsForConversation, streamSend, timeline, t, turns]);
+  }, [activeId, activePersonaId, agentConfig, messages, options.planModeEnabled, reconcileDurableRetryLaunchFailure, setMessagesForConversation, setTurnsForConversation, streamSend, timeline, t, turns]);
 
   /* ── Delete single message (optimistic, local only) ─────────────── */
   const deleteMessage = useCallback((messageId: string) => {
@@ -1425,6 +1430,9 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   /* ── Edit and re-send ───────────────────────────────────────────── */
   const editAndResend = useCallback(async (messageId: string, newContent: string) => {
     if (!activeId || !agentConfig || activeIdRef.current !== activeId || streamStore.getStream(activeId)?.isStreaming) return;
+    if (timeline.get(activeId).hasMoreAfter || timeline.get(activeId).messages !== messages) return;
+    const retryExpectedTail = replyRetryTail(messages, turns);
+    if (!retryExpectedTail) return;
 
     const msgIndex = messages.findIndex((m) => m.id === messageId);
     if (msgIndex < 0) return;
@@ -1434,6 +1442,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
 
     const attachments = targetMessage.imageAttachments ?? undefined;
     const editOptions: ChatSendOptions = {
+      executionMode: options.planModeEnabled || promptRequiresPlan(targetMessage) ? 'plan' : undefined,
       userArtifacts: targetMessage.artifacts ?? null,
       visionTurnOverride: persistedVisionOverride(targetMessage.artifacts, attachments),
     };
@@ -1477,13 +1486,15 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         modelSelection: modelSelectionForConfig(agentConfig),
         personaId: activePersonaId,
         visionTurnOverride: editOptions.visionTurnOverride,
+        executionMode: editOptions.executionMode,
         userArtifacts: editOptions.userArtifacts,
         retryFromMessageId: targetMessage.id,
+        retryExpectedTail,
       }, { propagateErrors: true });
     } catch {
       await reconcileDurableRetryLaunchFailure(activeId, messagesBeforeEdit, turnsBeforeEdit);
     }
-  }, [activeId, activePersonaId, agentConfig, messages, reconcileDurableRetryLaunchFailure, setMessagesForConversation, setTurnsForConversation, streamSend, timeline, turns]);
+  }, [activeId, activePersonaId, agentConfig, messages, options.planModeEnabled, reconcileDurableRetryLaunchFailure, setMessagesForConversation, setTurnsForConversation, streamSend, timeline, turns]);
 
   /* ── Reload messages (e.g. after compaction) ────────────────────── */
   const reloadMessages = useCallback(async (options?: {

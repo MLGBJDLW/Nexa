@@ -1,4 +1,4 @@
-import type { ConversationMessage } from '../types/conversation';
+import type { ConversationMessage, ConversationTurn } from '../types/conversation';
 
 function artifactKind(message: ConversationMessage): string | null {
   const artifacts = message.artifacts;
@@ -20,6 +20,24 @@ export function isTurnPrompt(message: ConversationMessage): boolean {
   if (message.role !== 'user' || isSteeringMessage(message)) return false;
   const kind = artifactKind(message);
   return kind !== 'questionResponse' && kind !== 'checkpointContinuation' && kind !== 'replayableRuntimeContext';
+}
+
+export function promptRequiresPlan(message: ConversationMessage): boolean {
+  const data = message.artifacts;
+  if (!data || Array.isArray(data)) return false;
+  const marker = data.executionMode;
+  return (data.kind === 'executionMode' && data.mode === 'plan')
+    || (!!marker && typeof marker === 'object' && (marker as Record<string, unknown>).mode === 'plan');
+}
+
+export function replyRetryTail(messages: ConversationMessage[], turns: ConversationTurn[]) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (!isTurnPrompt(messages[index])) continue;
+    const userMessageId = messages[index].id;
+    const turn = turns.find(item => item.userMessageId === userMessageId && item.conversationId === messages[index].conversationId);
+    return { userMessageId, turnId: turn?.id ?? null };
+  }
+  return undefined;
 }
 
 export function isOptimisticSteeringMessage(message: ConversationMessage): boolean {
