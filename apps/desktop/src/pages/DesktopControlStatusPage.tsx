@@ -36,12 +36,22 @@ export function DesktopControlStatusPage() {
       if (disposed) return;
       setPanel(previous => previous && next?.owner === previous.owner && next.revision < previous.revision ? previous : next);
     };
-    void Promise.resolve().then(async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let retry = 125;
+    const subscribe = async () => {
       if (disposed) return;
-      const view = await invoke<ComputerPanelView | null>('read_computer_use_panel_cmd', {updates});
-      if (!disposed && !received) setPanel(view);
-    }).catch(() => {});
-    return () => { disposed = true; updates.onmessage = () => {}; };
+      try {
+        const view = await invoke<ComputerPanelView | null>('read_computer_use_panel_cmd', {updates});
+        if (!disposed && !received) setPanel(view);
+      } catch {
+        if (!disposed) {
+          timer = setTimeout(() => void subscribe(), retry);
+          retry = Math.min(retry*2,3000);
+        }
+      }
+    };
+    void Promise.resolve().then(subscribe);
+    return () => { disposed = true; clearTimeout(timer); updates.onmessage = () => {}; };
   }, []);
   useEffect(() => {
     let cancelled = false;
@@ -76,7 +86,7 @@ export function DesktopControlStatusPage() {
         {path}<strong title={phase}>{phase}</strong>
         <button type="button" className="cu-button cu-stop" title={t('chat.computerUseStop')}
           aria-label={t('chat.computerUseStop')} disabled={stopping === active.runId} onClick={() => void stop()}>
-          <Square size={10} fill="currentColor"/>{t('chat.stop')}
+          <Square size={10} fill="currentColor"/>{t(panel.collapsed ? 'chat.stop' : 'chat.computerUseStop')}
         </button>
       </div>
       {error && <div role="alert" className="cu-notice">{error}</div>}

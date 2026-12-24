@@ -176,6 +176,18 @@ export function useSessionAgentStream(watchConversationId?: string | null) {
       if (ownsView && handle && agentTurnStateSuspendsStream(handle.state)) {
         streamStore.markResumableSuspension(conversationId);
       }
+      if (signal && ownsView && handle?.runId && !signal.aborted) {
+        // A second renderer can still display the launch until it receives
+        // the run snapshot. A late abort is valid only for this exact owner.
+        const confirmed = streamOwner(conversationId);
+        const runId = handle.runId;
+        signal.addEventListener('abort', () => {
+          if (confirmed?.isStreaming && streamOwner(conversationId) === confirmed &&
+              streamStore.getRunId(conversationId) === runId) {
+            void stopRun(conversationId, confirmed, {runId});
+          }
+        }, {once:true});
+      }
       return handle;
     } catch (err) {
       if (signal?.aborted && launch.key) {

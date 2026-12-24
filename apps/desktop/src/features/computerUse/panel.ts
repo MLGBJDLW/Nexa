@@ -1,4 +1,5 @@
 import type { ImageAttachment, VisionTurnOverride } from '../../types/conversation';
+import type { VoiceAvailability, VoiceStatus } from '../live/ChatDuplexControl';
 import type { Gesture } from './GestureTrail';
 
 export interface PanelScreenshot {
@@ -14,10 +15,11 @@ export interface PanelLaunch {
 export type PanelSubmit = (text: string, instructions?: string, shot?: PanelScreenshot, launch?: PanelLaunch) => Promise<boolean>;
 
 export type ComputerPanelCommand =
-  | { kind: 'submit'; id: string; text: string; voiceId?: string; screenshotId?: string }
+  | { kind: 'submit'; id: string; text: string; voiceId?: string; screenshotId?: string; recordingId?: string }
   | { kind: 'detach'; screenshotId: string }
   | { kind: 'stop'; launchId?: string; runId?: string; voiceId?: string; dictationId?: string }
-  | { kind: 'startDictation' | 'finishDictation' | 'cancelDictation'; id: string }
+  | { kind: 'startDictation'; id:string; continuous?:boolean; after?:string }
+  | { kind: 'finishDictation' | 'cancelDictation'; id: string }
   | { kind: 'setMute'; voiceId: string; muted: boolean }
   | { kind: 'endVoice'; voiceId: string }
   | { kind: 'settings'; section?: 'voice' | 'dictation' }
@@ -25,7 +27,7 @@ export type ComputerPanelCommand =
 
 export type ComputerPanelAction =
   | (ComputerPanelCommand & {epoch: string})
-  | {kind: 'inline' | 'nativeClose'};
+  | {kind: 'inline' | 'nativeClose' | 'rendererLost'};
 
 export interface ComputerPanelData {
   epoch: string;
@@ -37,17 +39,20 @@ export interface ComputerPanelData {
   canSend: boolean;
   approval: boolean;
   path?: Gesture[];
-  voiceReady: boolean;
+  voiceAvailability: VoiceAvailability;
   voiceId?: string;
   screenshotId?: string;
   voiceBusy: boolean;
+  voiceStatus?: VoiceStatus;
   muted: boolean;
   sharing: boolean;
   frames: number;
   reply: string;
   notice: string;
-  response?: {id: string; accepted: boolean};
+  response?: {id: string; accepted: boolean; listenAgain?: boolean};
   micBlocked: boolean;
+  continuous?: boolean;
+  handsFree?: boolean;
   dictation?: { id: string; recording: boolean; processing: boolean; partial: string };
   transcript?: { id: string; text: string; auto: boolean };
   pet?: boolean;
@@ -65,6 +70,7 @@ export const PANEL_PREFERENCES = 'nexa.computerUse.preferences';
 
 export interface ComputerPreferences {
   autoSend: boolean;
+  continuous?: boolean;
   instructions: string;
   pet?: boolean;
 }
@@ -73,6 +79,7 @@ export function readComputerPreferences(): ComputerPreferences {
   try {
     const value = JSON.parse(localStorage.getItem(PANEL_PREFERENCES) || '{}');
     return { autoSend: value.autoSend === true, instructions: typeof value.instructions === 'string' ? value.instructions : '',
+      continuous: value.autoSend === true && value.continuous === true,
       pet: typeof value.pet === 'boolean' ? value.pet : undefined };
   } catch {
     return { autoSend: false, instructions: '' };

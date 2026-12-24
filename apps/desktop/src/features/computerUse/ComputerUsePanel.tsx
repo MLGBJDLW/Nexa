@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import Markdown from 'react-markdown';
 import {
   ArrowUp, ArrowUpRight, AudioLines, ChevronDown, ChevronUp, Ellipsis, Eraser, Image as ImageIcon,
@@ -62,6 +62,7 @@ const Answer = memo(function Answer({text}: {text: string}) {
 export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props) {
   const {t} = useTranslation();
   const {data, collapsed, owner} = view;
+  const summaryId = useId();
   const root = useRef<HTMLElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const answer = useRef<HTMLDivElement>(null);
@@ -70,13 +71,16 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const [error, setError] = useState('');
   const [menu, setMenu] = useState(false);
   const [pending, setPending] = useState(false);
-  const submission = useRef<{id:string; text:string} | null>(null);
-  const recording = useRef<{id:string; epoch:string; empty:boolean} | null>(null);
+  const [startingMic, setStartingMic] = useState<string>();
+  const submission = useRef<{id:string; text:string; epoch:string; recordingId?:string} | null>(null);
+  const recording = useRef<{id:string; epoch:string; empty:boolean; continuous:boolean} | null>(null);
   const drag = useRef<{x:number; y:number; pointer:number} | null>(null);
   const parked = useRef<{x:number; y:number} | null>(null);
   const {dictation, voiceId, screenshotId} = data;
-  const active = !!(data.busy || voiceId || data.voiceBusy || dictation || pending);
-  const ready = data.canSend && !pending && !dictation;
+  const voiceMicBlocked = data.voiceBusy || data.voiceStatus === 'voiceOff' || data.voiceStatus === 'stopping';
+  const liveMic = !!voiceId && !data.muted && !voiceMicBlocked;
+  const active = !!(data.busy || voiceId || data.voiceBusy || dictation || startingMic || pending || data.handsFree);
+  const ready = data.canSend && !pending && !dictation && !startingMic;
   useFitPanel(root, owner, collapsed, inline);
   const position = useCallback(() => {
     const element = root.current;
@@ -99,27 +103,53 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
 
   const act = useCallback((command: ComputerPanelCommand) => {
     setError('');
-    void dispatch({...command, epoch:data.epoch}).catch(cause => setError(String(cause)));
+    void dispatch({...command, epoch:data.epoch}).catch(cause => {
+      if (command.kind === 'startDictation') {
+        if (recording.current?.id !== command.id) return;
+        recording.current = null;
+        setStartingMic(undefined);
+      }
+      setError(String(cause));
+    });
   }, [data.epoch, dispatch]);
-  const send = useCallback(async (text: string) => {
+  const startMic = useCallback((empty:boolean, after?:string) => {
+    const id = crypto.randomUUID();
+    const continuous = !!data.continuous && empty;
+    recording.current = {id,epoch:data.epoch,empty,continuous};
+    setStartingMic(id);
+    act({kind:'startDictation',id,continuous,after});
+  }, [act,data.continuous,data.epoch]);
+  useLayoutEffect(() => {
+    if (startingMic && (dictation?.id === startingMic || data.transcript?.id === startingMic ||
+        data.micBlocked || data.notice || recording.current?.epoch !== data.epoch)) {
+      setStartingMic(undefined);
+    }
+  }, [startingMic,dictation?.id,data.transcript?.id,data.micBlocked,data.notice,data.epoch]);
+  const send = useCallback(async (text: string, recordingId?:string) => {
     if (!text.trim() || !ready || submission.current) return;
     const id = crypto.randomUUID();
-    submission.current = {id,text};
+    submission.current = {id,text,epoch:data.epoch,recordingId};
     setPending(true); setError(''); setMenu(false);
     follow.current = true;
-    try { await dispatch({kind:'submit',id,text,voiceId,screenshotId,epoch:data.epoch}); }
+    try { await dispatch({kind:'submit',id,text,voiceId,screenshotId,recordingId,epoch:data.epoch}); }
     catch (cause) {
       if (submission.current?.id !== id) return;
+      if (recordingId) act({kind:'cancelDictation',id:recordingId});
       setError(String(cause)); setPending(false); submission.current = null;
     }
-  }, [ready, voiceId, screenshotId, data.epoch, dispatch]);
+  }, [ready, voiceId, screenshotId, data.epoch, dispatch, act]);
   useEffect(() => {
     const submitted = submission.current;
     if (!submitted || data.response?.id !== submitted.id) return;
     if (data.response.accepted) setDraft(current => current === submitted.text ? '' : current);
     submission.current = null;
     setPending(false);
-  }, [data.response]);
+    if (!data.response.listenAgain) return;
+    if (submitted.recordingId && submitted.epoch === data.epoch && draft === submitted.text &&
+        !collapsed && !data.micBlocked && data.handsFree && data.canSend && !dictation && !voiceId && !screenshotId) {
+      startMic(true,submitted.id);
+    } else act({kind:'cancelDictation',id:submitted.id});
+  }, [data.response, data.epoch, data.micBlocked, data.handsFree, data.canSend, collapsed, draft, dictation, voiceId, screenshotId, act, startMic]);
   useEffect(() => {
     const session = recording.current;
     const result = data.transcript;
@@ -129,23 +159,30 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     const separator = draft && !/[\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(draft) ? ' ' : '';
     const next = draft + separator + result.text;
     setDraft(next);
-    if (session.empty && !draft && !screenshotId && result.auto) void send(next);
-    else editor.current?.focus();
-  }, [data.transcript, data.epoch, dictation, collapsed, draft, screenshotId, send]);
+    if (session.empty && !draft && !screenshotId && result.auto) void send(next,result.id);
+    else {
+      if (data.handsFree) act({kind:'cancelDictation',id:result.id});
+      editor.current?.focus();
+    }
+  }, [data.transcript, data.epoch, data.handsFree, dictation, collapsed, draft, screenshotId, send, act]);
 
   const stop = useCallback(() => {
+    const dictationId = recording.current?.id ?? dictation?.id;
     recording.current = null;
-    act({kind:'stop', runId:data.runId, launchId:submission.current?.id, voiceId, dictationId:dictation?.id});
+    setStartingMic(undefined);
+    if (submission.current) submission.current.recordingId = undefined;
+    act({kind:'stop', runId:data.runId, launchId:submission.current?.id, voiceId, dictationId});
   }, [act, data.runId, voiceId, dictation?.id]);
   const toggleMic = useCallback(() => {
-    if (voiceId) { act({kind:'setMute',voiceId,muted:!data.muted}); return; }
-    if (collapsed || data.micBlocked || dictation?.processing || pending) return;
+    if (voiceId) {
+      if (!voiceMicBlocked) act({kind:'setMute',voiceId,muted:!data.muted});
+      return;
+    }
+    if (collapsed || data.micBlocked || dictation?.processing || startingMic || pending) return;
     if (dictation) { act({kind:'finishDictation', id:dictation.id}); return; }
-    const id = crypto.randomUUID();
-    recording.current = {id,epoch:data.epoch,empty:!draft};
     setMenu(false);
-    act({kind:'startDictation',id});
-  }, [act, voiceId, data.muted, data.micBlocked, data.epoch, collapsed, dictation, pending, draft]);
+    startMic(!draft);
+  }, [act, voiceId, voiceMicBlocked, data.muted, data.micBlocked, startMic, startingMic, collapsed, dictation, pending, draft]);
   const escape = useRef(-Infinity);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -166,7 +203,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     return () => window.removeEventListener('keydown',key);
   }, [act, collapsed, active, stop, toggleMic, menu, inline]);
   useLayoutEffect(() => {
-    if (collapsed) { setMenu(false); recording.current = null; }
+    if (collapsed) { setMenu(false); recording.current = null; setStartingMic(undefined); }
     else if (!voiceId) editor.current?.focus({preventScroll:true});
   }, [collapsed,voiceId]);
   useLayoutEffect(() => {
@@ -190,10 +227,14 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   }, [data.reply, collapsed]);
 
   const micLabel = voiceId ? t(data.muted ? 'live.unmuteMic' : 'live.muteMic')
-    : t(dictation?.recording ? 'voice.stopRecording' : 'voice.startRecording');
-  const status = dictation?.recording ? t('live.listening') : dictation?.processing ? t('live.analyzing')
-    : data.approval ? t('settings.toolApproval') : data.voiceBusy ? t('live.connecting')
+    : t(dictation?.recording ? 'voice.stopRecording' : data.continuous && !draft ? 'settings.computerUseContinuous' : 'voice.startRecording');
+  const voiceStatus = data.voiceStatus ? t(`live.${data.voiceStatus}`) : undefined;
+  const setupVoice = data.voiceAvailability === 'setup';
+  const loadingVoice = data.voiceAvailability === 'loading';
+  const status = dictation?.recording ? t(data.handsFree ? 'settings.computerUseContinuous' : 'live.listening') : dictation?.processing ? t('live.analyzing')
+    : data.approval ? t('settings.toolApproval') : data.voiceBusy ? voiceStatus ?? t('live.connecting')
     : data.path?.length ? t(data.path[data.path.length-1] === 'highlight' ? 'chat.computerUseGuiding' : 'chat.computerUseWaiting')
+    : voiceStatus ? voiceStatus
     : data.busy || pending ? t('chat.thinking') : voiceId ? t(data.muted ? 'live.micMuted' : 'live.listening')
     : data.reply ? t('settings.computerUseReplyReady') : 'Nexa';
   const pose = data.approval ? 'waitingForApproval' : data.notice || error ? 'failed'
@@ -202,9 +243,9 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const button = (name:string, icon:ReactNode, onClick:()=>void, disabled=false, tone='', help=name) => (
     <button type="button" title={help} aria-label={name} className={`cu-button ${tone}`} onClick={onClick} disabled={disabled}>{icon}</button>
   );
-  const mic = button(micLabel, dictation?.processing ? <Loader2 size={17} className="animate-spin"/> :
+  const mic = button(micLabel, startingMic || dictation?.processing ? <Loader2 size={17} className="animate-spin"/> :
     voiceId && data.muted ? <MicOff size={17}/> : <Mic size={17}/>, toggleMic,
-    !!dictation?.processing || (!voiceId && (data.micBlocked || pending)), (voiceId && !data.muted) || dictation?.recording ? 'cu-record' : '',
+    !!startingMic || !!dictation?.processing || (voiceId ? voiceMicBlocked : data.micBlocked || pending), liveMic || dictation?.recording ? 'cu-record' : '',
     micLabel + ' · ' + formatPaletteShortcut('Mod+D'));
   const stopButton = active && button(t('settings.computerUseStopPanel'),<Square size={12} fill="currentColor"/>,stop,false,'cu-stop');
   const clear = button(t('settings.computerUseClear'),<Eraser size={15}/>,()=>{setError('');act({kind:'clear'});});
@@ -234,13 +275,22 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     <div className="cu-shell">
       <div className="cu-bar">
         {grip}
-        {collapsed ? <button type="button" className="cu-summary" onClick={() => act({kind:'expand'})} aria-label={t('settings.computerUseOpen')}>
-          <strong>{status}</strong>
+        {collapsed ? <button type="button" className="cu-summary" onClick={() => act({kind:'expand'})} aria-label={t('settings.computerUseOpen')} aria-describedby={summaryId}>
+          <strong id={summaryId}>{status}</strong>
           {data.sharing && <span><Monitor size={12}/> {t('live.screen')}</span>}
         </button> : <>
           <textarea ref={editor} aria-label={t('live.typeMessage')} rows={1} value={draft} dir="auto"
             placeholder={dictation?.partial || (voiceId && !data.canSend ? t('live.textUnavailable') : t('settings.computerUseTap'))}
-            onChange={event => setDraft(event.target.value)}
+            onChange={event => {
+              if (submission.current) submission.current.recordingId = undefined;
+              const recordingId = recording.current?.id ?? dictation?.id;
+              if (recordingId && (data.handsFree || recording.current?.continuous)) {
+                recording.current = null;
+                setStartingMic(undefined);
+                act({kind:'cancelDictation',id:recordingId});
+              }
+              setDraft(event.target.value);
+            }}
             onKeyDown={event => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
               event.preventDefault(); void send(draft);
@@ -269,7 +319,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
             {button(t('chat.removeAttachment'), <X size={13}/>, () => act({kind:'detach',screenshotId}), pending || !!dictation)}
           </>}
           {(active || data.approval) && <>{!nativeControl && !!data.path?.length ? <GestureTrail path={data.path}/>
-            : <span className={dictation?.recording || (voiceId && !data.muted) ? 'cu-wave' : 'cu-dots'} aria-hidden><i/><i/><i/><i/><i/></span>}
+            : <span className={dictation?.recording || liveMic ? 'cu-wave' : 'cu-dots'} aria-hidden><i/><i/><i/><i/><i/></span>}
             <span role="status">{status}</span></>}
           {data.sharing && <span className="cu-sharing"><Monitor size={12}/> {t('live.screen')} · {data.frames}</span>}
           <span className="cu-filler"/>
@@ -288,9 +338,10 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
           </div>
           {data.fast && <p className="cu-cost">{cost}</p>}
           <div className="cu-menu-actions">
-            {!voiceId && <button type="button" disabled={active || !!screenshotId}
-              onClick={() => { setMenu(false);act(data.voiceReady ? {kind:'startVoice'} : {kind:'settings',section:'voice'}); }}>
-              <AudioLines size={17}/>{t(data.voiceReady ? 'live.startVoice' : 'live.duplexModels')}</button>}
+            {!voiceId && <button type="button" disabled={active || !!screenshotId || (!setupVoice && data.voiceAvailability !== 'ready')}
+              aria-busy={loadingVoice}
+              onClick={() => { setMenu(false);act(setupVoice ? {kind:'settings',section:'voice'} : {kind:'startVoice'}); }}>
+              <AudioLines size={17}/>{t(loadingVoice ? 'common.loading' : setupVoice ? 'live.duplexModels' : 'live.startVoice')}</button>}
             <button type="button" onClick={() => act({kind:'chat'})}><ArrowUpRight size={17}/>{t('nav.chat')}</button>
             <button type="button" disabled={active} onClick={() => act({kind:'settings'})}><Settings2 size={16}/>{t('settings.title')}</button>
           </div>

@@ -21,9 +21,14 @@ export function usePanelWindow(
     let bound = false;
     let pending = false;
     const actions = new Channel<ComputerPanelAction>();
+    const fallback = () => {
+      if (!active) return;
+      void latest.current.handle({kind:'inline'}).catch(error => latest.current.onError(String(error)));
+      setInline(true);
+    };
     actions.onmessage = action => {
       if (!active) return;
-      if (action.kind === 'inline') { setInline(true); return; }
+      if (action.kind === 'inline') return fallback();
       void latest.current.handle(action).catch(error => latest.current.onError(String(error)));
     };
     const publish = async () => {
@@ -34,10 +39,10 @@ export function usePanelWindow(
       const view = { owner, collapsed, data, revision: ++revision.current };
       try {
         bound = await invoke<boolean>('sync_computer_use_panel_cmd', {owner, view, actions:bound ? null : actions});
-        if (active && !bound) setInline(true);
+        if (!bound) fallback();
       } catch (error) {
         if (!active) return;
-        if (!/Nexa is busy/i.test(String(error))) setInline(true);
+        if (!/Nexa is busy/i.test(String(error))) fallback();
         else {
           // A transient backpressure response must never create two panels.
           timer = setTimeout(() => { timer = undefined; void publish(); }, 250);
@@ -62,7 +67,7 @@ export function usePanelWindow(
   }, [owner, inline]);
 
   const urgent = JSON.stringify([collapsed, data.epoch, data.busy, data.canSend, data.screenshotId, data.response,
-    data.muted, data.voiceBusy, data.dictation?.id, data.dictation?.recording, data.transcript?.id]);
+    data.muted, data.voiceBusy, data.handsFree, data.dictation?.id, data.dictation?.recording, data.transcript?.id]);
   const encoded = JSON.stringify(data);
   const lastUrgent = useRef('');
   useLayoutEffect(() => {

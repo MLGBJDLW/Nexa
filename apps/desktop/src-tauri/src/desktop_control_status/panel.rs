@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Mutex,
+    Arc, Mutex,
 };
 use tauri::{
     ipc::Channel, AppHandle, Emitter, EventTarget, Manager, PhysicalPosition, PhysicalRect,
@@ -64,10 +64,12 @@ struct Binding {
     request_focus: bool,
 }
 
+type Renderer = Arc<Channel<Option<PanelView>>>;
+
 #[derive(Default)]
 pub(super) struct PanelState {
     active: Mutex<Option<Binding>>,
-    updates: Mutex<Option<Channel<Option<PanelView>>>>,
+    updates: Mutex<Option<Renderer>>,
     interactive: AtomicBool,
     resizing: AtomicBool,
 }
@@ -94,17 +96,37 @@ impl PanelState {
             .updates
             .lock()
             .map_err(|_| "Panel unavailable")?
-            .replace(updates);
+            .replace(Arc::new(updates));
         drop(previous);
         Ok(())
     }
 
     pub(super) fn forget_renderer(&self) {
-        let previous = self
-            .updates
-            .lock()
-            .ok()
-            .and_then(|mut updates| updates.take());
+        self.release_renderer(None);
+    }
+
+    fn release_renderer(&self, failed: Option<&Renderer>) {
+        let previous = self.updates.lock().ok().and_then(|mut updates| {
+            // Sending happens outside the lock. A reload can subscribe a new
+            // renderer before a delivery to the retired channel fails.
+            let current = updates.as_ref()?;
+            if failed.is_some_and(|old| !Arc::ptr_eq(old, current)) {
+                return None;
+            }
+            updates.take()
+        });
+        if previous.is_some() {
+            let channel = self
+                .active
+                .lock()
+                .ok()
+                .and_then(|active| active.as_ref().map(|binding| binding.actions.clone()));
+            if let Some(channel) = channel {
+                // The recording controls went away. A fresh renderer never
+                // inherits permission to continue an earlier utterance.
+                let _ = channel.send(json!({"kind":"rendererLost"}));
+            }
+        }
         drop(previous);
     }
 
@@ -115,6 +137,7 @@ impl PanelState {
         if let Some(channel) = updates {
             if let Err(error) = channel.send(view) {
                 log::warn!("Computer Use renderer did not receive an update: {error}");
+                self.release_renderer(Some(&channel));
             }
         }
     }
@@ -123,7 +146,11 @@ impl PanelState {
         self.forget_renderer();
         self.interactive.store(false, Ordering::Release);
         if let Some(binding) = self.detach() {
-            if binding.request_focus {
+            if binding.request_focus
+                || !binding.view.collapsed
+                || binding.view.data["voiceId"].is_string()
+                || binding.view.data["handsFree"] == true
+            {
                 // A user requested this editor from another app or the tray.
                 // A hidden main window would make its fallback unreachable.
                 crate::show_main_window(app);
@@ -415,6 +442,7 @@ mod tests {
         let state = PanelState::default();
         let (send, receive) = std::sync::mpsc::channel();
         for renderer in ["old", "new"] {
+            let previous = state.updates.lock().unwrap().clone();
             let send = send.clone();
             state
                 .subscribe(Channel::new(move |_| {
@@ -422,6 +450,9 @@ mod tests {
                     Ok(())
                 }))
                 .unwrap();
+            if let Some(previous) = previous {
+                state.release_renderer(Some(&previous));
+            }
         }
         state.send(None);
         state.forget_renderer();

@@ -54,6 +54,7 @@ export function PanelCapture({agentId, plan, initial, onDone, dictating}: {
       : preview ? <div className="space-y-3" data-testid="computer-use-preview">
         <img className="mx-auto max-h-[45dvh] max-w-full rounded-lg object-contain" alt={t('live.preview')} src={preview}/>
         <VisionTurnSelector ask={ask} value={vision} onChange={setVision}/>
+        <p className="px-3 text-xs leading-5 text-text-secondary">{t('settings.computerUseScreenshotHint')}</p>
         <div className="flex flex-wrap justify-end gap-2 text-sm">
           <button className="rounded-lg px-3 py-2 hover:bg-surface-2" onClick={() => setPreview('')}>{t('chat.captureScreen')}</button>
           <button className="rounded-lg bg-accent px-3 py-2 text-white disabled:opacity-50" disabled={ask && !vision}

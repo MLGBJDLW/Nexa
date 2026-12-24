@@ -1,4 +1,7 @@
 {
+  "computerUseContinuous": "Freihändig diktieren",
+  "computerUseContinuousHint": "Nach jeder angenommenen Nachricht startet das Mikrofon erneut. Stoppen, Tippen oder Minimieren beendet das Zuhören. Diktat und Chat können das Kontingent schnell verbrauchen.",
+  "computerUseScreenshotHint": "Ein Bildmodell kann den Screenshot direkt lesen. Wähle „Nur OCR“, wenn du lediglich den Text brauchst.",
   "computerUsePhoneUpdate": "Aktualisiere Nexa auf diesem Computer, um das Telefon zu steuern.",
   "computerUsePet": "Haustier in der Leiste anzeigen",
   "computerUsePetHint": "Das gewählte Desktop-Haustier reagiert auf Anfragen, Freigaben und Antworten.",

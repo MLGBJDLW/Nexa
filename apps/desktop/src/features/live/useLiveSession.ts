@@ -85,6 +85,9 @@ export function useLiveSession(
   const opening = useRef<Promise<void> | null>(null);
   const starting = useRef(false);
   const generation = useRef(0);
+  // A failed hang-up keeps the session ID available for another Stop. Only
+  // the generation that completed startup may send new text to that ID.
+  const [inputGeneration, setInputGeneration] = useState<number | null>(null);
   const media = useRef<MediaStream | null>(null);
   const screenCapture = useRef<ScreenCapture | null>(null);
   const video = useRef<HTMLVideoElement | null>(null);
@@ -153,7 +156,10 @@ export function useLiveSession(
     if (video.current) { video.current.srcObject = null; video.current = null; }
     muteRequested.current = false;
     providerReady.current = true;
-    if (mounted.current) { setPreview(null); setPreviewImage(null); setMuted(false); if (!draining) setSpeaking(false); }
+    if (mounted.current) {
+      setInputGeneration(null);
+      setPreview(null); setPreviewImage(null); setMuted(false); if (!draining) setSpeaking(false);
+    }
     return pending;
   }, [closeMicrophone]);
   const stopSession = useCallback((id: string, tail?: Promise<void>) => {
@@ -580,7 +586,7 @@ export function useLiveSession(
       }
       if (generation.current !== mine) return;
       starting.current = false;
-      if (mounted.current) setBusy(false);
+      if (mounted.current) { setInputGeneration(mine); setBusy(false); }
     } catch (err) {
       pendingScreen?.stop(); pendingMedia?.getTracks().forEach(track => track.stop());
       if (generation.current === mine) {
@@ -589,18 +595,20 @@ export function useLiveSession(
       }
     }
   }, [transport, fail, stop, stopSession, syncMicrophone, t, trackRecording]);
-  const acceptsText = !!transport.text && snapshot?.textInput === true
+  const acceptsText = inputGeneration === generation.current && !!transport.text && snapshot?.textInput === true
     && snapshot.id === active.current && connected.current && !reconnecting
     && (snapshot.phase === 'listening' || snapshot.phase === 'analyzing');
   const submitText = useCallback(async (text: string) => {
     const id = active.current;
-    if (!id || id !== snapshot?.id || !acceptsText || !transport.text || !connected.current || !text.trim()) {
+    // Stop advances the generation synchronously, before React can disable
+    // the editor or the transport acknowledges the outstanding request.
+    if (inputGeneration !== generation.current || !id || id !== snapshot?.id || !acceptsText || !transport.text || !connected.current || !text.trim()) {
       throw new Error(t('live.textUnavailable'));
     }
     const mine = generation.current;
     await transport.text(id, text);
     if (mine === generation.current && active.current === id) void refresh(id);
-  }, [acceptsText, refresh, snapshot?.id, t, transport]);
+  }, [acceptsText, inputGeneration, refresh, snapshot?.id, t, transport]);
   return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, startLocalRecording,
     acceptsText, submitText,
     localOnly, finalizing: !!finalizing, reconnecting: !localOnly && reconnecting, speaking, muted, audioState, analyser: voice.analyser,

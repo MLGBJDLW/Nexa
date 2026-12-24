@@ -1,4 +1,7 @@
 {
+  "computerUseContinuous": "Hands-free dictation",
+  "computerUseContinuousHint": "After each accepted message, the microphone starts again for your next request. Stop, type or minimize to end listening. Speech and chat can use your quota quickly.",
+  "computerUseScreenshotHint": "A vision model can read this screenshot directly. Choose OCR only if you just need the text.",
   "computerUsePhoneUpdate": "Update Nexa on this computer to control the phone.",
   "computerUsePet": "Show my pet in the bar",
   "computerUsePetHint": "Use the character selected in Desktop Pets. The pet reacts to requests, approvals and replies.",

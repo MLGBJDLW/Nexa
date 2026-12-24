@@ -1,4 +1,7 @@
 {
+  "computerUseContinuous": "連續聽寫",
+  "computerUseContinuousHint": "上一句成功送出後，麥克風會重新開啟以接收下一句。按停止、手動打字或收起浮動列即可結束。語音辨識和對話可能快速消耗用量。",
+  "computerUseScreenshotHint": "支援看圖的模型可以直接理解截圖。只需擷取文字時再選「僅 OCR」。",
   "computerUsePhoneUpdate": "請先更新這台電腦上的 Nexa，再啟用手機控制。",
   "computerUsePet": "在浮動列顯示桌面寵物",
   "computerUsePetHint": "沿用「桌面寵物」選擇的角色。牠會在思考、等待確認和完成任務時做出反應。",

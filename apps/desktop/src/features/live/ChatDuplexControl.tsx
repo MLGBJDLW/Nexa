@@ -12,6 +12,8 @@ import { LiveTextInput } from './LiveTextInput';
 import { useLiveSession, type LiveVideoSource } from './useLiveSession';
 
 export type ChatVoiceDelegate = (prompt: string, signal: AbortSignal, bindConversation: (id: string) => void) => Promise<string>;
+export type VoiceStatus = LiveSnapshot['phase'] | 'voiceOff' | 'speaking' | 'micMuted';
+export type VoiceAvailability = 'loading' | 'setup' | 'blocked' | 'ready';
 
 interface ChatDuplexProps {
   children: ReactNode;
@@ -71,7 +73,9 @@ const DuplexControls = createContext<{
   call: (className: string, disabled?: boolean, mode?: StartLiveRequest['agentMode']) => ReactNode;
   mute: ReactElement | null;
   session: {
-    active: boolean; muted: boolean; ready: boolean; sharing: boolean; busy: boolean;
+    generation: number;
+    status: VoiceStatus;
+    active: boolean; muted: boolean; availability: VoiceAvailability; sharing: boolean; busy: boolean;
     snapshot: LiveSnapshot | null; acceptsText: boolean; error: string;
     submit: (text: string) => Promise<void>;
     start: (mode?: StartLiveRequest['agentMode']) => void;
@@ -122,6 +126,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   const [revision, setRevision] = useState(0);
   const [showSetup, setShowSetup] = useState(false);
   const [started, setStarted] = useState(false);
+  const [generation, setGeneration] = useState(0);
   const [ending, setEnding] = useState(false);
   const [endRequested, setEndRequested] = useState(false);
   const [minimized, setMinimized] = useState(false);
@@ -198,6 +203,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     const video = route.video ? selectedSource : 'none';
     const sharingScreen = video !== 'none' && video !== 'camera';
     const fast = Boolean(route.fastScreen && sharingScreen);
+    setGeneration(value => value + 1);
     setCallRoute({ ...route, sharingScreen });
     setSource('none'); setMinimized(fast || compact); setShowSetup(false); setEndRequested(false); setShowNotice(true); setStarted(true);
     void live.start({ connectionId, protocol, nativeModel: model, ...(voice && { voice }), nativeEndpoint: null, microphone: true,
@@ -209,7 +215,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   const inCall = live.active || ending;
   const displayedRoute = inCall ? callRoute : route;
   const ended = started && !inCall && !live.error;
-  const status = endRequested ? (ending ? 'stopping' : 'voiceOff') : live.reconnecting || live.busy ? 'connecting'
+  const status: VoiceStatus = endRequested ? (ending ? 'stopping' : 'voiceOff') : live.reconnecting || live.busy ? 'connecting'
     : live.speaking ? 'speaking' : live.muted ? 'micMuted' : live.snapshot?.phase ?? 'connecting';
   const disabledStart = !route || (!!route.choice && disabled) || live.active;
   const showRouteIssue = showSetup && route && !route.choice && !inCall;
@@ -247,7 +253,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     {inCall ? <PhoneOff size={18} aria-hidden/> : <WaveIcon/>}
   </button>;
   const muteLabel = t(live.muted ? 'live.unmuteMic' : 'live.muteMic');
-  const muteButton = (className: string) => <button type="button" disabled={live.busy || ending} aria-pressed={live.muted}
+  const muteButton = (className: string) => <button type="button" disabled={live.busy || endRequested} aria-pressed={live.muted}
     aria-label={muteLabel} title={muteLabel} className={className} onClick={() => live.setMicrophoneMuted(!live.muted)}>
     {live.muted ? <MicOff size={18} aria-hidden/> : <Mic size={18} aria-hidden/>}
   </button>;
@@ -262,8 +268,9 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   const receipt = live.snapshot?.entries.slice().reverse().find(entry => entry.id.startsWith('tool:'));
   const notice = showRouteIssue ? route.error || setupHint || t('live.duplexUnavailable') : live.error;
   return <DuplexControls.Provider value={{call, mute: expanded ? <span hidden/> : inCall ? muteButton('inline-flex size-9 items-center justify-center rounded-full text-accent') : null, capture,
-    session: { active: inCall, muted: live.muted, ready: !!route?.choice && !disabledStart,
-      sharing: !!callRoute?.sharingScreen, busy: live.busy || ending, snapshot: live.snapshot,
+    session: { generation, status, active: inCall, muted: live.muted,
+      availability: !route ? 'loading' : disabled || inCall ? 'blocked' : route.choice ? 'ready' : 'setup',
+      sharing: !endRequested && !!callRoute?.sharingScreen, busy: live.busy || ending, snapshot: live.snapshot,
       acceptsText: live.acceptsText, error: live.error, submit: live.submitText,
       start: mode => start(mode, 'none', true), setMuted: live.setMicrophoneMuted, end },
   }}>

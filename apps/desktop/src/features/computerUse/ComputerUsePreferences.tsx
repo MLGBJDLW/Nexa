@@ -79,8 +79,17 @@ export function ComputerUsePreferences({petEnabled}: {petEnabled: boolean}) {
         <label htmlFor={id+'-mic'} className="text-sm font-medium">{t('settings.computerUseSpeech')}</label>
         <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseSpeechHint')}</p>
       </div>
-      <SettingsToggle id={id+'-mic'} label={t('settings.computerUseSpeech')} checked={prefs.autoSend} onChange={autoSend => save({autoSend})}/>
+      <SettingsToggle id={id+'-mic'} label={t('settings.computerUseSpeech')} checked={prefs.autoSend}
+        onChange={autoSend => save({autoSend, continuous:false})}/>
     </div>
+    {prefs.autoSend && <div className="ml-3 flex items-start justify-between gap-4 border-l border-border pl-3">
+      <div>
+        <label htmlFor={id+'-continue'} className="text-sm font-medium">{t('settings.computerUseContinuous')}</label>
+        <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseContinuousHint')}</p>
+      </div>
+      <SettingsToggle id={id+'-continue'} label={t('settings.computerUseContinuous')}
+        checked={!!prefs.continuous} onChange={continuous => save({continuous})}/>
+    </div>}
     <label className="block space-y-1.5">
       <span className="text-sm font-medium">{t('settings.computerUseInstructions')}</span>
       <span className="block text-xs leading-5 text-text-secondary">{t('settings.computerUseInstructionsHint')}</span>

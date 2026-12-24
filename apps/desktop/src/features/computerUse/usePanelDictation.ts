@@ -19,15 +19,16 @@ export function usePanelDictation(options: {
   const owner = useRef<string | null>(null);
   const operating = useRef(false);
   const [pending, setPending] = useState(false);
-  const cancel = useCallback(() => {
-    if (owner.current === null) return;
+  const cancel = useCallback((expected?: string) => {
+    if (owner.current === null || (expected && owner.current !== expected)) return false;
     owner.current = null;
     latest.current.runtime.cancelRecording();
+    return true;
   }, []);
   useLayoutEffect(() => {
     if (!options.enabled) cancel();
   }, [options.enabled, cancel]);
-  useLayoutEffect(() => () => cancel(), [cancel, options.scope]);
+  useLayoutEffect(() => () => { cancel(); }, [cancel, options.scope]);
 
   const publish = useCallback((id: string, result: VoiceRuntimeActionResult, interrupted = false) => {
     if (id !== owner.current || !latest.current.options.enabled || result.status === 'started') return;
@@ -35,13 +36,14 @@ export function usePanelDictation(options: {
     if (result.status === 'transcribed') latest.current.options.onFinal(id, result.text.trim(), interrupted);
     else if (result.status === 'error') latest.current.options.onError(result.code === 'permission_denied'
       ? t('voice.permissionDenied') : result.message || t('settings.computerUseSpeechSetup'));
+    else latest.current.options.onFinal(id, '', true);
   }, [t]);
   useEffect(() => {
     if (!runtime.automaticResult) return;
     if (owner.current !== null) publish(owner.current, runtime.automaticResult, true);
     runtime.clearAutomaticResult();
   }, [runtime.automaticResult, runtime.clearAutomaticResult, publish]);
-  const record = useCallback(async (id: string, finish: boolean) => {
+  const record = useCallback(async (id: string, finish: boolean, detectedPause = false) => {
     const {runtime, options} = latest.current;
     if (!options.enabled || operating.current || runtime.busy) return;
     if (finish ? owner.current !== id || !runtime.isRecording : owner.current !== null || runtime.isRecording) return;
@@ -51,7 +53,9 @@ export function usePanelDictation(options: {
     options.onError('');
     try {
       const result = await (finish ? runtime.finishActiveRecording() : runtime.toggleRecording());
-      publish(id, result);
+      // A manual mic stop leaves the final wording for review. Only the
+      // explicit pause policy may send or start another utterance.
+      publish(id, result, finish && !detectedPause);
     } catch (cause) {
       if (owner.current === id) { cancel(); latest.current.options.onError(String(cause)); }
     } finally {
@@ -77,9 +81,11 @@ export function usePanelDictation(options: {
       if (energy / samples.length >= 5) {
         lastVoice = now;
         speech++;
+      } else if (speech < 3 && now - lastVoice > 220) {
+        speech = 0;
       } else if (speech >= 3 && now - lastVoice >= 850) {
         window.clearInterval(timer);
-        void record(owner.current, true);
+        void record(owner.current, true, true);
       }
     }, 90);
     return () => window.clearInterval(timer);

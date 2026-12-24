@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { useTranslation } from '../../i18n';
@@ -54,6 +54,8 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
   const [preferences] = useState(readComputerPreferences);
   const [dismissed, setDismissed] = useState('');
   const launch = useRef<{id: string; controller: AbortController} | null>(null);
+  const acceptedLaunch = useRef<typeof launch.current>(null);
+  const automatic = useRef<{id: string; text: string; epoch: string} | null>(null);
   const alive = useRef(false);
   const boundRoute = useRef(route);
   const ownsRoute = boundRoute.current === route || promoted;
@@ -64,7 +66,7 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
   const voiceId = voice?.active ? voice.snapshot?.id : undefined;
   const agent = chat.agentConfig;
   const epoch = useMemo(() => crypto.randomUUID(), [
-    agent?.id, agent?.provider, agent?.model, agent?.baseUrl, plan, planUnavailable, voice?.active, voiceId,
+    agent?.id, agent?.provider, agent?.model, agent?.baseUrl, plan, planUnavailable, voice?.active, voice?.generation,
   ]);
   const stream = chat.activeId ? streamStore.selectStream(chat.activeId, state => state) : undefined;
   // Pending launches do not always have a run ID yet. Use the exact stream
@@ -74,19 +76,32 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
     !sourceFor && (!shot || !chat.isStreaming) && !!agent && !chat.loadingMsgs &&
     !chat.loadingConfig && !chat.hasNewerMessages && !needsReview);
   const micBlocked = !!voice?.active || composerDictating || !canSend || collapsed;
+  // One user gesture can arm more than one sentence only after an explicit
+  // opt-in. Each next recording requires the receipt from its own last turn.
+  const [handsFree,setHandsFree] = useState(false);
+  const continuation = useRef<string | null>(null);
+  const disarm = useCallback(() => {
+    automatic.current = null;
+    continuation.current = null;
+    setHandsFree(false);
+  }, []);
+  useLayoutEffect(() => { disarm(); }, [epoch, micBlocked, disarm]);
   const dictation = usePanelDictation({
     enabled: !micBlocked,
     scope: epoch,
     autoFinish: preferences.autoSend,
     onFinal: (id, text, interrupted) => {
-      if (text.trim()) setTranscript({id, text, auto: preferences.autoSend && !interrupted && !shot});
+      if (interrupted || !text.trim()) disarm();
+      const auto = !!text.trim() && preferences.autoSend && !interrupted && !shot && !micBlocked;
+      automatic.current = auto ? {id,text,epoch} : null;
+      setTranscript({id,text,auto});
     },
-    onError: setNotice,
+    onError: error => { if (error) disarm(); setNotice(error); },
   });
   useLayoutEffect(() => {
-    onDictationChange(dictation.active);
+    onDictationChange(dictation.active || handsFree);
     return () => onDictationChange(false);
-  }, [dictation.active, onDictationChange]);
+  }, [dictation.active, handsFree, onDictationChange]);
 
   const entries = voice?.snapshot?.entries;
   let caption = '';
@@ -106,17 +121,24 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
   const data: ComputerPanelData = {
     epoch, runId, fast, plan, model: (voiceId ? voice?.snapshot?.model : agent?.model) ?? '',
     canSend, busy: chat.isStreaming, approval: needsReview, path,
-    muted: !!voice?.muted, voiceReady: !!voice?.ready && !composerDictating && !planUnavailable,
-    voiceBusy: !!voice?.busy, voiceId, sharing: !!voice?.sharing && !!voiceId,
+    muted: !!voice?.muted,
+    voiceAvailability: composerDictating || planUnavailable ? 'blocked' : voice?.availability ?? 'blocked',
+    voiceBusy: !!voice?.busy, voiceStatus: voice?.active ? voice.status : undefined,
+    voiceId, sharing: !!voice?.sharing && !!voiceId,
     frames: voice?.snapshot?.metrics.framesSubmitted ?? 0, pet:preferences.pet,
     reply: ownsRoute ? reply : '', notice: notice || voice?.error || (planUnavailable ? t('settings.computerUsePlanUnavailable')
       : needsReview ? t('settings.computerUseReview') : chat.error ?? ''),
     response, screenshotId: voice?.active ? undefined : shot?.id, micBlocked,
+    continuous: !!preferences.continuous && !shot, handsFree,
     transcript, dictation: dictation.id ? {id:dictation.id, recording:dictation.recording,
       processing:dictation.processing, partial:dictation.partial.slice(-240)} : undefined,
   };
 
   function cancelLaunch(id?: string) {
+    if (id && acceptedLaunch.current?.id === id) {
+      acceptedLaunch.current.controller.abort();
+      acceptedLaunch.current = null;
+    }
     const pending = launch.current;
     if (!pending || id !== pending.id) return;
     launch.current = null;
@@ -126,7 +148,14 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
 
   async function act(action: ComputerPanelAction) {
     if (!alive.current || !ownsRoute) return;
+    if (action.kind === 'inline' || action.kind === 'rendererLost') {
+      disarm();
+      dictation.cancel();
+      setTranscript(undefined);
+      return;
+    }
     if (action.kind === 'nativeClose') {
+      disarm();
       dictation.cancel();
       cancelLaunch(launch.current?.id);
       if (voice?.active) await voice.end();
@@ -138,13 +167,22 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
     if (action.kind === 'submit') {
       // Never reroute a stale Live instruction or previous screenshot into
       // another request, even if the window is still waiting for a receipt.
-      if (!canSend || launch.current || action.epoch !== epoch || dictation.active ||
+      const ticket = automatic.current;
+      const dictated = action.recordingId !== undefined;
+      const staleSpeech = dictated && (micBlocked || !ticket || ticket.epoch !== epoch ||
+        ticket.id !== action.recordingId || ticket.text !== action.text);
+      if (!canSend || collapsed || launch.current || action.epoch !== epoch || dictation.active || staleSpeech ||
           voiceId !== action.voiceId || data.screenshotId !== action.screenshotId || !action.text.trim()) {
         setResponse({ id: action.id, accepted: false });
+        if (action.recordingId && (continuation.current === action.recordingId || ticket?.id === action.recordingId)) disarm();
         setNotice(t('common.retry'));
         return;
       }
       const controller = new AbortController();
+      // Consume the transcript before the first await. A delayed or repeated
+      // auto-send must never become a normal typed request.
+      automatic.current = null;
+      if (!dictated) disarm();
       launch.current = {id:action.id, controller};
       answerAfter.current = {id:saved?.id};
       latest.current = '';
@@ -156,9 +194,15 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
           if (!accepted) throw new Error(t('common.retry'));
           if (alive.current && shot) setShot(previous => previous?.id === shot.id ? undefined : previous);
         }
-        if (alive.current && !controller.signal.aborted) setResponse({ id: action.id, accepted:true });
+        if (alive.current && !controller.signal.aborted) {
+          acceptedLaunch.current = {id:action.id, controller};
+          const listenAgain = !!dictated && continuation.current === action.recordingId;
+          if (listenAgain) continuation.current = action.id;
+          setResponse({id:action.id, accepted:true, listenAgain});
+        }
       } catch (error) {
         if (alive.current && !controller.signal.aborted) {
+          disarm();
           setResponse({ id: action.id, accepted:false });
           setNotice(error instanceof Error ? error.message : String(error));
         }
@@ -169,15 +213,16 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
     }
     if (action.epoch !== epoch) return;
     switch (action.kind) {
-      case 'collapse': dictation.cancel(); onCollapse(true); break;
+      case 'collapse': disarm(); dictation.cancel(); onCollapse(true); break;
       case 'expand': onCollapse(false); break;
       case 'close': if (!chat.isStreaming && !voice?.active && !launch.current) { dictation.cancel(); onClose(); } break;
       case 'clear':
         setDismissed(latest.current); setNotice('');
         if (isTauri()) await invoke('dismiss_computer_use_guides_cmd', {owner, conversationId:chat.activeId}).catch(() => {});
         break;
-      case 'chat': dictation.cancel(); onCollapse(true); break;
+      case 'chat': disarm(); dictation.cancel(); onCollapse(true); break;
       case 'settings':
+        if (action.section === 'voice' && (data.voiceAvailability !== 'setup' || shot)) break;
         if (!data.busy && !voice?.active && !dictation.active && !launch.current) {
           const url = action.section === 'voice' ? '/settings?tab=providers&duplex=setup'
             : action.section === 'dictation' ? '/settings?tab=providers&surface=speech-to-text'
@@ -194,29 +239,48 @@ export function ComputerUseController({owner, route, promoted, collapsed, onColl
         if (!launch.current && shot?.id === action.screenshotId) setShot(undefined);
         break;
       case 'startVoice':
-        if (!voice?.active && voice?.ready && data.voiceReady && !data.busy && !dictation.active && !shot && !launch.current) {
+        if (voice && data.voiceAvailability === 'ready' && !data.busy && !dictation.active && !shot && !launch.current) {
           voice.start({ executionMode: plan ? 'plan' : 'normal' });
         }
         break;
       case 'endVoice': if (voice?.active && action.voiceId === voiceId) await voice.end(); break;
-      case 'setMute': if (voice?.active && action.voiceId === voiceId) voice.setMuted(action.muted); break;
+      case 'setMute':
+        if (voice?.active && action.voiceId === voiceId && !voice.busy && voice.status !== 'voiceOff') voice.setMuted(action.muted);
+        break;
       case 'startDictation':
+        if (action.after && action.after !== continuation.current) {
+          setTranscript({id:action.id, text:'', auto:false});
+          return;
+        }
         if (!micBlocked && !dictation.active && !launch.current) {
+          automatic.current = null;
+          const repeat = !!action.continuous && !!data.continuous;
+          continuation.current = repeat ? action.id : null;
+          setHandsFree(repeat);
           setTranscript(undefined);
           await dictation.record(action.id, false);
+        } else {
+          if (action.after) disarm();
+          setTranscript({id:action.id, text:'', auto:false});
         }
         break;
-      case 'finishDictation': await dictation.record(action.id, true); break;
-      case 'cancelDictation': if (action.id === dictation.id) dictation.cancel(); break;
+      case 'finishDictation':
+        if (action.id === dictation.id) { disarm(); await dictation.record(action.id, true); }
+        break;
+      case 'cancelDictation':
+        if (dictation.cancel(action.id) || action.id === continuation.current || action.id === automatic.current?.id) disarm();
+        break;
       case 'stop': {
-        if (action.dictationId === dictation.id) dictation.cancel();
+        disarm();
+        if (action.dictationId) dictation.cancel(action.dictationId);
         const pending = !!action.launchId && launch.current?.id === action.launchId;
         cancelLaunch(action.launchId);
         // The desktop Stop button uses its own run-scoped command. This one
         // must only address the chat or call represented by the clicked view.
         const actual = chat.activeId ? streamStore.selectStream(chat.activeId, state => state) : undefined;
         const stopChat = chat.isStreaming && actual === stream && (pending || (action.runId && action.runId === runId));
-        await Promise.all([voice?.active && action.voiceId === voiceId && voice.end(), stopChat && chat.stop()]);
+        const stopCall = voice?.active && (!action.voiceId || action.voiceId === voiceId);
+        await Promise.all([stopCall && voice.end(), stopChat && chat.stop()]);
         break;
       }
     }
