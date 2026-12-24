@@ -26684,9 +26684,9 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-19",
-        "contextTokens": 1000000,
-        "maxOutputTokens": 262144,
+        "lastVerifiedAt": "2026-12-24",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 1048576,
         "inputModalities": [
           "text",
           "image",
@@ -26696,7 +26696,7 @@
           "text"
         ],
         "supportsTools": true,
-        "documentationRef": "https://vercel.com/ai-gateway/models/minimax/minimax-m4",
+        "documentationRef": "https://ai-gateway.vercel.sh/v1/models/minimax/minimax-m4",
         "capabilities": {
           "vision": true,
           "reasoning": {
@@ -26731,10 +26731,11 @@
       {"id":"quiverai/arrow-2.5","name":"QuiverAI Arrow 2.5 (SVG)","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://ai-gateway.vercel.sh/v1/models/quiverai/arrow-2.5","contextTokens":131072,"maxOutputTokens":65536,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}},"releaseDate":"2026-12-15"},
       {"id":"quiverai/arrow-2.5-telos","name":"QuiverAI Arrow 2.5 Telos (SVG)","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://ai-gateway.vercel.sh/v1/models/quiverai/arrow-2.5-telos","contextTokens":131072,"maxOutputTokens":125000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}},"releaseDate":"2026-12-15"},
       {"id":"meta/muse-ember-1.1","name":"Meta Muse Ember 1.1 (paid)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://vercel.com/ai-gateway/models/meta/muse-ember-1.1","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}},
-      {"id":"juice/juice-1","name":"Juice 1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://vercel.com/ai-gateway/models/juice/juice-1","contextTokens":32000,"maxOutputTokens":32000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"supportedParameters":["max_tokens","temperature","stop","reasoning","include_reasoning"],"capabilities":{"vision":true}},
+      {"id":"juice/juice-1","name":"Juice 1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://vercel.com/ai-gateway/models/juice/juice-1","contextTokens":32000,"maxOutputTokens":32000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"supportedParameters":["max_tokens","temperature","stop","reasoning","include_reasoning"],"capabilities":{"vision":true,"reasoning":{}}},
       {"id":"anthropic/claude-opus-5.6","name":"Claude Opus 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://vercel.com/ai-gateway/models/anthropic/claude-opus-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"regions":["us"]},
       {"id":"anthropic/claude-sonnet-5.6","name":"Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://vercel.com/ai-gateway/models/anthropic/claude-sonnet-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"regions":["eu","us"]},
-      {"id":"subquadratic/subq-savant-1.5","name":"SubQ Savant 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://vercel.com/ai-gateway/models/subquadratic/subq-savant-1.5","contextTokens":4194304,"maxOutputTokens":4194304,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","temperature"]}
+      {"id":"subquadratic/subq-savant-1.5","name":"SubQ Savant 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://vercel.com/ai-gateway/models/subquadratic/subq-savant-1.5","contextTokens":4194304,"maxOutputTokens":4194304,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","temperature"]},
+      {"id":"deepseek/deepseek-v4.1-flash-1214-ultrafast","name":"DeepSeek V4.1 Flash 1214 Ultrafast","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-21","documentationRef":"https://ai-gateway.vercel.sh/v1/models/deepseek/deepseek-v4.1-flash-1214-ultrafast","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","medium","high","max"],"disabledMode":"effort","thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}}
     ]
   },
   {
@@ -26806,7 +26807,8 @@
           }
         },
         "documentationRef": "https://www.qiniu.com/ai/model/deepseek/deepseek-v4.1-flash-1214"
-      }
+      },
+      {"id":"moonshotai/kimi-k3.2-flash","name":"Kimi K3.2 Flash (limited availability)","aliases":["kimi-k3.2-flash"],"source":"official","status":"gated","access":"account_enablement","productReadiness":"discoverable","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-22","documentationRef":"https://www.qiniu.com/ai/model/moonshotai/kimi-k3.2-flash","regions":["cn-mainland"],"contextTokens":1048576,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}}
     ]
   },
   {
@@ -33034,7 +33036,6 @@
       {
         "id": "glm-5.2",
         "name": "GLM-5.2",
-        "tagKey": "providers.tagLatest",
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
@@ -33049,36 +33050,78 @@
               "xhigh",
               "max"
             ],
-            "defaultEffort": "medium",
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "mode": "optional",
+            "defaultEnabled": true
+          },
+          "vision": false
+        },
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
+      },
+      {
+        "id": "glm-5.1",
+        "name": "GLM-5.1",
+        "contextTokens": 200000,
+        "maxOutputTokens": 131072,
+        "lastVerifiedAt": "2026-12-24",
+        "source": "official",
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5.1",
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
             "thinkingBudget": {
               "enabled": false
             }
           }
         },
-        "contextTokens": 1000000,
-        "maxOutputTokens": 131072,
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://docs.bigmodel.cn/cn/guide/start/model-overview"
-      },
-      {
-        "id": "glm-5.1",
-        "name": "GLM-5.1",
-        "tagKey": "providers.tagBest",
-        "contextTokens": 200000,
-        "maxOutputTokens": 131072,
-        "lastVerifiedAt": "2026-11-14",
-        "source": "official",
-        "documentationRef": "https://docs.bigmodel.cn/cn/guide/start/model-overview"
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-5",
         "name": "GLM-5",
-        "tagKey": "providers.tagBest",
         "contextTokens": 200000,
         "maxOutputTokens": 131072,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-24",
         "source": "official",
-        "documentationRef": "https://docs.bigmodel.cn/cn/guide/start/model-overview"
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5",
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-5-turbo",
@@ -33086,32 +33129,80 @@
         "tagKey": "providers.tagFast",
         "contextTokens": 200000,
         "maxOutputTokens": 131072,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-24",
         "source": "official",
-        "documentationRef": "https://docs.bigmodel.cn/cn/guide/start/model-overview"
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-5v-turbo",
         "name": "GLM-5V-Turbo",
         "tagKey": "providers.tagVision",
         "capabilities": {
-          "vision": true
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
         },
         "contextTokens": 200000,
         "maxOutputTokens": 131072,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-24",
         "source": "official",
-        "documentationRef": "https://docs.bigmodel.cn/cn/guide/start/model-overview"
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5v-turbo",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-4.7",
         "name": "GLM-4.7",
-        "tagKey": "providers.tagBest",
         "contextTokens": 200000,
         "maxOutputTokens": 131072,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-24",
         "source": "official",
-        "documentationRef": "https://docs.bigmodel.cn/cn/guide/start/model-overview"
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/text/glm-4.7",
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-4.7-flashx",
@@ -33119,31 +33210,80 @@
         "tagKey": "providers.tagFast",
         "contextTokens": 200000,
         "maxOutputTokens": 131072,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-24",
         "source": "official",
-        "documentationRef": "https://docs.bigmodel.cn/cn/guide/start/model-overview"
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/text/glm-4.7",
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-4.6",
         "name": "GLM-4.6",
         "contextTokens": 200000,
         "maxOutputTokens": 131072,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-24",
         "source": "official",
-        "documentationRef": "https://docs.bigmodel.cn/cn/guide/start/model-overview"
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/text/glm-4.6",
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-4.6v",
         "name": "GLM-4.6V",
         "tagKey": "providers.tagVision",
         "capabilities": {
-          "vision": true
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
         },
         "contextTokens": 128000,
         "maxOutputTokens": 32768,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-24",
         "source": "official",
-        "documentationRef": "https://docs.bigmodel.cn/cn/guide/start/model-overview"
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-4.6v",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-4.1v-thinking-flashx",
@@ -33424,7 +33564,7 @@
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-12-24",
         "status": "active",
         "inputModalities": [
           "text",
@@ -33435,7 +33575,14 @@
           "text"
         ],
         "capabilities": {
-          "vision": true
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
         },
         "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-4.6v",
         "contextTokens": 128000,
@@ -33711,7 +33858,6 @@
       {
         "id": "glm-5.2",
         "name": "GLM-5.2",
-        "tagKey": "providers.tagLatest",
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
@@ -33726,49 +33872,107 @@
               "xhigh",
               "max"
             ],
-            "defaultEffort": "medium",
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "mode": "optional",
+            "defaultEnabled": true
+          },
+          "vision": false
+        },
+        "status": "active",
+        "access": "public",
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://docs.z.ai/api-reference/llm/chat-completion",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
+      },
+      {
+        "id": "glm-5.1",
+        "name": "GLM-5.1",
+        "status": "active",
+        "source": "official",
+        "access": "public",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://docs.z.ai/api-reference/llm/chat-completion",
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
             "thinkingBudget": {
               "enabled": false
             }
           }
         },
-        "status": "active",
-        "access": "public",
-        "lastVerifiedAt": "2026-11-05",
-        "documentationRef": "https://docs.z.ai/guides/overview/overview"
-      },
-      {
-        "id": "glm-5.1",
-        "name": "GLM-5.1",
-        "tagKey": "providers.tagBest",
-        "status": "active",
-        "source": "official",
-        "access": "public",
-        "recommended": false,
-        "lastVerifiedAt": "2026-11-05",
-        "documentationRef": "https://docs.z.ai/guides/overview/overview"
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-5",
         "name": "GLM-5",
-        "tagKey": "providers.tagBest",
         "status": "active",
         "source": "official",
         "access": "public",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-05",
-        "documentationRef": "https://docs.z.ai/guides/overview/overview"
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://docs.z.ai/api-reference/llm/chat-completion",
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-4.7",
         "name": "GLM-4.7",
-        "tagKey": "providers.tagBest",
         "status": "active",
         "source": "official",
         "access": "public",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-05",
-        "documentationRef": "https://docs.z.ai/guides/overview/overview"
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://docs.z.ai/api-reference/llm/chat-completion",
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-4.6",
@@ -33777,8 +33981,25 @@
         "source": "official",
         "access": "public",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-05",
-        "documentationRef": "https://docs.z.ai/guides/overview/overview"
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://docs.z.ai/api-reference/llm/chat-completion",
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true
       }
     ]
   },
@@ -41773,7 +41994,12 @@
         },
         "supportsTools": true,
         "supportsStructuredOutput": true
-      }
+      },
+      {"id":"zai-org/GLM-5.3","name":"GLM-5.3","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"reasoning":{}}},
+      {"id":"zai-org/GLM-5.3-Flash","name":"GLM-5.3-Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
+      {"id":"zai-org/GLM-5.2","name":"GLM-5.2","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"reasoning":{}}},
+      {"id":"google/gemma-4-31B-it","name":"gemma-4-31B-it","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":262144,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{}}},
+      {"id":"deepseek-ai/DeepSeek-V4.1-Flash-1214","name":"DeepSeek-V4.1-Flash-1214","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":null}}
     ]
   },
   {
@@ -41858,7 +42084,8 @@
       {"id":"meta/muse-ember-1.1","name":"Meta: Muse Ember 1.1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-08","documentationRef":"https://zenmux.ai/meta/muse-ember-1.1","contextTokens":1048576,"maxOutputTokens":524288,"inputModalities":["text","image","file","audio","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["response_format","tools","tool_choice","max_completion_tokens","prompt_cache_key","prompt_cache_retention"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
       {"id":"google/gemini-helium","name":"Google: Gemini Helium","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://zenmux.ai/google/gemini-helium","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["audio","file","image","text","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["temperature","top_p","top_k","max_completion_tokens","stop","logprobs","presence_penalty","frequency_penalty","seed","response_format","tools","web_search_options","tool_choice"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
       {"id":"anthropic/claude-opus-5.6","name":"Anthropic: Claude Opus 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-22","documentationRef":"https://zenmux.ai/anthropic/claude-opus-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","response_format","stop","system","tools","tool_choice","parallel_tool_calls","web_search_options"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
-      {"id":"anthropic/claude-sonnet-5.6","name":"Anthropic: Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-22","documentationRef":"https://zenmux.ai/anthropic/claude-sonnet-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","response_format","stop","system","tools","tool_choice","parallel_tool_calls","web_search_options"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}}
+      {"id":"anthropic/claude-sonnet-5.6","name":"Anthropic: Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-22","documentationRef":"https://zenmux.ai/anthropic/claude-sonnet-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","response_format","stop","system","tools","tool_choice","parallel_tool_calls","web_search_options"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
+      {"id":"meituan/longcat-2.6-flash-preview","name":"Meituan: LongCat-2.6-Flash-Preview","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-21","documentationRef":"https://zenmux.ai/meituan/longcat-2.6-flash-preview","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","temperature","top_p","tools","tool_choice"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}}
     ]
   },
   {

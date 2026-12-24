@@ -56,7 +56,7 @@ test('native models project current limits and preserve gated preview identity i
     ['open_ai', 'https://api-us.minimax.io/v1', 'MiniMax-M4', 262_144, undefined],
     ['open_ai', 'https://api-us.minimax.io/v1', 'MiniMax-M4-Highspeed', 262_144, undefined],
     ['openrouter', 'https://openrouter.ai/api/v1', 'minimax/minimax-m4', 524_288, true],
-    ['open_ai', 'https://ai-gateway.vercel.sh/v1', 'minimax/minimax-m4', 262_144, true],
+    ['open_ai', 'https://ai-gateway.vercel.sh/v1', 'minimax/minimax-m4', 1_048_576, true],
     ['open_ai', 'https://tokenhub.tencentmaas.com/v1', 'minimax-m4', 262_144, false],
     ['open_ai', 'https://tokenhub-intl.tencentmaas.com/v1', 'minimax-m4', 262_144, false],
     ['open_ai', 'https://tokenhub-intl.tencentcloudmaas.com/v1', 'minimax-m4', 262_144, false],
@@ -67,7 +67,7 @@ test('native models project current limits and preserve gated preview identity i
     const row = find({ provider, baseUrl, model });
     assert.equal(row.id, model);
     assert.equal(row.recommended, false);
-    assert.equal(row.descriptor.limits.contextTokens, 1_000_000);
+    assert.equal(row.descriptor.limits.contextTokens, baseUrl === 'https://ai-gateway.vercel.sh/v1' ? 1_048_576 : 1_000_000);
     assert.equal(row.descriptor.limits.maxOutputTokens, output);
     assert.equal(row.supportsStructuredOutput, structured);
   }
@@ -92,6 +92,20 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   const helium = find({ provider: 'open_ai', baseUrl: 'https://zenmux.ai/api/v1', model: 'google/gemini-helium' });
   assert.equal(helium.descriptor.limits.maxOutputTokens, 65_536);
   assert.deepEqual(helium.capabilities.reasoning.effortLevels, []);
+  const flash = find({ provider: 'open_ai', baseUrl: 'https://api.qnaigc.com/v1', model: 'kimi-k3.2-flash' });
+  assert.equal(flash.id, 'moonshotai/kimi-k3.2-flash');
+  assert.equal(flash.descriptor.lifecycle, 'gated');
+  assert.equal(flash.descriptor.limits.maxOutputTokens, null);
+  assert.equal(find({ provider: 'moonshot', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.2-flash' }), null);
+  for (const [baseUrl, model] of [
+    ['https://ai-gateway.vercel.sh/v1', 'deepseek/deepseek-v4.1-flash-1214-ultrafast'],
+    ['https://api.friendli.ai/serverless/v1', 'deepseek-ai/DeepSeek-V4.1-Flash-1214'],
+    ['https://zenmux.ai/api/v1', 'meituan/longcat-2.6-flash-preview'],
+  ]) {
+    const entry = find({ provider: 'open_ai', baseUrl, model });
+    assert.ok(entry.descriptor.capabilities.vision && entry.descriptor.capabilities.toolCalling);
+    assert.equal(entry.recommended, false);
+  }
   for (const model of ['inkling-2-small:latest', 'qwen4:latest', 'muse-glimmer-1.5:latest', 'molmoweb2:latest', 'bonsai-2:latest', 'ornith-1.5:9b']) {
     const local = find({ provider: 'ollama', model });
     assert.equal(local.recommended, false);

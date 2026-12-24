@@ -1132,13 +1132,19 @@ fn build_request_body_with_config(
                     .is_some_and(|reasoning| !reasoning.trim().is_empty())
         });
     let native_glm_contract = uses_native_glm_wire_format(&reasoning_profile.id);
-    let alibaba_glm_tools = reasoning_profile.id == "alibaba-glm-effort-v1"
-        || (reasoning_profile.id == "alibaba-token-plan-thinking-v1"
-            && request
-                .model
-                .trim()
-                .to_ascii_lowercase()
-                .starts_with("glm-"));
+    let stream_glm_tools = match reasoning_profile.id.as_str() {
+        "alibaba-glm-effort-v1" => true,
+        "alibaba-token-plan-thinking-v1" => request
+            .model
+            .trim()
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("glm-")),
+        "zhipu-optional-thinking-v1" => matches!(
+            request.model.trim().to_ascii_lowercase().as_str(),
+            "glm-5.2" | "glm-5.1" | "glm-5" | "glm-4.7" | "glm-4.6"
+        ),
+        _ => false,
+    };
     let openrouter_glm53_contract =
         is_openrouter_glm53_profile(&reasoning_profile.id, &request.model);
     let openrouter_glm = reasoning_profile.id == "openrouter-normalized-reasoning-v1";
@@ -1147,6 +1153,12 @@ fn build_request_body_with_config(
         "vercel-glm54-reasoning-v1"
             | "qiniu-glm54-chat-v1"
             | "qiniu-flash-chat-v1"
+            | "qiniu-catalog-chat-v1"
+            | "zhipu-optional-thinking-v1"
+            | "zhipu-chat-tools-v1"
+            | "baichuan-chat-tools-v1"
+            | "ark-character-chat-v1"
+            | "alibaba-catalog-chat-v1"
             | "zenmux-m4-highspeed-chat-v1"
             | "baseten-glm54-chat-v1"
             | "verda-glm54-chat-v1"
@@ -1160,7 +1172,7 @@ fn build_request_body_with_config(
         && contract.catalog_parallel_tool_calls == Some(false));
     let ling_contract = reasoning_profile.id == "alibaba-antdigital-ling-v1";
     let supports_parallel_tool_calls = !native_glm_contract
-        && !alibaba_glm_tools
+        && !stream_glm_tools
         && !openrouter_glm53_contract
         && !gateway_omits_parallel_tools
         && !ling_contract
@@ -1350,7 +1362,7 @@ fn build_request_body_with_config(
             .tools
             .as_ref()
             .map(|t| convert_tools(t, contract.tool_schema)),
-        tool_stream: ((native_glm_contract || alibaba_glm_tools || ling_contract)
+        tool_stream: ((native_glm_contract || stream_glm_tools || ling_contract)
             && stream
             && request
                 .tools
@@ -4806,6 +4818,16 @@ mod tests {
                 ProviderType::OpenAi,
                 "https://ai-gateway.vercel.sh/v1",
                 "deepseek/deepseek-v4.1-flash-1214-fast",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://ai-gateway.vercel.sh/v1",
+                "deepseek/deepseek-v4.1-flash-1214-ultrafast",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://api.qnaigc.com/v1",
+                "moonshotai/kimi-k3.2-flash",
             ),
             (
                 ProviderType::OpenAi,
@@ -10170,6 +10192,11 @@ data: [DONE]
             ("anthropic/claude-sonnet-5.6", "max_completion_tokens", ""),
             ("meta/muse-ember-1.1", "max_completion_tokens", ""),
             ("google/gemini-helium", "max_completion_tokens", ""),
+            (
+                "meituan/longcat-2.6-flash-preview",
+                "max_completion_tokens",
+                "",
+            ),
         ] {
             let mut chat = request.clone();
             chat.model = model.into();
@@ -10205,6 +10232,11 @@ data: [DONE]
             ("https://tokenhub.tencentmaas.com/plan/v3", "glm-5-3"),
             (ark, "glm-latest"),
             (ark, "minimax-m4"),
+            (
+                "https://api.friendli.ai/serverless/v1",
+                "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            ),
+            (qiniu, "kimi-k3.2-flash"),
         ] {
             assert!(
                 replay_policy(endpoint, model).authorizes_tool_call(false),
@@ -10221,6 +10253,7 @@ data: [DONE]
             (tencent, "hy-mt3-pro"),
             (verda, "unknown-model"),
             (verda, "kimi-k3-1-pro:unlisted"),
+            (qiniu, "moonshotai/kimi-k3.2-flash:unlisted"),
             ("https://inference.verda.com/v1/custom", "kimi-k3-1-pro"),
         ] {
             assert_eq!(

@@ -366,6 +366,7 @@ pub(super) fn endpoint_id(provider: ProviderType, base_url: Option<&str>) -> Str
         "api-us.minimax.io" if path_is(&url, &["/v1"]) => Some("minimax-us"),
         "api.xiaomimimo.com" if path_is(&url, &["/v1"]) => Some("mimo-public"),
         "api.mistral.ai" if path_is(&url, &["/v1"]) => Some("mistral-public"),
+        "api.baichuan-ai.com" if path_is(&url, &["/v1"]) => Some("baichuan-public"),
         "api.meta.ai" if path_is(&url, &["/v1"]) => Some("meta-model-api-public"),
         "openrouter.ai" if path_is(&url, &["/api/v1"]) => Some("openrouter-public"),
         "ai-gateway.vercel.sh" if path_is(&url, &["/v1"]) => Some("vercel-ai-gateway"),
