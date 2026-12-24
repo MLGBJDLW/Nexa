@@ -53,20 +53,9 @@ fn pool(backend: CaptureBackend) -> Result<&'static CaptureCleanupPool, String> 
         .map_err(Clone::clone)
 }
 
-// A frame can be ready just before its driver thread has joined. Give that
-// thread a short, bounded opportunity to return its slot, within the existing
-// capture budget. Never start an untracked third worker.
-fn capture_slot(pool: &CaptureCleanupPool) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
-    let mut slot = pool.acquire();
-    for delay in [8, 16, 32, 64, 120] {
-        if slot.is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(delay));
-        slot = pool.acquire();
-    }
-    slot
-}
+// A WGC frame can arrive just before its worker joins. Prefer a short
+// handoff before falling back to PrintWindow on the very same surface.
+const WGC_HANDOFF: Duration = Duration::from_millis(240);
 
 fn run_capture_job(
     backend: CaptureBackend,
@@ -75,12 +64,24 @@ fn run_capture_job(
 ) -> FrameResult {
     let started = Instant::now();
     let pool = pool(backend)?;
-    let permit = capture_slot(pool)?;
+    let permit = pool.acquire_for(match backend {
+        CaptureBackend::GraphicsCapture => WGC_HANDOFF.min(timeout),
+        // This is the last eligible source. A busy previous read can hand
+        // its worker back at any point within the existing capture budget.
+        CaptureBackend::PrintWindow => timeout,
+    })?;
     if started.elapsed() >= timeout {
         return Err("Native capture deadline expired during admission".into());
     }
     let (sender, receiver) = mpsc::sync_channel(1);
-    let _completion = pool.dispatch(permit, move || operation(sender))?;
+    let _completion = pool.dispatch(permit, move || {
+        // Admission and scheduling both consume the same deadline. Never
+        // open a late driver session after the waiting caller timed out.
+        if started.elapsed() >= timeout {
+            return Err("Native capture deadline expired before worker startup".into());
+        }
+        operation(sender)
+    })?;
     // This includes the upstream startup handshake, which itself has no deadline.
     receiver
         .recv_timeout(timeout.saturating_sub(started.elapsed()))
@@ -289,10 +290,13 @@ struct ActionSession {
 impl ActionSession {
     fn open(window: Window) -> Result<Self, String> {
         let pool = pool(CaptureBackend::GraphicsCapture)?;
-        let permit = capture_slot(pool)?;
+        let permit = pool.acquire_for(WGC_HANDOFF)?;
         let (requests, incoming) = mpsc::sync_channel(1);
         let (lifetime, ended) = mpsc::channel();
         pool.dispatch(permit, move || {
+            if !matches!(ended.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                return Ok(());
+            }
             let control = start_wgc(window, FrameRequests::DuringAction(incoming))?;
             let _ = ended.recv();
             drop(control);
@@ -678,7 +682,7 @@ mod tests {
                         let pool = pool(CaptureBackend::GraphicsCapture)?;
                         let (requests, incoming) = mpsc::sync_channel(1);
                         let (lifetime, _ended) = mpsc::channel();
-                        pool.dispatch(capture_slot(pool)?, move || {
+                        pool.dispatch(pool.acquire_for(WGC_HANDOFF)?, move || {
                             let _ = blocked.recv();
                             drop(incoming);
                             Ok(())
