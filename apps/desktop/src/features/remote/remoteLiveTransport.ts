@@ -3,7 +3,17 @@ import type { DuplexSelection } from '../live/duplexPreference';
 import { RemoteClient, RemoteNetworkError } from './remoteClient';
 export function remoteLiveTransport(client: Pick<RemoteClient, 'models' | 'paired' | 'state' | 'rpc' | 'audio' | 'recoverAudio' | 'subscribe' | 'subscribeConnection'>): LiveTransport {
   const readDuplexPreference = () => client.rpc<DuplexSelection | null>('live.duplexPreference');
-  const sendText = (sessionId: string, text: string) => client.rpc<void>('live.text', { sessionId, text });
+  const sendText = async (sessionId: string, text: string) => {
+    try {
+      await client.rpc<void>('live.text', { sessionId, text });
+    } catch (error) {
+      // The host can accept the turn just before a route change loses its reply.
+      if (error instanceof RemoteNetworkError) {
+        throw new RemoteNetworkError('Message delivery is uncertain. Check the Live transcript after reconnecting before sending again.');
+      }
+      throw error;
+    }
+  };
   return {
     recentChats: async () => (await client.rpc<{ items: {id:string; title:string}[] }>('chat.list', {before: null})).items,
     preferenceKey: `remote:${client.paired.manifest.serverId}`,
