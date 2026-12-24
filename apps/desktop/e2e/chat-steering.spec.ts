@@ -970,6 +970,7 @@ test('Computer Use types and steers an ordinary chat without starting voice or c
 
 test('panel reviews one screenshot, asks for OCR and sends only its own attachment', async ({page}) => {
   await page.addInitScript(() => {
+    localStorage.setItem('nexa.computerUse.preferences', JSON.stringify({instructions:'Confirm before sharing.'}));
     Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable:true, value: async () => {
       const canvas = document.createElement('canvas');
       canvas.width = 360; canvas.height = 144;
@@ -1010,6 +1011,7 @@ test('panel reviews one screenshot, asks for OCR and sends only its own attachme
   await panel.getByRole('textbox').fill('Read the notebook');
   await panel.getByRole('textbox').press('Enter');
   await expect.poll(() => page.evaluate(() => (window as any).__shotRequest?.visionTurnOverride)).toBe('ocr_only');
+  expect(await page.evaluate(() => (window as any).__shotRequest.userArtifacts.computerUseInstructions)).toBe('Confirm before sharing.');
   expect(await page.evaluate(() => (window as any).__shotRequest.attachments.map((a:any) => [a.mediaType,a.base64Data.length>0]))).toEqual([['image/jpeg',true]]);
   await expect(panel.getByRole('button', {name:'Remove attachment'})).toHaveCount(0);
   await expect(draft).toHaveText('Private draft');
@@ -1066,6 +1068,92 @@ test('Stop during the first panel request cancels creation or its exact launch a
   await expect(field).toHaveValue('Read this surface');
   await expect(input).toHaveText('Keep my main text');
   expect(await page.evaluate(() => (window as any).__firstLaunch.requests)).toBe(1);
+});
+
+test('native panel rejects an expired transcript and honors a Stop sent just before launch acknowledgement', async ({page}) => {
+  await page.goto('/chat/conv-steering');
+  await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.isTauri = true;
+    const original = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd:string,args:any,options:any) => {
+      if (cmd === 'sync_computer_use_panel_cmd') {
+        if (args.actions) w.__sendAction = args.actions.onmessage;
+        w.__view = args.view;
+        return true;
+      }
+      if (cmd === 'agent_chat_cmd') {
+        w.__STEERING_E2E__.chatMessages.push(args.request.message);
+        return {sessionId:'conv-steering',turnId:'accepted',runId:'just-started',state:'starting'};
+      }
+      return original(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  await page.waitForFunction(()=>!!(window as any).__view?.data.canSend);
+  const post = (action:Record<string,unknown>) => page.evaluate(message=>{
+    const w=window as any;
+    w.__sendAction({...message,epoch:w.__view.data.epoch});
+  },action);
+  await post({kind:'submit',id:'expired',recordingId:'abandoned',text:'This was never armed'});
+  await page.waitForFunction(()=>(window as any).__view?.data.response?.id==='expired');
+  expect(await page.evaluate(()=>(window as any).__view.data.response.accepted)).toBe(false);
+  await post({kind:'submit',id:'issued',text:'Click Calendar'});
+  await page.waitForFunction(()=>(window as any).__view?.data.response?.id==='issued');
+  await post({kind:'stop',launchId:'issued'});
+  await expect.poll(()=>page.evaluate(()=>(window as any).__STEERING_E2E__.stops)).toEqual([
+    {conversationId:'conv-steering',target:{runId:'just-started'}},
+  ]);
+  expect(await page.evaluate(()=>(window as any).__STEERING_E2E__.chatMessages)).toEqual(['Click Calendar']);
+});
+
+test('immediate Retry after Stop waits for the exact durable prompt even when the text repeats', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('e2e-steering-retry', '1');
+    localStorage.setItem('e2e-external-progress', '1');
+  });
+  await page.goto('/chat/conv-steering');
+  await expect(page.getByText('Persisted answer before retry.')).toBeVisible();
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    const state = (window as any).__STEERING_E2E__;
+    const gate = new Promise<void>(resolve => { state.releaseTail = resolve; });
+    let stopped = false;
+    host.invoke = async (cmd:string, args:any) => {
+      if (cmd === 'agent_stop_cmd') stopped = true;
+      const result = await invoke(cmd, args);
+      if (cmd === 'agent_chat_cmd' && !args.request.retryFromMessageId) {
+        return {sessionId:'conv-steering',turnId:'fresh-turn',runId:'fresh-run',state:'starting'};
+      }
+      if (cmd === 'get_conversation_timeline_page_cmd' && stopped) {
+        const prompt = result.messages.at(-1);
+        state.durableId = prompt.id;
+        result.turns = [{id:'fresh-turn',conversationId:'conv-steering',userMessageId:prompt.id,status:'paused'}];
+        result.entries = [{anchor:result.newestCursor,turnId:'fresh-turn',hasDetails:false,detailRevision:'paused-1'}];
+        await gate;
+      }
+      return result;
+    };
+  });
+  await page.getByTestId('chat-input-textarea').fill('Persisted retry prompt');
+  await page.getByTestId('chat-send').click();
+  await page.getByTestId('chat-stop').click();
+  await page.waitForFunction(() => !!(window as any).__STEERING_E2E__.durableId);
+  const prompts = page.getByLabel('User message').filter({hasText:'Persisted retry prompt'});
+  await expect(prompts).toHaveCount(2);
+  await prompts.last().hover();
+  await page.getByRole('button', {name:'Retry',exact:true}).last().click();
+  const id = await page.evaluate(() => {
+    const state = (window as any).__STEERING_E2E__;
+    state.releaseTail();
+    return state.durableId;
+  });
+  expect(id).not.toBe('m-retry-user');
+  await expect.poll(() => page.evaluate(() => (window as any).__STEERING_E2E__.retryRequests)).toMatchObject([{
+    retryFromMessageId:id, retryExpectedTail:{userMessageId:id,turnId:'fresh-turn',detailRevision:'paused-1'},
+  }]);
 });
 
 test('retry of a paused answer uses the original prompt without resuming the checkpoint', async ({ page }) => {

@@ -321,6 +321,9 @@ test("close-to-tray is visible in appearance and saves immediately", async ({ pa
 });
 
 test('Computer Use is opt-in, preserves approvals and links to the real tools on narrow screens', async ({ page }, info) => {
+  await page.addInitScript(() => localStorage.setItem('e2e-synced-connections', JSON.stringify([
+    {id:'settings-agent',name:'Settings fixture',provider:'open_ai',model:'gpt-4o',apiKey:'',baseUrl:null,isDefault:true},
+  ])));
   await page.goto('/settings?tab=computer_use&surface=computer-use');
   const modes = page.getByTestId('computer-use-modes');
   await expect(modes.getByRole('radio', {name:'Standard'})).toBeChecked();
@@ -353,6 +356,10 @@ test('Computer Use is opt-in, preserves approvals and links to the real tools on
   await page.goBack();
   await links.getByRole('link', {name:'Speech to Text'}).click();
   await expect(page.getByTestId('speech-to-text-settings-panel')).toBeInViewport();
+  await page.goBack();
+  await page.getByRole('link',{name:'Open Computer Use'}).click();
+  await expect(page).toHaveURL(/\/chat$/);
+  await expect(page.getByTestId('computer-use-panel').getByRole('textbox')).toBeVisible();
 });
 
 test("desktop pet settings are visible and persist locally", async ({ page }) => {
@@ -478,8 +485,10 @@ test('built-in skills can be disabled, restored, and retain their state after re
 });
 
 test('paired connection changes refresh desktop settings without a reload', async ({ page }) => {
-  await page.goto('/settings');
-  await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
+  await page.goto('/settings?tab=computer_use');
+  await page.getByRole('link', { name: 'Open Computer Use' }).click();
+  await page.getByRole('button', { name: 'Configure Provider' }).click();
+  await expect(page.getByRole('tab', { name: 'AI Providers', exact: true })).toHaveAttribute('aria-selected','true');
   await page.evaluate(() => {
     localStorage.setItem('e2e-synced-connections', JSON.stringify([{id:'synced-phone',name:'Phone connection',provider:'deep_seek',model:'deepseek-chat',apiKey:'',baseUrl:null,isDefault:true}]));
     (window as unknown as { __emitConnectionChange: () => void }).__emitConnectionChange();
@@ -493,6 +502,11 @@ test('paired connection changes refresh desktop settings without a reload', asyn
   });
   await expect(page.getByText('Updated phone connection', { exact: true })).toBeVisible();
   await expect(page.getByText('Phone connection', { exact: true })).toHaveCount(0);
+  // The URL still names Providers after a manual tab change. Following a
+  // fresh setup link must bring back the provider list and open voice setup.
+  await page.getByRole('tab', { name: 'Computer Use', exact: true }).click();
+  await page.getByRole('link', { name: 'Duplex voice models' }).click();
+  await expect(page.getByTestId('duplex-model-setup')).toBeInViewport();
 });
 
 test("settings agent behavior controls use the selected locale", async ({ page }) => {

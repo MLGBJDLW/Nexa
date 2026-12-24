@@ -45,6 +45,7 @@ test.beforeEach(async ({ page, context }) => {
           ...['gpt-live-transcribe','gpt-transcribe'].map(model => ({selection:{connectionId:'openai',presetId:'openai-live',model}, account:'Work',nativeDiarization:false,isDefault:false})),
         ];
         case 'live_connections_cmd':{
+          if ((window as any).__voiceLookup) await (window as any).__voiceLookup;
           const voice = sessionStorage.getItem('test.workspaceVoice');
           if (voice) return [JSON.parse(voice)];
           return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'openai',name:'OpenAI',model:'chat',isDefault:false,nativeProtocols:['openAiRealtime'],duplexVoices:{openAiRealtime:{'gpt-realtime-2.1':{presets:['marin','cedar'],custom:true}}},voiceConversation:true,vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
@@ -76,8 +77,8 @@ test.beforeEach(async ({ page, context }) => {
         case 'live_frame_cmd':Object.assign(window,{__submittedFrame:args.data});state.frames++;state.snapshot.metrics.framesSubmitted=state.frames;state.snapshot.metrics.lastResponseMs=85;state.snapshot.entries=[{id:'observation',role:'assistant',text:'A diagram is visible. The speaker proposes a Friday deadline.',atMs:1400,complete:false}];emit({type:'entry',entry:state.snapshot.entries[0]});emit({type:'metrics',metrics:state.snapshot.metrics});return null;
         case 'stop_live_cmd':
           state.stopped++;
-          if(failStop){failStop=false;throw new Error('Stop response lost');}
           if ((window as any).__slowAsr) await new Promise(resolve => { (window as any).__drained = resolve; });
+          if(failStop){failStop=false;throw new Error('Stop response lost');}
           state.snapshot.phase='stopped';
           return structuredClone(state.snapshot);
         case 'summarize_live_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Decision: review the diagram by Friday. Owner remains unconfirmed.'};
@@ -171,15 +172,25 @@ test('saves a voice default in Settings without starting capture; one click star
 });
 
 test('a removed saved connection leads back to voice settings and the same chat after saving', async ({page}) => {
-  await page.addInitScript(() => localStorage.setItem('test.hostVoiceRoute', JSON.stringify({connectionId:'removed',protocol:'geminiLive',model:'old'})));
+  await page.addInitScript(() => {
+    localStorage.setItem('test.hostVoiceRoute', JSON.stringify({connectionId:'removed',protocol:'geminiLive',model:'old'}));
+    (window as any).__voiceLookup = new Promise<void>(resolve => { (window as any).__releaseLookup = resolve; });
+  });
   await page.goto('/chat/voice-chat');
-  await page.getByRole('button', {name:'Start voice chat',exact:true}).click();
+  const panel = page.getByTestId('computer-use-panel');
+  await page.getByTestId('open-computer-use-panel').click();
+  await panel.getByRole('button', {name:'More options'}).click();
+  await expect(panel.getByRole('button', {name:'Loading...'})).toBeDisabled();
+  await page.evaluate(() => (window as any).__releaseLookup());
+  await expect(panel.getByRole('button', {name:'Duplex voice models'})).toBeEnabled();
+  await panel.getByRole('button', {name:'Duplex voice models'}).click();
 
   await expect(page).toHaveURL(/duplex=setup/);
   const setup = page.getByTestId('duplex-model-setup');
   await selectControl(setup.getByLabel('Voice provider'), 'openAiRealtime');
   await setup.getByRole('button', {name:'Save',exact:true}).click();
   await expect(page).toHaveURL(/\/chat\/voice-chat$/);
+  await expect(panel.getByRole('textbox')).toBeVisible();
   expect((await state(page)).starts).toBe(0);
 });
 
@@ -340,7 +351,20 @@ test('typed Live corrections use the muted session, keep rejected drafts and res
   ]);
   expect(await state(page)).toMatchObject({starts:1,stopped:0});
   await expect(voice.getByRole('button', {name:'Unmute microphone'})).toHaveAttribute('aria-pressed','true');
-  await voice.getByRole('button', {name:'End voice chat', exact:true}).click();
+  // After a lost receipt the session ID is retained only to retry Stop.
+  const hangUp = voice.getByRole('button', {name:'End voice chat', exact:true});
+  await input.fill('Do not send after hang-up');
+  await page.evaluate(() => { (window as any).__slowAsr = true; (window as any).__failNextStop(); });
+  await hangUp.click();
+  await expect.poll(async () => (await state(page)).stopped).toBe(1);
+  await expect(editor.getByRole('button', {name:'Send'})).toBeDisabled();
+  await input.press('Enter');
+  await page.evaluate(() => { (window as any).__slowAsr = false; (window as any).__drained(); });
+  await expect(voice.getByRole('alert')).toContainText('Stop response lost');
+  await expect(editor.getByRole('button', {name:'Send'})).toBeDisabled();
+  await input.press('Enter');
+  expect(await sent()).toHaveLength(2);
+  await hangUp.click();
   await expect(editor).toHaveCount(0);
 });
 

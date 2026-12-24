@@ -89,7 +89,7 @@ test('desktop computer-use status identifies active control and stops only its o
   await page.evaluate(() => {
     const show = (window as any).__panelView;
     show({owner:'another-chat', revision:4, collapsed:false, data:{
-      epoch:'actor', busy:true, canSend:true, runId:'chat-run', fast:true, muted:true, voiceId:'live-id',
+      epoch:'actor', busy:true, canSend:true, runId:'chat-run', fast:true, muted:true, voiceId:'live-id', voiceStatus:'speaking',
       reply:'**Current** task', model:'Local', notice:'', sharing:true, frames:3,
     }});
     show({owner:'another-chat', revision:3, collapsed:true, data:{reply:'stale'}});
@@ -98,6 +98,7 @@ test('desktop computer-use status identifies active control and stops only its o
   await expect(panel.getByTestId('computer-use-path').locator('svg')).toHaveCount(3);
   await expect(panel.locator('strong').getByText('stale')).toHaveCount(0);
   await expect(panel.getByTestId('computer-use-reply')).toHaveText('Current task');
+  await expect(panel.getByText('Speaking', {exact:true})).toBeVisible();
   await panel.getByRole('button', {name:'Unmute microphone'}).click();
   await panel.getByRole('button', {name:'End voice chat'}).click();
   await panel.getByRole('button', {name:'Stop the current chat or call'}).click();
@@ -111,6 +112,20 @@ test('desktop computer-use status identifies active control and stops only its o
   await page.getByRole('button', { name: 'Stop Computer Use', exact: true }).click();
   expect(await page.evaluate(() => (window as unknown as { __desktopStops: string[] }).__desktopStops)).toEqual(['desktop-task:desktop-run']);
   await expect(panel.getByRole('button',{name:'Stop the current chat or call'})).toBeVisible();
+  // Hold the renderer acknowledgement. Stop and typing must retire the
+  // new ID even before the recording state comes back from the main chat.
+  await page.evaluate(() => (window as any).__panelView({
+    owner:'another-chat',revision:5,collapsed:false,data:{epoch:'new',canSend:true,continuous:true,notice:'',reply:'',model:'Local'},
+  }));
+  const mic = panel.getByRole('button',{name:'Hands-free dictation'});
+  await mic.click();
+  await panel.getByRole('button',{name:'Stop the current chat or call'}).click();
+  await mic.click();
+  await panel.getByRole('textbox').fill('Take over');
+  const commands = await page.evaluate(() => (window as any).__panelCommands.map((entry:any)=>entry.action).slice(-4));
+  expect(commands.map((command:any)=>command.kind)).toEqual(['startDictation','stop','startDictation','cancelDictation']);
+  expect(commands[1].dictationId).toBe(commands[0].id);
+  expect(commands[3].id).toBe(commands[2].id);
   await page.evaluate(() => (window as any).__panelView(null));
   await expect(page.getByTestId('computer-use-status')).toHaveCount(0);
   for (const tool of ['computer_observe', 'browser']) {
