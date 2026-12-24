@@ -1224,25 +1224,30 @@ async fn desktop_input_arbiter_serializes_and_bounds_independent_runs() {
 
 #[test]
 fn pointer_motion_has_visible_intermediate_frames_and_exact_scaled_endpoints() {
-    for (from, to) in [((-1800, 240), (820, -500)), ((80, 10), (100, 35))] {
-        let (duration, points) = pointer_motion_path(from, to, 1.5);
-        assert!(duration >= Duration::from_millis(100));
-        assert!(duration <= Duration::from_millis(360));
-        assert_eq!(points.last(), Some(&to));
-        assert!(points.iter().any(|point| *point != from && *point != to));
-        for point in points {
-            assert!((from.0.min(to.0)..=from.0.max(to.0)).contains(&point.0));
-            assert!((from.1.min(to.1)..=from.1.max(to.1)).contains(&point.1));
+    for (mode, minimum, maximum) in [
+        (ComputerUseMode::Standard, 100, 360),
+        (ComputerUseMode::Fast, 40, 112),
+    ] {
+        for (from, to) in [((-1800, 240), (820, -500)), ((80, 10), (100, 35))] {
+            let (duration, points) = pointer_motion_path(from, to, 1.5, mode);
+            assert!(duration >= Duration::from_millis(minimum));
+            assert!(duration <= Duration::from_millis(maximum));
+            assert_eq!(points.last(), Some(&to));
+            assert!(points.iter().any(|point| *point != from && *point != to));
+            for point in points {
+                assert!((from.0.min(to.0)..=from.0.max(to.0)).contains(&point.0));
+                assert!((from.1.min(to.1)..=from.1.max(to.1)).contains(&point.1));
+            }
         }
+        assert_eq!(
+            pointer_motion_path((10, 10), (10, 10), 1.0, mode),
+            (Duration::ZERO, vec![(10, 10)])
+        );
+        assert_eq!(
+            pointer_motion_path((0, 0), (600, 0), 2.0, mode).0,
+            pointer_motion_path((0, 0), (300, 0), 1.0, mode).0
+        );
     }
-    assert_eq!(
-        pointer_motion_path((10, 10), (10, 10), 1.0),
-        (Duration::ZERO, vec![(10, 10)])
-    );
-    assert_eq!(
-        pointer_motion_path((0, 0), (600, 0), 2.0).0,
-        pointer_motion_path((0, 0), (300, 0), 1.0).0
-    );
 }
 
 #[test]
@@ -2026,6 +2031,8 @@ fn target_patch_guard_detects_local_changes_without_rejecting_distant_changes() 
         width: 32,
         height: 32,
         rgb: vec![100; 32 * 32 * 3],
+        #[cfg(all(windows, feature = "desktop-control"))]
+        frame_hashes: None,
     };
     let mut target_changed = expected.clone();
     for y in 12..20 {

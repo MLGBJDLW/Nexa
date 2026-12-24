@@ -1,5 +1,5 @@
 use super::super::computer_pointer_feedback::{PointerGlyph, StatusGuard};
-use super::{permits_semantic_click, ControlDelivery};
+use super::{permits_semantic_click, ComputerUseMode, ControlDelivery};
 use crate::browser_runtime::absolute_pointer_input;
 use std::ffi::c_void;
 #[cfg(test)]
@@ -77,8 +77,6 @@ use frame::{
 };
 #[path = "windows/menus.rs"]
 mod menus;
-#[cfg(test)]
-use super::{screenshot_guard, screenshot_signature};
 use capture::capture_rgba;
 
 use super::{
@@ -426,6 +424,7 @@ fn modal_owner_matches(
 fn modal_destination_after_close(
     observed: &WindowSnapshot,
     deadline: Instant,
+    tracker: &ControlCommitTracker,
 ) -> (Option<ModalHandoff>, Option<WindowSnapshot>) {
     let Some(expected) = observed.modal_owner.as_deref() else {
         return (None, None);
@@ -433,6 +432,9 @@ fn modal_destination_after_close(
     let handle = hwnd(expected.id);
     let mut previously_available = false;
     loop {
+        if tracker.cancellation_requested() {
+            return (None, None);
+        }
         if !unsafe { IsWindow(Some(handle)) }.as_bool() {
             return (None, Some(expected.clone()));
         }
@@ -1322,7 +1324,7 @@ fn capture_elements_for_pixels(
     let modal_owner = post_capture.modal_owner.clone();
     let (image_width, image_height) = image.dimensions();
     let signature = super::frame_signature(&image);
-    let guard = super::frame_guard(&image);
+    let mut guard = super::frame_guard(&image);
     let (mut elements, truncated, mut semantic_error) = if options.include_elements {
         match collect(&post_capture, image_width, image_height, options) {
             Ok((elements, truncated)) => (elements, truncated, None),
@@ -1409,6 +1411,7 @@ fn capture_elements_for_pixels(
     final_snapshot.input_epoch = post_capture.input_epoch;
     final_snapshot.modal_owner = modal_owner;
     let png = encode_png(&image)?;
+    guard.frame_hashes = Some((blake3::hash(image.as_raw()), blake3::hash(&png)));
     let annotated_png = if options.mode == CaptureMode::SetOfMarks {
         Some(annotate_pixels(image, &elements)?)
     } else {
@@ -2292,6 +2295,8 @@ fn move_cursor_frame(
     tracker: &ControlCommitTracker,
 ) -> Result<(), CoreError> {
     let input = absolute_pointer_input(point)?;
+    // The preceding hit test or Stop-window adjustment may have yielded.
+    tracker.check_input_target()?;
     if send_input_tracked(&[input], tracker) != 1 {
         return Err(invalid(format!(
             "Windows refused pointer motion during {context}"
@@ -2323,7 +2328,7 @@ fn approach_pointer(
     let (duration, points) = if super::super::computer_pointer_feedback::reduced_motion() {
         (Duration::ZERO, vec![point])
     } else {
-        super::pointer_motion_path(from, point, scale)
+        super::pointer_motion_path(from, point, scale, tracker.mode)
     };
     let started = Instant::now();
     let mut previous = from;
@@ -2700,6 +2705,10 @@ fn send_mouse_button(
 ) -> Result<(), CoreError> {
     let (down_flag, up_flag) = mouse_button_flags(button);
     let inputs = [mouse_input(if down { down_flag } else { up_flag }, 0)];
+    if down {
+        // Always let a compensating release through after a cancelled drag.
+        tracker.check_input_target()?;
+    }
     let sent = send_input_tracked(&inputs, tracker);
     if sent != 1 {
         return Err(CoreError::Internal(format!(
@@ -3157,6 +3166,92 @@ pub(super) fn cursor_position() -> Result<(i32, i32), CoreError> {
     Ok((point.x, point.y))
 }
 
+/// Preflight needs the signature and the before-image digest, not another
+/// encoded image or target tree. Reuse derived values only after comparing
+/// fresh, same-size RGBA pixels. Input still has its own live target checks.
+fn pre_action_evidence(
+    image: &RgbaImage,
+    observed: &ObservedWindow,
+) -> Result<(blake3::Hash, Vec<u8>), CoreError> {
+    if let (Some((raw, png)), Some(signature)) = (
+        observed
+            .screenshot_guard
+            .as_ref()
+            .and_then(|guard| guard.frame_hashes),
+        observed.screenshot_signature.as_ref(),
+    ) {
+        if observed.image_width.zip(observed.image_height) == Some(image.dimensions())
+            && blake3::hash(image.as_raw()) == raw
+        {
+            return Ok((png, signature.clone()));
+        }
+    }
+    Ok((
+        blake3::hash(&encode_png(image)?),
+        super::frame_signature(image),
+    ))
+}
+
+/// Read back through the same authorized window in both modes. The fast
+/// burst is short: animated or slow surfaces return to ordinary pacing.
+#[derive(Default)]
+struct PostActionSamples {
+    latest: Option<Vec<u8>>,
+    stable: u8,
+    captured: u16,
+}
+
+impl PostActionSamples {
+    fn invalidate(&mut self) {
+        self.latest = None;
+        self.stable = 0;
+    }
+
+    fn interval(&self, mode: ComputerUseMode) -> Duration {
+        if mode.is_fast() && (1..=3).contains(&self.captured) && self.latest.is_some() {
+            Duration::from_millis(22)
+        } else {
+            POST_ACTION_SAMPLE_INTERVAL
+        }
+    }
+
+    fn settled(
+        &mut self,
+        signature: Vec<u8>,
+        before: Option<&[u8]>,
+        elapsed: Duration,
+        title_matches: Option<bool>,
+        mode: ComputerUseMode,
+    ) -> bool {
+        self.captured = self.captured.saturating_add(1);
+        // Accelerate only on identical samples during the first few frames.
+        // Later, tolerate ordinary compositor noise as in Standard.
+        let early = mode.is_fast() && elapsed < Duration::from_millis(200);
+        let consistent = self.latest.as_deref().is_some_and(|last| {
+            if early {
+                last == signature
+            } else {
+                screenshot_signatures_match(last, &signature)
+            }
+        });
+        self.stable = if consistent {
+            self.stable.saturating_add(1)
+        } else {
+            0
+        };
+        let changed = before.is_some_and(|prior| !screenshot_signatures_match(prior, &signature));
+        self.latest = Some(signature);
+        if self.stable < 2 {
+            return false;
+        }
+        // A quiet frame cannot fulfill an explicit postcondition. Give a
+        // delayed title the existing bounded budget without repeating input.
+        title_matches.unwrap_or_else(|| {
+            changed || elapsed >= Duration::from_millis(if early { 120 } else { 200 })
+        })
+    }
+}
+
 pub(super) fn control_window(
     action: ControlAction,
     args: &ControlArgs,
@@ -3218,7 +3313,7 @@ pub(super) fn control_window(
         ));
     }
 
-    let pre_action_capture = if current.minimized {
+    let (pre_action_hash, pre_action_signature) = if current.minimized {
         if requires_captured_state {
             return Err(ControlFailure::pre_commit_as(
                 PreCommitFailureKind::ObservationStale,
@@ -3227,18 +3322,34 @@ pub(super) fn control_window(
                 ),
             ));
         }
-        None
+        ("unavailable_before_restore".to_string(), None)
     } else {
-        Some(before_control_commit_as(
+        let pixels = before_control_commit_as(
             PreCommitFailureKind::CaptureFailed,
-            capture_window(&current, CaptureOptions::pixels_only()),
-        )?)
+            capture_model_pixels(&current, None),
+        )?;
+        if !same_capture_surface(&current, &pixels.snapshot)
+            || !modal_owner_matches(
+                observed.snapshot.modal_owner.as_deref(),
+                pixels.snapshot.modal_owner.as_deref(),
+            )
+        {
+            return Err(ControlFailure::pre_commit_as(
+                PreCommitFailureKind::ObservationStale,
+                invalid("The window changed during preflight. Observe again before acting."),
+            ));
+        }
+        let (hash, signature) = before_control_commit_as(
+            PreCommitFailureKind::CaptureFailed,
+            pre_action_evidence(&pixels.image, observed),
+        )?;
+        (hash.to_hex().to_string(), Some(signature))
     };
-    if let (Some(expected), Some(capture)) = (
+    if let (Some(expected), Some(signature)) = (
         observed.screenshot_signature.as_ref(),
-        pre_action_capture.as_ref(),
+        pre_action_signature.as_ref(),
     ) {
-        let screenshot_changed = !screenshot_signatures_match(expected, &capture.signature);
+        let screenshot_changed = !screenshot_signatures_match(expected, signature);
         if screenshot_changed
             && observed_keyboard_focus(observed).is_none()
             && (action == ControlAction::Key
@@ -3253,13 +3364,6 @@ pub(super) fn control_window(
         }
     }
 
-    let pre_action_hash = pre_action_capture
-        .as_ref()
-        .map(|capture| blake3::hash(&capture.png).to_hex().to_string())
-        .unwrap_or_else(|| "unavailable_before_restore".to_string());
-    let pre_action_signature = pre_action_capture
-        .as_ref()
-        .map(|capture| capture.signature.clone());
     let coordinate_space =
         before_control_commit(CoordinateSpace::parse(args.coordinate_space.as_deref()))?;
     let mut route = "global_input";
@@ -3918,13 +4022,12 @@ pub(super) fn control_window(
     let settle_started = std::time::Instant::now();
     let deadline = settle_started + POST_ACTION_STATE_BUDGET;
     let mut last_snapshot = current.clone();
-    let mut latest_signature: Option<Vec<u8>> = None;
     let mut settled_pixels = None;
-    let mut stable_samples = 0_u8;
-    let mut sampled_frames = 0_u16;
+    let mut samples = PostActionSamples::default();
     let owner_became_disabled =
         || owner_was_enabled && !unsafe { IsWindowEnabled(hwnd(current.id)) }.as_bool();
     while std::time::Instant::now() < deadline {
+        commit_tracker.result(commit_tracker.ensure_running())?;
         if !unsafe { IsWindow(Some(hwnd(current.id))) }.as_bool() {
             break;
         }
@@ -3932,36 +4035,35 @@ pub(super) fn control_window(
             if enabled_modal_child(&current).is_some() {
                 break;
             }
-            thread::sleep(POST_ACTION_SAMPLE_INTERVAL);
-            continue;
-        }
-        if let Ok(pixels) = capture_model_pixels(&last_snapshot, None) {
-            sampled_frames = sampled_frames.saturating_add(1);
-            last_snapshot = pixels.snapshot.clone();
-            let signature = super::frame_signature(&pixels.image);
-            if latest_signature
-                .as_deref()
-                .is_some_and(|previous| screenshot_signatures_match(previous, &signature))
-            {
-                stable_samples = stable_samples.saturating_add(1);
-            } else {
-                stable_samples = 0;
+            samples.invalidate();
+        } else if let Ok(pixels) = capture_model_pixels(&last_snapshot, None) {
+            if !same_capture_surface(&last_snapshot, &pixels.snapshot) {
+                samples.invalidate();
             }
-            latest_signature = Some(signature);
-            let materially_changed = pre_action_signature
-                .as_deref()
-                .zip(latest_signature.as_deref())
-                .is_some_and(|(before, after)| !screenshot_signatures_match(before, after));
-            if stable_samples >= 2
-                && (materially_changed || settle_started.elapsed() >= Duration::from_millis(200))
-            {
+            last_snapshot = pixels.snapshot.clone();
+            if samples.settled(
+                super::frame_signature(&pixels.image),
+                pre_action_signature.as_deref(),
+                settle_started.elapsed(),
+                args.expected_window_title
+                    .as_ref()
+                    .map(|title| *title == last_snapshot.title),
+                commit_tracker.mode,
+            ) {
                 settled_pixels = Some(pixels);
                 break;
             }
+        } else {
+            samples.invalidate();
         }
-        thread::sleep(POST_ACTION_SAMPLE_INTERVAL);
+        thread::sleep(
+            samples
+                .interval(commit_tracker.mode)
+                .min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 
+    commit_tracker.result(commit_tracker.ensure_running())?;
     let final_capture = if owner_became_disabled() {
         None
     } else if let Some(pixels) =
@@ -4004,14 +4106,15 @@ pub(super) fn control_window(
     }
     let window_closed = capture.is_none() && !unsafe { IsWindow(Some(hwnd(current.id))).as_bool() };
     let (modal_owner_handoff, closed_modal_owner) = if window_closed {
-        modal_destination_after_close(&observed.snapshot, deadline)
+        modal_destination_after_close(&observed.snapshot, deadline, commit_tracker)
     } else {
         (None, None)
     };
+    commit_tracker.result(commit_tracker.ensure_running())?;
     let after_signature = capture
         .as_ref()
         .map(|capture| capture.signature.clone())
-        .or(latest_signature);
+        .or(samples.latest);
     let difference = pre_action_signature
         .as_deref()
         .zip(after_signature.as_deref())
@@ -4028,7 +4131,7 @@ pub(super) fn control_window(
         || difference.is_some_and(|difference| difference.materially_changed);
     let after_hash = capture
         .as_ref()
-        .map(|capture| blake3::hash(&capture.png).to_hex().to_string());
+        .map(|capture| capture.screenshot_hash().to_hex().to_string());
     let effect = if modal_child.is_some() {
         "modal_child_handoff"
     } else if modal_owner_handoff.is_some() {
@@ -4058,8 +4161,8 @@ pub(super) fn control_window(
             before_hash: pre_action_hash,
             after_hash,
             difference,
-            stable_samples,
-            sampled_frames,
+            stable_samples: samples.stable,
+            sampled_frames: samples.captured,
             elapsed_ms: settle_started
                 .elapsed()
                 .as_millis()
@@ -4079,6 +4182,39 @@ pub(super) fn control_window(
 #[cfg(test)]
 mod native_input_tests {
     use super::*;
+
+    #[test]
+    fn fast_readback_requires_stable_fresh_frames_and_waits_for_the_requested_title() {
+        use ComputerUseMode::{Fast, Standard};
+        let mut samples = PostActionSamples::default();
+        let sample = |samples: &mut PostActionSamples, level: u8, ms, title, mode| {
+            samples.settled(
+                vec![level; 12],
+                Some(&[0; 12]),
+                Duration::from_millis(ms),
+                title,
+                mode,
+            )
+        };
+        assert!(!sample(&mut samples, 200, 1, None, Fast));
+        assert!(samples.interval(Fast) < samples.interval(Standard));
+        assert!(!sample(&mut samples, 201, 23, None, Fast));
+        assert!(!sample(&mut samples, 201, 45, None, Fast));
+        assert!(sample(&mut samples, 201, 67, None, Fast));
+        assert_eq!(samples.interval(Fast), POST_ACTION_SAMPLE_INTERVAL);
+        for mode in [Fast, Standard] {
+            samples.invalidate();
+            assert!(!sample(&mut samples, 0, 2, None, mode));
+            assert!(!sample(&mut samples, 0, 62, None, mode));
+            assert_eq!(sample(&mut samples, 0, 124, None, mode), mode.is_fast());
+            assert!(sample(&mut samples, 0, 201, None, mode));
+            assert!(!sample(&mut samples, 0, 250, Some(false), mode));
+            samples.invalidate(); // dropped frame or title/geometry transition
+            assert!(!sample(&mut samples, 0, 300, Some(true), mode));
+            assert!(!sample(&mut samples, 0, 350, Some(true), mode));
+            assert!(sample(&mut samples, 0, 400, Some(true), mode));
+        }
+    }
 
     #[test]
     fn text_context_requires_a_focused_editor_or_one_unambiguous_document() {
@@ -4215,18 +4351,15 @@ $form.Add_Shown({
         .unwrap();
         thread::sleep(Duration::from_millis(100));
         let capture = capture_window(&target, CaptureOptions::pixels_only()).unwrap();
-        let observed = ObservedWindow {
-            screen_mapping: None,
-            snapshot: capture.snapshot.clone(),
-            image_width: Some(capture.image_width),
-            image_height: Some(capture.image_height),
-            native_image_width: Some(capture.native_image_width),
-            native_image_height: Some(capture.native_image_height),
-            detail_region: None,
-            screenshot_signature: screenshot_signature(&capture.png),
-            screenshot_guard: screenshot_guard(&capture.png),
-            elements: vec![],
-        };
+        let observed = ObservedWindow::from_capture(&capture);
+        let mut pixels = image::load_from_memory(&capture.png).unwrap().to_rgba8();
+        let hash = blake3::hash(&capture.png);
+        assert_eq!(
+            pre_action_evidence(&pixels, &observed).unwrap(),
+            (hash, capture.signature.clone())
+        );
+        pixels.get_pixel_mut(0, 0).0[0] ^= 1;
+        assert_ne!(pre_action_evidence(&pixels, &observed).unwrap().0, hash);
         let args: ControlArgs = serde_json::from_value(serde_json::json!({
             "action":"click", "observation_id":"native-fixture", "window_id":target.id,
             "point": {
@@ -4234,7 +4367,10 @@ $form.Add_Shown({
                 "y": f64::from(point.y-target.y) * f64::from(capture.image_height-1) / f64::from(target.height-1),
             }
         })).unwrap();
-        let tracker = ControlCommitTracker::default();
+        let tracker = ControlCommitTracker {
+            mode: ComputerUseMode::Fast,
+            ..Default::default()
+        };
         let outcome = control_window(
             ControlAction::Click,
             &args,
@@ -4347,18 +4483,7 @@ $form.Add_Shown({
             "window_id":target.id, "element_id":button.id,
         }))
         .unwrap();
-        let observed = ObservedWindow {
-            screen_mapping: None,
-            snapshot: tree.snapshot.clone(),
-            image_width: Some(tree.image_width),
-            image_height: Some(tree.image_height),
-            native_image_width: Some(tree.native_image_width),
-            native_image_height: Some(tree.native_image_height),
-            detail_region: None,
-            screenshot_signature: screenshot_signature(&tree.png),
-            screenshot_guard: screenshot_guard(&tree.png),
-            elements: tree.elements.clone(),
-        };
+        let observed = ObservedWindow::from_capture(&tree);
         // The Stop surface can cover an element just as it can a raw pixel.
         // Its owner must move it before UIA's first ElementFromPoint check.
         let bounds = button.screen_bounds;
@@ -4371,7 +4496,10 @@ $form.Add_Shown({
             &element_args,
             &observed,
             CaptureOptions::pixels_only(),
-            &ControlCommitTracker::default(),
+            &ControlCommitTracker {
+                mode: ComputerUseMode::Fast,
+                ..Default::default()
+            },
         )
         .expect("element click with the system cursor");
         assert_ne!(outcome.delivery, "background");

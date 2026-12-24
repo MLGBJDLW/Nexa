@@ -15,6 +15,8 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(all(windows, feature = "desktop-control"), test))]
+use crate::app_settings::ComputerUseMode;
 use crate::error::CoreError;
 
 use super::{Tool, ToolCategory, ToolDef, ToolOutput, ToolOutputAttachment, ToolResult};
@@ -156,6 +158,10 @@ struct ScreenshotGuard {
     width: u32,
     height: u32,
     rgb: Vec<u8>,
+    // Only a byte-identical fresh frame can reuse the previous PNG digest.
+    // The guard and both hashes retire with the single-use observation.
+    #[cfg(all(windows, feature = "desktop-control"))]
+    frame_hashes: Option<(blake3::Hash, blake3::Hash)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -538,6 +544,8 @@ fn frame_guard<P: image::Pixel<Subpixel = u8> + 'static>(
         width,
         height,
         rgb: sampled_rgb(image, width, height),
+        #[cfg(all(windows, feature = "desktop-control"))]
+        frame_hashes: None,
     }
 }
 
@@ -693,6 +701,7 @@ fn pointer_motion_path(
     from: (i32, i32),
     to: (i32, i32),
     scale: f64,
+    mode: ComputerUseMode,
 ) -> (Duration, Vec<(i32, i32)>) {
     let dx = f64::from(to.0) - f64::from(from.0);
     let dy = f64::from(to.1) - f64::from(from.1);
@@ -700,7 +709,13 @@ fn pointer_motion_path(
     if distance <= 2.0 {
         return (Duration::ZERO, vec![to]);
     }
-    let millis = (90.0 + distance.sqrt() * 8.0).clamp(100.0, 360.0) as u64;
+    // Keep the same per-frame takeover checks in both modes. Even the
+    // shortest fast glide has intermediate points and an exact endpoint.
+    let millis = if mode.is_fast() {
+        (24.0 + distance.sqrt() * 2.2).clamp(40.0, 112.0)
+    } else {
+        (90.0 + distance.sqrt() * 8.0).clamp(100.0, 360.0)
+    } as u64;
     let frames = millis.div_ceil(16);
     let points = (1..=frames)
         .map(|frame| {
@@ -2066,6 +2081,16 @@ struct CapturedWindow {
     observation_captured_at_ms: u64,
 }
 
+impl CapturedWindow {
+    fn screenshot_hash(&self) -> blake3::Hash {
+        #[cfg(all(windows, feature = "desktop-control"))]
+        if let Some((_, encoded)) = self.guard.frame_hashes {
+            return encoded;
+        }
+        blake3::hash(&self.png)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct VisualVerification {
@@ -2332,6 +2357,8 @@ impl ControlProgress {
 
 #[derive(Debug, Clone, Default)]
 struct ControlCommitTracker {
+    #[cfg(all(windows, feature = "desktop-control"))]
+    mode: ComputerUseMode,
     interaction: crate::observed_interaction::InteractionCommit,
     cancelled: Arc<AtomicBool>,
     call_cancel: crate::agent::CancellationToken,
@@ -2902,7 +2929,7 @@ fn menu_images(capture: &CapturedWindow) -> Vec<serde_json::Value> {
 }
 
 fn capture_data(observation_id: &str, capture: &CapturedWindow) -> serde_json::Value {
-    let screenshot_hash = blake3::hash(&capture.png).to_hex().to_string();
+    let screenshot_hash = capture.screenshot_hash().to_hex().to_string();
     let semantic_hash = blake3::hash(
         serde_json::to_vec(&capture.elements)
             .unwrap_or_default()
@@ -4442,6 +4469,8 @@ impl Tool for ComputerControlTool {
             return Ok(desktop_stopped_result(context.call_id));
         }
         let commit_tracker = ControlCommitTracker {
+            #[cfg(all(windows, feature = "desktop-control"))]
+            mode: context.computer_use_mode(),
             escape_baseline: Arc::new(AtomicU64::new(super::computer_input::escape_epoch())),
             call_cancel: context.cancel_token.cloned().unwrap_or_default(),
             session_stopped: session.input_stopped.clone(),

@@ -545,6 +545,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::tools::computer_use_tool::screenshot_signature;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
 
