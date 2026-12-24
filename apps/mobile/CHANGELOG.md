@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.22](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.21...nexa-mobile-v0.6.22) (2026-12-24)
+
+### Highlights
+
+- Choose **Retry** after stopping a task on the phone or a paired computer. Nexa reuses the original prompt, attachments and connection. Newer activity on another device protects the updated conversation from an outdated Retry. **Resume** continues from a checkpoint.
+- Open **Settings → Computer Use** to choose Standard or Fast for local tasks and manage access for paired computers. Fast can use tokens and plan quota more quickly. Paired desktops keep their own speed and approval settings.
+- Stop remains within reach while you type a correction on a narrow screen. Supported voice calls accept text without requiring you to unmute the microphone.
+- Android rechecks the target before tapping or typing. Dismissing the task notification, blocking its channel or disabling accessibility ends remote control. After restoring permissions, explicitly grant access to the computer again.
+- The updated model catalog reflects regional availability and the image and tool capabilities of the selected connection.
+
+### Features
+
+* **computer-use:** add Fast controls and retry interrupted turns ([#700](https://github.com/MLGBJDLW/Nexa/issues/700)) ([ac968fd](https://github.com/MLGBJDLW/Nexa/commit/ac968fdb4bf7f81b4759a98c61e416a61b16d07f))
+
 ## [0.6.21](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.20...nexa-mobile-v0.6.21) (2026-12-22)
 
 ### Highlights
