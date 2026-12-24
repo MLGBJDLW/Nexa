@@ -612,19 +612,9 @@ fn build_structured_tool_error_result(
 fn model_repair_input(expected: &serde_json::Value, code: &str) -> String {
     const MAX_BYTES: usize = 1200;
     let schema = expected.get("arguments").unwrap_or(expected);
-    if matches!(
-        code,
-        "missing_required_arguments"
-            | "invalid_arguments_shape"
-            | "invalid_arguments_json"
-            | "invalid_control_target"
-    ) && expected.get("tool").and_then(serde_json::Value::as_str)
-        == Some(unified_control::TOOL_NAME)
+    if expected.get("tool").and_then(serde_json::Value::as_str) == Some(unified_control::TOOL_NAME)
     {
-        let examples = unified_control::discovery_examples(schema);
-        if !examples.is_empty() {
-            return format!("Choose the intended target. Available read-only calls: {}. Consult the current computer_use definition for action-specific fields.", examples.join(" or "));
-        }
+        return unified_control::repair_input(schema, code);
     }
     let full = expected.to_string();
     if full.len() <= MAX_BYTES {

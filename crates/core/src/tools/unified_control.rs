@@ -490,6 +490,9 @@ fn public_property_schema(value: &Value) -> Value {
                                         .replace("capture_window", "observe")
                                         .replace("type_text", "type")
                                         .replace("move_mouse", "move")
+                                        .replace("targetRef", "target_ref")
+                                        .replace("endRef", "end_ref")
+                                        .replace("promptText", "prompt_text")
                                         .replace("Required for key.", "Required for press."),
                                 )
                             })
@@ -565,6 +568,61 @@ fn public_parameter_help(name: &str) -> Option<&'static str> {
     })
 }
 
+// These are annotations only. Keep every adapter's types, constraints and
+// action/target branches intact. An empty hint drops redundant prose while
+// None preserves the native hint (e.g. wait conditions vary across hosts).
+fn fast_parameter_help(kind: &str, name: &str) -> Option<&'static str> {
+    Some(match (kind, name) {
+        (_, "button" | "click_count" | "drag_duration_ms" | "expected_window_title"
+            | "include_elements" | "max_elements" | "max_results" | "poll_interval_ms"
+            | "reason" | "timeout_ms" | "to_y" | "x" | "y") => "",
+        (_, "wait_for_previous") => "Wait for earlier calls in this turn.",
+        (_, "observation_id") => "Required for targeted input. Copy the latest token for this target.",
+        (_, "offset") => "Use nextOffset with unchanged filters.",
+        (_, "highlight_style") => "Highlight only. Respect dismissed guides.",
+        ("browser", "coordinate_space") => "Defaults to CSS pixels. Both points use the same units.",
+        ("browser", "target_ref") => "Copy the chosen element's ref for DOM input.",
+        ("browser", "point") => "Visible pointer target instead of target_ref.",
+        ("browser", "end_point") => "Drag only, visible destination instead of end_ref.",
+        ("browser", "end_ref") => "Drag only, destination ref.",
+        ("browser", "scroll_x") => "CSS px right.",
+        ("browser", "scroll_y") => "CSS px down.",
+        ("browser", "delivery") => "Default webview. Windows foreground moves cursor. Background only by explicit request, never for retry.",
+        ("browser", "query") => "Observe by name, role or tag.",
+        ("browser", "url") => "create_session, open_tab or navigate.",
+        ("browser", "session_id") => "Required to close a session or tab.",
+        ("browser", "tab_id") => "Required to close a tab.",
+        ("browser", "value") => "Select one value.",
+        ("browser", "values") => "Select exact values instead of value. [] clears multi-select.",
+        ("browser", "checked") => "Required for set_checked. Radios only accept true. Verify before retry.",
+        ("browser", "key") => "Non-text key. Use modifiers for shortcuts when available.",
+        ("browser", "download_to") => "Windows click/press. New permitted path, one download up to 100 MiB in 120 s.",
+        ("browser", "dialog_responses") => "Windows. Exact authorized dialogs in order, once for this URL. prompt_text only for prompt.",
+        ("browser", "files") => "Permitted paths for upload_files, 100 MiB total. [] clears. Verify server upload separately.",
+        ("phone", "query") => "App search.",
+        ("phone", "device_id") => "Exact device or local.",
+        ("window", "app_name") => "Exact app filter, case insensitive.",
+        ("window", "process_id") => "Launched PID filter.",
+        ("window", "include_titles") => "Requires consent and app_name, process_id or window_id.",
+        ("window", "approval_scope") => "action once. window_session shares one window. window_screen_session adds all screens each time with separate approval.",
+        ("window", "capture_mode") => "som labels controls.",
+        ("window", "detail_region") => "Crop in native window pixels.",
+        ("window", "text_context") => "Needs include_elements. Omitted ranges mean unavailable.",
+        ("window", "coordinate_space") => "Default window image. detail_pixels for crop, desktop_pixels for attached desktop.jpg.",
+        ("window", "point") => "Point, x/y or element_id.",
+        ("window", "to_x") => "Drag to_x/to_y or to_element_id.",
+        ("window", "element_id") => "Prefer UIA to pixels.",
+        ("window", "to_element_id") => "Drag destination.",
+        ("window", "scroll_x") => "Wheel steps right.",
+        ("window", "scroll_y") => "Wheel steps down.",
+        ("window", "delivery") => "Default auto. Background only for explicitly requested semantic clicks, never for retry.",
+        ("window", "key_sequence") => "One chord, e.g. ctrl+s.",
+        ("window", "key_steps") => "Ordered chords instead of key_sequence.",
+        ("window", "text") => "Prefer set_value to replace/clear. type takes 1-8000 characters with up to 32 tabs/newlines. No passwords.",
+        _ => return public_parameter_help(name),
+    })
+}
+
 pub(super) fn press_argument_help(tool: &str, args: &Value) -> Option<&'static str> {
     let kind = match (tool, args["action"].as_str()?) {
         (TOOL_NAME, "press") => args.pointer("/target/kind")?.as_str()?,
@@ -579,32 +637,156 @@ pub(super) fn press_argument_help(tool: &str, args: &Value) -> Option<&'static s
     }
 }
 
-pub(super) fn discovery_examples(schema: &Value) -> Vec<String> {
+fn inventory_action(kind: &str) -> Option<&'static str> {
+    match kind {
+        "browser" => Some("list_sessions"),
+        "window" => Some("list_windows"),
+        "phone" => Some("list_devices"),
+        _ => None,
+    }
+}
+
+fn discovery_examples(schema: &Value) -> Vec<String> {
+    let Some(kinds) = schema
+        .pointer("/properties/target/properties/kind/enum")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
     let supports = |action: &str| {
         schema
             .pointer("/properties/action/enum")
             .and_then(Value::as_array)
             .is_some_and(|actions| actions.iter().any(|entry| entry == action))
     };
-    let mut examples: Vec<_> = [
-        ("list_windows", "window"),
-        ("list_sessions", "browser"),
-        ("list_devices", "phone"),
-    ]
-    .into_iter()
-    .filter(|(action, _)| supports(action))
-    .map(|(action, kind)| json!({"action":action,"target":{"kind":kind}}).to_string())
-    .collect();
-    if examples.is_empty()
-        && supports("observe")
-        && schema
-            .pointer("/properties/target/properties/kind/enum")
-            .and_then(Value::as_array)
-            .is_some_and(|kinds| kinds.iter().any(|kind| kind == "desktop"))
-    {
+    let mut examples: Vec<_> = kinds
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|kind| {
+            let action = inventory_action(kind)?;
+            supports(action).then(|| json!({"action":action,"target":{"kind":kind}}).to_string())
+        })
+        .collect();
+    if examples.is_empty() && supports("observe") && kinds.iter().any(|kind| kind == "desktop") {
         examples.push(json!({"action":"observe","target":{"kind":"desktop"}}).to_string());
     }
     examples
+}
+
+// The error already names the bad field. Keep its correction beside the
+// action/target envelope instead of listing unrelated adapters' properties.
+pub(super) fn repair_input(schema: &Value, code: &str) -> String {
+    if matches!(
+        code,
+        "missing_required_arguments"
+            | "invalid_arguments_shape"
+            | "invalid_arguments_json"
+            | "invalid_control_target"
+    ) {
+        let examples = discovery_examples(schema);
+        if !examples.is_empty() {
+            return format!(
+                "Choose one target. Read-only discovery calls include {}.",
+                examples.join(" or ")
+            );
+        }
+    }
+    let mut hint = String::from("Supply one action and target.kind.");
+    if let Some(target) = schema
+        .pointer("/properties/target/properties")
+        .and_then(Value::as_object)
+    {
+        let ids = target
+            .keys()
+            .map(String::as_str)
+            .filter(|name| *name != "kind")
+            .collect::<Vec<_>>();
+        if !ids.is_empty() {
+            hint.push_str(&format!(
+                " Put applicable identity fields ({}) inside target.",
+                ids.join(", ")
+            ));
+        }
+    }
+    if schema.pointer("/properties/observation_id").is_some() {
+        hint.push_str(" Keep observation_id beside action.");
+    }
+    hint
+}
+
+fn control_description(
+    kinds: &BTreeSet<&str>,
+    actions: &BTreeSet<String>,
+    window_input: bool,
+    fast: bool,
+) -> String {
+    let mut description = if fast {
+        // tool_search shows only the first line. List each authorized surface
+        // and its first read there, before adapter-specific guidance.
+        let choices = kinds
+            .iter()
+            .map(
+                |kind| match inventory_action(kind).filter(|action| actions.contains(*action)) {
+                    Some(action) => format!("{kind} ({action})"),
+                    None if *kind == "desktop" => "desktop (read-only observe)".to_string(),
+                    None => kind.to_string(),
+                },
+            )
+            .collect::<Vec<_>>();
+        format!("Fast mode. Set target.kind to {}.\n", choices.join(", "))
+    } else {
+        String::from("Observe and operate the explicitly selected surface. ")
+    };
+    if kinds.contains("browser") {
+        description.push_str(if fast {
+            r#"For browser DOM input use {"action":"<action>","target":{"kind":"browser","session_id":"<sessionId>","tab_id":"<tabId>"},"observation_id":"<observationId>","target_ref":"<ref>"}. Substitute the requested action and exact IDs from the latest observation. Recover tabs with list_tabs. "#
+        } else {
+            "Browser pages use target.kind=browser with session_id/tab_id and fresh DOM target_ref evidence. When available, use point={x,y} and drag end_point={x,y} in viewport CSS pixels or the chosen coordinate_space. Recover tabs with list_sessions/list_tabs. "
+        });
+    }
+    if kinds.contains("desktop") {
+        description.push_str(if fast {
+            "Desktop screenshot covers all visible screens with separate approval. "
+        } else {
+            "Read the visible screen across apps, popups or uncapturable windows with target.kind=desktop action=observe (or screenshot). No focus change; separate approval, read-only. "
+        });
+    }
+    if kinds.contains("phone") {
+        description.push_str(if fast {
+            "After list_devices, check Android status with target.device_id. App input needs target.package_name. Use node_id for click/set_text. Only set_text on focused nativeTextInput can omit it. Use screenshot for pixel taps. "
+        } else {
+            "For Android, list_devices with target.kind=phone. Select a connected, control-enabled paired device or local on the phone itself. Use its exact target.device_id and check status. Observe nodes or request a screenshot for pixel taps. Targeted input requires target.package_name and the latest observation_id. Use node_id for click or set_text. A focused editor advertising nativeTextInput accepts set_text without node_id. "
+        });
+    }
+    if kinds.contains("window") {
+        description.push_str(if !window_input {
+            "Read native windows with target.window_id and inventory observation_id. "
+        } else if fast {
+            "Native windows need target.window_id. Prefer fresh UIA element_id for input. "
+        } else {
+            "Native windows use target.kind=window with window_id and fresh UIA element_id or captured-image coordinates. "
+        });
+        if window_input && actions.contains("list_windows") {
+            description.push_str(if fast {
+                "Observe with inventory observation_id before input. "
+            } else {
+                "Use list_windows for discovery. Observe an exact window_id with capture approval; an inventory observation_id binds its identity. "
+            });
+        }
+    }
+    if actions.contains("highlight") {
+        description.push_str(
+            "For guidance use highlight on a visible observed target to point without clicking. ",
+        );
+    }
+    description.push_str(if !window_input && !kinds.contains("browser") && !kinds.contains("phone") {
+        "Read-only. Use the latest observation for this target."
+    } else if fast {
+        "Use the latest observation_id for input. Act once. Verify from returned state. Prefer waits. Observe after uncertain input."
+    } else {
+        "Use the latest observation of the same target. Verify the requested effect. After uncertain input, observe before acting again."
+    });
+    description
 }
 
 /// Build from registered, already-scoped backend definitions. Disabled adapters
@@ -621,7 +803,14 @@ pub(crate) fn definition(
     let mut kinds = BTreeSet::new();
     let mut actions = BTreeSet::new();
     let mut variants = Vec::new();
-    for backend in backends.iter().filter(|backend| is_backend(&backend.name)) {
+    let mut window_input = false;
+    // Chat, Live and headless hosts install the same adapters in different
+    // orders. Keep one stable schema (including anyOf/oneOf ordering) for a
+    // given scope, independent of registration order.
+    for backend in BACKEND_NAMES
+        .iter()
+        .filter_map(|&name| backends.iter().find(|backend| backend.name == name))
+    {
         let kind = match backend.name.as_str() {
             "browser_session" => "browser",
             "phone_control" => "phone",
@@ -672,6 +861,7 @@ pub(crate) fn definition(
             continue;
         }
         kinds.insert(kind);
+        window_input |= backend.name == "computer_control";
         actions.extend(backend_actions.iter().cloned());
         let mut target_properties = Map::new();
         target_properties.insert("kind".into(), json!({"type":"string","const":kind}));
@@ -691,8 +881,15 @@ pub(crate) fn definition(
             }
             let public = snake_name(name);
             let mut property = public_property_schema(property);
-            if let Some(help) = public_parameter_help(&public) {
-                if let Some(object) = property.as_object_mut() {
+            let help = if mode.is_fast() {
+                fast_parameter_help(kind, &public)
+            } else {
+                public_parameter_help(&public)
+            };
+            if let (Some(help), Some(object)) = (help, property.as_object_mut()) {
+                if help.is_empty() {
+                    object.remove("description");
+                } else {
                     object.insert("description".into(), json!(help));
                 }
             }
@@ -732,35 +929,13 @@ pub(crate) fn definition(
     if kinds.is_empty() {
         return None;
     }
-    let mut description = String::from("Observe and operate the explicitly selected surface. ");
-    if kinds.contains("browser") {
-        description.push_str("Browser pages use target.kind=browser with session_id/tab_id and fresh DOM target_ref evidence. When available, use point={x,y} and drag end_point={x,y} in viewport CSS pixels or the chosen coordinate_space. Recover tabs with list_sessions/list_tabs. ");
-    }
-    if kinds.contains("desktop") {
-        description.push_str("Read the visible screen across apps, popups or uncapturable windows with target.kind=desktop action=observe (or screenshot). No focus change; separate approval, read-only. ");
-    }
-    if kinds.contains("phone") {
-        description.push_str("For Android, list_devices with target.kind=phone. Select a connected, control-enabled paired device or local on the phone itself. Use its exact target.device_id and check status. Observe nodes or request a screenshot for pixel taps. Targeted input requires target.package_name and the latest observation_id. Use node_id for click or set_text. A focused editor advertising nativeTextInput accepts set_text without node_id. ");
-    }
-    if kinds.contains("window") {
-        description.push_str("Native windows use target.kind=window with window_id and fresh UIA element_id or captured-image coordinates. ");
-        if actions.contains("list_windows") {
-            description.push_str("Use list_windows for discovery. Observe an exact window_id with capture approval; an inventory observation_id binds its identity. ");
-        }
-    }
-    if actions.contains("highlight") {
-        description.push_str(
-            "For guidance use highlight on a visible observed target to point without clicking. ",
-        );
-    }
-    description.push_str(if mode.is_fast() {
-        "In Fast mode act once and reuse the fresh target view and IDs. Prefer available waits to repeated reads. Verify effects. Observe after uncertain input."
-    } else {
-        "Use the latest observation of the same target. Verify the requested effect. After uncertain input, observe before acting again."
-    });
+    let description = control_description(&kinds, &actions, window_input, mode.is_fast());
     targets.insert("kind".into(), json!({"type":"string","enum":kinds}));
-    properties.insert("action".into(), json!({"type":"string","enum":actions,
-        "description":"Choose one operation for the explicit target kind. Browser scrolling uses CSS pixels; window scrolling uses wheel steps. Browser refs and window UIA element IDs belong only to their own fresh observation."}));
+    let mut action = json!({"type":"string","enum":actions});
+    if !mode.is_fast() {
+        action["description"] = json!("Choose one operation for the explicit target kind. Browser scrolling uses CSS pixels; window scrolling uses wheel steps. Browser refs and window UIA element IDs belong only to their own fresh observation.");
+    }
+    properties.insert("action".into(), action);
     properties.insert("target".into(), json!({"type":"object","properties":targets,"required":["kind"],"additionalProperties":false}));
     Some(ToolDefinition {
         name: TOOL_NAME.into(),
@@ -1053,12 +1228,69 @@ mod tests {
                 "unknown_tool_arguments"
             );
             assert!(result.content.contains(expected), "{}", result.content);
+            assert!(result.content.contains("observation_id beside action"));
+            assert!(
+                !result.content.contains("approval_scope"),
+                "{}",
+                result.content
+            );
             assert!(
                 !result.content.contains("computer_control:")
                     && !result.content.contains("browser_session:")
             );
         }
         assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn fast_control_compacts_local_tool_help_and_preserves_validation() {
+        // Shared adapter properties with identical constraints may coalesce
+        // when their descriptions become identical.
+        fn strip_hints(value: &mut Value) {
+            match value {
+                Value::Array(items) => items.iter_mut().for_each(strip_hints),
+                Value::Object(fields) => {
+                    fields.remove("description");
+                    fields.values_mut().for_each(strip_hints);
+                    if fields.len() == 1 {
+                        if let Some(Value::Array(choices)) = fields.get_mut("anyOf") {
+                            choices.dedup();
+                            if choices.len() == 1 {
+                                *value = choices.pop().unwrap();
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (registry, _) = registry();
+        let mut ordinary = registry.definition(TOOL_NAME).unwrap();
+        let fast = registry.with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+        let mut compact = fast.definition(TOOL_NAME).unwrap();
+        let reversed = BACKEND_NAMES
+            .iter()
+            .rev()
+            .map(|name| fast.get(name).unwrap().definition())
+            .collect::<Vec<_>>();
+        let reordered = definition(&reversed, fast.computer_use_mode()).unwrap();
+        assert_eq!(compact.parameters, reordered.parameters);
+        assert_eq!(compact.description, reordered.description);
+        let summary = compact.description.lines().next().unwrap();
+        assert!(summary.len() <= 180);
+        for starter in ["list_sessions", "list_windows", "list_devices"] {
+            assert!(summary.contains(starter));
+        }
+        let local_bytes = |tool: &ToolDefinition| {
+            crate::llm::tool_schema::object_parameters(&tool.parameters)
+                .to_string()
+                .len()
+                + tool.description.len()
+        };
+        assert!(local_bytes(&compact) * 5 < local_bytes(&ordinary) * 4);
+        strip_hints(&mut ordinary.parameters);
+        strip_hints(&mut compact.parameters);
+        assert_eq!(compact.parameters, ordinary.parameters);
     }
 
     #[test]
