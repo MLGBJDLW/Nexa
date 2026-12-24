@@ -232,9 +232,19 @@ test('Qwen4 Max and GLM 5.4 expose their own controls in both Token Plan regions
     assert.deepEqual(glm.descriptor.inputModalities, ['text', 'image']);
     assert.equal(glm.descriptor.limits.maxOutputTokens, null);
     assert.deepEqual(glm.capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
-    assert.equal(find({
+    const compact = find({
       provider: 'qwen', baseUrl: `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`, model: 'qwen4-35b-a3b',
-    }), null);
+    });
+    assert.equal(compact.descriptor.access, 'account_enablement');
+    assert.equal(compact.recommended, false);
+    assert.equal(compact.descriptor.capabilities.toolCalling, true);
+    assert.equal(compact.capabilities.reasoning.effortBudgetExclusive, true);
+    const team = find({
+      provider: 'qwen', baseUrl: `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`, model: 'kimi-k3.1-pro',
+    });
+    assert.equal(team.descriptor.lifecycle, 'gated');
+    assert.deepEqual(team.descriptor.inputModalities, ['text', 'image']);
+    assert.equal(team.descriptor.limits.maxOutputTokens, null);
     const model = find({
       provider: 'qwen', baseUrl: `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`, model: 'qwen4-max',
     });

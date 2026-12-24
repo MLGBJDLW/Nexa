@@ -1132,6 +1132,13 @@ fn build_request_body_with_config(
                     .is_some_and(|reasoning| !reasoning.trim().is_empty())
         });
     let native_glm_contract = uses_native_glm_wire_format(&reasoning_profile.id);
+    let alibaba_glm_tools = reasoning_profile.id == "alibaba-glm-effort-v1"
+        || (reasoning_profile.id == "alibaba-token-plan-thinking-v1"
+            && request
+                .model
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("glm-"));
     let openrouter_glm53_contract =
         is_openrouter_glm53_profile(&reasoning_profile.id, &request.model);
     let openrouter_glm = reasoning_profile.id == "openrouter-normalized-reasoning-v1";
@@ -1153,6 +1160,7 @@ fn build_request_body_with_config(
         && contract.catalog_parallel_tool_calls == Some(false));
     let ling_contract = reasoning_profile.id == "alibaba-antdigital-ling-v1";
     let supports_parallel_tool_calls = !native_glm_contract
+        && !alibaba_glm_tools
         && !openrouter_glm53_contract
         && !gateway_omits_parallel_tools
         && !ling_contract
@@ -1342,7 +1350,7 @@ fn build_request_body_with_config(
             .tools
             .as_ref()
             .map(|t| convert_tools(t, contract.tool_schema)),
-        tool_stream: ((native_glm_contract || ling_contract)
+        tool_stream: ((native_glm_contract || alibaba_glm_tools || ling_contract)
             && stream
             && request
                 .tools
@@ -4643,6 +4651,8 @@ mod tests {
                 "glm-5.4",
                 "glm-5.3",
                 "glm-5.2",
+                "glm-5.1",
+                "glm-5",
                 "deepseek-v4.1-flash",
                 "deepseek-v4.1-flash-1017",
                 "deepseek-v4.1-flash-1214",
@@ -4655,6 +4665,11 @@ mod tests {
                 request.reasoning_enabled = Some(true);
                 request.reasoning_effort = Some(ReasoningEffort::Max);
                 request.thinking_budget = Some(4096);
+                request.tools = Some(vec![ToolDefinition {
+                    name: "read_file".into(),
+                    description: "Read a file".into(),
+                    parameters: serde_json::json!({"type":"object","properties":{}}),
+                }]);
                 let body = serde_json::to_value(build_request_body_with_config(
                     &request,
                     true,
@@ -4665,6 +4680,10 @@ mod tests {
                 assert_eq!(body["reasoning_effort"], "max");
                 assert!(body.get("thinking").is_none());
                 assert!(body.get("thinking_budget").is_none());
+                assert_eq!(body.get("tool_stream").is_some(), model.starts_with("glm-"));
+                if model.starts_with("glm-") {
+                    assert!(body.get("parallel_tool_calls").is_none());
+                }
                 assert_eq!(
                     body.get("clear_thinking"),
                     model
@@ -4817,6 +4836,16 @@ mod tests {
                 ProviderType::Qwen,
                 "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
                 "auto",
+            ),
+            (
+                ProviderType::Qwen,
+                "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+                "kimi-k3.1-pro",
+            ),
+            (
+                ProviderType::AlibabaModelStudio,
+                "https://work.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "deepseek-v4-pro-0813",
             ),
             (
                 ProviderType::Doubao,
@@ -5256,15 +5285,17 @@ mod tests {
             .unwrap();
             assert_eq!(body["reasoning_effort"], expected);
             assert!(body.get("thinking").is_none());
-            request.model = "deepseek-v4-1-flash-1017".into();
-            let body = serde_json::to_value(build_request_body_with_config(
-                &request,
-                false,
-                Some(&config),
-            ))
-            .unwrap();
-            assert!(body.get("reasoning_effort").is_none());
-            assert!(body.get("thinking").is_none());
+            for model in ["deepseek-v4-1-flash-1017", "deepseek-v4-1-flash-1214"] {
+                request.model = model.into();
+                let body = serde_json::to_value(build_request_body_with_config(
+                    &request,
+                    false,
+                    Some(&config),
+                ))
+                .unwrap();
+                assert!(body.get("reasoning_effort").is_none());
+                assert!(body.get("thinking").is_none());
+            }
         }
     }
 

@@ -32115,18 +32115,27 @@
             }
           }
         },
-        "lastVerifiedAt": "2026-11-16",
-        "documentationRef": "https://docs.mistral.ai/models/mistral-small-4-0-26-03"
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://docs.mistral.ai/models/mistral-small-4-0-26-03",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
       },
       {
         "id": "deepseek-v4-1-flash-1017",
         "name": "DeepSeek V4.1 Flash 1017",
         "source": "official",
-        "status": "preview",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-04",
+        "lastVerifiedAt": "2026-12-24",
         "releaseDate": "2026-10-28",
         "contextTokens": 1000000,
         "maxOutputTokens": 128000,
@@ -32149,8 +32158,10 @@
             }
           }
         },
-        "documentationRef": "https://docs.mistral.ai/models/deepseek-v4-flash-1017"
+        "documentationRef": "https://docs.mistral.ai/resources/release-notes/2026-12-22-deepseek-v4-1-flash-1214-release",
+        "replacementModelId": "deepseek-v4-1-flash-1214"
       },
+      {"id":"deepseek-v4-1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-22","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}},"documentationRef":"https://docs.mistral.ai/resources/release-notes/2026-12-22-deepseek-v4-1-flash-1214-release"},
       {
         "id": "mistral-medium-3-5",
         "name": "Mistral Medium 3.5",
@@ -32170,14 +32181,23 @@
         },
         "status": "deprecated",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://docs.mistral.ai/models/mistral-medium-3-5-26-04",
         "replacementModelId": "mistral-large-4",
         "deprecationDate": "2027-04-30",
         "aliases": [
           "mistral-medium-3",
           "mistral-medium-latest"
-        ]
+        ],
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
       },
       {
         "id": "zai-glm-5-2",
@@ -32218,10 +32238,19 @@
           "vision": true
         },
         "status": "deprecated",
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://docs.mistral.ai/models/mistral-large-3-25-12",
         "replacementModelId": "mistral-large-4",
-        "deprecationDate": "2027-04-30"
+        "deprecationDate": "2027-04-30",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
       },
       {
         "id": "mistral-medium-2508",
@@ -32246,7 +32275,20 @@
         "aliases": [
           "ministral-14b-latest"
         ],
-        "lastVerifiedAt": "2026-11-19"
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://docs.mistral.ai/models/ministral-3-14b-25-12",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true
+        }
       },
       {
         "id": "ministral-8b-2512",
@@ -32255,7 +32297,20 @@
         "aliases": [
           "ministral-8b-latest"
         ],
-        "lastVerifiedAt": "2026-11-19"
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://docs.mistral.ai/models/ministral-3-8b-25-12",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true
+        }
       },
       {
         "id": "ministral-3b-2512",
@@ -32264,7 +32319,20 @@
         "aliases": [
           "ministral-3b-latest"
         ],
-        "lastVerifiedAt": "2026-11-19"
+        "lastVerifiedAt": "2026-12-24",
+        "documentationRef": "https://docs.mistral.ai/models/ministral-3-3b-25-12",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true
+        }
       },
       {
         "id": "devstral-2512",
@@ -32290,12 +32358,23 @@
         "aliases": [
           "codestral-latest"
         ],
-        "lastVerifiedAt": "2026-12-02",
+        "lastVerifiedAt": "2026-12-24",
         "source": "official",
         "status": "deprecated",
         "deprecationDate": "2026-12-31",
         "recommended": false,
-        "documentationRef": "https://docs.mistral.ai/models"
+        "documentationRef": "https://docs.mistral.ai/models/codestral-25-08",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": false
+        }
       },
       {
         "id": "magistral-medium-2509",
@@ -35642,7 +35721,7 @@
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-11-20",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
         "tagKey": "providers.tagLatest",
         "contextTokens": 1000000,
@@ -35673,7 +35752,8 @@
               "enabled": true,
               "maxTokens": 262144,
               "defaultTokens": 131072
-            }
+            },
+            "effortBudgetExclusive": true
           }
         }
       },
@@ -35909,7 +35989,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text"
@@ -35929,7 +36009,8 @@
         },
         "regions": [
           "cn-beijing"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "qwen3.7-plus",
@@ -35939,7 +36020,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text",
@@ -35960,7 +36041,8 @@
         },
         "regions": [
           "cn-beijing"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "qwen3.6-flash",
@@ -35970,7 +36052,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text",
@@ -35991,7 +36073,8 @@
         },
         "regions": [
           "cn-beijing"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "deepseek-v4.1-flash",
@@ -36037,7 +36120,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text"
@@ -36061,7 +36144,8 @@
         },
         "regions": [
           "cn-beijing"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "deepseek-v4-pro-0813",
@@ -36071,7 +36155,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text"
@@ -36096,7 +36180,8 @@
         },
         "regions": [
           "cn-beijing"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "deepseek-v4-flash-0731",
@@ -36142,7 +36227,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text"
@@ -36167,7 +36252,8 @@
         },
         "regions": [
           "cn-beijing"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-5.2",
@@ -36177,7 +36263,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text"
@@ -36201,7 +36287,8 @@
         },
         "regions": [
           "cn-beijing"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "deepseek-v4.1-flash-1017",
@@ -36211,7 +36298,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-20",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text",
@@ -36237,9 +36324,19 @@
         },
         "regions": [
           "cn-beijing"
-        ]
+        ],
+        "supportsTools": true
       },
-      {"id":"deepseek-v4.1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-personal-overview","inputModalities":["text","image"],"outputModalities":["text"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["low","high","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false}}},"regions":["cn-beijing"]}
+      {"id":"deepseek-v4.1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-personal-overview","inputModalities":["text","image"],"outputModalities":["text"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["low","high","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false}}},"regions":["cn-beijing"],"supportsTools":true},
+      {"id":"qwen4-35b-a3b","name":"Qwen4 35B A3B","source":"official","status":"active","productReadiness":"known","regions":["cn-beijing"],"lastVerifiedAt":"2026-12-24","documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-product-updates","contextTokens":1000000,"maxOutputTokens":262144,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{"mode":"optional","effortLevels":["low","high","xhigh"],"defaultEffort":"high","defaultEnabled":true,"thinkingBudget":{"enabled":true,"maxTokens":262144,"defaultTokens":131072},"effortBudgetExclusive":true}},"recommended":false,"access":"account_enablement"},
+      {"id":"qwen3.6-plus","name":"Qwen3.6 Plus (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["cn-beijing"],"documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-team-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":true}}}},
+      {"id":"kimi-k3.1-pro","name":"Kimi K3.1 Pro (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["cn-beijing"],"documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-team-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","defaultEnabled":true,"effortLevels":["low","medium","high","max"],"thinkingBudget":{"enabled":false},"defaultEffort":"max"}}},
+      {"id":"kimi-k2.7-code","name":"Kimi K2.7 Code (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["cn-beijing"],"documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-team-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
+      {"id":"kimi-k2.6","name":"Kimi K2.6 (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["cn-beijing"],"documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-team-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":true}}}},
+      {"id":"kimi-k2.5","name":"Kimi K2.5 (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["cn-beijing"],"documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-team-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":true}}}},
+      {"id":"glm-5.1","name":"GLM-5.1 (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["cn-beijing"],"documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-team-overview","inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":false,"reasoning":{"mode":"optional","effortLevels":["high","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false}}}},
+      {"id":"glm-5","name":"GLM-5 (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["cn-beijing"],"documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-team-overview","inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":false,"reasoning":{"mode":"optional","effortLevels":["high","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false}}}},
+      {"id":"MiniMax-M2.5","name":"MiniMax M2.5 (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["cn-beijing"],"documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-team-overview","inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}}
     ]
   },
   {
@@ -36265,7 +36362,7 @@
         "regions": [
           "ap-southeast-1"
         ],
-        "lastVerifiedAt": "2026-11-20",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview",
         "tagKey": "providers.tagLatest",
         "contextTokens": 1000000,
@@ -36296,7 +36393,8 @@
               "enabled": true,
               "maxTokens": 262144,
               "defaultTokens": 131072
-            }
+            },
+            "effortBudgetExclusive": true
           }
         }
       },
@@ -36483,7 +36581,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text"
@@ -36503,7 +36601,8 @@
         },
         "regions": [
           "ap-southeast-1"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "qwen3.7-plus",
@@ -36513,7 +36612,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text",
@@ -36534,7 +36633,8 @@
         },
         "regions": [
           "ap-southeast-1"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "qwen3.6-flash",
@@ -36544,7 +36644,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text",
@@ -36565,7 +36665,8 @@
         },
         "regions": [
           "ap-southeast-1"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "deepseek-v4.1-flash",
@@ -36611,7 +36712,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text"
@@ -36635,7 +36736,8 @@
         },
         "regions": [
           "ap-southeast-1"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "deepseek-v4-pro-0813",
@@ -36645,7 +36747,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text"
@@ -36670,7 +36772,8 @@
         },
         "regions": [
           "ap-southeast-1"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "deepseek-v4-flash-0731",
@@ -36716,7 +36819,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text"
@@ -36741,7 +36844,8 @@
         },
         "regions": [
           "ap-southeast-1"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "glm-5.2",
@@ -36751,7 +36855,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text"
@@ -36775,7 +36879,8 @@
         },
         "regions": [
           "ap-southeast-1"
-        ]
+        ],
+        "supportsTools": true
       },
       {
         "id": "deepseek-v4.1-flash-1017",
@@ -36785,7 +36890,7 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-20",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview",
         "inputModalities": [
           "text",
@@ -36811,9 +36916,10 @@
         },
         "regions": [
           "ap-southeast-1"
-        ]
+        ],
+        "supportsTools": true
       },
-      {"id":"deepseek-v4.1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview","inputModalities":["text","image"],"outputModalities":["text"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["low","high","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false}}},"regions":["ap-southeast-1"]},
+      {"id":"deepseek-v4.1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview","inputModalities":["text","image"],"outputModalities":["text"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["low","high","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false}}},"regions":["ap-southeast-1"],"supportsTools":true},
       {
         "id": "qwen4-max-preview",
         "name": "Qwen4 Max Preview (routes at standard rate)",
@@ -36862,7 +36968,16 @@
         "deprecationDate": "2026-11-25",
         "replacementModelId": "qwen4-max",
         "documentationRef": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-product-updates"
-      }
+      },
+      {"id":"qwen4-35b-a3b","name":"Qwen4 35B A3B","source":"official","status":"active","productReadiness":"known","regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-product-updates","contextTokens":1000000,"maxOutputTokens":262144,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{"mode":"optional","effortLevels":["low","high","xhigh"],"defaultEffort":"high","defaultEnabled":true,"thinkingBudget":{"enabled":true,"maxTokens":262144,"defaultTokens":131072},"effortBudgetExclusive":true}},"recommended":false,"access":"account_enablement"},
+      {"id":"qwen3.6-plus","name":"Qwen3.6 Plus (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["ap-southeast-1"],"documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-team-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":true}}}},
+      {"id":"kimi-k3.1-pro","name":"Kimi K3.1 Pro (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["ap-southeast-1"],"documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-team-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","defaultEnabled":true,"effortLevels":["low","medium","high","max"],"thinkingBudget":{"enabled":false},"defaultEffort":"max"}}},
+      {"id":"kimi-k2.7-code","name":"Kimi K2.7 Code (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["ap-southeast-1"],"documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-team-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
+      {"id":"kimi-k2.6","name":"Kimi K2.6 (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["ap-southeast-1"],"documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-team-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":true}}}},
+      {"id":"kimi-k2.5","name":"Kimi K2.5 (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["ap-southeast-1"],"documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-team-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":true}}}},
+      {"id":"glm-5.1","name":"GLM-5.1 (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["ap-southeast-1"],"documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-team-overview","inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":false,"reasoning":{"mode":"optional","effortLevels":["high","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false}}}},
+      {"id":"glm-5","name":"GLM-5 (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["ap-southeast-1"],"documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-team-overview","inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":false,"reasoning":{"mode":"optional","effortLevels":["high","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false}}}},
+      {"id":"MiniMax-M2.5","name":"MiniMax M2.5 (Team)","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","regions":["ap-southeast-1"],"documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-team-overview","inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}}
     ]
   },
   {
@@ -36887,7 +37002,7 @@
         "regions": [
           "ap-southeast-1"
         ],
-        "lastVerifiedAt": "2026-11-18T08:18:54Z",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/qwen4-max",
         "contextTokens": 1000000,
         "maxOutputTokens": 262144,
@@ -36917,7 +37032,8 @@
               "enabled": true,
               "maxTokens": 262144,
               "defaultTokens": 131072
-            }
+            },
+            "effortBudgetExclusive": true
           }
         },
         "recommended": true
@@ -37255,7 +37371,9 @@
               "enabled": true
             }
           }
-        }
+        },
+        "supportsTools": true,
+        "lastVerifiedAt": "2026-12-24"
       },
       {
         "id": "qwen3.7-max",
@@ -37266,7 +37384,7 @@
         "regions": [
           "international"
         ],
-        "lastVerifiedAt": "2026-07-31",
+        "lastVerifiedAt": "2026-12-24",
         "modalities": [
           "text"
         ],
@@ -37279,7 +37397,8 @@
               "enabled": true
             }
           }
-        }
+        },
+        "supportsTools": true
       },
       {
         "id": "deepseek-v4.1-flash-1017",
@@ -37470,20 +37589,21 @@
         ],
         "contextTokens": 262144,
         "maxOutputTokens": 16384,
-        "lastVerifiedAt": "2026-11-05",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/kimi-k2-7-code",
         "recommended": false,
-        "status": "active"
+        "status": "active",
+        "supportsTools": true
       },
       {
         "id": "deepseek-v4-pro-0813",
-        "name": "deepseek-v4-pro-0813",
+        "name": "DeepSeek V4 Pro 0813",
         "source": "official",
         "status": "active",
         "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/deepseek-v4-pro",
         "regions": [
           "ap-southeast-1"
@@ -37497,9 +37617,23 @@
         ],
         "capabilities": {
           "vision": false,
-          "reasoning": null
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "high",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
         },
-        "maxOutputTokens": 393216
+        "maxOutputTokens": 393216,
+        "supportsTools": true,
+        "supportsStructuredOutput": true
       },
       {
         "id": "ZHIPU/GLM-5.3",
@@ -37750,7 +37884,7 @@
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-11-18T08:18:54Z",
+        "lastVerifiedAt": "2026-12-24",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/qwen4-max",
         "contextTokens": 1000000,
         "maxOutputTokens": 262144,
@@ -37780,7 +37914,8 @@
               "enabled": true,
               "maxTokens": 262144,
               "defaultTokens": 131072
-            }
+            },
+            "effortBudgetExclusive": true
           }
         },
         "recommended": true
@@ -38263,7 +38398,9 @@
               "enabled": false
             }
           }
-        }
+        },
+        "supportsTools": true,
+        "lastVerifiedAt": "2026-12-24"
       },
       {
         "id": "deepseek-v4-flash",
@@ -38299,7 +38436,9 @@
               "enabled": false
             }
           }
-        }
+        },
+        "supportsTools": true,
+        "lastVerifiedAt": "2026-12-24"
       },
       {
         "id": "kimi-k2.6",
@@ -38313,7 +38452,9 @@
               "enabled": true
             }
           }
-        }
+        },
+        "supportsTools": true,
+        "lastVerifiedAt": "2026-12-24"
       },
       {
         "id": "kimi-k2.5",
@@ -38323,7 +38464,7 @@
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-08-04",
+        "lastVerifiedAt": "2026-12-24",
         "capabilities": {
           "reasoning": {
             "mode": "optional",
@@ -38332,7 +38473,8 @@
               "enabled": true
             }
           }
-        }
+        },
+        "supportsTools": true
       },
       {
         "id": "ZHIPU/GLM-5.3",
@@ -38456,7 +38598,9 @@
       },
       {
         "id": "MiniMax-M2.5",
-        "name": "MiniMax M2.5"
+        "name": "MiniMax M2.5",
+        "supportsTools": true,
+        "lastVerifiedAt": "2026-12-24"
       },
       {
         "id": "MiniMax/MiniMax-M3",
@@ -38814,7 +38958,7 @@
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-07-31",
+        "lastVerifiedAt": "2026-12-24",
         "modalities": [
           "text"
         ],
@@ -38843,7 +38987,9 @@
               "enabled": true
             }
           }
-        }
+        },
+        "supportsTools": true,
+        "lastVerifiedAt": "2026-12-24"
       },
       {
         "id": "qwen3.7-max-2026-06-08",
@@ -38988,9 +39134,10 @@
         "status": "deprecated",
         "recommended": false,
         "deprecationDate": "2027-01-19",
-        "lastVerifiedAt": "2026-11-18",
+        "lastVerifiedAt": "2026-12-24",
         "replacementModelId": "qwen3.8-flash",
-        "documentationRef": "https://www.alibabacloud.com/notice/detail?_p_lc=1&id=2217"
+        "documentationRef": "https://www.alibabacloud.com/notice/detail?_p_lc=1&id=2217",
+        "supportsTools": true
       },
       {
         "id": "qwen3.6-plus",
@@ -39005,7 +39152,9 @@
               "enabled": true
             }
           }
-        }
+        },
+        "supportsTools": true,
+        "lastVerifiedAt": "2026-12-24"
       },
       {
         "id": "qwen3.6-flash",
@@ -39020,7 +39169,9 @@
               "enabled": true
             }
           }
-        }
+        },
+        "supportsTools": true,
+        "lastVerifiedAt": "2026-12-24"
       },
       {
         "id": "qwen3.5-flash",
@@ -39035,7 +39186,9 @@
               "enabled": true
             }
           }
-        }
+        },
+        "supportsTools": true,
+        "lastVerifiedAt": "2026-12-24"
       },
       {
         "id": "qwq-plus",
@@ -39677,7 +39830,8 @@
         "productReadiness": "known",
         "recommended": false,
         "supportsStructuredOutput": true
-      }
+      },
+      {"id":"deepseek-v4-pro-0813","name":"DeepSeek V4 Pro 0813","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://help.aliyun.com/zh/model-studio/deepseek-v4-pro","regions":["cn-beijing"],"contextTokens":1000000,"inputModalities":["text"],"outputModalities":["text"],"capabilities":{"vision":false,"reasoning":{"mode":"optional","defaultEnabled":true,"effortLevels":["low","high","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false}}},"maxOutputTokens":393216,"supportsTools":true,"supportsStructuredOutput":true}
     ]
   },
   {

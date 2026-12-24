@@ -160,7 +160,11 @@ test('Mistral aliases, hosted models and gateway controls remain distinct', () =
   assert.deepEqual(large.capabilities.reasoning.effortLevels, ['low', 'medium', 'high']);
   assert.ok(model('mistral', 'mistral-5-nano').aliases.includes('mistral-5-0-nano'));
   assert.deepEqual(model('mistral', 'zai-glm-5-3').capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
-  assert.equal(model('mistral', 'deepseek-v4-1-flash-1017').status, 'preview');
+  const old = model('mistral', 'deepseek-v4-1-flash-1017');
+  assert.equal(old.status, 'deprecated');
+  assert.equal(old.replacementModelId, 'deepseek-v4-1-flash-1214');
+  const current = model('mistral', old.replacementModelId);
+  assert.deepEqual([current.contextTokens, current.maxOutputTokens, current.supportsTools], [1_000_000, 128_000, true]);
   assert.equal(model('mistral', 'mistral-large-4').recommended, true);
   assert.equal(model('openrouter', 'google/gemini-4-hydrogen').recommended, true);
   assert.equal(model('vercel-ai-gateway', 'zai/glm-5.4').recommended, true);
@@ -184,8 +188,12 @@ test('aggregators keep complete routed metadata and independent regional model a
     assert.equal(entry.supportsTools, true);
     assert.equal(entry.capabilities.reasoning, null, 'a hosted model must not inherit native reasoning controls without hosted evidence');
   }
+  for (const region of ['alibaba-model-studio', 'qwen-cloud-intl']) {
+    const pro = model(region, 'deepseek-v4-pro-0813');
+    assert.deepEqual([pro.contextTokens, pro.maxOutputTokens, pro.supportsTools], [1_000_000, 393_216, true]);
+    assert.deepEqual(pro.capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
+  }
   for (const [id, context, output] of [
-    ['deepseek-v4-pro-0813', 1_000_000, 393_216],
     ['ZHIPU/GLM-5.3', 1_048_576, 131_072],
     ['ZHIPU/GLM-5.2', 1_048_576, 131_072],
     ['kimi/kimi-k3', 1_048_576, 1_048_576],

@@ -419,6 +419,20 @@ const GATEWAY_EFFORTS: &[ReasoningEffort] = &[
     ReasoningEffort::XHigh,
 ];
 
+/// A reviewed Chat Completions tool route need not expose thinking controls.
+/// Unknown models and private endpoints keep their existing replay policy.
+fn chat_tool_profile(key: ReasoningProfileKey, id: &str) -> ReasoningProfile {
+    profile(
+        key,
+        id,
+        ThinkingModeControl::ProviderDefault,
+        ReasoningEffortField::None,
+        ReasoningEffortMapping::Exact,
+        (&[], None),
+        ReasoningBudgetField::None,
+    )
+}
+
 fn hosted_catalog_profile(
     key: &ReasoningProfileKey,
     base_url: Option<&str>,
@@ -447,15 +461,7 @@ fn hosted_catalog_profile(
     if preset.status == Some(ModelLifecycleStatus::Removed) || preset.supports_tools != Some(true) {
         return None;
     }
-    let mut value = profile(
-        key.clone(),
-        id,
-        ThinkingModeControl::ProviderDefault,
-        ReasoningEffortField::None,
-        ReasoningEffortMapping::Exact,
-        (&[], None),
-        ReasoningBudgetField::None,
-    );
+    let mut value = chat_tool_profile(key.clone(), id);
     if let Some(reasoning) = preset
         .capabilities
         .as_ref()
@@ -701,15 +707,7 @@ pub fn resolve_reasoning_profile(
         if let Some(id) = hosted {
             // Each endpoint retains its own route identity, including subscription plans.
             // Ordinary Chat tools remain usable without guessed provider-specific fields.
-            let mut value = profile(
-                key,
-                id,
-                ThinkingModeControl::ProviderDefault,
-                ReasoningEffortField::None,
-                ReasoningEffortMapping::Exact,
-                (&[], None),
-                ReasoningBudgetField::None,
-            );
+            let mut value = chat_tool_profile(key, id);
             match id {
                 // The gateways expose different controls from the native APIs.
                 "qiniu-flash-chat-v1" => {
@@ -1264,7 +1262,10 @@ pub fn resolve_reasoning_profile(
             ),
             // Mistral advertises reasoning output on GLM 5.4, but only
             // documents explicit GLM effort controls for the 5.3 routes.
-            "magistral-medium-2509" | "deepseek-v4-1-flash-1017" | "zai-glm-5-4" => profile(
+            "magistral-medium-2509"
+            | "deepseek-v4-1-flash-1017"
+            | "deepseek-v4-1-flash-1214"
+            | "zai-glm-5-4" => profile(
                 key,
                 "mistral-native-reasoning-v1",
                 ThinkingModeControl::AlwaysOn,
@@ -1273,6 +1274,10 @@ pub fn resolve_reasoning_profile(
                 (&[], None),
                 ReasoningBudgetField::None,
             ),
+            "mistral-large-2512" | "ministral-14b-2512" | "ministral-8b-2512"
+            | "ministral-3b-2512" | "codestral-2508" | "voxtral-small-2507" => {
+                return chat_tool_profile(key, "mistral-chat-tools-v1");
+            }
             _ => return ReasoningProfile::unsupported(key),
         };
         value.preserve_reasoning_history = true;
@@ -1612,6 +1617,8 @@ pub fn resolve_reasoning_profile(
                 "glm-5.4"
                     | "glm-5.3"
                     | "glm-5.2"
+                    | "glm-5.1"
+                    | "glm-5"
                     | "deepseek-v4.1-flash"
                     | "deepseek-v4.1-flash-1017"
                     | "deepseek-v4.1-flash-1214"
@@ -1621,7 +1628,10 @@ pub fn resolve_reasoning_profile(
             )
         {
             let mandatory = matches!(model.as_str(), "glm-5.4" | "glm-5.3");
-            let efforts = if matches!(model.as_str(), "deepseek-v4-pro" | "glm-5.2") {
+            let efforts = if matches!(
+                model.as_str(),
+                "deepseek-v4-pro" | "glm-5.2" | "glm-5.1" | "glm-5"
+            ) {
                 vec![ReasoningEffort::High, ReasoningEffort::Max]
             } else {
                 vec![
@@ -1663,6 +1673,18 @@ pub fn resolve_reasoning_profile(
                 )
             });
         let beijing_payg = is_alibaba_model_studio_payg_endpoint(provider, base_url);
+        if (beijing_payg
+            && matches!(
+                model.as_str(),
+                "minimax/minimax-m2.7" | "qwen3-coder-flash" | "stepfun/step-3.7-flash"
+            ))
+            || ((beijing_payg || token_plan) && model == "minimax-m2.5")
+            || (qwen_payg && !beijing_payg && model == "mindlab/macaron-v1.1-venti-pro")
+        {
+            let mut value = chat_tool_profile(key, "alibaba-catalog-chat-v1");
+            value.preserve_reasoning_history = model != "qwen3-coder-flash";
+            return value;
+        }
         if beijing_payg && model == "xing/xing4.1-preview" {
             let mut value = profile(
                 key,
@@ -1708,7 +1730,10 @@ pub fn resolve_reasoning_profile(
             || (qwen_payg
                 && matches!(
                     model.as_str(),
-                    "deepseek-v4.1-flash" | "deepseek-v4.1-flash-1017" | "deepseek-v4.1-flash-1214"
+                    "deepseek-v4.1-flash"
+                        | "deepseek-v4.1-flash-1017"
+                        | "deepseek-v4.1-flash-1214"
+                        | "deepseek-v4-pro-0813"
                 ))
         {
             let mandatory = model.starts_with("zhipu/");
@@ -1744,6 +1769,7 @@ pub fn resolve_reasoning_profile(
                         "deepseek-v4.1-flash"
                             | "deepseek-v4.1-flash-1017"
                             | "deepseek-v4.1-flash-1214"
+                            | "deepseek-v4-pro-0813"
                             | "vanchin/deepseek-v4.1-flash"
                             | "vanchin/deepseek-v4.1-flash-1214"
                     ) {
@@ -1838,9 +1864,7 @@ pub fn resolve_reasoning_profile(
             return value;
         }
 
-        if ((qwen_payg || token_plan) && model == "qwen4-max")
-            || (qwen_payg && model == "qwen4-35b-a3b")
-        {
+        if (qwen_payg || token_plan) && matches!(model.as_str(), "qwen4-max" | "qwen4-35b-a3b") {
             let mut value = profile(
                 key,
                 "alibaba-qwen4-max-chat-v1",
@@ -1860,6 +1884,7 @@ pub fn resolve_reasoning_profile(
             value.default_enabled = Some(true);
             value.max_budget_tokens = Some(262_144);
             value.use_max_completion_tokens = true;
+            value.effort_budget_exclusive = true;
             // Only the Max model documents preserve_thinking on these routes.
             value.preserve_reasoning_history = model == "qwen4-max";
             value.send_preserve_thinking = model == "qwen4-max";
@@ -1951,11 +1976,8 @@ pub fn resolve_reasoning_profile(
             return value;
         }
 
-        if qwen_payg
-            && matches!(
-                model.as_str(),
-                "kimi-k3" | "kimi-k3.1-pro" | "kimi-k3.1-pro-prime"
-            )
+        if (qwen_payg && matches!(model.as_str(), "kimi-k3" | "kimi-k3.1-pro-prime"))
+            || ((qwen_payg || token_plan) && model == "kimi-k3.1-pro")
         {
             let efforts: &[_] = if model != "kimi-k3" {
                 &[
@@ -2929,18 +2951,18 @@ mod tests {
             );
             assert_eq!(profile.wire_budget(Some(300_000), false), Some(262_144));
             assert!(profile.use_max_completion_tokens && profile.send_preserve_thinking);
-            if provider == ProviderType::AlibabaModelStudio {
-                let compact = resolve_reasoning_profile(
-                    provider,
-                    Some(endpoint),
-                    ReasoningApiStyle::OpenAiChatCompletions,
-                    "qwen4-35b-a3b",
-                );
-                assert_eq!(compact.default_effort, Some(ReasoningEffort::High));
-                assert_eq!(compact.wire_budget(Some(300_000), false), Some(262_144));
-                assert!(compact.use_max_completion_tokens);
-                assert!(!compact.send_preserve_thinking && !compact.preserve_reasoning_history);
-            }
+            let compact = resolve_reasoning_profile(
+                provider,
+                Some(endpoint),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                "qwen4-35b-a3b",
+            );
+            assert_eq!(compact.default_effort, Some(ReasoningEffort::High));
+            assert_eq!(compact.wire_budget(Some(300_000), false), Some(262_144));
+            assert_eq!(compact.wire_budget(Some(16_384), true), None);
+            assert_eq!(profile.wire_budget(Some(16_384), true), None);
+            assert!(compact.use_max_completion_tokens);
+            assert!(!compact.send_preserve_thinking && !compact.preserve_reasoning_history);
             if provider == ProviderType::Qwen {
                 let preview_alias = resolve_reasoning_profile(
                     provider,
