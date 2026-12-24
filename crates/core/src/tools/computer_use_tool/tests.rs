@@ -3207,18 +3207,7 @@ fn windows_control_smoke(
             })?
             .id
             .clone();
-        let observed = ObservedWindow {
-            screen_mapping: None,
-            snapshot: capture.snapshot.clone(),
-            image_width: Some(capture.image_width),
-            image_height: Some(capture.image_height),
-            native_image_width: Some(capture.native_image_width),
-            native_image_height: Some(capture.native_image_height),
-            detail_region: None,
-            screenshot_signature: screenshot_signature(&capture.png),
-            screenshot_guard: screenshot_guard(&capture.png),
-            elements: capture.elements.clone(),
-        };
+        let observed = ObservedWindow::from_capture(&capture);
         if !background_only {
             // Exercise the screenshot coordinate route, not only UIA element ids.
             // WGC and Win32 window bounds must describe the same physical surface.
@@ -3274,7 +3263,10 @@ fn windows_control_smoke(
         )
         .map_err(|error| format!("{error:?}"))?;
         if outcome.capture.is_none() || outcome.verification.after_hash.is_none() {
-            return Err("post-action capture was not returned".to_string());
+            return Err(format!(
+                "post-action capture was not returned: {:?}",
+                outcome.observation_error
+            ));
         }
         if !background_only {
             let _ = unsafe { SetForegroundWindow(original_foreground) };
@@ -3328,18 +3320,7 @@ fn windows_control_smoke(
         );
         for text in ["中文🙂 line\r\n".repeat(120), String::new()] {
             let fresh = last.capture.as_ref().ok_or("missing capture")?;
-            let observed = ObservedWindow {
-                screen_mapping: None,
-                snapshot: fresh.snapshot.clone(),
-                image_width: Some(fresh.image_width),
-                image_height: Some(fresh.image_height),
-                native_image_width: Some(fresh.native_image_width),
-                native_image_height: Some(fresh.native_image_height),
-                detail_region: None,
-                screenshot_signature: screenshot_signature(&fresh.png),
-                screenshot_guard: screenshot_guard(&fresh.png),
-                elements: fresh.elements.clone(),
-            };
+            let observed = ObservedWindow::from_capture(fresh);
             let element = fresh
                 .elements
                 .iter()
@@ -3372,7 +3353,9 @@ fn windows_control_smoke(
                 return Err("background value input did not preserve the exact document".into());
             }
             if verify_semantic_state {
-                let observed = last.capture.as_ref().ok_or("missing semantic recapture")?;
+                let observed = last.capture.as_ref().ok_or_else(|| {
+                    format!("missing semantic recapture: {:?}", last.observation_error)
+                })?;
                 let model_view: serde_json::Value =
                     serde_json::from_str(&semantic_observation_for_llm("updated", observed))
                         .map_err(|error| error.to_string())?;
@@ -3406,18 +3389,7 @@ fn windows_control_smoke(
             }
         }
         let fresh = last.capture.as_ref().ok_or("missing capture")?;
-        let observed = ObservedWindow {
-            screen_mapping: None,
-            snapshot: fresh.snapshot.clone(),
-            image_width: Some(fresh.image_width),
-            image_height: Some(fresh.image_height),
-            native_image_width: Some(fresh.native_image_width),
-            native_image_height: Some(fresh.native_image_height),
-            detail_region: None,
-            screenshot_signature: screenshot_signature(&fresh.png),
-            screenshot_guard: screenshot_guard(&fresh.png),
-            elements: fresh.elements.clone(),
-        };
+        let observed = ObservedWindow::from_capture(fresh);
         let element = fresh
             .elements
             .iter()
@@ -3461,7 +3433,9 @@ fn windows_control_smoke(
             return Err(format!("checkbox did not deliver exactly one business notification with the new state: {business_text}"));
         }
         if verify_semantic_state {
-            let observed = last.capture.as_ref().ok_or("missing checkbox recapture")?;
+            let observed = last.capture.as_ref().ok_or_else(|| {
+                format!("missing checkbox recapture: {:?}", last.observation_error)
+            })?;
             if !semantic_observation_for_llm("toggled", observed)
                 .contains("Checkbox business event: 1, state on")
             {
@@ -3510,18 +3484,7 @@ fn windows_control_smoke(
                 .iter()
                 .find(|element| element.role == "checkbox")
                 .ok_or("missing checkbox coordinate target")?;
-            let observed = ObservedWindow {
-                screen_mapping: None,
-                snapshot: fresh.snapshot.clone(),
-                image_width: Some(fresh.image_width),
-                image_height: Some(fresh.image_height),
-                native_image_width: Some(fresh.native_image_width),
-                native_image_height: Some(fresh.native_image_height),
-                detail_region: None,
-                screenshot_signature: screenshot_signature(&fresh.png),
-                screenshot_guard: screenshot_guard(&fresh.png),
-                elements: fresh.elements.clone(),
-            };
+            let observed = ObservedWindow::from_capture(&fresh);
             let click: ControlArgs = serde_json::from_value(serde_json::json!({
                 "action":"click", "delivery":"foreground", "observation_id":uuid::Uuid::new_v4().to_string(),
                 "window_id":target.id, "coordinate_space":"captured_image_pixels",
@@ -3644,18 +3607,7 @@ fn windows_control_smoke(
         }
         if verify_closure {
             let fresh = last.capture.as_ref().ok_or("missing pre-close capture")?;
-            let observed = ObservedWindow {
-                screen_mapping: None,
-                snapshot: fresh.snapshot.clone(),
-                image_width: Some(fresh.image_width),
-                image_height: Some(fresh.image_height),
-                native_image_width: Some(fresh.native_image_width),
-                native_image_height: Some(fresh.native_image_height),
-                detail_region: None,
-                screenshot_signature: screenshot_signature(&fresh.png),
-                screenshot_guard: screenshot_guard(&fresh.png),
-                elements: fresh.elements.clone(),
-            };
+            let observed = ObservedWindow::from_capture(fresh);
             let close: ControlArgs = serde_json::from_value(serde_json::json!({
                 "action":"key", "observation_id":"isolated-helper-close",
                 "window_id":target.id, "key_sequence":"alt+f4",

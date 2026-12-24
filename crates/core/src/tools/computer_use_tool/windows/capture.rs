@@ -1,5 +1,6 @@
 //! One bounded capture owner, with a same-window Win32 fallback for WGC failures.
 use super::*;
+use crate::tools::computer_capture_lifecycle::CaptureCleanupPool;
 #[path = "readback.rs"]
 mod readback;
 use std::sync::{mpsc, Arc, Mutex};
@@ -30,27 +31,59 @@ pub(super) struct CaptureFrame {
     pub backend: &'static str,
 }
 
-fn pool(
-) -> Result<&'static super::super::super::computer_capture_lifecycle::CaptureCleanupPool, CoreError>
-{
-    use super::super::super::computer_capture_lifecycle::CaptureCleanupPool;
-    static POOL: OnceLock<Result<CaptureCleanupPool, String>> = OnceLock::new();
-    POOL.get_or_init(|| CaptureCleanupPool::new(2))
+#[derive(Clone, Copy)]
+enum CaptureBackend {
+    GraphicsCapture,
+    PrintWindow,
+}
+
+// The same two worker slots have distinct owners. A hung WGC startup or
+// teardown cannot also consume the worker needed to read the exact HWND via
+// PrintWindow, and a blocked WM_PRINT cannot stall the graphics pipeline.
+fn pool(backend: CaptureBackend) -> Result<&'static CaptureCleanupPool, String> {
+    static WGC: OnceLock<Result<CaptureCleanupPool, String>> = OnceLock::new();
+    static PRINT: OnceLock<Result<CaptureCleanupPool, String>> = OnceLock::new();
+    let owner = match backend {
+        CaptureBackend::GraphicsCapture => &WGC,
+        CaptureBackend::PrintWindow => &PRINT,
+    };
+    owner
+        .get_or_init(|| CaptureCleanupPool::new(1))
         .as_ref()
-        .map_err(|error| invalid(error.clone()))
+        .map_err(Clone::clone)
+}
+
+// A frame can be ready just before its driver thread has joined. Give that
+// thread a short, bounded opportunity to return its slot, within the existing
+// capture budget. Never start an untracked third worker.
+fn capture_slot(pool: &CaptureCleanupPool) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    let mut slot = pool.acquire();
+    for delay in [8, 16, 32, 64, 120] {
+        if slot.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(delay));
+        slot = pool.acquire();
+    }
+    slot
 }
 
 fn run_capture_job(
+    backend: CaptureBackend,
     operation: impl FnOnce(FrameSender) -> Result<(), String> + Send + 'static,
     timeout: Duration,
 ) -> FrameResult {
-    let pool = pool().map_err(|error| error.to_string())?;
-    let permit = pool.acquire()?;
+    let started = Instant::now();
+    let pool = pool(backend)?;
+    let permit = capture_slot(pool)?;
+    if started.elapsed() >= timeout {
+        return Err("Native capture deadline expired during admission".into());
+    }
     let (sender, receiver) = mpsc::sync_channel(1);
     let _completion = pool.dispatch(permit, move || operation(sender))?;
     // This includes the upstream startup handshake, which itself has no deadline.
     receiver
-        .recv_timeout(timeout)
+        .recv_timeout(timeout.saturating_sub(started.elapsed()))
         .map_err(|error| format!("Native capture startup/frame unavailable: {error}"))?
 }
 
@@ -245,8 +278,8 @@ struct ActionSession {
 
 impl ActionSession {
     fn open(window: Window) -> Result<Self, String> {
-        let pool = pool().map_err(|e| e.to_string())?;
-        let permit = pool.acquire()?;
+        let pool = pool(CaptureBackend::GraphicsCapture)?;
+        let permit = capture_slot(pool)?;
         let (requests, incoming) = mpsc::sync_channel(1);
         let (lifetime, ended) = mpsc::channel();
         pool.dispatch(permit, move || {
@@ -265,6 +298,9 @@ impl ActionSession {
         use windows::Win32::System::Performance::{
             QueryPerformanceCounter, QueryPerformanceFrequency,
         };
+        if timeout.is_zero() {
+            return Err("Native capture startup deadline expired".into());
+        }
         let (mut tick, mut frequency) = (0, 0);
         unsafe {
             QueryPerformanceFrequency(&mut frequency)
@@ -285,8 +321,64 @@ impl ActionSession {
 
 struct ActionCapture {
     target: WindowSnapshot,
-    session: Option<ActionSession>,
-    disabled: bool,
+    source: ActionSource,
+}
+
+enum ActionSource {
+    Stream(Option<ActionSession>),
+    Single,
+    PrintWindow(String),
+}
+
+impl ActionCapture {
+    // None requests a normal one-shot WGC read. A failed *initial* frame
+    // goes directly to the same-window fallback. Starting WGC twice could
+    // consume both cleanup slots on two copies of a stalled startup.
+    fn sample(
+        &mut self,
+        expected: &WindowSnapshot,
+        open: impl FnOnce() -> Result<ActionSession, String>,
+    ) -> Option<FrameResult> {
+        if !same_capture_surface(&self.target, expected) {
+            // Release the old driver before a title/geometry transition or
+            // an owned menu needs its own capture.
+            self.source = ActionSource::Single;
+            return None;
+        }
+        match &self.source {
+            ActionSource::Single => None,
+            ActionSource::PrintWindow(reason) => Some(Err(reason.clone())),
+            ActionSource::Stream(Some(session)) => {
+                // Static surfaces can stop producing frames. Re-open a single
+                // capture instead of reusing pixels from before the request.
+                match session.frame(Duration::from_millis(160)) {
+                    Ok(image) => Some(Ok(image)),
+                    Err(_) => {
+                        self.source = ActionSource::Single;
+                        None
+                    }
+                }
+            }
+            ActionSource::Stream(None) => {
+                let started = Instant::now();
+                let first = open().and_then(|session| {
+                    let budget = Duration::from_secs(3).saturating_sub(started.elapsed());
+                    let image = session.frame(budget)?;
+                    Ok((session, image))
+                });
+                Some(match first {
+                    Ok((session, image)) => {
+                        self.source = ActionSource::Stream(Some(session));
+                        Ok(image)
+                    }
+                    Err(reason) => {
+                        self.source = ActionSource::PrintWindow(reason.clone());
+                        Err(reason)
+                    }
+                })
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -302,8 +394,7 @@ impl ActionScope {
             }
             *active = Some(ActionCapture {
                 target: target.clone(),
-                session: None,
-                disabled: false,
+                source: ActionSource::Stream(None),
             });
             true
         }))
@@ -364,48 +455,27 @@ pub(super) fn capture_rgba(
     window: Window,
     expected: &WindowSnapshot,
 ) -> Result<CaptureFrame, CoreError> {
-    ensure_visible(expected)?;
-    let warm = ACTION_CAPTURE.with_borrow_mut(|active| {
-        let scope = active.as_mut()?;
-        if scope.disabled || !same_capture_surface(&scope.target, expected) {
-            return None;
-        }
-        let new_session = scope.session.is_none();
-        let timeout = if new_session {
-            Duration::from_secs(3)
-        } else {
-            Duration::from_millis(160)
-        };
-        if new_session {
-            scope.session = ActionSession::open(window).ok();
-        }
-        let image = scope
-            .session
-            .as_ref()
-            .and_then(|session| session.frame(timeout).ok());
-        if image.is_none() {
-            // Some drivers produce no new frame on a static window. Re-open
-            // the normal one-frame capture for the rest of this action.
-            scope.session.take();
-            scope.disabled = true;
-        }
-        image
-    });
-    if let Some(image) = warm {
-        return Ok(CaptureFrame {
-            image: visible_wgc_frame(image, expected),
-            backend: "windows_graphics_capture",
-        });
-    }
-    capture_with_primary(expected, move |sender| wgc(window, sender))
+    capture_with_primary(
+        expected,
+        || ActionSession::open(window),
+        move |sender| wgc(window, sender),
+    )
 }
 
 fn capture_with_primary(
     expected: &WindowSnapshot,
+    open: impl FnOnce() -> Result<ActionSession, String>,
     primary: impl FnOnce(FrameSender) -> Result<(), String> + Send + 'static,
 ) -> Result<CaptureFrame, CoreError> {
     ensure_visible(expected)?;
-    match run_capture_job(primary, Duration::from_secs(3)) {
+    let warm = ACTION_CAPTURE.with_borrow_mut(|active| active.as_mut()?.sample(expected, open));
+    match warm.unwrap_or_else(|| {
+        run_capture_job(
+            CaptureBackend::GraphicsCapture,
+            primary,
+            Duration::from_secs(3),
+        )
+    }) {
         Ok(image) => Ok(CaptureFrame {
             image: visible_wgc_frame(image, expected),
             backend: "windows_graphics_capture",
@@ -422,6 +492,7 @@ fn capture_with_primary(
             }
             let expected = current.clone();
             let fallback = run_capture_job(
+                CaptureBackend::PrintWindow,
                 move |sender| {
                     let result = print_window(&expected).map_err(|error| error.to_string());
                     let _ = sender.try_send(result);
@@ -584,16 +655,64 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             };
+            let (release, blocked) = mpsc::channel();
+            let startup_started = Instant::now();
+            // A stalled stream still owns one of the two driver slots. The
+            // other one must remain available for the exact-window fallback.
+            let (restart, restarts) = mpsc::channel();
+            let delayed = {
+                let _scope = ActionScope::enter(&target);
+                capture_with_primary(
+                    &target,
+                    move || {
+                        let pool = pool(CaptureBackend::GraphicsCapture)?;
+                        let (requests, incoming) = mpsc::sync_channel(1);
+                        let (lifetime, _ended) = mpsc::channel();
+                        pool.dispatch(capture_slot(pool)?, move || {
+                            let _ = blocked.recv();
+                            drop(incoming);
+                            Ok(())
+                        })?;
+                        Ok(ActionSession {
+                            requests,
+                            _lifetime: lifetime,
+                        })
+                    },
+                    move |sender| {
+                        let _ = restart.send(());
+                        let _ = sender.try_send(Err("Unnecessary second WGC startup".into()));
+                        Ok(())
+                    },
+                )
+            };
+            let startup_wait_ms = startup_started.elapsed().as_millis();
+            // An unrelated read must also be able to use the fallback while
+            // the previous stream is still blocked in the native driver.
+            let concurrent = capture_rgba(Window::from_raw_hwnd(hwnd(target.id).0), &target);
+            let _ = release.send(());
+            let delayed = delayed.map_err(|error| error.to_string())?;
+            let concurrent = concurrent.map_err(|error| error.to_string())?;
+            if restarts.try_recv().is_ok()
+                || !(2_500..=5_500).contains(&startup_wait_ms)
+                || delayed.backend != "print_window"
+                || concurrent.backend != "print_window"
+            {
+                return Err("WGC startup was not bounded with a same-target fallback".into());
+            }
             let baseline = capture_rgba(Window::from_raw_hwnd(hwnd(target.id).0), &target)
                 .map_err(|error| error.to_string())?;
             let started = Instant::now();
-            let fallback = capture_with_primary(&target, |sender| {
-                let _ = sender.send(Err(
-                    "Failed to convert item to GraphicsCaptureItem (injected startup failure)"
-                        .into(),
-                ));
-                Ok(())
-            })
+            let fallback = capture_with_primary(
+                &target,
+                || unreachable!(),
+                |sender| {
+                    let _ = sender.send(Err(
+                        "Failed to convert item to GraphicsCaptureItem (injected startup failure)"
+                            .into(),
+                    ));
+                    Ok(())
+                },
+            )
             .map_err(|error| error.to_string())?;
             if fallback.backend != "print_window"
                 || fallback.image.dimensions() != (target.width, target.height)
@@ -612,21 +731,6 @@ mod tests {
                     screenshot_signatures_match(&primary, &fallback)
                 });
             let fallback_elapsed_ms = started.elapsed().as_millis();
-            let (release, blocked) = mpsc::channel();
-            let startup_started = Instant::now();
-            let delayed = capture_with_primary(&target, move |sender| {
-                let _ = blocked.recv();
-                let _ = sender.try_send(Err(
-                    "Delayed WGC startup finished after caller timeout".into()
-                ));
-                Ok(())
-            });
-            let _ = release.send(());
-            let delayed = delayed.map_err(|error| error.to_string())?;
-            let startup_wait_ms = startup_started.elapsed().as_millis();
-            if startup_wait_ms > 5500 || delayed.backend != "print_window" {
-                return Err("WGC startup was not bounded with a same-target fallback".into());
-            }
             if let Some(root) = std::env::var_os("NEXA_COMPUTER_USE_EVIDENCE_DIR") {
                 let root = std::path::PathBuf::from(root);
                 std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
@@ -673,8 +777,11 @@ mod tests {
                 ) {
                     return Err("The next capture returned evidence from before the repaint".into());
                 }
-                let reused = ACTION_CAPTURE
-                    .with_borrow(|active| active.as_ref().is_some_and(|a| a.session.is_some()));
+                let reused = ACTION_CAPTURE.with_borrow(|active| {
+                    active
+                        .as_ref()
+                        .is_some_and(|a| matches!(&a.source, ActionSource::Stream(Some(_))))
+                });
                 eprintln!(
                     "Post-repaint frame via {}, WGC session reused={reused}, elapsed={}ms",
                     after.backend,

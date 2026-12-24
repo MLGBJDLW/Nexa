@@ -526,11 +526,6 @@ fn frame_signature<P: image::Pixel<Subpixel = u8> + 'static>(
     sampled_rgb(image, SCREENSHOT_SIGNATURE_EDGE, SCREENSHOT_SIGNATURE_EDGE)
 }
 
-#[cfg(all(test, target_os = "windows", feature = "desktop-control"))]
-fn screenshot_guard(png: &[u8]) -> Option<ScreenshotGuard> {
-    Some(frame_guard(&image::load_from_memory(png).ok()?.to_rgb8()))
-}
-
 #[cfg(any(all(windows, feature = "desktop-control"), test))]
 fn frame_guard<P: image::Pixel<Subpixel = u8> + 'static>(
     image: &image::ImageBuffer<P, Vec<u8>>,

@@ -4686,10 +4686,10 @@ $form.Add_Shown({
     }
 
     impl HostWindowFixture {
-        fn new() -> Self {
+        fn new(background: u32) -> Self {
             use windows::core::{w, PCWSTR};
-            use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
-            use windows::Win32::Graphics::Gdi::{GetSysColorBrush, COLOR_WINDOW};
+            use windows::Win32::Foundation::{COLORREF, HINSTANCE, LPARAM, LRESULT, WPARAM};
+            use windows::Win32::Graphics::Gdi::CreateSolidBrush;
             use windows::Win32::System::LibraryLoader::GetModuleHandleW;
             use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -4739,7 +4739,9 @@ $form.Add_Shown({
                     lpfnWndProc: Some(window_proc),
                     lpszClassName: PCWSTR(class.as_ptr()),
                     hInstance: instance,
-                    hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
+                    // System frame and background colors can both vary with
+                    // the user's theme. The class owns this fixed brush.
+                    hbrBackground: unsafe { CreateSolidBrush(COLORREF(background)) },
                     ..Default::default()
                 };
                 assert_ne!(unsafe { RegisterClassW(&registration) }, 0);
@@ -4809,6 +4811,75 @@ $form.Add_Shown({
                     panic!("host fixture message loop did not stop within two seconds");
                 }
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "reads two isolated Windows fixtures concurrently without sending input"]
+    fn windows_concurrent_window_observations_and_live_sharing_keep_their_own_pixels() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use windows::Win32::Graphics::Dwm::DwmFlush;
+        let fixtures = [
+            HostWindowFixture::new(0x000000),
+            HostWindowFixture::new(0xffffff),
+        ];
+        unsafe { DwmFlush() }.unwrap();
+        let windows = list_windows().unwrap();
+        let [dark, light] = fixtures.each_ref().map(|fixture| {
+            windows
+                .iter()
+                .find(|target| target.id == fixture.id && target.pid == std::process::id())
+                .unwrap()
+        });
+        let check_center = |pixels: &[u8], expected: &WindowSnapshot| {
+            let image = image::load_from_memory(pixels).unwrap().to_luma8();
+            let value = image.get_pixel(image.width() / 2, image.height() / 2).0[0];
+            assert!(
+                if expected.id == dark.id {
+                    value < 32
+                } else {
+                    value > 223
+                },
+                "wrong surface for {}: center={value}",
+                expected.id
+            );
+        };
+        // Start ordinary observations together, then alternate live JPEG
+        // shares with scoped, accessibility-enriched tool reads.
+        for round in 0..8 {
+            let (first, second) = if round % 2 == 0 {
+                (dark, light)
+            } else {
+                (light, dark)
+            };
+            let barrier = std::sync::Barrier::new(2);
+            let options = CaptureOptions {
+                include_elements: round >= 2,
+                max_elements: 20,
+                ..CaptureOptions::pixels_only()
+            };
+            let (primary, other) = thread::scope(|scope| {
+                let peer = scope.spawn(|| {
+                    let source = STANDARD.encode(serde_json::to_vec(second).unwrap());
+                    barrier.wait();
+                    if round < 2 {
+                        return capture_window(second, CaptureOptions::pixels_only())
+                            .unwrap()
+                            .png;
+                    }
+                    let jpeg = capture_user_share_window(&source).unwrap();
+                    STANDARD.decode(jpeg).unwrap()
+                });
+                barrier.wait();
+                (
+                    capture_window(first, options).unwrap(),
+                    peer.join().unwrap(),
+                )
+            });
+            assert_eq!(primary.snapshot.id, first.id);
+            assert!(primary.snapshot.observation_only);
+            check_center(&primary.png, first);
+            check_center(&other, second);
         }
     }
 
@@ -4928,7 +4999,7 @@ $window.ShowDialog() | Out-Null
             FindWindowExW, SendMessageW, ShowWindow, SW_HIDE, SW_SHOWNA, WM_APP,
         };
 
-        let fixture = HostWindowFixture::new();
+        let fixture = HostWindowFixture::new(0xffffff);
         let target = list_windows()
             .unwrap()
             .into_iter()
