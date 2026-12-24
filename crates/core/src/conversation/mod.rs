@@ -2557,18 +2557,21 @@ impl Database {
                 CoreError::NotFound(format!("Retry user message {retry_from_user_message_id}"))
             })?;
 
+        // Start with the indexed message range. Joining every historical run
+        // to its prompt made a last-answer retry scan the whole chat.
+        const SUFFIX: &str = "t.conversation_id = ?1 AND t.user_message_id IN (
+            SELECT id FROM messages WHERE conversation_id = ?1 AND role = 'user' AND sort_order >= ?2
+        )";
         // Stop fences the producer and commits both paused projections together.
         // Resume claims that same run by re-queuing it. Under this immediate
-        // transaction exactly one can win: Retry removes the old checkpoints
+        // transaction only one can win. Retry removes the old checkpoints
         // with the run, or observes the queued executor and leaves it intact.
         let active_suffix: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1
-             FROM agent_task_runs r
-             JOIN conversation_turns t ON t.id = r.turn_id
-             JOIN messages m ON m.id = t.user_message_id
-             WHERE r.conversation_id = ?1
-               AND m.sort_order >= ?2
-               AND (r.status NOT IN ('completed', 'failed', 'timed_out', 'cancelled', 'paused')
+            &format!("SELECT EXISTS(SELECT 1
+             FROM conversation_turns t
+             LEFT JOIN agent_task_runs r ON r.turn_id = t.id
+             WHERE {SUFFIX} AND (
+                  r.status NOT IN ('completed', 'failed', 'timed_out', 'cancelled', 'paused', 'success', 'cached')
                OR (r.status = 'paused' AND (t.status <> 'paused' OR EXISTS (
                    SELECT 1 FROM workflow_automation_runs WHERE task_run_id = r.id
                )))
@@ -2577,8 +2580,8 @@ impl Database {
                      AND s.status IN ('queued', 'running', 'cancelling')
                ) OR EXISTS (
                    SELECT 1 FROM turn_file_change_events e
-                   WHERE e.conversation_id=r.conversation_id AND e.turn_id=r.turn_id AND e.pending=1
-               )))",
+                   WHERE e.conversation_id=t.conversation_id AND e.turn_id=t.id AND e.pending=1
+               )))"),
             rusqlite::params![&message.conversation_id, anchor_sort_order],
             |row| row.get(0),
         )?;
@@ -2588,24 +2591,9 @@ impl Database {
             ));
         }
 
+        // The turn owns the task, its ledger, and checkpoints by cascade.
         tx.execute(
-            "DELETE FROM agent_task_runs
-             WHERE turn_id IN (
-                 SELECT t.id
-                 FROM conversation_turns t
-                 JOIN messages m ON m.id = t.user_message_id
-                 WHERE t.conversation_id = ?1 AND m.sort_order >= ?2
-             )",
-            rusqlite::params![&message.conversation_id, anchor_sort_order],
-        )?;
-        tx.execute(
-            "DELETE FROM conversation_turns
-             WHERE id IN (
-                 SELECT t.id
-                 FROM conversation_turns t
-                 JOIN messages m ON m.id = t.user_message_id
-                 WHERE t.conversation_id = ?1 AND m.sort_order >= ?2
-             )",
+            &format!("DELETE FROM conversation_turns AS t WHERE {SUFFIX}"),
             rusqlite::params![&message.conversation_id, anchor_sort_order],
         )?;
         tx.execute(

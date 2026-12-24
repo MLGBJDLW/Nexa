@@ -864,7 +864,7 @@ mod tests {
 }
 
 impl Database {
-    /// Only desktop startup clears owners lost with the preceding process.
+    /// Only host startup clears owners lost with the preceding process.
     pub fn recover_pending_file_changes(&self) -> Result<usize, CoreError> {
         Ok(self.conn().execute(
             "UPDATE turn_file_change_events SET pending=0,partial=1 WHERE pending=1",

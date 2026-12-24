@@ -436,6 +436,16 @@ fn build_startup_recovery_plan(database: &Database) -> Result<StartupRecoveryPla
     let mut connection = database.conn();
     crate::interaction::expire_due_requests(&mut connection)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // A process exit can bypass a worker's drop guard. No such executor
+    // survives startup. Keep its evidence and stop advertising it as live
+    // work that would otherwise block Retry and workspace rewind forever.
+    transaction.execute(
+        "UPDATE agent_subtask_runs SET status='cancelled', phase='done',
+             error_message=COALESCE(error_message, 'Worker interrupted by app restart. Verify prior actions before continuing.'),
+             finished_at=COALESCE(finished_at, datetime('now')), updated_at=datetime('now')
+         WHERE status IN ('queued','running','cancelling')",
+        [],
+    )?;
     let candidates = {
         let mut statement = transaction.prepare(
             "SELECT task.conversation_id, task.turn_id, task.id, task.status, turn.status
@@ -2085,6 +2095,12 @@ mod tests {
     async fn desktop_restart_creates_one_resumable_checkpoint_without_replaying_work() {
         let database = Database::open_memory().unwrap();
         let (_conversation, turn, run) = create_started_run(&database);
+        let child = database
+            .create_agent_subtask_run(&run, "worker", "review", None, None)
+            .unwrap();
+        database
+            .mark_agent_subtask_run_started(&child.id, "running")
+            .unwrap();
         let executor = DatabaseExecutor::new(database.clone(), 8).unwrap();
         let outboxes = AgentRunEventOutboxes::new(executor, Arc::new(CaptureDelivery::default()));
         let recovered = outboxes
@@ -2094,6 +2110,10 @@ mod tests {
         assert_eq!(recovered.restored_suspensions, 1);
         assert_eq!(recovered.cancelled_runs, 0);
         assert_eq!(database.get_agent_task_run(&run).unwrap().status, "paused");
+        assert_eq!(
+            database.get_agent_subtask_run(&child.id).unwrap().status,
+            "cancelled"
+        );
         let checkpoint = database.build_task_resume_prompt(&run).unwrap();
         assert!(checkpoint.prompt.contains("app_restart_interrupted"));
         assert!(checkpoint.prompt.contains("Never redispatch"));

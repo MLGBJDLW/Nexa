@@ -173,6 +173,7 @@ impl LocalRuntime {
         let workspace_dir = directory.join(crate::workspace_files::DIRECTORY);
         std::fs::create_dir_all(&workspace_dir).map_err(err)?;
         let db = Database::new(directory.join("nexa-mobile.db")).map_err(err)?;
+        db.recover_pending_file_changes().map_err(err)?;
         db.initialize_phone_chat_projects().map_err(err)?;
         let db_executor = DatabaseExecutor::new(db.clone(), 64).map_err(err)?;
         let legacy_workspace = workspace_dir.clone();
