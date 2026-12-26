@@ -309,10 +309,11 @@ impl AgentExecutor {
                 .map_or(self.config.reasoning_enabled, |controls| {
                     controls.reasoning_enabled
                 }),
-            reasoning_effort: forced_progress_controls.as_ref().map_or_else(
-                || configured_reasoning_effort,
-                |controls| controls.reasoning_effort.clone(),
-            ),
+            reasoning_effort: forced_progress_controls
+                .as_ref()
+                .map_or(configured_reasoning_effort, |controls| {
+                    controls.reasoning_effort.clone()
+                }),
             provider_type: self.config.provider_type,
             service_tier: self.config.service_tier,
             routing_session_id: conversation_id

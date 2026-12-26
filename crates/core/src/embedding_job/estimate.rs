@@ -95,8 +95,11 @@ impl EmbeddingEstimator {
                 self.rate
                     .map(|rate| (self.remaining_chars as f64 / rate).ceil() as u64)
             },
-            chunks_per_second: (self.active_seconds > 0.0)
-                .then(|| self.chunks as f64 / self.active_seconds),
+            chunks_per_second: if self.active_seconds > 0.0 {
+                Some(self.chunks as f64 / self.active_seconds)
+            } else {
+                None
+            },
             basis: if self.measured {
                 "measured"
             } else if self.rate.is_some() {

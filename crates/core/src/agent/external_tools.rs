@@ -2335,7 +2335,6 @@ impl ExternalToolSession {
         action_reconciliation.observe_tool_results(batch.as_slice(), &outcome.summaries);
         if outcome.summaries.iter().any(|summary| {
             execution_calls
-                .as_slice()
                 .iter()
                 .find(|call| call.id == summary.call_id)
                 .is_some_and(|call| {
@@ -2356,7 +2355,6 @@ impl ExternalToolSession {
         }
         if outcome.summaries.iter().any(|summary| {
             execution_calls
-                .as_slice()
                 .iter()
                 .find(|call| call.id == summary.call_id)
                 .is_some_and(|call| {
@@ -2378,7 +2376,7 @@ impl ExternalToolSession {
         }
         if let Some(workflow) = desktop_resume_workflow.as_mut() {
             let had_browser_targets = !workflow.checkpoint.browser_observation_targets.is_empty();
-            for call in execution_calls.as_slice().iter().filter(|call| {
+            for call in execution_calls.iter().filter(|call| {
                 matches!(
                     call.name.as_str(),
                     "computer_observe" | "computer_control" | "browser_session"
