@@ -1,0 +1,77 @@
+.fast-reply-surface, .fast-reply-surface body, .fast-reply-surface #root {
+  background: transparent !important;
+  overflow: hidden;
+  pointer-events: none;
+}
+.fast-reply-measure {
+  padding: 9px;
+  width: max-content;
+  max-width: 380px;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+.fast-reply-inline { position: fixed; z-index: 2000; max-width: min(380px, 96vw); }
+.fast-reply-line {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  max-width: 100%;
+  direction: ltr;
+  pointer-events: none;
+  --reply-surface: var(--theme-opaque-surface-1, var(--color-surface-1));
+  --reply-tint: color-mix(in srgb, var(--color-accent) 6%, var(--reply-surface));
+}
+.fast-reply-line[data-reverse=true] { flex-direction: row-reverse; }
+.fast-reply-line i {
+  flex: 0 0 10px;
+  height: 10px;
+  border-radius: 3px;
+  transform: translateX(50%) rotate(45deg);
+  background: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--reply-surface);
+  z-index: 1;
+}
+.fast-reply-line[data-reverse=true] i { transform: translateX(-50%) rotate(45deg); }
+.fast-reply-line span {
+  min-width: 0;
+  max-width: 346px;
+  padding: 9px 14px;
+  border-radius: clamp(8px, var(--radius-md), 14px);
+  box-sizing: border-box;
+  background: var(--reply-tint);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.45;
+  font-weight: 450;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  box-shadow: inset 0 0 0 1px var(--overlay-border), var(--shadow-md);
+  display: -webkit-box;
+  -webkit-line-clamp: 12;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.fast-reply-line span::after {
+  /* Reserve the final line breaks so typing never resizes the native window. */
+  content: attr(data-remainder);
+  visibility: hidden;
+}
+.fast-reply-line b { font: inherit; }
+.fast-reply-line span:not([data-remainder=""]) b:last-child::after {
+  content: "";
+  position: absolute;
+  width: 2px;
+  height: 1em;
+  margin: .23em 0 0 .15em;
+  background: var(--color-accent);
+  border-radius: 2px;
+}
+@media (prefers-reduced-motion:no-preference){
+  .fast-reply-line b { animation: nexa-reveal var(--motion-duration-fast) ease-out both; }
+  .fast-reply-line i { animation: fast-dot-in var(--motion-duration-normal) ease-out; }
+  .fast-reply-line span { animation: fast-caption-in var(--motion-duration-normal) ease-out; }
+  @keyframes fast-dot-in {from{opacity:0}to{opacity:1}}
+  @keyframes fast-caption-in {from{opacity:.2;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+  @keyframes nexa-reveal {from{opacity:0;filter:blur(2px)}to{opacity:1;filter:blur(0)}}
+}

@@ -177,61 +177,15 @@ test('a removed saved connection leads back to voice settings and the same chat 
     (window as any).__voiceLookup = new Promise<void>(resolve => { (window as any).__releaseLookup = resolve; });
   });
   await page.goto('/chat/voice-chat');
-  const panel = page.getByTestId('computer-use-panel');
-  await page.getByTestId('open-computer-use-panel').click();
-  await panel.getByRole('button', {name:'More options'}).click();
-  await expect(panel.getByRole('button', {name:'Loading...'})).toBeDisabled();
   await page.evaluate(() => (window as any).__releaseLookup());
-  await expect(panel.getByRole('button', {name:'Duplex voice models'})).toBeEnabled();
-  await panel.getByRole('button', {name:'Duplex voice models'}).click();
-
+  await page.getByTestId('composer-voice-action').click();
   await expect(page).toHaveURL(/duplex=setup/);
   const setup = page.getByTestId('duplex-model-setup');
   await selectControl(setup.getByLabel('Voice provider'), 'openAiRealtime');
   await setup.getByRole('button', {name:'Save',exact:true}).click();
   await expect(page).toHaveURL(/\/chat\/voice-chat$/);
-  await expect(panel.getByRole('textbox')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Start voice chat', exact:true})).toBeVisible();
   expect((await state(page)).starts).toBe(0);
-  await page.evaluate(() => {
-    const w = window as any;
-    w.__live.snapshot.textInput = true;
-    w.__typedLive = {sent:[],fail:false};
-  });
-  await panel.getByRole('button',{name:'More options'}).click();
-  await panel.getByRole('button',{name:'Start voice chat'}).click();
-  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
-  const entry = (id:string,role:string,text:string,complete=true) => page.evaluate(event => {
-    const w = window as any;
-    const list = w.__live.snapshot.entries;
-    const prior = list.find((item:any) => item.id === event.id);
-    if (prior) Object.assign(prior, event); else list.push(event);
-    w.__emitLive({type:'entry',entry:event});
-  },{id,role,text,complete,atMs:400});
-  const answer = panel.getByTestId('computer-use-reply');
-  const field = panel.getByRole('textbox');
-  await entry('a','assistant','Previous reply');
-  await expect(answer).toHaveText('Previous reply');
-  await field.fill('Keep this draft');
-  await entry('b','user','正在纠正',false);
-  await expect(answer).toHaveCount(0);
-  await expect(field).toHaveAttribute('placeholder','正在纠正');
-  await entry('a','assistant','Delayed old reply');
-  await expect(field).toHaveValue('Keep this draft');
-  await entry('c','assistant','Current reply');
-  await expect(answer).toHaveText('Current reply');
-  await field.press('Enter');
-  await expect(field).toHaveValue('');
-  await entry('c','assistant','Delayed caption after typing');
-  await expect(answer).toHaveCount(0);
-  await entry('d','assistant','New answer');
-  await expect(answer).toHaveText('New answer');
-  await panel.locator('.cu-minimize').click();
-  await expect(panel).not.toContainText('New answer');
-  await panel.locator('.cu-summary').click();
-  await expect(answer).toHaveText('New answer');
-  await panel.getByRole('button',{name:'End voice chat'}).click();
-  await expect.poll(async () => (await state(page)).stopped).toBe(1);
-  await expect(answer).toHaveCount(0);
 });
 
 test('desktop voice conversation plays PCM and truncates only the heard part on interruption', async ({page}) => {

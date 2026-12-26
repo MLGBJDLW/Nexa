@@ -2,13 +2,12 @@ import { Camera, ChevronRight, Globe2, Radio, Settings2 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useTranslation } from '../../i18n';
-import { runAppCommand, useAppCommands } from '../../lib/appCommands';
-import type { AppConfig } from '../../types/conversation';
+import { useAppCommands } from '../../lib/appCommands';
 import { ComputerUseGlyph } from '../ComputerUseGlyph';
 import { NexaPopover, NexaPopoverContent, NexaPopoverTrigger } from '../ui/overlay/Popover';
 
-export function ComputerUseMenu({ mode, conversationId, onBrowser, inCall }: {
-  mode: AppConfig['computerUseMode']; conversationId?: string | null; onBrowser?: () => void; inCall: boolean;
+export function ComputerUseMenu({ conversationId, onBrowser, inCall }: {
+  conversationId?: string | null; onBrowser?: () => void; inCall: boolean;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -16,11 +15,9 @@ export function ComputerUseMenu({ mode, conversationId, onBrowser, inCall }: {
   const handoff = useRef(false);
   const commands = useAppCommands();
   const screen = commands.find(item => item.id === 'chat.screen' && item.enabled);
-  const fast = mode === 'fast';
   const title = t('settings.computerUse');
-  const modeName = t(fast ? 'settings.computerUseFast' : 'settings.computerUseStandard');
+  const modeName = t('settings.computerUseStandard');
   const actions = [
-    { icon: ComputerUseGlyph, label: t('settings.computerUseOpen'), run: () => runAppCommand('chat.computerUse') },
     { icon: Camera, label: t('settings.computerUseCapture'), run: screen?.run },
     { icon: Radio, label: t('live.title'), run: inCall ? undefined : () => window.dispatchEvent(new Event('nexa:open-live-observation')) },
     { icon: Globe2, label: t('browser.title'), run: onBrowser },
@@ -29,8 +26,8 @@ export function ComputerUseMenu({ mode, conversationId, onBrowser, inCall }: {
   return <NexaPopover open={open} onOpenChange={setOpen}>
     <NexaPopoverTrigger asChild>
       <button type="button" title={`${title} · ${modeName}`} aria-label={title} data-testid="computer-use-toggle"
-        className={`relative grid size-9 shrink-0 place-items-center rounded-md border transition-colors hover:bg-surface-3 ${fast ? 'border-accent/40 bg-accent/10 text-accent' : 'border-border/50 bg-surface-2/70 text-text-tertiary hover:text-text-primary'}`}>
-        <ComputerUseGlyph fast={fast}/>
+        className={`relative grid size-9 shrink-0 place-items-center rounded-md border transition-colors hover:bg-surface-3 border-border/50 bg-surface-2/70 text-text-tertiary hover:text-text-primary`}>
+        <ComputerUseGlyph/>
       </button>
     </NexaPopoverTrigger>
     <NexaPopoverContent side="bottom" align="end" aria-label={title} inert={!open} aria-hidden={!open}
@@ -43,7 +40,7 @@ export function ComputerUseMenu({ mode, conversationId, onBrowser, inCall }: {
       className="w-[min(19rem,calc(100vw-1.5rem))] rounded-xl border border-border bg-surface-1 p-1.5 text-text-primary shadow-xl">
       <div className="border-b border-border px-2.5 pb-2 pt-1.5">
         <div className="flex items-center justify-between gap-3 text-sm font-semibold">{title}<span className="text-xs font-medium text-accent">{modeName}</span></div>
-        <p className="mt-1 text-xs leading-5 text-text-secondary">{t(fast ? 'settings.computerUseCost' : 'settings.computerUseStandardHint')}</p>
+        <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseStandardHint')}</p>
       </div>
       {actions.map(({ icon: Icon, label, run }) => <button key={label} type="button" disabled={!run}
         onClick={() => { handoff.current = true; setOpen(false); run?.(); }}

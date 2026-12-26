@@ -15,6 +15,8 @@ pub(super) struct ObservedControls {
     page_url: Option<String>,
     observation: String,
     field: &'static str,
+    pub(super) units: super::fast_window_action::PointUnits,
+    image_control: Option<String>,
     references: BTreeMap<String, Value>,
 }
 
@@ -341,7 +343,22 @@ impl ObservedControls {
         let page_url = (field == "target_ref" && source["url"] == view["url"])
             .then(|| identity(&source["url"]).map(str::to_owned))
             .flatten();
-        if !references.is_empty() {
+        // A pixel-only native observation has no UIA names. Give the frame
+        // its own one-step alias, subject to the exact same receipt and
+        // message-revision checks as an element. Never infer a target.
+        let mut image_control = nonce
+            .filter(|_| {
+                field == "element_id"
+                    && !text_only
+                    && view["semanticStatus"] == "disabled"
+                    && view["imageSize"]["width"].as_u64().is_some_and(|n| n > 0)
+                    && view["imageSize"]["height"].as_u64().is_some_and(|n| n > 0)
+            })
+            .map(|nonce| format!("W{}", &nonce[..8]));
+        if let Some(alias) = &image_control {
+            view["imageControl"] = Value::String(alias.clone());
+        }
+        if !references.is_empty() || image_control.is_some() {
             let end = start + json.byte_offset();
             let projected = if text_only && field == "target_ref" && named {
                 text_browser_view(view)?
@@ -355,6 +372,7 @@ impl ObservedControls {
             } else {
                 // Keep the original complete controls over aliases on large pages.
                 references.clear();
+                image_control = None;
             }
         }
         Some(Self {
@@ -364,12 +382,14 @@ impl ObservedControls {
             page_url,
             observation: observation.to_owned(),
             field,
+            units: Default::default(),
+            image_control,
             references,
         })
     }
 
     pub(super) fn present_in(&self, messages: &[Message]) -> bool {
-        !self.references.is_empty()
+        (self.image_control.is_some() || !self.references.is_empty())
             && messages
                 .iter()
                 .rev()
@@ -385,6 +405,16 @@ impl ObservedControls {
             return None;
         }
         let original = tool.clone();
+        if let Some(token) = &self.image_control {
+            let (description, parameters) =
+                super::fast_window_action::declaration(token, &tool.parameters, self.units)?;
+            tool.description = description;
+            tool.parameters = parameters;
+            return Some(ControlOffer {
+                bindings: self,
+                original,
+            });
+        }
         tool.description = r#"Use a visible control from the latest observation. Match the entire name. Example: {"action":"click","control":"<control>"}. Even for links or page changes, click the requested control. Never guess a URL. For other operations use the full target form. Verify results."#.into();
         let actions = tool.parameters["properties"]["action"]["enum"].as_array_mut();
         if let Some(actions) = actions {
@@ -418,8 +448,22 @@ impl ObservedControls {
         {
             return None;
         }
+        if let Some(token) = &self.image_control {
+            let args = super::fast_window_action::bind(
+                &call.arguments,
+                token,
+                &self.target,
+                &self.observation,
+                self.units,
+            )?;
+            return (args.len() <= crate::tools::MAX_TOOL_CALL_ARGUMENT_BYTES).then(|| {
+                BoundChoice {
+                    id: call.id.clone(),
+                    args,
+                }
+            });
+        }
         let choice: Choice = serde_json::from_str(&call.arguments).ok()?;
-        let reference = self.references.get(&choice.control)?;
         if let Some(target) = choice.target {
             let repeated = serde_json::to_value(target).ok()?;
             if !repeated
@@ -463,7 +507,7 @@ impl ObservedControls {
         }
         let mut args =
             json!({"action":choice.action,"target":self.target,"observation_id":self.observation});
-        args[self.field] = reference.clone();
+        args[self.field] = self.references.get(&choice.control)?.clone();
         if let Some(text) = choice.text {
             args["text"] = Value::String(text);
         }
@@ -632,6 +676,8 @@ mod tests {
             field: "target_ref",
             page_url: None,
             observation: "obs".into(),
+            units: Default::default(),
+            image_control: None,
             references: BTreeMap::from([("B1".into(), json!("e_1"))]),
         };
         let parameters = json!({"type":"object","required":["action","target"],"properties":{"action":{},"target":{},"target_ref":{},"observation_id":{}}});
@@ -653,6 +699,60 @@ mod tests {
         assert!(offer.is_none());
         assert_eq!(defs[0].parameters, parameters);
         assert_eq!(request.tools.unwrap()[0].parameters, parameters);
+    }
+
+    #[test]
+    fn fast_computer_use_image_alias_is_numeric_single_and_observation_scoped() {
+        let mut content =
+            json!({"observationId":"fresh","window":{"id":47},"singleUseForControl":true,
+            "imageSize":{"width":960,"height":540},"semanticStatus":"disabled","elements":[]})
+            .to_string();
+        let receipt = json!({"data":{"screenContentPersistence":"removed","windowId":47,"observationId":"fresh"}});
+        let bindings =
+            ObservedControls::inspect("computer_observe", &mut content, &receipt, true, false)
+                .unwrap();
+        let alias = serde_json::from_str::<Value>(&content).unwrap()["imageControl"].clone();
+        let click = json!({"action":"click","control":alias,"x":773,"y":411});
+        let choice = bindings.resolve(&[call(click.clone())]).unwrap();
+        let args: Value = serde_json::from_str(&choice.args).unwrap();
+        assert_eq!(args["target"], json!({"kind":"window","window_id":47}));
+        assert_eq!(args["observation_id"], "fresh");
+        assert_eq!(args["coordinate_space"], "captured_image_pixels");
+        assert_eq!(args["x"], 773);
+        assert_eq!(args["y"], 411);
+        assert!(bindings
+            .resolve(&[call(click.clone()), call(click.clone())])
+            .is_none());
+        for valid in [
+            json!({"action":"drag","control":alias,"x":45,"y":75,"to_x":80,"to_y":100}),
+            json!({"action":"scroll","control":alias,"x":45,"y":75,"scroll_y":3}),
+            json!({"action":"type","control":alias,"text":"draft"}),
+            json!({"action":"press","control":alias,"key_sequence":"ctrl+a"}),
+            json!({"action":"observe","control":alias,"include_elements":true}),
+        ] {
+            let bound = bindings.resolve(&[call(valid)]).unwrap();
+            let expanded: Value = serde_json::from_str(&bound.args).unwrap();
+            assert_eq!(expanded["observation_id"], "fresh");
+            assert_eq!(expanded["target"]["window_id"], 47);
+        }
+        assert!(bindings
+            .resolve(&[call(
+                json!({"action":"scroll","control":alias,"x":12,"y":15,"scroll_y":150})
+            )])
+            .is_none());
+        for (field, value) in [
+            ("control", json!("old")),
+            ("x", json!(-1)),
+            ("y", json!("411")),
+            ("action", json!("type")),
+            ("observation_id", json!("stale")),
+            ("target", json!({"kind":"window","window_id":48})),
+            ("point", json!("773,411")),
+        ] {
+            let mut invalid = click.clone();
+            invalid[field] = value;
+            assert!(bindings.resolve(&[call(invalid)]).is_none(), "{field}");
+        }
     }
 
     #[test]

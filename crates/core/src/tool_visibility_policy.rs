@@ -1462,7 +1462,7 @@ fn query_requests_desktop_guidance(query: &str) -> bool {
         )
 }
 
-fn query_requests_desktop_interaction(query: &str) -> bool {
+pub(crate) fn query_requests_desktop_interaction(query: &str) -> bool {
     query_requests_desktop_terminal_closure(query)
         || query_requests_desktop_guidance(query)
         || contains_any(query, DESKTOP_INTERACTION_TERMS)

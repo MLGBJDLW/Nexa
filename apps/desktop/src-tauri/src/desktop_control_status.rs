@@ -15,7 +15,12 @@ use tauri::{
 
 const WINDOW_LABEL: &str = "desktop-control-status";
 const EVENT_NAME: &str = "desktop-control:status";
+#[cfg(windows)]
+pub(crate) mod cursor;
+#[cfg(windows)]
+mod overlay;
 pub mod panel;
+pub mod reply;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -293,6 +298,7 @@ pub struct DesktopControlStatusState {
     creating: AtomicBool,
     visibility_epoch: AtomicU64,
     panel: panel::PanelState,
+    replies: reply::Replies,
 }
 
 fn top_center(
@@ -410,7 +416,10 @@ pub fn on_page_load(webview: &Webview, payload: &PageLoadPayload<'_>) {
         return;
     };
     match webview.label() {
-        "main" if state.panel.forget_main_view() => publish_status(webview.app_handle()),
+        "main" if state.panel.forget_main_view() => {
+            reply::clear(webview.app_handle());
+            publish_status(webview.app_handle());
+        }
         WINDOW_LABEL => state.panel.forget_renderer(),
         _ => {}
     }
@@ -435,9 +444,14 @@ pub fn on_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
             state.panel.request_close();
         }
         ("main", WindowEvent::Destroyed) => {
+            #[cfg(windows)]
+            cursor::sync(false);
             state.panel.forget_main_view();
+            reply::clear(app);
         }
         (WINDOW_LABEL, WindowEvent::Destroyed) => {
+            #[cfg(windows)]
+            cursor::sync(false);
             #[cfg(target_os = "windows")]
             nexa_core::tools::computer_use_tool::register_desktop_status_window(0);
             state.panel.unavailable(app);
@@ -460,6 +474,8 @@ fn build_status_window(app: &AppHandle) -> bool {
     .title("Nexa Computer Use")
     .inner_size(350.0, 76.0)
     .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
     .decorations(false)
     .shadow(false)
     .transparent(true)
@@ -543,12 +559,20 @@ fn publish_status(app: &AppHandle) {
         let panel = state.panel.snapshot();
         #[cfg(target_os = "windows")]
         {
+            cursor::sync(
+                !activities.is_empty() || panel.as_ref().is_some_and(|view| !view.collapsed),
+            );
             let ui = handle.clone();
             nexa_core::tools::computer_use_tool::set_desktop_control_targets(
                 &activities
                     .iter()
                     .map(|activity| activity.window_id.unwrap_or_default())
                     .collect::<Vec<_>>(),
+                // The Fast bar persists between short actions. Keep the
+                // Stop control and pointer without flashing monitor edges.
+                activities
+                    .iter()
+                    .any(|a| !a.conversation_id.starts_with("fast-control-")),
                 move |task| {
                     let _ = ui.run_on_main_thread(task);
                 },
@@ -583,8 +607,14 @@ fn publish_status(app: &AppHandle) {
         };
         let _ = window.emit_to(EventTarget::webview(WINDOW_LABEL), EVENT_NAME, &activities);
         state.panel.send(panel.clone());
-        state.panel.sync_focusability(&window, panel.as_ref());
         let visible = window.is_visible().unwrap_or(false);
+        #[cfg(windows)]
+        if !visible {
+            // The window is created on a worker. Install the subclass here
+            // on its owning UI thread, before the first show.
+            overlay::attach(&window);
+        }
+        state.panel.sync_focusability(&window, panel.as_ref());
         let epoch = state.visibility_epoch.fetch_add(1, Ordering::Relaxed) + 1;
         if activities.is_empty() && panel.is_none() {
             if visible {
@@ -699,7 +729,7 @@ pub async fn stop_desktop_control_cmd(
             approval.task_run_id == run_id
                 && matches!(
                     approval.request.tool_name.as_str(),
-                    "computer_control" | "computer_observe"
+                    "computer_control" | "computer_observe" | "nexa_desktop"
                 )
         })
         .map(|(id, _)| id.clone())

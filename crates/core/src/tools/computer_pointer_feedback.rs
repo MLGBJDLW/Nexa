@@ -2,6 +2,7 @@
 
 use super::computer_use_tool::HighlightStyle;
 mod guide_note;
+mod arrow;
 use crate::agent_pointer::accent;
 pub(super) use crate::agent_pointer::reduced_motion;
 use std::cell::RefCell;
@@ -223,14 +224,14 @@ thread_local! { static FRAMES: RefCell<FrameState> = RefCell::new(FrameState::de
 /// Called on the desktop main thread from the same projection as the Stop
 /// surface. Four thin, click-through native surfaces leave the desktop center
 /// untouched, without another full-screen WebView or a polling animation.
-pub(super) fn set_control_targets(targets: &[u64], dispatch: UiDispatch) {
+pub(super) fn set_control_targets(targets: &[u64], show_edges: bool, dispatch: UiDispatch) {
     *CONTROL_UI.lock().unwrap_or_else(|e| e.into_inner()) =
         (!targets.is_empty()).then_some(dispatch);
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
     let mut signature = Vec::new();
-    for target in targets {
+    for target in targets.iter().filter(|_| show_edges) {
         let handle = HWND(*target as usize as *mut _);
         let mut monitor = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -375,33 +376,13 @@ pub(super) fn test_stop_overlay(point: ScreenPoint) -> impl Drop {
 }
 
 fn pointer_pixels(semantic: bool, scale: f64) -> Option<(i32, i32, ScreenPoint, Vec<u8>)> {
-    let width = ((if semantic { 24.0 } else { 36.0 }) * scale).round() as u32;
-    let height = ((if semantic { 28.0 } else { 36.0 }) * scale).round() as u32;
+    let width = ((if semantic { 21.0 } else { 36.0 }) * scale).round() as u32;
+    let height = ((if semantic { 24.0 } else { 36.0 }) * scale).round() as u32;
     let [red, green, blue] = accent();
     let (hotspot, mut pixels) = if semantic {
-        static SHAPE: OnceLock<Option<image::RgbaImage>> = OnceLock::new();
-        let shape = SHAPE
-            .get_or_init(|| {
-                image::load_from_memory(include_bytes!("../../assets/agent-pointer.png"))
-                    .ok()
-                    .map(|im| im.to_rgba8())
-            })
-            .as_ref()?;
-        let mut themed = shape.clone();
-        for pixel in themed.pixels_mut() {
-            if pixel.0 == [0x42, 0xa9, 0x95, 255] {
-                pixel.0 = [red, green, blue, 255];
-            }
-        }
-        let scaled = image::imageops::resize(
-            &themed,
-            width,
-            height,
-            image::imageops::FilterType::Triangle,
-        );
         (
             ((3.0 * scale).round() as i32, (2.0 * scale).round() as i32),
-            scaled.into_raw(),
+            arrow::render(width, height, [red,green,blue]),
         )
     } else {
         // The physical cursor owns the hotspot. Only its perimeter is marked.
@@ -642,12 +623,12 @@ impl PointerMarker {
                 == self.target
     }
 
-    fn draw(&self) -> Option<FrameSurface> {
+    fn draw(&self, draw_arrow: bool) -> Option<FrameSurface> {
         use windows::Win32::Graphics::Gdi::{
             GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         };
         let scale = self.scale;
-        let (width, height, hotspot, base) = pointer_pixels(self.semantic, scale)?;
+        let (width, height, hotspot, base) = pointer_pixels(draw_arrow, scale)?;
         let (x, y) = self.point;
         if self.glyph == PointerGlyph::Idle {
             return FrameSurface::create_surface(
@@ -713,29 +694,81 @@ impl PointerMarker {
     }
 }
 
+/// Render the same themed artwork for the desktop-wide cursor owner.
+pub(super) fn cursor_artwork(scale: f64) -> Option<(i32,i32,ScreenPoint,Vec<u8>)> {
+    let scale = scale.clamp(1.,4.);
+    let (w,h,tip,rgba) = pointer_pixels(true,scale)?;
+    // Windows owns a square cursor slot. Pad it instead of letting the OS
+    // enlarge the artwork and distort the distance between tip and hotspot.
+    let side=(32.*scale).round() as i32;
+    let mut slot=vec![0; (side*side*4) as usize];
+    for (source,row) in rgba.chunks_exact(w as usize*4).zip(slot.chunks_exact_mut(side as usize*4).take(h as usize)){
+        row[..source.len()].copy_from_slice(source);
+    }
+    Some((side,side,tip,slot))
+}
+
+fn system_cursor() -> Option<(bool, ScreenPoint)> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorInfo, CURSORINFO, CURSOR_SHOWING};
+    let mut info = CURSORINFO {
+        cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetCursorInfo(&mut info) }.ok()?;
+    Some((
+        info.flags.0 & CURSOR_SHOWING.0 != 0,
+        (info.ptScreenPos.x, info.ptScreenPos.y),
+    ))
+}
+
+fn draw_agent_arrow(
+    semantic: bool,
+    target: ScreenPoint,
+    scale: f64,
+    cursor: Option<(bool, ScreenPoint)>,
+) -> bool {
+    match cursor {
+        // Keep one arrow. If another app owns a visible OS cursor at the
+        // hotspot, fall back to the existing perimeter and gesture badge.
+        Some((true, point)) => {
+            semantic
+                && (f64::from(target.0) - f64::from(point.0))
+                    .hypot(f64::from(target.1) - f64::from(point.1))
+                    > 32.0 * scale
+        }
+        Some((false, _)) => true,
+        None => false,
+    }
+}
+
 struct ActivePointer {
     marker: PointerMarker,
+    input_epoch: super::computer_input::InputEpoch,
+    arrow: bool,
     surface: FrameSurface,
     started: std::time::Instant,
     timer: usize,
 }
 
 impl ActivePointer {
-    fn show(marker: PointerMarker) -> Option<Self> {
-        if !marker.visible() {
+    fn show(marker: PointerMarker, input_epoch: super::computer_input::InputEpoch) -> Option<Self> {
+        if !marker.visible() || input_epoch != super::computer_input::physical_epoch() {
             return None;
         }
-        let surface = marker.draw()?;
-        // A low-rate visibility check only while a marker exists. Nothing is
-        // painted on idle ticks and no worker or renderer is kept alive.
-        let interval = if matches!(marker.glyph, PointerGlyph::Drag { held: true }) {
-            32
+        let dragging = matches!(marker.glyph, PointerGlyph::Drag { held: true });
+        let arrow = !dragging
+            && draw_agent_arrow(marker.semantic, marker.point, marker.scale, system_cursor());
+        let surface = marker.draw(arrow)?;
+        let interval = if dragging {
+            16
         } else {
-            250
+            50
         };
         let timer = unsafe { SetTimer(None, 0, interval, Some(check_pointer)) };
         (timer != 0).then(|| Self {
             marker,
+            input_epoch,
+            arrow,
             surface,
             started: std::time::Instant::now(),
             timer,
@@ -744,6 +777,9 @@ impl ActivePointer {
 
     fn refresh(&mut self) -> bool {
         use windows::Win32::UI::WindowsAndMessaging::{SWP_NOSIZE, SWP_NOZORDER};
+        if self.input_epoch != super::computer_input::physical_epoch() {
+            return false;
+        }
         let mut point = POINT::default();
         if !self.marker.semantic && unsafe { GetCursorPos(&mut point) }.is_err() {
             return false;
@@ -770,18 +806,39 @@ impl ActivePointer {
             }
             return false;
         }
+        if !self.marker.semantic && (self.marker.point.0.abs_diff(point.x) > 2
+            || self.marker.point.1.abs_diff(point.y) > 2) {
+            // The next injected motion has already left this gesture.
+            return false;
+        }
         if !self.marker.visible() {
             return false;
+        }
+        let cursor = system_cursor();
+        let arrow = draw_agent_arrow(
+            self.marker.semantic,
+            self.marker.point,
+            self.marker.scale,
+            cursor,
+        );
+        if self.arrow != arrow {
+            let Some(surface) = self.marker.draw(arrow) else {
+                return false;
+            };
+            self.surface = surface;
+            self.arrow = arrow;
         }
         if self.started.elapsed() < std::time::Duration::from_millis(900) {
             return true;
         }
-        if !self.marker.semantic && self.marker.point != (point.x, point.y) {
+        if !self.marker.semantic {
+            // Only the transient gesture badge expires. The native pointer
+            // is owned by the control session and keeps following Windows.
             return false;
         }
         if self.marker.glyph != PointerGlyph::Idle {
             self.marker.glyph = PointerGlyph::Idle;
-            let Some(surface) = self.marker.draw() else {
+            let Some(surface) = self.marker.draw(self.arrow) else {
                 return false;
             };
             self.surface = surface;
@@ -896,6 +953,7 @@ impl StatusGuard {
             stopped: self.stopped.clone(),
             glyph,
         };
+        let input_epoch = super::computer_input::physical_epoch();
         let dispatch = CONTROL_UI.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(dispatch) = dispatch {
             // Layered windows must be created and destroyed on their owning
@@ -911,14 +969,22 @@ impl StatusGuard {
                     if frames.targets.contains(&marker.target)
                         && !marker.stopped.load(Ordering::Acquire)
                     {
-                        frames.pointer = ActivePointer::show(marker);
+                        // Release the previous visibility count before testing
+                        // whether this new gesture can own the cursor.
+                        frames.pointer = None;
+                        frames.pointer = ActivePointer::show(marker, input_epoch);
                     }
                 });
             }));
         } else {
             // Standalone callers without a desktop UI loop only own the
             // marker for the lifetime of their worker.
-            self.marker = marker.draw();
+            self.marker = marker.draw(draw_agent_arrow(
+                semantic,
+                point,
+                self.scale,
+                system_cursor(),
+            ));
         }
     }
 }
@@ -1174,6 +1240,16 @@ mod tests {
     }
 
     #[test]
+    fn agent_pointer_avoids_a_second_arrow_at_the_system_hotspot() {
+        let at = (103, -42);
+        assert!(!draw_agent_arrow(true, at, 1.5, Some((true, (116, -32)))));
+        assert!(!draw_agent_arrow(false, at, 1.0, Some((true, at))));
+        assert!(draw_agent_arrow(false, at, 1.0, Some((false, at))));
+        assert!(draw_agent_arrow(true, at, 1.0, Some((true, (300, 250)))));
+        assert!(!draw_agent_arrow(true, at, 1.0, None));
+    }
+
+    #[test]
     #[ignore = "requires interactive Windows; draws only click-through screen edges, sends no input"]
     fn native_screen_frame_is_visible_click_through_and_released_with_control() {
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -1203,7 +1279,7 @@ mod tests {
         let dispatch: UiDispatch = Arc::new(move |task| {
             post.send(task).unwrap();
         });
-        set_control_targets(&[target], dispatch.clone());
+        set_control_targets(&[target], true, dispatch.clone());
         let handles = FRAMES.with(|frames| {
             frames
                 .borrow()
@@ -1238,7 +1314,7 @@ mod tests {
         assert!(unsafe { IsWindowVisible(pointer) }.as_bool());
         assert_eq!(unsafe { GetForegroundWindow() }, foreground);
         assert_eq!(unsafe { WindowFromPoint(point) }, hit);
-        set_control_targets(&[], dispatch);
+        set_control_targets(&[], true, dispatch);
         assert!(!unsafe { IsWindow(Some(pointer)) }.as_bool());
         assert!(handles
             .iter()

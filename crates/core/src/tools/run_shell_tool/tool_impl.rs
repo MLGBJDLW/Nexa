@@ -174,6 +174,32 @@ impl ManagedLoopbackPermitIssuer {
 }
 
 const AUTO_SERVICE_SETTLE_MS: u64 = 1_500;
+
+fn is_build_or_test(program: &str, args: &[String]) -> bool {
+    let name = Path::new(program)
+        .file_stem()
+        .and_then(|p| p.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "pytest" | "make" | "ninja" | "gradle" | "gradlew" | "mvn" | "msbuild"
+    ) || args.iter().take(5).any(|arg| {
+        matches!(
+            arg.as_str(),
+            "test"
+                | "build"
+                | "check"
+                | "compile"
+                | "pytest"
+                | "--test"
+                | "--build"
+                | "clippy"
+                | "typecheck"
+                | "lint"
+        )
+    })
+}
 const MAX_SERVICE_LOG_BYTES: usize = 32 * 1024;
 const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const SERVICE_LOG_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -936,6 +962,7 @@ struct ManagedServiceRequest<'a> {
     cwd: &'a Path,
     ready_url_candidate: Option<ReadyUrlCandidate>,
     persistent_invocation: bool,
+    settle_ms: u64,
     auto_promoted: bool,
     activity_runtime: ActivityRuntime,
     conversation_id: Option<&'a str>,
@@ -959,6 +986,7 @@ async fn start_managed_service(request: ManagedServiceRequest<'_>) -> ToolResult
             ready_url_candidate: request.ready_url_candidate,
             persistent_invocation: request.persistent_invocation,
             auto_promoted: request.auto_promoted,
+            settle_ms: request.settle_ms,
             activity_runtime: request.activity_runtime,
             workspace_activity: request.workspace_activity,
         })
@@ -995,6 +1023,7 @@ async fn start_managed_service_owned(request: ManagedServiceRequest<'_>) -> Tool
         cwd,
         mut ready_url_candidate,
         persistent_invocation,
+        settle_ms,
         auto_promoted,
         activity_runtime,
         conversation_id,
@@ -1228,7 +1257,7 @@ async fn start_managed_service_owned(request: ManagedServiceRequest<'_>) -> Tool
             }
         }
 
-        if started_at.elapsed() >= Duration::from_millis(AUTO_SERVICE_SETTLE_MS) {
+        if started_at.elapsed() >= Duration::from_millis(settle_ms) {
             managed_services().lock().await.insert(
                 service_id.clone(),
                 ManagedService {
@@ -1260,9 +1289,9 @@ async fn start_managed_service_owned(request: ManagedServiceRequest<'_>) -> Tool
             };
             let wait_ms = if persistent_service { 2500 } else { 30000 };
             let guidance = if persistent_service {
-                "Observe startup with activity_observe using the returned cursor, waitFor=output and waitUpToMs=2500. It refreshes service readiness; use the verified readyUrl for browser work as soon as ready. Do not wait for the service to exit."
+                "Continue with run_shell and activityId using the returned cursor, waitFor=output and waitUpToMs=2500. It refreshes service readiness; use the verified readyUrl for browser work as soon as ready. Do not wait for the service to exit."
             } else {
-                "Keep this build/test attached using activity_observe with the returned cursor, waitFor=completion and waitUpToMs=30000. Progress continues while waiting; read its final exit status before reporting success."
+                "Keep this build/test attached using run_shell and activityId with the returned cursor, waitFor=completion and waitUpToMs=30000. Progress continues while waiting; read its final exit status before reporting success."
             };
             return ToolResult {
                 call_id: call_id.to_string(),
@@ -1282,7 +1311,7 @@ async fn start_managed_service_owned(request: ManagedServiceRequest<'_>) -> Tool
                     "readyUrl": null,
                     "program": program,
                     "autoPromoted": auto_promoted,
-                    "nextAction": {"tool":"activity_observe", "arguments": {
+                    "nextAction": {"tool":"run_shell", "arguments": {
                         "activityId":activity_id, "afterSeq":activity_runtime.get(&activity_id).map(|record| record.last_event_seq).unwrap_or(0),
                         "waitFor":wait_for, "waitUpToMs":wait_ms
                     }},
@@ -1999,6 +2028,7 @@ mod review_regression_tests {
             ready_url_candidate: Some(ReadyUrlCandidate::explicit(url.clone())),
             persistent_invocation: false,
             auto_promoted: false,
+            settle_ms: AUTO_SERVICE_SETTLE_MS,
             activity_runtime: runtime.clone(),
             conversation_id: Some("delayed-owner"),
             workspace_activity: None,
@@ -2114,7 +2144,7 @@ mod review_regression_tests {
             });
             let result = runtime.block_on(start_managed_service(ManagedServiceRequest {
                 call_id: &worker_id, program: executable.to_str().unwrap(), args: &args,
-                cwd: executable.parent().unwrap(), ready_url_candidate: None, persistent_invocation: false, auto_promoted: true,
+                cwd: executable.parent().unwrap(), ready_url_candidate: None, persistent_invocation: false, auto_promoted: true, settle_ms:AUTO_SERVICE_SETTLE_MS,
                 activity_runtime: ActivityRuntime::new(), conversation_id: process_conversation_id(&context),
                 workspace_activity: None,
             }));
@@ -2177,6 +2207,7 @@ mod review_regression_tests {
             ready_url_candidate: None,
             persistent_invocation: false,
             auto_promoted: true,
+            settle_ms: AUTO_SERVICE_SETTLE_MS,
             activity_runtime: ActivityRuntime::new(),
             conversation_id: Some("collision-owner"),
             workspace_activity: None,
@@ -2375,6 +2406,43 @@ impl Tool for RunShellTool {
         &self,
         context: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
+        if let Ok(mut args) = serde_json::from_str::<serde_json::Value>(context.arguments) {
+            if args.get("activityId").is_some() {
+                if let Some(message) = super::super::run_shell_contract::argument_issue(&args) {
+                    return Ok(tool_contract_error_result(
+                        context.call_id,
+                        "invalid_run_shell_arguments",
+                        message,
+                        run_shell_expected_format(),
+                    ));
+                }
+                let fields = args.as_object_mut().expect("validated observation");
+                fields.remove("wait_for_previous");
+                fields.remove("waitForPrevious");
+                fields
+                    .entry("waitFor")
+                    .or_insert(serde_json::json!("completion"));
+                let timeout = if fields["waitFor"] == "output" {
+                    2500
+                } else {
+                    30000
+                };
+                fields
+                    .entry("waitUpToMs")
+                    .or_insert(serde_json::json!(timeout));
+                let arguments = args.to_string();
+                let owner = process_conversation_id(&context).map(str::to_owned);
+                return super::super::activity_tool::observe(
+                    crate::tools::ToolExecutionContext {
+                        arguments: &arguments,
+                        conversation_id: owner.as_deref(),
+                        ..context
+                    },
+                    true,
+                )
+                .await;
+            }
+        }
         let file_change_scope = crate::turn_file_changes::FileChangeScope::from_context(&context);
         let process_owner = process_conversation_id(&context).map(str::to_owned);
         let native_cancel = context.cancel_token.cloned().unwrap_or_default();
@@ -2596,6 +2664,7 @@ impl Tool for RunShellTool {
         }
 
         let auto_promoted = isolation_sandbox.is_none()
+            && parsed.mode.as_deref() != Some("sync")
             && !parsed.background
             && parsed.stdin.is_none()
             && !is_native_filesystem_program(&canonical_program);
@@ -2627,6 +2696,17 @@ impl Tool for RunShellTool {
                 cwd: &cwd_path,
                 ready_url_candidate,
                 persistent_invocation,
+                settle_ms: match parsed.mode.as_deref() {
+                    Some("async") => 0,
+                    _ if auto_promoted
+                        && !persistent_invocation
+                        && parsed.ready_url.is_none()
+                        && is_build_or_test(&canonical_program, &normalized_args) =>
+                    {
+                        20_000
+                    }
+                    _ => AUTO_SERVICE_SETTLE_MS,
+                },
                 auto_promoted,
                 activity_runtime: activity_runtime.cloned().unwrap_or_default(),
                 conversation_id,

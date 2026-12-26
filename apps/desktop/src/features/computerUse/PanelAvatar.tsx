@@ -1,6 +1,6 @@
 import { listen } from '@tauri-apps/api/event';
 import { useEffect, useState } from 'react';
-import { ComputerUseGlyph } from '../../components/ComputerUseGlyph';
+import { Logo } from '../../components/Logo';
 import { getCompanionSettings, type CompanionState } from '../../lib/api';
 import { useReducedMotionPreference } from '../../lib/uiMotion';
 import type { CompanionSettings } from '../../types/conversation';
@@ -10,7 +10,7 @@ import { decodeImageSource } from '../companion/runtime';
 
 /** Reuse the chosen pack, without opening another desktop window, tracking
  * the pointer or sending the chat transcript to the pet. */
-export function PanelAvatar({pet, state, fast}: {pet?: boolean; state: CompanionState; fast: boolean}) {
+export function PanelAvatar({pet, state}: {pet?: boolean; state: CompanionState}) {
   const [settings,setSettings] = useState(DEFAULT_COMPANION_SETTINGS);
   const [runtime,setRuntime] = useState<DecodedCompanionRuntime | null>(null);
   const [visible,setVisible] = useState(!document.hidden);
@@ -67,7 +67,7 @@ export function PanelAvatar({pet, state, fast}: {pet?: boolean; state: Companion
   }, [catalog,enabled,settings.enabled,settings.selectedPetId,settings.codexImportPath]);
 
   if (!enabled || !runtime) return <span className="cu-orbit" aria-hidden>
-    <ComputerUseGlyph size={21} fast={fast}/>
+    <Logo size={29} decorative/>
   </span>;
   return <CompanionSprite className="cu-pet" runtime={runtime} settings={settings}
     reducedMotion={reduced || settings.reducedMotion} state={state}

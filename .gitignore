@@ -38,6 +38,9 @@ build/
 !vendor/rust/ort-sys/build/
 !vendor/rust/ort-sys/build/**
 .artifacts/
+/.codex_tmp/
+# The product website is maintained in a separate repository.
+/apps/site/
 **/bin/
 **/obj/
 /.nexa/

@@ -118,7 +118,9 @@ pub mod context_history_tool;
 pub mod conversation_goal_tool;
 pub mod create_file_tool;
 pub mod date_search_tool;
-mod desktop_app_catalog;
+pub(crate) mod desktop_app_catalog;
+#[cfg(all(windows,feature="desktop-control"))]
+pub(crate) mod nexa_desktop;
 pub mod desktop_automation_tool;
 pub mod diff_stats;
 pub mod document_info_tool;
@@ -870,6 +872,12 @@ pub trait Tool: Send + Sync {
     /// Machine-readable name used in LLM tool-call requests.
     fn name(&self) -> &str;
 
+    /// The host may hold the exact published frame during an approval prompt.
+    #[cfg(all(windows, feature = "desktop-control"))]
+    fn desktop_camera(&self, _scope: &str) -> Option<Arc<computer_use_tool::fast_live::Desktop>> {
+        None
+    }
+
     /// Host-owned identity, distinct from the model-facing function alias.
     fn canonical_identity(&self) -> Option<crate::mcp::McpToolIdentity> {
         None
@@ -1066,6 +1074,8 @@ impl StagingReferences {
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
     computer_use_mode: crate::app_settings::ComputerUseMode,
+    // Per-executor preference. Only set after the route's image policy is resolved.
+    prefer_window_pixels: bool,
     tools: Vec<Arc<dyn Tool>>,
     by_name: HashMap<String, usize>,
     connector_ids: HashSet<crate::mcp::CanonicalToolId>,
@@ -1080,6 +1090,11 @@ pub struct ToolRegistry {
 }
 
 fn stable_tool_definitions(mut definitions: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
+    // Keep the old observation backend callable for existing sessions and
+    // read-only hosts. A shell-enabled model sees one process interface.
+    if definitions.iter().any(|t| t.name=="run_shell" && t.parameters["properties"].get("activityId").is_some()) {
+        definitions.retain(|t| t.name!="activity_observe");
+    }
     definitions.sort_by(|a, b| a.name.cmp(&b.name));
     definitions
 }
@@ -1095,6 +1110,11 @@ pub fn canonical_tool_name(name: &str) -> &str {
 const RESIDENT_DISCOVERY_TOOL_NAMES: &[&str] = &["tool_search"];
 
 impl ToolRegistry {
+    pub fn with_window_pixel_preference(mut self, enabled: bool) -> Self {
+        self.prefer_window_pixels = enabled;
+        self
+    }
+
     pub fn with_computer_use_mode(mut self, mode: crate::app_settings::ComputerUseMode) -> Self {
         self.computer_use_mode = mode;
         self
@@ -1258,7 +1278,7 @@ impl ToolRegistry {
     /// Check whether a tool name is already registered.
     pub fn contains(&self, name: &str) -> bool {
         if name == unified_control::TOOL_NAME {
-            return unified_control::BACKEND_NAMES
+            return self.by_name.contains_key("nexa_desktop") || unified_control::BACKEND_NAMES
                 .iter()
                 .any(|name| self.by_name.contains_key(*name));
         }
@@ -1288,6 +1308,7 @@ impl ToolRegistry {
     fn empty_projection(&self) -> ToolRegistry {
         ToolRegistry {
             computer_use_mode: self.computer_use_mode,
+            prefer_window_pixels: self.prefer_window_pixels,
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
@@ -2484,6 +2505,12 @@ fn normalize_tool_arguments(
         ));
     }
     normalize_tool_argument_value(&mut value, schema);
+    if tool_name == "nexa_desktop"
+        || (tool_name == unified_control::TOOL_NAME && schema["properties"].get("target").is_none())
+    {
+        unified_control::normalize_desktop_launch(&mut value)
+            .map_err(|message| ("invalid_desktop_launch", message.to_owned()))?;
+    }
     if tool_name == unified_control::TOOL_NAME && value.get("control").is_some() {
         return Err(("unbound_control", unified_control::UNBOUND_CONTROL.into()));
     }

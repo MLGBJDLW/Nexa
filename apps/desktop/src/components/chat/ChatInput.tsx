@@ -2,7 +2,6 @@ import { DuplexCallButton, DuplexMicrophone } from '../../features/live/ChatDupl
 import { useImageEditor } from './ImageEditContext';
 import { DraftImage } from './DraftImage';
 import { VisionTurnSelector, useVisionDecision } from './VisionTurnSelector';
-import type { PanelLaunch, PanelSubmit } from '../../features/computerUse/panel';
 import { blobFromBase64, DraftAttachment, encodeDraftAttachments } from '../../lib/draftAttachments';
 import { useState, useRef, useCallback, useEffect, useMemo, useImperativeHandle, type Ref, type ReactNode } from "react";
 import {
@@ -71,17 +70,20 @@ import { ChatWorkspaceDock } from '../../features/fleet/ChatWorkspaceDock';
 import { ChatWorktreePanel } from './ChatWorktreePanel';
 import { CodeReviewPanel } from './CodeReviewPanel';
 import type { FollowupSuggestion } from '../../lib/followupSuggestions';
+import { ArchitectureMenu } from './ArchitectureMenu';
+import { readMoaRoles, type MoaRoleModels } from '../../lib/agentChatRequest';
 import { TaskHome } from '../../features/chat/TaskHome';
 
 const LLM_CONTEXT_CONTENT_ARTIFACT_KEY = "llmContextContent";
 
-export interface ChatInputSendOptions extends Partial<PanelLaunch> {
+export interface ChatInputSendOptions {
   skillIds?: string[];
   userArtifacts?: ArtifactPayload | null;
   executionMode?: AgentExecutionMode;
   powerMode?: AgentPowerMode;
   collaborationMode?: AgentCollaborationMode;
   moaPreset?: MoaPresetId;
+  moaRoles?: MoaRoleModels;
   orchestrationProfile?: OrchestrationProfile;
   customOrchestration?: CustomOrchestrationOptions | null;
   visionTurnOverride?: import('../../types/conversation').VisionTurnOverride | null;
@@ -100,7 +102,7 @@ interface ChatInputProps {
   panelDictating?: boolean;
   onDictationChange?: (active: boolean) => void;
   promotedDraft?: boolean;
-  voiceSendRef?: Ref<PanelSubmit>;
+  voiceSendRef?: Ref<(prompt:string)=>Promise<boolean>>;
   onSend: (
     message: string,
     attachments?: ImageAttachment[],
@@ -117,7 +119,8 @@ interface ChatInputProps {
   agentId?: string;
   draftModel?: string;
   inputHistory?: string[];
-  sessionControls?: ReactNode;
+  sessionControls?: ReactNode | ((architecture:ReactNode) => ReactNode);
+  modelConnections?: import('../../types/conversation').AgentConfig[];
   onRestoreCheckpoint?: () => void;
   onBranchCheckpoint?: (conversation: Conversation) => void;
   prefillText?: string;
@@ -198,6 +201,7 @@ function acknowledgeNexusMode() {
 interface StoredOrchestrationPolicy {
   collaborationMode: AgentCollaborationMode;
   moaPreset: MoaPresetId;
+  moaRoles?: MoaRoleModels;
   orchestrationProfile: OrchestrationProfile;
   customOrchestration: CustomOrchestrationOptions;
 }
@@ -229,6 +233,7 @@ function readStoredOrchestrationPolicy(key: string): StoredOrchestrationPolicy {
     return {
       collaborationMode,
       moaPreset,
+      moaRoles:readMoaRoles(parsed?.moaRoles),
       orchestrationProfile,
       customOrchestration: { ...DEFAULT_CUSTOM_ORCHESTRATION, ...parsed?.customOrchestration },
     };
@@ -437,6 +442,7 @@ export function ChatInput({
   draftModel,
   inputHistory = [],
   sessionControls,
+  modelConnections = [],
   onRestoreCheckpoint,
   onBranchCheckpoint,
   prefillText,
@@ -482,6 +488,8 @@ export function ChatInput({
   const [reviewOpen, setReviewOpen] = useState(false);
   const closeReview = () => { setReviewOpen(false); onCloseDocumentHistory?.(); };
   useEffect(() => { setMcpContentOpen(false); }, [draftKey]);
+  const [architectureOpen, setArchitectureOpen] = useState(false);
+  const [moaRoles, setMoaRoles] = useState<MoaRoleModels | undefined>(() => readStoredOrchestrationPolicy(draftKey).moaRoles);
   const [moaPickerOpen, setMoaPickerOpen] = useState(false);
   const [qualityPickerOpen, setQualityPickerOpen] = useState(false);
   const appCommands = useAppCommands();
@@ -610,15 +618,17 @@ export function ChatInput({
     const policy: StoredOrchestrationPolicy = {
       collaborationMode: next.collaborationMode ?? collaborationMode,
       moaPreset: next.moaPreset ?? moaPreset,
+      moaRoles: next.moaRoles ?? moaRoles,
       orchestrationProfile: next.orchestrationProfile ?? orchestrationProfile,
       customOrchestration: next.customOrchestration ?? customOrchestration,
     };
     setCollaborationModeState(policy.collaborationMode);
     setMoaPresetState(policy.moaPreset);
+    setMoaRoles(policy.moaRoles);
     setOrchestrationProfileState(policy.orchestrationProfile);
     setCustomOrchestrationState(policy.customOrchestration);
     persistOrchestrationPolicy(draftKey, policy);
-  }, [collaborationMode, customOrchestration, draftKey, moaPreset, orchestrationProfile]);
+  }, [collaborationMode, customOrchestration, draftKey, moaPreset, moaRoles, orchestrationProfile]);
 
   const activateNexusMode = useCallback(() => {
     setPowerMode("nexus");
@@ -662,6 +672,7 @@ export function ChatInput({
       storedPolicy = {
         collaborationMode,
         moaPreset,
+        moaRoles,
         orchestrationProfile,
         customOrchestration,
       };
@@ -669,6 +680,8 @@ export function ChatInput({
     }
     setCollaborationModeState(storedPolicy.collaborationMode);
     setMoaPresetState(storedPolicy.moaPreset);
+    setMoaRoles(storedPolicy.moaRoles);
+    setArchitectureOpen(false);
     setOrchestrationProfileState(storedPolicy.orchestrationProfile);
     setCustomOrchestrationState(storedPolicy.customOrchestration);
     previousPowerModeKeyRef.current = draftKey;
@@ -1147,28 +1160,17 @@ export function ChatInput({
       powerMode: nativeAgent ? 'standard' : powerMode,
       collaborationMode: agentRuntime === 'api' ? collaborationMode : 'direct',
       moaPreset,
+      moaRoles: agentRuntime==='api' && collaborationMode==='mixtureOfAgents' && moaPreset==='custom' ? moaRoles : undefined,
       orchestrationProfile: nativeAgent ? 'balanced' : orchestrationProfile,
       customOrchestration: !nativeAgent && orchestrationProfile === "custom" ? customOrchestration : null,
       visionTurnOverride,
     };
-  }, [effectivePlanModeEnabled, activeGoalContext, agentRuntime, nativeAgent, reviewDisclosure, skipPersonalMemory, powerMode, collaborationMode, moaPreset, orchestrationProfile, customOrchestration, visionTurnOverride]);
-  useImperativeHandle(voiceSendRef, () => async (prompt, panelInstructions, shot, launch) => {
-    if (launch?.signal.aborted || (agentRuntime === 'acp' && planModeEnabled)) return false;
+  }, [effectivePlanModeEnabled, activeGoalContext, agentRuntime, nativeAgent, reviewDisclosure, skipPersonalMemory, powerMode, collaborationMode, moaPreset, moaRoles, orchestrationProfile, customOrchestration, visionTurnOverride]);
+  useImperativeHandle(voiceSendRef, () => async (prompt: string) => {
+    if (agentRuntime === 'acp' && planModeEnabled) return false;
     if (inputLocked || sendInFlightRef.current || (isCompacting && !isForkWaiting)) return false;
-    if (shot && (isStreaming || shot.agentId !== agentId)) return false;
-    if (shot && askAboutVision && !shot.vision) throw new Error(t('chat.visionTurnRequired'));
-    const options = optionsForSend(prompt, null);
-    options.visionTurnOverride = shot?.vision ?? null;
-    if (panelInstructions?.trim()) {
-      const base = !Array.isArray(options.userArtifacts) ? options.userArtifacts : null;
-      // Keep explicit preferences separate from the transient model context.
-      // The host rebuilds that context on Retry, including after a restart.
-      options.userArtifacts = { ...base, computerUseInstructions: panelInstructions.trim() };
-    }
-    // Preserve the main draft's disclosure and memory choices. A panel turn
-    // may inherit them but never consumes them on the user's behalf.
-    return onSend(prompt, shot ? [shot.image] : undefined, {...options, ...launch});
-  }, [onSend, optionsForSend, inputLocked, isCompacting, isForkWaiting, isStreaming, agentId, askAboutVision, t, agentRuntime, planModeEnabled]);
+    return onSend(prompt, undefined, {...optionsForSend(prompt, null), visionTurnOverride:null});
+  }, [onSend, optionsForSend, inputLocked, isCompacting, isForkWaiting, agentRuntime, planModeEnabled]);
 
   const handleSend = useCallback(async (suggestion?: string) => {
     if (suggestion && (value.length > 0 || attachments.length > 0 || isStreaming)) return;
@@ -1753,7 +1755,17 @@ export function ChatInput({
       </button>
     </div>
   ) : null;
-  const moaModeEnabled = collaborationMode === "mixtureOfAgents";
+  const moaModeEnabled = agentRuntime==='api' && collaborationMode === "mixtureOfAgents";
+  const architecture = modelConnections.length ? <ArchitectureMenu key={draftKey}
+    open={architectureOpen} onOpenChange={setArchitectureOpen}
+    connections={modelConnections} mainId={agentId} mainModel={draftModel}
+    supported={agentRuntime==='api'} disabled={inputLocked || isStreaming}
+    active={moaModeEnabled} preset={moaPreset} roles={moaRoles}
+    onApply={roles=>persistRuntimePolicy(roles
+      ? {collaborationMode:'mixtureOfAgents',moaPreset:'custom',moaRoles:roles}
+      : {collaborationMode:'direct'})}
+    onAdvanced={()=>onWorkspacePane('orchestration')}
+  /> : null;
   const moaModeBanner = moaModeEnabled ? (
     <div
       data-testid="chat-moa-mode-banner"
@@ -2261,7 +2273,7 @@ export function ChatInput({
         </div>
         <div data-testid="chat-input-toolbar" className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-t border-border/35 px-2.5 py-2">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-            {sessionControls}
+            {typeof sessionControls === 'function' ? sessionControls(architecture) : sessionControls}
             {attachmentControl}
             <button type="button" data-testid="chat-more-options" aria-expanded={moreOptionsOpen} aria-controls="chat-advanced-options" aria-label={t("chat.moreOptions")} title={t("chat.moreOptions")} onClick={() => setMoreOptionsOpen(!moreOptionsOpen)} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-surface-2"><Ellipsis className="h-4 w-4" /></button>
           </div>
@@ -2460,6 +2472,8 @@ export function ChatInput({
                 onChange={(event) => {
                   if (event.target.value === "direct") {
                     persistRuntimePolicy({ collaborationMode: "direct" });
+                  } else if (event.target.value === "custom" && modelConnections.length) {
+                    setArchitectureOpen(true);
                   } else {
                     persistRuntimePolicy({
                       collaborationMode: "mixtureOfAgents",

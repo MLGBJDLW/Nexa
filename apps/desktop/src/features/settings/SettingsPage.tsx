@@ -1508,7 +1508,7 @@ export function SettingsPage() {
   useEffect(() => api.onAgentConfigsChanged(loadAgentConfigs), [loadAgentConfigs]);
 
   useEffect(() => {
-    if (activeTab === 'providers' || activeTab === 'models_embedding') {
+    if (activeTab === 'providers' || activeTab === 'models_embedding' || activeTab === 'computer_use') {
       loadAgentConfigs();
     }
   }, [activeTab, loadAgentConfigs]);
@@ -1656,13 +1656,14 @@ export function SettingsPage() {
       <SettingsSurfaceContext.Provider value={surfaceTarget}>
       <Suspense fallback={<div role="status" className="p-4 text-sm text-text-tertiary">{t('common.loading')}</div>}>
       {activeTab === 'computer_use' && (appConfig ?
-        <ComputerUseSettingsTab config={appConfig} busy={appConfigLoading || appConfigReading || appConfigReadFailed}
+        <ComputerUseSettingsTab connections={agentConfigs} config={appConfig} busy={appConfigLoading || appConfigReading || appConfigReadFailed}
           onSave={async computerUseMode => {
             setAppConfigLoading(true);
             try {
               await api.saveComputerUseMode(computerUseMode);
               setAppConfig(current => current && { ...current, computerUseMode });
               window.dispatchEvent(new Event('nexa:computer-use-changed'));
+              void api.updateTrayMenu(locale).catch(() => {});
             } catch {
               toast.error(t('common.error'));
             } finally {

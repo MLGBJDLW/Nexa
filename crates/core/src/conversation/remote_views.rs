@@ -72,7 +72,7 @@ pub(crate) fn require_conversation_scope(
     remote: bool,
 ) -> Result<(), CoreError> {
     let visible: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND (NOT ?2 OR parent_conversation_id IS NULL))",
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND (NOT ?2 OR (parent_conversation_id IS NULL AND id NOT GLOB 'fast-control-*')))",
         params![id, remote], |row| row.get(0),
     )?;
     if !visible {
@@ -207,7 +207,7 @@ impl Database {
                 (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id=r.id
                     AND s.status IN ('queued','running','cancelling'))
              FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id
-             WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+             WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*'
              AND (c.id=?1 OR (?2 AND c.project_id=(SELECT project_id FROM conversations WHERE id=?1)))
              AND r.status IN ('running','queued','cancelling','waiting_approval','awaiting_user_input','paused')
              ORDER BY r.updated_at DESC,r.id DESC"
@@ -234,7 +234,7 @@ impl Database {
             SELECT c.id,c.title,c.model,c.updated_at,c.provider,c.agent_config_id,c.model_selection_json,c.project_id,
                    (p.conversation_id IS NOT NULL) AS pinned
             FROM conversations c LEFT JOIN conversation_pins p ON p.conversation_id=c.id
-            WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+            WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*'
               AND (?1 IS NULL OR ((p.conversation_id IS NOT NULL),c.updated_at,c.id)<(SELECT * FROM before))
             ORDER BY pinned DESC,c.updated_at DESC,c.id DESC LIMIT 51"
         )?;
@@ -259,7 +259,7 @@ impl Database {
             "SELECT r.id, r.conversation_id, substr(COALESCE(NULLIF(r.title,''), NULLIF(c.title,''), r.model),1,180),
                     r.status, r.updated_at, r.created_at
              FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id
-             WHERE c.parent_conversation_id IS NULL AND c.archived_at IS NULL
+             WHERE c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*' AND c.archived_at IS NULL
                AND (?4 = 0 OR EXISTS (SELECT 1 FROM workflow_automation_runs w
                     WHERE w.task_run_id = r.id AND w.scheduled_for IS NOT NULL
                       AND date(COALESCE(w.finished_at, w.created_at),'localtime') = date('now','localtime')))
@@ -466,7 +466,7 @@ impl Database {
         conn: &rusqlite::Connection,
         conversation_id: &str,
     ) -> Result<Option<String>, CoreError> {
-        Ok(conn.query_row("SELECT r.id FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id WHERE r.conversation_id=?1 AND c.parent_conversation_id IS NULL ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1",[conversation_id],|row|row.get(0)).optional()?)
+        Ok(conn.query_row("SELECT r.id FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id WHERE r.conversation_id=?1 AND c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*' ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1",[conversation_id],|row|row.get(0)).optional()?)
     }
 
     pub fn remote_message_thinking(

@@ -94,6 +94,12 @@ pub(crate) fn parameters_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
+            "mode":{"type":"string","enum":["auto","sync","async"],"default":"auto",
+                "description":"auto returns short commands directly and keeps long jobs running. sync waits for exit or timeout_secs. async returns a handle immediately. Use activityId alone to resume a job, never repeat the command."},
+            "activityId":{"type":"string","minLength":1,"description":"Resume an existing job in this conversation. Omit command, program, mode and service_action."},
+            "afterSeq":{"type":"integer","minimum":0,"description":"Last cursor received. Returns only newer events."},
+            "waitFor":{"type":"string","enum":["completion","output"],"description":"Wait for completion (default), or for the next output or service readiness."},
+            "waitUpToMs":{"type":"integer","minimum":0,"maximum":60000,"description":"Wait budget without terminating the job. Default 30000 for completion and 2500 for output. Use 0 for an immediate snapshot."},
             "command": {
                 "type": "string",
                 "description": "Command string. Without a saved shell selection, plain commands are parsed into exact argv without a shell. In ConfirmAll/Open modes, shell syntax such as ;, &&, |, redirection, command substitution, or multiline scripts automatically uses the configured default shell; Restricted mode still rejects shell syntax. You may also set shell explicitly. On Windows, path backslashes are preserved by the command parser; JSON strings still need escaped backslashes such as \"C:\\\\Users\\\\me\\\\script.py\". Do not provide command together with program or args."
@@ -151,13 +157,13 @@ pub(crate) fn parameters_schema() -> Value {
                 "maximum": 120,
                 "default": 20,
                 "deprecated": true,
-                "description": "Deprecated compatibility field. Startup observation is bounded to about 1.5 seconds; use activity_observe or service_action=wait for incremental readiness events."
+                "description": "Deprecated compatibility field. Startup observation is bounded to about 1.5 seconds; resume with activityId or service_action=wait for incremental readiness events."
             },
             "service_action": {
                 "type": "string",
                 "enum": ["run", "status", "wait", "stop"],
                 "default": "run",
-                "description": "Use status, wait, or stop with a service_id returned by a detached run. status takes one snapshot. wait blocks until completion or its observation budget expires (default 10 seconds, maximum 60 seconds); a live timed wait is progress, not a repeated-call error. Prefer activity_observe with a cursor for incremental events. Omit for ordinary commands."
+                "description": "Use status, wait, or stop with a service_id returned by a detached run. status takes one snapshot. wait blocks until completion or its observation budget expires (default 10 seconds, maximum 60 seconds); a live timed wait is progress, not a repeated-call error. Use activityId and afterSeq for incremental events. Omit for ordinary commands."
             },
             "service_id": {
                 "type": "string",
@@ -170,6 +176,7 @@ pub(crate) fn parameters_schema() -> Value {
         },
         "required": [],
         "oneOf": [
+            { "required": ["activityId"] },
             { "required": ["command"] },
             { "required": ["program"] },
             { "required": ["service_action", "service_id"], "properties": { "service_action": { "enum": ["status", "wait", "stop"] } } }
@@ -188,6 +195,42 @@ pub(crate) fn argument_issue(args: &Value) -> Option<String> {
             .and_then(Value::as_str)
             .is_some_and(|value| !value.trim().is_empty())
     };
+    if present("activityId") {
+        if !nonempty("activityId")
+            || object.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "activityId"
+                        | "afterSeq"
+                        | "waitFor"
+                        | "waitUpToMs"
+                        | "wait_for_previous"
+                        | "waitForPrevious"
+                )
+            })
+        {
+            return Some("Resume with only activityId, afterSeq, waitFor and waitUpToMs. Never repeat the command.".into());
+        }
+        return None;
+    }
+    if ["afterSeq", "waitFor", "waitUpToMs"]
+        .iter()
+        .any(|key| present(key))
+    {
+        return Some(
+            "A cursor or wait budget requires the activityId of an existing run_shell job.".into(),
+        );
+    }
+    if present("mode") {
+        if !matches!(args["mode"].as_str(), Some("auto" | "sync" | "async"))
+            || present("background")
+            || present("service_id")
+            || (args["mode"] == "async" && present("stdin"))
+            || (args["mode"] == "sync" && present("ready_url"))
+        {
+            return Some("Choose mode=auto, sync or async for a new command. Do not mix with legacy background/service options, async stdin or sync ready_url.".into());
+        }
+    }
     let service_action = args
         .get("service_action")
         .and_then(Value::as_str)
@@ -197,7 +240,7 @@ pub(crate) fn argument_issue(args: &Value) -> Option<String> {
     }
     if matches!(service_action, "status" | "wait" | "stop") {
         if !nonempty("service_id") {
-            return Some(format!("service_action={service_action} requires service_id returned by a previous run. For activityId/cursor use activity_observe instead."));
+            return Some(format!("service_action={service_action} requires service_id returned by a previous run. For incremental logs supply activityId and afterSeq instead."));
         }
         if [
             "command",
@@ -218,10 +261,10 @@ pub(crate) fn argument_issue(args: &Value) -> Option<String> {
         return None;
     }
     if present("service_id") {
-        return Some("service_id is only valid with run_shell service_action=status|wait|stop. Use activity_observe for an activityId.".into());
+        return Some("service_id is only valid with run_shell service_action=status|wait|stop. Pass activityId separately to resume a job.".into());
     }
     if !nonempty("command") && !nonempty("program") {
-        return Some(r#"run_shell requires command (a shell command string) or program plus args (argv). Supply the command for the user's task in one shape. For example, {"command":"git status --short"} or {"program":"git","args":["status","--short"]}. Use read_file for file contents and activity_observe for an existing activity. No process was started."#.into());
+        return Some(r#"run_shell requires command (a shell command string) or program plus args (argv). Supply the command for the user's task in one shape. For example, {"command":"git status --short"} or {"program":"git","args":["status","--short"]}. Use read_file for file contents and run_shell with activityId for an existing job. No process was started."#.into());
     }
     if present("command") && (present("program") || present("args")) {
         return Some(command_program_mix_error().into());
@@ -286,7 +329,7 @@ pub(crate) fn expected_format() -> Value {
             "args must be an array of argv strings.",
             "For generated HTML/PPTX specs or large scripts, pass the payload in stdin and use --spec - or a stdin-reading program.",
             "Exact argv is passed unchanged. Prefer stdin or a script file for bulk content that may exceed the target operating system or interpreter command-line limit.",
-            "Every external command without stdin is observed briefly and automatically detached if it is still running. Never predict duration and never wait by sleeping. For builds/tests continue with the exact returned activityId/cursor via activity_observe(waitFor=completion, waitUpToMs=30000); progress remains visible during the wait. For persistent servers use waitFor=output and begin browser work at the verified readyUrl without waiting for process exit. Do not restart a running command. service_action=status/wait/stop remains available for compatibility."
+            "Use sync for a foreground command or async for a long job. Auto mode manages external processes and waits longer for builds. Continue using run_shell with only activityId, afterSeq and waitFor. Never relaunch to poll. Use verified readyUrl for servers."
         ]
     })
 }
@@ -356,7 +399,7 @@ fn allowed_programs_for_error() -> Vec<&'static str> {
 }
 
 fn invocation_modes_sentence() -> &'static str {
-    "You can pass either `command` for short one-line commands like `git status --short`, or `program` plus `args` for exact argv control. Registered tool names such as read_file, edit_file, and activity_observe are separate tool calls, not shell programs. Never mix new commands with service_action=status/wait/stop."
+    "You can pass either `command` for short one-line commands like `git status --short`, or `program` plus `args` for exact argv control. Registered tool names such as read_file and edit_file are separate tool calls, not shell programs. Never mix new commands with service_action=status/wait/stop."
 }
 
 fn direct_command_sentence() -> &'static str {
@@ -401,7 +444,7 @@ fn html_pptx_sentence() -> &'static str {
 
 fn timeout_sentence() -> String {
     format!(
-        "Output is capped at 64 KB per stream. External commands without stdin are observed briefly, then automatically detached if still running; callers do not predict duration. Follow the returned activityId/cursor with activity_observe: waitFor=completion keeps builds/tests attached for up to 60 seconds per call; output mode waits up to 2.5 seconds. Native filesystem operations and stdin-driven commands remain finite foreground runs with default timeout {DEFAULT_TIMEOUT_SECS}s."
+        "Output is capped at 64 KB per stream. mode=sync waits for exit with timeout_secs (default {DEFAULT_TIMEOUT_SECS}s), async returns a managed job, and auto detaches if still running. Continue with run_shell(activityId, afterSeq=cursor, waitFor=completion or output), never restart to wait. Stdin and native filesystem commands run synchronously."
     )
 }
 

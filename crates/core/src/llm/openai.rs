@@ -7440,6 +7440,29 @@ data: [DONE]
     }
 
     #[test]
+    fn fast_computer_use_qwen4_disables_thinking_on_the_wire() {
+        let config = endpoint_config(
+            ProviderType::Qwen,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        );
+        let mut request = endpoint_reasoning_request("qwen4-max");
+        request.reasoning_enabled = Some(false);
+        request.reasoning_effort = None;
+        request.thinking_budget = None;
+        request.parallel_tool_calls = false;
+        let body = serde_json::to_value(build_request_body_with_config(
+            &request,
+            true,
+            Some(&config),
+        ))
+        .unwrap();
+        assert_eq!(body["enable_thinking"], false);
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("thinking_budget").is_none());
+        assert_ne!(body["preserve_thinking"], true);
+    }
+
+    #[test]
     fn qwen4_global_token_plan_uses_only_documented_efforts_and_shared_output_budget() {
         let config = endpoint_config(
             ProviderType::Qwen,

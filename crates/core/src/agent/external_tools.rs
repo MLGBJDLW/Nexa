@@ -151,6 +151,61 @@ mod tests {
         }
     }
 
+    #[cfg(all(windows, feature = "desktop-control"))]
+    #[test]
+    fn fast_computer_use_shares_the_realtime_limit_without_widening_policy() {
+        for (max,expected) in [(u32::MAX,24),(48,24),(5,5),(0,0)]{
+            let mut cfg=AgentConfig{max_iterations:max,..Default::default()};
+            cfg.apply_control_budget();
+            assert_eq!(cfg.max_iterations,max,"ordinary chat retains its own budget");
+            cfg.request_kind=AgentRequestKind::FastComputerUse{minimum_reasoning:false,observe_foreground:true};
+            cfg.apply_control_budget();
+            assert_eq!(cfg.max_iterations,expected);
+        }
+    }
+
+    #[cfg(all(windows, feature = "desktop-control"))]
+    #[test]
+    fn external_fast_control_uses_the_same_scoped_numbered_desktop_as_discovery() {
+        let (fixture, _, _events) = session(8);
+        assert!(fixture.input.tools.contains("count_effect"));
+        let mut input = fixture.input;
+        input.config.request_kind = AgentRequestKind::FastComputerUse {
+            minimum_reasoning: true,
+            observe_foreground: true,
+        };
+        let registry = crate::tools::default_tool_registry();
+        input.tools = registry.clone();
+        let session = ExternalToolSession::new(input).unwrap();
+        let definitions = session.definitions();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0].name, "computer_use");
+        let fields = &definitions[0].parameters["properties"];
+        assert!(fields.get("frame").is_some() && fields.get("app").is_some());
+        assert!(fields.get("target").is_none());
+        let tools = &session.input.tools;
+        assert_eq!(tools.tool_names(), ["nexa_desktop"]);
+        assert!(tools.requires_confirmation("computer_use", &serde_json::json!({
+            "action":"press", "key_sequence":"alt+tab", "frame":201
+        })));
+
+        // ACP may already have projected its registry before connecting.
+        let config = &session.input.config;
+        let projected = tools.clone().for_fast_computer_use(config);
+        assert_eq!(projected.definitions()[0].parameters, definitions[0].parameters);
+        let limited = registry
+            .without_names(&["desktop_automation"])
+            .for_fast_computer_use(config);
+        assert!(limited.definitions()[0].parameters["properties"].get("app").is_none());
+        let observe_only = registry
+            .filtered(&["computer_observe".into()])
+            .for_fast_computer_use(config);
+        assert_eq!(observe_only.tool_names(), ["computer_observe"]);
+        let mut plan = session.input.config;
+        plan.execution_mode = AgentExecutionMode::Plan;
+        assert!(!registry.plan_mode_filtered().for_fast_computer_use(&plan).contains("nexa_desktop"));
+    }
+
     #[tokio::test]
     async fn code_mode_chains_live_workspace_tools_and_keeps_intermediate_results_out_of_chat() {
         let directory = tempfile::tempdir().unwrap();
@@ -1789,7 +1844,11 @@ impl ExternalToolState {
 }
 
 impl ExternalToolSession {
-    pub fn new(input: ExternalToolSessionInput) -> Result<Self, CoreError> {
+    pub fn new(mut input: ExternalToolSessionInput) -> Result<Self, CoreError> {
+        input.config.apply_control_budget();
+        if cfg!(all(windows, feature = "desktop-control")) {
+            input.tools = input.tools.for_fast_computer_use(&input.config);
+        }
         let privacy_lease = input.db.privacy_lease(&input.cancellation)?;
         let parent_run_id = input
             .db
@@ -2100,6 +2159,9 @@ impl ExternalToolSession {
         let outcome = ToolDispatchRuntime {
             native_vision: Some(self.input.native_vision),
             live_voice: self.input.runtime_provider == "live",
+            steering: None,
+            #[cfg(all(windows, feature="desktop-control"))]
+            external_prompt: Some(&self.input.user_prompt),
             tools: &self.input.tools,
             config: &self.input.config,
             context_window_resolution: self.input.config.context_window_resolution,

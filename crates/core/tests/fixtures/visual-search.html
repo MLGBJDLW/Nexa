@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>__TOKEN____MODE__-ready</title>
+<style>
+  body { margin:0; background:white; color:#28384a; font:16px 'Segoe UI',sans-serif; }
+  aside { padding:22px; text-align:right }
+  aside input { width:180px; padding:10px; border:1px solid #aab1bd; border-radius:25px; }
+  #blank { position:absolute; top:38vh; left:4vw; width:12vw; height:8vh; border:6px solid #f48a00; }
+  main { position:absolute; left:50%; top:45%; width:min(56vw,590px); transform:translate(-50%,-50%); text-align:center; }
+  main.live { left:62%; top:59%; width:min(48vw,490px); }
+  h1 { font-size:clamp(30px,6vw,70px); letter-spacing:-2px; margin:12px; color:#4265bd; }
+  form { position:relative; display:flex; border:6px solid #00bfd9; border-radius:36px; padding:9px 18px; align-items:center; }
+  form:hover { box-shadow:0 2px 15px #22446640; }
+  form:focus-within { border-color:#d923a6; }
+  form.filled:focus-within { border-color:#10b950; }
+  form input, textarea { flex:1; min-width:0; padding:5px 14px; border:none; outline:none; resize:none; font:18px 'Segoe UI',sans-serif; }
+  button { background:none; border:0; font-size:21px; }
+  output { display:block; margin-top:18px; }
+</style>
+<aside><input aria-label="Filter history" placeholder="Filter history"></aside>
+<div id="blank"></div>
+<main class="__MODE__">
+  <h1>Search</h1>
+  <form autocomplete="off">
+    <span aria-hidden="true">⌕</span>
+    __FIELD__
+    <button aria-label="Search">↵</button>
+  </form>
+  <output aria-live="polite"></output>
+</main>
+<script>
+  const label = document.title.slice(0, -5);
+  const box = document.forms[0].elements.query;
+  const output = document.querySelector('output');
+  let clicks = 0, enters = 0, submissions = 0, failed = false;
+  const reject = () => { failed = true; document.title = label + 'invalid'; };
+  const blank = document.getElementById('blank');
+  let missed = false;
+  blank.onpointerdown = e => {
+    if (!e.isTrusted || missed || clicks) return reject();
+    missed = true;
+    blank.style.borderColor = '#8736e8';
+  };
+  for (const event of ['keydown','beforeinput','input','paste']) {
+    document.addEventListener(event, () => {
+      if (missed && !clicks) reject();
+    }, true);
+  }
+  document.querySelector('aside input').onfocus = reject;
+  box.onpointerdown = e => { if (!e.isTrusted || ++clicks !== 1) reject(); };
+  box.oninput = e => {
+    if (!e.isTrusted || !clicks || submissions || document.activeElement !== box) return reject();
+    box.form.classList.toggle('filled', box.value === '__QUERY__');
+    output.textContent = 'Search for ' + box.value;
+  };
+  box.onkeydown = e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    if (!e.isTrusted || ++enters !== 1 || e.repeat || e.shiftKey) return reject();
+    box.form.requestSubmit();
+  };
+  box.form.onsubmit = e => {
+    e.preventDefault();
+    if (++submissions !== 1 || clicks !== 1 || enters !== 1 || box.value !== '__QUERY__') return reject();
+    output.textContent = 'Searching…';
+    setTimeout(() => {
+      if (failed) return;
+      output.textContent = 'Local result for ' + box.value;
+      document.title = label + 'result';
+    }, 250);
+  };
+</script>

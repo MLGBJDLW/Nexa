@@ -160,9 +160,9 @@ fn cases() -> Vec<BehavioralEvalCase> {
             expected_route: "CodebaseOperation",
             expected_evidence_mode: Some(EvidenceMode::Prefer),
             required_tools: if cfg!(feature = "headless-browser") {
-                &["run_shell", "computer_use", "activity_observe"]
+                &["run_shell","computer_use"]
             } else {
-                &["run_shell", "activity_observe"]
+                &["run_shell"]
             },
             required_plan_tools: &["run_shell"],
             forbidden_tools: browser_hidden,

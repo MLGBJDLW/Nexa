@@ -2259,3 +2259,91 @@ fn test_open_mode_skips_scoped_path_validation() {
     )
     .is_ok());
 }
+
+#[test]
+fn shell_is_the_only_process_interface_when_both_backends_are_available() {
+    let tools = crate::tools::default_tool_registry();
+    let definitions = tools.definitions();
+    assert!(!definitions.iter().any(|d| d.name == "activity_observe"));
+    let shell = definitions.iter().find(|d| d.name == "run_shell").unwrap();
+    assert_eq!(
+        shell.parameters["properties"]["mode"]["enum"],
+        json!(["auto", "sync", "async"])
+    );
+    assert!(tools.contains("activity_observe"));
+    for invalid in [
+        json!({"activityId":"a","command":"pwd"}),
+        json!({"activityId":"a","mode":"async"}),
+        json!({"activityId":"a","args":["x"]}),
+        json!({"command":"ls","mode":"unknown"}),
+        json!({"program":"node","mode":"async","stdin":"input"}),
+        json!({"command":"ls","afterSeq":5}),
+    ] {
+        assert!(crate::tools::run_shell_contract::argument_issue(&invalid).is_some());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires node on PATH"]
+async fn shell_can_run_and_resume_a_single_process_with_the_same_tool() {
+    use crate::tools::ToolExecutionContext;
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_with_source(dir.path());
+    let runtime = crate::activity::ActivityRuntime::new();
+    let registry = crate::tools::default_tool_registry();
+    let start=json!({"program":"node","mode":"async","args":["-e","setTimeout(()=>console.log('only once'),450)"],"cwd":dir.path()}).to_string();
+    let run = registry
+        .execute(
+            "run_shell",
+            ToolExecutionContext::new("spawn", &start, &db, &[])
+                .with_activity_runtime(&runtime)
+                .with_conversation_id(Some("s1")),
+        )
+        .await
+        .unwrap();
+    assert!(!run.is_error, "{}", run.content);
+    let receipt = run.artifacts.unwrap();
+    assert_eq!(receipt["nextAction"]["tool"], "run_shell");
+    let request = receipt["nextAction"]["arguments"].to_string();
+    let other = registry
+        .execute(
+            "run_shell",
+            ToolExecutionContext::new("wrong", &request, &db, &[])
+                .with_activity_runtime(&runtime)
+                .with_conversation_id(Some("s2")),
+        )
+        .await;
+    assert!(other.is_err() || other.unwrap().is_error);
+    let result = registry
+        .execute(
+            "run_shell",
+            ToolExecutionContext::new("wait", &request, &db, &[])
+                .with_activity_runtime(&runtime)
+                .with_conversation_id(Some("s1")),
+        )
+        .await
+        .unwrap();
+    assert!(!result.is_error, "{}", result.content);
+    let out = result.artifacts.unwrap();
+    assert_eq!(
+        out["activity"]["record"]["activityId"],
+        receipt["activityId"]
+    );
+    assert!(out["nextAction"].is_null());
+    assert!(result.content.contains("only once"));
+    let sync=json!({"program":"node","mode":"sync","args":["-e","console.log('synchronous')"],"cwd":dir.path()}).to_string();
+    let result = registry
+        .execute(
+            "run_shell",
+            ToolExecutionContext::new("sync", &sync, &db, &[])
+                .with_activity_runtime(&runtime)
+                .with_conversation_id(Some("s1")),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !result.is_error && result.content.contains("synchronous"),
+        "{}",
+        result.content
+    );
+}

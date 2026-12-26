@@ -330,7 +330,10 @@ fn build_tray_menu(
         app,
         TRAY_COMPUTER_USE_ID,
         labels.computer_use.as_deref().unwrap_or("Computer Use"),
-        true,
+        app.state::<AppState>()
+            .db
+            .load_computer_use_mode()
+            .is_ok_and(|mode| mode.is_fast()),
         None::<&str>,
     )?;
     let show_companion_item = MenuItem::with_id(
@@ -848,6 +851,9 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
     companion_window::create_companion_window(app, &app_config.companion);
     desktop_control_status::initialize(app);
     install_tray(app, &app_config.ui_locale)?;
+    // Tokenizer tables are local and shared by normal chat and Fast. Warm
+    // them independently of UI readiness, without opening a provider session.
+    tauri::async_runtime::spawn_blocking(nexa_core::conversation::memory::warm_chat_tokenizers);
 
     // Initialise the file watcher for auto-indexing.
     let handle = app.clone();
@@ -859,6 +865,11 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
 }
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg|arg==desktop_control_status::cursor::ARG) {
+        desktop_control_status::cursor::worker();
+        return;
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--nexa-mcp-stdio")
@@ -886,7 +897,7 @@ fn main() {
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(persisted_window_state_flags())
-                .with_denylist(&["desktop-control-status"])
+                .with_denylist(&["desktop-control-status","fast-pointer-reply"])
                 .build(),
         )
         .setup(move |app| {
@@ -1407,7 +1418,10 @@ fn main() {
             remote_screen::remote_phone_screen_stop_cmd,
             desktop_control_status::desktop_control_status_cmd,
             desktop_control_status::panel::open_computer_use_panel_cmd,
+            desktop_control_status::panel::computer_use_bar_enabled_cmd,
+            desktop_control_status::panel::create_fast_workspace_cmd,
             desktop_control_status::panel::sync_computer_use_panel_cmd,
+            async desktop_control_status::panel::computer_use_playback_active_cmd(webview),
             desktop_control_status::panel::read_computer_use_panel_cmd,
             desktop_control_status::panel::fit_computer_use_panel_cmd,
             desktop_control_status::panel::computer_use_panel_action_cmd,
@@ -1418,6 +1432,13 @@ fn main() {
             commands::live_frame_cmd,
             async commands::live_text_cmd(app, session_id, text),
             async commands::live_audio_cmd(app, request),
+            desktop_control_status::reply::fast_pointer_reply_cmd,
+            desktop_control_status::reply::fast_pointer_subscribe_cmd,
+            async desktop_control_status::reply::fast_pointer_place_cmd(app, webview, revision, width, height, dismiss),
+            async commands::start_fast_voice_cmd(app, webview, request, updates),
+            async commands::fast_voice_text_cmd(app, webview, session_id, text),
+            async commands::fast_voice_audio_cmd(app, webview, request),
+            async commands::stop_fast_voice_cmd(app, webview, session_id),
             commands::truncate_live_playback_cmd,
             commands::live_resolve_delegation_cmd,
             async commands::stop_live_cmd(app, session_id),

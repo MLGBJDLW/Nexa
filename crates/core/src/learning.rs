@@ -490,7 +490,7 @@ impl Database {
                  JOIN message_feedback f ON f.message_id=a.id AND f.conversation_id=c.id
                  WHERE a.id=?1 AND a.role='assistant' AND f.rating=1
                    AND t.status IN ('success','completed') AND t.launch_project_id IS c.project_id
-                   AND c.parent_conversation_id IS NULL AND c.archived_at IS NULL
+                   AND c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*' AND c.archived_at IS NULL
                    AND NOT EXISTS (SELECT 1 FROM learned_successes WHERE source_message_id=a.id)",
                 crate::conversation::ROOT_PREDICATE
             ),

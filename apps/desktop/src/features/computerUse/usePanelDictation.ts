@@ -1,3 +1,5 @@
+import { captureMeter } from './voiceMeter';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
 import { useVoiceInputRuntime } from '../voice';
@@ -9,15 +11,19 @@ export function usePanelDictation(options: {
   scope: string;
   enabled: boolean;
   autoFinish: boolean;
-  onFinal: (id: string, text: string, interrupted: boolean) => void;
+  onFinal: (id: string, text: string, interrupted: boolean, playback: boolean) => void;
   onError: (message: string) => void;
 }) {
   const { t } = useTranslation();
-  const runtime = useVoiceInputRuntime({freshRecordingOnly:true});
+  const meter = useRef<ReturnType<typeof captureMeter> | null>(null);
+  const onCapturePcm=useCallback((pcm:Uint8Array)=>meter.current?.pcm(pcm),[]);
+  const runtime = useVoiceInputRuntime({freshRecordingOnly:true, echoCancellation:true,onCapturePcm});
   const latest = useRef({runtime, options});
   latest.current = {runtime, options};
   const owner = useRef<string | null>(null);
   const operating = useRef(false);
+  const [levels, setLevels] = useState<number[]>([]);
+  const playback = useRef(false);
   const [pending, setPending] = useState(false);
   const cancel = useCallback((expected?: string) => {
     if (owner.current === null || (expected && owner.current !== expected)) return false;
@@ -33,10 +39,10 @@ export function usePanelDictation(options: {
   const publish = useCallback((id: string, result: VoiceRuntimeActionResult, interrupted = false) => {
     if (id !== owner.current || !latest.current.options.enabled || result.status === 'started') return;
     owner.current = null;
-    if (result.status === 'transcribed') latest.current.options.onFinal(id, result.text.trim(), interrupted);
+    if (result.status === 'transcribed') latest.current.options.onFinal(id, result.text.trim(), interrupted, playback.current);
     else if (result.status === 'error') latest.current.options.onError(result.code === 'permission_denied'
       ? t('voice.permissionDenied') : result.message || t('settings.computerUseSpeechSetup'));
-    else latest.current.options.onFinal(id, '', true);
+    else latest.current.options.onFinal(id, '', true, playback.current);
   }, [t]);
   useEffect(() => {
     if (!runtime.automaticResult) return;
@@ -47,6 +53,10 @@ export function usePanelDictation(options: {
     const {runtime, options} = latest.current;
     if (!options.enabled || operating.current || runtime.busy) return;
     if (finish ? owner.current !== id || !runtime.isRecording : owner.current !== null || runtime.isRecording) return;
+    if (!finish) {
+      playback.current = false;
+      setLevels(Array(35).fill(0));
+    }
     owner.current = id;
     operating.current = true;
     setPending(true);
@@ -64,35 +74,51 @@ export function usePanelDictation(options: {
     }
   }, [cancel, publish]);
 
-  // Only a user-armed utterance is eligible for automatic submission. Require
-  // sustained speech followed by a pause. Never submit an interim transcript.
+  // One sample drives both the symmetric volume meter and pause detection.
+  // Only normalized levels cross to the small native bar, never microphone PCM.
   useEffect(() => {
     const analyser = runtime.analyser;
-    if (!options.enabled || !options.autoFinish || !runtime.isRecording || !analyser) return;
-    const samples = new Uint8Array(analyser.fftSize);
+    if (!options.enabled || !runtime.isRecording || !analyser) return;
     let speech = 0;
     let lastVoice = 0;
-    const timer = window.setInterval(() => {
-      if (owner.current === null || operating.current) return;
-      analyser.getByteTimeDomainData(samples);
-      let energy = 0;
-      for (const byte of samples) energy += (byte - 128) ** 2;
+    let lastProbe = -Infinity;
+    let probing:Promise<void> | undefined;
+    let active = true;
+    let ending=false;
+    const current=captureMeter(setLevels,rms=>{
+      const id = owner.current;
+      if (!id || operating.current) return;
+      if (!options.autoFinish || ending) return;
       const now = performance.now();
-      if (energy / samples.length >= 5) {
+      if (rms >= .006) {
         lastVoice = now;
         speech++;
-      } else if (speech < 3 && now - lastVoice > 220) {
+        if (isTauri() && !probing && !playback.current && now - lastProbe >= 135) {
+          lastProbe = now;
+          probing = invoke<boolean>('computer_use_playback_active_cmd').then(result => {
+            if (active && owner.current === id && result) playback.current = true;
+          }).catch(() => {
+            if (active && owner.current === id) playback.current = true;
+          }).finally(() => { probing = undefined; });
+        }
+      } else if (speech < 4 && now - lastVoice > 180) {
         speech = 0;
-      } else if (speech >= 3 && now - lastVoice >= 850) {
-        window.clearInterval(timer);
-        void record(owner.current, true, true);
+      } else if (speech >= 4 && now - lastVoice >= 495) {
+        ending=true;
+        // A pending meter read is not evidence of sound. Finish only the
+        // original dictation once its final probe has settled.
+        void Promise.resolve(probing).then(()=>{
+          if (active && owner.current===id && !operating.current) void record(id,true,true);
+        });
       }
-    }, 90);
-    return () => window.clearInterval(timer);
+    });
+    meter.current=current;
+    const close=current.fallback(analyser);
+    return () => { active=false;close();if(meter.current===current)meter.current=null; };
   }, [runtime.analyser, runtime.isRecording, options.enabled, options.autoFinish, record]);
   return {
     record, cancel, id: owner.current, recording: runtime.isRecording, processing: pending || runtime.busy,
     active: pending || runtime.isRecording || runtime.busy,
-    partial: runtime.partialTranscript,
+    levels, playback: playback.current, partial: runtime.partialTranscript,
   };
 }

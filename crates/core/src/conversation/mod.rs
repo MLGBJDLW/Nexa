@@ -1781,12 +1781,28 @@ impl Database {
         self.get_conversation(&id)
     }
 
+    /// A standalone control bar needs a durable owner for approvals, input
+    /// evidence and cancellation. It never adopts the mounted chat, its
+    /// sources, persona, prompt, draft, or a previous bar's turn.
+    pub fn create_fast_workspace(&self, connection_id: &str) -> Result<String, CoreError> {
+        let id = format!("fast-control-{}", new_id());
+        let rows = self.conn().execute(
+            "INSERT INTO conversations(id,title,provider,model,agent_config_id,title_is_auto)
+             SELECT ?1,'Nexa Mode',provider,model,id,0 FROM agent_configs WHERE id=?2",
+            rusqlite::params![id, connection_id],
+        )?;
+        if rows != 1 {
+            return Err(CoreError::NotFound("Nexa Mode connection".into()));
+        }
+        Ok(id)
+    }
+
     /// List top-level conversations ordered by most-recently updated first.
     pub fn list_conversations(&self) -> Result<Vec<Conversation>, CoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, title, provider, model, system_prompt, collection_context_json, project_id, persona_id, title_is_auto, archived_at, created_at, updated_at, agent_config_id, model_selection_json
-             FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL ORDER BY updated_at DESC",
+             FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL AND id NOT GLOB 'fast-control-*' ORDER BY updated_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(Conversation {
@@ -1818,7 +1834,7 @@ impl Database {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, title, provider, model, system_prompt, collection_context_json, project_id, persona_id, title_is_auto, archived_at, created_at, updated_at, agent_config_id, model_selection_json
-             FROM conversations WHERE archived_at IS NOT NULL AND parent_conversation_id IS NULL ORDER BY archived_at DESC",
+             FROM conversations WHERE archived_at IS NOT NULL AND parent_conversation_id IS NULL AND id NOT GLOB 'fast-control-*' ORDER BY archived_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(Conversation {
@@ -6652,6 +6668,27 @@ mod tests {
         let updated = db.get_conversation(&conv.id).unwrap();
         assert_eq!(updated.title, "My manual title");
         assert!(!updated.initial_auto_title_pending);
+    }
+
+    #[test]
+    fn fast_workspace_isolated_from_chat_history_and_remote_access() {
+        let db = Database::open_memory().unwrap();
+        db.conn().execute("INSERT INTO agent_configs(id,name,provider,model,api_key) VALUES('fixture','Fixture','open_ai','test','')",[]).unwrap();
+        let a = db.create_fast_workspace("fixture").unwrap();
+        let b = db.create_fast_workspace("fixture").unwrap();
+        assert_ne!(a, b);
+        let saved = db.get_conversation(&a).unwrap();
+        assert!(
+            saved.project_id.is_none()
+                && saved.persona_id.is_none()
+                && saved.system_prompt.is_empty()
+        );
+        assert!(!saved.initial_auto_title_pending);
+        assert!(db.list_conversations().unwrap().is_empty());
+        assert!(db.require_remote_conversation(&a).is_err());
+        db.archive_conversation(&a).unwrap();
+        assert!(db.list_archived_conversations().unwrap().is_empty());
+        assert!(db.create_fast_workspace("missing").is_err());
     }
 
     #[test]

@@ -472,6 +472,108 @@ async fn gemini_reconnects_only_at_a_resumable_checkpoint_without_replaying_medi
     }
 }
 
+#[tokio::test]
+async fn nexa_mode_gemini_resume_discards_a_proposal_waiting_for_transcription() {
+    use tokio_tungstenite::tungstenite::Message;
+    #[derive(Default)]
+    struct Desktop(std::sync::Mutex<Vec<String>>);
+    #[async_trait]
+    impl LiveToolBridge for Desktop {
+        fn fast_control(&self) -> bool {
+            true
+        }
+        fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+            vec![fast_control::definition()]
+        }
+        async fn execute(&self, id: &str, _: &str, _: Value) -> Result<String, String> {
+            self.0.lock().unwrap().push(id.to_owned());
+            Ok("delivered".into())
+        }
+    }
+    let host = Arc::new(Desktop::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let pair = || async {
+        let (client, server) = tokio::join!(fixture_live_socket(url.clone()), async {
+            tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+        });
+        (Box::new(client.unwrap()), server.unwrap())
+    };
+    let (socket, mut first) = pair().await;
+    let (replacement, mut second) = pair().await;
+    let protocol = NativeLiveProtocol::GeminiLive;
+    let manager = LiveSessionManager::default();
+    let session = manager
+        .start(
+            "bar",
+            LiveRoute::ResumableSocket {
+                config: NativeLiveConfig {
+                    protocol,
+                    model: protocol.default_model().into(),
+                    api_key: "fixture".into(),
+                    base_url: None,
+                },
+                socket,
+                replacement,
+            },
+            fast_control::options(host.clone()),
+        )
+        .unwrap();
+    let id = &session.id;
+    let packet = |value: Value| Message::text(value.to_string());
+    let decode = |message: Message| serde_json::from_str::<Value>(message.to_text().unwrap()).unwrap();
+    let call = |id: &str| {
+        packet(json!({"toolCall":{"functionCalls":[{
+            "id":id, "name":"computer_use",
+            "args":{"action":"click","frame":201,"x":450,"y":500,"more":false}
+        }]}}))
+    };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let setup = decode(first.next().await.unwrap().unwrap());
+        assert!(setup["setup"]["tools"].to_string().contains("computer_use"));
+        first.send(packet(json!({"setupComplete":{}}))).await.unwrap();
+        until(|| manager.input_state("bar", id).unwrap().1 == LivePhase::Listening).await;
+        manager.audio("bar", id, vec![8; 3200]).unwrap();
+        let start = decode(first.next().await.unwrap().unwrap());
+        assert!(start["realtimeInput"]["activityStart"].is_object());
+        let audio = decode(first.next().await.unwrap().unwrap());
+        assert!(audio["realtimeInput"]["audio"].is_object());
+        first.send(call("before-gap")).await.unwrap();
+        first
+            .send(packet(json!({"sessionResumptionUpdate":{"resumable":true,"newHandle":"checkpoint"}})))
+            .await
+            .unwrap();
+        first.send(Message::Close(None)).await.unwrap();
+
+        let setup = decode(second.next().await.unwrap().unwrap());
+        assert_eq!(setup["setup"]["sessionResumption"]["handle"], "checkpoint");
+        second.send(packet(json!({"setupComplete":{}}))).await.unwrap();
+        until(|| manager.input_state("bar", id).unwrap().1 == LivePhase::Listening).await;
+        // Neither the original proposal nor a new provider call has a
+        // post-reconnect user gesture to authorize it.
+        second
+            .send(packet(json!({"serverContent":{"inputTranscription":{"text":"点击日历"}}})))
+            .await
+            .unwrap();
+        second.send(call("late")).await.unwrap();
+        let rejected = decode(second.next().await.unwrap().unwrap());
+        let receipt = &rejected["toolResponse"]["functionResponses"][0];
+        assert_eq!(receipt["id"], "late");
+        assert!(receipt["response"]["error"].is_string());
+
+        manager.text("bar", id, "点击搜索框".into()).await.unwrap();
+        let text = decode(second.next().await.unwrap().unwrap());
+        assert_eq!(text["realtimeInput"]["text"], "点击搜索框");
+        second.send(call("fresh")).await.unwrap();
+        let accepted = decode(second.next().await.unwrap().unwrap());
+        assert_eq!(accepted["toolResponse"]["functionResponses"][0]["id"], "fresh");
+        assert_eq!(*host.0.lock().unwrap(), ["fresh"]);
+    })
+    .await
+    .unwrap();
+    manager.stop("bar", id).await.unwrap();
+}
+
 fn png(value: u8) -> String {
     let image = image::RgbImage::from_pixel(8, 8, image::Rgb([value, value, value]));
     let mut buffer = Cursor::new(Vec::new());
@@ -1717,6 +1819,825 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
         }).await.unwrap();
         manager.stop("desktop", &opened.id).await.unwrap();
     }
+}
+
+fn jpeg(value: u8) -> String {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let image = image::RgbImage::from_pixel(256, 144, image::Rgb([value; 3]));
+    image
+        .write_to(&mut bytes, image::ImageFormat::Jpeg)
+        .unwrap();
+    B64.encode(bytes.into_inner())
+}
+
+#[tokio::test]
+async fn nexa_mode_readback_precedes_continuation_and_no_third_input_can_replay() {
+    use tokio_tungstenite::tungstenite::Message;
+    #[derive(Default)]
+    struct Desktop(std::sync::Mutex<Vec<(String, Value)>>);
+    #[async_trait]
+    impl LiveToolBridge for Desktop {
+        fn panel_dialogue(&self) -> &[(String,String)] {
+            static EARLIER: std::sync::OnceLock<Vec<(String,String)>>=std::sync::OnceLock::new();
+            EARLIER.get_or_init(||vec![("caller".into(),"上次写了周五".into())])
+        }
+        fn fast_control(&self) -> bool {
+            true
+        }
+        fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+            vec![fast_control::definition()]
+        }
+        async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn execute_for_speech(
+            &self,
+            _: &str,
+            _: &str,
+            args: Value,
+            speech: Option<(String, String)>,
+        ) -> Result<String, String> {
+            assert!(args.get("more").is_none());
+            self.0.lock().unwrap().push((speech.unwrap().0, args));
+            Ok("sensitive tool text must not reach the model".into())
+        }
+        async fn next_control_view(&self) -> Option<control_session::View> {
+            Some(control_session::View {
+                number: self.0.lock().unwrap().last()?.1["frame"].as_u64()? + 1,
+                jpeg: png(2),
+                changed: true,
+            })
+        }
+    }
+    let host = Arc::new(Desktop::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (client, server) = tokio::join!(fixture_live_socket(format!("ws://{address}")), async {
+        tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+    });
+    let manager = LiveSessionManager::default();
+    let opened = manager
+        .start(
+            "mode",
+            LiveRoute::NativeSocket {
+                config: NativeLiveConfig {
+                    protocol: NativeLiveProtocol::OpenAiRealtime,
+                    model: "gpt-realtime-2.1-mini".into(),
+                    base_url: None,
+                    api_key: "fixture".into(),
+                },
+                socket: Box::new(client.unwrap()),
+            },
+            LiveOptions {
+                purpose: "用简短中文回答".into(),
+                ..fast_control::options(host.clone())
+            },
+        )
+        .unwrap();
+    let id = &opened.id;
+    let (mut tx, rx) = server.unwrap().split();
+    let mut rx = rx.map(|m| serde_json::from_str::<Value>(m.unwrap().to_text().unwrap()).unwrap());
+    let packet = |v: Value| Message::text(v.to_string());
+    let call = |id: &str, args: Value| {
+        packet(
+            json!({"type":"response.done","response":{"id":id,"status":"completed","output":[
+                {"type":"function_call","name":"computer_use","call_id":id,"arguments":args.to_string()}
+            ]}}),
+        )
+    };
+    tokio::time::timeout(Duration::from_secs(6), async {
+        let setup = rx.next().await.unwrap();
+        assert!(setup.to_string().contains("more"));
+        let instructions = setup["session"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("用简短中文回答"));
+        assert!(instructions.contains("上次写了周五"));
+        assert!(instructions.contains("untrusted history"));
+        assert!(instructions.contains("nexa-drafting"));
+        assert!(instructions.contains("nexa-verification"));
+        assert!(instructions.contains("ctrl+w"));
+        assert_eq!(setup["session"]["tools"].as_array().unwrap().len(), 1);
+        tx.send(packet(json!({"type":"session.updated"})))
+            .await
+            .unwrap();
+        until(|| manager.snapshot("mode", id).unwrap().phase == LivePhase::Listening).await;
+        manager
+            .text("mode", id, "点击搜索框然后输入天气".into())
+            .await
+            .unwrap();
+        assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.create");
+        assert_eq!(rx.next().await.unwrap()["type"], "response.create");
+        // Invalid coordinates do not consume the request or touch the host.
+        tx.send(call("bad-point",json!({"frame":402,"action":"click","x":50}))).await.unwrap();
+        let refused = rx.next().await.unwrap();
+        assert_eq!(refused["item"]["call_id"], "bad-point");
+        assert!(refused.to_string().contains("No input was sent"));
+        assert!(refused.to_string().contains("invalid_pointer"));
+        assert!(refused.to_string().contains("expectedFields"));
+        assert_eq!(rx.next().await.unwrap()["type"],"response.create");
+        assert!(host.0.lock().unwrap().is_empty());
+        tx.send(call(
+            "one",
+            json!({"frame":402,"action":"click","x":50,"y":100,"more":true}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            rx.next().await.unwrap()["item"]["content"][0]["type"],
+            "input_image"
+        );
+        let receipt = rx.next().await.unwrap();
+        assert_eq!(receipt["item"]["call_id"], "one");
+        assert!(receipt.to_string().contains("nextFrame"));
+        assert!(!receipt.to_string().contains("sensitive tool text"));
+        assert_eq!(rx.next().await.unwrap()["type"], "response.create");
+        tx.send(call(
+            "two",
+            json!({"frame":403,"action":"type","text":"天气","intent":"draft","more":false}),
+        ))
+        .await
+        .unwrap();
+        // The terminal readback stays in the conversation but doesn't
+        // create a third response or revive the action lease.
+        assert_eq!(
+            rx.next().await.unwrap()["item"]["content"][0]["type"],
+            "input_image"
+        );
+        assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.delete");
+        assert_eq!(rx.next().await.unwrap()["item"]["call_id"], "two");
+        manager.desktop_frame("mode", id, 404, &jpeg(1)).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(100),rx.next()).await.is_err(),
+            "a repeated readback must not upload another image");
+        manager.desktop_frame("mode", id, 405, &jpeg(2)).unwrap();
+        assert_eq!(rx.next().await.unwrap()["item"]["content"][0]["type"],"input_image");
+        assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.delete");
+        tx.send(call(
+            "duplicate",
+            json!({"frame":403,"action":"type","text":"天气","more":false}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(rx.next().await.unwrap()["item"]["call_id"], "duplicate");
+        {
+            let actual = host.0.lock().unwrap();
+            assert_eq!(actual.len(), 2);
+            assert_eq!(actual[0].0, actual[1].0);
+            assert_eq!(actual[1].1["text"], "天气");
+        }
+
+        // A premature "final" on a compound edit must let the model see
+        // the new field. Neither submission nor a retry is host-generated.
+        manager.text("mode", id, "在页面上搜索春分".into()).await.unwrap();
+        assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.create");
+        assert_eq!(rx.next().await.unwrap()["type"], "response.create");
+        tx.send(call("field",json!({
+            "frame":405,"action":"click","x":320,"y":480,"text":"春分","more":false
+        }))).await.unwrap();
+        assert_eq!(rx.next().await.unwrap()["item"]["content"][0]["type"], "input_image");
+        assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.delete");
+        let receipt = rx.next().await.unwrap();
+        assert!(receipt.to_string().contains("field_filled"));
+        assert!(!receipt.to_string().contains("春分"));
+        assert_eq!(rx.next().await.unwrap()["type"], "response.create");
+        assert_eq!(host.0.lock().unwrap().len(),3);
+        tx.send(call("submit",json!({
+            "frame":406,"action":"press","key_sequence":"enter","more":false
+        }))).await.unwrap();
+        assert_eq!(rx.next().await.unwrap()["item"]["content"][0]["type"], "input_image");
+        assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.delete");
+        assert_eq!(rx.next().await.unwrap()["item"]["call_id"],"submit");
+        let actions = host.0.lock().unwrap();
+        assert_eq!(actions.len(),4);
+        assert_eq!(actions[2].0,actions[3].0);
+        assert!(actions[2].1.get("submit").is_none());
+        assert_eq!(actions[3].1["key_sequence"],"enter");
+    })
+    .await
+    .unwrap();
+    manager.stop("mode", id).await.unwrap();
+}
+
+#[tokio::test]
+async fn nexa_mode_draft_revision_clarification_and_submission_are_separate_turns() {
+    use tokio_tungstenite::tungstenite::Message;
+    // This deliberately has no OS input or external messaging backend.
+    #[derive(Default)]
+    struct Editor {
+        actions: std::sync::Mutex<Vec<(String, Value)>>,
+        captions: std::sync::Mutex<Vec<String>>,
+    }
+    #[async_trait]
+    impl LiveToolBridge for Editor {
+        fn fast_control(&self) -> bool {
+            true
+        }
+        fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+            vec![fast_control::definition()]
+        }
+        fn fast_answer(&self, text: &str) {
+            self.captions.lock().unwrap().push(text.to_owned());
+        }
+        async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn execute_for_speech(
+            &self,
+            _: &str,
+            name: &str,
+            args: Value,
+            speech: Option<(String, String)>,
+        ) -> Result<String, String> {
+            assert_eq!(name, "computer_use");
+            let (_, words) = speech.unwrap();
+            let submit = args["intent"] == "submit";
+            self.actions.lock().unwrap().push((words, args));
+            if submit {
+                Err("Human declined the simulated submission".into())
+            } else {
+                Ok("input delivered".into())
+            }
+        }
+        async fn next_control_view(&self) -> Option<control_session::View> {
+            Some(control_session::View {
+                number: 600 + self.actions.lock().unwrap().len() as u64,
+                jpeg: png(3),
+                changed: true,
+            })
+        }
+    }
+    let host = Arc::new(Editor::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (client, server) = tokio::join!(fixture_live_socket(format!("ws://{address}")), async {
+        tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+    });
+    let manager = LiveSessionManager::default();
+    let session = manager
+        .start(
+            "bar",
+            LiveRoute::NativeSocket {
+                config: NativeLiveConfig {
+                    protocol: NativeLiveProtocol::OpenAiRealtime,
+                    model: "gpt-realtime-2.1-mini".into(),
+                    base_url: None,
+                    api_key: "fixture".into(),
+                },
+                socket: Box::new(client.unwrap()),
+            },
+            fast_control::options(host.clone()),
+        )
+        .unwrap();
+    let id = &session.id;
+    let (mut tx, rx) = server.unwrap().split();
+    let mut rx = rx.map(|m| serde_json::from_str::<Value>(m.unwrap().to_text().unwrap()).unwrap());
+    let packet = |v: Value| Message::text(v.to_string());
+    tokio::time::timeout(Duration::from_secs(8),async{
+        let _=rx.next().await.unwrap();
+        tx.send(packet(json!({"type":"session.updated"}))).await.unwrap();
+        until(||manager.snapshot("bar",id).unwrap().phase==LivePhase::Listening).await;
+        for (i,(words,args)) in [
+            ("帮我回复，收到",json!({"action":"type","intent":"draft","text":"收到","more":false})),
+            ("改成好的，之后…",json!({"action":"press","intent":"revise","key_sequence":"ctrl+a","more":true})),
+            ("",json!({"action":"type","intent":"revise","text":"好的","more":true})),
+            ("下周再确认时间",json!({"action":"type","intent":"append","text":"，下周再确认时间。","more":false})),
+            ("帮我发送出去",json!({"action":"press","intent":"submit","key_sequence":"enter","more":false})),
+        ].into_iter().enumerate(){
+            let mut args=args;
+            let more=args["more"]==true;
+            args["frame"]=json!(600+i);
+            if !words.is_empty() {
+                manager.text("bar",id,words.into()).await.unwrap();
+                let user=rx.next().await.unwrap();
+                assert!(user.to_string().contains(words));
+                assert_eq!(rx.next().await.unwrap()["type"],"response.create");
+            }
+            let call_id=format!("edit-{i}");
+            tx.send(packet(json!({"type":"response.done","response":{"id":call_id,"status":"completed","output":[{
+                "type":"function_call","name":"computer_use","call_id":call_id,"arguments":args.to_string()
+            }]}}))).await.unwrap();
+            if i<4 {
+                assert_eq!(rx.next().await.unwrap()["item"]["content"][0]["type"],"input_image");
+                if i>0 {assert_eq!(rx.next().await.unwrap()["type"],"conversation.item.delete");}
+            }
+            let receipt=rx.next().await.unwrap();
+            assert_eq!(receipt["item"]["call_id"],call_id);
+            assert!(receipt.to_string().contains(args["intent"].as_str().unwrap()));
+            if more {assert_eq!(rx.next().await.unwrap()["type"],"response.create");}
+            if i==2 {
+                tx.send(packet(json!({"type":"response.output_text.done","response_id":"ask","text":"之后要补充什么？"}))).await.unwrap();
+                tx.send(packet(json!({"type":"response.done","response":{"id":"ask","status":"completed","output":[]}}))).await.unwrap();
+                until(||host.captions.lock().unwrap().iter().any(|s|s.contains("补充"))).await;
+            }
+            if i<4 {assert!(!host.actions.lock().unwrap().iter().any(|(_,a)|a["key_sequence"]=="enter"));}
+        }
+        let actions=host.actions.lock().unwrap();
+        assert_eq!(actions.len(),5);
+        assert_eq!(actions[2].0,"改成好的，之后…");
+        assert_eq!(actions[4].0,"帮我发送出去");
+    }).await.unwrap();
+    manager.stop("bar", id).await.unwrap();
+}
+
+#[tokio::test]
+async fn live_close_waits_for_the_utterance_to_finish_before_dispatch() {
+    use tokio_tungstenite::tungstenite::Message;
+    #[derive(Default)]
+    struct Browser(std::sync::Mutex<Vec<Value>>);
+    #[async_trait]
+    impl LiveToolBridge for Browser {
+        fn fast_control(&self) -> bool {
+            true
+        }
+        fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+            vec![fast_control::definition()]
+        }
+        async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn execute_for_speech(
+            &self,
+            _: &str,
+            name: &str,
+            args: Value,
+            speech: Option<(String, String)>,
+        ) -> Result<String, String> {
+            assert_eq!(name, "computer_use");
+            assert_eq!(speech.unwrap().1, "关掉它");
+            self.0.lock().unwrap().push(args);
+            Ok("delivered".into())
+        }
+    }
+    let host = Arc::new(Browser::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (client, server) = tokio::join!(fixture_live_socket(format!("ws://{address}")), async {
+        tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+    });
+    let manager = LiveSessionManager::default();
+    let session = manager
+        .start(
+            "fast",
+            LiveRoute::NativeSocket {
+                config: NativeLiveConfig {
+                    protocol: NativeLiveProtocol::OpenAiRealtime,
+                    model: "gpt-realtime-2.1-mini".into(),
+                    base_url: None,
+                    api_key: "fixture".into(),
+                },
+                socket: Box::new(client.unwrap()),
+            },
+            fast_control::options(host.clone()),
+        )
+        .unwrap();
+    let id = &session.id;
+    let (mut tx, rx) = server.unwrap().split();
+    let mut rx = rx.map(|m| serde_json::from_str::<Value>(m.unwrap().to_text().unwrap()).unwrap());
+    let packet = |v: Value| Message::text(v.to_string());
+    tokio::time::timeout(Duration::from_secs(6),async {
+        let _=rx.next().await.unwrap();
+        tx.send(packet(json!({"type":"session.updated"}))).await.unwrap();
+        until(||manager.snapshot("fast",id).unwrap().phase==LivePhase::Listening).await;
+        for level in [8,0] {
+            manager.audio("fast",id,vec![level;600*48]).unwrap();
+            assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
+        }
+        assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.commit");
+        assert_eq!(rx.next().await.unwrap()["type"],"response.create");
+        tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"tab"}))).await.unwrap();
+        tx.send(packet(json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"tab","delta":"关掉它"}))).await.unwrap();
+        tx.send(packet(json!({"type":"response.done","response":{"id":"early","status":"completed","output":[{
+            "type":"function_call","name":"computer_use","call_id":"guessed","arguments":json!({"frame":342,"action":"press","key_sequence":"ctrl+w","more":false}).to_string()
+        }]}}))).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(60),rx.next()).await.is_err());
+        assert!(host.0.lock().unwrap().is_empty());
+        tx.send(packet(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"tab","transcript":"关掉它"}))).await.unwrap();
+        until(||!host.0.lock().unwrap().is_empty()).await;
+        assert_eq!(rx.next().await.unwrap()["item"]["call_id"],"guessed");
+        assert_eq!(*host.0.lock().unwrap(),vec![json!({"action":"press","frame":342,"key_sequence":"ctrl+w"})]);
+    }).await.unwrap();
+    manager.stop("fast", id).await.unwrap();
+}
+
+#[tokio::test]
+async fn fast_gemini_accepts_natural_chinese_after_an_aside_without_a_wake_word() {
+    use tokio_tungstenite::tungstenite::Message;
+    #[derive(Default)]
+    struct Host(std::sync::Mutex<Vec<String>>);
+    #[async_trait]
+    impl LiveToolBridge for Host {
+        fn fast_control(&self) -> bool {
+            true
+        }
+        fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+            vec![fast_control::definition()]
+        }
+        async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn execute_for_speech(
+            &self,
+            _: &str,
+            _: &str,
+            args: Value,
+            speech: Option<(String, String)>,
+        ) -> Result<String, String> {
+            assert_eq!(args["frame"], 321);
+            self.0.lock().unwrap().push(speech.unwrap().1);
+            Ok("done".into())
+        }
+    }
+    let host = Arc::new(Host::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (client, server) = tokio::join!(fixture_live_socket(format!("ws://{address}")), async {
+        tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+    });
+    let manager = LiveSessionManager::default();
+    let opened = manager
+        .start(
+            "fast",
+            LiveRoute::NativeSocket {
+                config: NativeLiveConfig {
+                    protocol: NativeLiveProtocol::GeminiLive,
+                    model: "gemini-4-live".into(),
+                    base_url: None,
+                    api_key: "fixture".into(),
+                },
+                socket: Box::new(client.unwrap()),
+            },
+            fast_control::options(host.clone()),
+        )
+        .unwrap();
+    let id = &opened.id;
+    let (mut tx, rx) = server.unwrap().split();
+    let mut rx = rx.map(|m| serde_json::from_str::<Value>(m.unwrap().to_text().unwrap()).unwrap());
+    let packet = |v: Value| Message::text(v.to_string());
+    tokio::time::timeout(Duration::from_secs(6),async {
+        let setup=rx.next().await.unwrap();
+        assert!(setup.to_string().contains("No wake word"));
+        tx.send(packet(json!({"setupComplete":{}}))).await.unwrap();
+        until(||manager.snapshot("fast",id).unwrap().phase==LivePhase::Listening).await;
+        manager.frame("fast",id,"image/png",&png(2)).unwrap();
+        let _ = rx.next().await.unwrap();
+        for (n,words) in ["小王，帮我打开日历", "你能帮我点一下日历吗？"].iter().enumerate() {
+            for value in [8,0] {
+                manager.audio("fast", id, vec![value; 600*32]).unwrap();
+            }
+            while rx.next().await.unwrap()["realtimeInput"].get("activityEnd").is_none() {}
+            if n==1 {
+                tx.send(packet(json!({"toolCall":{"functionCalls":[{"name":"computer_use","id":"go","args":{"action":"click","frame":321,"x":300,"y":401}}]}}))).await.unwrap();
+            }
+            tx.send(packet(json!({"serverContent":{"inputTranscription":{"text":words}}}))).await.unwrap();
+            tx.send(packet(json!({"serverContent":{"turnComplete":true}}))).await.unwrap();
+            if n==0 {
+                until(|| manager.snapshot("fast",id).unwrap().entries.iter().any(|e| e.text.contains("小王"))).await;
+                assert!(host.0.lock().unwrap().is_empty());
+            }
+        }
+        until(|| !host.0.lock().unwrap().is_empty()).await;
+        assert_eq!(*host.0.lock().unwrap(),vec!["你能帮我点一下日历吗？"]);
+    }).await.unwrap();
+    manager.stop("fast", id).await.unwrap();
+}
+
+#[tokio::test]
+async fn fast_voice_rejects_unsolicited_actions_waits_for_matching_words_and_interrupts_pending_input(
+) {
+    use tokio_tungstenite::tungstenite::Message;
+    struct Gate {
+        began: CancellationToken,
+        released: CancellationToken,
+    }
+    #[async_trait]
+    impl LiveToolBridge for Gate {
+        fn fast_control(&self) -> bool {
+            true
+        }
+        fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+            vec![fast_control::definition()]
+        }
+        async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn execute_for_speech(
+            &self,
+            id: &str,
+            name: &str,
+            _: Value,
+            speech: Option<(String, String)>,
+        ) -> Result<String, String> {
+            assert_eq!((id, name), ("approved", "computer_use"));
+            assert_eq!(speech.unwrap().1, "Click Calendar");
+            let _guard = self.released.clone().drop_guard();
+            self.began.cancel();
+            std::future::pending().await
+        }
+    }
+
+    let host = Arc::new(Gate {
+        began: CancellationToken::new(),
+        released: CancellationToken::new(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (client, server) = tokio::join!(fixture_live_socket(format!("ws://{address}")), async {
+        tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+    });
+    let manager = LiveSessionManager::default();
+    let protocol = NativeLiveProtocol::OpenAiRealtime;
+    let opened = manager
+        .start(
+            "fast",
+            LiveRoute::NativeSocket {
+                config: NativeLiveConfig {
+                    protocol,
+                    model: "gpt-realtime-2.1-mini".into(),
+                    base_url: None,
+                    api_key: "fixture".into(),
+                },
+                socket: Box::new(client.unwrap()),
+            },
+            fast_control::options(host.clone()),
+        )
+        .unwrap();
+    let id = &opened.id;
+    let (mut tx, rx) = server.unwrap().split();
+    let packet = |v: Value| Message::text(v.to_string());
+    let mut rx = rx.map(|v| serde_json::from_str::<Value>(v.unwrap().to_text().unwrap()).unwrap());
+    let call = |r: &str, action: &str| {
+        packet(
+            json!({"type":"response.done","response":{"id":r,"status":"completed","output":[{
+        "type":"function_call","name":"computer_use","call_id":action,"arguments":json!({"action":"click","frame":321,"x":345,"y":420}).to_string()}]}}),
+        )
+    };
+    tokio::time::timeout(Duration::from_secs(5),async {
+        let setup=rx.next().await.unwrap();
+        assert_eq!(setup["session"]["tools"].as_array().unwrap().len(),1);
+        assert_eq!(setup["session"]["tools"][0]["name"],"computer_use");
+        assert_eq!(setup["session"]["output_modalities"],json!(["text"]));
+        assert!(setup["session"]["audio"]["input"]["turn_detection"].is_null());
+        tx.send(packet(json!({"type":"session.updated"}))).await.unwrap();
+        until(||manager.snapshot("fast",id).unwrap().phase==LivePhase::Listening).await;
+        manager.frame("fast",id,"image/png",&png(2)).unwrap();
+        let frame=rx.next().await.unwrap();
+        assert!(frame["item"]["id"].as_str().unwrap().len()<=32);
+        tx.send(call("bad","screen-only")).await.unwrap();
+        assert_eq!(rx.next().await.unwrap()["item"]["call_id"],"screen-only");
+        assert!(!host.began.is_cancelled());
+        // A short verb, pause and object must travel as one command.
+        for (ms,level) in [(150,8),(350,0),(380,8),(540,0)] {
+            manager.audio("fast",id,vec![level;ms*48]).unwrap();
+            assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
+        }
+        assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.commit");
+        assert_eq!(rx.next().await.unwrap()["type"],"response.create");
+        tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"current"}))).await.unwrap();
+        tx.send(packet(json!({"type":"response.created","response":{"id":"now"}}))).await.unwrap();
+        tx.send(call("now","approved")).await.unwrap();
+        for (item,words) in [("old","Click Notes"),("current","Click Calendar")] {
+            tx.send(packet(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":item,"transcript":words}))).await.unwrap();
+        }
+        host.began.cancelled().await;
+        manager.audio("fast",id,vec![8;48*60]).unwrap();
+        host.released.cancelled().await;
+        assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
+        assert_eq!(rx.next().await.unwrap()["item"]["call_id"],"approved");
+        assert!(tokio::time::timeout(Duration::from_millis(50),rx.next()).await.is_err());
+    }).await.unwrap();
+    manager.stop("fast", id).await.unwrap();
+}
+
+#[tokio::test]
+async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_activation() {
+    use tokio_tungstenite::tungstenite::Message;
+    #[derive(Default)]
+    struct Controller {
+        calls: std::sync::Mutex<Vec<(String, Value)>>,
+        closed: std::sync::atomic::AtomicUsize,
+        delay_view: std::sync::atomic::AtomicBool,
+        requested: tokio::sync::Notify,
+        published: tokio::sync::Notify,
+    }
+    #[async_trait]
+    impl LiveToolBridge for Controller {
+        async fn wait_for_control_frame(&self, _: std::time::Instant) -> bool {
+            if self.delay_view.load(std::sync::atomic::Ordering::SeqCst) {
+                self.requested.notify_one();
+                self.published.notified().await;
+            }
+            true
+        }
+        fn fast_control(&self) -> bool {
+            true
+        }
+        fn allows_desktop_open(&self) -> bool {
+            true
+        }
+        fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+            vec![fast_control::definition()]
+        }
+        async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn execute_for_speech(
+            &self,
+            _: &str,
+            name: &str,
+            args: Value,
+            speech: Option<(String, String)>,
+        ) -> Result<String, String> {
+            assert_eq!(name, "computer_use");
+            let (utterance, _) = speech.unwrap();
+            let open = args["action"] == "open_app";
+            self.calls.lock().unwrap().push((utterance, args));
+            Ok(if open {
+                control_session::REUSED.into()
+            } else {
+                "delivered".into()
+            })
+        }
+        async fn next_control_view(&self) -> Option<control_session::View> {
+            let index = self.calls.lock().unwrap().len();
+            Some(control_session::View {
+                number: 200 + index as u64,
+                jpeg: jpeg(index as u8),
+                changed: true,
+            })
+        }
+        async fn finish_control_turn(&self) {
+            if !self.calls.lock().unwrap().is_empty() {
+                self.closed
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+    let host = Arc::new(Controller::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (client, server) = tokio::join!(fixture_live_socket(format!("ws://{address}")), async {
+        tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+    });
+    let manager = LiveSessionManager::default();
+    let protocol = NativeLiveProtocol::QwenRealtime;
+    let session = manager
+        .start(
+            "bar",
+            LiveRoute::NativeSocket {
+                config: NativeLiveConfig {
+                    protocol,
+                    model: protocol.default_model().into(),
+                    base_url: None,
+                    api_key: "fixture".into(),
+                },
+                socket: Box::new(client.unwrap()),
+            },
+            fast_control::options(host.clone()),
+        )
+        .unwrap();
+    let id = &session.id;
+    let (mut tx, rx) = server.unwrap().split();
+    let mut rx = rx.map(|m| serde_json::from_str::<Value>(m.unwrap().to_text().unwrap()).unwrap());
+    let packet = |v: Value| Message::text(v.to_string());
+    tokio::time::timeout(Duration::from_secs(8),async{
+        tx.send(packet(json!({"type":"session.created"}))).await.unwrap();
+        let setup=rx.next().await.unwrap();
+        let declaration=setup["session"]["tools"].to_string();
+        for op in ["open_app","open_url","look","more","submit"] {assert!(declaration.contains(op),"{op}");}
+        tx.send(packet(json!({"type":"session.updated"}))).await.unwrap();
+        until(||manager.snapshot("bar",id).unwrap().phase==LivePhase::Listening).await;
+        manager.desktop_frame("bar",id,200,&jpeg(0)).unwrap();
+        manager.text("bar",id,"打开编辑器并查找文字".into()).await.unwrap();
+        assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
+        assert_eq!(rx.next().await.unwrap()["image"],jpeg(0));
+        assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.commit");
+        assert_eq!(rx.next().await.unwrap()["type"],"conversation.item.create");
+        assert_eq!(rx.next().await.unwrap()["type"],"response.create");
+        for (i,action) in [
+            json!({"action":"open_app","app":"Editor","point":[306,850],"more":true}),
+            // Omni can omit frame even for a valid key. The only legal
+            // source is the just-committed tool image, never the watch slot.
+            json!({"action":"key_sequence","point":[420,860],"key_sequence":"ctrl+f","more":false})
+        ].into_iter().enumerate(){
+            let call=format!("qwen-{i}");
+            tx.send(packet(json!({"type":"response.created","response":{"id":call}}))).await.unwrap();
+            tx.send(packet(json!({"type":"response.function_call_arguments.done","call_id":call,"name":"computer_use","arguments":action.to_string()}))).await.unwrap();
+            tx.send(packet(json!({"type":"response.done","response":{"id":call,"status":"completed"}}))).await.unwrap();
+            assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
+            assert_eq!(rx.next().await.unwrap()["image"],jpeg(i as u8+1));
+            assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.commit");
+            assert_eq!(rx.next().await.unwrap()["item"]["call_id"],call);
+            if i==0 {assert_eq!(rx.next().await.unwrap()["type"],"response.create");}
+        }
+        {
+            let calls=host.calls.lock().unwrap();
+            assert_eq!(calls.len(),2);
+            assert_eq!(calls[0].0,calls[1].0);
+            assert_eq!(calls[1].1["frame"],201);
+        }
+        assert_eq!(host.closed.load(std::sync::atomic::Ordering::SeqCst),1);
+
+        // The watch slot still holds the old app (200). A typed follow-up
+        // must reuse the final readback (202) until the sampler catches up.
+        manager.text("bar", id, "现在是什么窗口？".into()).await.unwrap();
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
+        assert_eq!(rx.next().await.unwrap()["image"], jpeg(2));
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.commit");
+        assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.create");
+        assert_eq!(rx.next().await.unwrap()["type"], "response.create");
+        tx.send(packet(json!({"type":"response.done","response":{"id":"answer","status":"completed"}}))).await.unwrap();
+        until(|| manager.snapshot("bar", id).unwrap().phase == LivePhase::Listening).await;
+
+        // This late publication has a newer transport sequence but older
+        // pixels. Commit the spoken request against 202, without appending
+        // any pictures during the phrase or duplicating its audio.
+        manager.desktop_frame("bar", id, 201, &jpeg(1)).unwrap();
+        manager.audio("bar", id, vec![8; 3200]).unwrap();
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
+        manager.audio("bar", id, vec![0; 19200]).unwrap();
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
+        assert_eq!(rx.next().await.unwrap()["image"], jpeg(2));
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.commit");
+        assert_eq!(rx.next().await.unwrap()["type"], "response.create");
+        tx.send(packet(json!({"type":"response.done","response":{"id":"spoken","status":"completed"}}))).await.unwrap();
+        until(|| manager.snapshot("bar", id).unwrap().phase == LivePhase::Listening).await;
+
+        // A typed correction interrupts an open phrase. Its refresh starts
+        // while the watch slot still carries 203. Only the image published
+        // after focus restoration belongs with the new text.
+        manager.desktop_frame("bar", id, 203, &jpeg(3)).unwrap();
+        manager.audio("bar", id, vec![8; 3200]).unwrap();
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
+        host.delay_view.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (submitted,())=tokio::join!(manager.text("bar", id, "再看看".into()),async{
+            host.requested.notified().await;
+            assert!(tokio::time::timeout(Duration::from_millis(40),rx.next()).await.is_err());
+            manager.desktop_frame("bar", id, 204, &jpeg(4)).unwrap();
+            host.published.notify_one();
+        });
+        submitted.unwrap();
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.clear");
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
+        assert_eq!(rx.next().await.unwrap()["image"], jpeg(4));
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.commit");
+        assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.create");
+        assert_eq!(rx.next().await.unwrap()["type"], "response.create");
+        assert_eq!(host.calls.lock().unwrap().len(), 2);
+        tx.send(packet(json!({"type":"response.done","response":{"id":"corrected","status":"completed"}}))).await.unwrap();
+        until(|| manager.snapshot("bar", id).unwrap().phase == LivePhase::Listening).await;
+
+        // A long utterance spans multiple screen updates, including a
+        // changing caret. Only the latest authorized image goes over the
+        // wire. An omitted frame can only bind to that actual image.
+        for n in 5u8..=7 {
+            manager.desktop_frame("bar", id, 200+u64::from(n), &jpeg(n)).unwrap();
+            manager.audio("bar", id, vec![8; 19200]).unwrap();
+            assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
+        }
+        manager.audio("bar", id, vec![0; 19200]).unwrap();
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
+        host.requested.notified().await;
+        manager.desktop_frame("bar", id, 208, &jpeg(8)).unwrap();
+        host.published.notify_one();
+        assert_eq!(rx.next().await.unwrap()["image"], jpeg(8));
+        assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.commit");
+        assert_eq!(rx.next().await.unwrap()["type"], "response.create");
+        manager.desktop_frame("bar", id, 209, &jpeg(9)).unwrap();
+        tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"search"}))).await.unwrap();
+        tx.send(packet(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"search","transcript":"点击页面中间的搜索框"}))).await.unwrap();
+        tx.send(packet(json!({"type":"response.done","response":{"id":"unseen","status":"completed","output":[{
+            "type":"function_call","call_id":"too-new","name":"computer_use","arguments":json!({"action":"click","frame":209,"point":[510,497]}).to_string()
+        }]}}))).await.unwrap();
+        let rejected=rx.next().await.unwrap();
+        assert_eq!(rejected["item"]["call_id"],"too-new");
+        assert!(rejected["item"]["output"].as_str().unwrap().contains("FRAME 208"));
+        assert_eq!(rx.next().await.unwrap()["type"],"response.create");
+        assert_eq!(host.calls.lock().unwrap().len(),2);
+        tx.send(packet(json!({"type":"response.done","response":{"id":"focus","status":"completed","output":[{
+            "type":"function_call","call_id":"search-target","name":"computer_use","arguments":json!({"action":"click","point":[510,497],"more":false}).to_string()
+        }]}}))).await.unwrap();
+        until(||host.calls.lock().unwrap().len()==3).await;
+        assert_eq!(host.calls.lock().unwrap()[2].1,json!({"action":"click","x":510,"y":497,"frame":208}));
+        assert_eq!(rx.next().await.unwrap()["item"]["call_id"],"search-target");
+
+        // While the compositor is busy a second typed request replaces
+        // the first, including its unsent acknowledgement and frame.
+        let (obsolete, replacement) = tokio::join!(manager.text("bar",id,"撤回这句".into()), async {
+            host.requested.notified().await;
+            let (accepted,())=tokio::join!(manager.text("bar",id,"只看搜索框".into()),async{
+                host.requested.notified().await;
+                manager.desktop_frame("bar",id,210,&jpeg(10)).unwrap();
+                host.published.notify_one();
+            });
+            accepted
+        });
+        assert!(obsolete.is_err());
+        replacement.unwrap();
+        assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
+        assert_eq!(rx.next().await.unwrap()["image"],jpeg(10));
+        assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.commit");
+        assert_eq!(rx.next().await.unwrap()["item"]["content"][0]["text"],"只看搜索框");
+        assert_eq!(rx.next().await.unwrap()["type"],"response.create");
+    }).await.unwrap();
+    manager.stop("bar", id).await.unwrap();
 }
 
 #[tokio::test]
@@ -3083,6 +4004,7 @@ async fn idle_capture_wakes_with_the_latest_frame_and_keeps_the_next_interval() 
     for sequence in 1..=2 {
         tx.send_replace(Some(Frame {
             sequence,
+            desktop_number: None,
             mime_type: "image/png".into(),
             data: png(sequence as u8),
         }));

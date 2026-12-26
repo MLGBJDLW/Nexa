@@ -67,6 +67,7 @@ mod direct_dispatch;
 mod direct_dispatch_runner;
 mod events;
 mod external_tools;
+pub(crate) mod fast_window_action;
 mod final_answer_hygiene;
 mod finalization;
 mod long_task;
@@ -75,6 +76,7 @@ mod model_attempt;
 mod model_recovery;
 mod model_step;
 mod observed_controls;
+mod deepseek_grounding;
 mod output_budget;
 mod output_recovery;
 pub mod power_mode;
@@ -450,23 +452,71 @@ pub enum AgentExecutionMode {
 pub enum AgentRequestKind {
     #[default]
     MainAgentStep,
+    /// An explicit command from the desktop control bar. The registry's
+    /// cursor speed alone must never change the behavior of ordinary chat.
+    FastComputerUse {
+        minimum_reasoning: bool,
+        #[serde(default)]
+        observe_foreground: bool,
+    },
     SubagentWorker,
     /// Root scheduled run whose filesystem mutations must pass through the
     /// controller-owned isolated patch workspace.
     ScheduledIsolatedPatch,
 }
 
+pub const FAST_COMPUTER_USE_PROMPT: &str = crate::nexa_mode::TEXT;
+
+impl AgentConfig {
+    fn apply_control_budget(&mut self) {
+        if self.request_kind.is_fast_computer_use() {
+            // All execution routes share the same ceiling. A stricter
+            // caller budget, including an answer-only turn, still wins.
+            self.max_iterations = self.max_iterations.min(u32::from(
+                crate::live_analysis::control_session::LIMIT,
+            ));
+        }
+    }
+}
+
+impl ToolRegistry {
+    /// Use the same scoped desktop adapter for built-in model turns and
+    /// upstream-owned loops. The host's package and Plan filters run first.
+    pub fn for_fast_computer_use(self, config: &AgentConfig) -> Self {
+        if !config.request_kind.is_fast_computer_use() {
+            return self;
+        }
+        #[cfg(all(windows, feature = "desktop-control"))]
+        let tools = if self.contains("computer_control")
+            && self.contains("computer_observe")
+            && !config.execution_mode.is_plan()
+        {
+            self.with_text_desktop()
+        } else {
+            self.filtered(&["computer_use".into()])
+        };
+        #[cfg(not(all(windows, feature = "desktop-control")))]
+        let tools = self.filtered(&["computer_use".into()]);
+        tools.with_window_pixel_preference(config.native_vision == Some(true))
+    }
+}
+
 impl AgentRequestKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::MainAgentStep => "mainAgentStep",
+            Self::FastComputerUse { .. } => "fastComputerUse",
             Self::SubagentWorker => "subagentWorker",
             Self::ScheduledIsolatedPatch => "scheduledIsolatedPatch",
         }
     }
 
+    pub fn is_fast_computer_use(self) -> bool {
+        matches!(self, Self::FastComputerUse { .. })
+    }
+
     pub fn is_main_agent(self) -> bool {
-        matches!(self, Self::MainAgentStep | Self::ScheduledIsolatedPatch)
+        !matches!(self, Self::SubagentWorker)
     }
 
     pub fn requires_workspace_isolation(self) -> bool {
@@ -879,6 +929,29 @@ impl AgentExecutor {
         if config.thinking_budget == Some(0) {
             config.thinking_budget = None;
         }
+        config.apply_control_budget();
+        if config.request_kind.is_fast_computer_use() {
+            config.dynamic_tool_visibility = false;
+            config.native_search_plan = Default::default();
+            if matches!(
+                config.request_kind,
+                AgentRequestKind::FastComputerUse {
+                    minimum_reasoning: true,
+                    ..
+                }
+            ) {
+                let model = config
+                    .model
+                    .as_deref()
+                    .or_else(|| provider.default_model().ok())
+                    .unwrap_or_default();
+                let minimum = model_recovery::recovery_controls(config.provider_type, model);
+                config.reasoning_enabled = minimum.reasoning_enabled;
+                config.reasoning_effort = minimum.reasoning_effort;
+                config.thinking_budget = minimum.thinking_budget;
+            }
+        }
+        let tools = tools.for_fast_computer_use(&config);
         Self {
             provider,
             summarization_provider: None,

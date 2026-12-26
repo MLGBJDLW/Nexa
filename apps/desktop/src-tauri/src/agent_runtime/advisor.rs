@@ -141,6 +141,35 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "one opted-in subscription inference with a synthetic control list and no tools"]
+    async fn fast_control_subscription_choice_probe() {
+        let provider = std::env::var("NEXA_MOA_TEST_PROVIDER").expect("choose a subscription");
+        let model = std::env::var("NEXA_MOA_TEST_MODEL").expect("choose a model");
+        let advisor =
+            SubscriptionAdvisor::for_provider(&provider).expect("unsupported subscription");
+        let request = CompletionRequest {
+            model,
+            reasoning_effort: Some(nexa_core::llm::ReasoningEffort::Low),
+            messages: vec![
+                Message::text(Role::System,"Select one button from the supplied synthetic accessibility tree. Output only its ID, without punctuation. No explanation."),
+                Message::text(Role::User,"当前窗口有三个按钮。a7 是重置，b8 是取消，c9 是确定。点击取消。"),
+            ],
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let response =
+            tokio::time::timeout(std::time::Duration::from_secs(40), advisor.advise(&request))
+                .await
+                .expect("subscription timed out")
+                .unwrap_or_else(|_| panic!("subscription call unavailable"));
+        assert!(
+            response.content.trim() == "b8",
+            "did not select the requested button"
+        );
+        println!("NEXA_FIXTURE_CHOICE b8 {}", started.elapsed().as_millis());
+    }
+
+    #[tokio::test]
     #[ignore = "uses one explicitly chosen model from a signed-in Codex or Copilot subscription"]
     async fn subscription_advisor_round_trip_without_tools() {
         let provider = std::env::var("NEXA_MOA_TEST_PROVIDER").unwrap();

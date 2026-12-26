@@ -26,7 +26,7 @@ pub struct RoutedControlCall {
 }
 
 pub fn is_backend(name: &str) -> bool {
-    BACKEND_NAMES.contains(&name)
+    name == "nexa_desktop" || BACKEND_NAMES.contains(&name)
 }
 
 pub fn model_name(name: &str) -> &str {
@@ -197,6 +197,48 @@ pub fn route_call(name: &str, args: &Value) -> Result<Option<RoutedControlCall>,
     route_call_impl(name, args, true)
 }
 
+/// Strip only inert companion fields from a desktop launch, before either
+/// schema validation or approval. Never turn a mixed input into a launch.
+pub(crate) fn normalize_desktop_launch(args: &mut Value) -> Result<(), &'static str> {
+    let destination = match args["action"].as_str() {
+        Some("open_app") => "app",
+        Some("open_url") => "url",
+        _ => return Ok(()),
+    };
+    let fields = args.as_object_mut().ok_or("Expected a desktop launch.")?;
+    for (key, value) in fields.iter() {
+        let allowed = match key.as_str() {
+            "action" => true,
+            field if field == destination => value.as_str().is_some_and(|v| !v.trim().is_empty()),
+            "frame" => value.is_null() || value.as_u64().is_some(),
+            "more" => value.is_null() || value.is_boolean(),
+            "wait_for_previous" => value.is_boolean(),
+            "view" => {
+                value.is_null() || matches!(value.as_str(), Some("active" | "desktop" | "detail"))
+            }
+            "intent" => {
+                value.is_null()
+                    || matches!(
+                        value.as_str(),
+                        Some("draft" | "revise" | "append" | "submit")
+                    )
+            }
+            "submit" => value.is_null() || value == false,
+            "x" | "y" | "to_x" | "to_y" | "scroll_x" | "scroll_y" | "button" | "click_count"
+            | "key_sequence" | "text" | "app" | "url" | "modifiers" | "highlight_style" => value.is_null(),
+            _ => false,
+        };
+        if !allowed {
+            return Err("Launch accepts only one destination and no additional input.");
+        }
+    }
+    if !fields.contains_key(destination) {
+        return Err("Missing launch destination.");
+    }
+    fields.retain(|k, _| k == "action" || k == destination || k == "wait_for_previous");
+    Ok(())
+}
+
 fn route_call_impl(
     name: &str,
     args: &Value,
@@ -221,6 +263,24 @@ fn route_call_impl(
         .filter(|action| !action.is_empty())
         .ok_or_else(|| "computer_use requires an action.".to_string())?
         .to_ascii_lowercase();
+    // Only the dedicated desktop session registers this adapter. A
+    // missing target cannot select a window or bypass its observation.
+    if !body.contains_key("target")
+        && (body.contains_key("frame")
+            || matches!(
+                action.as_str(),
+                "open_app" | "open_url" | "observe" | "look"
+            ))
+    {
+        body.insert("action".into(), Value::String(action));
+        let mut arguments = Value::Object(body);
+        normalize_desktop_launch(&mut arguments)?;
+        return Ok(Some(RoutedControlCall {
+            target_kind: "desktop".into(),
+            tool_name: "nexa_desktop",
+            arguments,
+        }));
+    }
     let mut target = body
         .remove("target")
         .and_then(|target| target.as_object().cloned())
@@ -355,6 +415,18 @@ fn route_call_impl(
         "window" => {
             if target.keys().any(|key| key != "window_id") {
                 return Err("A window target accepts only window_id; browser identities cannot be mixed into it.".into());
+            }
+            // Reject malformed points before approval. A shape error cannot
+            // invalidate an observation and must never cause a target refresh.
+            if prepare_observation
+                && body.get("point").is_some_and(|point| {
+                    serde_json::from_value::<super::computer_use_tool::ScreenshotPoint>(
+                        point.clone(),
+                    )
+                    .is_err()
+                })
+            {
+                return Err("Invalid window point. No input was sent. Keep the latest target and observation_id, remove point and pass numeric x and y in captured_image_pixels.".into());
             }
             if let Some(window) = target.remove("window_id") {
                 let id = window
@@ -629,9 +701,9 @@ fn fast_parameter_help(kind: &str, name: &str) -> Option<&'static str> {
         ("window", "detail_region") => "Crop in native window pixels.",
         ("window", "text_context") => "Needs include_elements. Omitted ranges mean unavailable.",
         ("window", "coordinate_space") => "Default window image. detail_pixels for crop, desktop_pixels for attached desktop.jpg.",
-        ("window", "point") => "Point, x/y or element_id.",
+        ("window", "point") => "Prefer numeric x and y. Never encode a point as text.",
         ("window", "to_x") => "Drag to_x/to_y or to_element_id.",
-        ("window", "element_id") => "Prefer UIA to pixels.",
+        ("window", "element_id") => "Exact current UIA control, instead of x and y.",
         ("window", "to_element_id") => "Drag destination.",
         ("window", "scroll_x") => "Wheel steps right.",
         ("window", "scroll_y") => "Wheel steps down.",
@@ -696,6 +768,10 @@ fn discovery_examples(schema: &Value) -> Vec<String> {
 // The error already names the bad field. Keep its correction beside the
 // action/target envelope instead of listing unrelated adapters' properties.
 pub(super) fn repair_input(schema: &Value, code: &str) -> String {
+    if schema["properties"].get("frame").is_some() && schema["properties"].get("target").is_none() {
+        return "Use computer_use(action=observe) for the current numbered desktop view. Send the matching frame and one action. Open_app and open_url accept only the requested name or URL. Never replay an uncertain input.".into();
+    }
+
     if matches!(
         code,
         "missing_required_arguments"
@@ -782,7 +858,7 @@ fn control_description(
         description.push_str(if !window_input {
             "Read native windows with target.window_id and inventory observation_id. "
         } else if fast {
-            "Native windows need target.window_id. Prefer fresh UIA element_id for input. "
+            "Native windows need target.window_id. Click visible items with numeric x and y in captured_image_pixels or an exact element_id. For UIA request include_elements=true. "
         } else {
             "Native windows use target.kind=window with window_id and fresh UIA element_id or captured-image coordinates. "
         });
@@ -802,7 +878,7 @@ fn control_description(
     description.push_str(if !window_input && !kinds.contains("browser") && !kinds.contains("phone") {
         "Read-only. Use the latest observation for this target."
     } else if fast {
-        "Use the latest observation_id for input. Act once. Verify from returned state. Prefer waits. Observe after uncertain input."
+        "Use the latest observation_id for input. Act once. Verify from returned state. Wait only if needed. Observe after uncertain input."
     } else {
         "Use the latest observation of the same target. Verify the requested effect. After uncertain input, observe before acting again."
     });
@@ -815,6 +891,13 @@ pub(crate) fn definition(
     backends: &[ToolDefinition],
     mode: crate::app_settings::ComputerUseMode,
 ) -> Option<ToolDefinition> {
+    if let [session] = backends {
+        if session.name == "nexa_desktop" {
+            let mut tool = session.clone();
+            tool.name = TOOL_NAME.to_owned();
+            return Some(tool);
+        }
+    }
     if backends.is_empty() {
         return None;
     }

@@ -63,6 +63,15 @@ export function CompanionWindowPage() {
   const [behavior, dispatchBehavior] = useReducer(reduceCompanionBehavior, 'idle');
   const [terminalAnimationConsumed, setTerminalAnimationConsumed] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const [fastControl, setFastControl] = useState(false);
+  useEffect(() => {
+    if (!contextMenuOpen) return;
+    let current = true;
+    void invoke<boolean>('computer_use_bar_enabled_cmd').then(enabled => {
+      if (current) setFastControl(enabled);
+    }).catch(() => {});
+    return () => { current = false; setFastControl(false); };
+  }, [contextMenuOpen]);
   const [hint, setHint] = useState('');
   const [motionPaused, setMotionPaused] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -901,10 +910,10 @@ export function CompanionWindowPage() {
           }}>
           <div className="companion-menu-header">
             <strong>{failedAction ? t('companion.actionFailed') : hint || runtime?.pack.displayName || t('companion.title')}</strong>
-            <button type="button" aria-label={t('settings.computerUseOpen')} title={t('settings.computerUseOpen')}
+            {fastControl && <button type="button" aria-label={t('settings.computerUseOpen')} title={t('settings.computerUseOpen')}
               disabled={busy} onClick={() => void act(() => invoke<void>('open_computer_use_panel_cmd'))}>
-              <ComputerUseGlyph size={16}/>
-            </button>
+              <ComputerUseGlyph size={16} fast/>
+            </button>}
             <button type="button" onClick={closeMenu} aria-label={t('common.close')}><X/></button>
           </div>
           {task && <button type="button" role="menuitem" className="companion-open-task"

@@ -1,0 +1,10 @@
+trial,model,duration_ms,tool_steps,passed,final_state,actions
+final-text-recover-1,qwen4-max,6656,3,True,attempts=2 timeout=true writes=1,observe / click / click
+final-text-tabs-0,qwen4-max,7755,3,True,actions=close 北港 · 旧稿|new edits=0 active=空白文稿,observe / click / click
+final-text-tabs-1,qwen4-max,7765,3,True,actions=close 北港 · 旧稿|new edits=0 active=空白文稿,observe / click / click
+final-text-shelf-0,qwen4-max,16944,5,True,scroll=560 draft=北区 2 架 sends=0,observe / scroll / scroll / click / type
+final-text-shelf-1,qwen4-max,17034,6,True,scroll=137 draft=西区 8 架 sends=0,observe / scroll / scroll / scroll / click / type
+final-text-search-0,qwen4-max,9781,4,True,query=exact searches=1 matched=true filterEdits=0,observe / click / type / click
+final-text-notes-0,qwen4-max,5217,2,True,draft=exact sends=0,observe / click
+final-text-board-1,qwen4-max,11166,4,True,selected=2 pending=2 savedStage=2 saves=1 otherSaves=0,observe / click / click / click
+final-text-canvas-1,qwen4-max,4709,2,True,selected=6 picks=1 misses=0,observe / click

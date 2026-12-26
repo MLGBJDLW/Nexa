@@ -426,7 +426,7 @@ fn is_live_wait_receipt(call: &ToolCallRequest, artifacts: Option<&Value>) -> bo
                     if done < total && left == total - done)
                 && cursor == completed
         }
-        ("activity_observe", Some("activityObservation")) => {
+        ("activity_observe" | "run_shell", Some("activityObservation")) => {
             args.get("activityId").is_some()
                 && args.get("activityId") == receipt.pointer("/activity/record/activityId")
                 && matches!(

@@ -1,5 +1,6 @@
 import { expectDraft } from './draft-editor';
 import { expect, test } from './timeline-test';
+import { RUN_EVENT_FIXTURE_INIT_SCRIPT } from './run-event-fixture';
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -77,7 +78,7 @@ test.beforeEach(async ({ page }) => {
       realtimeAudioBytes: 0,
       deferRealtimeAudio: false,
       releaseRealtimeAudio: () => {},
-      pushPcmFrames: (_count: number) => {},
+      pushPcmFrames: (_count: number, _gain=0) => {},
       realtimeFinishCalls: 0,
       speechFrames: 0,
       grant: () => {},
@@ -110,9 +111,11 @@ test.beforeEach(async ({ page }) => {
     class FakeWorkletNode extends FakeAudioNode {
       constructor() {
         super();
-        microphoneControl.pushPcmFrames = (count) => {
+        microphoneControl.pushPcmFrames = (count, gain=0) => {
           for (let frame = 0; frame < count; frame++) {
-            this.port.onmessage?.({ data: { type: 'pcm', buffer: new ArrayBuffer(960) } });
+            const audio=new Int16Array(480);
+            if(gain) audio.fill(gain);
+            this.port.onmessage?.({ data: { type: 'pcm', buffer: audio.buffer } });
           }
         };
       }
@@ -268,6 +271,8 @@ test.beforeEach(async ({ page }) => {
             }
           }, 25);
           return null;
+        case 'create_fast_workspace_cmd':return 'fast-control-test';
+        case 'computer_use_bar_enabled_cmd': return true;
         case 'get_app_config_cmd': {
           if (microphoneControl.deferAppConfig) {
             microphoneControl.appConfigPending = true;
@@ -280,6 +285,7 @@ test.beforeEach(async ({ page }) => {
             microphoneControl.appConfigPending = false;
           }
           return {
+            computerUseMode:'fast',
             speechToText: {
               provider: 'open_ai',
               apiStyle: 'openai_realtime_transcription',
@@ -402,7 +408,7 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test('panel dictation ignores saved recordings and sends one fresh final transcript after a pause', async ({page}) => {
+test('panel dictation ignores saved recordings and sends one fresh final transcript after a pause', async ({page},info) => {
   await page.goto('/chat/conv-voice-dock');
   const draft = page.getByTestId('chat-input-textarea');
   await draft.fill('Private composer draft');
@@ -426,19 +432,551 @@ test('panel dictation ignores saved recordings and sends one fresh final transcr
       sessionId:'realtime-voice-test',kind:'interim',update:'replaceSnapshot',sequence:1,text:'正在输入',
     });
   });
-  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','正在输入');
+  const meter = panel.getByTestId('computer-use-meter');
+  await expect(meter.locator('i')).toHaveCount(35);
+  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','');
+  await expect(panel).not.toContainText('正在输入');
+  await expect(meter.locator('i').nth(17)).toHaveCSS('height','3px');
   const sent = () => page.evaluate(() => (window as any).__dictated);
   expect(await sent()).toEqual([]);
   await page.evaluate(() => {
     const control = (window as any).__VOICE_MICROPHONE_CONTROL__;
     control.pushPcmFrames(5);
-    control.speechFrames = 6;
+    control.speechFrames = 16;
   });
+  await expect.poll(() => meter.locator('i').nth(17).evaluate(bar => bar.getBoundingClientRect().height)).toBeGreaterThan(10);
+  await panel.screenshot({path:info.outputPath("fast-microphone.png"), animations:"allow"});
+  const centers = await meter.locator('i').evaluateAll(nodes => nodes.map(bar => {
+    const rect = bar.getBoundingClientRect(); return rect.top + rect.height / 2;
+  }));
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(1);
   await expect.poll(sent).toEqual(['final voice transcript']);
+  await expect(meter).toHaveCount(0);
   await expect(panel.getByRole('textbox')).toHaveValue('');
   await expectDraft(draft,'Private composer draft');
   expect(await page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.voiceSpoolStartCalls)).toBe(1);
   expect(await sent()).toEqual(['final voice transcript']);
+});
+
+test('Fast automatically uses the saved realtime route and accepts uninterrupted voice, typing and cursor replies',async({page},info)=>{
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(()=>{
+    const w=window as any;
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({autoSend:false,instructions:'  中文简短回复  '}));
+    w.__fastLog=[];
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke=async (cmd:string,args:any,options:any)=>{
+      if(cmd==='live_connections_cmd')return [{id:'personal',name:'Voice',duplexModels:{qwenRealtime:['qwen3.5-omni-flash-realtime']},
+        toolModels:['qwen3.5-omni-flash-realtime'],audioOnlyModels:[]}];
+      if(cmd==='live_duplex_preference_cmd')return {connectionId:'personal',protocol:'qwenRealtime',model:'qwen3.5-omni-flash-realtime'};
+      if(cmd==='start_fast_voice_cmd'){
+        w.__fastLog.push(args.request.model);
+        w.__barInstructions=args.request.instructions;
+        w.__feedback=args.updates;
+        return await new Promise(resolve=>{w.__ready=()=>resolve({id:'fast-only',sampleRate:24000,appName:'Windows desktop',textInput:true});});
+      }
+      if(cmd==='fast_voice_audio_cmd') {w.__fastLog.push('audio');return 'listening';}
+      if(cmd==='fast_voice_text_cmd'){w.__fastLog.push([args.sessionId,args.text]);return;}
+      if(cmd==='stop_fast_voice_cmd'){w.__fastLog.push('stop');return;}
+      if(['agent_chat_cmd','start_voice_audio_spool_cmd','start_live_cmd','live_text_cmd'].includes(cmd))w.__fastLog.push(cmd);
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  await expect(panel).toHaveAttribute('data-layout','idle');
+  await expect(panel.getByRole('textbox')).toBeFocused();
+  await panel.screenshot({path:info.outputPath('control-ready.png')});
+  await panel.getByRole('button',{name:'Nexa Mode realtime voice'}).click();
+  await expect.poll(()=>page.evaluate(()=>typeof (window as any).__ready)).toBe('function');
+  await expect(panel).not.toContainText('Switch to the app');
+  expect(await page.evaluate(()=>(window as any).__barInstructions)).toBe('中文简短回复');
+  await page.evaluate(()=>(window as any).__ready());
+  await expect(panel).toContainText('Windows desktop');
+  await expect(panel).toHaveAttribute('data-layout','listening');
+  await expect(panel.getByRole('button',{name:'Stop current action'})).toBeVisible();
+  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','Listening');
+  await expect(panel.locator('.cu-avatar .nexa-logo-mark')).toBeVisible();
+  await expect(panel.getByRole('button',{name:'Stop recording'})).toBeVisible();
+  // Keep the pointer off the sidebar. Its live-observation tooltip would
+  // correctly force the subsequent caption away from the intended side.
+  await page.mouse.move(540,300);
+  await panel.screenshot({path:info.outputPath('control-listening.png')});
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'action',gesture:'press',ok:true}));
+  await expect(page.getByTestId('fast-pointer-reply')).toHaveCount(0);
+  const meter=panel.getByTestId('computer-use-meter');
+  await expect(meter.locator('i')).toHaveCount(35);
+  const stream=()=>page.evaluate(()=>(window as any).__fastLog);
+  // Simulate quiet PCM with an entirely flat analyser, as on a background WebView.
+  await page.evaluate(()=>{
+    const w=window as any;
+    w.__timer=setInterval(()=>w.__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(2,610),42);
+  });
+  const peak=()=>meter.locator('i').nth(17).evaluate(bar=>bar.getBoundingClientRect().height);
+  await expect.poll(peak).toBeGreaterThan(12);
+  await expect.poll(()=>meter.locator('i').nth(12).evaluate(bar=>bar.getBoundingClientRect().height)).toBeGreaterThan(7);
+  await page.screenshot({path:info.outputPath('continuous-meter.png')});
+  await page.evaluate(()=>clearInterval((window as any).__timer));
+  await panel.getByRole('textbox').fill('Where is Calendar?');
+  await expect(panel.getByRole('button',{name:'Stop recording'})).toBeVisible();
+  await panel.getByRole('textbox').press('Enter');
+  await expect(panel.getByRole('textbox')).toHaveValue('');
+  await expect(panel).toHaveAttribute('data-layout','listening');
+  await expect(meter).toBeVisible();
+  await page.mouse.move(118,300);
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'answer',text:'Calendar is in the top row.'}));
+  const reply=page.getByTestId('fast-pointer-reply');
+  await expect(reply).toHaveText('Calendar is in the top row.');
+  await expect(panel).not.toContainText('Calendar is in the top row.');
+  expect((await reply.boundingBox())!.x).toBeGreaterThan(118);
+  await page.mouse.move(1200,310);
+  await expect(reply).toHaveAttribute('data-reverse','true');
+  const box=(await reply.boundingBox())!;
+  expect(box.x+box.width).toBeLessThan(1200);
+  await page.evaluate(()=>{
+    const w=window as any;
+    w.__feedback.onmessage({kind:'answer',text:'Calendar is in the top row. Click its title to open it.'});
+    w.__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(4,2200);
+  });
+  await expect(reply).toContainText('its title');
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'action',gesture:'highlight',ok:true}));
+  await expect(reply).toHaveText('Calendar is in the top row. Click its title to open it.');
+  await page.screenshot({path:info.outputPath('cursor-reply.png')});
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'screenDelayed'}));
+  await expect(panel).toContainText('Desktop capture is delayed');
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'frameReady'}));
+  await expect(panel).not.toContainText('Desktop capture is delayed',{timeout:1500});
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'answer',text:''}));
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'speech',state:'targetChanged'}));
+  await expect(panel).toContainText('Target changed');
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'frameReady'}));
+  await expect(panel).not.toContainText('Target changed',{timeout:1500});
+  // The native speech edge clears the prior answer before a new command.
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'answer',text:''}));
+  await expect(reply).toHaveCount(0);
+  for (const gesture of ['opening','activated','press','click','highlight','type']) {
+    await page.evaluate(gesture=>(window as any).__feedback.onmessage({
+      kind:'action',gesture,ok:true,draft:gesture==='type',
+    }),gesture);
+    await expect(reply).toHaveCount(0);
+  }
+  // A recovered target should leave the bar stable, with no stale timer
+  // left behind to announce an error over the next question.
+  await page.evaluate(()=>{
+    const send=(window as any).__feedback.onmessage;
+    send({kind:'screenDelayed'});
+    send({kind:'speech',state:'targetChanged'});
+    send({kind:'action',gesture:'click',ok:false});
+    send({kind:'frameReady'});
+    send({kind:'speech',state:'invalidAction'});
+    send({kind:'action',gesture:'press',ok:true});
+  });
+  await expect(panel).toHaveAttribute('data-layout','listening');
+  await expect(reply).toHaveCount(0);
+  await page.evaluate(()=>{
+    const send=(window as any).__feedback.onmessage;
+    send({kind:'speech',state:'noAction'});
+    send({kind:'answer',text:'Which calendar should I use?'});
+    send({kind:'speech',state:'noAction'});
+  });
+  await expect(reply).toHaveText('Which calendar should I use?');
+  await expect(panel).toHaveAttribute('data-layout','listening');
+  await panel.getByRole('textbox').press('Escape');
+  await expect(meter).toHaveCount(0);
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'answer',text:'obsolete'}));
+  await expect(reply).toHaveCount(0);
+  expect((await stream()).filter((x:any)=>x!=='audio')).toEqual(['qwen3.5-omni-flash-realtime',['fast-only','Where is Calendar?'],'stop']);
+});
+
+test('Fast shared agent keeps one microphone session through speech, typed correction and Stop', async ({page}) => {
+  await page.addInitScript({content:RUN_EVENT_FIXTURE_INIT_SCRIPT});
+  await page.goto('/chat/conv-voice-dock');
+  const fastModel={connectionId:'visual',provider:'deep_seek',providerEndpointId:'text:vision',model:'visual-fixture'};
+  const realtime={connectionId:'ears',protocol:'openAiRealtime',model:'voice-fixture'};
+  await page.evaluate(({fastModel,realtime}) => {
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({fastModel,realtime}));
+    const w=window as any;
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    w.__shared={workspaces:[],starts:[],audio:[],typed:[],requests:[],closed:[],stops:[],unexpected:[]};
+    const log=w.__shared;
+    w.__TAURI_INTERNALS__.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='create_fast_workspace_cmd')log.workspaces.push(args);
+      if(cmd==='start_fast_voice_cmd'){
+        log.starts.push(args.request);
+        // Keep the actual callback to exercise late delivery after the channel is retired.
+        w.__deliver=args.updates.onmessage;
+        return {id:'shared-session',sampleRate:24000,appName:'Windows desktop',textInput:true,sharedAgent:true};
+      }
+      if(cmd==='fast_voice_audio_cmd'){
+        log.audio.push(options.headers['x-nexa-live-session']);
+        return 'listening';
+      }
+      if(cmd==='fast_voice_text_cmd'){
+        log.typed.push(args);
+        w.__deliver({kind:'interrupt'});
+        w.__deliver({kind:'command',ticket:'typed-ticket',text:args.text});
+        return;
+      }
+      if(cmd==='agent_chat_cmd'){
+        const n=log.requests.push(args.request);
+        return {sessionId:args.request.conversationId,runId:'work-'+n,turnId:'turn-'+n,state:'starting'};
+      }
+      if(cmd==='agent_stop_cmd'){log.stops.push(args.target);return;}
+      if(cmd==='stop_fast_voice_cmd'){log.closed.push(args.sessionId);return;}
+      if(['agent_steer_cmd','start_live_cmd','live_text_cmd','start_voice_audio_spool_cmd'].includes(cmd))log.unexpected.push(cmd);
+      return invoke(cmd,args,options);
+    };
+  },{fastModel,realtime});
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  const meter=panel.getByTestId('computer-use-meter');
+  const log=()=>page.evaluate(()=>(window as any).__shared);
+  const pushAudio=()=>page.evaluate(()=>(window as any).__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(2,650));
+  await panel.getByRole('button',{name:'Nexa Mode realtime voice'}).click();
+  await expect(meter).toBeVisible();
+  await pushAudio();
+  await expect.poll(async()=>(await log()).audio).toEqual(['shared-session']);
+  await page.evaluate(()=>{
+    const deliver=(window as any).__deliver;
+    deliver({kind:'interrupt'});
+    deliver({kind:'command',ticket:'speech-ticket',text:'Write Friday in the draft'});
+  });
+  const request=(message:string,ticket:string)=>expect.objectContaining({
+    conversationId:'fast-control-test',message,
+    userArtifacts:expect.objectContaining({kind:'fastComputerUse',computerUseModel:fastModel,computerUseTicket:ticket}),
+  });
+  const spoken=request('Write Friday in the draft','speech-ticket');
+  await expect.poll(async()=>(await log()).requests).toEqual([spoken]);
+  await page.evaluate(()=>(window as any).__deliver({kind:'command',ticket:'speech-ticket',text:'Write Friday in the draft'}));
+  const field=panel.getByRole('textbox');
+  await field.fill('Change Friday to Thursday');
+  await field.press('Enter');
+  await expect(field).toHaveValue('');
+  expect((await log()).typed).toEqual([{sessionId:'shared-session',text:'Change Friday to Thursday'}]);
+  // The host retires the interrupted run. Its completion must release only the newest handoff.
+  await page.evaluate(()=>{
+    const w=window as any;
+    const done=w.__toRunEventFixture('agent://run-event',{
+      conversationId:'fast-control-test',runId:'work-1',turnId:'turn-1',type:'done',finishReason:'stop',
+      message:{id:'first-receipt',conversationId:'fast-control-test',role:'assistant',content:'',toolCalls:[],
+        toolCallId:null,artifacts:null,tokenCount:0,createdAt:new Date().toISOString(),sortOrder:1,thinking:null,imageAttachments:null},
+    });
+    w.__EMIT_TAURI_EVENT__(done.eventName,done.payload);
+  });
+  const expected=[spoken,request('Change Friday to Thursday','typed-ticket')];
+  await expect.poll(async()=>(await log()).requests).toEqual(expected);
+  await pushAudio();
+  await expect.poll(async()=>(await log()).audio).toEqual(['shared-session','shared-session']);
+  await expect(meter).toBeVisible();
+  await panel.getByRole('button',{name:'Stop current action'}).click();
+  await expect(meter).toHaveCount(0);
+  await expect.poll(async()=>(await log()).stops).toContainEqual({runId:'work-2'});
+  await page.evaluate(()=>{
+    const deliver=(window as any).__deliver;
+    deliver({kind:'interrupt'});
+    deliver({kind:'command',ticket:'late-ticket',text:'Do not run'});
+    deliver({kind:'answer',text:'Stale answer'});
+  });
+  await expect(page.getByTestId('fast-pointer-reply')).toHaveCount(0);
+  expect(await log()).toMatchObject({workspaces:[expect.objectContaining({
+    owner:expect.any(String),epoch:expect.any(String),
+    voice:{...realtime,fastModel,observeForeground:true,useModelReasoning:false,instructions:''},
+  })],starts:[expect.objectContaining(realtime)],requests:expected,
+    closed:['shared-session'],unexpected:[]});
+});
+
+test('Fast changing the control model retires the old workspace, microphone and late offers',async({page})=>{
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(()=>{
+    const w=window as any;
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({
+      realtime:{connectionId:'mic',protocol:'openAiRealtime',model:'voice-fixture'},
+      fastModel:{connectionId:'eyes',provider:'deep_seek',providerEndpointId:null,model:'first'},
+    }));
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    const sessions=w.__boundaries={allocations:[],opened:[],stops:[],tasks:0};
+    w.__TAURI_INTERNALS__.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='create_fast_workspace_cmd')return 'fast-control-'+sessions.allocations.push(args);
+      if(cmd==='start_fast_voice_cmd'){
+        const n=sessions.opened.push(args.request.conversationId);
+        if(n===1)w.__staleVoice=args.updates.onmessage;
+        return {id:'voice-'+n,sampleRate:24000,appName:'Windows desktop',textInput:true,sharedAgent:true};
+      }
+      if(cmd==='stop_fast_voice_cmd'){sessions.stops.push(args.sessionId);return;}
+      if(cmd==='fast_voice_audio_cmd')return 'listening';
+      if(cmd==='agent_chat_cmd'){sessions.tasks++;return;}
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  const mic=panel.getByRole('button',{name:'Nexa Mode realtime voice'});
+  const log=()=>page.evaluate(()=>(window as any).__boundaries);
+  await mic.click();
+  await expect(panel.getByTestId('computer-use-meter')).toBeVisible();
+  await page.evaluate(()=>{
+    const p=JSON.parse(localStorage.getItem('nexa.computerUse.preferences')!);
+    p.fastModel.model='second';
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify(p));
+    window.dispatchEvent(new Event('nexa:fast-preferences'));
+  });
+  await expect.poll(async()=>(await log()).stops).toEqual(['voice-1']);
+  await mic.click();
+  await expect.poll(async()=>(await log()).opened).toEqual(['fast-control-1','fast-control-2']);
+  await page.evaluate(()=>(window as any).__staleVoice({kind:'command',ticket:'retired',text:'never run'}));
+  await panel.getByRole('button',{name:'Stop recording'}).click();
+  await expect.poll(async()=>(await log()).stops).toEqual(['voice-1','voice-2']);
+  const state=await log();
+  expect(state.tasks).toBe(0);
+  expect(state.allocations[0].epoch).not.toEqual(state.allocations[1].epoch);
+  expect(state.allocations.map((a:any)=>a.voice.fastModel.model)).toEqual(['first','second']);
+});
+
+test('Fast follows a changed automatic account without reusing a pending handoff',async({page})=>{
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(()=>{
+    const w=window as any;
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({voiceMode:'auto'}));
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    const changes=w.__autoTest={current:'one',opened:[],workspaces:[],closed:[],actions:0};
+    w.__TAURI_INTERNALS__.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='live_connections_cmd')return ['one','two'].map(id=>({
+        id,name:id,duplexModels:{openAiRealtime:['speech']},toolModels:['speech'],audioOnlyModels:[],
+      }));
+      if(cmd==='live_duplex_preference_cmd')return {connectionId:changes.current,protocol:'openAiRealtime',model:'speech'};
+      if(cmd==='create_fast_workspace_cmd')return 'fast-control-'+changes.workspaces.push(args.epoch);
+      if(cmd==='start_fast_voice_cmd'){
+        if(!changes.opened.length)w.__firstInput=args.updates.onmessage;
+        changes.opened.push(args.request.connectionId);
+        return {id:'listen-'+changes.opened.length,sampleRate:24000,appName:'Windows desktop',textInput:true,sharedAgent:true};
+      }
+      if(cmd==='stop_fast_voice_cmd'){changes.closed.push(args.sessionId);return;}
+      if(cmd==='fast_voice_audio_cmd')return 'listening';
+      if(cmd==='agent_chat_cmd'){changes.actions++;return;}
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  const mic=panel.getByRole('button',{name:'Nexa Mode realtime voice'});
+  const log=()=>page.evaluate(()=>(window as any).__autoTest);
+  await mic.click();
+  await expect(panel.getByTestId('computer-use-meter')).toBeVisible();
+  await page.evaluate(()=>{
+    (window as any).__autoTest.current='two';
+    window.dispatchEvent(new Event('nexa:duplex-preference-changed'));
+  });
+  await expect.poll(async()=>(await log()).closed).toEqual(['listen-1']);
+  await mic.click();
+  await expect.poll(async()=>(await log()).opened).toEqual(['one','two']);
+  await page.evaluate(()=>(window as any).__firstInput({kind:'command',ticket:'expired',text:'must not run'}));
+  await panel.getByRole('button',{name:'Stop recording'}).click();
+  expect(new Set((await log()).workspaces).size).toBe(2);
+  expect((await log()).actions).toBe(0);
+});
+
+test('Fast shared agent accepts a correction when speech revokes a launch before the host claims it', async ({page})=>{
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(()=>{
+    const w=window as any;
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({
+      realtime:{connectionId:'ears',protocol:'openAiRealtime',model:'speech-fixture'},
+    }));
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    const log=w.__handoff={starts:0,requests:[] as any[],stops:[] as any[],closed:0,steered:0};
+    w.__TAURI_INTERNALS__.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='start_fast_voice_cmd'){
+        log.starts++;
+        w.__deliver=args.updates.onmessage;
+        return {id:'one-mic',sampleRate:24000,appName:'Windows desktop',textInput:true,sharedAgent:true};
+      }
+      if(cmd==='fast_voice_audio_cmd')return 'listening';
+      if(cmd==='stop_fast_voice_cmd'){log.closed++;return;}
+      if(cmd==='agent_steer_cmd'){log.steered++;return;}
+      if(cmd==='agent_chat_cmd'){
+        log.requests.push(args.request);
+        if(log.requests.length===1){
+          return new Promise((_,reject)=>{w.__rejectUnclaimed=()=>reject(new Error('Voice handoff expired before launch'));});
+        }
+        return {sessionId:args.request.conversationId,runId:'corrected-run',turnId:'corrected-turn',state:'starting'};
+      }
+      if(cmd==='agent_stop_cmd'){
+        log.stops.push(args.target);
+        if(args.target.idempotencyKey)throw new Error('The task is still starting. Stop will retry after launch.');
+        return;
+      }
+      return invoke(cmd,args,options);
+    };
+  });
+  const log=()=>page.evaluate(()=>(window as any).__handoff);
+  const command=(text:string,ticket:string)=>page.evaluate(({text,ticket})=>{
+    const deliver=(window as any).__deliver;
+    deliver({kind:'interrupt'});
+    deliver({kind:'command',ticket,text});
+  },{text,ticket});
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  await panel.getByRole('button',{name:'Nexa Mode realtime voice'}).click();
+  const meter=panel.getByTestId('computer-use-meter');
+  await expect(meter).toBeVisible();
+  await command('Open the first document','superseded');
+  await expect.poll(async()=>(await log()).requests.length).toBe(1);
+  const first=(await log()).requests[0];
+  expect(first.userArtifacts.computerUseTicket).toBe('superseded');
+  await command('Use the second document instead','replacement');
+  await expect.poll(async()=>(await log()).stops).toContainEqual({idempotencyKey:first.idempotencyKey});
+  // No run exists, so neither a handle nor a terminal event will ever arrive.
+  await page.evaluate(()=>(window as any).__rejectUnclaimed());
+  await expect.poll(async()=>(await log()).requests.map((r:any)=>[r.userArtifacts.computerUseTicket,r.message])).toEqual([
+    ['superseded','Open the first document'],['replacement','Use the second document instead'],
+  ]);
+  expect(await log()).toMatchObject({starts:1,closed:0,steered:0});
+  await expect(meter).toBeVisible();
+  await panel.getByRole('button',{name:'Stop current action'}).click();
+  await expect.poll(async()=>(await log()).stops).toContainEqual({runId:'corrected-run'});
+  await expect(meter).toHaveCount(0);
+});
+
+test('Fast native voice sends ordered raw PCM only to the chosen model and stops on Escape', async ({page},info)=>{
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(()=>{
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({autoSend:true,continuous:true,requireAddress:true,
+      realtime:{connectionId:'rt',protocol:'openAiRealtime',model:'gpt-realtime-2.1-mini',requireAddress:true}}));
+    const w=window as any;
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    w.__voiceLog=[];
+    w.__TAURI_INTERNALS__.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='start_fast_voice_cmd'){
+        w.__voiceLog.push(args.request);
+        w.__feedback=args.updates;
+        return {id:'isolated-1',sampleRate:24000,appName:'Calendar'};
+      }
+      if(cmd==='fast_voice_audio_cmd'){
+        w.__voiceLog.push({bytes:args.byteLength,session:options.headers['x-nexa-live-session']});
+        return w.__miss ? 'unconfirmed' : 'listening';
+      }
+      if(cmd==='stop_fast_voice_cmd'){w.__voiceLog.push(args.sessionId);return;}
+      if(['agent_chat_cmd','start_voice_audio_spool_cmd','start_live_cmd','live_text_cmd','live_frame_cmd'].includes(cmd)) w.__voiceLog.push(cmd);
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  await panel.getByRole('button',{name:'Nexa Mode realtime voice'}).click();
+  const status=panel.getByTestId('fast-voice-status');
+  await expect(status).toContainText('Calendar');
+  await expect(status).toContainText('gpt-realtime-2.1-mini');
+  await expect(panel.getByTestId('computer-use-meter').locator('i')).toHaveCount(35);
+  const packets=()=>page.evaluate(()=>(window as any).__voiceLog);
+  await page.evaluate(()=>{
+    const mic=(window as any).__VOICE_MICROPHONE_CONTROL__;
+    mic.speechFrames=14;
+    mic.pushPcmFrames(4);
+  });
+  await expect.poll(packets).toHaveLength(3);
+  expect(await packets()).toEqual([
+    {owner:expect.any(String),captureId:expect.any(String),conversationId:'fast-control-test',connectionId:'rt',protocol:'openAiRealtime',model:'gpt-realtime-2.1-mini'},
+    {bytes:1920,session:'isolated-1'},{bytes:1920,session:'isolated-1'},
+  ]);
+  await expect.poll(()=>panel.getByTestId('computer-use-meter').locator('i').nth(17).evaluate(n=>n.getBoundingClientRect().height)).toBeGreaterThan(8);
+  await panel.screenshot({path:info.outputPath('fast-duplex.png')});
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'speech',state:'understanding'}));
+  await expect(status).not.toContainText('Understanding');
+  for (const [state,message] of [['noAction','No action'],['targetChanged','Target changed'],['noTranscript','No speech transcript']]) {
+    await page.evaluate(state=>{
+      const send=(window as any).__feedback.onmessage;
+      send({kind:'answer',text:''});
+      send({kind:'speech',state});
+      send({kind:'speech',state});
+    },state);
+    await expect(status).toContainText(message);
+    await expect(page.getByTestId('fast-pointer-reply')).toHaveCount(0);
+  }
+  await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'answer',text:''}));
+  await expect(status).toContainText('Calendar');
+  await page.evaluate(()=>{(window as any).__blocked=true;(window as any).__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(2);});
+  await expect.poll(packets).toHaveLength(4);
+  await expect(status).not.toContainText('paused during playback');
+  await page.evaluate(()=>{
+    const w=window as any;
+    w.__blocked=false; w.__miss=true;
+    w.__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(2);
+  });
+  await expect(status).toContainText('Check the target');
+  await expect(page.getByTestId('fast-pointer-reply')).toHaveCount(0);
+  await panel.getByRole('textbox').press('Escape');
+  await expect(status).toHaveCount(0);
+  await expect.poll(packets).toHaveLength(6);
+  expect((await packets()).at(-1)).toBe('isolated-1');
+  expect(await page.evaluate(()=>(window as any).__VOICE_MICROPHONE_CONTROL__.stopCalls)).toBeGreaterThan(0);
+});
+
+test('Fast native voice cancels a late handshake without opening the microphone',async ({page})=>{
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(()=>{
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({
+      realtime:{connectionId:'rt',protocol:'geminiLive',model:'gemini-4-live'}}));
+    const w=window as any;
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    w.__voiceLog=[];
+    w.__TAURI_INTERNALS__.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='start_fast_voice_cmd')return new Promise(resolve=>{w.__grantRealtime=()=>resolve({id:'late',sampleRate:16000,appName:'Calendar'});});
+      if(cmd==='stop_fast_voice_cmd'){w.__voiceLog.push(args.sessionId);return;}
+      if(cmd==='fast_voice_audio_cmd'||cmd==='agent_chat_cmd')w.__voiceLog.push(cmd);
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  await panel.getByRole('button',{name:'Nexa Mode realtime voice'}).click();
+  await expect(panel.getByTestId('fast-voice-status')).toContainText('Connecting');
+  await panel.getByRole('textbox').press('Escape');
+  await expect(panel.getByTestId('fast-voice-status')).toHaveCount(0);
+  await page.evaluate(()=>(window as any).__grantRealtime());
+  await expect.poll(()=>page.evaluate(()=>(window as any).__voiceLog)).toEqual(['late']);
+  expect(await page.evaluate(()=>(window as any).__VOICE_MICROPHONE_CONTROL__.defaultRequestCalls)).toBe(0);
+});
+
+test('Fast bar keeps playing video speech out of automatic commands and resumes listening', async ({page}) => {
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(() => {
+    localStorage.setItem('nexa.computerUse.preferences', JSON.stringify({autoSend:true,continuous:true}));
+    const w = window as any;
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__commands = [];
+    w.__playback = false;
+    w.__TAURI_INTERNALS__.invoke = async (cmd:string,args:any,options:any) => {
+      if (cmd === 'agent_chat_cmd') {
+        w.__commands.push(args.request.message);
+        return {sessionId:'fast-control-test',runId:'panel-run',turnId:'panel-turn',state:'starting'};
+      }
+      if (cmd === 'computer_use_playback_active_cmd') return w.__playback;
+      if (cmd === 'agent_steer_cmd' || cmd === 'agent_stop_cmd') w.__commands.push(cmd);
+      if (cmd === 'finish_realtime_transcription_cmd') return w.__playback ? 'Stop.' : 'Play the first video';
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel = page.getByTestId('computer-use-panel');
+  await panel.getByRole('button',{name:'Hands-free dictation'}).click();
+  const speak = async (playback:boolean) => {
+    await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
+    await page.evaluate(value => {
+      const w = window as any;
+      w.isTauri = true;
+      w.__playback = value;
+      w.__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(5);
+      w.__VOICE_MICROPHONE_CONTROL__.speechFrames = 7;
+    }, playback);
+  };
+  const starts = () => page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.voiceSpoolStartCalls);
+  await speak(false);
+  await expect.poll(starts).toBe(2);
+  await speak(true);
+  await expect.poll(starts).toBe(3);
+  expect(await page.evaluate(() => (window as any).__commands)).toEqual(['Play the first video']);
+  await expect(panel.getByRole('textbox')).toHaveValue('');
+  await panel.getByRole('textbox').fill('Next command');
 });
 
 test('hands-free dictation waits for its own receipt and stops listening when the user takes over', async ({page}) => {
@@ -453,7 +991,7 @@ test('hands-free dictation waits for its own receipt and stops listening when th
       if (cmd === 'agent_chat_cmd') {
         w.__spokenRequests.push(args.request.message);
         await new Promise<void>(resolve => { w.__acceptSpeech = resolve; });
-        return {sessionId:'conv-voice-dock',runId:'dictated-run',turnId:'dictated-turn',state:'starting'};
+        return {sessionId:'fast-control-test',runId:'dictated-run',turnId:'dictated-turn',state:'starting'};
       }
       if (cmd === 'agent_stop_cmd') w.__spokenStops.push(args.target);
       if (cmd === 'finish_realtime_transcription_cmd' && w.__stopWord) return w.__stopWord;
@@ -489,7 +1027,7 @@ test('hands-free dictation waits for its own receipt and stops listening when th
     });
   }, {text, sequence});
   await partial('stop when ready',1);
-  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','stop when ready');
+  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','');
   expect(await page.evaluate(() => (window as any).__spokenStops)).toEqual([]);
   await partial('Nexa，停止！',2);
   await expect.poll(() => page.evaluate(() => (window as any).__spokenStops)).toEqual([{runId:'dictated-run'}]);
@@ -513,6 +1051,7 @@ test('Stop during final transcription cannot initiate a replay upload or send a 
   await page.evaluate(() => {
     const w=window as any;
     const invoke=w.__TAURI_INTERNALS__.invoke;
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({voiceMode:'dictate',autoSend:false,continuous:false}));
     w.__replayed=[];
     w.__TAURI_INTERNALS__.invoke = async (cmd:string, args:any, opts:any) => {
       if (cmd === 'finish_realtime_transcription_cmd') {
@@ -530,7 +1069,7 @@ test('Stop during final transcription cannot initiate a replay upload or send a 
   await page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(5));
   await bar.getByRole('button',{name:'Stop recording'}).click();
   await page.waitForFunction(()=>!!(window as any).__finishSpeech);
-  await bar.getByRole('button',{name:'Stop the current chat or call'}).click();
+  await bar.getByRole('button',{name:'Stop current action'}).click();
   await page.evaluate(() => (window as any).__finishSpeech());
   await expect(bar.getByRole('button',{name:'Start voice input'})).toBeEnabled();
   await expect.poll(()=>page.evaluate(()=>(window as any).__VOICE_CANCEL_CALLS__)).toEqual(['voice-1']);

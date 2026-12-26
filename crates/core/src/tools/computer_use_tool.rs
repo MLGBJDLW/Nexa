@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod visual_text;
+#[cfg(all(windows, feature = "desktop-control"))]
+pub mod fast_live;
+pub mod fast_frame;
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -146,11 +149,17 @@ pub fn configure_desktop_feedback(accent: [u8; 3], reduced_motion: bool) {
 }
 
 #[cfg(all(target_os = "windows", feature = "desktop-control"))]
+pub fn desktop_cursor_artwork(scale:f64) -> Option<(i32,i32,(i32,i32),Vec<u8>)> {
+    super::computer_pointer_feedback::cursor_artwork(scale)
+}
+
+#[cfg(all(target_os="windows",feature="desktop-control"))]
 pub fn set_desktop_control_targets(
     targets: &[u64],
+    show_edges: bool,
     dispatch: impl Fn(Box<dyn FnOnce() + Send>) + Send + Sync + 'static,
 ) {
-    super::computer_pointer_feedback::set_control_targets(targets, Arc::new(dispatch));
+    super::computer_pointer_feedback::set_control_targets(targets, show_edges, Arc::new(dispatch));
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
@@ -174,6 +183,9 @@ struct ScreenshotGuard {
     // The guard and both hashes retire with the single-use observation.
     #[cfg(all(windows, feature = "desktop-control"))]
     frame_hashes: Option<(blake3::Hash, blake3::Hash)>,
+    // Set only by the local Fast desktop sampler. Retires with its pixels.
+    #[cfg(all(windows, feature = "desktop-control"))]
+    desktop: Option<monitors::DesktopMapping>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -553,6 +565,8 @@ fn frame_guard<P: image::Pixel<Subpixel = u8> + 'static>(
         rgb: sampled_rgb(image, width, height),
         #[cfg(all(windows, feature = "desktop-control"))]
         frame_hashes: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        desktop: None,
     }
 }
 
@@ -701,41 +715,8 @@ fn computer_control_activity_id(
     format!("computer_control:{scope}:{call_id}:{observation_id}")
 }
 
-/// Distance-adaptive motion in logical pixels, sampled at roughly 60 Hz.
-/// Smoothstep gives a quiet departure/arrival and an exact final hotspot.
 #[cfg(any(all(target_os = "windows", feature = "desktop-control"), test))]
-fn pointer_motion_path(
-    from: (i32, i32),
-    to: (i32, i32),
-    scale: f64,
-    mode: ComputerUseMode,
-) -> (Duration, Vec<(i32, i32)>) {
-    let dx = f64::from(to.0) - f64::from(from.0);
-    let dy = f64::from(to.1) - f64::from(from.1);
-    let distance = dx.hypot(dy) / scale.max(1.0);
-    if distance <= 2.0 {
-        return (Duration::ZERO, vec![to]);
-    }
-    // Keep the same per-frame takeover checks in both modes. Even the
-    // shortest fast glide has intermediate points and an exact endpoint.
-    let millis = if mode.is_fast() {
-        (24.0 + distance.sqrt() * 2.2).clamp(40.0, 112.0)
-    } else {
-        (90.0 + distance.sqrt() * 8.0).clamp(100.0, 360.0)
-    } as u64;
-    let frames = millis.div_ceil(16);
-    let points = (1..=frames)
-        .map(|frame| {
-            let t = frame as f64 / frames as f64;
-            let eased = t * t * (3.0 - 2.0 * t);
-            (
-                (f64::from(from.0) + dx * eased).round() as i32,
-                (f64::from(from.1) + dy * eased).round() as i32,
-            )
-        })
-        .collect();
-    (Duration::from_millis(millis), points)
-}
+use crate::agent_pointer::pointer_motion_path;
 
 const WORKER_PENDING: u8 = 0;
 const WORKER_STARTED: u8 = 1;
@@ -1340,7 +1321,7 @@ fn screen_notice(scope: Option<DesktopApprovalScope>) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScreenMapping {
     x: i32,
@@ -1450,7 +1431,7 @@ pub(crate) fn bind_window_session_approval(
 ) -> Result<(), CoreError> {
     if matches!(
         request.tool_name.as_str(),
-        "computer_observe" | "computer_control"
+        "computer_observe" | "computer_control" | "nexa_desktop"
     ) && desktop_session_stop_token(conversation_id, turn_id).is_cancelled()
     {
         return Err(CoreError::Cancelled("The user stopped Computer Use for this turn; continue without desktop tools until a new user turn.".into()));
@@ -1612,6 +1593,20 @@ impl CaptureOptions {
             max_elements: bounded_max_elements(args.max_elements)?,
             mode: CaptureMode::parse(args.capture_mode.as_deref())?,
         })
+    }
+
+    /// UI Automation can take seconds on a moving browser surface. A native
+    /// vision route already receives an approved image. Explicit requests for
+    /// controls, text ranges or marks and all nonvisual routes keep the tree.
+    fn for_vision(mut self, prefer_pixels: bool, explicit_semantics: bool) -> Self {
+        if prefer_pixels
+            && !explicit_semantics
+            && self.text_context.is_none()
+            && matches!(self.mode, CaptureMode::Raw)
+        {
+            self.include_elements = false;
+        }
+        self
     }
 
     fn pixels_only() -> Self {
@@ -3260,6 +3255,7 @@ fn valid_element_id(value: &str) -> bool {
 }
 
 fn supported_key_name(value: &str) -> bool {
+    if matches!(value.trim().to_ascii_lowercase().as_str(),"media_play_pause"|"mediaplaypause"|"volume_mute"|"volume_down"|"volume_up") {return true;}
     let normalized = value.trim().to_ascii_lowercase();
     matches!(
         normalized.as_str(),
@@ -3315,7 +3311,7 @@ fn is_key_tip(chord: &str) -> bool {
     key.len() == 1 && key[0].is_ascii_alphanumeric()
 }
 
-fn validate_shortcut_chord(sequence: &str, key_tip: bool) -> Result<(), CoreError> {
+pub(crate) fn validate_shortcut_chord(sequence: &str, key_tip: bool) -> Result<(), CoreError> {
     let key_count = sequence
         .split('+')
         .map(str::trim)
@@ -3599,7 +3595,7 @@ fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<()
     }
 
     if let Some(modifiers) = args.modifiers.as_deref() {
-        if action != ControlAction::Click
+        if !matches!(action, ControlAction::Click | ControlAction::Drag)
             || !(1..=3).contains(&modifiers.len())
             || modifiers
                 .iter()
@@ -3607,7 +3603,7 @@ fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<()
                 .any(|(index, key)| modifiers[..index].contains(key))
         {
             return Err(CoreError::InvalidInput(
-                "modifiers requires a click and one to three distinct shift, ctrl or alt keys."
+                "modifiers requires click or drag and one to three distinct shift, ctrl or alt keys."
                     .into(),
             ));
         }
@@ -4067,6 +4063,92 @@ impl WindowInventory {
     }
 }
 
+/// Supply the same title-free discovery metadata that list_windows returns,
+/// before the first Fast model request. This never captures pixels, reads a
+/// control tree, changes focus or grants permission to input.
+pub(crate) struct FastInventory {
+    pub(crate) context: String,
+    pub(crate) first_read: Option<crate::llm::ToolCallRequest>,
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+pub fn remember_fast_panel_focus(panel_id: u64) {
+    platform::remember_panel_focus(panel_id);
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+pub fn restore_fast_panel_focus() -> bool {
+    platform::restore_panel_focus(true)
+}
+
+/// Give focus back on collapse without waiting for the other UI thread.
+/// A subsequent keyboard action must still verify its own receiver.
+#[cfg(all(windows, feature = "desktop-control"))]
+pub fn yield_fast_panel_focus() {
+    platform::restore_panel_focus(false);
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(in crate::tools) use platform::editor::{
+    verify_browser_edit_focus, verify_browser_query, verify_browser_search_focus,
+};
+
+pub(crate) async fn fast_window_inventory(scope: &str, observe: bool) -> Option<FastInventory> {
+    let windows =
+        tokio::time::timeout(Duration::from_millis(150), blocking(platform::list_windows))
+            .await
+            .ok()?
+            .ok()?;
+    #[cfg(all(windows, feature = "desktop-control"))]
+    let focused = observe
+        .then(|| platform::focused_control_target(&windows))
+        .flatten();
+    #[cfg(not(all(windows, feature = "desktop-control")))]
+    let focused = {
+        let _ = observe;
+        None
+    };
+    compact_inventory(scope, windows, focused)
+}
+
+fn compact_inventory(
+    scope: &str,
+    windows: Vec<WindowSnapshot>,
+    focused: Option<u64>,
+) -> Option<FastInventory> {
+    let windows: Vec<_> = windows
+        .into_iter()
+        .filter(|w| !w.observation_only && !w.minimized)
+        .take(12)
+        .collect();
+    if windows.is_empty() {
+        return None;
+    }
+    let focus = focused.filter(|id| windows.iter().filter(|w| w.id == *id).count() == 1);
+    let rows: Vec<_> = windows
+        .iter()
+        .map(|w| serde_json::json!({"window_id":w.id, "app":w.app_name, "focused":w.focused}))
+        .collect();
+    let token = remember_observation(
+        Some(scope),
+        windows
+            .into_iter()
+            .map(ObservedWindow::from_inventory)
+            .collect(),
+    )
+    .ok()?;
+    let first_read = focus.map(|id| crate::llm::ToolCallRequest {
+        id: format!("fast_observe_{}", uuid::Uuid::new_v4().simple()),
+        name: "computer_use".into(),
+        arguments: serde_json::json!({"action":"observe","target":{"kind":"window","window_id":id},"observation_id":token}).to_string(),
+        thought_signature: None,
+    });
+    Some(FastInventory {
+        context: serde_json::json!({"observation_id":token,"visibleWindows":rows}).to_string(),
+        first_read,
+    })
+}
+
 async fn matching_window_inventory<F, Fut>(
     args: &ObserveArgs,
     wait: bool,
@@ -4241,6 +4323,9 @@ impl Tool for ComputerObserveTool {
         &self,
         context: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
+        let prefer_pixels = context.tool_registry.is_some_and(|registry| {
+            registry.computer_use_mode().is_fast() && registry.prefer_window_pixels
+        });
         let session = control_session(context.conversation_id, context.turn_id);
         let stopped_call_id = context.call_id.to_string();
         let call_cancel = context.cancel_token.cloned().unwrap_or_default();
@@ -4356,7 +4441,10 @@ impl Tool for ComputerObserveTool {
                     ))
                 }
                 "capture_window" => {
-                    let capture_options = CaptureOptions::from_observe(&args)?;
+                    let capture_options = CaptureOptions::from_observe(&args)?.for_vision(
+                        prefer_pixels,
+                        args.include_elements.is_some() || args.max_elements.is_some(),
+                    );
                     let observation_id = args.observation_id.as_deref().ok_or_else(|| {
                         CoreError::InvalidInput(
                             "capture_window requires observation_id from list_windows.".to_string(),
@@ -4428,7 +4516,10 @@ impl Tool for ComputerObserveTool {
                     ))
                 }
                 "wait_for_change" => {
-                    let capture_options = CaptureOptions::from_observe(&args)?;
+                    let capture_options = CaptureOptions::from_observe(&args)?.for_vision(
+                        prefer_pixels,
+                        args.include_elements.is_some() || args.max_elements.is_some(),
+                    );
                     let observation_id = args.observation_id.as_deref().ok_or_else(|| {
                     CoreError::InvalidInput(
                         "wait_for_change requires observation_id from a computer_use window observation or input receipt."
@@ -4630,6 +4721,9 @@ impl Tool for ComputerControlTool {
         &self,
         context: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
+        let prefer_pixels = context.tool_registry.is_some_and(|registry| {
+            registry.computer_use_mode().is_fast() && registry.prefer_window_pixels
+        });
         let session = control_session(context.conversation_id, context.turn_id);
         if session.stopped.is_cancelled() {
             return Ok(desktop_stopped_result(context.call_id));
@@ -4678,7 +4772,13 @@ impl Tool for ComputerControlTool {
             };
             let (args, action) = before_control_commit(parsed)?;
             before_control_commit(validate_control_args(&args, action))?;
-            let capture_options = before_control_commit(CaptureOptions::from_control(&args))?;
+            let capture_options = before_control_commit(CaptureOptions::from_control(&args))?
+                .for_vision(
+                    prefer_pixels,
+                    args.include_elements.is_some()
+                        || args.max_elements.is_some()
+                        || args.element_id.is_some(),
+                );
             let preflight_observation = before_control_commit_as(
                 PreCommitFailureKind::ObservationStale,
                 observed_window_for_approval(conversation_id, &args.observation_id, args.window_id),
@@ -5141,6 +5241,8 @@ impl Tool for ComputerControlTool {
 mod platform;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(super) use platform::PhysicalPixels;
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(super) use platform::browser::{foreground_browser, reuse_application, reuse_package, reuse_running};
 
 #[cfg(not(all(target_os = "windows", feature = "desktop-control")))]
 mod platform {

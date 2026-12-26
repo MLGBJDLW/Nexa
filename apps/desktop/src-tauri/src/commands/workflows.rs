@@ -433,6 +433,7 @@ async fn launch_task_orchestrator_execution_ticket_inner(
         power_mode: Some(power_mode),
         collaboration_mode: Some(collaboration_mode),
         moa_preset: Some("fastReview".to_string()),
+        moa_roles: None,
         orchestration_profile: Some(orchestration_profile),
         custom_orchestration: None,
         vision_turn_override: None,

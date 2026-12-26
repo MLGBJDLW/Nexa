@@ -116,7 +116,7 @@
         "minItems": 1,
         "maxItems": 3,
         "uniqueItems": true,
-        "description": "Optional foreground click modifiers, held only for the click."
+        "description": "Optional Ctrl, Shift or Alt modifiers held only for this click or drag."
       },
       "scroll_x": {
         "type": "integer",

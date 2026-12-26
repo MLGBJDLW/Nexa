@@ -10,6 +10,31 @@ export type AgentCollaborationMode = 'direct' | 'mixtureOfAgents';
 export type MoaPresetId = 'fastReview' | 'milestone' | 'deepResearch' | 'crossModelCodeReview' | 'custom';
 export type OrchestrationProfile = 'balanced' | 'deep' | 'codeUltra' | 'researchUltra' | 'custom';
 
+export type MoaRole = 'architect' | 'analyst' | 'reviewer';
+export interface MoaRoleModel {
+  connectionId: string;
+  model: string;
+  provider: string;
+  providerEndpointId: string | null;
+}
+export type MoaRoleModels = Partial<Record<MoaRole, MoaRoleModel>>;
+
+// Project only model identities, never a complete connection or its key.
+export function readMoaRoles(raw: unknown): MoaRoleModels | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const result: MoaRoleModels = {};
+  for (const role of ['architect', 'analyst', 'reviewer'] as const) {
+    const entry = (raw as MoaRoleModels)[role];
+    if (entry && typeof entry.connectionId === 'string' && typeof entry.provider === 'string'
+      && typeof entry.model === 'string' && entry.model.trim()
+      && (entry.providerEndpointId == null || typeof entry.providerEndpointId === 'string')) {
+      result[role] = {connectionId:entry.connectionId, provider:entry.provider,
+        providerEndpointId:entry.providerEndpointId ?? null, model:entry.model};
+    }
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
 export interface CustomOrchestrationOptions {
   maxIterations?: number | null;
   maxParallel?: number | null;
@@ -32,6 +57,7 @@ export interface AgentChatRequestInput {
   powerMode?: AgentPowerMode | null;
   collaborationMode?: AgentCollaborationMode | null;
   moaPreset?: MoaPresetId | null;
+  moaRoles?: MoaRoleModels;
   orchestrationProfile?: OrchestrationProfile | null;
   customOrchestration?: CustomOrchestrationOptions | null;
   visionTurnOverride?: VisionTurnOverride | null;
@@ -56,6 +82,7 @@ export interface AgentChatRequest {
   powerMode: AgentPowerMode;
   collaborationMode: AgentCollaborationMode;
   moaPreset: MoaPresetId;
+  moaRoles?: MoaRoleModels;
   orchestrationProfile: OrchestrationProfile;
   customOrchestration: CustomOrchestrationOptions | null;
   visionTurnOverride: VisionTurnOverride | null;
@@ -105,6 +132,8 @@ export function buildAgentChatRequest(
     powerMode: input.powerMode ?? 'standard',
     collaborationMode: input.collaborationMode ?? 'direct',
     moaPreset: input.moaPreset ?? 'fastReview',
+    ...(input.collaborationMode === 'mixtureOfAgents' && input.moaPreset === 'custom' && input.moaRoles
+      ? {moaRoles: readMoaRoles(input.moaRoles)} : {}),
     orchestrationProfile: input.orchestrationProfile ?? 'balanced',
     customOrchestration: input.customOrchestration ?? null,
     visionTurnOverride: input.visionTurnOverride ?? null,

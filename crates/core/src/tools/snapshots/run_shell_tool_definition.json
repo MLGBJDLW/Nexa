@@ -1,8 +1,13 @@
 {
-  "description": "Execute a command with platform-aware safety controls. You can pass either `command` for short one-line commands like `git status --short`, or `program` plus `args` for exact argv control. Registered tool names such as read_file, edit_file, and activity_observe are separate tool calls, not shell programs. Never mix new commands with service_action=status/wait/stop. Without a saved shell selection, plain `command` input is parsed into exact argv without a shell. In ConfirmAll/Open modes, recognizable shell syntax automatically uses the configured default shell; Restricted mode continues to reject it. In ConfirmAll/Open, a saved shell environment also applies to plain command strings. Exact program/args stays on the host. Set `shell` explicitly to override the saved environment. Shell execution is rejected in Restricted access and only works in ConfirmAll/Open. In the default restricted mode, only whitelisted commands are allowed: python/python3/pip/pip3/node/npm/npx, read-only git, and scoped filesystem commands like pwd/ls/cat/mkdir/cp/mv. Simple filesystem commands are implemented natively by the app, so use them directly for directory creation, copying, and moving instead of writing one-off Python snippets. For plain-text read/create/edit/list work, prefer read_file, read_files, create_file, edit_file, and list_dir over Python. Reserve Python for real scripts, structured document workflows, parsing/transforms, or operations that need libraries. Argument sizes follow the target operating system and interpreter; Nexa does not impose per-argument or total-argv byte quotas. For large scripts or generated text, prefer `stdin` with a program that reads it (for example python with args [\"-\"]) or a script file. If a disposable script or intermediate file must be saved, place it under <active-workspace>/.nexa/tmp/<task>/, even when cwd is a nested directory. Keep maintained source and user deliverables at their intended paths; honor explicit user paths. For HTML-first PPTX/deck generation, call the renderer with `--spec -` and put the generated JSON spec in `stdin`; never put raw HTML/CSS/JSON deck specs inside `args` or `python -c`. Output is capped at 64 KB per stream. External commands without stdin are observed briefly, then automatically detached if still running; callers do not predict duration. Follow the returned activityId/cursor with activity_observe: waitFor=completion keeps builds/tests attached for up to 60 seconds per call; output mode waits up to 2.5 seconds. Native filesystem operations and stdin-driven commands remain finite foreground runs with default timeout 30s. For Windows paths in JSON strings, escape backslashes (for example \"E:\\\\Starting\\\\script.py\") or use forward slashes. For desktop computer use, launch source-scoped executables with desktop_automation action=launch_app, path and args. Shell child processes (including cmd start and Start-Process) belong to the managed process tree and may be terminated when the command completes; launch_app keeps the desktop application alive independently.",
+  "description": "Execute a command with platform-aware safety controls. You can pass either `command` for short one-line commands like `git status --short`, or `program` plus `args` for exact argv control. Registered tool names such as read_file and edit_file are separate tool calls, not shell programs. Never mix new commands with service_action=status/wait/stop. Without a saved shell selection, plain `command` input is parsed into exact argv without a shell. In ConfirmAll/Open modes, recognizable shell syntax automatically uses the configured default shell; Restricted mode continues to reject it. In ConfirmAll/Open, a saved shell environment also applies to plain command strings. Exact program/args stays on the host. Set `shell` explicitly to override the saved environment. Shell execution is rejected in Restricted access and only works in ConfirmAll/Open. In the default restricted mode, only whitelisted commands are allowed: python/python3/pip/pip3/node/npm/npx, read-only git, and scoped filesystem commands like pwd/ls/cat/mkdir/cp/mv. Simple filesystem commands are implemented natively by the app, so use them directly for directory creation, copying, and moving instead of writing one-off Python snippets. For plain-text read/create/edit/list work, prefer read_file, read_files, create_file, edit_file, and list_dir over Python. Reserve Python for real scripts, structured document workflows, parsing/transforms, or operations that need libraries. Argument sizes follow the target operating system and interpreter; Nexa does not impose per-argument or total-argv byte quotas. For large scripts or generated text, prefer `stdin` with a program that reads it (for example python with args [\"-\"]) or a script file. If a disposable script or intermediate file must be saved, place it under <active-workspace>/.nexa/tmp/<task>/, even when cwd is a nested directory. Keep maintained source and user deliverables at their intended paths; honor explicit user paths. For HTML-first PPTX/deck generation, call the renderer with `--spec -` and put the generated JSON spec in `stdin`; never put raw HTML/CSS/JSON deck specs inside `args` or `python -c`. Output is capped at 64 KB per stream. mode=sync waits for exit with timeout_secs (default 30s), async returns a managed job, and auto detaches if still running. Continue with run_shell(activityId, afterSeq=cursor, waitFor=completion or output), never restart to wait. Stdin and native filesystem commands run synchronously. For Windows paths in JSON strings, escape backslashes (for example \"E:\\\\Starting\\\\script.py\") or use forward slashes. For desktop computer use, launch source-scoped executables with desktop_automation action=launch_app, path and args. Shell child processes (including cmd start and Start-Process) belong to the managed process tree and may be terminated when the command completes; launch_app keeps the desktop application alive independently.",
   "name": "run_shell",
   "parameters": {
     "oneOf": [
+      {
+        "required": [
+          "activityId"
+        ]
+      },
       {
         "required": [
           "command"
@@ -30,6 +35,16 @@
       }
     ],
     "properties": {
+      "activityId": {
+        "description": "Resume an existing job in this conversation. Omit command, program, mode and service_action.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "afterSeq": {
+        "description": "Last cursor received. Returns only newer events.",
+        "minimum": 0,
+        "type": "integer"
+      },
       "args": {
         "default": [],
         "description": "Exact argv for program, without shell interpretation; do not combine with command. No application-specific argument size quota is imposed; operating-system and interpreter command-line limits still apply. Pass generated HTML/PPTX JSON through stdin with --spec -. In restricted mode, git first arg must be a read-only subcommand (status, diff, log, show, ls-files, rev-parse, branch, tag, config, remote, describe, blame); filesystem-command paths resolve from cwd and must stay inside registered source roots.",
@@ -52,6 +67,16 @@
         "description": "Optional working directory. Defaults deterministically to the first source in the active conversation scope. In restricted mode it must resolve inside a registered source directory; less-restricted modes may use any existing directory.",
         "type": "string"
       },
+      "mode": {
+        "default": "auto",
+        "description": "auto returns short commands directly and keeps long jobs running. sync waits for exit or timeout_secs. async returns a handle immediately. Use activityId alone to resume a job, never repeat the command.",
+        "enum": [
+          "auto",
+          "sync",
+          "async"
+        ],
+        "type": "string"
+      },
       "program": {
         "description": "Program to execute when not using command. In restricted mode it must be one of: python, python3, pip, pip3, node, npm, npx, git, pwd, ls, cat, mkdir, cp, mv. pwd/ls/cat/mkdir/cp/mv run natively inside the app and work even when the OS has no matching external binary. pip/pip3 are normalized to python/python3 -m pip. Simple aliases copy->cp and move->mv are also accepted. In ConfirmAll/Open modes, use a command name or an absolute executable path, including paths containing spaces. Restricted mode still requires a whitelisted bare name. No shell interpreter is invoked automatically.",
         "type": "string"
@@ -59,7 +84,7 @@
       "ready_timeout_secs": {
         "default": 20,
         "deprecated": true,
-        "description": "Deprecated compatibility field. Startup observation is bounded to about 1.5 seconds; use activity_observe or service_action=wait for incremental readiness events.",
+        "description": "Deprecated compatibility field. Startup observation is bounded to about 1.5 seconds; resume with activityId or service_action=wait for incremental readiness events.",
         "maximum": 120,
         "minimum": 1,
         "type": "integer"
@@ -70,7 +95,7 @@
       },
       "service_action": {
         "default": "run",
-        "description": "Use status, wait, or stop with a service_id returned by a detached run. status takes one snapshot. wait blocks until completion or its observation budget expires (default 10 seconds, maximum 60 seconds); a live timed wait is progress, not a repeated-call error. Prefer activity_observe with a cursor for incremental events. Omit for ordinary commands.",
+        "description": "Use status, wait, or stop with a service_id returned by a detached run. status takes one snapshot. wait blocks until completion or its observation budget expires (default 10 seconds, maximum 60 seconds); a live timed wait is progress, not a repeated-call error. Use activityId and afterSeq for incremental events. Omit for ordinary commands.",
         "enum": [
           "run",
           "status",
@@ -111,6 +136,20 @@
       "timeout_secs": {
         "default": 30,
         "description": "Timeout in seconds for a finite foreground run (native filesystem operations or commands using stdin). Default 30. External commands without stdin automatically detach if still running. With service_action=wait this is an observation budget (default 10 seconds, maximum 60 seconds); it does not terminate the process.",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "waitFor": {
+        "description": "Wait for completion (default), or for the next output or service readiness.",
+        "enum": [
+          "completion",
+          "output"
+        ],
+        "type": "string"
+      },
+      "waitUpToMs": {
+        "description": "Wait budget without terminating the job. Default 30000 for completion and 2500 for output. Use 0 for an immediate snapshot.",
+        "maximum": 60000,
         "minimum": 0,
         "type": "integer"
       }

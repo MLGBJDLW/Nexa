@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { LiveEvent, LiveTransport } from './liveTransport';
 import { legacyDuplexPreference, type DuplexSelection } from './duplexPreference';
-import { cachedModelChoices } from '../models/modelChoices';
+import { desktopModelChoices } from '../models/desktopModelChoices';
 
 let checkedLegacyPreference = false;
 export async function readDesktopDuplexPreference(): Promise<DuplexSelection | null> {
@@ -19,7 +19,7 @@ export const desktopLiveTransport: LiveTransport = {
   speechChoices: () => invoke('meeting_asr_choices_cmd'),
   recentChats: () => invoke('list_conversations_cmd'),
   duplexPreference: readDesktopDuplexPreference,
-  models: cachedModelChoices((connectionId, probe) => invoke('model_choices_cmd', { connectionId, model: probe?.model })),
+  models: desktopModelChoices,
   start: request => invoke('start_live_cmd', { request }),
   snapshot: sessionId => invoke('live_snapshot_cmd', { sessionId }),
   text: (sessionId, text) => invoke('live_text_cmd', { sessionId, text }),

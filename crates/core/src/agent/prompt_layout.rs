@@ -6,7 +6,6 @@ const MAX_CACHE_STABLE_TOOL_TOKENS: u32 = 12_000;
 const CACHE_STABLE_TOOL_BUDGET_DIVISOR: u32 = 4;
 const RESIDENT_DISCOVERY_TOOL_NAME: &str = "tool_search";
 const CACHE_STABLE_RESIDENT_TOOL_NAMES: &[&str] = &[
-    "activity_observe",
     "browser_evidence_capture",
     "code_intelligence",
     "computer_use",

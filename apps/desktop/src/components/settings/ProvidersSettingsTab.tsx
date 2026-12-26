@@ -214,8 +214,8 @@ export function ProvidersSettingsTab({
       if (routeState && Object.prototype.hasOwnProperty.call(routeState, 'duplexChatId')) {
         const id = routeState.duplexChatId;
         const reopen = Object.prototype.hasOwnProperty.call(routeState, 'computerUseChatId');
-        navigate(typeof id === 'string' && id ? `/chat/${encodeURIComponent(id)}` : '/chat',
-          { state: reopen ? {pendingChatAction:'computerUse'} : null });
+        if (reopen) window.dispatchEvent(new Event('nexa:open-computer-use'));
+        else navigate(typeof id === 'string' && id ? `/chat/${encodeURIComponent(id)}` : '/chat');
       }
     } catch (error) {
       setVoiceSaveError(String(error));

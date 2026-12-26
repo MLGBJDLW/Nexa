@@ -57,6 +57,8 @@ impl AgentStreamForwarder {
         let mut stream_emitter = StreamBlockEmitter::new(self.event_outbox.clone());
         let mut reasoning_phase_recorded = false;
         let mut generating_phase_recorded = false;
+        let mut request_started = false;
+        let mut first_decoded_recorded = false;
         let mut provider_connected_recorded = false;
         let mut first_sse_byte_recorded = false;
         let mut first_visible_token_recorded = false;
@@ -84,6 +86,32 @@ impl AgentStreamForwarder {
                 maybe_event = rx.recv() => {
                     match maybe_event {
                         Some(event) => {
+                            if let AgentEvent::ControllerStatus { code, .. } = &event {
+                                match code.as_str() {
+                                    "model_request_started" => {
+                                        if !request_started {
+                                            request_started = true;
+                                            self.record_timing("model_request_start_ms").await;
+                                        }
+                                        continue;
+                                    }
+                                    "provider_stream_opened" => {
+                                        if !provider_connected_recorded {
+                                            provider_connected_recorded=true;
+                                            self.record_launch_metric(TurnLaunchStage::ProviderConnectMs).await;
+                                        }
+                                        continue;
+                                    }
+                                    "provider_event_decoded" => {
+                                        if !first_decoded_recorded {
+                                            first_decoded_recorded=true;
+                                            self.record_timing("first_decoded_event_ms").await;
+                                        }
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
+                            }
                             if matches!(
                                 &event,
                                 AgentEvent::ControllerStatus { code, .. }
@@ -127,6 +155,7 @@ impl AgentStreamForwarder {
                                     }
                                     if first_text {
                                         self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
+                                        self.record_timing("first_answer_text_ms").await;
                                     }
                                 }
                                 AgentEvent::Thinking { content } => {
@@ -261,6 +290,10 @@ impl AgentStreamForwarder {
     }
 
     async fn record_launch_metric(&self, stage: TurnLaunchStage) {
+        self.record_timing(stage.as_str()).await;
+    }
+
+    async fn record_timing(&self, stage: &str) {
         let elapsed_ms = self
             .launch_started
             .elapsed()
@@ -268,7 +301,7 @@ impl AgentStreamForwarder {
             .min(u128::from(u64::MAX)) as u64;
         let payload = serde_json::json!({
             "kind": "turnLaunchMetric",
-            "stage": stage.as_str(),
+            "stage": stage,
             "elapsedMs": elapsed_ms,
         });
         record_internal_agent_run_status_event(
@@ -277,7 +310,7 @@ impl AgentStreamForwarder {
             Some(&self.turn_id),
             &self.event_outbox,
             AgentRunPhase::Routing,
-            stage.as_str(),
+            stage,
             None,
             Some(&payload),
         )

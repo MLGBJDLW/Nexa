@@ -619,12 +619,10 @@
       domFingerprint: domFingerprintOf(interaction, observedTextOf(rootList)),
     };
   };
-  runtime.observe = (options = {}, captureCoordinates = true) => {
+  runtime.observe = (options = {}, captureCoordinates = true, witnessOnly = false) => {
     const { query, offset } = selectionOf(options);
     const textQuery = typeof options.textQuery === 'string' && options.textQuery.length ? options.textQuery : null;
     runtime.observationOptions = { query, offset, textQuery };
-    runtime.refs = new Map();
-    let optionBudget = 400;
     const grid = captureCoordinates ? newCoordinateGrid() : null;
     const contextCache = { stamps: new Map(), context: new Map() };
     const rootList = roots(grid ? element => indexCoordinateElement(grid, element, contextCache) : undefined);
@@ -632,6 +630,18 @@
     const coordinateFingerprint = grid ? grid.header + ':' + grid.cells.map(cell => cell.hash.toString(16)).join(',') : '';
     const matches = matchingElements(rootList);
     const selected = matches.slice(offset, offset + 300);
+    // The before-capture witness requires only identity and geometry.
+    // Do not build every locator or export the document body for it.
+    // A text query still needs its regular completeness checks below.
+    if (witnessOnly && !textQuery) {
+      return {
+        url: location.href, readyState: document.readyState,
+        userEpoch: runtime.userEpoch, coordinateFingerprint, textMatch: null,
+        interactionFingerprint: interactionFingerprintOf(selected, contextCache.context),
+      };
+    }
+    runtime.refs = new Map();
+    let optionBudget = 400;
     const elements = selected.map((el) => {
       // Screenshot confirmation and settling may take further snapshots. A
       // reference belongs to the actual element, not the snapshot counter.
@@ -678,7 +688,9 @@
     if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
     // Passive clocks and FPS counters do not revoke unchanged targets.
     // Actionable state, exact element identity and user takeover still do.
-    if (input.coordinateOnly) {
+    if (input.observedPoint) {
+      if (resolveObservedPointer(input) !== input.targetRef) throw new Error('stale observation: browser hit target changed');
+    } else if (input.coordinateOnly) {
       if (coordinateTarget(input, input.point) !== runtime.refs.get(input.targetRef)
         || (input.endPoint && coordinateTarget(input, input.endPoint) !== runtime.refs.get(input.endRef))) {
         throw new Error('stale observation: screenshot coordinate target changed');
@@ -728,8 +740,54 @@
     if (captureTokens.size) node.style.setProperty('visibility', 'hidden', 'important');
     return node;
   };
+  // A WebView draws its own pointer. Suppress the page cursor only inside
+  // this document while the marker is visible. Use a private stylesheet so
+  // no element styles, hit testing, layout or observed DOM IDs are changed.
+  const ownCursor = (current, element, point, dragging) => {
+    const releases = [];
+    const owner = new AbortController();
+    let timer;
+    const release = current.releaseCursor = () => {
+      clearTimeout(timer);
+      owner.abort();
+      for (const restore of releases.splice(0)) {
+        try { restore(); } catch { /* document already navigated */ }
+      }
+      current.releaseCursor = null;
+    };
+    const takeover = () => {
+      release();
+      if (presentation === current && current.finished) cancelPresentation(current.id);
+    };
+    const roots = new Set([document, element?.ownerDocument, element?.getRootNode()]);
+    for (const root of roots) {
+      const doc = root?.ownerDocument || root;
+      const view = doc?.defaultView;
+      if (!view || !root.adoptedStyleSheets || !view.CSSStyleSheet) continue;
+      try {
+        const sheet = new view.CSSStyleSheet();
+        sheet.replaceSync(':root, :root *, *:hover { cursor: none !important }');
+        root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+        releases.push(() => { root.adoptedStyleSheets = root.adoptedStyleSheets.filter(item => item !== sheet); });
+        const listen = {capture:true,passive:true,signal:owner.signal};
+        view.addEventListener('pointermove', event => {
+          if (!event.isTrusted || runtime.synthetic || (dragging && event.buttons)) return;
+          if (current.finished || Math.abs(event.clientX - point.x) > 2 || Math.abs(event.clientY - point.y) > 2) takeover();
+        },listen);
+        view.addEventListener('blur', takeover, listen);
+        doc.addEventListener('visibilitychange', takeover, listen);
+        view.addEventListener('pagehide', takeover, listen);
+      } catch { /* a restricted frame can continue with its own cursor */ }
+    }
+    // Independently bound a lost IPC acknowledgement.
+    timer = setTimeout(() => {
+      if (presentation === current) cancelPresentation(current.id);
+      else release();
+    }, 2000);
+  };
   const cancelPresentation = (id) => {
     if (!presentation || presentation.id !== id) return false;
+    presentation.releaseCursor?.();
     presentation.status = 'cancelled';
     presentation.finished = false;
     clearTimeout(presentation.idleTimer);
@@ -779,6 +837,10 @@
     clearTimeout(current.idleTimer);
     current.idleTimer = setTimeout(() => {
       if (presentation !== current || current.status !== 'arrived') return;
+      // End Fast feedback with the action. Never park the duplicate
+      // arrow on top of a restored system cursor between model requests.
+      if (current.fast) { cancelPresentation(current.id); return; }
+      current.releaseCursor?.();
       cursor.dataset.nexaAction = 'idle';
       delete cursor.dataset.nexaDirection;
       cursor.querySelector('[data-nexa-action-badge]')?.remove();
@@ -788,6 +850,7 @@
   runtime.presentationStatus = (id) => ({ id, status: presentation?.id === id ? presentation.status : 'unavailable' });
   runtime.cancelPresentation = cancelPresentation;
   runtime.beginCapture = (id) => {
+    presentation?.releaseCursor?.();
     captureTokens.set(id, false);
     for (const node of feedbackNodes) {
       if (!node.isConnected) feedbackNodes.delete(node);
@@ -856,6 +919,50 @@
   };
   // The painted arrow tip and every native dispatch share this CSS-pixel hotspot.
   const cursorHotspot = { x: 3, y: 2 };
+  // Each sample is a viewport hotspot. Run it through the same inverse
+  // transform as the final hit, including in a scaled dialog or frame.
+  const fastPointerFrames = (from, to, at, distance) => {
+    const nx = (from.y - to.y) / distance, ny = (to.x - from.x) / distance;
+    const towardCenter = nx * (innerWidth - from.x - to.x) + ny * (innerHeight - from.y - to.y);
+    const bend = Math.min(18, distance * .06) * (towardCenter < 0 ? -1 : 1);
+    return Array.from({ length: 9 }, (_, i) => {
+      if (!i || i === 8) return { transform: at(i ? to : from) };
+      const t = i / 8, offset = 4 * t * (1 - t) * bend;
+      return { transform: at({
+        x: Math.max(0, Math.min(innerWidth - 1, from.x + t * (to.x - from.x) + nx * offset)),
+        y: Math.max(0, Math.min(innerHeight - 1, from.y + t * (to.y - from.y) + ny * offset)),
+      }) };
+    });
+  };
+  // Keep the artwork in CSS pixels. The viewport transform below already
+  // accounts for zoom, so a desktop cursor scale would move the hotspot.
+  const paintCursorArrow = svg => {
+    const make = tag => document.createElementNS(svg.namespaceURI, tag);
+    const defs = make('defs');
+    const gloss = make('linearGradient');
+    gloss.id = 'nexa-pointer-' + crypto.getRandomValues(new Uint32Array(2)).join('-');
+    gloss.setAttribute('x2', '0');
+    gloss.setAttribute('y2', '1');
+    for (const [offset, color] of [['0%', '#fff'], ['45%', '#fff'], ['58%', '#eef4f9'], ['100%', '#c5d4e3']]) {
+      const stop = make('stop');
+      stop.setAttribute('offset', offset);
+      stop.setAttribute('stop-color', color);
+      gloss.appendChild(stop);
+    }
+    defs.appendChild(gloss);
+    const tip = make('path');
+    tip.setAttribute('d', 'M3 2 Q4 1.65 5.2 2.8 L18.5 14.5 Q20.5 16.4 17.7 16.8 L11.1 17.55 Q10.3 17.65 9.7 18.25 L5.9 22 Q4.0 23.7 3.9 20.9 L2.2 4 Q2.1 2.5 3 2 Z');
+    tip.style.cssText = 'fill:url(#' + gloss.id + ') #fff;stroke:#263544;stroke-linejoin:round;stroke-width:1.4;pointer-events:none!important';
+    const bevel = make('path');
+    bevel.setAttribute('d', 'M3.75 4.2 L5.25 20.4 L9 16.95 Q9.7 16.3 11 16.15 L17.25 15.55');
+    bevel.style.cssText = 'fill:none;stroke:#fffe;stroke-width:.85;stroke-linecap:round;stroke-linejoin:round;pointer-events:none!important';
+    const accent = make('path');
+    accent.setAttribute('data-nexa-accent', '');
+    accent.setAttribute('d', 'M6.2 8 L6.8 13');
+    accent.setAttribute('stroke', pointerAppearance.accent);
+    accent.style.cssText = 'fill:none;stroke-width:1.6;stroke-linecap:round;pointer-events:none!important';
+    svg.append(defs, tip, bevel, accent);
+  };
   // No labels, field values, URLs or key names enter the document. The badge
   // is offset from the arrow, so every action uses the same exact hotspot.
   const cursorIcons = {
@@ -1030,6 +1137,7 @@
     const { bounds } = pointerTargetGeometry(el, input);
     const point = pointInOwnerDocument(el, { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
     hoverAt(el, input, point);
+    if (input.observedPoint) validateAction(input);
     dispatchPointer(el, 'pointerdown', input, point, detail, true);
     dispatchPointer(el, 'mousedown', input, point, detail, true);
     dispatchPointer(el, 'pointerup', input, point, detail);
@@ -1093,7 +1201,7 @@
     }
     if (input.pointerAppearance) runtime.setPointerAppearance(input.pointerAppearance);
     if (presentation) cancelPresentation(presentation.id);
-    const current = presentation = { id: String(input.presentationId || ''), status: 'arrived', guide };
+    const current = presentation = { id: String(input.presentationId || ''), status: 'arrived', guide, fast: !!input.fastFeedback };
     let durationMs = 0;
     if ((input.showCursor || input.systemPointer) && ['move','hover','highlight','click','double_click','drag','scroll','set_checked','select','type','press','upload_files'].includes(input.action)) {
       const element = el;
@@ -1110,27 +1218,14 @@
         else cursor.dataset.nexaAgentCursor = '';
         cursor.setAttribute('aria-hidden', 'true');
         cursor.inert = true;
-        cursor.style.cssText = 'all:initial;position:fixed;pointer-events:none;z-index:2147483647;left:0;top:0;width:24px;height:28px;transform-origin:0 0;filter:drop-shadow(0 1px 1px #0006);';
+        const [width, height] = guide || input.systemPointer ? [24, 28] : [21, 24];
+        cursor.style.cssText = `all:initial;position:fixed;pointer-events:none;z-index:2147483647;left:0;top:0;width:${width}px;height:${height}px;transform-origin:0 0;filter:drop-shadow(0 1px 1px #0006);`;
         if (guide) cursor.style.filter = 'none';
         cursor.style.setProperty('pointer-events', 'none', 'important');
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('viewBox', '0 0 24 28');
+        svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
         svg.setAttribute('focusable', 'false');
         svg.style.cssText = 'display:block;width:100%;height:100%;overflow:visible;pointer-events:none!important';
-        const tip = document.createElementNS(svg.namespaceURI, 'path');
-        tip.setAttribute('d', 'M3 2 Q2 1.6 2 3 L3 24 Q3.2 26 5 24.8 L10.5 19.3 L18.5 18.5 Q20.6 18.2 19.1 16.5 L4.4 2.7 Q3.6 2 3 2 Z');
-        tip.setAttribute('fill', '#fff');
-        tip.setAttribute('stroke', '#25272b');
-        tip.setAttribute('stroke-linejoin', 'round');
-        tip.setAttribute('stroke-width', '1.5');
-        const accent = document.createElementNS(svg.namespaceURI, 'path');
-        accent.setAttribute('data-nexa-accent', '');
-        accent.setAttribute('d', 'M5.5 9 L6 15');
-        accent.setAttribute('stroke', pointerAppearance.accent);
-        accent.setAttribute('stroke-width', '2');
-        accent.setAttribute('stroke-linecap', 'round');
-        tip.style.setProperty('pointer-events', 'none', 'important');
-        accent.style.setProperty('pointer-events', 'none', 'important');
         if (input.systemPointer || guide) {
           // Outline the whole control when possible, keeping the label legible.
           // An explicit point or a large canvas needs a precise local marker.
@@ -1184,12 +1279,15 @@
             }
           }
           svg.appendChild(ring);
-        } else svg.append(tip, accent);
+        } else paintCursorArrow(svg);
         if (!guide) addActionBadge(cursor, svg, input, point);
         cursor.appendChild(svg);
         current.cursor = trackFeedback(cursor);
         feedbackParent(element, document).appendChild(cursor);
         const at = positionFeedback(cursor, svg, point, cursorHotspot.x, cursorHotspot.y);
+        if (at && !guide && !input.systemPointer && !document.hidden && !captureTokens.size) {
+          ownCursor(current, element, point, input.action === 'drag');
+        }
         if (guide) {
           if (input.guideLabel) {
             try {
@@ -1260,13 +1358,16 @@
             { duration: 620, iterations: 3, easing: 'ease-in-out' });
         } else if (!guide && at && !input.systemPointer && !reduced && !document.hidden && cursor.animate && (dx || dy)) {
           const distance = Math.hypot(dx, dy);
-          durationMs = input.fastFeedback
-            ? Math.min(105, 36 + distance * .055)
+          durationMs = current.fast
+            ? Math.round(Math.min(145, Math.max(60, 55 + 25 * Math.log2(1 + distance / 85))))
             : Math.min(320, 140 + distance * .18);
           current.status = 'pending';
-          current.animation = cursor.animate([
-            { transform: at(from) }, { transform: at(point) },
-          ], { duration: durationMs, easing: 'cubic-bezier(.22,.68,.22,1)' });
+          const frames = current.fast ? fastPointerFrames(from, point, at, distance)
+            : [{ transform: at(from) }, { transform: at(point) }];
+          current.animation = cursor.animate(frames, {
+            duration: durationMs,
+            easing: current.fast ? 'cubic-bezier(.36,0,.22,1)' : 'cubic-bezier(.22,.68,.22,1)',
+          });
           current.animation.onfinish = () => { if (current.status === 'pending') current.status = 'arrived'; };
           current.animation.oncancel = () => {
             // A page transition can cancel animations independently of the
@@ -1276,7 +1377,7 @@
         }
       }
     }
-    return { durationMs, presentationId: current.id, action: input.action };
+    return { durationMs, presentationId: current.id, action: input.action, status: current.status };
   };
   const confirmHighlight = (input) => {
     if (input.action !== 'highlight' || !presentation?.guide || presentation.id !== input.presentationId
@@ -1295,6 +1396,39 @@
       throw new Error('Browser coordinates must be finite CSS pixels inside the observed viewport');
     }
     return { x: point.x, y: point.y };
+  };
+  // Fast tab sharing can activate only an existing, enabled observed ref.
+  // Follow the actual hit through open shadow roots and same-origin frames.
+  // Do not guess from overlapping bounding boxes or manufacture new refs.
+  const resolveObservedPointer = (input) => {
+    if (input.userEpoch !== runtime.userEpoch || input.interactionFingerprint !== interactionFingerprintOf()) {
+      throw new Error('stale observation: user or browser state changed');
+    }
+    const point = viewportPoint(input.point);
+    let hit = deepElementFromPoint(document, point.x, point.y);
+    if (!hit) throw new Error('No browser control under the pointer');
+    confirmCoordinate(input.coordinateFingerprint, point, hit);
+    while (hit?.tagName === 'IFRAME') {
+      const doc = hit.contentDocument;
+      if (!doc?.documentElement) throw new Error('Browser frame is inaccessible');
+      const local = pointInOwnerDocument(doc.documentElement, point);
+      hit = deepElementFromPoint(doc, local.x, local.y);
+    }
+    let candidate;
+    for (let el = hit; el; el = composedParent(el)) {
+      if (!enabledOf(el)) throw new Error('Browser target is disabled');
+      const ref = runtime.refIds.get(el);
+      if (ref && runtime.refs.get(ref) === el && isObservable(el)) {
+        candidate ??= ref;
+        // Keep the actual link/form owner for the host's risk check, even
+        // when a nested focusable span has its own observation reference.
+        if (el.matches('button,a[href],input,textarea,select,summary')) return ref;
+      } else if (el.matches(interactiveSelector)) {
+        throw new Error('Browser control was not in the observation');
+      }
+    }
+    if (!candidate) throw new Error('No observed browser control under the pointer');
+    return candidate;
   };
   const coordinateTarget = (input, coordinates) => {
     if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
@@ -1368,6 +1502,7 @@
       if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
       el = runtime.refs.get(input.targetRef);
       if (!el?.isConnected || prepared.targetRef !== input.targetRef
+        || (input.observedPoint && resolveObservedPointer(input) !== input.targetRef)
         || (input.coordinateOnly && coordinateTarget(input, input.point) !== el)
         || !enabledOf(el) || targetContextFingerprint(el) !== prepared.targetContext) {
         throw new Error('stale observation: prepared pointer target changed');
@@ -1718,6 +1853,7 @@
       && event.isTrusted
       && !window.__NEXA_TRUSTED_INPUT_GUARD__?.expects('pointerdown', event)
     ) {
+      presentation?.releaseCursor?.();
       runtime.userEpoch += 1;
     }
     if (runtime.pickMode === 'region') {
@@ -1758,6 +1894,7 @@
       && event.isTrusted
       && !window.__NEXA_TRUSTED_INPUT_GUARD__?.expects('keydown', event)
     ) {
+      presentation?.releaseCursor?.();
       runtime.userEpoch += 1;
     }
     if (event.key === 'Escape' && runtime.pickMode) { runtime.cancelPick(); event.preventDefault(); event.stopImmediatePropagation(); }
@@ -1773,13 +1910,14 @@
   }, true);
   addEventListener('wheel', (event) => {
     if (!runtime.synthetic && event.isTrusted && !window.__NEXA_TRUSTED_INPUT_GUARD__?.expects('wheel', event)) {
+      presentation?.releaseCursor?.();
       runtime.userEpoch += 1;
     }
   }, true);
   const bridge = Object.freeze({
     viewportGeometry,
     probeAction,
-    observe: (options, captureCoordinates) => runtime.observe(options, captureCoordinates),
+    observe: (options, captureCoordinates, witnessOnly) => runtime.observe(options, captureCoordinates, witnessOnly),
     targetContextFingerprint: (element) => targetContextFingerprint(element),
     frameCoordinateTransform: (frame) => frameCoordinateTransform(frame),
     resolveTargetRef: (ref) => runtime.refs.get(ref) || null,
@@ -1795,6 +1933,7 @@
     endCapture: (id) => runtime.endCapture(id),
     validateAction: (input) => { validateAction(input); return true; },
     resolvePointerTarget: (input, point) => runtime.resolvePointerTarget(input, point),
+    resolveObservedPointer,
     prepareTrustedDrag: (input) => runtime.prepareTrustedDrag(input),
     prepareNativePointer: (input, prepared) => runtime.prepareNativePointer(input, prepared),
     prepareTrustedText: (input) => runtime.prepareTrustedText(input),

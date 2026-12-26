@@ -138,6 +138,35 @@ pub struct MoaReferenceSlot {
     pub reasoning_effort: Option<ReasoningEffort>,
 }
 
+/// A conversation can pin the advisors of the custom preset. Credentials
+/// and endpoints are resolved by the host from the selected connection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoaRoleModel {
+    pub connection_id: String,
+    pub provider: String,
+    pub provider_endpoint_id: Option<String>,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoaRoleModels {
+    pub architect: Option<MoaRoleModel>,
+    pub analyst: Option<MoaRoleModel>,
+    pub reviewer: Option<MoaRoleModel>,
+}
+
+impl MoaRoleModels {
+    pub fn assignments(&self) -> impl Iterator<Item = (&'static str, &'static str, &MoaRoleModel)> {
+        [
+            ("architect", "Solution architect. Define component boundaries, interfaces, tradeoffs and the order of implementation.", self.architect.as_ref()),
+            ("analyst", "Implementation analyst. Trace data flow and underlying mechanisms, inspect assumptions and identify concrete root causes.", self.analyst.as_ref()),
+            ("reviewer", "Independent reviewer. Look for failure cases, regressions, missing evidence and tests that would disprove the proposed solution.", self.reviewer.as_ref()),
+        ].into_iter().filter_map(|(id,role,model)|model.map(|model|(id,role,model)))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MoaPreset {

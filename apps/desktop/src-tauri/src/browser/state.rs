@@ -48,6 +48,8 @@ fn cdp_point(bounds: &BrowserElementBounds, viewport: &serde_json::Value) -> (f6
 }
 
 const MAX_OBSERVATIONS: usize = 64;
+mod fast;
+pub(crate) use fast::FastPointError;
 const MAX_BROWSER_TABS_PER_SESSION: usize = 16;
 
 pub(super) fn snapshot_document_ready(
@@ -314,6 +316,7 @@ struct StoredObservation {
     viewport: serde_json::Value,
     options: BrowserObservationOptions,
     claimed_for_action: bool,
+    fast_pointer: Option<fast::BoundPoint>,
 }
 
 /// Page signature captured after preparation side effects and before the
@@ -2146,6 +2149,23 @@ impl BrowserState {
     }
 
     pub fn release_control(&self, session_id: &str) -> Result<BrowserSessionInfo, String> {
+        self.release_if_owned(session_id, None)
+    }
+
+    pub(crate) fn release_fast_control(
+        &self,
+        session_id: &str,
+        owner: &str,
+        last: Option<String>,
+    ) -> Result<BrowserSessionInfo, String> {
+        self.release_if_owned(session_id, Some((owner.to_string(), last)))
+    }
+
+    fn release_if_owned(
+        &self,
+        session_id: &str,
+        expected: Option<(String, Option<String>)>,
+    ) -> Result<BrowserSessionInfo, String> {
         let session_id = session_id.to_owned();
         self.on_ui_sync(move |state| {
             let session_id = session_id.as_str();
@@ -2157,6 +2177,11 @@ impl BrowserState {
                 .sessions
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+            if let Some((owner,last))=expected{
+                if !matches!(session.control_lease.owner(),BrowserControlOwner::Agent{call_id} if call_id==&owner || Some(call_id)==last.as_ref()){
+                    return Ok(session_info(session));
+                }
+            }
             session.control_lease.release();
             session.observations.clear();
             for tab in session.tabs.values() {
@@ -2493,7 +2518,7 @@ impl BrowserState {
     ) -> Result<BrowserObservationPayload, String> {
         observe_across_navigation(
             self.begin_observation(session_id, tab_id, call_id),
-            || self.observe_once(session_id, tab_id, call_id, options),
+            || self.observe_once(session_id, tab_id, call_id, options, None),
             || self.agent_lease_generation(session_id, tab_id, call_id),
             BROWSER_FINAL_OBSERVATION_TIMEOUT,
         )
@@ -2554,7 +2579,7 @@ impl BrowserState {
         let webview = self.webview(session_id, tab_id)?;
         let deadline = Instant::now() + BROWSER_FINAL_OBSERVATION_TIMEOUT;
         let observation = format!(
-            "window.__NEXA_BROWSER_RUNTIME__?.observe({}, {capture_coordinates})",
+            "window.__NEXA_BROWSER_RUNTIME__?.observe({}, {capture_coordinates}, {capture_coordinates})",
             serde_json::to_string(options).map_err(|error| error.to_string())?
         );
         // Before the screenshot only the freshness witness crosses IPC. The
@@ -2626,6 +2651,7 @@ impl BrowserState {
         tab_id: &str,
         call_id: &str,
         options: &BrowserObservationOptions,
+        reuse: Option<&str>,
     ) -> Result<BrowserObservationPayload, String> {
         #[cfg(windows)]
         let pointer_focus = super::system_pointer::ObservedPointerFocus::observe(
@@ -2674,7 +2700,7 @@ impl BrowserState {
         let content_hash = blake3::hash(snapshot.dom_fingerprint.as_bytes())
             .to_hex()
             .to_string();
-        let observation_id = format!("obs_{}", uuid::Uuid::new_v4().simple());
+        let mut observation_id = format!("obs_{}", uuid::Uuid::new_v4().simple());
         let dispatched_url = webview
             .url()
             .map_err(|error| format!("Could not read browser address: {error}"))?;
@@ -2725,8 +2751,16 @@ impl BrowserState {
                 viewport: snapshot.viewport.clone(),
                 options: options.clone(),
                 claimed_for_action: false,
+                fast_pointer: None,
             };
-            session.observations.insert(observation_id.clone(), stored);
+            if let Some(id) = reuse.filter(|id| session.observations.get(*id)
+                .is_some_and(|old| old.reusable_for(&stored))) {
+                // The original receipt, including its timestamp, stays intact.
+                observation_id = id.to_owned();
+            } else {
+                if let Some(id) = reuse { session.observations.remove(id); }
+                session.observations.insert(observation_id.clone(), stored);
+            }
             if session.observations.len() > MAX_OBSERVATIONS {
                 if let Some(oldest) = session
                     .observations
@@ -2841,6 +2875,7 @@ impl BrowserState {
         let observation_id = request.observation_id.to_owned();
         let call_id = request.call_id.to_owned();
         let target_ref = request.target_ref.map(str::to_owned);
+        let action = request.action.to_owned();
         let end_ref = request.end_ref.map(str::to_owned);
         let delivery = request.delivery;
         let commit_tracker = request.commit_tracker.clone();
@@ -2870,7 +2905,7 @@ impl BrowserState {
                 }
                 session
                     .control_lease
-                    .acquire(BrowserControlOwner::Agent { call_id });
+                    .acquire(BrowserControlOwner::Agent { call_id: call_id.clone() });
                 let generation = session.control_lease.generation();
                 let observation = session
                     .observations
@@ -2892,6 +2927,14 @@ impl BrowserState {
                 }
                 if current_url != observation.url {
                     return Err("stale observation: page navigated".to_string());
+                }
+                if let Some(bound) = &observation.fast_pointer {
+                    if !bound.matches(&call_id, &action, target_ref.as_deref())
+                        || point.is_some() || end_point.is_some() || end_ref.is_some()
+                        || delivery != BrowserInputDelivery::Webview
+                        || observation.created_at.elapsed() >= fast::INPUT_TTL {
+                        return Err("stale observation: browser point binding expired".into());
+                    }
                 }
                 // Transform both endpoints against one immutable capture, before
                 // consuming its token. Never consult the current monitor DPI.
@@ -2993,6 +3036,10 @@ impl BrowserState {
                 );
             }
         }
+        // Fast resolved a real *observed* ref before approval. Keep that
+        // identity (including href/role), and preserve the exact indicated
+        // pixel through preview, hit revalidation and input delivery.
+        let point = observation.fast_pointer.as_ref().map(|p| p.point).or(point);
         let is_form_submitter = expected.as_ref().is_some_and(|element| {
             element.tag == "button"
                 || (element.tag == "input"
@@ -3068,6 +3115,7 @@ impl BrowserState {
             "interactionFingerprint": observation.interaction_fingerprint,
             "coordinateFingerprint": observation.coordinate_fingerprint,
             "coordinateOnly": coordinate_only,
+            "observedPoint": observation.fast_pointer.is_some(),
             "expected": expected,
             "expectedEnd": expected_end,
         }))
@@ -3093,8 +3141,15 @@ impl BrowserState {
             request.call_id,
             &preview_expression,
         )?;
-        preview.resolve().await?;
-        let presentation_arrived = presentation.wait_for_arrival().await;
+        let feedback = preview.resolve().await?;
+        // A visible WebView pointer glides even in Fast mode. Only skip
+        // polling for this exact presentation if it arrived synchronously
+        // (system pointer, reduced motion, hidden tab or no displacement).
+        let arrived = request.mode.is_fast()
+            && feedback["presentationId"].as_str() == Some(progress.operation_id())
+            && feedback["status"] == "arrived"
+            && feedback["durationMs"] == 0;
+        let presentation_arrived = arrived || presentation.wait_for_arrival().await;
         if !presentation_arrived {
             log::debug!(
                 "Browser operation {} continuing without presentation after host revalidation",
@@ -3216,21 +3271,16 @@ impl BrowserState {
                     request.delivery,
                 )
                 .await?;
-                if let Some(pointer) = pointer {
-                    self.revalidate_agent_lease(
-                        request.session_id,
-                        request.tab_id,
-                        request.call_id,
-                        observation.lease_generation,
-                    )?;
+                if let Some(mut pointer) = pointer {
                     if !request.modifiers.is_empty() {
                         return Err(
                             "Modified system hover is unavailable. No pointer movement was sent."
                                 .into(),
                         );
                     }
-                    pointer.check_idle()?;
-                    pointer.move_to(point, || request.commit_tracker.mark_committed())?;
+                    pointer.approach(point, request.mode, || self.revalidate_agent_lease(
+                        request.session_id, request.tab_id, request.call_id, observation.lease_generation,
+                    ), || request.commit_tracker.mark_committed()).await?;
                     "system_pointer"
                 } else {
                     let point = cdp_point(&target_bounds, &prepared["systemViewport"]);
@@ -3593,7 +3643,7 @@ impl BrowserState {
         };
         let mut system_pointer = if let Some(bounds) = pointer_bounds.as_ref() {
             let webview = self.webview(request.session_id, request.tab_id)?;
-            let pointer = super::system_pointer::SystemPointer::for_action(
+            let mut pointer = super::system_pointer::SystemPointer::for_action(
                 &webview,
                 observation.pointer_focus,
                 &observation.viewport,
@@ -3601,18 +3651,15 @@ impl BrowserState {
                 request.delivery,
             )
             .await?;
-            if let Some(pointer) = &pointer {
-                self.revalidate_agent_lease(
-                    request.session_id,
-                    request.tab_id,
-                    request.call_id,
-                    observation.lease_generation,
-                )?;
-                pointer.check_idle()?;
-                pointer.move_to(
+            if let Some(pointer) = &mut pointer {
+                pointer.approach(
                     (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.),
+                    request.mode,
+                    || self.revalidate_agent_lease(
+                        request.session_id, request.tab_id, request.call_id, observation.lease_generation,
+                    ),
                     || {},
-                )?;
+                ).await?;
                 // Hovering can reveal another element or displace the observed target.
                 let recheck = if input_action == "drag" {
                     prepare_expression.clone()
@@ -3936,9 +3983,9 @@ impl BrowserState {
         // or the final atomic screenshot and form readback.
         let (quiet, unchanged, interval) = if mode.is_fast() {
             (
-                Duration::from_millis(68),
-                Duration::from_millis(204),
-                Duration::from_millis(34),
+                Duration::from_millis(32),
+                Duration::from_millis(112),
+                Duration::from_millis(16),
             )
         } else {
             (

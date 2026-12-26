@@ -2,6 +2,8 @@ use super::*;
 
 #[derive(Clone)]
 pub(crate) struct DesktopToolRegistrySnapshot {
+    // Keep the allocation identity alive, even if the last strong owner goes away.
+    manager: std::sync::Weak<McpManager>,
     generation: String,
     tools: ToolRegistry,
 }
@@ -76,6 +78,11 @@ pub(crate) fn resolve_desktop_package_registry(
     }
 }
 
+pub(crate) fn registry_cache_key(manager: &Arc<McpManager>, config: &str, revision: u64) -> String {
+    // The address of the Arc variable changes on every spawned turn.
+    format!("{:p}:{config}:{revision}", Arc::as_ptr(manager))
+}
+
 pub(crate) fn desktop_tool_registry_generation(
     assembler: &PackageRuntimeAssembler,
     enabled_servers: &[McpServer],
@@ -137,19 +144,24 @@ pub async fn build_desktop_agent_session_dependencies(
     let image_subscription = agent_runtime.clone();
     let image_model = executor_config.model.clone();
     let image_source = app_cfg.image_generation.source;
-    let code_mode = app_cfg.experimental_code_mode;
+    let fast_control = executor_config.request_kind.is_fast_computer_use();
+    let code_mode = !fast_control && app_cfg.experimental_code_mode;
 
     let skill_select_started = Instant::now();
-    let (selected_skills, auto_loaded_skills) = nexa_core::skills::get_turn_skills(
-        db,
-        message,
-        3usize.max(pinned_skill_ids.len()),
-        pinned_skill_ids,
-    )
-    .unwrap_or_else(|err| {
-        warn!("Failed to select skills for task run {task_run_id}: {err}");
+    let (selected_skills, auto_loaded_skills) = if fast_control {
         Default::default()
-    });
+    } else {
+        nexa_core::skills::get_turn_skills(
+            db,
+            message,
+            3usize.max(pinned_skill_ids.len()),
+            pinned_skill_ids,
+        )
+        .unwrap_or_else(|err| {
+            warn!("Failed to select skills for task run {task_run_id}: {err}");
+            Default::default()
+        })
+    };
     let skill_select_ms = elapsed_ms(skill_select_started);
 
     let tool_registry_started = Instant::now();
@@ -168,14 +180,16 @@ pub async fn build_desktop_agent_session_dependencies(
         AgentRunEventImportance::Low,
     )
     .await;
-    let enabled_servers = db.get_enabled_mcp_servers().map_err(|error| {
-        warn!("Failed to load enabled MCP servers: {error}");
-        error
+    let enabled_servers = (!fast_control).then(|| {
+        db.get_enabled_mcp_servers().map_err(|error| {
+            warn!("Failed to load enabled MCP servers: {error}");
+            error
+        })
     });
     let configuration_generation = package_assembler
         .as_ref()
         .ok()
-        .zip(enabled_servers.as_ref().ok())
+        .zip(enabled_servers.as_ref().and_then(|r| r.as_ref().ok()))
         .and_then(|(assembler, servers)| {
             desktop_tool_registry_generation(assembler, servers)
                 .map_err(|error| warn!("{error}"))
@@ -183,23 +197,36 @@ pub async fn build_desktop_agent_session_dependencies(
         });
     let manager = mcp_manager.as_ref();
     let generation = configuration_generation.as_ref().map(|generation| {
-        format!(
-            "{mcp_manager:p}:{generation}:{}",
-            manager.registry_generation()
-        )
+        registry_cache_key(mcp_manager, generation, manager.registry_generation())
     });
     let snapshot_cache = DESKTOP_TOOL_REGISTRY_SNAPSHOT.get_or_init(|| TokioMutex::new(None));
-    let cached_tools = {
+    let cached_tools = if fast_control {
+        None
+    } else {
         let snapshot = snapshot_cache.lock().await;
         generation.as_ref().and_then(|generation| {
             snapshot
                 .as_ref()
-                .filter(|snapshot| snapshot.generation == *generation)
+                .filter(|snapshot| {
+                    snapshot.generation == *generation
+                        && snapshot.manager.ptr_eq(&Arc::downgrade(mcp_manager))
+                })
                 .map(|snapshot| snapshot.tools.clone())
         })
     };
     let mut active_generation = cached_tools.as_ref().and(generation.clone());
-    let (mut tools, mcp_sync_ms) = if let Some(tools) = cached_tools {
+    let (mut tools, mcp_sync_ms) = if fast_control {
+        // Build from the same package authority without starting connectors,
+        // populating the chat cache or waiting for another session's MCP sync.
+        active_generation = None;
+        (
+            package_assembler
+                .as_ref()
+                .map(PackageRuntimeAssembler::builtin_tool_registry)
+                .unwrap_or_else(|_| canonical_builtin_tool_registry()),
+            0,
+        )
+    } else if let Some(tools) = cached_tools {
         (tools, 0)
     } else {
         let mut tools = package_assembler
@@ -210,8 +237,8 @@ pub async fn build_desktop_agent_session_dependencies(
                 canonical_builtin_tool_registry()
             });
         let mcp_sync_started = Instant::now();
-        let mut registry_snapshot_complete = enabled_servers.is_ok();
-        if enabled_servers.is_ok() {
+        let mut registry_snapshot_complete = matches!(enabled_servers, Some(Ok(_)));
+        if registry_snapshot_complete {
             match manager
                 .sync_from_database(db, Some(mcp_call_timeout_secs))
                 .await
@@ -248,11 +275,12 @@ pub async fn build_desktop_agent_session_dependencies(
         if registry_snapshot_complete {
             if let Some(configuration_generation) = configuration_generation {
                 let generation =
-                    format!("{mcp_manager:p}:{configuration_generation}:{registry_generation}");
+                    registry_cache_key(mcp_manager, &configuration_generation, registry_generation);
                 let mut snapshot = snapshot_cache.lock().await;
                 if registry_generation == manager.registry_generation() {
                     active_generation = Some(generation.clone());
                     *snapshot = Some(DesktopToolRegistrySnapshot {
+                        manager: Arc::downgrade(mcp_manager),
                         generation,
                         tools: tools.clone(),
                     });
@@ -264,8 +292,14 @@ pub async fn build_desktop_agent_session_dependencies(
 
     // The registry cache is shared by conversations. Bind the saved preference
     // to this turn only, after cloning the cached adapters.
-    tools = tools.with_computer_use_mode(app_cfg.computer_use_mode);
-    let delegation_runtime = {
+    tools = tools.with_computer_use_mode(if fast_control {
+        nexa_core::app_settings::ComputerUseMode::Fast
+    } else {
+        nexa_core::app_settings::ComputerUseMode::Standard
+    });
+    let delegation_runtime = if fast_control {
+        None
+    } else {
         let mut runtime = DelegationRuntime::new(
             provider_config,
             executor_config,
@@ -424,6 +458,9 @@ pub async fn build_desktop_agent_session_dependencies(
             .collect::<Vec<_>>();
         tools = tools.filtered_for_execution(&names);
     }
+    if fast_control {
+        tools = tools.filtered(&["computer_use".into(), "desktop_automation".into()]);
+    }
     tools = tools.with_workspace(workspace);
     if code_mode {
         nexa_core::tools::context_history_tool::ContextHistoryTool::enable_code_mode(&mut tools);
@@ -466,6 +503,9 @@ pub(crate) fn elapsed_ms(started: Instant) -> u64 {
 
 pub(crate) fn requires_explicit_desktop_approval(req: &ApprovalRequest) -> bool {
     req.tool_name == "computer_control"
+        || req.is_desktop_session_grant()
+        || req.target_kind == "desktop_view_action"
+        || req.target_kind == "desktop_submission"
         || req.target_kind == "screen_disclosure"
         || req.target_kind == "desktop_window_task"
         || req.target_kind == "browser_action"
@@ -495,13 +535,14 @@ pub(crate) fn build_desktop_approval_callback(
         Box::pin(async move {
             let desktop = matches!(
                 req.tool_name.as_str(),
-                "computer_control" | "computer_observe"
+                "computer_control" | "computer_observe" | "nexa_desktop"
             );
             if desktop && desktop_stop.is_cancelled() {
                 return ApprovalDecision::Deny;
             }
             if let Some(decision) = approval_mode
                 .short_circuit()
+                .filter(|decision| req.target_kind != "desktop_submission" || !decision.is_allowed())
                 .filter(|decision| req.choices.is_empty() || !decision.is_allowed())
             {
                 return decision;
@@ -509,24 +550,28 @@ pub(crate) fn build_desktop_approval_callback(
             let permission_key = ToolPermissionKey::from_request(&req);
             let hard_confirmation =
                 !req.choices.is_empty() || requires_explicit_desktop_approval(&req);
-            let reusable_window_grant = req.target_kind == "desktop_window_task"
-                && matches!(
-                    req.tool_name.as_str(),
-                    "computer_control" | "computer_observe"
-                );
+            let nexa_session = req.is_desktop_session_grant();
+            let reusable_window_grant = nexa_session
+                || (req.target_kind == "desktop_window_task"
+                    && matches!(
+                        req.tool_name.as_str(),
+                        "computer_control" | "computer_observe"
+                    ));
             if let Ok(Some(policy)) = db.resolve_tool_permission_policy(&permission_key) {
                 if policy == "never" {
                     return ApprovalDecision::Deny;
                 }
             }
 
-            if (!hard_confirmation || reusable_window_grant)
-                && matches!(
-                    store.resolve(&permission_key),
-                    Some(ApprovalDecision::AllowSession)
-                )
-            {
-                return ApprovalDecision::AllowOnce;
+            if !hard_confirmation || reusable_window_grant {
+                let decision = if nexa_session {
+                    store.get(&permission_key.permission_key())
+                } else {
+                    store.resolve(&permission_key)
+                };
+                if decision == Some(ApprovalDecision::AllowSession) {
+                    return ApprovalDecision::AllowOnce;
+                }
             }
 
             let (tx, rx) = tokio::sync::oneshot::channel();

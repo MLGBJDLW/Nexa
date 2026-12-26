@@ -5,6 +5,9 @@ mod checkpoint;
 mod delegation;
 pub use checkpoint::forward_persisted_live_events;
 pub(crate) use delegation::MAX_RESULT_CHARS as LIVE_RESULT_CHARS;
+pub mod fast_control;
+pub mod control_session;
+mod fast_speech;
 mod gemini_duplex;
 mod gpt_live;
 mod history;
@@ -22,6 +25,7 @@ mod records;
 mod socket;
 mod tool_bridge;
 mod translation;
+pub mod voice_input;
 mod voices;
 pub use delegation::LiveDelegation;
 pub use preference::{DuplexPreference, VOICE_ACCOUNT_PREFIX};
@@ -199,6 +203,8 @@ pub struct LiveOptions {
     pub history: DuplexHistory,
     pub voice: Option<String>,
     pub tool_bridge: Option<Arc<dyn LiveToolBridge>>,
+    /// Speech-only connection. The command host owns any subsequent action.
+    pub input_only: bool,
     pub conversation_id: Option<String>,
     pub voice_conversation: bool,
     pub chat_tools: bool,
@@ -215,6 +221,7 @@ impl Default for LiveOptions {
             voice: None,
             history: DuplexHistory::default(),
             tool_bridge: None,
+            input_only: false,
             conversation_id: None,
             voice_conversation: false,
             chat_tools: false,
@@ -228,6 +235,7 @@ impl Default for LiveOptions {
 #[derive(Clone)]
 struct Frame {
     sequence: u64,
+    desktop_number: Option<u64>,
     mime_type: String,
     data: String,
 }
@@ -264,6 +272,7 @@ impl TypedTurn {
 enum Input {
     Typed(TypedTurn),
     Audio(Vec<u8>),
+    Speech(voice_input::Chunk),
     DelegationResult {
         id: String,
         result: String,
@@ -283,6 +292,7 @@ enum Input {
 }
 
 struct Session {
+    microphone: Option<voice_input::Capture>,
     native_voices: Option<Mutex<meeting::NativeVoices>>,
     archive: Option<archive::Journal>,
     disclosure_db: Option<crate::db_executor::DatabaseExecutor>,
@@ -575,6 +585,7 @@ impl LiveSessionManager {
             LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime.is_translation(&model),
             _ => false,
         };
+        let microphone = voice_input::capture(&options, mode, &model)?;
         if translation
             && options
                 .meeting
@@ -624,11 +635,16 @@ impl LiveSessionManager {
         }
         // Keep the first words during Translate setup and reconnect. Even
         // full-size chunks are bounded to 2 MiB per translation session.
-        let (input, input_rx) = mpsc::channel(if translation { 64 } else { 8 });
+        // After mic consent the first utterance may overlap the TLS and
+        // session handshake. Only speech is queued in input-only mode.
+        // 250 control-bar packets = 10 seconds (480 KB at 24 kHz mono).
+        let (input, input_rx) = mpsc::channel(if options.input_only {
+            250
+        } else if translation { 64 } else { 8 });
         let (frames, frame_rx) = watch::channel(None);
         let (events, _) = broadcast::channel(LIVE_EVENT_CAPACITY);
         let snapshot = LiveSnapshot {
-            text_input: options.meeting.is_none()
+            text_input: !options.input_only && options.meeting.is_none()
                 && match mode {
                     LiveMode::OpenAiRealtime => !audio_only,
                     LiveMode::GeminiLive => !gemini_duplex && !translation,
@@ -657,6 +673,7 @@ impl LiveSessionManager {
             .clone()
             .filter(|_| options.conversation_id.is_none());
         let session = Arc::new(Session {
+            microphone,
             disclosure_db,
             native_voices: (mode != LiveMode::Incremental && options.meeting.is_some())
                 .then(Mutex::default),
@@ -812,8 +829,18 @@ impl LiveSessionManager {
         Ok(self.session(owner, id)?.events.subscribe())
     }
     pub fn frame(&self, owner: &str, id: &str, mime_type: &str, data: &str) -> Result<(), String> {
+        self.submit_frame(owner, id, mime_type, data, None)
+    }
+
+    /// Internal desktop sampler only. The transport sequence counts uploads,
+    /// while this number belongs to the actual image seen by the provider.
+    pub fn desktop_frame(&self, owner: &str, id: &str, number: u64, data: &str) -> Result<(), String> {
+        self.submit_frame(owner, id, "image/jpeg", data, Some(number))
+    }
+
+    fn submit_frame(&self, owner: &str, id: &str, mime_type: &str, data: &str, desktop_number: Option<u64>) -> Result<(), String> {
         let session = self.session(owner, id)?;
-        if session.audio_only {
+        if session.audio_only || session.microphone.is_some() {
             return Err("This voice model accepts microphone input only".into());
         }
         if session.gemini_duplex && mime_type != "image/jpeg" {
@@ -853,6 +880,7 @@ impl LiveSessionManager {
         // Replace in place: a slow model never builds an old-frame backlog.
         session.frames.send_replace(Some(Frame {
             sequence,
+            desktop_number,
             mime_type: mime_type.into(),
             data: data.into(),
         }));
@@ -891,8 +919,16 @@ impl LiveSessionManager {
                 .unwrap_or_else(|e| e.into_inner())
                 .push(&pcm, state.sample_rate);
         }
-        packet.send(Input::Audio(pcm));
         state.metrics.audio_ms += length as u64 * 1000 / (u64::from(state.sample_rate) * 2);
+        if let Some(mic) = &session.microphone {
+            let rate = state.sample_rate;
+            drop(state);
+            if let Some(chunk) = mic.audio(pcm, rate) {
+                packet.send(Input::Speech(chunk));
+            }
+        } else {
+            packet.send(Input::Audio(pcm));
+        }
         session.touch();
         Ok(())
     }
@@ -1059,6 +1095,9 @@ impl LiveSessionManager {
             return Err("Live transcript update is too large".into());
         }
         let session = self.session(owner, id)?;
+        if session.microphone.is_some() {
+            return Err("Voice input accepts only microphone audio".into());
+        }
         let mode = {
             let snapshot = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             if snapshot.phase.is_terminal() || snapshot.phase == LivePhase::Stopping {

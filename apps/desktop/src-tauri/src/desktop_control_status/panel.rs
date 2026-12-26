@@ -13,34 +13,231 @@ use tauri::{
     PhysicalSize, Webview, WebviewWindow,
 };
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PanelLayout {
+    #[default]
+    Idle,
+    Listening,
+    Expanded,
+    Review,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelView {
     owner: String,
     revision: u64,
-    collapsed: bool,
+    pub(super) collapsed: bool,
     // Plain display data only. The main view supplies no HTML or raw media.
     data: Value,
     // The status renderer measures its own content, including menus and local
     // error messages. A streamed chat update cannot reset the measured size.
     #[serde(skip)]
+    layout: PanelLayout,
+    #[serde(skip)]
     height: Option<u16>,
+}
+
+#[tauri::command]
+pub fn computer_use_bar_enabled_cmd(app: AppHandle) -> bool {
+    app.state::<crate::commands::AppState>()
+        .db
+        .load_computer_use_mode()
+        .is_ok_and(|mode| mode.is_fast())
+}
+
+#[tauri::command]
+pub fn create_fast_workspace_cmd(
+    app: AppHandle,
+    webview: Webview,
+    connection_id: String,
+    owner: String,
+    epoch: String,
+    voice: Option<VoiceProfile>,
+) -> Result<String, String> {
+    if !owns_view(&webview, "main")
+        || !computer_use_bar_enabled_cmd(app.clone())
+        || owner.is_empty()
+        || epoch.is_empty()
+        || epoch.len() > 128
+    {
+        return Err("Nexa Mode is unavailable".into());
+    }
+    let workspace = app
+        .state::<crate::commands::AppState>()
+        .db
+        .create_fast_workspace(&connection_id)
+        .map_err(|e| e.to_string())?;
+    // Inline mode can still submit text. It has no native microphone
+    // gesture, so a workspace allocated there cannot authorize live input.
+    let state = app.state::<DesktopControlStatusState>();
+    let mut active = state.panel.active.lock().map_err(|_| "Panel unavailable")?;
+    if let Some(binding) = active
+        .as_mut()
+        .filter(|b| b.view.owner == owner && b.view.data["epoch"] == epoch)
+    {
+        if binding.voice.claimed {
+            binding.voice = VoiceBinding::default();
+        }
+        binding.voice.workspace = voice.map(|profile| Workspace {
+            id: workspace.clone(),
+            connection_id,
+            profile,
+        });
+    }
+    Ok(workspace)
+}
+
+// Private mount state. Never serialize preferences or account identifiers
+// into the status renderer's PanelView, a message, or a provider payload.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VoiceProfile {
+    pub(crate) connection_id: String,
+    pub(crate) protocol: nexa_core::live_analysis::NativeLiveProtocol,
+    pub(crate) model: String,
+    pub(crate) fast_model: Option<Value>,
+    pub(crate) instructions: String,
+    pub(crate) observe_foreground: bool,
+    pub(crate) use_model_reasoning: bool,
+}
+
+struct Workspace {
+    id: String,
+    connection_id: String,
+    profile: VoiceProfile,
+}
+
+#[derive(Default)]
+struct VoiceBinding {
+    workspace: Option<Workspace>,
+    gesture: Option<String>,
+    claimed: bool,
+    pending_text: Option<(blake3::Hash, std::time::Instant)>,
+}
+
+pub(crate) fn consume_voice_text(app: &AppHandle, owner: &str, capture: &str, text: &str) -> bool {
+    let state = app.state::<DesktopControlStatusState>();
+    let Ok(mut active) = state.panel.active.lock() else {
+        return false;
+    };
+    let Some(binding) = active.as_mut().filter(|b| {
+        b.view.owner == owner && !b.view.collapsed && b.voice.matches(&b.view.data, capture)
+    }) else {
+        return false;
+    };
+    binding
+        .voice
+        .pending_text
+        .take()
+        .is_some_and(|(digest, at)| {
+            at.elapsed() < std::time::Duration::from_secs(5)
+                && digest == blake3::hash(text.as_bytes())
+        })
+}
+
+impl VoiceBinding {
+    fn take(&mut self, capture: &str, conversation: &str) -> Option<(String, VoiceProfile)> {
+        let ws = self.workspace.as_ref()?;
+        if self.claimed || self.gesture.as_deref() != Some(capture) || ws.id != conversation {
+            return None;
+        }
+        self.claimed = true;
+        Some((ws.connection_id.clone(), ws.profile.clone()))
+    }
+    fn matches(&self, data: &Value, capture: &str) -> bool {
+        self.claimed
+            && self.gesture.as_deref() == Some(capture)
+            && data["dictation"]["id"] == capture
+            && self.workspace.as_ref().is_some_and(|ws| {
+                data["workspaceId"] == ws.id && data["realtime"]["model"] == ws.profile.model
+            })
+    }
+}
+
+pub(crate) fn claim_fast_voice(
+    app: &AppHandle,
+    owner: &str,
+    capture: &str,
+    conversation: &str,
+) -> Option<(String, VoiceProfile)> {
+    let state = app.state::<DesktopControlStatusState>();
+    let mut active = state.panel.active.lock().ok()?;
+    let binding = active
+        .as_mut()
+        .filter(|b| b.view.owner == owner && !b.view.collapsed && b.view.data["plan"] == false)?;
+    binding.voice.take(capture, conversation)
+}
+
+pub(super) fn permits_reply(app: &AppHandle, owner: &str) -> bool {
+    app.state::<DesktopControlStatusState>()
+        .panel
+        .active
+        .lock()
+        .is_ok_and(|active| {
+            active
+                .as_ref()
+                .is_some_and(|binding| binding.view.owner == owner && !binding.view.collapsed)
+        })
+}
+
+pub(crate) fn permits_fast_voice(app: &AppHandle, owner: &str, capture: Option<&str>) -> bool {
+    app.state::<DesktopControlStatusState>()
+        .panel
+        .active
+        .lock()
+        .is_ok_and(|active| {
+            active.as_ref().is_some_and(|binding| {
+                let view = &binding.view;
+                view.owner == owner
+                    && !view.collapsed
+                    && view.data["plan"] == false
+                    && capture.is_none_or(|id| binding.voice.matches(&view.data, id))
+            })
+        })
+}
+
+#[cfg(windows)]
+#[path = "playback.rs"]
+mod playback;
+
+#[tauri::command]
+pub async fn computer_use_playback_active_cmd(webview: Webview) -> Result<bool, String> {
+    if !owns_view(&webview, "main") {
+        return Err("Only the microphone owner can check playback.".into());
+    }
+    #[cfg(windows)]
+    return playback::active().await;
+    #[cfg(not(windows))]
+    Ok(false)
 }
 
 impl PanelView {
     pub(super) fn size(&self) -> (f64, f64) {
-        if self.collapsed {
-            (284., self.height.unwrap_or(68).into())
+        let (width, fallback) = if self.collapsed {
+            (284., 68)
         } else {
-            (496., self.height.unwrap_or(76).into())
-        }
+            match self.layout {
+                PanelLayout::Idle => (334., 64),
+                PanelLayout::Listening => (260., 64),
+                PanelLayout::Expanded => (412., 76),
+                PanelLayout::Review => (496., 76),
+            }
+        };
+        (width, self.height.unwrap_or(fallback).into())
     }
 
-    fn measure(&mut self, height: f64) -> Result<bool, String> {
+    fn measure(&mut self, height: f64, layout: PanelLayout) -> Result<bool, String> {
         if !height.is_finite() || height <= 0. {
             return Err("Invalid Computer Use height.".into());
         }
         let old = self.size();
+        self.layout = if self.collapsed {
+            PanelLayout::Idle
+        } else {
+            layout
+        };
         self.height = Some(height.ceil().clamp(48., 430.) as u16);
         Ok(old != self.size())
     }
@@ -52,6 +249,7 @@ impl PanelView {
         let changed = self.collapsed != next.collapsed;
         if !changed {
             next.height = self.height;
+            next.layout = self.layout;
         }
         *self = next;
         Some(changed)
@@ -61,7 +259,46 @@ impl PanelView {
 struct Binding {
     view: PanelView,
     actions: Channel<Value>,
-    request_focus: bool,
+    request_focus: Option<FocusRequest>,
+    voice: VoiceBinding,
+}
+
+// WebView2 can take time to start. The user may already have switched
+// applications by the time a requested editor can accept keyboard input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FocusRequest {
+    #[cfg(windows)]
+    foreground: usize,
+}
+
+impl FocusRequest {
+    fn current() -> Self {
+        Self {
+            #[cfg(windows)]
+            foreground: unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as usize
+            },
+        }
+    }
+
+    #[cfg(windows)]
+    fn still_current(self, now: Self) -> bool {
+        self.foreground != 0 && self == now
+    }
+
+    fn apply(self, window: &WebviewWindow) {
+        #[cfg(windows)]
+        if let Ok(handle) = window.hwnd() {
+            use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::SetForegroundWindow};
+            // Respect Windows' foreground permission. Tao's force-focus
+            // fallback synthesizes an Alt keystroke in the current app.
+            if self.still_current(Self::current()) {
+                let _ = unsafe { SetForegroundWindow(HWND(handle.0)) };
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = window.set_focus();
+    }
 }
 
 type Renderer = Arc<Channel<Option<PanelView>>>;
@@ -72,6 +309,8 @@ pub(super) struct PanelState {
     updates: Mutex<Option<Renderer>>,
     interactive: AtomicBool,
     resizing: AtomicBool,
+    #[cfg(windows)]
+    focus_tracker: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl PanelState {
@@ -84,6 +323,10 @@ impl PanelState {
     }
 
     fn detach(&self) -> Option<Binding> {
+        #[cfg(windows)]
+        if let Ok(mut tracker) = self.focus_tracker.lock() {
+            tracker.take();
+        }
         self.active.lock().ok()?.take()
     }
 
@@ -116,11 +359,12 @@ impl PanelState {
             updates.take()
         });
         if previous.is_some() {
-            let channel = self
-                .active
-                .lock()
-                .ok()
-                .and_then(|active| active.as_ref().map(|binding| binding.actions.clone()));
+            let channel = self.active.lock().ok().and_then(|mut active| {
+                active.as_mut().map(|binding| {
+                    binding.voice.gesture = None;
+                    binding.actions.clone()
+                })
+            });
             if let Some(channel) = channel {
                 // The recording controls went away. A fresh renderer never
                 // inherits permission to continue an earlier utterance.
@@ -143,12 +387,14 @@ impl PanelState {
     }
 
     pub(super) fn unavailable(&self, app: &AppHandle) {
+        #[cfg(windows)]
+        super::cursor::sync(false);
         self.forget_renderer();
         self.interactive.store(false, Ordering::Release);
         if let Some(binding) = self.detach() {
-            if binding.request_focus
+            if binding.request_focus.is_some()
                 || !binding.view.collapsed
-                || binding.view.data["voiceId"].is_string()
+                || binding.view.data["dictation"].is_object()
                 || binding.view.data["handsFree"] == true
             {
                 // A user requested this editor from another app or the tray.
@@ -174,28 +420,67 @@ impl PanelState {
 
     pub(super) fn sync_focusability(&self, window: &WebviewWindow, view: Option<&PanelView>) {
         let enabled = view.is_some_and(|view| !view.collapsed);
-        if self.interactive.load(Ordering::Acquire) != enabled
-            && window.set_focusable(enabled).is_ok()
-        {
+        // An already open bar can receive a microphone click after the
+        // user switched apps. Track just the last external HWND identity
+        // for its lifetime, without screenshots, titles or an input hook.
+        #[cfg(windows)]
+        if let Ok(mut tracker) = self.focus_tracker.lock() {
+            if !enabled {
+                tracker.take();
+            } else if tracker.is_none() {
+                if let Ok(handle) = window.hwnd() {
+                    let id = handle.0 as usize as u64;
+                    let (tx, mut quit) = tokio::sync::oneshot::channel();
+                    *tracker = Some(tx);
+                    tauri::async_runtime::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                _ = &mut quit => break,
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(80)) => {
+                                    nexa_core::tools::computer_use_tool::remember_fast_panel_focus(id);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        if self.interactive.load(Ordering::Acquire) == enabled {
+            return;
+        }
+        #[cfg(windows)]
+        if !enabled {
+            // Changing WS_EX_NOACTIVATE on an already active editor will
+            // not itself return the keyboard to the previous application.
+            nexa_core::tools::computer_use_tool::yield_fast_panel_focus();
+        }
+        if window.set_focusable(enabled).is_ok() {
             self.interactive.store(enabled, Ordering::Release);
         }
     }
 
-    pub(super) fn focus_on_request(&self, window: &WebviewWindow, view: Option<&PanelView>) {
-        let Some(view) = view.filter(|view| !view.collapsed) else {
-            return;
-        };
+    fn take_focus_request(&self, view: Option<&PanelView>) -> Option<FocusRequest> {
+        let view = view.filter(|view| !view.collapsed)?;
         // A queued paint for the previous owner must never steal the new
         // owner's focus request or activate an editor already folded again.
-        let focus = self.active.lock().is_ok_and(|mut active| {
-            active.as_mut().is_some_and(|binding| {
-                binding.view.owner == view.owner
-                    && !binding.view.collapsed
-                    && std::mem::take(&mut binding.request_focus)
-            })
-        });
-        if focus {
-            let _ = window.set_focus();
+        self.active
+            .lock()
+            .ok()?
+            .as_mut()
+            .filter(|binding| binding.view.owner == view.owner && !binding.view.collapsed)?
+            .request_focus
+            .take()
+    }
+
+    pub(super) fn focus_on_request(&self, window: &WebviewWindow, view: Option<&PanelView>) {
+        if let Some(request) = self.take_focus_request(view) {
+            #[cfg(windows)]
+            if let Ok(handle) = window.hwnd() {
+                nexa_core::tools::computer_use_tool::remember_fast_panel_focus(
+                    handle.0 as usize as u64,
+                );
+            }
+            request.apply(window);
         }
     }
 }
@@ -232,7 +517,9 @@ pub(super) fn fit_to_screen(
     } else if i64::from(previous.x) + i64::from(old.width) == right {
         right - i64::from(next.width)
     } else {
-        i64::from(previous.x) + (i64::from(old.width) - i64::from(next.width)) / 2
+        // Keep a stable integer center even when scaled widths alternate
+        // between odd and even physical pixel counts on a fractional DPI.
+        i64::from(previous.x) + i64::from(old.width / 2) - i64::from(next.width / 2)
     };
     let fit = |p: i64, origin: i32, width: u32, needed: u32| {
         let start = i64::from(origin);
@@ -277,17 +564,25 @@ pub fn sync_computer_use_panel_cmd(
                 return Ok(true);
             }
             retired = active.replace(Binding {
-                request_focus: !view.collapsed,
+                request_focus: (!view.collapsed).then(FocusRequest::current),
                 view,
                 actions: actions.channel_on(webview),
+                voice: VoiceBinding::default(),
             });
         } else if let Some(binding) = active.as_mut().filter(|b| b.view.owner == owner) {
+            let rotate = binding.view.data["epoch"] != view.data["epoch"];
             let Some(changed) = binding.view.update(view) else {
                 return Ok(true);
             };
+            if rotate {
+                binding.voice = VoiceBinding::default();
+            }
+            if binding.view.collapsed {
+                binding.voice.gesture = None;
+            }
             placement_changed = changed;
             if changed {
-                binding.request_focus = !binding.view.collapsed;
+                binding.request_focus = (!binding.view.collapsed).then(FocusRequest::current);
             }
         } else {
             return Ok(false);
@@ -297,7 +592,21 @@ pub fn sync_computer_use_panel_cmd(
     } else {
         return Ok(false);
     }
+    let open = active
+        .as_ref()
+        .is_some_and(|binding| !binding.view.collapsed);
     drop(active);
+    if retired.is_some() || !open && placement_changed {
+        super::reply::clear(&app);
+    }
+    if open && placement_changed {
+        #[cfg(windows)]
+        tauri::async_runtime::spawn_blocking(|| {
+            // Warm discovery without waiting on it or treating speech as an app name.
+            let _ = nexa_core::tools::desktop_automation_tool::AppIndex::cached();
+        });
+        super::reply::prepare(&app);
+    }
     // Dropping a JavaScript channel sends its final callback to the webview.
     // Never hold the active binding lock across that call.
     drop(retired);
@@ -323,6 +632,7 @@ pub fn fit_computer_use_panel_cmd(
     owner: String,
     height: f64,
     collapsed: Option<bool>,
+    layout: Option<PanelLayout>,
 ) -> Result<(), String> {
     if !owns_view(&webview, WINDOW_LABEL) {
         return Err("Unknown panel".into());
@@ -336,7 +646,7 @@ pub fn fit_computer_use_panel_cmd(
         // A resize from the old renderer can arrive after switching chats.
         return Ok(());
     };
-    let changed = binding.view.measure(height)?;
+    let changed = binding.view.measure(height, layout.unwrap_or_default())?;
     drop(active);
     if !changed || state.panel.resizing.swap(true, Ordering::AcqRel) {
         return Ok(());
@@ -389,20 +699,49 @@ pub fn computer_use_panel_action_cmd(
         .active
         .lock()
         .map_err(|_| "Panel unavailable")?
-        .as_ref()
-        .filter(|binding| binding.view.owner == owner)
-        .map(|binding| binding.actions.clone())
+        .as_mut()
+        .filter(|binding| {
+            binding.view.owner == owner && action["epoch"] == binding.view.data["epoch"]
+        })
+        .and_then(|binding| {
+            if action["kind"] == "startDictation"
+                && !binding.view.collapsed
+                && binding.view.data["realtime"]["model"].is_string()
+                && binding.view.data["micBlocked"] != true
+            {
+                binding.voice.gesture = action["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .map(str::to_owned);
+                binding.voice.claimed = false;
+                binding.voice.pending_text = None;
+            } else if action["kind"] == "liveText" {
+                let capture = action["captureId"].as_str()?;
+                if !binding.voice.matches(&binding.view.data, capture) {
+                    return None;
+                }
+                let text = action["text"].as_str()?.as_bytes();
+                binding.voice.pending_text = Some((blake3::hash(text), std::time::Instant::now()));
+            } else if matches!(action["kind"].as_str(), Some("close" | "collapse"))
+                || binding.voice.gesture.as_deref().is_some_and(|capture| {
+                    match action["kind"].as_str() {
+                        Some("stop") => action["dictationId"] == capture,
+                        Some("finishDictation" | "cancelDictation") => action["id"] == capture,
+                        _ => false,
+                    }
+                })
+            {
+                binding.voice.gesture = None;
+                binding.voice.pending_text = None;
+            }
+            Some(binding.actions.clone())
+        })
         .ok_or("This Computer Use session ended")?;
     match action["kind"].as_str() {
         Some("drag") => webview.window().start_dragging().map_err(|e| e.to_string()),
-        Some("chat" | "settings" | "source") => {
-            crate::show_main_window(&app);
-            channel.send(action).map_err(|e| e.to_string())
-        }
         Some(
-            "submit" | "stop" | "startVoice" | "endVoice" | "setMute" | "startDictation"
-            | "finishDictation" | "cancelDictation" | "collapse" | "expand" | "close" | "clear"
-            | "detach",
+            "submit" | "liveText" | "stop" | "startDictation" | "finishDictation"
+            | "cancelDictation" | "collapse" | "expand" | "close" | "clear",
         ) => channel.send(action).map_err(|e| e.to_string()),
         _ => Err("Unsupported Computer Use control".into()),
     }
@@ -438,6 +777,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fast_voice_requires_a_fresh_native_gesture_and_issued_workspace() {
+        let profile: VoiceProfile = serde_json::from_value(json!({
+            "connectionId":"ears","protocol":"qwenRealtime","model":"fixture",
+            "instructions":"Short replies","observeForeground":false,"useModelReasoning":true
+        }))
+        .unwrap();
+        let mut voice = VoiceBinding {
+            workspace: Some(Workspace {
+                id: "fast-control-a".into(),
+                connection_id: "eyes".into(),
+                profile,
+            }),
+            ..Default::default()
+        };
+        let mut display = json!({"workspaceId":"fast-control-a","dictation":{"id":"capture"},"realtime":{"model":"fixture"}});
+        assert!(voice.take("capture", "fast-control-a").is_none());
+        voice.gesture = Some("capture".into());
+        assert!(voice.take("stale", "fast-control-a").is_none());
+        assert!(voice.take("capture", "fast-control-b").is_none());
+        assert!(!voice.matches(&display, "capture"));
+        assert_eq!(voice.take("capture", "fast-control-a").unwrap().0, "eyes");
+        assert!(voice.matches(&display, "capture"));
+        assert!(voice.take("capture", "fast-control-a").is_none());
+        display["realtime"]["model"] = json!("new");
+        assert!(!voice.matches(&display, "capture"));
+        display["realtime"]["model"] = json!("fixture");
+        display["workspaceId"] = json!("fast-control-b");
+        assert!(!voice.matches(&display, "capture"));
+        display["workspaceId"] = json!("fast-control-a");
+        voice.gesture = None;
+        assert!(!voice.matches(&display, "capture"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn delayed_editor_focus_respects_a_switch_during_startup() {
+        let request = FocusRequest { foreground: 17 };
+        let unknown = FocusRequest { foreground: 0 };
+        assert!(request.still_current(request));
+        assert!(!request.still_current(FocusRequest { foreground: 23 }));
+        assert!(!request.still_current(unknown));
+        assert!(!unknown.still_current(unknown));
+    }
+
+    #[test]
+    fn only_a_freshly_opened_editor_can_take_focus_once() {
+        let state = PanelState::default();
+        let view: PanelView = serde_json::from_value(json!({
+            "owner":"active","revision":4,"collapsed":false,"data":{}
+        }))
+        .unwrap();
+        let mut stale = view.clone();
+        stale.owner = "old".into();
+        let mut folded = view.clone();
+        folded.collapsed = true;
+        let install = |view| {
+            *state.active.lock().unwrap() = Some(Binding {
+                view,
+                request_focus: Some(FocusRequest::current()),
+                actions: Channel::new(|_| Ok(())),
+                voice: VoiceBinding::default(),
+            });
+        };
+        install(view.clone());
+        assert!(state.take_focus_request(Some(&stale)).is_none());
+        assert!(state.take_focus_request(Some(&folded)).is_none());
+        assert!(state.take_focus_request(Some(&view)).is_some());
+        assert!(state.take_focus_request(Some(&view)).is_none());
+        install(folded);
+        assert!(state.take_focus_request(Some(&view)).is_none());
+    }
+
+    #[test]
     fn only_the_current_renderer_receives_panel_updates() {
         let state = PanelState::default();
         let (send, receive) = std::sync::mpsc::channel();
@@ -465,28 +877,67 @@ mod tests {
         let view = |owner: &str, revision: u64, collapsed: bool| {
             serde_json::from_value::<PanelView>(json!({
                 "owner":owner, "revision":revision,"collapsed":collapsed,
-                "height":9999,"data":{"reply":"text"}
+                "height":9999,"layout":"review","data":{"reply":"text"}
             }))
             .unwrap()
         };
         let mut panel = view("a", 1, false);
-        assert_eq!(panel.size(), (496., 76.));
-        assert!(panel.measure(193.4).unwrap());
-        assert!(!panel.measure(193.8).unwrap());
+        assert_eq!(panel.size(), (334., 64.));
+        assert!(panel.measure(193.4, PanelLayout::Review).unwrap());
+        assert!(!panel.measure(193.8, PanelLayout::Review).unwrap());
+        assert_eq!(panel.size(), (496., 194.));
+        assert!(panel.measure(193.8, PanelLayout::Expanded).unwrap());
         assert_eq!(panel.update(view("a", 2, false)), Some(false));
         assert_eq!(panel.update(view("a", 1, true)), None);
         assert_eq!(panel.update(view("b", 3, true)), None);
-        assert_eq!(panel.size(), (496., 194.));
+        assert_eq!(panel.size(), (412., 194.));
         assert_eq!(panel.update(view("a", 3, true)), Some(true));
         assert_eq!(panel.size(), (284., 68.));
-        assert!(panel.measure(9999.).unwrap());
+        assert!(panel.measure(9999., PanelLayout::Listening).unwrap());
         assert_eq!(panel.size(), (284., 430.));
-        assert!(panel.measure(f64::NAN).is_err());
-        assert!(panel.measure(0.).is_err());
-        assert!(serde_json::to_value(&panel)
-            .unwrap()
-            .get("height")
-            .is_none());
+        assert_eq!(panel.update(view("a", 4, false)), Some(true));
+        assert_eq!(panel.size(), (334., 64.));
+        assert!(panel.measure(f64::NAN, PanelLayout::Review).is_err());
+        assert!(panel.measure(0., PanelLayout::Review).is_err());
+        assert_eq!(panel.size(), (334., 64.));
+        let encoded = serde_json::to_value(&panel).unwrap();
+        assert!(encoded.get("height").is_none());
+        assert!(encoded.get("layout").is_none());
+    }
+
+    #[test]
+    fn layout_changes_keep_the_same_center_and_top_at_fractional_dpi() {
+        let area = PhysicalRect {
+            position: PhysicalPosition::new(-1920, 0),
+            size: PhysicalSize::new(1920, 1080),
+        };
+        let mut panel: PanelView = serde_json::from_value(json!({
+            "owner":"a", "revision":1, "collapsed":false, "data":{}
+        }))
+        .unwrap();
+        let pixels = |(width, height): (f64, f64)| {
+            PhysicalSize::new(
+                (width * 1.25).round() as u32,
+                (height * 1.25).round() as u32,
+            )
+        };
+        let mut old = pixels(panel.size());
+        let mut position = PhysicalPosition::new(-960 - old.width as i32 / 2, 32);
+        for (name, size) in [
+            ("listening", (260., 64.)),
+            ("expanded", (412., 76.)),
+            ("review", (496., 76.)),
+            ("idle", (334., 64.)),
+        ] {
+            panel.layout = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(panel.size(), size);
+            let next = pixels(panel.size());
+            position = fit_to_screen(&area, position, old, next);
+            assert_eq!(position.x + next.width as i32 / 2, -960);
+            assert_eq!(position.y, 32);
+            old = next;
+        }
+        assert!(serde_json::from_value::<PanelLayout>(json!("unknown")).is_err());
     }
 
     #[test]

@@ -190,6 +190,16 @@ export function useSessionAgentStream(watchConversationId?: string | null) {
       }
       return handle;
     } catch (err) {
+      // An interrupted voice offer can be revoked before the host creates
+      // a turn. There is then no durable key to stop and no terminal event
+      // to clear this projection. Never settle a replacement or a bound run.
+      const data = input.userArtifacts;
+      if (signal?.aborted && data && !Array.isArray(data) &&
+          data.kind === 'fastComputerUse' && typeof data.computerUseTicket === 'string' &&
+          streamOwner(conversationId) === launched && !streamStore.getRunId(conversationId)) {
+        streamStore.markResumableSuspension(conversationId);
+        return;
+      }
       if (signal?.aborted && launch.key) {
         // A missing receipt can follow a successful commit. Retry a missed
         // lookup only with this same key. A newer run is never a substitute.

@@ -60,6 +60,7 @@ test.beforeEach(async ({ page }) => {
           return listenerSeq++;
         case 'plugin:event|unlisten': return null;
         case 'get_companion_settings_cmd': return loadPetSettings();
+        case 'computer_use_bar_enabled_cmd': return true;
         case 'open_computer_use_panel_cmd': (window as any).__panelOpened = true; return null;
         case 'scan_companion_packs_cmd':
           if (!packVersion) return { packs: [], errors: [] };

@@ -532,6 +532,86 @@ async fn explicitly_granted_window_task_reuses_only_its_exact_permission() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nexa_desktop_grants_cannot_auto_approve_submission_or_survive_stop() {
+    let pending = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    let store = SessionApprovalStore::default();
+    let stop = CancellationToken::new();
+    let callback = build_desktop_approval_callback(DesktopApprovalCallbackInput {
+        db: Arc::new(Database::open_memory().unwrap()),
+        task_run_id: "nexa-session".into(),
+        approval_runtime: DesktopAgentApprovalRuntime {
+            pending: pending.clone(),
+            session_store: store.clone(),
+            approval_mode: ToolApprovalMode::Ask,
+        },
+        cancellation: CancellationToken::new(),
+        desktop_stop: stop.clone(),
+    });
+    let submit = ApprovalRequest::new(
+        "submit",
+        "nexa_desktop",
+        &serde_json::json!({"action":"press","key_sequence":"enter","frame":333}),
+        ApprovalRisk::High,
+        "Enter",
+    );
+    let mut navigation = submit.clone();
+    navigation.id = "nav".into();
+    navigation.target_kind = "desktop_session_control".into();
+    navigation.target_value = "camera-window-a".into();
+    navigation.permission_key = ToolPermissionKey::from_request(&navigation).permission_key();
+    store.set(&navigation.permission_key, ApprovalDecision::AllowSession);
+    assert_eq!(
+        callback(navigation.clone()).await,
+        ApprovalDecision::AllowOnce
+    );
+    let wildcard = ToolPermissionKey::new("nexa_desktop", "tool", "*");
+    store.set(&wildcard.permission_key(), ApprovalDecision::AllowSession);
+    let waiting = tokio::spawn(callback(submit.clone()));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !pending.lock().await.contains_key("submit") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    pending
+        .lock()
+        .await
+        .remove("submit")
+        .unwrap()
+        .sender
+        .send(ApprovalDecision::AllowSession)
+        .unwrap();
+    assert_eq!(waiting.await.unwrap(), ApprovalDecision::AllowOnce);
+    assert_eq!(store.get(&submit.permission_key), None);
+    let full_access = build_desktop_approval_callback(DesktopApprovalCallbackInput {
+        db: Arc::new(Database::open_memory().unwrap()),
+        task_run_id: "nexa-draft".into(),
+        approval_runtime: DesktopAgentApprovalRuntime {
+            pending: pending.clone(),
+            session_store: store.clone(),
+            approval_mode: ToolApprovalMode::AllowAll,
+        },
+        cancellation: CancellationToken::new(),
+        desktop_stop: stop.clone(),
+    });
+    let mut protected = submit;
+    protected.target_kind = "desktop_submission".into();
+    protected.permission_key = ToolPermissionKey::from_request(&protected).permission_key();
+    let waiting = tokio::spawn(full_access(protected));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !pending.lock().await.contains_key("submit") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.cancel();
+    assert_eq!(waiting.await.unwrap(), ApprovalDecision::Deny);
+    assert_eq!(callback(navigation).await, ApprovalDecision::Deny);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_fences_execution_and_resolves_approval_before_checkpoint() {
     let db = Database::open_memory().expect("open memory database");
     let conversation = db
@@ -896,6 +976,25 @@ fn outbox_failure_reconciler_preserves_task_reason_and_closes_host_projections()
 }
 
 #[test]
+fn registry_key_reuses_the_same_manager_across_turns_only() {
+    let manager = Arc::new(McpManager::new());
+    let another_turn = manager.clone();
+    let key = super::dependencies::registry_cache_key(&manager, "config", 1);
+    assert_eq!(
+        key,
+        super::dependencies::registry_cache_key(&another_turn, "config", 1)
+    );
+    assert_ne!(
+        key,
+        super::dependencies::registry_cache_key(&manager, "config", 2)
+    );
+    assert_ne!(
+        key,
+        super::dependencies::registry_cache_key(&Arc::new(McpManager::new()), "config", 1)
+    );
+}
+
+#[test]
 fn registry_snapshot_generation_changes_with_mcp_configuration() {
     let assembler =
         PackageRuntimeAssembler::from_host(&BuiltinPackageHost).expect("built-in package snapshot");
@@ -1151,6 +1250,7 @@ async fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
     let app = AppConfig::default();
     let build = || async {
         build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+            request_kind: Default::default(),
             live_limits: None,
             source_scope_override: None,
             db: &db,
@@ -1339,6 +1439,7 @@ async fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
         app_cfg: &'a AppConfig,
     ) -> DesktopAgentTurnConfigRequest<'a> {
         DesktopAgentTurnConfigRequest {
+            request_kind: Default::default(),
             live_limits: None,
             source_scope_override: None,
             db,
@@ -1486,6 +1587,7 @@ async fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
     db_config.tool_timeout_secs = Some(37);
     db_config.agent_timeout_secs = Some(91);
     let turn_config = build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+        request_kind: Default::default(),
         live_limits: None,
         source_scope_override: None,
         db: &db,
@@ -1575,6 +1677,7 @@ async fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         ..Default::default()
     });
     let nexus = build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+        request_kind: Default::default(),
         live_limits: None,
         source_scope_override: None,
         db: &db,
@@ -1621,6 +1724,7 @@ async fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
     nexus_auto_db_config.delegation_limits_v2 = Some(Default::default());
     nexus_auto_db_config.subagent_max_calls_per_turn = Some(6);
     let nexus_auto = build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+        request_kind: Default::default(),
         live_limits: None,
         source_scope_override: None,
         db: &db,
@@ -1661,6 +1765,7 @@ async fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         ..Default::default()
     });
     let custom = build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+        request_kind: Default::default(),
         live_limits: None,
         source_scope_override: None,
         db: &db,
@@ -1802,6 +1907,7 @@ async fn empty_learned_memory_does_not_call_embedding_before_the_model_request()
     let app_cfg = AppConfig::default();
     let started = std::time::Instant::now();
     let _turn = build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+        request_kind: Default::default(),
         live_limits: None,
         source_scope_override: None,
         db: &db,

@@ -752,6 +752,60 @@ fn semantic_values_are_unicode_bounded_and_keep_full_freshness_private() {
     assert_eq!(cleared.total_characters, 0);
 }
 
+#[test]
+fn fast_computer_use_inventory_is_title_free_and_cannot_authorize_clicks() {
+    let target = WindowSnapshot {
+        dpi: 96,
+        input_epoch: Default::default(),
+        id: 42,
+        pid: 7,
+        process_started_at_100ns: 123,
+        executable_path_hash: "hash".into(),
+        window_class: "EditorWindow".into(),
+        session_id: 1,
+        app_name: "Editor".into(),
+        title: "年度预算 RÉSUMÉ 2026 - Editor".into(),
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+        minimized: false,
+        maximized: false,
+        focused: false,
+        observation_only: false,
+        modal_owner: None,
+    };
+    let mut excluded = target.clone();
+    excluded.observation_only = true;
+    assert!(compact_inventory("fast-empty", vec![excluded.clone()], Some(42)).is_none());
+    assert!(
+        compact_inventory("fast-inactive", vec![target.clone()], None)
+            .unwrap()
+            .first_read
+            .is_none()
+    );
+    assert!(
+        compact_inventory("fast-other", vec![target.clone()], Some(43))
+            .unwrap()
+            .first_read
+            .is_none()
+    );
+    let initial = compact_inventory("fast-test", vec![excluded, target], Some(42)).unwrap();
+    let call = initial.first_read.unwrap();
+    let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap();
+    assert_eq!(args["action"], "observe");
+    assert_eq!(args["target"]["window_id"], 42);
+    let inventory = initial.context;
+    assert!(!inventory.contains("RÉSUMÉ"));
+    let view: serde_json::Value = serde_json::from_str(&inventory).unwrap();
+    assert_eq!(view["visibleWindows"].as_array().unwrap().len(), 1);
+    let id = view["observation_id"].as_str().unwrap();
+    assert_eq!(args["observation_id"], id);
+    assert!(observed_window(Some("fast-elsewhere"), id, 42).is_err());
+    let window = observed_window(Some("fast-test"), id, 42).unwrap();
+    assert!(window.screenshot_signature.is_none() && window.screenshot_guard.is_none());
+}
+
 #[tokio::test]
 async fn window_inventory_pages_filtered_results_and_waits_for_the_requested_process() {
     let args: ObserveArgs = serde_json::from_value(serde_json::json!({
@@ -1242,17 +1296,19 @@ async fn desktop_input_arbiter_serializes_and_bounds_independent_runs() {
 }
 
 #[test]
-fn pointer_motion_has_visible_intermediate_frames_and_exact_scaled_endpoints() {
-    for (mode, minimum, maximum) in [
-        (ComputerUseMode::Standard, 100, 360),
-        (ComputerUseMode::Fast, 40, 112),
-    ] {
+fn fast_computer_use_pointer_uses_a_short_glide_to_the_exact_scaled_endpoint() {
+    for mode in [ComputerUseMode::Standard, ComputerUseMode::Fast] {
         for (from, to) in [((-1800, 240), (820, -500)), ((80, 10), (100, 35))] {
             let (duration, points) = pointer_motion_path(from, to, 1.5, mode);
-            assert!(duration >= Duration::from_millis(minimum));
-            assert!(duration <= Duration::from_millis(maximum));
             assert_eq!(points.last(), Some(&to));
-            assert!(points.iter().any(|point| *point != from && *point != to));
+            if mode.is_fast() {
+                assert!((45..=164).contains(&duration.as_millis()));
+                assert!((4..=14).contains(&points.len()));
+                assert!(points.iter().any(|point| *point != from && *point != to));
+            } else {
+                assert!((100..=360).contains(&duration.as_millis()));
+                assert!(points.iter().any(|point| *point != from && *point != to));
+            }
             for point in points {
                 assert!((from.0.min(to.0)..=from.0.max(to.0)).contains(&point.0));
                 assert!((from.1.min(to.1)..=from.1.max(to.1)).contains(&point.1));
@@ -1266,6 +1322,40 @@ fn pointer_motion_has_visible_intermediate_frames_and_exact_scaled_endpoints() {
             pointer_motion_path((0, 0), (600, 0), 2.0, mode).0,
             pointer_motion_path((0, 0), (300, 0), 1.0, mode).0
         );
+    }
+    assert_eq!(
+        pointer_motion_path((5, 5), (13, 5), 1.0, ComputerUseMode::Fast),
+        (Duration::ZERO, vec![(13, 5)])
+    );
+}
+
+#[test]
+fn fast_computer_use_pointer_curves_and_brakes_before_the_exact_target() {
+    let from = (-1650, 380);
+    let to = (450, -510);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let (duration, points) = pointer_motion_path(from, to, scale, ComputerUseMode::Fast);
+        assert_eq!(
+            (duration, points.clone()),
+            pointer_motion_path(from, to, scale, ComputerUseMode::Fast)
+        );
+        assert_eq!(points.last(), Some(&to));
+        let mut previous = from;
+        let mut speeds = Vec::new();
+        let mut max_bend: f64 = 0.0;
+        for point in points {
+            assert!(point.0 >= previous.0 && point.1 <= previous.1);
+            let travel = f64::from(point.0 - previous.0).hypot(f64::from(point.1 - previous.1));
+            speeds.push(travel);
+            let residual = f64::from(point.0 - from.0) * f64::from(to.1 - from.1)
+                - f64::from(point.1 - from.1) * f64::from(to.0 - from.0);
+            max_bend = max_bend
+                .max(residual.abs() / f64::from(to.0 - from.0).hypot(f64::from(to.1 - from.1)));
+            previous = point;
+        }
+        assert!((10.0..19.0).contains(&(max_bend / scale)));
+        let peak = speeds[speeds.len() / 2];
+        assert!(speeds[0] < peak / 2.0 && speeds.last().unwrap() < &(peak / 2.0));
     }
 }
 
@@ -2165,6 +2255,8 @@ fn target_patch_guard_detects_local_changes_without_rejecting_distant_changes() 
         rgb: vec![100; 32 * 32 * 3],
         #[cfg(all(windows, feature = "desktop-control"))]
         frame_hashes: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        desktop: None,
     };
     let mut target_changed = expected.clone();
     for y in 12..20 {

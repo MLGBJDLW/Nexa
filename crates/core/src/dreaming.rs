@@ -638,7 +638,7 @@ impl Database {
                      FROM messages m
                      JOIN conversations c ON c.id = m.conversation_id
                      WHERE c.project_id IS NOT NULL
-                       AND c.parent_conversation_id IS NULL AND c.archived_at IS NULL
+                       AND c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*' AND c.archived_at IS NULL
                        AND (?5 IS NULL OR c.id=?5)
                        AND COALESCE(m.display_artifact_kind,'') NOT IN ('questionResponse','checkpointContinuation','replayableRuntimeContext','interactionSupplement')
                        AND (?1 IS NULL OR c.project_id IN (SELECT value FROM json_each(?1)))
@@ -977,7 +977,7 @@ impl Database {
                  SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
                  WHERE m.id = ?6 ->> 'messageId' AND m.role = 'user'
                    AND m.dream_content_revision = ?6 ->> 'messageRevision'
-                   AND c.project_id = ?6 ->> 'projectId' AND c.parent_conversation_id IS NULL
+                   AND c.project_id = ?6 ->> 'projectId' AND c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*'
                    AND c.archived_at IS NULL AND c.id = ?6 ->> 'conversationId'
                    AND COALESCE(m.display_artifact_kind,'') NOT IN ('questionResponse','checkpointContinuation','replayableRuntimeContext','interactionSupplement')
              )
@@ -1631,7 +1631,7 @@ fn ensure_current_dream_source(
              SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
              WHERE c.project_id = a.origin_key ->> '$[1]' AND m.id = a.origin_key ->> '$[2]'
                AND m.dream_content_revision = a.origin_key ->> '$[3]'
-               AND m.role = 'user' AND c.parent_conversation_id IS NULL AND c.archived_at IS NULL
+               AND m.role = 'user' AND c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*' AND c.archived_at IS NULL
                AND COALESCE(m.display_artifact_kind,'') NOT IN ('questionResponse','checkpointContinuation','replayableRuntimeContext','interactionSupplement')
          ) FROM dream_artifacts a WHERE a.id = ?1",
         [&artifact.id],

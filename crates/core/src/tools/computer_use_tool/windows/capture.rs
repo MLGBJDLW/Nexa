@@ -29,6 +29,7 @@ type FrameSender = mpsc::SyncSender<FrameResult>;
 pub(super) struct CaptureFrame {
     pub image: RgbaImage,
     pub backend: &'static str,
+    pub native_dimensions: (u32, u32),
 }
 
 #[derive(Clone, Copy)]
@@ -335,6 +336,8 @@ impl ActionSession {
 
 struct ActionCapture {
     target: WindowSnapshot,
+    desktop: Option<super::super::monitors::DesktopMapping>,
+    frame_timeout: Duration,
     source: ActionSource,
 }
 
@@ -365,7 +368,7 @@ impl ActionCapture {
             ActionSource::Stream(Some(session)) => {
                 // Static surfaces can stop producing frames. Re-open a single
                 // capture instead of reusing pixels from before the request.
-                match session.frame(Duration::from_millis(160)) {
+                match session.frame(self.frame_timeout) {
                     Ok(image) => Some(Ok(image)),
                     Err(_) => {
                         self.source = ActionSource::Single;
@@ -402,13 +405,36 @@ thread_local! {
 pub(super) struct ActionScope(bool);
 impl ActionScope {
     pub(super) fn enter(target: &WindowSnapshot) -> Self {
+        Self::for_action(target, false, None)
+    }
+
+    pub(super) fn for_action(
+        target: &WindowSnapshot,
+        fast: bool,
+        desktop: Option<super::super::monitors::DesktopMapping>,
+    ) -> Self {
         Self(ACTION_CAPTURE.with_borrow_mut(|active| {
             if active.is_some() {
                 return false;
             }
             *active = Some(ActionCapture {
                 target: target.clone(),
-                source: ActionSource::Stream(None),
+                desktop,
+                // GDI dialogs often stop producing compositor frames. Use
+                // their own HWND for each fresh read rather than repeatedly
+                // reopening WGC. All the visibility, protection, patch and
+                // identity checks remain in the existing PrintWindow path.
+                source: if fast
+                    && (target.window_class.starts_with("WindowsForms10.Window.")
+                        || target.window_class == "#32770")
+                {
+                    ActionSource::PrintWindow("native GDI control surface".into())
+                } else {
+                    ActionSource::Stream(None)
+                },
+                // Wait three display frames on a 60 Hz desktop, then obtain a
+                // fresh one-shot capture if the compositor has gone idle.
+                frame_timeout: Duration::from_millis(if fast { 50 } else { 160 }),
             });
             true
         }))
@@ -465,10 +491,29 @@ fn visible_wgc_frame(image: RgbaImage, target: &WindowSnapshot) -> RgbaImage {
     image::imageops::crop_imm(&image, 0, 0, width, height).to_image()
 }
 
+pub(super) fn desktop_mapping() -> Option<super::super::monitors::DesktopMapping> {
+    ACTION_CAPTURE.with_borrow(|active| active.as_ref()?.desktop)
+}
+
 pub(super) fn capture_rgba(
     window: Window,
     expected: &WindowSnapshot,
 ) -> Result<CaptureFrame, CoreError> {
+    // Preflight, hover checks and readback must see the same composited
+    // surface as the live model. Never open a WGC session for these probes.
+    if let Some(mapping) = desktop_mapping() {
+        ensure_visible(expected)?;
+        if excluded_from_capture(expected) {
+            return Err(invalid("The target window excludes capture."));
+        }
+        let pixels = mapping.read().map_err(invalid)?;
+        return Ok(CaptureFrame {
+            image: super::super::fast_live::window_pixels(mapping.view, &pixels, expected)
+                .map_err(invalid)?,
+            backend: "desktop_gdi",
+            native_dimensions: (expected.width, expected.height),
+        });
+    }
     capture_with_primary(
         expected,
         || ActionSession::open(window),
@@ -490,10 +535,14 @@ fn capture_with_primary(
             Duration::from_secs(3),
         )
     }) {
-        Ok(image) => Ok(CaptureFrame {
-            image: visible_wgc_frame(image, expected),
-            backend: "windows_graphics_capture",
-        }),
+        Ok(image) => {
+            let image = visible_wgc_frame(image, expected);
+            Ok(CaptureFrame {
+                native_dimensions: image.dimensions(),
+                image,
+                backend: "windows_graphics_capture",
+            })
+        }
         Err(primary_error) => {
             // Validate again after a delayed driver failure. Never switch HWNDs,
             // restore a hidden window, or capture desktop pixels as a substitute.
@@ -516,6 +565,7 @@ fn capture_with_primary(
             );
             fallback
                 .map(|image| CaptureFrame {
+                    native_dimensions: image.dimensions(),
                     image,
                     backend: "print_window",
                 })
@@ -526,6 +576,16 @@ fn capture_with_primary(
                     )
                 })
         }
+    }
+}
+
+pub(super) fn excluded_from_capture(window: &WindowSnapshot) -> bool {
+    let mut affinity = 0;
+    match unsafe { GetWindowDisplayAffinity(hwnd(window.id), &mut affinity) } {
+        Ok(()) => affinity != 0,
+        // Unsupported affinity queries occur for ordinary, non-layered
+        // windows too. Do not equate that condition with access denied.
+        Err(error) => error.code() == windows::Win32::Foundation::E_ACCESSDENIED,
     }
 }
 

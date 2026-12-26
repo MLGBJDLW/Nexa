@@ -250,12 +250,19 @@ export function useVoiceRecorder(deviceId?: string | null): UseVoiceRecorderRetu
       }
       const activeTrack = stream.getAudioTracks()[0];
       if (options.echoCancellation && activeTrack) {
+        // A loopback input already contains the program audio. Acoustic
+        // cancellation cannot turn it into a microphone.
+        if (/\b(?:stereo mix|what u hear|wave out mix|loopback|monitor of)\b|立体声混音|立體聲混音/i.test(activeTrack.label)) {
+          throw new Error('Select a microphone instead of a system playback device.');
+        }
         // Web Audio playback is local to the WebView. Some capture devices
         // support removing all system playback in addition to WebRTC peers.
         const modes: readonly unknown[] = activeTrack.getCapabilities?.().echoCancellation ?? [];
         if (Array.isArray(modes) && modes.includes('all')) {
-          const constraints = { ...activeTrack.getConstraints(), echoCancellation: { ideal: 'all' } };
-          await activeTrack.applyConstraints(constraints as MediaTrackConstraints).catch(() => {});
+          // Ask the browser's audio processor to use its local render
+          // reference. Never capture, export or mix playback into the mic.
+          const constraints = { ...activeTrack.getConstraints(), echoCancellation: { exact: 'all' } };
+          await activeTrack.applyConstraints(constraints as unknown as MediaTrackConstraints).catch(() => {});
           if (!captureStartIsCurrent(captureGeneration)) throw new Error(CAPTURE_START_CANCELLED_MESSAGE);
         }
       }

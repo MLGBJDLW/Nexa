@@ -78,6 +78,7 @@ pub mod learning;
 mod lexical;
 pub mod lint;
 pub mod live_analysis;
+mod nexa_mode;
 pub mod llm;
 pub mod local_storage;
 pub mod managed_assets;

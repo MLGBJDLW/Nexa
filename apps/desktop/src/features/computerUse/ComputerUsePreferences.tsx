@@ -1,9 +1,15 @@
+import { automaticVoice, fastVoiceModels } from './voiceRoute';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from '../../i18n';
+import { NexaSelect } from '../../components/ui/overlay';
+import { findProviderPreset } from '../../lib/providerPresets';
+import type { AgentConfig } from '../../types/conversation';
+import { desktopLiveTransport } from '../live/desktopLiveTransport';
+import type { ModelChoice } from '../models/modelChoices';
 import { SettingsToggle } from '../../components/settings/SettingsToggle';
 import { COMPUTER_USE_SHORTCUT_KEY, formatPaletteShortcut, readComputerShortcut, shortcutFromEvent, usePaletteShortcut, validComputerShortcut } from '../../lib/shortcuts';
-import { PANEL_PREFERENCES, readComputerPreferences, type ComputerPreferences } from './panel';
+import { PANEL_PREFERENCES, readComputerPreferences, type ComputerPreferences, type FastVoiceChoice } from './panel';
 
 export function ComputerShortcutSetting() {
   const {t} = useTranslation();
@@ -52,20 +58,107 @@ export function ComputerShortcutSetting() {
   </div>;
 }
 
-export function ComputerUsePreferences({petEnabled}: {petEnabled: boolean}) {
+export function ComputerUsePreferences({petEnabled, connections}: {petEnabled: boolean; connections: AgentConfig[]}) {
   const {t} = useTranslation();
   const [prefs, setPrefs] = useState(readComputerPreferences);
   const [error, setError] = useState('');
   const id = useId();
+  const [voices,setVoices] = useState<(FastVoiceChoice & {name:string})[]>([]);
+  const [inherited,setInherited]=useState<FastVoiceChoice>();
+  useEffect(() => {
+    let current=true;
+    void Promise.all([desktopLiveTransport.connections(),desktopLiveTransport.duplexPreference?.()]).then(([list,saved])=>{
+      if (!current) return;
+      setVoices(fastVoiceModels(list));
+      setInherited(automaticVoice(list,saved,connections.find(c=>c.isDefault)?.id));
+    }).catch(()=>{if(current) setVoices([]);});
+    return () => { current=false; };
+  },[connections]);
+  const useDictation=!prefs.realtime && (prefs.voiceMode==='dictate' || !inherited);
+  const voiceIndex=voices.findIndex(v=>v.connectionId===prefs.realtime?.connectionId &&
+    v.protocol===prefs.realtime.protocol && v.model===prefs.realtime.model);
+  const direct = connections.filter(connection => !findProviderPreset(connection)?.runtime);
+  const chosen = direct.find(connection => connection.id === prefs.fastModel?.connectionId
+    && connection.provider === prefs.fastModel.provider
+    && (connection.providerEndpointId ?? null) === prefs.fastModel.providerEndpointId);
+  const [catalog, setCatalog] = useState<{id:string; models:ModelChoice[]}>();
+  useEffect(() => {
+    const id = chosen?.id;
+    if (!id || !desktopLiveTransport.models) { setCatalog(undefined); return; }
+    let current = true;
+    void desktopLiveTransport.models(id).then(result => {
+      if (current) setCatalog({id,models:result.models.filter(model => model.available !== false)});
+    }).catch(() => { if (current) setCatalog({id,models:[]}); });
+    return () => { current = false; };
+  }, [chosen?.id, chosen?.providerEndpointId]);
+  const choices = chosen && catalog?.id === chosen.id ? catalog.models : [];
+  const picker = 'mt-1.5 w-full min-w-0 rounded-lg border border-border bg-surface-1 px-2.5 py-2 text-sm';
   function save(patch: Partial<ComputerPreferences>) {
     const value = { ...prefs, ...patch };
     try {
       localStorage.setItem(PANEL_PREFERENCES, JSON.stringify(value));
       setPrefs(value); setError('');
+      window.dispatchEvent(new Event('nexa:fast-preferences'));
     } catch { setError(t('common.error')); }
   }
   return <div className="mt-4 space-y-4 border-t border-border pt-4">
+    <div data-testid="fast-model-picker">
+      <label htmlFor={id+'-provider'} className="text-sm font-medium">{t('settings.computerUseModel')}</label>
+      <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseModelHint')}</p>
+      <div className="mt-1 grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+        <NexaSelect id={id+'-provider'} className={picker} value={prefs.fastModel?.connectionId ?? ''}
+          onChange={event => {
+            const connection = direct.find(item => item.id === event.target.value);
+            save({fastModel:connection ? {connectionId:connection.id,provider:connection.provider,
+              providerEndpointId:connection.providerEndpointId ?? null,model:connection.model} : undefined});
+          }}>
+          <option value="">{t('settings.computerUseFollowModel')}</option>
+          {!chosen && prefs.fastModel && <option disabled value={prefs.fastModel.connectionId}>{t('common.error')} · {prefs.fastModel.model}</option>}
+          {direct.map(c => <option value={c.id} key={c.id}>{c.name} · {c.model}</option>)}
+        </NexaSelect>
+        {chosen && prefs.fastModel && <NexaSelect className={picker} aria-label={t('settings.model')}
+          value={prefs.fastModel.model}
+          onChange={event => { if (prefs.fastModel) save({fastModel:{...prefs.fastModel,model:event.target.value}}); }}>
+          {!choices.some(item => item.id === prefs.fastModel?.model) &&
+            <option value={prefs.fastModel.model}>{prefs.fastModel.model}</option>}
+          {choices.map(item => <option key={item.id} value={item.id}>{item.id}</option>)}
+        </NexaSelect>}
+      </div>
+    </div>
+    <div className="flex items-start justify-between gap-4">
+      <div>
+        <label htmlFor={id+'-foreground'} className="text-sm font-medium">{t('settings.computerUseForeground')}</label>
+        <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseForegroundHint')}</p>
+      </div>
+      <SettingsToggle id={id+'-foreground'} label={t('settings.computerUseForeground')}
+        checked={!!prefs.observeForeground} onChange={observeForeground => save({observeForeground})}/>
+    </div>
+    {(!!voices.length || prefs.realtime) && <div data-testid="fast-voice-picker">
+      <label htmlFor={id+'-realtime'} className="text-sm font-medium">{t('settings.computerUseRealtime')}</label>
+      <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseRealtimeHint')}</p>
+      <NexaSelect id={id+'-realtime'} className={picker} value={prefs.realtime ? voiceIndex : prefs.voiceMode==='dictate' ? 'dictate' : ''}
+        onChange={event=>{
+          const selected=event.target.value && voices[Number(event.target.value)];
+          save({voiceMode:event.target.value==='dictate'?'dictate':'auto',realtime:selected ? {connectionId:selected.connectionId,protocol:selected.protocol,model:selected.model} : undefined});
+        }}>
+        <option value="">{t('settings.computerUseAutoVoice')}{inherited ? ' · '+inherited.model : ''}</option>
+        <option value="dictate">{t('settings.computerUseDictation')}</option>
+        {prefs.realtime && voiceIndex<0 && <option disabled value="-1">{t('common.error')} · {prefs.realtime.model}</option>}
+        {voices.map((choice,index)=><option key={index} value={index}>{choice.name} · {choice.model}</option>)}
+      </NexaSelect>
+      {!useDictation && <p className="mt-2 text-xs leading-5 text-text-secondary" data-testid="fast-voice-intent">
+        {t('settings.computerUseIntentHint')}
+      </p>}
+    </div>}
     <ComputerShortcutSetting/>
+    <div className="flex items-start justify-between gap-4">
+      <div>
+        <label htmlFor={id+'-reasoning'} className="text-sm font-medium">{t('settings.computerUseMinReasoning')}</label>
+        <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseMinReasoningHint')}</p>
+      </div>
+      <SettingsToggle id={id+'-reasoning'} label={t('settings.computerUseMinReasoning')}
+        checked={!prefs.useModelReasoning} onChange={minimum => save({useModelReasoning:!minimum})}/>
+    </div>
     <div className="flex items-start justify-between gap-4">
       <div>
         <label htmlFor={id+'-pet'} className="text-sm font-medium">{t('settings.computerUsePet')}</label>
@@ -74,7 +167,7 @@ export function ComputerUsePreferences({petEnabled}: {petEnabled: boolean}) {
       <SettingsToggle id={id+'-pet'} label={t('settings.computerUsePet')}
         checked={prefs.pet ?? petEnabled} onChange={pet => save({pet})}/>
     </div>
-    <div className="flex items-start justify-between gap-4">
+    {useDictation && <><div className="flex items-start justify-between gap-4">
       <div>
         <label htmlFor={id+'-mic'} className="text-sm font-medium">{t('settings.computerUseSpeech')}</label>
         <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseSpeechHint')}</p>
@@ -89,11 +182,11 @@ export function ComputerUsePreferences({petEnabled}: {petEnabled: boolean}) {
       </div>
       <SettingsToggle id={id+'-continue'} label={t('settings.computerUseContinuous')}
         checked={!!prefs.continuous} onChange={continuous => save({continuous})}/>
-    </div>}
+    </div>}</>}
     <label className="block space-y-1.5">
       <span className="text-sm font-medium">{t('settings.computerUseInstructions')}</span>
       <span className="block text-xs leading-5 text-text-secondary">{t('settings.computerUseInstructionsHint')}</span>
-      <textarea rows={2} value={prefs.instructions} onChange={event => save({instructions:event.target.value})}
+      <textarea rows={2} maxLength={4000} value={prefs.instructions} onChange={event => save({instructions:event.target.value})}
         className="w-full resize-y rounded-lg border border-border bg-surface-0 px-3 py-2 text-sm outline-accent"/>
     </label>
     {error && <p role="alert" className="text-xs text-danger">{error}</p>}

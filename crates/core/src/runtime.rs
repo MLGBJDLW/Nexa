@@ -536,6 +536,8 @@ pub struct StartTurnRequest {
     pub collaboration_mode: AgentCollaborationMode,
     #[serde(default)]
     pub moa_preset: MoaPresetId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moa_roles: Option<crate::mixture_of_agents::MoaRoleModels>,
     #[serde(default)]
     pub orchestration_profile: OrchestrationProfile,
     #[serde(default)]

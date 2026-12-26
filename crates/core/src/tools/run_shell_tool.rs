@@ -46,7 +46,7 @@ pub(crate) fn uses_managed_background(parsed_args: &serde_json::Value) -> bool {
     {
         return false;
     }
-    if parsed.isolation_sandbox.is_some() {
+    if parsed.isolation_sandbox.is_some() || parsed.mode.as_deref()==Some("sync") {
         return false;
     }
     if parsed.stdin.is_some() {

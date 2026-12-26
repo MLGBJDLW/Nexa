@@ -95,30 +95,36 @@ test('desktop computer-use status identifies active control and stops only its o
     show({owner:'another-chat', revision:3, collapsed:true, data:{reply:'stale'}});
   });
   const panel = page.getByTestId('computer-use-panel');
+  const micHover = panel.getByRole('button',{name:'Start voice input'});
+  await micHover.hover();
+  const hoverStyle = () => micHover.evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.color];
+  });
+  const initialHover = await hoverStyle();
+  await expect(panel.locator('.nexa-logo-mark')).toHaveCount(1);
+  await page.evaluate(() => (window as any).__desktopTheme('#aa65ef'));
+  await expect.poll(hoverStyle).not.toEqual(initialHover);
+  await expect(panel.locator('.cu-avatar')).toHaveCSS('--color-accent','#aa65ef');
+  await panel.screenshot({path:testInfo.outputPath('custom-hover.png'),omitBackground:true});
   await expect(panel.getByTestId('computer-use-path').locator('svg')).toHaveCount(3);
   await expect(panel.locator('strong').getByText('stale')).toHaveCount(0);
-  await expect(panel.getByTestId('computer-use-reply')).toHaveText('Current task');
-  await expect(panel.getByText('Speaking', {exact:true})).toBeVisible();
-  await panel.getByRole('button', {name:'Unmute microphone'}).click();
-  await panel.getByRole('button', {name:'End voice chat'}).click();
-  await panel.getByRole('button', {name:'Stop the current chat or call'}).click();
+  await expect(panel.getByTestId('computer-use-reply')).toHaveCount(0);
+  await expect(panel.getByRole('button',{name:/share|voice chat|unmute|more options/i})).toHaveCount(0);
+  await panel.getByRole('button', {name:'Stop current action'}).click();
   await expect.poll(() => page.evaluate(() => (window as any).__panelCommands)).toEqual([
-    {owner:'another-chat',action:{kind:'setMute',voiceId:'live-id',muted:false,epoch:'actor'}},
-    {owner:'another-chat',action:{kind:'endVoice',voiceId:'live-id',epoch:'actor'}},
-    {owner:'another-chat',action:{kind:'stop',voiceId:'live-id',runId:'chat-run',epoch:'actor'}},
+    {owner:'another-chat',action:{kind:'stop',runId:'chat-run',epoch:'actor'}},
   ]);
   expect(await page.evaluate(() => (window as any).__desktopStops)).toEqual([]);
   await panel.screenshot({path:testInfo.outputPath('active-and-call.png')});
   await page.getByRole('button', { name: 'Stop Computer Use', exact: true }).click();
   expect(await page.evaluate(() => (window as unknown as { __desktopStops: string[] }).__desktopStops)).toEqual(['desktop-task:desktop-run']);
-  await expect(panel.getByRole('button',{name:'Stop the current chat or call'})).toBeVisible();
+  await expect(panel.getByRole('button',{name:'Stop current action'})).toBeVisible();
   await page.evaluate(() => (window as any).__panelView({
     owner:'another-chat',revision:5,collapsed:false,data:{epoch:'actor',busy:true,canSend:true,runId:'chat-run',
       fast:true,runTokens:312,reply:'',model:'Local',notice:''},
   }));
-  await panel.getByRole('button',{name:'More options'}).click();
-  await expect(panel.getByTestId('computer-use-usage')).toHaveText('Live from this run · 312 tokens');
-  await panel.getByRole('button',{name:'More options'}).click();
+  await expect(panel.getByTestId('computer-use-usage')).toHaveCount(0);
   // Hold the renderer acknowledgement. Stop and typing must retire the
   // new ID even before the recording state comes back from the main chat.
   await page.evaluate(() => (window as any).__panelView({
@@ -126,7 +132,7 @@ test('desktop computer-use status identifies active control and stops only its o
   }));
   const mic = panel.getByRole('button',{name:'Hands-free dictation'});
   await mic.click();
-  await panel.getByRole('button',{name:'Stop the current chat or call'}).click();
+  await panel.getByRole('button',{name:'Stop current action'}).click();
   await mic.click();
   await panel.getByRole('textbox').fill('Take over');
   const commands = await page.evaluate(() => (window as any).__panelCommands.map((entry:any)=>entry.action).slice(-4));
@@ -139,4 +145,125 @@ test('desktop computer-use status identifies active control and stops only its o
     await page.evaluate(toolName => (window as unknown as { __desktopTools(toolName: string): void }).__desktopTools(toolName), tool);
     await expect(page.getByTestId('computer-use-status')).toHaveCount(0);
   }
+});
+
+test('Fast native panel keeps the same voice session when the Chinese listening control expands', async ({page}, info) => {
+  await page.emulateMedia({colorScheme:'dark', reducedMotion:'reduce'});
+  await page.setViewportSize({width:334,height:160});
+  await page.addInitScript(() => {
+    localStorage.setItem('nexa-locale','zh-CN');
+    const host = window as any;
+    host.__sizes = [];
+    host.__actions = [];
+    host.__TAURI_INTERNALS__ = {
+      metadata:{currentWindow:{label:'desktop-control-status'},currentWebview:{label:'desktop-control-status'}},
+      transformCallback(){return 1;}, unregisterCallback(){},
+      async invoke(command:string, args:any) {
+        if(command==='plugin:event|listen') return 1;
+        if(command==='desktop_control_status_cmd') return [];
+        if(command==='fit_computer_use_panel_cmd') host.__sizes.push(args);
+        if(command==='computer_use_panel_action_cmd') host.__actions.push(args.action);
+        if(command==='read_computer_use_panel_cmd') {
+          const bar = {owner:'control-test',revision:1,collapsed:false,data:{
+            epoch:'current',canSend:true,notice:'',pet:false,realtime:{model:'voice',app:'Windows desktop',textInput:true},
+          }};
+          host.__listen = () => args.updates.onmessage({...bar,revision:2,data:{
+            ...bar.data,dictation:{id:host.__actions[0].id,recording:true,processing:false,
+              levels:Array.from({length:35},(_,i)=>[.56,.72,.3,.46,.17,.07][Math.abs(i-17)] ?? 0)},
+          }});
+          return bar;
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto('/desktop-control-status');
+  const bar = page.getByTestId('computer-use-panel');
+  const input = bar.getByRole('textbox');
+  const layout = () => page.evaluate(() => (window as any).__sizes.at(-1)?.layout);
+  await expect.poll(layout).toBe('idle');
+  await expect(input).toHaveAttribute('placeholder','操作电脑');
+  await page.mouse.move(220,142);
+  await bar.screenshot({path:info.outputPath('bar-zh.png'),omitBackground:true});
+  await bar.getByRole('button',{name:'Nexa Mode 实时语音'}).click();
+  await page.evaluate(() => (window as any).__listen());
+  await expect.poll(layout).toBe('listening');
+  await page.setViewportSize({width:260,height:145});
+  await page.mouse.move(80,140);
+  await expect(input).toHaveAttribute('placeholder','正在聆听');
+  await expect(bar.getByRole('button',{name:'停止当前操作'})).toBeInViewport({ratio:1});
+  await expect(bar.getByRole('button',{name:'停止录音'})).toBeInViewport({ratio:1});
+  await expect(bar.locator('.cu-avatar .nexa-logo-mark')).toBeVisible();
+  await expect(bar.locator('.cu-meter')).toHaveCSS('color','rgb(20, 184, 166)');
+  expect(await bar.evaluate(el => el.scrollWidth <= el.clientWidth && el.offsetHeight <= 64)).toBe(true);
+  await bar.screenshot({path:info.outputPath('listening-zh.png'),omitBackground:true});
+  await input.click();
+  await expect.poll(layout).toBe('idle');
+  await page.setViewportSize({width:334,height:160});
+  await input.fill('切回刚才的窗口，看一下会议时间。');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).__actions.map((a:any)=>a.kind))).toEqual(['startDictation','liveText']);
+  const actions = await page.evaluate(() => (window as any).__actions);
+  expect(actions[0].id).toBeTruthy();
+  expect(actions[1].captureId).toBe(actions[0].id);
+});
+
+test('Fast cursor window sizes to plain text, flips in place and clears on retirement',async({page},info)=>{
+  await page.setViewportSize({width:380,height:320});
+  await page.addInitScript(()=>{
+    localStorage.setItem('nexa-theme','aurora');
+    const w=window as any;
+    w.__placements=[];
+    w.__TAURI_INTERNALS__={
+      metadata:{currentWindow:{label:'fast-pointer-reply'},currentWebview:{label:'fast-pointer-reply'}},
+      transformCallback(){return 1;},unregisterCallback(){},
+      async invoke(command:string,args:any){
+        if(command==='fast_pointer_subscribe_cmd'){w.__reply=args.updates;return {revision:7,text:'日历在中间，笔记在右侧。',reverse:false};}
+        if(command==='fast_pointer_place_cmd'){
+          w.__placements.push(args);
+          if(args.dismiss){w.__reply.onmessage(null);return null;}
+          return args.revision>7;
+        }
+        if(command==='plugin:event|listen')return 1;
+        return null;
+      },
+    };
+  });
+  await page.goto('/fast-pointer-reply');
+  const reply=page.getByTestId('fast-pointer-reply');
+  await expect(reply).toHaveText('日历在中间，笔记在右侧。');
+  await expect(reply.locator('i')).toHaveCSS('background-color','rgb(255, 122, 92)');
+  await expect(reply).toHaveCSS('pointer-events','none');
+  await expect(reply).toHaveAttribute('data-reverse','false');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__placements.length)).toBe(1);
+  await page.evaluate(()=>(window as any).__reply.onmessage({revision:7,text:'日历在中间，笔记在右侧。',reverse:true}));
+  await expect(reply).toHaveAttribute('data-reverse','true');
+  await page.evaluate(()=>new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  expect(await page.evaluate(()=>(window as any).__placements.length)).toBe(1);
+  await page.evaluate(()=>(window as any).__reply.onmessage({revision:8,text:'点左侧工具栏里的快速选择，就可以开始选择画面中的主体。',reverse:true}));
+  await expect(reply).toHaveAttribute('data-reverse','true');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__placements.at(-1).revision)).toBe(8);
+  const last=await page.evaluate(()=>(window as any).__placements.at(-1));
+  expect(last.width).toBeLessThanOrEqual(380);
+  expect(last.height).toBeLessThan(160);
+  await expect(reply.locator('span')).toHaveAttribute('data-remainder','');
+  await page.screenshot({path:info.outputPath('fast-overlay.png'),omitBackground:true});
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const typing=await page.evaluate(async()=>{
+    const visible:string[]=[];
+    for(let i=0;i<18;i++){
+      (window as any).__reply.onmessage({revision:9+i,text:'正在查看任务栏和桌面上可用的应用。'.repeat(5)+'进'.repeat(i),reverse:false});
+      await new Promise(requestAnimationFrame);
+      visible.push(document.querySelector('.fast-reply-line span')?.textContent??'');
+    }
+    return visible.filter(text=>text.startsWith('正'));
+  });
+  expect(typing.length).toBeGreaterThan(1);
+  expect(typing.at(-1)!.length).toBeGreaterThan(typing[0].length);
+  expect(typing.every((part,i)=>!i||part.startsWith(typing[i-1]))).toBe(true);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.evaluate(()=>(window as any).__reply.onmessage({revision:27,text:'<script>no HTML</script>',reverse:false}));
+  await expect(reply).toHaveText('<script>no HTML</script>');
+  await expect(page.locator('.fast-reply-line script')).toHaveCount(0);
+  await expect(reply).toHaveCount(0,{timeout:7000});
 });

@@ -1,0 +1,603 @@
+//! Optional, session-scoped Mandarin partial recognition. The worker reads
+//! PCM on stdin and returns hypotheses only. Never blocks the websocket,
+//! controls a window or sees a provider credential.
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Intent {
+    Ignore,
+    Stop,
+    Other,
+}
+
+pub(super) fn compact(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && !"，。？！、,!?.".contains(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+// A name is optional punctuation for matching short commands. It never
+// grants input and is never required by the voice session.
+fn request(text: &str) -> &str {
+    let text = text
+        .strip_prefix("hey")
+        .filter(|rest| rest.starts_with("nexa"))
+        .unwrap_or(text);
+    ["小助手", "小助理", "nexa"]
+        .into_iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text)
+}
+
+pub(super) fn stop(text: &str) -> bool {
+    matches!(
+        text,
+        "停止"
+            | "停"
+            | "停下"
+            | "别点"
+            | "不要点"
+            | "等一下"
+            | "取消"
+            | "先停一下"
+            | "stop"
+            | "cancel"
+            | "wait"
+    )
+}
+
+// Context and addressee are decided by the live model. Keep independent
+// guards for clear reports, named bystanders and quoted instructions. A
+// partial transcript only affects the local shortcut, never the whole turn.
+fn peer(text: &str) -> bool {
+    [
+        "大家",
+        "你们",
+        "同事",
+        "你俩",
+        "他说",
+        "她说",
+        "刚才说",
+        "你说",
+        "他让我",
+        "她让我",
+        "他叫我",
+        "她叫我",
+        "我们刚才",
+        "刚才我们",
+        "咱们",
+        "我跟你说",
+        "视频里说",
+        "老师说",
+        "老板说",
+        "比如说",
+        "举个例子",
+        "wewere",
+        "weare",
+        "youcould",
+        "didyou",
+        "shesaid",
+        "hesaid",
+        "tellhim",
+        "letstalk",
+        "myfriend",
+        "theysaid",
+        "heasked",
+        "sheasked",
+        "youguys",
+    ]
+    .iter()
+    .any(|s| text.starts_with(s))
+        || (text.starts_with(['小', '老', '阿'])
+            && (text
+                .chars()
+                .nth(2)
+                .is_some_and(|c| matches!(c, '你' | '请' | '帮' | '麻' | '给'))
+                || (text
+                    .chars()
+                    .nth(1)
+                    .is_some_and(|c| "王李张陈刘赵周吴林杨黄孙徐胡朱马何郭强明".contains(c))
+                    && text
+                        .chars()
+                        .nth(2)
+                        .is_some_and(|c| matches!(c, '点' | '选' | '打')))))
+        || text.starts_with(['“', '「', '『', '"'])
+}
+
+/// The model decides what the user wants. These are negative guardrails,
+/// never a vocabulary of applications, actions, or supported sentences.
+pub(super) fn actionable(transcript: &str) -> bool {
+    let text = compact(transcript);
+    let words = request(&text);
+    if words.chars().count() < 2 || peer(words) || stop(words) || selector(words) {
+        return false;
+    }
+    if words.starts_with("怎么") || words.starts_with("为什么") {
+        // A frustrated preface alone is still a question. Require a separate
+        // directive, and keep the same peer and stop filters for that clause.
+        return transcript
+            .rsplit_once(['，', ',', '。', '？', '?', '；', ';'])
+            .is_some_and(|(_, tail)| {
+                let tail = compact(tail);
+                let tail = request(&tail);
+                ["再", "请", "帮我", "麻烦", "你帮我", "重新", "试着"]
+                    .iter()
+                    .any(|p| tail.starts_with(p))
+                    && !tail.contains("不要")
+                    && !tail.contains("别点")
+                    && !tail.ends_with('吗')
+                    && actionable_clause(tail)
+            });
+    }
+    // A condition or a constraint can precede the actual request. Keep
+    // cancellations, quoted speech and speculative questions non-actionable.
+    if words.starts_with("如果") {
+        if question(transcript) || words.contains("会怎样") || words.contains("会怎么样") {
+            return false;
+        }
+        return words
+            .split_once('就')
+            .is_some_and(|(_, tail)| actionable_clause(tail));
+    }
+    // A restriction can precede or follow a request. Only use a separate,
+    // complete clause to decide addressability. Never remove constraints
+    // from the transcript delivered to the agent or infer actions here.
+    let restriction = |s: &str| {
+        let s = s.strip_prefix('请').unwrap_or(s);
+        ["不用", "先别", "不要", "不需要", "先不要"]
+            .iter()
+            .any(|prefix| s.starts_with(prefix))
+    };
+    let clauses = transcript
+        .split(['，', ',', '。', '；', ';'])
+        .map(compact)
+        .filter(|s| !s.is_empty());
+    if clauses.clone().any(|s| restriction(request(&s))) {
+        if words.contains("不要执行") || question(transcript) {
+            return false;
+        }
+        let mut positive = false;
+        for clause in clauses {
+            let part = request(&clause);
+            if restriction(part) {
+                continue;
+            }
+            if !actionable_clause(part) {
+                return false;
+            }
+            positive = true;
+        }
+        return positive;
+    }
+    ordinary_request(words)
+}
+
+fn actionable_clause(words: &str) -> bool {
+    words.chars().count() >= 2
+        && !words.starts_with(['不', '别', '也'])
+        && !words.starts_with("如果")
+        && !words.starts_with("先别")
+        && !matches!(
+            words,
+            "谢谢" | "谢谢你" | "没事" | "算了" | "我自己来" | "我来" | "没关系"
+        )
+        && !peer(words)
+        && !stop(words)
+        && !selector(words)
+        && ordinary_request(words)
+}
+
+fn ordinary_request(words: &str) -> bool {
+    ![
+        "别再",
+        "我们等会儿",
+        "我们刚才",
+        "怎么",
+        "如何",
+        "为什么",
+        "我刚才说",
+        "howdo",
+        "whatis",
+        "whereis",
+        "whatif",
+        "don't",
+        "dont",
+        "donot",
+        "nevermind",
+        "hesaid",
+        "shesaid",
+    ]
+    .iter()
+    .any(|p| words.starts_with(p))
+        && ![
+            "会怎样",
+            "会怎么样",
+            "是什么意思",
+            "说要",
+            "先不要",
+            "只是问",
+            "不要执行",
+        ]
+        .iter()
+        .any(|p| words.contains(p))
+        && !matches!(
+            words,
+            "点击"
+                | "打开"
+                | "帮我打开"
+                | "输入"
+                | "点一下"
+                | "点击一下"
+                | "启动"
+                | "click"
+                | "press"
+                | "open"
+                | "launch"
+                | "type"
+        )
+}
+
+pub(super) fn selector(words: &str) -> bool {
+    let clean = compact(words);
+    let text = request(&clean);
+    let position = text
+        .strip_suffix("那个")
+        .or_else(|| text.strip_suffix("的"))
+        .unwrap_or(text);
+    matches!(
+        position,
+        "好" | "对"
+            | "是"
+            | "行"
+            | "嗯"
+            | "左边"
+            | "右边"
+            | "左上角"
+            | "右上角"
+            | "中间"
+            | "上面"
+            | "下面"
+            | "第一个"
+            | "第二个"
+            | "第三个"
+            | "最后一个"
+            | "thefirstone"
+            | "thesecondone"
+            | "theleftone"
+            | "therightone"
+    )
+}
+
+pub(super) fn confirmation(words: &str) -> bool {
+    matches!(request(&compact(words)), "好" | "对" | "是" | "行" | "嗯")
+}
+
+/// A question is allowed to produce screen text, never input authority.
+pub(super) fn question(words: &str) -> bool {
+    let text = compact(words);
+    let query = request(&text);
+    if query.is_empty() || peer(query) || stop(query) {
+        return false;
+    }
+    words.trim_end().ends_with(['?', '？'])
+        || [
+            "哪",
+            "什么",
+            "干嘛",
+            "咋",
+            "为啥",
+            "行不行",
+            "对不对",
+            "有没有",
+            "干啥",
+            "用来干",
+            "能做啥",
+            "啥意思",
+            "如何",
+            "怎么",
+            "为什么",
+            "是否",
+            "吗",
+            "能不能",
+            "怎样",
+            "告诉我",
+            "解释",
+            "说一下",
+            "帮我看看",
+            "介绍一下",
+            "几种",
+            "多少",
+            "看一下",
+            "区别",
+            "是什么意思",
+        ]
+        .iter()
+        .any(|w| query.contains(w))
+        || [
+            "what", "why", "where", "when", "which", "how", "who", "tellme", "explain", "describe",
+            "canyou", "showme", "isthis", "doyou",
+        ]
+        .iter()
+        .any(|w| query.starts_with(w))
+}
+
+pub(super) fn classify(words: &str) -> Intent {
+    let text = compact(words);
+    let text = request(&text);
+    if stop(text) || text.ends_with("先别打开了") || text.ends_with("停止操作") {
+        Intent::Stop
+    } else if text.is_empty() || peer(text) {
+        Intent::Ignore
+    } else {
+        Intent::Other
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Listener {
+    worker: Option<Worker>,
+    epoch: u32,
+    prefix: Vec<u8>,
+    stopped: bool,
+}
+
+impl Listener {
+    pub fn new(rate: u32) -> Self {
+        Self {
+            worker: Worker::open(rate),
+            ..Self::default()
+        }
+    }
+    pub fn reset(&mut self) {
+        self.prefix.clear();
+        self.epoch = 0;
+        self.stopped = false;
+    }
+    // Local ASR is only an emergency stop. It never chooses a coordinate
+    // or consumes the caller's command before the model has heard it.
+    pub fn feed(&mut self, pcm: &[u8], start: bool, rate: u32) -> bool {
+        if self.worker.is_none() {
+            return false;
+        }
+        let worker = self.worker.as_mut().unwrap();
+        if start {
+            worker.serial = worker.serial.wrapping_add(1).max(1);
+            self.epoch = worker.serial;
+            self.stopped = false;
+        }
+        // Keep the leading phonemes of *every* request, including a
+        // correction. Resetting the decoder without pre-roll clips “停”.
+        let mut frame = if start {
+            self.prefix.clone()
+        } else {
+            Vec::new()
+        };
+        self.prefix.extend_from_slice(pcm);
+        let skip = self.prefix.len().saturating_sub(rate as usize / 4);
+        self.prefix.drain(..skip);
+        if self.epoch == 0 {
+            return false;
+        }
+        frame.extend_from_slice(pcm);
+        if worker.audio.try_send((self.epoch, frame)).is_err() {
+            self.worker = None;
+            return false;
+        }
+        while let Ok((epoch, words)) = worker.words.try_recv() {
+            if epoch == self.epoch && !self.stopped && classify(&words) == Intent::Stop {
+                self.stopped = true;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+struct Worker {
+    serial: u32,
+    audio: std::sync::mpsc::SyncSender<(u32, Vec<u8>)>,
+    words: std::sync::mpsc::Receiver<(u32, String)>,
+    child: std::process::Child,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Worker {
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    fn open(_: u32) -> Option<Self> {
+        None
+    }
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    fn open(rate: u32) -> Option<Self> {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            process::{Command, Stdio},
+            sync::mpsc,
+        };
+        let dir = std::env::current_exe()
+            .ok()?
+            .parent()?
+            .join("fast-voice-zh");
+        let exe = dir.join(if cfg!(windows) {
+            "nexa-voice.exe"
+        } else {
+            "nexa-voice"
+        });
+        if !exe.is_file() {
+            return None;
+        }
+        let mut cmd = Command::new(exe);
+        cmd.arg(rate.to_string()).current_dir(&dir).env_clear();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000)
+                .env("SystemRoot", std::env::var_os("SystemRoot")?);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut input = child.stdin.take()?;
+        let output = child.stdout.take()?;
+        let (audio, rx) = mpsc::sync_channel::<(u32, Vec<u8>)>(12);
+        let (tx, words) = mpsc::sync_channel(12);
+        let worker = Self {
+            serial: 0,
+            audio,
+            words,
+            child,
+        };
+        std::thread::Builder::new()
+            .name("fast-pcm".into())
+            .spawn(move || {
+                while let Ok((id, pcm)) = rx.recv() {
+                    let len = pcm.len() / 2;
+                    if len > 16384
+                        || input.write_all(&id.to_le_bytes()).is_err()
+                        || input.write_all(&(len as u32).to_le_bytes()).is_err()
+                        || input.write_all(&pcm).is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        std::thread::Builder::new()
+            .name("fast-hypotheses".into())
+            .spawn(move || {
+                for line in BufReader::new(output).lines().map_while(Result::ok) {
+                    let Some((id, words)) = line.split_once('\t') else {
+                        continue;
+                    };
+                    if let Ok(id) = id.parse::<u32>() {
+                        if words.len() > 4096 || tx.send((id, words.to_owned())).is_err() {
+                            break;
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(worker)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn natural_requests_need_no_name_and_clear_asides_never_authorize() {
+        for question_text in ["这是干嘛的", "这样行不行", "为啥按钮是灰色的", "这咋用"]
+        {
+            assert!(question(question_text), "{question_text}");
+        }
+        for text in [
+            "小窗口关闭",
+            "小窗打开",
+            "小图点一下",
+            "小字选一下",
+            "小店打开",
+            "老表打开",
+            "阿里打开",
+            "阿里点一下",
+            "怎么没反应，再点一下登录",
+            "为什么没打开，帮我点一下",
+            "小图标点一下",
+            "小程序打开",
+            "阿里云打开",
+            "老版本切过去",
+            "你帮我打开笔记",
+            "你能帮我点一下右上角的设置吗？",
+            "麻烦你帮我打开日历",
+            "再往下滑一点",
+            "这个窗口的右上角点一下",
+            "请把这句话填进去",
+            "小助手，帮我点设置",
+            "Nexa, click Calendar",
+            "Click the search field",
+            "不用新开窗口，切到 Chrome",
+            "把右边的内容改成明天见，先不要发送。",
+            "先不要发送，把内容改成明天见",
+            "先别关闭，切到微信",
+            "如果微信开着就切过去",
+        ] {
+            assert!(actionable(text), "{text}");
+        }
+        for text in [
+            "小王，你帮我打开笔记",
+            "小王，点一下设置",
+            "怎么没反应，为什么呢",
+            "怎么打不开，再试一次会怎样",
+            "同事说你帮我点击一下",
+            "他说帮我打开日历",
+            "刚才说打开设置",
+            "你们打开设置了吗",
+            "点击这个会怎么样？",
+            "小助手，别点",
+            "帮我打开",
+            "请先不要点",
+            "先不要发，先别点。",
+            "先不要发，算了",
+            "先不要发，小王帮我打开邮件",
+            "点一下它，先不要执行。",
+            "如果点击右边会怎样",
+            "如果微信开着就别动",
+            "如果微信开着就切过去吗？",
+            "不用了，别点了",
+            "不用了，谢谢",
+            "不用新开窗口",
+            "先别点，等一下",
+            "He said click Calendar",
+            "How do I click that?",
+            "Never mind",
+        ] {
+            assert!(!actionable(text), "{text}");
+        }
+    }
+    #[test]
+    fn side_conversation_and_partial_verbs_do_not_unlock_user_input() {
+        for words in [
+            "咱们开完会就",
+            "我们等会儿打开日历",
+            "你说点击笔记吗",
+            "小王请打开笔记",
+            "打",
+            "同事说按回车",
+        ] {
+            assert!(!actionable(words), "{words}");
+        }
+        assert!(actionable("打开日历然后我接着说"));
+        assert!(actionable("小助手，打开日历"));
+        assert!(actionable("打开日历"));
+    }
+    #[test]
+    fn no_local_verb_dictionary_or_required_wake_word() {
+        for correction in [
+            "我说的是周四",
+            "改成收到，后半句先空着",
+            "我们也希望尽快推进",
+        ] {
+            assert!(actionable(correction), "{correction}");
+        }
+        for words in [
+            "关掉它",
+            "把当前这个关掉",
+            "暂停正在播放的视频",
+            "恢复刚才那个",
+            "先让画面停一下",
+            "帮我把声音小点",
+            "close this tab",
+            "mute the player",
+        ] {
+            assert!(actionable(words), "{words}");
+            assert_ne!(classify(words), Intent::Stop);
+        }
+        assert_eq!(classify("停止"), Intent::Stop);
+        assert_eq!(classify("小王，帮我打开日历"), Intent::Ignore);
+    }
+}
