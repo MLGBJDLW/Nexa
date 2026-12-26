@@ -1,8 +1,8 @@
 //! The native stop indicator and monitor edges for Computer Use.
 
 use super::computer_use_tool::HighlightStyle;
-mod guide_note;
 mod arrow;
+mod guide_note;
 use crate::agent_pointer::accent;
 pub(super) use crate::agent_pointer::reduced_motion;
 use std::cell::RefCell;
@@ -382,7 +382,7 @@ fn pointer_pixels(semantic: bool, scale: f64) -> Option<(i32, i32, ScreenPoint, 
     let (hotspot, mut pixels) = if semantic {
         (
             ((3.0 * scale).round() as i32, (2.0 * scale).round() as i32),
-            arrow::render(width, height, [red,green,blue]),
+            arrow::render(width, height, [red, green, blue]),
         )
     } else {
         // The physical cursor owns the hotspot. Only its perimeter is marked.
@@ -695,17 +695,20 @@ impl PointerMarker {
 }
 
 /// Render the same themed artwork for the desktop-wide cursor owner.
-pub(super) fn cursor_artwork(scale: f64) -> Option<(i32,i32,ScreenPoint,Vec<u8>)> {
-    let scale = scale.clamp(1.,4.);
-    let (w,h,tip,rgba) = pointer_pixels(true,scale)?;
+pub(super) fn cursor_artwork(scale: f64) -> Option<(i32, i32, ScreenPoint, Vec<u8>)> {
+    let scale = scale.clamp(1., 4.);
+    let (w, h, tip, rgba) = pointer_pixels(true, scale)?;
     // Windows owns a square cursor slot. Pad it instead of letting the OS
     // enlarge the artwork and distort the distance between tip and hotspot.
-    let side=(32.*scale).round() as i32;
-    let mut slot=vec![0; (side*side*4) as usize];
-    for (source,row) in rgba.chunks_exact(w as usize*4).zip(slot.chunks_exact_mut(side as usize*4).take(h as usize)){
+    let side = (32. * scale).round() as i32;
+    let mut slot = vec![0; (side * side * 4) as usize];
+    for (source, row) in rgba
+        .chunks_exact(w as usize * 4)
+        .zip(slot.chunks_exact_mut(side as usize * 4).take(h as usize))
+    {
         row[..source.len()].copy_from_slice(source);
     }
-    Some((side,side,tip,slot))
+    Some((side, side, tip, slot))
 }
 
 fn system_cursor() -> Option<(bool, ScreenPoint)> {
@@ -759,11 +762,7 @@ impl ActivePointer {
         let arrow = !dragging
             && draw_agent_arrow(marker.semantic, marker.point, marker.scale, system_cursor());
         let surface = marker.draw(arrow)?;
-        let interval = if dragging {
-            16
-        } else {
-            50
-        };
+        let interval = if dragging { 16 } else { 50 };
         let timer = unsafe { SetTimer(None, 0, interval, Some(check_pointer)) };
         (timer != 0).then(|| Self {
             marker,
@@ -806,8 +805,10 @@ impl ActivePointer {
             }
             return false;
         }
-        if !self.marker.semantic && (self.marker.point.0.abs_diff(point.x) > 2
-            || self.marker.point.1.abs_diff(point.y) > 2) {
+        if !self.marker.semantic
+            && (self.marker.point.0.abs_diff(point.x) > 2
+                || self.marker.point.1.abs_diff(point.y) > 2)
+        {
             // The next injected motion has already left this gesture.
             return false;
         }

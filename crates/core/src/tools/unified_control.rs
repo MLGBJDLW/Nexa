@@ -225,7 +225,9 @@ pub(crate) fn normalize_desktop_launch(args: &mut Value) -> Result<(), &'static 
             }
             "submit" => value.is_null() || value == false,
             "x" | "y" | "to_x" | "to_y" | "scroll_x" | "scroll_y" | "button" | "click_count"
-            | "key_sequence" | "text" | "app" | "url" | "modifiers" | "highlight_style" => value.is_null(),
+            | "key_sequence" | "text" | "app" | "url" | "modifiers" | "highlight_style" => {
+                value.is_null()
+            }
             _ => false,
         };
         if !allowed {

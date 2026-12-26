@@ -119,8 +119,6 @@ pub mod conversation_goal_tool;
 pub mod create_file_tool;
 pub mod date_search_tool;
 pub(crate) mod desktop_app_catalog;
-#[cfg(all(windows,feature="desktop-control"))]
-pub(crate) mod nexa_desktop;
 pub mod desktop_automation_tool;
 pub mod diff_stats;
 pub mod document_info_tool;
@@ -142,6 +140,8 @@ pub mod manage_skill_tool;
 pub mod manage_source_tool;
 pub mod mcp_context_tool;
 pub mod mcp_tool;
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(crate) mod nexa_desktop;
 #[cfg(feature = "ocr")]
 pub mod ocr_tool;
 pub mod office_artifact_tool;
@@ -1092,8 +1092,11 @@ pub struct ToolRegistry {
 fn stable_tool_definitions(mut definitions: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
     // Keep the old observation backend callable for existing sessions and
     // read-only hosts. A shell-enabled model sees one process interface.
-    if definitions.iter().any(|t| t.name=="run_shell" && t.parameters["properties"].get("activityId").is_some()) {
-        definitions.retain(|t| t.name!="activity_observe");
+    if definitions
+        .iter()
+        .any(|t| t.name == "run_shell" && t.parameters["properties"].get("activityId").is_some())
+    {
+        definitions.retain(|t| t.name != "activity_observe");
     }
     definitions.sort_by(|a, b| a.name.cmp(&b.name));
     definitions
@@ -1278,9 +1281,10 @@ impl ToolRegistry {
     /// Check whether a tool name is already registered.
     pub fn contains(&self, name: &str) -> bool {
         if name == unified_control::TOOL_NAME {
-            return self.by_name.contains_key("nexa_desktop") || unified_control::BACKEND_NAMES
-                .iter()
-                .any(|name| self.by_name.contains_key(*name));
+            return self.by_name.contains_key("nexa_desktop")
+                || unified_control::BACKEND_NAMES
+                    .iter()
+                    .any(|name| self.by_name.contains_key(*name));
         }
         self.by_name.contains_key(canonical_tool_name(name))
     }

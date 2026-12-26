@@ -221,14 +221,13 @@ pub(crate) fn argument_issue(args: &Value) -> Option<String> {
             "A cursor or wait budget requires the activityId of an existing run_shell job.".into(),
         );
     }
-    if present("mode") {
-        if !matches!(args["mode"].as_str(), Some("auto" | "sync" | "async"))
+    if present("mode")
+        && (!matches!(args["mode"].as_str(), Some("auto" | "sync" | "async"))
             || present("background")
             || present("service_id")
-            || (args["mode"] == "sync" && present("ready_url"))
-        {
-            return Some("Choose mode=auto, sync or async for a new command. Do not mix with legacy background/service options or sync ready_url.".into());
-        }
+            || (args["mode"] == "sync" && present("ready_url")))
+    {
+        return Some("Choose mode=auto, sync or async for a new command. Do not mix with legacy background/service options or sync ready_url.".into());
     }
     let service_action = args
         .get("service_action")

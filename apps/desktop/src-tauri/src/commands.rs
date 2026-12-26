@@ -110,11 +110,11 @@ use tokio::sync::Mutex as TokioMutex;
 use uuid::Uuid;
 
 mod agent_chat;
-mod panel_dialogue;
 mod app_config;
 mod approval;
 mod chat_worktrees;
 mod code_review;
+mod panel_dialogue;
 pub use code_review::*;
 mod companion;
 mod context_policy;

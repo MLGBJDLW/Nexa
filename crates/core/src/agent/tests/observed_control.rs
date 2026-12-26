@@ -244,15 +244,22 @@ async fn check_control_turn(panel: bool) {
 }
 
 #[test]
-fn fast_panel_uses_visual_control_and_does_not_expose_a_second_execution_route(){
-    let registry=crate::tools::default_tool_registry();
-    let executor=AgentExecutor::new(Box::new(TextModel(AtomicUsize::new(0))),registry,AgentConfig {
-        request_kind: AgentRequestKind::FastComputerUse{minimum_reasoning:true,observe_foreground:true},
-        ..Default::default()
-    });
+fn fast_panel_uses_visual_control_and_does_not_expose_a_second_execution_route() {
+    let registry = crate::tools::default_tool_registry();
+    let executor = AgentExecutor::new(
+        Box::new(TextModel(AtomicUsize::new(0))),
+        registry,
+        AgentConfig {
+            request_kind: AgentRequestKind::FastComputerUse {
+                minimum_reasoning: true,
+                observe_foreground: true,
+            },
+            ..Default::default()
+        },
+    );
     assert!(!executor.tools.contains("desktop_automation"));
     assert!(!executor.tools.contains("run_shell"));
-    assert!(executor.tools.contains("computer_control")||executor.tools.contains("nexa_desktop"));
+    assert!(executor.tools.contains("computer_control") || executor.tools.contains("nexa_desktop"));
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]

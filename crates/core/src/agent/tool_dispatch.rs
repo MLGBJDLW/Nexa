@@ -156,7 +156,10 @@ fn approval_context_failure(
     tool_name: &str,
     error: CoreError,
 ) -> crate::tools::ToolResult {
-    let computer_tool = matches!(tool_name, "computer_control" | "computer_observe" | "nexa_desktop");
+    let computer_tool = matches!(
+        tool_name,
+        "computer_control" | "computer_observe" | "nexa_desktop"
+    );
     let code = if computer_tool {
         "computer_approval_target_stale"
     } else {
@@ -237,9 +240,13 @@ fn retain_screen_receipt(tool_name: &str, result: &mut crate::tools::ToolResult)
                 }
             }
         }
-        "nexa_desktop"=>{
-            if let Some(item)=root.pointer_mut("/toolOutput/attachments"){*item=serde_json::json!([]);}
-            if let Some(item)=root.get_mut("attachments"){*item=serde_json::json!([]);}
+        "nexa_desktop" => {
+            if let Some(item) = root.pointer_mut("/toolOutput/attachments") {
+                *item = serde_json::json!([]);
+            }
+            if let Some(item) = root.get_mut("attachments") {
+                *item = serde_json::json!([]);
+            }
         }
         "computer_observe" | "computer_control" => {
             strip_ephemeral_computer_artifacts(tool_name, &mut result.artifacts);
@@ -725,7 +732,10 @@ pub(super) struct ToolDispatchContext<'a> {
 
 fn action_reconciliation_blocks(tool_name: &str, args: &serde_json::Value) -> bool {
     match tool_name {
-        "nexa_desktop"=>!matches!(args["action"].as_str(),Some("observe"|"look"|"highlight")),
+        "nexa_desktop" => !matches!(
+            args["action"].as_str(),
+            Some("observe" | "look" | "highlight")
+        ),
         "computer_control" | "desktop_automation" => true,
         "phone_control" => crate::tools::phone_control_tool::is_phone_mutation(args),
         "browser_session" => !args
@@ -762,7 +772,7 @@ pub(super) fn tool_result_requires_action_reconciliation(
         })
         .and_then(serde_json::Value::as_str);
     match tool_name {
-        "computer_control"|"nexa_desktop" => {
+        "computer_control" | "nexa_desktop" => {
             crate::workflow_ir::tool_result_effect_may_have_occurred(artifacts)
                 || matches!(
                     code,
@@ -959,7 +969,7 @@ pub(super) struct ToolDispatchRuntime<'a> {
     pub(super) native_vision: Option<bool>,
     pub(super) live_voice: bool,
     pub(super) steering: Option<&'a TokioMutex<mpsc::UnboundedReceiver<AgentSteeringMessage>>>,
-    #[cfg(all(windows, feature="desktop-control"))]
+    #[cfg(all(windows, feature = "desktop-control"))]
     pub(super) external_prompt: Option<&'a str>,
     pub(super) tools: &'a ToolRegistry,
     pub(super) config: &'a AgentConfig,
@@ -1009,7 +1019,9 @@ fn project_initial_observation(
     controls
 }
 
-fn steering_pending(steering: Option<&TokioMutex<mpsc::UnboundedReceiver<AgentSteeringMessage>>>) -> bool {
+fn steering_pending(
+    steering: Option<&TokioMutex<mpsc::UnboundedReceiver<AgentSteeringMessage>>>,
+) -> bool {
     // Never drain a correction here. The turn loop owns its order and audit.
     steering.is_some_and(|rx| rx.try_lock().map_or(true, |rx| !rx.is_empty()))
 }
@@ -1024,8 +1036,9 @@ impl AgentExecutor {
             .map_err(|_| CoreError::Internal("Invalid initial Fast operation".into()))?;
         let observe = call.name == "computer_use"
             && args["action"] == "observe"
-            && ((self.tools.contains("nexa_desktop") && args.as_object().is_some_and(|a|a.len()==1))
-                || (args["target"]["kind"]=="window"
+            && ((self.tools.contains("nexa_desktop")
+                && args.as_object().is_some_and(|a| a.len() == 1))
+                || (args["target"]["kind"] == "window"
                     && args["target"]["window_id"].as_u64().is_some()
                     && args["observation_id"].as_str().is_some()))
             && matches!(
@@ -1112,7 +1125,7 @@ impl AgentExecutor {
             native_vision: self.config.native_vision,
             live_voice: false,
             steering: self.steering_rx.as_deref(),
-            #[cfg(all(windows, feature="desktop-control"))]
+            #[cfg(all(windows, feature = "desktop-control"))]
             external_prompt: None,
             tools: &self.tools,
             config: &self.config,
@@ -1252,10 +1265,19 @@ impl ToolDispatchRuntime<'_> {
         });
         let discovery_tools = scoped_registry.as_ref().unwrap_or(self.tools);
         #[cfg(all(windows, feature = "desktop-control"))]
-        let desktop_prompt = self.tools.contains("nexa_desktop")
-            .then(|| self.external_prompt.map(str::to_owned).or_else(|| {
-                messages.iter().rev().find(|m| m.is_user_request()).map(|m| m.text_content())
-            })).flatten();
+        let desktop_prompt = self
+            .tools
+            .contains("nexa_desktop")
+            .then(|| {
+                self.external_prompt.map(str::to_owned).or_else(|| {
+                    messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.is_user_request())
+                        .map(|m| m.text_content())
+                })
+            })
+            .flatten();
         #[cfg(all(windows, feature = "desktop-control"))]
         let desktop_prompt = desktop_prompt.as_deref().unwrap_or_default();
         let mut cell = CellDispatch::default();
@@ -1428,7 +1450,7 @@ impl ToolDispatchRuntime<'_> {
                 // conversation ownership for other tools.
                 let execution_conversation_id = if matches!(
                     execution_call.name.as_str(),
-                    "computer_observe" | "computer_control"|"nexa_desktop"
+                    "computer_observe" | "computer_control" | "nexa_desktop"
                 ) {
                     execution_conversation_id.or(Some(self.anonymous_window_scope))
                 } else {
@@ -2285,7 +2307,10 @@ impl ToolDispatchRuntime<'_> {
                         )
                     }
                     ToolExecutionOutcome::ExecutionError(e) => {
-                        let computer_control_error = matches!(execution_call.name.as_str(),"computer_control"|"nexa_desktop");
+                        let computer_control_error = matches!(
+                            execution_call.name.as_str(),
+                            "computer_control" | "nexa_desktop"
+                        );
                         let browser_action_error = browser_action_effect_may_be_uncertain(
                             &execution_call.name,
                             &execution_call.arguments,
@@ -2393,7 +2418,10 @@ impl ToolDispatchRuntime<'_> {
                     ToolExecutionOutcome::Timeout => {
                         let timeout_secs = finished_tool.timeout.map(|d| d.as_secs()).unwrap_or(0);
                         warn!("Tool '{}' timed out after {}s", tc.name, timeout_secs);
-                        let computer_control_timeout = matches!(execution_call.name.as_str(),"computer_control"|"nexa_desktop");
+                        let computer_control_timeout = matches!(
+                            execution_call.name.as_str(),
+                            "computer_control" | "nexa_desktop"
+                        );
                         let browser_action_timeout = browser_action_effect_may_be_uncertain(
                             &execution_call.name,
                             &execution_call.arguments,
@@ -3070,7 +3098,7 @@ mod visual_attachment_tests {
         assert!(!steering_pending(Some(&rx)));
         tx.send(AgentSteeringMessage::text("先别关")).unwrap();
         assert!(steering_pending(Some(&rx)));
-        assert_eq!(rx.try_lock().unwrap().try_recv().unwrap().content,"先别关");
+        assert_eq!(rx.try_lock().unwrap().try_recv().unwrap().content, "先别关");
         assert!(!steering_pending(Some(&rx)));
     }
 

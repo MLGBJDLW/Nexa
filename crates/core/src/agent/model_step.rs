@@ -129,7 +129,10 @@ pub(super) struct ModelStepContext<'a> {
 
 pub(super) enum ModelStepOutcome {
     Completed(Box<ModelStepOutput>),
-    Restart { prompt_was_compacted: bool, user_steered: bool },
+    Restart {
+        prompt_was_compacted: bool,
+        user_steered: bool,
+    },
 }
 
 pub(super) struct ModelStepOutput {
@@ -223,7 +226,8 @@ impl AgentExecutor {
             force_answer_only,
             reasoning_disabled_for_tool_loop,
         } = options;
-        let mut request_tools = request_tools_with_native_search_plan(tool_defs, native_search_plan)?;
+        let mut request_tools =
+            request_tools_with_native_search_plan(tool_defs, native_search_plan)?;
         if self.config.native_vision != Some(false)
             && super::deepseek_grounding::uses_grid(self.config.provider_type, model)
         {

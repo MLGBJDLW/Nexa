@@ -154,13 +154,22 @@ mod tests {
     #[cfg(all(windows, feature = "desktop-control"))]
     #[test]
     fn fast_computer_use_shares_the_realtime_limit_without_widening_policy() {
-        for (max,expected) in [(u32::MAX,24),(48,24),(5,5),(0,0)]{
-            let mut cfg=AgentConfig{max_iterations:max,..Default::default()};
+        for (max, expected) in [(u32::MAX, 24), (48, 24), (5, 5), (0, 0)] {
+            let mut cfg = AgentConfig {
+                max_iterations: max,
+                ..Default::default()
+            };
             cfg.apply_control_budget();
-            assert_eq!(cfg.max_iterations,max,"ordinary chat retains its own budget");
-            cfg.request_kind=AgentRequestKind::FastComputerUse{minimum_reasoning:false,observe_foreground:true};
+            assert_eq!(
+                cfg.max_iterations, max,
+                "ordinary chat retains its own budget"
+            );
+            cfg.request_kind = AgentRequestKind::FastComputerUse {
+                minimum_reasoning: false,
+                observe_foreground: true,
+            };
             cfg.apply_control_budget();
-            assert_eq!(cfg.max_iterations,expected);
+            assert_eq!(cfg.max_iterations, expected);
         }
     }
 
@@ -185,25 +194,36 @@ mod tests {
         assert!(fields.get("target").is_none());
         let tools = &session.input.tools;
         assert_eq!(tools.tool_names(), ["nexa_desktop"]);
-        assert!(tools.requires_confirmation("computer_use", &serde_json::json!({
-            "action":"press", "key_sequence":"alt+tab", "frame":201
-        })));
+        assert!(tools.requires_confirmation(
+            "computer_use",
+            &serde_json::json!({
+                "action":"press", "key_sequence":"alt+tab", "frame":201
+            })
+        ));
 
         // ACP may already have projected its registry before connecting.
         let config = &session.input.config;
         let projected = tools.clone().for_fast_computer_use(config);
-        assert_eq!(projected.definitions()[0].parameters, definitions[0].parameters);
+        assert_eq!(
+            projected.definitions()[0].parameters,
+            definitions[0].parameters
+        );
         let limited = registry
             .without_names(&["desktop_automation"])
             .for_fast_computer_use(config);
-        assert!(limited.definitions()[0].parameters["properties"].get("app").is_none());
+        assert!(limited.definitions()[0].parameters["properties"]
+            .get("app")
+            .is_none());
         let observe_only = registry
             .filtered(&["computer_observe".into()])
             .for_fast_computer_use(config);
         assert_eq!(observe_only.tool_names(), ["computer_observe"]);
         let mut plan = session.input.config;
         plan.execution_mode = AgentExecutionMode::Plan;
-        assert!(!registry.plan_mode_filtered().for_fast_computer_use(&plan).contains("nexa_desktop"));
+        assert!(!registry
+            .plan_mode_filtered()
+            .for_fast_computer_use(&plan)
+            .contains("nexa_desktop"));
     }
 
     #[tokio::test]
@@ -2160,7 +2180,7 @@ impl ExternalToolSession {
             native_vision: Some(self.input.native_vision),
             live_voice: self.input.runtime_provider == "live",
             steering: None,
-            #[cfg(all(windows, feature="desktop-control"))]
+            #[cfg(all(windows, feature = "desktop-control"))]
             external_prompt: Some(&self.input.user_prompt),
             tools: &self.input.tools,
             config: &self.input.config,

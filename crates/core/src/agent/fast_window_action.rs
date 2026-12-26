@@ -170,8 +170,14 @@ mod tests {
             "gemini-3.5-flash-lite",
         );
         assert_eq!(units, PointUnits::Normalized1000);
-        assert_eq!(PointUnits::for_route(Some(crate::llm::ProviderType::DeepSeek),"deepseek-flash"),PointUnits::Normalized1000);
-        assert_eq!(PointUnits::for_route(Some(crate::llm::ProviderType::DeepSeek),"deepseek-v4-pro"),PointUnits::Pixels);
+        assert_eq!(
+            PointUnits::for_route(Some(crate::llm::ProviderType::DeepSeek), "deepseek-flash"),
+            PointUnits::Normalized1000
+        );
+        assert_eq!(
+            PointUnits::for_route(Some(crate::llm::ProviderType::DeepSeek), "deepseek-v4-pro"),
+            PointUnits::Pixels
+        );
         assert_eq!(
             PointUnits::for_route(Some(crate::llm::ProviderType::Google), "gemini-4-argon"),
             PointUnits::Pixels

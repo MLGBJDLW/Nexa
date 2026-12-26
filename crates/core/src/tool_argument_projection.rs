@@ -132,12 +132,16 @@ fn redacted_invalid_value(kind: &str, value: &Value) -> Value {
 /// Return the audit-safe form of a parsed tool argument object.
 pub fn audit_safe_arguments(tool_name: &str, arguments: &Value) -> Value {
     if tool_name.eq_ignore_ascii_case("nexa_desktop") {
-        let mut result=audit_safe_computer_control_arguments(arguments);
-        if let Some(map)=result.as_object_mut(){
+        let mut result = audit_safe_computer_control_arguments(arguments);
+        if let Some(map) = result.as_object_mut() {
             map.remove("url");
             map.remove("app");
-            if let Some(n)=arguments["frame"].as_u64(){map.insert("frame".into(),json!(n));}
-            if let Some(submit)=arguments["submit"].as_bool(){map.insert("submit".into(),json!(submit));}
+            if let Some(n) = arguments["frame"].as_u64() {
+                map.insert("frame".into(), json!(n));
+            }
+            if let Some(submit) = arguments["submit"].as_bool() {
+                map.insert("submit".into(), json!(submit));
+            }
         }
         return result;
     }

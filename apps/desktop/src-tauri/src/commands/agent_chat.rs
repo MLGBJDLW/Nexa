@@ -19,7 +19,8 @@ use nexa_core::approval::ToolApprovalMode;
 use nexa_core::conversation::TurnModelRoute;
 use nexa_core::llm::ReasoningEffort;
 use nexa_core::mixture_of_agents::{
-    AgentCollaborationMode, MoaAdvisor, MoaAdvisorModel, MoaPreset, MoaPresetId, MoaProvider, MoaReferenceSlot, MoaRoleModels,
+    AgentCollaborationMode, MoaAdvisor, MoaAdvisorModel, MoaPreset, MoaPresetId, MoaProvider,
+    MoaReferenceSlot, MoaRoleModels,
 };
 use nexa_core::quality_profile::{CustomOrchestrationOptions, OrchestrationProfile};
 use nexa_core::run_event_outbox::AgentRunEventSubmitError;
@@ -97,18 +98,25 @@ fn moa_candidate_configs(
 }
 
 fn moa_role_configs(
-    roles: &MoaRoleModels, candidates: &[DbAgentConfig],
+    roles: &MoaRoleModels,
+    candidates: &[DbAgentConfig],
 ) -> Result<Vec<(MoaReferenceSlot, DbAgentConfig)>, String> {
     let mut configured = Vec::new();
-    for (id,role,pick) in roles.assignments() {
+    for (id, role, pick) in roles.assignments() {
         let saved = candidates.iter().find(|cfg| cfg.id == pick.connection_id
             && cfg.provider == pick.provider && cfg.provider_endpoint_id == pick.provider_endpoint_id)
             .ok_or_else(|| format!("The {id} connection changed or is unavailable. Select it again in Architecture."))?;
         let selected = selected_config(saved, &pick.model)?;
-        configured.push((MoaReferenceSlot {
-            id:id.into(), role:role.into(), provider:selected.provider.clone(),
-            model:selected.model.clone(), reasoning_effort:None,
-        }, selected));
+        configured.push((
+            MoaReferenceSlot {
+                id: id.into(),
+                role: role.into(),
+                provider: selected.provider.clone(),
+                model: selected.model.clone(),
+                reasoning_effort: None,
+            },
+            selected,
+        ));
     }
     if configured.is_empty() {
         return Err("Choose at least one advisor in Architecture.".into());
@@ -135,22 +143,32 @@ fn build_moa_provider(
     );
     let slots = if let Some(roles) = roles {
         // Explicit assignments never fall through to a different account.
-        preset.failure_policy=nexa_core::mixture_of_agents::MoaFailurePolicy::RequireOneAdvisor;
+        preset.failure_policy = nexa_core::mixture_of_agents::MoaFailurePolicy::RequireOneAdvisor;
         moa_role_configs(roles, &candidates)?
     } else {
-        preset.references.iter().cloned().enumerate()
-            .map(|(index,slot)| (slot,candidates[index % candidates.len()].clone())).collect()
+        preset
+            .references
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(index, slot)| (slot, candidates[index % candidates.len()].clone()))
+            .collect()
     };
     let mut advisors = Vec::new();
     for (mut slot, config) in slots {
-        let config=&config;
+        let config = &config;
         let provider: Arc<dyn MoaAdvisorModel> = if let Some(advisor) =
             crate::agent_runtime::advisor::SubscriptionAdvisor::for_provider(&config.provider)
         {
             Arc::new(advisor)
         } else {
             let Ok(api) = create_provider(db_config_to_provider_config(config, None)) else {
-                if roles.is_some() {return Err(format!("Cannot initialize the {} model. Check its connection in Architecture.",slot.id));}
+                if roles.is_some() {
+                    return Err(format!(
+                        "Cannot initialize the {} model. Check its connection in Architecture.",
+                        slot.id
+                    ));
+                }
                 continue;
             };
             Arc::new(api)
@@ -262,35 +280,50 @@ fn apply_computer_use_instructions(prompt: &str, artifacts: &mut Option<serde_js
 /// Keep only a short, contiguous stretch of this bar's visible dialogue.
 /// Tool payloads, prior preference envelopes, media and old authorization
 /// must never become the input of a new task.
-pub(super) fn recent_panel_dialogue(history: Vec<ConversationMessage>, before: i64) -> Vec<ConversationMessage> {
-    let mut recent=Vec::new();
-    let mut turns=0;
-    let mut accepted=0;
-    for mut message in history.into_iter().rev().filter(|m|m.sort_order<before) {
+pub(super) fn recent_panel_dialogue(
+    history: Vec<ConversationMessage>,
+    before: i64,
+) -> Vec<ConversationMessage> {
+    let mut recent = Vec::new();
+    let mut turns = 0;
+    let mut accepted = 0;
+    for mut message in history.into_iter().rev().filter(|m| m.sort_order < before) {
         match message.role {
             Role::User => {
-                let kind=message.artifacts.as_ref().and_then(|a|a["kind"].as_str());
-                if kind==Some("steering") { continue; }
-                let voice=kind==Some("liveToolRequest") && message.id.starts_with("duplex:")
+                let kind = message.artifacts.as_ref().and_then(|a| a["kind"].as_str());
+                if kind == Some("steering") {
+                    continue;
+                }
+                let voice = kind == Some("liveToolRequest")
+                    && message.id.starts_with("duplex:")
                     && message.conversation_id.starts_with("fast-control-")
-                    && message.artifacts.as_ref().is_some_and(|a|a["nexaMode"]==true);
-                if (!voice && kind!=Some("fastComputerUse")) || turns==5 { break; }
-                turns+=1;
+                    && message
+                        .artifacts
+                        .as_ref()
+                        .is_some_and(|a| a["nexaMode"] == true);
+                if (!voice && kind != Some("fastComputerUse")) || turns == 5 {
+                    break;
+                }
+                turns += 1;
             }
-            Role::Assistant if message.tool_calls.is_empty() && message.tool_call_id.is_none() => {},
-            _=>continue,
+            Role::Assistant if message.tool_calls.is_empty() && message.tool_call_id.is_none() => {}
+            _ => continue,
         }
-        if message.content.trim().is_empty() {continue;}
-        message.artifacts=None;
-        message.image_attachments=None;
-        message.thinking=None;
+        if message.content.trim().is_empty() {
+            continue;
+        }
+        message.artifacts = None;
+        message.image_attachments = None;
+        message.thinking = None;
         message.tool_calls.clear();
-        message.tool_call_id=None;
-        message.content=message.content.chars().take(480).collect();
-        message.token_count=0;
-        let user=message.role==Role::User;
+        message.tool_call_id = None;
+        message.content = message.content.chars().take(480).collect();
+        message.token_count = 0;
+        let user = message.role == Role::User;
         recent.push(message);
-        if user {accepted=recent.len();}
+        if user {
+            accepted = recent.len();
+        }
     }
     recent.truncate(accepted);
     recent.reverse();
@@ -428,7 +461,9 @@ impl FastModelChoice {
             || self.provider_endpoint_id != saved.provider_endpoint_id
             || nexa_core::external_agent::is_agent_runtime(&saved.provider)
         {
-            return Err("The Nexa Mode connection changed. Select it again under Computer Use.".into());
+            return Err(
+                "The Nexa Mode connection changed. Select it again under Computer Use.".into(),
+            );
         }
         selected_config(saved, &self.model)
     }
@@ -447,19 +482,30 @@ fn selected_config(saved: &DbAgentConfig, model: &str) -> Result<DbAgentConfig, 
 
 /// Pin the same resolved provider, API endpoint and inference options that
 /// the typed bar would use. Never retain credentials on the capture lease.
-pub(super) fn voice_actor_stamp(config:&DbAgentConfig)->blake3::Hash {
-    let selection=nexa_core::conversation::TurnModelSelection::from(config);
-    let route=serde_json::json!([config.id,config.provider,config.provider_endpoint_id,config.base_url,selection]);
+pub(super) fn voice_actor_stamp(config: &DbAgentConfig) -> blake3::Hash {
+    let selection = nexa_core::conversation::TurnModelSelection::from(config);
+    let route = serde_json::json!([
+        config.id,
+        config.provider,
+        config.provider_endpoint_id,
+        config.base_url,
+        selection
+    ]);
     blake3::hash(route.to_string().as_bytes())
 }
 
-pub(super) fn resolve_voice_actor(db:&Database, default_id:&str, choice:Option<&serde_json::Value>) -> Result<blake3::Hash,CoreError> {
-    let selected=if let Some(choice)=choice {
-        let pick:FastModelChoice=serde_json::from_value(choice.clone())?;
-        pick.apply(&db.get_agent_config(&pick.connection_id)?).map_err(CoreError::InvalidInput)?
+pub(super) fn resolve_voice_actor(
+    db: &Database,
+    default_id: &str,
+    choice: Option<&serde_json::Value>,
+) -> Result<blake3::Hash, CoreError> {
+    let selected = if let Some(choice) = choice {
+        let pick: FastModelChoice = serde_json::from_value(choice.clone())?;
+        pick.apply(&db.get_agent_config(&pick.connection_id)?)
+            .map_err(CoreError::InvalidInput)?
     } else {
-        let saved=db.get_agent_config(default_id)?;
-        selected_config(&saved,&saved.model).map_err(CoreError::InvalidInput)?
+        let saved = db.get_agent_config(default_id)?;
+        selected_config(&saved, &saved.model).map_err(CoreError::InvalidInput)?
     };
     Ok(voice_actor_stamp(&selected))
 }
@@ -482,13 +528,24 @@ pub async fn agent_chat_cmd(
             request.version, RUNTIME_PROTOCOL_VERSION
         ));
     }
-    if request.user_artifacts.as_ref().is_some_and(|a|a.get("computerUseTicket").is_some()) &&
-        (!request.attachments.is_empty() || request.persona_id.is_some() || !request.skill_ids.is_empty()
-            || request.vision_turn_override.is_some() || request.task_orchestrator_run_id.is_some()
-            || request.retry_from_message_id.is_some() || request.resume_checkpoint_id.is_some()
-            || request.collaboration_mode.is_moa() || request.custom_orchestration.is_some()
-            || request.moa_roles.is_some() || request.execution_mode.is_plan() || request.power_mode.is_nexus()
-            || request.orchestration_profile != OrchestrationProfile::Balanced) {
+    if request
+        .user_artifacts
+        .as_ref()
+        .is_some_and(|a| a.get("computerUseTicket").is_some())
+        && (!request.attachments.is_empty()
+            || request.persona_id.is_some()
+            || !request.skill_ids.is_empty()
+            || request.vision_turn_override.is_some()
+            || request.task_orchestrator_run_id.is_some()
+            || request.retry_from_message_id.is_some()
+            || request.resume_checkpoint_id.is_some()
+            || request.collaboration_mode.is_moa()
+            || request.custom_orchestration.is_some()
+            || request.moa_roles.is_some()
+            || request.execution_mode.is_plan()
+            || request.power_mode.is_nexus()
+            || request.orchestration_profile != OrchestrationProfile::Balanced)
+    {
         return Err("A voice command cannot start a different workflow.".into());
     }
 
@@ -664,8 +721,11 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     let power_mode = AgentPowerMode::from_wire(power_mode.as_deref())?;
     let collaboration_mode = AgentCollaborationMode::from_wire(collaboration_mode.as_deref())?;
     let moa_preset = MoaPresetId::from_wire(moa_preset.as_deref())?;
-    if let Some(roles)=&moa_roles {
-        if !collaboration_mode.is_moa() || moa_preset!=MoaPresetId::Custom || roles.assignments().next().is_none() {
+    if let Some(roles) = &moa_roles {
+        if !collaboration_mode.is_moa()
+            || moa_preset != MoaPresetId::Custom
+            || roles.assignments().next().is_none()
+        {
             return Err("Role assignments require the custom multi-model architecture.".into());
         }
     }
@@ -902,20 +962,29 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     // A microphone command shares this exact agent pipeline, including
     // workspace policy, approvals and model selection. Consume its handoff
     // before the journal is written: it can never authorize a replay.
-    let voice_claim = match user_artifacts.as_mut().and_then(|v|v.as_object_mut())
-        .and_then(|m|m.remove("computerUseTicket")) {
-        Some(ticket) if panel_request && agent_config_override_is_authoritative => Some(super::live::claim_command(
-            &app_handle, &conversation_id, &message,
-            ticket.as_str().ok_or("Invalid microphone handoff")?,
-            voice_actor_stamp(&db_config),
-            user_artifacts.as_mut().ok_or("Missing control request")?,
-        )?),
+    let voice_claim = match user_artifacts
+        .as_mut()
+        .and_then(|v| v.as_object_mut())
+        .and_then(|m| m.remove("computerUseTicket"))
+    {
+        Some(ticket) if panel_request && agent_config_override_is_authoritative => {
+            Some(super::live::claim_command(
+                &app_handle,
+                &conversation_id,
+                &message,
+                ticket.as_str().ok_or("Invalid microphone handoff")?,
+                voice_actor_stamp(&db_config),
+                user_artifacts.as_mut().ok_or("Missing control request")?,
+            )?)
+        }
         Some(_) => return Err("Voice handoff requires an active control bar.".into()),
         None => None,
     };
-    let execution_mode = if voice_claim.as_ref().is_some_and(|c|c.read_only) {
+    let execution_mode = if voice_claim.as_ref().is_some_and(|c| c.read_only) {
         AgentExecutionMode::Plan
-    } else { execution_mode };
+    } else {
+        execution_mode
+    };
     let observe_foreground = user_artifacts.as_ref().is_some_and(|data| {
         data["kind"] == "fastComputerUse" && data["computerUseObserveForeground"] == true
     });
@@ -936,10 +1005,13 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         moa_preset,
         orchestration_profile,
     );
-    if let Some(artifacts)=persisted_user_artifacts.as_mut().and_then(serde_json::Value::as_object_mut) {
+    if let Some(artifacts) = persisted_user_artifacts
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
         artifacts.remove("moaRoles");
-        if let Some(roles)=&moa_roles {
-            artifacts.insert("moaRoles".into(),serde_json::json!(roles));
+        if let Some(roles) = &moa_roles {
+            artifacts.insert("moaRoles".into(), serde_json::json!(roles));
         }
     }
     apply_computer_use_instructions(&message, &mut persisted_user_artifacts);
@@ -2154,24 +2226,36 @@ mod initialization_error_tests {
 
     #[test]
     fn panel_dialogue_keeps_the_draft_corrections_and_drops_old_tool_authority() {
-        let message=|n:i64,role:&str,content:&str,kind:&str| {
+        let message = |n: i64, role: &str, content: &str, kind: &str| {
             serde_json::from_value::<ConversationMessage>(serde_json::json!({
                 "id":n.to_string(),"conversationId":"panel","role":role,"content":content,
                 "artifacts":{"kind":kind,"llmContextContent":"old task input"},
                 "thinking":"hidden","toolCalls":[],"tokenCount":1,"createdAt":"","sortOrder":n,
-            })).unwrap()
+            }))
+            .unwrap()
         };
-        let recent=super::recent_panel_dialogue(vec![
-            message(0,"user","private","chat"),
-            message(1,"assistant","different task","chat"),
-            message(2,"user","写一句收到","fastComputerUse"),
-            message(3,"tool","old window token","observation"),
-            message(4,"assistant","还要补一句吗？",""),
-            message(5,"user","明天见","fastComputerUse"),
-            message(6,"user","改成周五","fastComputerUse"),
-        ],6);
-        assert_eq!(recent.iter().map(|m|m.content.as_str()).collect::<Vec<_>>(),["写一句收到","还要补一句吗？","明天见"]);
-        assert!(recent.iter().all(|m|m.thinking.is_none() && m.artifacts.is_none()));
+        let recent = super::recent_panel_dialogue(
+            vec![
+                message(0, "user", "private", "chat"),
+                message(1, "assistant", "different task", "chat"),
+                message(2, "user", "写一句收到", "fastComputerUse"),
+                message(3, "tool", "old window token", "observation"),
+                message(4, "assistant", "还要补一句吗？", ""),
+                message(5, "user", "明天见", "fastComputerUse"),
+                message(6, "user", "改成周五", "fastComputerUse"),
+            ],
+            6,
+        );
+        assert_eq!(
+            recent
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            ["写一句收到", "还要补一句吗？", "明天见"]
+        );
+        assert!(recent
+            .iter()
+            .all(|m| m.thinking.is_none() && m.artifacts.is_none()));
     }
 
     #[test]
@@ -2204,39 +2288,49 @@ mod initialization_error_tests {
 
     #[test]
     fn custom_architecture_routes_each_role_to_its_selected_connection() {
-        let db=Database::open_memory().unwrap();
-        let config=|id:&str| db.save_agent_config(&serde_json::from_value(serde_json::json!({
-            "id":id,"name":id,"provider":"open_ai","apiKey":"fixture","model":"default",
-            "reasoningEnabled":true,"reasoningEffort":"high","isDefault":false
-        })).unwrap()).unwrap();
-        let actor=config("main");
-        let first=config("planning");
-        let second=config("implementation");
-        let pick=|cfg:&super::DbAgentConfig,model:&str| nexa_core::mixture_of_agents::MoaRoleModel {
-            connection_id:cfg.id.clone(),provider:cfg.provider.clone(),
-            provider_endpoint_id:cfg.provider_endpoint_id.clone(),model:model.into(),
+        let db = Database::open_memory().unwrap();
+        let config = |id: &str| {
+            db.save_agent_config(
+                &serde_json::from_value(serde_json::json!({
+                    "id":id,"name":id,"provider":"open_ai","apiKey":"fixture","model":"default",
+                    "reasoningEnabled":true,"reasoningEffort":"high","isDefault":false
+                }))
+                .unwrap(),
+            )
+            .unwrap()
         };
-        let roles=super::MoaRoleModels{
-            architect:Some(pick(&first,"architect-v2")),
-            analyst:Some(pick(&second,"inspector")),
-            reviewer:None,
+        let actor = config("main");
+        let first = config("planning");
+        let second = config("implementation");
+        let pick =
+            |cfg: &super::DbAgentConfig, model: &str| nexa_core::mixture_of_agents::MoaRoleModel {
+                connection_id: cfg.id.clone(),
+                provider: cfg.provider.clone(),
+                provider_endpoint_id: cfg.provider_endpoint_id.clone(),
+                model: model.into(),
+            };
+        let roles = super::MoaRoleModels {
+            architect: Some(pick(&first, "architect-v2")),
+            analyst: Some(pick(&second, "inspector")),
+            reviewer: None,
         };
-        let candidates=super::moa_candidate_configs(vec![second.clone(),first.clone()],&actor).unwrap();
-        let slots=super::moa_role_configs(&roles,&candidates).unwrap();
-        assert_eq!(slots.len(),2);
-        assert_eq!(slots[0].0.id,"architect");
-        assert_eq!(slots[0].1.id,first.id);
-        assert_eq!(slots[0].1.model,"architect-v2");
-        assert_eq!(slots[1].0.id,"analyst");
-        assert_eq!(slots[1].1.id,second.id);
-        assert_eq!(slots[1].0.model,"inspector");
+        let candidates =
+            super::moa_candidate_configs(vec![second.clone(), first.clone()], &actor).unwrap();
+        let slots = super::moa_role_configs(&roles, &candidates).unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].0.id, "architect");
+        assert_eq!(slots[0].1.id, first.id);
+        assert_eq!(slots[0].1.model, "architect-v2");
+        assert_eq!(slots[1].0.id, "analyst");
+        assert_eq!(slots[1].1.id, second.id);
+        assert_eq!(slots[1].0.model, "inspector");
         assert!(slots[0].1.reasoning_effort.is_none());
-        assert_eq!(actor.model,"default");
-        assert!(super::moa_role_configs(&roles,&[first]).is_err());
-        let mut changed=roles.clone();
-        changed.analyst.as_mut().unwrap().provider_endpoint_id=Some("another".into());
-        assert!(super::moa_role_configs(&changed,&candidates).is_err());
-        assert!(super::moa_role_configs(&Default::default(),&candidates).is_err());
+        assert_eq!(actor.model, "default");
+        assert!(super::moa_role_configs(&roles, &[first]).is_err());
+        let mut changed = roles.clone();
+        changed.analyst.as_mut().unwrap().provider_endpoint_id = Some("another".into());
+        assert!(super::moa_role_configs(&changed, &candidates).is_err());
+        assert!(super::moa_role_configs(&Default::default(), &candidates).is_err());
     }
 
     #[test]

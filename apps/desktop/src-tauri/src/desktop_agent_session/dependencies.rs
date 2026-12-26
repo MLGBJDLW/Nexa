@@ -542,7 +542,9 @@ pub(crate) fn build_desktop_approval_callback(
             }
             if let Some(decision) = approval_mode
                 .short_circuit()
-                .filter(|decision| req.target_kind != "desktop_submission" || !decision.is_allowed())
+                .filter(|decision| {
+                    req.target_kind != "desktop_submission" || !decision.is_allowed()
+                })
                 .filter(|decision| req.choices.is_empty() || !decision.is_allowed())
             {
                 return decision;

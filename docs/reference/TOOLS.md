@@ -1169,9 +1169,16 @@ proxies. Cleanup includes interactive background job groups, preserves other
 terminals, and runs during host shutdown without terminating the distribution.
 
 
+With the default `mode: "auto"`, short commands return their result and
+longer commands yield a handle. Choose `mode: "async"` to return after
+launch, including for input supplied via `stdin`. Choose `mode: "sync"`
+when the next action requires the exit result.
+
 Long-running builds return a stable `activityId`, `cursor`, and `serviceId`.
-Continue the same process with
-`activity_observe({ activityId, afterSeq: cursor, waitFor: "completion", waitUpToMs: 30000 })`.
+Continue independent work before waiting. To check progress immediately,
+use `run_shell({ activityId, afterSeq: cursor, waitUpToMs: 0 })`. To wait
+for exit, use `activity_observe({ activityId, afterSeq: cursor, waitFor: "completion", waitUpToMs: 30000 })`.
+Both read the same activity. Pass only observation fields when resuming.
 Completion waits are bounded to 60 seconds and continue publishing progress to
 the UI. Output mode remains a short incremental observation. Use the returned
 cursor for the next wait and inspect the final exit status; do not restart the
@@ -1183,6 +1190,12 @@ work without waiting for the server to exit. Follow-up output receipts retain
 output mode; they never silently switch to completion waits.
 `service_action: "stop"` with the returned service ID explicitly ends the
 process. Cancelling an observation only ends that wait.
+
+Agent output decodes standard output and error independently. Multibyte
+characters and terminal styles can span several reads. The decoder preserves
+partial characters and removes formatting and hyperlink escapes. PowerShell
+uses UTF-8 for its pipes and unmarked text reads. Use an explicit encoding
+for legacy files if the bytes use a different code page.
 
 `wait_subagent` similarly defaults to a cancellable 30-second wait (maximum 60
 seconds). An authoritative timed wait for a live worker is not a repeated-action

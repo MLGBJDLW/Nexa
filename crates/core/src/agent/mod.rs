@@ -63,6 +63,7 @@ mod context_metrics;
 pub mod context_window;
 mod desktop_resume;
 pub use desktop_resume::restore_pending_desktop_evidence;
+mod deepseek_grounding;
 mod direct_dispatch;
 mod direct_dispatch_runner;
 mod events;
@@ -76,7 +77,6 @@ mod model_attempt;
 mod model_recovery;
 mod model_step;
 mod observed_controls;
-mod deepseek_grounding;
 mod output_budget;
 mod output_recovery;
 pub mod power_mode;
@@ -472,9 +472,9 @@ impl AgentConfig {
         if self.request_kind.is_fast_computer_use() {
             // All execution routes share the same ceiling. A stricter
             // caller budget, including an answer-only turn, still wins.
-            self.max_iterations = self.max_iterations.min(u32::from(
-                crate::live_analysis::control_session::LIMIT,
-            ));
+            self.max_iterations = self
+                .max_iterations
+                .min(u32::from(crate::live_analysis::control_session::LIMIT));
         }
     }
 }
