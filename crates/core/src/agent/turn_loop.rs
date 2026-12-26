@@ -737,11 +737,7 @@ impl AgentExecutor {
             // Answering a question resumes that turn without a /goal resume.
             // Other failures and user cancellation must not restart the goal
             // on an unrelated message. Never replace the original error.
-            if self.cancel_token.is_cancelled()
-                || result.as_ref().is_err_and(|error| {
-                    !matches!(error, CoreError::AwaitingUserInput { .. })
-                        && error.recovery_checkpoint_reason().is_none()
-                })
+            if goal::GoalRun::should_pause(self.cancel_token.is_cancelled(), result.as_ref().err())
             {
                 if let Err(error) = run.pause(db) {
                     warn!("Could not pause interrupted goal: {error}");

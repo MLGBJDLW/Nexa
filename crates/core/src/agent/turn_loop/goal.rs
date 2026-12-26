@@ -49,6 +49,16 @@ pub(in crate::agent) fn refresh_plan(saved: &mut AgentTaskPlan, current: AgentTa
 }
 
 impl GoalRun {
+    // Pending questions and resumable checkpoints keep the turn. Explicit
+    // cancellation takes precedence over a simultaneous provider error.
+    pub(in crate::agent) fn should_pause(cancelled: bool, error: Option<&CoreError>) -> bool {
+        cancelled
+            || error.is_some_and(|e| {
+                !matches!(e, CoreError::AwaitingUserInput { .. })
+                    && e.recovery_checkpoint_reason().is_none()
+            })
+    }
+
     pub(in crate::agent) fn load(
         config: &AgentConfig,
         db: &Database,
@@ -118,7 +128,7 @@ impl GoalRun {
         }
     }
 
-    pub(super) fn pause(&self, db: &Database) -> Result<bool, CoreError> {
+    pub(in crate::agent) fn pause(&self, db: &Database) -> Result<bool, CoreError> {
         db.record_goal_state(&self.goal, ConversationGoalStatus::Paused, None)
     }
 

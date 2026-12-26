@@ -100,6 +100,7 @@ mod trace_builder;
 mod turn_budget;
 pub use external_tools::{
     ExternalToolOutput, ExternalToolSession, ExternalToolSessionInput, PersistedAssistantMessage,
+    SubscriptionGoalGuard,
 };
 pub mod turn_events;
 mod turn_loop;

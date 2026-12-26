@@ -422,6 +422,17 @@ fn redact_user_text(text: &str, privacy: &nexa_core::privacy::PrivacyConfig) -> 
 }
 
 pub(crate) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, CoreError> {
+    let goal = nexa_core::agent::SubscriptionGoalGuard::begin(
+        request.kind.provider(),
+        request.tool_scope.is_some(),
+        &request.dependencies.tools,
+        &request.config,
+        request.db.clone(),
+        &request.conversation_id,
+    )?;
+    // Child tokens also close during ordinary provider cleanup. Only the
+    // caller's original token is evidence of a user stop.
+    let cancellation = request.cancellation.clone();
     let lease = request.db.privacy_lease(&request.cancellation)?;
     let result = tokio::select! {
         biased;
@@ -434,7 +445,9 @@ pub(crate) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
             }
         } => result,
     };
-    result.map_err(recover_interrupted_runtime)
+    let result = result.map_err(recover_interrupted_runtime);
+    goal.finish(cancellation.is_cancelled(), result.as_ref().err());
+    result
 }
 
 fn recover_interrupted_runtime(error: CoreError) -> CoreError {

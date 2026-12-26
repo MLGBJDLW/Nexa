@@ -144,6 +144,61 @@ mod tests {
         (ExternalToolSession::new(input).unwrap(), count, rx)
     }
     #[tokio::test]
+    async fn subscription_goal_cleanup_is_bound_to_the_admitted_request() {
+        use crate::conversation::ConversationGoalStatus::{Active, Paused};
+        for provider in ["github_copilot", "openai_codex"] {
+            let (fixture, _, _rx) = session(4);
+            let mut input = fixture.input;
+            input.tools.register(Box::new(
+                crate::tools::conversation_goal_tool::UpdateGoalTool,
+            ));
+            let db = &input.db;
+            let id = input.conversation_id.as_str();
+            let begin = |scoped| {
+                SubscriptionGoalGuard::begin(
+                    provider,
+                    scoped,
+                    &input.tools,
+                    &input.config,
+                    db.clone(),
+                    id,
+                )
+                .unwrap()
+            };
+            let status = || db.get_conversation_goal(id).unwrap().unwrap().status;
+            db.set_conversation_goal(id, "Check the current result")
+                .unwrap();
+            begin(false).finish(
+                false,
+                Some(&CoreError::AwaitingUserInput {
+                    interaction_id: "q".into(),
+                }),
+            );
+            begin(false).finish(
+                false,
+                Some(&CoreError::RecoveryRequired {
+                    message: "connection lost".into(),
+                    action_reconciliation: true,
+                }),
+            );
+            begin(true).finish(true, None);
+            assert_eq!(status(), Active);
+            let late = begin(false);
+            begin(false).finish(true, None);
+            assert_eq!(status(), Paused);
+            db.set_conversation_goal(id, "Replacement").unwrap();
+            drop(late);
+            assert_eq!(status(), Active);
+            begin(false).finish(false, Some(&CoreError::Agent("startup failed".into())));
+            assert_eq!(status(), Paused);
+            db.set_conversation_goal(id, "Abort before first tool")
+                .unwrap();
+            drop(begin(false));
+            assert_eq!(status(), Paused);
+        }
+    }
+
+    #[tokio::test]
     async fn subscription_goal_waits_for_verified_persisted_answer() {
         for provider in ["github_copilot", "openai_codex"] {
             let (fixture, _, _rx) = session(4);
@@ -1858,6 +1913,64 @@ pub struct ExternalToolOutput {
     pub visual_parts: Vec<ContentPart>,
 }
 
+// Only a main subscription driver with a verification callback may own
+// the goal. A live session or a worker sharing tool scope cannot claim it.
+fn subscription_goal(
+    provider: &str,
+    scoped: bool,
+    tools: &ToolRegistry,
+    config: &AgentConfig,
+    db: &Database,
+    conversation: &str,
+) -> Result<Option<GoalRun>, CoreError> {
+    if scoped
+        || !matches!(provider, "github_copilot" | "openai_codex")
+        || !tools.contains("update_goal")
+    {
+        return Ok(None);
+    }
+    GoalRun::load(config, db, Some(conversation))
+}
+
+/// Bind before connection setup. A driver can fail before preparing tools
+/// or be dropped while waiting for a provider. Neither path necessarily
+/// reaches the final answer hook. The database checks ID and generation.
+#[must_use]
+pub struct SubscriptionGoalGuard {
+    db: Arc<Database>,
+    run: Option<GoalRun>,
+}
+
+impl SubscriptionGoalGuard {
+    pub fn begin(
+        provider: &str,
+        scoped: bool,
+        tools: &ToolRegistry,
+        config: &AgentConfig,
+        db: Arc<Database>,
+        conversation: &str,
+    ) -> Result<Self, CoreError> {
+        let run = subscription_goal(provider, scoped, tools, config, &db, conversation)?;
+        Ok(Self { db, run })
+    }
+
+    pub fn finish(mut self, cancelled: bool, error: Option<&CoreError>) {
+        if !GoalRun::should_pause(cancelled, error) {
+            self.run = None;
+        }
+    }
+}
+
+impl Drop for SubscriptionGoalGuard {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.take() {
+            if let Err(error) = run.pause(&self.db) {
+                tracing::warn!("Could not pause interrupted subscription goal: {error}");
+            }
+        }
+    }
+}
+
 pub struct ExternalToolSession {
     pending_interaction: tokio::sync::watch::Sender<Option<String>>,
     tool_cancellation: CancellationToken,
@@ -1933,20 +2046,14 @@ impl ExternalToolSession {
         let saved_plan = resumed_execution
             .as_ref()
             .and_then(|saved| saved.plan.as_ref());
-        // Only the two subscription drivers with an answer-verification
-        // callback can own goal progress. Worker and live sessions cannot
-        // acquire a parent conversation's lifecycle by sharing tool scope.
-        let goal = if input.tool_scope.is_none()
-            && matches!(
-                input.runtime_provider.as_str(),
-                "github_copilot" | "openai_codex"
-            )
-            && input.tools.contains("update_goal")
-        {
-            GoalRun::load(&input.config, &input.db, Some(&input.conversation_id))?
-        } else {
-            None
-        };
+        let goal = subscription_goal(
+            &input.runtime_provider,
+            input.tool_scope.is_some(),
+            &input.tools,
+            &input.config,
+            &input.db,
+            &input.conversation_id,
+        )?;
         if goal.is_none() && input.tools.contains("update_goal") {
             input.tools = input.tools.without_names(&["update_goal"]);
         }
