@@ -16,6 +16,7 @@ use super::*;
 use crate::llm::FinishReason;
 
 mod desktop_progress;
+mod goal;
 
 struct ProviderContextLimitRecoveryContext<'a> {
     db: &'a Database,
@@ -639,6 +640,11 @@ impl AgentExecutor {
         next_sort_order: i64,
     ) -> Result<Message, CoreError> {
         let privacy_lease = db.privacy_lease(&self.cancel_token)?;
+        let mut goal_run = if self.tools.contains("update_goal") {
+            goal::GoalRun::load(&self.config, db, conversation_id)?
+        } else {
+            None
+        };
         let turn = async {
             let model = self.config.effective_model(self.provider.as_ref())?;
             let limits = tokio::select! {
@@ -714,17 +720,33 @@ impl AgentExecutor {
                 tx,
                 next_sort_order,
                 &privacy_lease,
+                goal_run.as_mut(),
             );
             crate::llm::fallback::TURN_CONTEXT_FALLBACK
                 .scope(fallback, TURN_MODEL_BUDGET.scope(budget, run))
                 .await
         };
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             _ = privacy_lease.cancelled() => Err(CoreError::Cancelled(
                 "Privacy settings changed; start a new turn to use the current policy".into())),
             result = privacy_lease.scope(Box::pin(turn)) => result,
+        };
+        if let Some(run) = goal_run {
+            // A recoverable checkpoint keeps ownership of its existing turn.
+            // Other failures and user cancellation must not restart the goal
+            // on an unrelated message. Never replace the original error.
+            if self.cancel_token.is_cancelled()
+                || result
+                    .as_ref()
+                    .is_err_and(|error| error.recovery_checkpoint_reason().is_none())
+            {
+                if let Err(error) = run.pause(db) {
+                    warn!("Could not pause interrupted goal: {error}");
+                }
+            }
         }
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -739,6 +761,7 @@ impl AgentExecutor {
         tx: mpsc::Sender<AgentEvent>,
         next_sort_order: i64,
         privacy_lease: &privacy::PrivacyLease,
+        mut goal_run: Option<&mut goal::GoalRun>,
     ) -> Result<Message, CoreError> {
         privacy_lease.ensure_current()?;
         // History may have been loaded before this invocation was registered.
@@ -1241,6 +1264,33 @@ impl AgentExecutor {
             .collect();
             tool_defs = merge_tool_definitions(tool_defs, delegation_tools);
         }
+        if tools_allowed_initially && goal_run.is_some() {
+            // The cached prefix may predate /goal, and discovery may omit
+            // lifecycle tools. Only offer tools authorized by this registry.
+            let (count, tokens) = prompt_layout::cache_stable_tool_surface_limits(
+                model,
+                effective_context_capacity,
+                max_response_tokens,
+            );
+            for name in ["update_goal", "get_goal"] {
+                if tool_defs.iter().any(|tool| tool.name == name) {
+                    continue;
+                }
+                if let Some(tool) = model_tool_registry.definition(name) {
+                    tool_defs.push(tool);
+                    if !layout.allow_dynamic_tool_visibility
+                        && !prompt_layout::tool_surface_fits_cache_stable_limits(
+                            model, &tool_defs, count, tokens,
+                        )
+                    {
+                        tool_defs.pop();
+                    }
+                }
+            }
+            tool_defs.sort_by(|a, b| a.name.cmp(&b.name));
+        } else {
+            tool_defs.retain(|tool| tool.name != "update_goal");
+        }
         if workspace_isolation.is_some() {
             WorkspaceIsolationRuntime::retain_safe_tool_definitions(&mut tool_defs);
         }
@@ -1309,24 +1359,39 @@ impl AgentExecutor {
             && !self.config.execution_mode.is_plan()
             && !is_execution_resume
             && self.config.tool_approval_mode != crate::approval::ToolApprovalMode::DenyAll;
-        #[cfg(all(windows, feature="desktop-control"))]
+        #[cfg(all(windows, feature = "desktop-control"))]
         if fast_entry && !self.cancel_token.is_cancelled() {
             // Giving the external editor its keyboard focus back is not a
             // selection lock. Other applications stay available on screen.
-            let _=tokio::task::spawn_blocking(crate::tools::computer_use_tool::restore_fast_panel_focus).await;
+            let _ = tokio::task::spawn_blocking(
+                crate::tools::computer_use_tool::restore_fast_panel_focus,
+            )
+            .await;
         }
         if fast_entry && self.tools.contains("nexa_desktop") {
-            if self.tools.definition("computer_use").is_some_and(|d|d.parameters["properties"].get("app").is_some()){
+            if self
+                .tools
+                .definition("computer_use")
+                .is_some_and(|d| d.parameters["properties"].get("app").is_some())
+            {
                 controller_state_sections_owned.push(crate::nexa_mode::OPEN_ACTIONS.to_owned());
             }
-            if matches!(self.config.request_kind,AgentRequestKind::FastComputerUse{observe_foreground:true,..})
-                && turn_budget.tool_rounds_used()==0
-                && turn_budget.remaining_tool_rounds().is_none_or(|n|n>=2)
+            if matches!(
+                self.config.request_kind,
+                AgentRequestKind::FastComputerUse {
+                    observe_foreground: true,
+                    ..
+                }
+            ) && turn_budget.tool_rounds_used() == 0
+                && turn_budget.remaining_tool_rounds().is_none_or(|n| n >= 2)
                 && !action_reconciliation.blocks_interactive_input()
-                && !self.cancel_token.is_cancelled() {
-                fast_initial=Some(ToolCallRequest{
-                    id:format!("fast_observe_{}",Uuid::new_v4().simple()),
-                    name:"computer_use".into(),arguments:serde_json::json!({"action":"observe"}).to_string(),thought_signature:None,
+                && !self.cancel_token.is_cancelled()
+            {
+                fast_initial = Some(ToolCallRequest {
+                    id: format!("fast_observe_{}", Uuid::new_v4().simple()),
+                    name: "computer_use".into(),
+                    arguments: serde_json::json!({"action":"observe"}).to_string(),
+                    thought_signature: None,
                 });
             }
         }
@@ -1622,7 +1687,12 @@ impl AgentExecutor {
         // The controller can only observe. The first input proposal comes
         // from the model after it has seen the current desktop evidence.
         if let Some(call) = fast_initial.filter(|_| turn_budget.can_dispatch_tool_round()) {
-            check_cancelled!(last_tool_calls, long_task_state, task_plan, turn_budget.tool_rounds_used());
+            check_cancelled!(
+                last_tool_calls,
+                long_task_state,
+                task_plan,
+                turn_budget.tool_rounds_used()
+            );
             check_delegated_action_recovery!();
             turn_budget.persist_admission(db, turn_id)?;
             let batch_id = Uuid::new_v4().to_string();
@@ -1994,9 +2064,6 @@ impl AgentExecutor {
 
         let mut workflow_repair = completion_repair::CompletionRepairGuard::default();
         let mut hook_repair = completion_repair::CompletionRepairGuard::default();
-        // An active goal may request one lifecycle reconciliation, but prose
-        // alone cannot renew it. Productive tool rounds remain unlimited.
-        let mut goal_continuation_boundary: Option<(String, u32)> = None;
         let mut output_recovery = OutputRecovery::default();
         let mut recovery_answer_projection = RecoveryAnswerProjection::default();
         let mut contaminated_sample_retries = 0u8;
@@ -2038,6 +2105,9 @@ impl AgentExecutor {
                     .await
             };
             if !steering_texts.is_empty() {
+                if let Some(run) = goal_run.as_deref_mut() {
+                    run.invalidate_proposal();
+                }
                 desktop_progress.user_steered(&mut messages);
                 final_answer_hygiene_scope.observe_user_texts(&steering_texts);
                 if step_permit.allows_tools() && self.provider.permits_client_tools(model) {
@@ -2100,6 +2170,7 @@ impl AgentExecutor {
                 WorkspaceIsolationRuntime::retain_safe_tool_definitions(&mut tool_defs);
             }
             let suppress_tools_for_step = clean_final_retry_active
+                || goal_run.as_ref().is_some_and(|run| run.blocked)
                 || !step_permit.allows_tools()
                 || !self.provider.permits_client_tools(model);
             // Only a single subsequent model step may use short IDs. A new
@@ -2339,6 +2410,9 @@ impl AgentExecutor {
                     user_steered,
                 } => {
                     if user_steered {
+                        if let Some(run) = goal_run.as_deref_mut() {
+                            run.invalidate_proposal();
+                        }
                         desktop_progress.user_steered(&mut messages);
                     }
                     prompt_was_compacted |= restart_was_compacted;
@@ -3063,8 +3137,15 @@ impl AgentExecutor {
                 loop_guard_intervention = desktop_progress.before_dispatch(&tool_calls, |_frame| {
                     #[cfg(all(windows, feature = "desktop-control"))]
                     {
-                        let scope = self.tool_scope.as_ref().map(|s| s.0.as_str()).or(conversation_id)?;
-                        self.tools.get("nexa_desktop")?.desktop_camera(scope)?.published_fingerprint(_frame)
+                        let scope = self
+                            .tool_scope
+                            .as_ref()
+                            .map(|s| s.0.as_str())
+                            .or(conversation_id)?;
+                        self.tools
+                            .get("nexa_desktop")?
+                            .desktop_camera(scope)?
+                            .published_fingerprint(_frame)
                     }
                     #[cfg(not(all(windows, feature = "desktop-control")))]
                     None
@@ -3204,6 +3285,9 @@ impl AgentExecutor {
                     .await
                 };
                 if !steering_texts.is_empty() {
+                    if let Some(run) = goal_run.as_deref_mut() {
+                        run.invalidate_proposal();
+                    }
                     desktop_progress.user_steered(&mut messages);
                     final_answer_hygiene_scope.observe_user_texts(&steering_texts);
                     if step_permit.allows_tools() && self.provider.permits_client_tools(model) {
@@ -3446,49 +3530,75 @@ impl AgentExecutor {
                         continue;
                     }
                 }
-                let active_goal = if self.config.execution_mode.is_plan()
-                    || !self.config.request_kind.is_main_agent()
-                    || !turn_budget.can_start_normal_step()
-                    || !effective_tool_surface(tool_defs.as_slice(), suppress_tools_for_step)
-                        .iter()
-                        .any(|tool| tool.name == "update_goal")
-                {
-                    None
-                } else {
-                    conversation_id
-                        .and_then(|id| db.get_conversation_goal(id).ok().flatten())
-                        .filter(|goal| {
-                            goal.status == crate::conversation::ConversationGoalStatus::Active
-                                && goal_continuation_boundary.as_ref()
-                                    != Some(&(goal.id.clone(), turn_budget.tool_rounds_used()))
-                        })
-                };
-                if let Some(goal) = active_goal {
-                    goal_continuation_boundary =
-                        Some((goal.id.clone(), turn_budget.tool_rounds_used()));
-                    let status = format!(
-                        "Goal remains active; continuing execution: {}",
-                        goal.objective
+                let mut goal_completion = None;
+                if let Some(run) = goal_run.as_deref_mut() {
+                    check_cancelled!(
+                        last_tool_calls,
+                        long_task_state,
+                        task_plan,
+                        turn_budget.tool_rounds_used()
                     );
-                    append_developer_persisted_trace_status(
-                        &mut persisted_trace_items,
-                        &status,
-                        "info",
-                    );
-                    let _ = tx
-                        .send(AgentEvent::ControllerStatus {
-                            code: "goal_continuation".to_string(),
-                            content: status,
-                            tone: Some("info".to_string()),
-                        })
-                        .await;
-                    if let Some(message) = prompt_ir::controller_state_message(format!(
-                        "The durable goal is still active: {}\n\nDo not end this turn with a plan, progress update, or partial answer. Continue taking concrete actions. When the objective is actually achieved and verified, call update_goal with status complete. If and only if progress genuinely requires user input or an external state change, call update_goal with status blocked.",
-                        goal.objective
-                    )) {
-                        messages.push(message);
+                    let can_act = turn_budget.can_start_normal_step()
+                        && effective_tool_surface(tool_defs.as_slice(), suppress_tools_for_step)
+                            .iter()
+                            .any(|tool| tool.name == "update_goal");
+                    match run.reconcile(
+                        db,
+                        can_act,
+                        &task_plan,
+                        &assistant_msg.text_content(),
+                        &persisted_trace_items,
+                    )? {
+                        goal::Next::Continue { status, prompt } => {
+                            self.persist_replayable_assistant_draft(
+                                assistant_turn::AssistantTurnPersistenceContext {
+                                    db,
+                                    conversation_id,
+                                    turn_id,
+                                    model,
+                                    route_kind: route_plan.kind,
+                                    persisted_trace_items: &mut persisted_trace_items,
+                                    sort_order: &mut sort_order,
+                                },
+                                &assistant_msg,
+                                assistant_reasoning_content.clone(),
+                                &iteration_thinking,
+                                Some((&status, false)),
+                                "goal continuation",
+                            );
+                            let _ = tx
+                                .send(AgentEvent::ControllerStatus {
+                                    code: "goal_continuation".into(),
+                                    content: status,
+                                    tone: Some("info".into()),
+                                })
+                                .await;
+                            if let Some(message) = prompt_ir::controller_state_message(
+                                privacy_lease.policy.project_text(&prompt).into_owned(),
+                            ) {
+                                messages.push(message);
+                            }
+                            continue 'react_loop;
+                        }
+                        goal::Next::Paused(reason) => {
+                            append_persisted_trace_status(
+                                &mut persisted_trace_items,
+                                reason,
+                                "warning",
+                            );
+                            let _ = tx
+                                .send(AgentEvent::ControllerStatus {
+                                    code: "goal_paused".into(),
+                                    content: reason.into(),
+                                    tone: Some("warning".into()),
+                                })
+                                .await;
+                        }
+                        goal::Next::Finish(evidence) => {
+                            goal_completion = Some((&run.goal, evidence))
+                        }
+                        goal::Next::Done => {}
                     }
-                    continue;
                 }
                 append_persisted_trace_thinking(&mut persisted_trace_items, &iteration_thinking);
                 check_delegated_action_recovery!();
@@ -3515,6 +3625,7 @@ impl AgentExecutor {
                         last_context_breakdown,
                         last_finish_reason,
                         delegated_recovery,
+                        goal_completion,
                     )
                     .await;
                 let assistant_msg = match finalized {
@@ -3564,6 +3675,13 @@ impl AgentExecutor {
             last_tool_calls = Some(tool_calls.clone());
 
             // ── Cancellation checkpoint: before tool execution ────────
+            // A second client may pause or clear the goal while the provider
+            // is streaming. Fence stale input even if its stop RPC is delayed.
+            if let Some(run) = goal_run.as_ref() {
+                if !db.goal_can_dispatch(&run.goal)? {
+                    self.cancel_token.cancel();
+                }
+            }
             check_cancelled!(
                 last_tool_calls,
                 long_task_state,
@@ -3644,40 +3762,45 @@ impl AgentExecutor {
             }
             // -- 4e. Execute tool calls in parallel ------------------------------
             check_delegated_action_recovery!();
-            let dispatch_outcome = match self
-                .dispatch_tool_calls(
-                    tool_dispatch::ToolDispatchContext {
-                        needs_screen_pixels,
-                        delegated_recovery,
-                        workspace_isolation: workspace_isolation.is_some(),
-                        db,
-                        tx: &tx,
-                        conversation_id,
-                        turn_id,
-                        source_scope: &execution_source_scope,
-                        model,
-                        privacy_cfg: &privacy_cfg,
-                        route_kind: route_plan.kind,
-                        tool_round_index: turn_budget.tool_rounds_used(),
-                        execution_batch_id: &execution_batch_id,
-                        tool_defs: &mut tool_defs,
-                        messages: &mut messages,
-                        persisted_trace_items: &mut persisted_trace_items,
-                        task_plan: &mut task_plan,
-                        loop_recorder: &mut loop_recorder,
-                        loop_guard: &mut loop_guard,
-                        trace: &mut trace,
-                        sort_order: &mut sort_order,
-                        pending_action_reconciliation: desktop_progress.needs_observation() || action_reconciliation
-                            .blocks_interactive_input()
-                            || workflow_ir.as_ref().is_some_and(
-                                crate::workflow_ir::WorkflowIr::has_pending_local_targets,
-                            ),
-                    },
-                    &verified_tool_calls,
-                    tool_dispatch_block,
-                    &mut tool_run_started_ids,
-                )
+            let owner = goal_run
+                .as_ref()
+                .filter(|_| tool_calls.len() == 1 && tool_calls[0].name == "update_goal")
+                .map(|run| (run.goal.id.clone(), run.goal.generation));
+            let dispatch = self.dispatch_tool_calls(
+                tool_dispatch::ToolDispatchContext {
+                    needs_screen_pixels,
+                    delegated_recovery,
+                    workspace_isolation: workspace_isolation.is_some(),
+                    db,
+                    tx: &tx,
+                    conversation_id,
+                    turn_id,
+                    source_scope: &execution_source_scope,
+                    model,
+                    privacy_cfg: &privacy_cfg,
+                    route_kind: route_plan.kind,
+                    tool_round_index: turn_budget.tool_rounds_used(),
+                    execution_batch_id: &execution_batch_id,
+                    tool_defs: &mut tool_defs,
+                    messages: &mut messages,
+                    persisted_trace_items: &mut persisted_trace_items,
+                    task_plan: &mut task_plan,
+                    loop_recorder: &mut loop_recorder,
+                    loop_guard: &mut loop_guard,
+                    trace: &mut trace,
+                    sort_order: &mut sort_order,
+                    pending_action_reconciliation: desktop_progress.needs_observation()
+                        || action_reconciliation.blocks_interactive_input()
+                        || workflow_ir
+                            .as_ref()
+                            .is_some_and(crate::workflow_ir::WorkflowIr::has_pending_local_targets),
+                },
+                &verified_tool_calls,
+                tool_dispatch_block,
+                &mut tool_run_started_ids,
+            );
+            let dispatch_outcome = match crate::tools::conversation_goal_tool::GOAL_OWNER
+                .scope(owner, dispatch)
                 .await
             {
                 Ok(summaries) => summaries,
@@ -3697,6 +3820,9 @@ impl AgentExecutor {
             };
             next_controls = dispatch_outcome.controls;
             let dispatch_summaries = dispatch_outcome.summaries;
+            if let Some(run) = goal_run.as_deref_mut() {
+                run.observe(&tool_calls, &dispatch_summaries);
+            }
             if dispatch_consumes_tool_round {
                 turn_budget.record_verified_tool_round();
             }
@@ -3951,6 +4077,9 @@ impl AgentExecutor {
         }
 
         // Graceful fallback: return partial answer instead of hard error.
+        if let Some(run) = goal_run {
+            run.pause(db)?;
+        }
         warn!(
             "Agent reached the configured tool-round limit ({:?}) after {} verified round(s); returning the reserved partial answer",
             turn_budget.configured_tool_round_limit(),

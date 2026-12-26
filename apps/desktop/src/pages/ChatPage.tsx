@@ -51,7 +51,7 @@ import type { AgentConfig, AppConfig, Conversation, ImageAttachment } from '../t
 import { formatUserError } from '../lib/userError';
 import { useSpeechPlayback } from '../features/voice/SpeechPlaybackProvider';
 import { isGoalMessage, isSteeringMessage } from '../lib/chatMessageGuards';
-import { getActiveGoalContext } from '../lib/goalContext';
+import { activeGoalFromSnapshot, getActiveGoalContext, goalSummary, type GoalControl, type GoalSnapshot } from '../lib/goalContext';
 import { interactionStore } from '../lib/interactionStore';
 import type { FormattedQuestionResponse } from '../lib/questionCards';
 import {
@@ -761,10 +761,35 @@ export function ChatPage() {
       .map((message) => message.content),
     [chat.messages],
   );
-  const activeGoalContext = useMemo(
-    () => getActiveGoalContext(chat.messages, chat.toolCalls),
-    [chat.messages, chat.toolCalls],
-  );
+  const [goalState, setGoalState] = useState<{ id: string; goal: GoalSnapshot | null }>();
+  const goalRevision = useRef(0);
+  useEffect(() => {
+    const id = chat.activeId;
+    const revision = ++goalRevision.current;
+    if (!id) return;
+    void api.conversationGoal(id).then(result => {
+      if (result && goalRevision.current === revision) setGoalState({ id, goal: result.goal });
+    }).catch(() => { /* Older hosts can still display transcript artifacts. */ });
+    return () => { ++goalRevision.current; };
+  }, [chat.activeId, chat.isStreaming, chat.taskRun?.id]);
+  const goalSnapshot = goalState?.id === chat.activeId ? goalState?.goal : undefined;
+  const activeGoalContext = useMemo(() => goalSnapshot !== undefined
+    ? activeGoalFromSnapshot(goalSnapshot)
+    : getActiveGoalContext(chat.messages, chat.toolCalls),
+  [goalSnapshot, chat.messages, chat.toolCalls]);
+  const controlGoal = useCallback(async (action: GoalControl) => {
+    const id = chat.activeId;
+    if (!id) { toast.info(goalSummary(null, t)); return; }
+    const current = (await api.conversationGoal(id)).goal;
+    if (current && goalSnapshot && current.id !== goalSnapshot.id && action !== 'status') {
+      throw new Error(t('common.retry'));
+    }
+    const update = current && action !== 'status';
+    const next = update ? (await api.conversationGoal(id, action, current.id)).goal : current;
+    if (update && chat.isStreaming && current.status === 'active') chat.stop();
+    setGoalState({ id, goal: next });
+    toast.info(update && action === 'clear' ? t('chat.goalCleared') : goalSummary(next, t));
+  }, [chat.activeId, chat.isStreaming, chat.stop, goalSnapshot, t]);
   const [pendingGraphContext, setPendingGraphContext] = useState<GraphAgentContext | null>(
     () => readGraphAgentContext(),
   );
@@ -2036,6 +2061,7 @@ export function ChatPage() {
             >
               <LiveChatMessages
               livePreviewId={chat.livePreviewId}
+              goalSnapshot={goalSnapshot}
               conversationId={chat.activeId}
               messages={chat.messages}
               turns={chat.turns}
@@ -2244,6 +2270,7 @@ export function ChatPage() {
               planModeEnabled={planModeEnabled}
               onPlanModeChange={setPlanModeEnabled}
               activeGoalContext={activeGoalContext}
+              onGoalControl={controlGoal}
               contextIndicator={selectedAgentConfig ? (
                 <ContextPolicyPopover
                   key={`${selectedAgentConfig.id}:${selectedAgentConfig.model}`}

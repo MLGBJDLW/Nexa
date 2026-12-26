@@ -4259,8 +4259,13 @@ impl LlmProvider for GoalLifecycleProvider {
 
     async fn stream_events(
         &self,
-        _request: &CompletionRequest,
+        request: &CompletionRequest,
     ) -> Result<futures::stream::BoxStream<'_, crate::llm::ProviderStreamEvent>, CoreError> {
+        let names = request.tools.as_deref().unwrap_or_default();
+        assert!(names.iter().any(|tool| tool.name == "update_goal"));
+        assert!(!names
+            .iter()
+            .any(|tool| tool.name == "definition_counting_tool"));
         let call_no = self.stream_calls.fetch_add(1, Ordering::SeqCst);
         let chunks = match call_no {
             0 => vec![StreamChunk {
@@ -4275,7 +4280,10 @@ impl LlmProvider for GoalLifecycleProvider {
                 tool_call_delta: Some(ToolCallDelta {
                     id: "complete-goal".to_string(),
                     name: Some("update_goal".to_string()),
-                    arguments_delta: r#"{"status":"complete"}"#.to_string().into(),
+                    arguments_delta:
+                        r#"{"status":"complete","evidence":"All requested checks passed."}"#
+                            .to_string()
+                            .into(),
                     index: Some(0),
                     thought_signature: None,
                 }),
@@ -6684,6 +6692,12 @@ async fn request_user_input_defers_every_later_tool_call() {
 #[tokio::test]
 async fn active_goal_continues_until_the_model_explicitly_completes_it() {
     let mut registry = ToolRegistry::new();
+    // Force cached-prefix discovery, the normal large desktop registry path.
+    registry.register(Box::new(NamedMockTool("tool_search")));
+    registry.register(Box::new(DefinitionCountingTool {
+        definition_calls: Arc::new(AtomicUsize::new(0)),
+        schema_repetitions: 4_000,
+    }));
     registry.register(Box::new(
         crate::tools::conversation_goal_tool::UpdateGoalTool,
     ));
@@ -6695,6 +6709,7 @@ async fn active_goal_continues_until_the_model_explicitly_completes_it() {
         registry,
         AgentConfig {
             model: Some("mock-model".to_string()),
+            provider_type: Some(ProviderType::OpenAi),
             max_iterations: 5,
             ..AgentConfig::default()
         },
@@ -6732,13 +6747,18 @@ async fn active_goal_continues_until_the_model_explicitly_completes_it() {
 
     assert_eq!(stream_calls.load(Ordering::SeqCst), 3);
     assert!(result.text_content().contains("complete and verified"));
+    let goal = db.get_conversation_goal(&conversation.id).unwrap().unwrap();
     assert_eq!(
-        db.get_conversation_goal(&conversation.id)
-            .unwrap()
-            .unwrap()
-            .status,
+        goal.status,
         crate::conversation::ConversationGoalStatus::Complete
     );
+    assert_eq!(goal.continuations, 1);
+    assert_eq!(goal.note.as_deref(), Some("All requested checks passed."));
+    assert!(db
+        .get_messages(&conversation.id)
+        .unwrap()
+        .iter()
+        .any(|message| message.content == "I made partial progress."));
 }
 
 #[tokio::test]
@@ -6809,8 +6829,12 @@ async fn active_goal_cannot_repeat_final_answers_without_tool_progress() {
                 .unwrap()
                 .unwrap()
                 .status,
-            crate::conversation::ConversationGoalStatus::Active,
-            "never invent goal completion"
+            if lifecycle_available {
+                crate::conversation::ConversationGoalStatus::Paused
+            } else {
+                crate::conversation::ConversationGoalStatus::Active
+            },
+            "stalled prose pauses; a registry without goal authority leaves it alone"
         );
     }
 }

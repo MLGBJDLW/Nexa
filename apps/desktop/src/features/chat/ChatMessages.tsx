@@ -43,7 +43,7 @@ import {
 import type { CitationCardData } from "../../lib/citationParser";
 import { SOFT_FADE_TRANSITION, useReducedMotionPreference as useReducedMotion } from "../../lib/uiMotion";
 import { isCompactionSummaryMessage, isGoalMessage, isSteeringMessage, isTurnPrompt } from "../../lib/chatMessageGuards";
-import { getActiveGoalContext } from "../../lib/goalContext";
+import { getActiveGoalContext, type GoalSnapshot } from "../../lib/goalContext";
 import type {
   StreamRoundEvent,
   ToolCallEvent,
@@ -101,6 +101,7 @@ import type {
 } from "../../types/conversation";
 
 interface ChatMessagesProps {
+  goalSnapshot?: GoalSnapshot | null;
   onRewindBranch?: (conversation: Conversation) => void;
   conversationId?: string | null;
   messages: ConversationMessage[];
@@ -761,10 +762,8 @@ export function ChatMessages(props: ChatMessagesProps) {
   const messages = messageVisibility.historyMessages;
   const streamRounds = streamingVisibility.streamRounds;
   const traceEvents = streamingVisibility.traceEvents;
-  const activeGoalContext = useMemo(
-    () => getActiveGoalContext(messages),
-    [messages],
-  );
+  const displayedGoal = useMemo(() => props.goalSnapshot === undefined
+    ? getActiveGoalContext(messages) : props.goalSnapshot, [messages, props.goalSnapshot]);
   const questionResponses = useMemo(() => {
     const responses = new Map<string, Record<string, unknown>>();
     // Question responses are intentionally removed from the visible transcript,
@@ -2290,9 +2289,9 @@ export function ChatMessages(props: ChatMessagesProps) {
                   onApprovePlan={onApprovePlan}
                   goalStatus={
                     isGoalMessage(msg)
-                      ? activeGoalContext?.sourceMessageId === msg.id
-                        ? "active"
-                        : "complete"
+                      ? displayedGoal?.sourceMessageId === msg.id
+                        ? displayedGoal.status
+                        : "set"
                       : undefined
                   }
                 />
@@ -2445,9 +2444,9 @@ export function ChatMessages(props: ChatMessagesProps) {
                   onApprovePlan={onApprovePlan}
                   goalStatus={
                     isGoalMessage(msg)
-                      ? activeGoalContext?.sourceMessageId === msg.id
-                        ? "active"
-                        : "complete"
+                      ? displayedGoal?.sourceMessageId === msg.id
+                        ? displayedGoal.status
+                        : "set"
                       : undefined
                   }
                 />

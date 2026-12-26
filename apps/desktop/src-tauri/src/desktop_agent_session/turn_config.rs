@@ -324,11 +324,15 @@ pub async fn build_desktop_agent_turn_config(
                 &db_config.model,
             )
         });
-    let goal_section = nexa_core::conversation::goal::build_conversation_goal_prompt_section(
-        db,
-        &conversation.id,
-        !execution_mode.is_plan(),
-    );
+    let goal_section = if request_kind == nexa_core::agent::AgentRequestKind::MainAgentStep {
+        nexa_core::conversation::goal::build_conversation_goal_prompt_section(
+            db,
+            &conversation.id,
+            !execution_mode.is_plan(),
+        )
+    } else {
+        String::new()
+    };
     // A durable goal can span turns, but it cannot silently erase a tool-round
     // cap the user explicitly saved for each turn.
     let configured_max_iterations = db_config

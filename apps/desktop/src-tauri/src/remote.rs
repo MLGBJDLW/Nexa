@@ -599,6 +599,7 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "chat-archive-search-v1".into(),
         "chat-delete-archived-v1".into(),
         "chat-steering-v1".into(),
+        "chat-goal-v1".into(),
         "chat-stop-run-v1".into(),
         "interaction-retry-v1".into(),
         "chat-continue-v1".into(),
@@ -622,6 +623,9 @@ impl RemoteHost for DesktopHost {
         let state = app.state::<AppState>();
         use RemoteCommand::*;
         if let StartTurn {
+            conversation_id, ..
+        }
+        | Goal {
             conversation_id, ..
         }
         | StopTurn {
@@ -838,9 +842,16 @@ impl RemoteHost for DesktopHost {
                     Ok(json!({"id":conversation.id,"title":conversation.title,"model":conversation.model,"provider":conversation.provider,"agentConfigId":conversation.agent_config_id,"modelSelection":conversation.model_selection}))
                 }).await.map(|result| result.value).map_err(|e| e.to_string())
             }
-            StartTurn { conversation_id, connection_id, message, idempotency_key, model_selection, attachments, execution_mode, power_mode, collaboration_mode, vision_turn_override } => {
+            Goal { conversation_id, action, goal_id } => {
+                commands::conversation_goal_cmd(app.state(), conversation_id, action, goal_id).await
+            }
+            StartTurn { conversation_id, connection_id, message, idempotency_key, model_selection, attachments, execution_mode, power_mode, collaboration_mode, vision_turn_override, goal } => {
+                let artifacts = goal.map(serde_json::from_value::<nexa_core::conversation::goal::GoalStart>)
+                    .transpose().map_err(|error| error.to_string())?
+                    .map(|intent| intent.artifact(&message));
                 let request = serde_json::from_value(json!({
                     "conversationId":conversation_id,"agentConfigId":connection_id,
+                    "userArtifacts":artifacts,
                     "message":message,"idempotencyKey":idempotency_key,"modelSelection":model_selection,
                     "attachments":attachments,"executionMode":execution_mode.unwrap_or_else(|| "normal".into()),
                     "powerMode":power_mode.unwrap_or_else(|| "standard".into()),

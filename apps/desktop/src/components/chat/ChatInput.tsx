@@ -38,11 +38,7 @@ import {
   type SlashCommandKind,
   type SlashCommandOption,
 } from "../../lib/slashCommands";
-import {
-  buildGoalContinuationLlmContext,
-  mergeGoalContextArtifact,
-  type ActiveGoalContext,
-} from "../../lib/goalContext";
+import type { ActiveGoalContext, GoalControl } from "../../lib/goalContext";
 import { buildWorkflowBatchPrompt } from "../../lib/workflowPrompts";
 import {
   collectPastedImageFiles,
@@ -133,6 +129,7 @@ interface ChatInputProps {
   planModeEnabled?: boolean;
   onPlanModeChange?: (enabled: boolean) => void;
   activeGoalContext?: ActiveGoalContext | null;
+  onGoalControl?: (action: GoalControl) => Promise<void>;
   contextIndicator?: ReactNode;
   placement?: 'center' | 'bottom';
 }
@@ -455,6 +452,7 @@ export function ChatInput({
   planModeEnabled,
   onPlanModeChange,
   activeGoalContext,
+  onGoalControl,
   contextIndicator,
   placement = 'bottom',
 }: ChatInputProps) {
@@ -1134,21 +1132,18 @@ export function ChatInput({
     const slashArtifact = slashResolution
       ? {
           ...slashResolution.artifact,
-          ...(slashResolution.message !== outgoingMessage
+          ...(slashResolution.artifact.kind === "goal" && slashResolution.artifact.status === "resume"
+            && activeGoalContext?.id && { goalId: activeGoalContext.id }),
+          // The goal is projected from current durable state. Saving the
+          // initial execution template in history could revive it after clear.
+          ...(slashResolution.artifact.kind !== "goal" && slashResolution.message !== outgoingMessage
             ? { [LLM_CONTEXT_CONTENT_ARTIFACT_KEY]: slashResolution.message }
             : {}),
         }
       : null;
-    const baseUserArtifacts = slashArtifact ?? planModeArtifact;
-    const activeGoal = !slashResolution && activeGoalContext?.status === "active"
-      ? activeGoalContext
-      : null;
-    const goalContextContent = activeGoal
-      ? buildGoalContinuationLlmContext(activeGoal, outgoingMessage)
-      : null;
-    const userArtifacts = activeGoal && goalContextContent
-      ? mergeGoalContextArtifact(baseUserArtifacts, activeGoal, goalContextContent)
-      : baseUserArtifacts;
+    // The runtime loads the durable goal at admission. Re-injecting it from
+    // paged chat history can revive a stale objective after pause or clear.
+    const userArtifacts = slashArtifact ?? planModeArtifact;
     return {
       skillIds: slashResolution?.skillIds,
       userArtifacts: (reviewDisclosure || skipPersonalMemory) && agentRuntime === 'api' ? {
@@ -1194,6 +1189,27 @@ export function ChatInput({
       setActiveSlashCommandId(null);
       persistDraft(parsed.message, null);
       requestAnimationFrame(() => { runComposerAction(slashResolution.command.name, parsed.argument, slashResolution.command.appCommandId); });
+      return;
+    }
+    if (slashResolution?.goalAction) {
+      if (attachments.length > 0) { toast.error(t("chat.attachmentWhileRunning")); return; }
+      if (slashResolution.goalAction === "usage" || !onGoalControl) {
+        toast.info(t("chat.slashCommand.goal.description"));
+        return;
+      }
+      sendInFlightRef.current = true;
+      try {
+        await onGoalControl(slashResolution.goalAction);
+        if (currentDraftKeyRef.current === draftKey) clearDraft();
+      } catch (error) {
+        toast.error(String(error));
+      } finally {
+        sendInFlightRef.current = false;
+      }
+      return;
+    }
+    if (isStreaming && slashResolution?.artifact.kind === "goal") {
+      toast.info(t("chat.goalPauseFirst"));
       return;
     }
     if (sendLocked) return;
@@ -1280,7 +1296,7 @@ export function ChatInput({
       sendInFlightRef.current = false;
       setSendPending(false);
     }
-  }, [draftKey, optionsForSend, activeSlashCommand, allSlashOptions, attachments, clearDraft, followupSuggestions, historyFork, inputLocked, isStreaming, nativeAgent, onCompact, onResume, onSend, persistDraft, resumeTask, runComposerAction, sendLocked, setPlanMode, slashOptions, t, value]);
+  }, [draftKey, optionsForSend, activeSlashCommand, allSlashOptions, attachments, clearDraft, followupSuggestions, historyFork, inputLocked, isStreaming, nativeAgent, onCompact, onGoalControl, onResume, onSend, persistDraft, resumeTask, runComposerAction, sendLocked, setPlanMode, slashOptions, t, value]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

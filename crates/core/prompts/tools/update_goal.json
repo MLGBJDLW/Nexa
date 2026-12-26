@@ -1,5 +1,5 @@
 {
-  "description": "Update the durable execution goal for the current conversation. Mark it complete only after the objective is actually achieved and verified. Mark it blocked only when progress genuinely requires user input or an external state change. Do not close a goal because a response, plan, tool budget, or iteration is ending.",
+  "description": "Update the durable execution goal for the current conversation. Call alone. Submit complete only after verifying every deliverable. Use blocked only when no independent work remains and external input is indispensable. Use active to save a progress note. Keep the user's objective unchanged.",
   "parameters": {
     "type": "object",
     "properties": {
@@ -8,12 +8,12 @@
         "enum": ["active", "blocked", "complete"],
         "description": "The truthful lifecycle state of the goal."
       },
-      "objective": {
+      "evidence": {
         "type": "string",
-        "description": "Optional refined objective; omit to preserve the existing objective."
+        "description": "Summarize verified outcomes and checks, the exact blocker, or concrete progress and next action."
       }
     },
-    "required": ["status"],
+    "required": ["status", "evidence"],
     "additionalProperties": false
   }
 }

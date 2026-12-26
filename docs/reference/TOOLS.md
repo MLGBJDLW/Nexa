@@ -8,6 +8,29 @@ file tools apply the configured file-access mode. Network, shell, desktop, conne
 tools declare separate trust and approval boundaries; they are not described as
 knowledge-base reads.
 
+## Conversation goals
+
+Use `/goal <objective>` to start work in a conversation. A new objective replaces
+the previous one. The desktop app and phones with goal support use the same
+conversation state. Pairing requires a host that advertises `chat-goal-v1`.
+
+| Command | Effect |
+| --- | --- |
+| `/goal` or `/goal status` | Show the objective, status, automatic continuation count and latest progress or evidence note. |
+| `/goal --turns 5 <objective>` | Allow five automatic continuations after the initial request. Omit this option to leave the count open. |
+| `/goal pause` | Pause goal work and keep its progress. Ordinary chat leaves a paused goal alone. |
+| `/goal resume` | Continue the same goal with its remaining allowance. An exhausted allowance renews on explicit resume. |
+| `/goal resume 3` | Start a new allowance of three automatic continuations. |
+| `/goal clear` | Remove the goal. Conversation history stays available. |
+
+An automatic continuation retains the current run's tool limits, approval
+decisions and cancellation controls. It never creates a duplicate user message.
+User corrections take priority. The agent can save progress or explain a
+specific blocker through `update_goal`. A completion request includes evidence
+and takes effect after project checks, the final evidence audit and answer
+persistence. Check the latest reply before resuming a goal paused for lack of
+progress. Plan Mode can analyze the objective without executing it.
+
 ## Schema authority and discovery
 
 The runtime registry and each tool's executable schema are authoritative for

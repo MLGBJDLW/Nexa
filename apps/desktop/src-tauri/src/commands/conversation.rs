@@ -441,6 +441,27 @@ pub async fn get_conversation_cmd(
 }
 
 #[tauri::command]
+pub async fn conversation_goal_cmd(
+    state: tauri::State<'_, AppState>,
+    conversation_id: String,
+    action: String,
+    goal_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let read_only = action == "status";
+    let task = move |db: &nexa_core::db::Database| {
+        db.control_conversation_goal(&conversation_id, &action, goal_id.as_deref())
+    };
+    let result = if read_only {
+        state.db_executor.read(task).await
+    } else {
+        state.db_executor.write(task).await
+    };
+    result
+        .map(|execution| serde_json::json!({ "goal": execution.value }))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn get_conversation_turns_cmd(
     state: tauri::State<'_, AppState>,
     conversation_id: String,

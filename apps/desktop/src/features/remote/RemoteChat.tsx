@@ -7,6 +7,7 @@ import { blobFromBase64, DraftAttachment, encodeDraftAttachments } from '../../l
 import { ProviderIcon } from '../../lib/providerIcons';
 import { findProviderPreset } from '../../lib/providerPresets';
 import { portableCommands } from '../../lib/portableChatCommands';
+import { goalSummary, type GoalSnapshot } from '../../lib/goalContext';
 import { resolveSlashCommandSelection } from '../../lib/slashCommands';
 import { PromptUpgrade } from '../../components/chat/PromptUpgrade';
 import { ClipboardList, Mic, Radio, RotateCcw, Slash } from 'lucide-react';
@@ -333,7 +334,10 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     mobile.onQuickActionHandled?.();
   }, [mobile?.quickAction, mobile?.onQuickActionHandled]);
   const slashQuery = mobile && /^\/[\w-]*$/.test(draft) ? draft.slice(1).toLowerCase() : null;
-  const matchingCommands = slashQuery === null ? [] : portableCommands.filter(command => command.name.startsWith(slashQuery));
+  const supportsGoals = !!client.paired.manifest.capabilities?.includes('chat-goal-v1');
+  const [goalNotice, setGoalNotice] = useState('');
+  const matchingCommands = slashQuery === null ? [] : portableCommands.filter(command =>
+    (command.name !== 'goal' || supportsGoals) && command.name.startsWith(slashQuery));
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [archivesOpen, setArchivesOpen] = useState(false);
@@ -535,6 +539,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const refreshRef = useRef<(mode?: 'poll' | { replaced: string; runId: string; anchor?: number }) => void>(() => {});
   const pendingSend = useRef<{
     message: string;
+    goal?: Record<string, unknown>;
     id: string;
     conversationId: string;
     connectionId: string;
@@ -680,7 +685,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     let terminal = false;
     refreshRef.current = () => {};
     setGeneration(undefined); setTimeline([]); setTimelineRunId(null); setRunUserId(null); setRunFinalId(null); setRunStatus('');
-    setProgress(''); bindRun(conversationId, null); setRetrySource(null); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
+    setProgress(''); setGoalNotice(''); bindRun(conversationId, null); setRetrySource(null); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
     setApprovals([]); setInteractions([]); setBeforeOrder(null);
     if (!conversationId) { setSyncingHistory(false); return; }
     if (!archivePreview) localStorage.setItem(`nexa.remote.chat.${client.paired.manifest.serverId}`, conversationId);
@@ -1143,7 +1148,9 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     if (running && (!canSteer || !message.trim() || attachments.length)) return;
     if (!running && !connectionId) return;
     const sourceDraft = message;
-    if (mobile && !running && !duplex) {
+    const goalCommand = mobile && !duplex && /^\/goal(?:\s|$)/i.test(message.trim())
+      ? portableCommands.find(item => item.name === 'goal') : null;
+    if (mobile && !running && !duplex && !goalCommand) {
       const match = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(message.trim());
       const command = match && portableCommands.find(item => item.name === match[1]);
       if (command && match) {
@@ -1156,6 +1163,36 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     setSending(true);
     setError("");
     try {
+      let goal: Record<string, unknown> | undefined;
+      if (goalCommand) {
+        if (!supportsGoals) throw new Error(t('chat.commandUnavailable'));
+        const resolved = resolveSlashCommandSelection(goalCommand, message.trim().slice(5));
+        const action = resolved.goalAction;
+        if (action === 'usage') { setGoalNotice(goalSummary(null, t)); return; }
+        if (action && attachments.length) throw new Error(t('chat.attachmentWhileRunning'));
+        if (!action && running) throw new Error(t('chat.goalPauseFirst'));
+        if (action || resolved.artifact.status === 'resume') {
+          const query = (action: string, goalId?: string) => client.rpc<{goal: GoalSnapshot | null}>(
+            'chat.goal', { conversationId, action, goalId },
+          );
+          const current = conversationId ? (await query('status')).goal : null;
+          if (scope.current !== generation) return;
+          if (action || !current) {
+            const update = action && action !== 'status' && current;
+            const next = update ? (await query(action, current.id)).goal : current;
+            if (scope.current !== generation) return;
+            if (update && activeRunId && current.status === 'active') await stopRun();
+            if (scope.current !== generation) return;
+            setGoalNotice(update && action === 'clear' ? t('chat.goalCleared') : goalSummary(next, t));
+            if (action) setDraft(value => value === sourceDraft ? '' : value);
+            return;
+          }
+          goal = { status: 'resume', goalId: current.id, continuationLimit: resolved.artifact.continuationLimit };
+        } else {
+          message = resolved.displayMessage!;
+          goal = { status: 'active', continuationLimit: resolved.artifact.continuationLimit };
+        }
+      }
       if (activeRunId) {
         if (runOwner.current !== activeRun) return;
         await steer(message, activeRunId, true);
@@ -1193,6 +1230,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       const request =
         previous &&
         previous.message === message &&
+        JSON.stringify(previous.goal) === JSON.stringify(goal) &&
         previous.conversationId === id &&
         previous.connectionId === connectionId &&
         previous.attachments === attachments && previous.settings === composerSettings &&
@@ -1200,6 +1238,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           ? previous
           : {
               message,
+              goal,
               id: crypto.randomUUID(),
               conversationId: id,
               connectionId,
@@ -1215,6 +1254,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         conversationId: id,
         connectionId,
         message: request.message,
+        goal: request.goal,
         idempotencyKey: request.id,
         modelSelection: request.modelSelection,
         attachments: encodedAttachments,
@@ -1686,6 +1726,9 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         </MobileDialog>
         <MobileDialog open={deleteArchivedIds !== null} title={t('chat.deleteAll')} onClose={() => { if (!managing) setDeleteArchivedIds(null); }}><p>{t('chat.archivedConversations')}</p><p className="mobile-section-hint">{t('chat.deleteAllConfirmDesc', { count: deleteArchivedIds?.length ?? 0 })}</p>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setDeleteArchivedIds(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing || !deleteArchivedIds?.length} onClick={() => void deleteArchived()}>{t('chat.deleteAll')}</button></div></MobileDialog>
         <MobileDialog open={modelOpen} title={t('remote.model')} onClose={() => setModelOpen(false)}><div className="mobile-model-controls">{providerControls}</div></MobileDialog>
+        <MobileDialog open={!!goalNotice} title={t('chat.goalStatusTitle')} onClose={() => setGoalNotice('')}>
+          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{goalNotice}</p>
+        </MobileDialog>
       </> : <>{searchableHistory}{providerControls}</>}
       {conversationId && hasFleet && <MobileFleet key={conversationId} open={fleetOpen} setOpen={setFleetOpen}
         controls={mobile && client.extendedModesAvailable !== false && <RemoteCollaborationOptions settings={composerSettings} disabled={sending || running} onSettings={setComposerSettings}/>}

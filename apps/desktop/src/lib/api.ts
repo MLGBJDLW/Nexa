@@ -1390,6 +1390,14 @@ export const listArchivedConversations = () =>
 export const getConversation = (id: string) =>
   invoke<[Conversation, ConversationMessage[]]>('get_conversation_cmd', { id });
 
+export const conversationGoal = (
+  conversationId: string,
+  action: import('./goalContext').GoalControl = 'status',
+  goalId?: string,
+) => invoke<{ goal: import('./goalContext').GoalSnapshot | null }>(
+  'conversation_goal_cmd', { conversationId, action, goalId },
+);
+
 export const getConversationTurns = (conversationId: string) =>
   invoke<ConversationTurn[]>('get_conversation_turns_cmd', { conversationId });
 

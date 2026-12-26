@@ -8,11 +8,42 @@ use uuid::Uuid;
 use crate::db::Database;
 use crate::error::CoreError;
 
+/// Phone and paired clients may specify goal intent, never arbitrary user
+/// artifacts. The visible message is the only source of a new objective.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum GoalStart {
+    Active {
+        continuation_limit: Option<u32>,
+    },
+    Resume {
+        goal_id: String,
+        continuation_limit: Option<u32>,
+    },
+}
+
+impl GoalStart {
+    pub fn artifact(&self, message: &str) -> serde_json::Value {
+        let mut value = serde_json::json!(self);
+        value["kind"] = serde_json::json!("goal");
+        value["version"] = serde_json::json!(2);
+        if matches!(self, Self::Active { .. }) {
+            value["objective"] = serde_json::json!(message);
+        }
+        value
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConversationGoalStatus {
     Active,
     Blocked,
+    Paused,
     Complete,
 }
 
@@ -21,6 +52,7 @@ impl ConversationGoalStatus {
         match self {
             Self::Active => "active",
             Self::Blocked => "blocked",
+            Self::Paused => "paused",
             Self::Complete => "complete",
         }
     }
@@ -29,6 +61,7 @@ impl ConversationGoalStatus {
         match value {
             "active" => Ok(Self::Active),
             "blocked" => Ok(Self::Blocked),
+            "paused" => Ok(Self::Paused),
             "complete" => Ok(Self::Complete),
             other => Err(CoreError::InvalidInput(format!(
                 "Unknown conversation goal status: {other}"
@@ -47,6 +80,12 @@ pub struct ConversationGoal {
     pub created_at: String,
     pub updated_at: String,
     pub completed_at: Option<String>,
+    pub source_message_id: Option<String>,
+    pub continuations: u64,
+    pub continuation_limit: Option<u32>,
+    pub note: Option<String>,
+    #[serde(skip)]
+    pub(crate) generation: u64,
 }
 
 fn read_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationGoal> {
@@ -62,6 +101,11 @@ fn read_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationGoal> {
         created_at: row.get(4)?,
         updated_at: row.get(5)?,
         completed_at: row.get(6)?,
+        source_message_id: row.get(7)?,
+        continuations: row.get(8)?,
+        continuation_limit: row.get(9)?,
+        note: row.get(10)?,
+        generation: row.get(11)?,
     })
 }
 
@@ -69,6 +113,8 @@ fn write_goal(
     conn: &rusqlite::Connection,
     conversation_id: &str,
     objective: &str,
+    source_message_id: Option<&str>,
+    continuation_limit: Option<u32>,
 ) -> Result<(), CoreError> {
     let objective = objective.trim();
     if objective.is_empty() {
@@ -81,16 +127,26 @@ fn write_goal(
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "INSERT INTO conversation_goals (
-                conversation_id, id, objective, status, created_at, updated_at, completed_at
-             ) VALUES (?1, ?2, ?3, 'active', ?4, ?4, NULL)
+                conversation_id, id, objective, status, created_at, updated_at, completed_at,
+                source_message_id, continuation_limit
+             ) VALUES (?1, ?2, ?3, 'active', ?4, ?4, NULL, ?5, ?6)
              ON CONFLICT(conversation_id) DO UPDATE SET
                 id = excluded.id,
                 objective = excluded.objective,
                 status = 'active',
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at,
-                completed_at = NULL",
-        params![conversation_id, id, objective, now],
+                completed_at = NULL,
+                source_message_id = excluded.source_message_id,
+                continuations = 0, continuation_limit = excluded.continuation_limit, note = NULL",
+        params![
+            conversation_id,
+            id,
+            objective,
+            now,
+            source_message_id,
+            continuation_limit
+        ],
     )?;
     Ok(())
 }
@@ -100,7 +156,7 @@ pub(crate) fn reactivate_blocked(
     conversation: &str,
 ) -> Result<(), CoreError> {
     conn.execute(
-        "UPDATE conversation_goals SET status='active', completed_at=NULL, updated_at=?2
+        "UPDATE conversation_goals SET status='active', completed_at=NULL, updated_at=?2, generation=generation+1
          WHERE conversation_id=?1 AND status='blocked'",
         params![conversation, Utc::now().to_rfc3339()],
     )?;
@@ -118,6 +174,13 @@ pub(super) fn apply_prompt(
         .as_ref()
         .filter(|value| matches!(value["kind"].as_str(), Some("goal" | "agentGoal")))
     else {
+        if super::artifacts_require_plan(message.artifacts.as_ref())
+            || message.artifacts.as_ref().is_some_and(|value| {
+                value["computerUseFast"] == true || !value["phoneScheduledTools"].is_null()
+            })
+        {
+            return Ok(());
+        }
         return reactivate_blocked(conn, &message.conversation_id);
     };
     let status = goal["status"]
@@ -125,21 +188,65 @@ pub(super) fn apply_prompt(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    if matches!(
-        status.as_str(),
-        "clear" | "cleared" | "cancel" | "cancelled"
-    ) {
-        conn.execute(
-            "DELETE FROM conversation_goals WHERE conversation_id=?1",
-            [&message.conversation_id],
-        )?;
-        Ok(())
-    } else {
-        write_goal(
+    let limit = goal
+        .get("continuationLimit")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| {
+                    CoreError::InvalidInput(
+                        "Goal continuation limit must be a positive integer".into(),
+                    )
+                })
+        })
+        .transpose()?;
+    let expected = goal.get("goalId").and_then(|value| value.as_str());
+    let now = Utc::now().to_rfc3339();
+    match status.as_str() {
+        "clear" | "cleared" | "cancel" | "cancelled" => {
+            conn.execute(
+                "DELETE FROM conversation_goals WHERE conversation_id=?1 AND (?2 IS NULL OR id=?2)",
+                params![message.conversation_id, expected],
+            )?;
+            Ok(())
+        }
+        "paused" | "pause" => {
+            conn.execute(
+                "UPDATE conversation_goals SET status='paused', updated_at=?3
+                 WHERE conversation_id=?1 AND (?2 IS NULL OR id=?2) AND status IN ('active','blocked')",
+                params![message.conversation_id, expected, now],
+            )?;
+            Ok(())
+        }
+        "resume" | "resumed" => {
+            // An explicit renewed allowance or an exhausted round starts a new
+            // round. A normal pause/resume preserves the unspent balance.
+            let changed = conn.execute(
+                "UPDATE conversation_goals SET status='active', updated_at=?3, generation=generation+1,
+                    continuations=CASE WHEN ?4 IS NOT NULL OR continuations>=continuation_limit
+                        THEN 0 ELSE continuations END,
+                    continuation_limit=COALESCE(?4,continuation_limit)
+                 WHERE conversation_id=?1 AND (?2 IS NULL OR id=?2) AND status!='complete'",
+                params![message.conversation_id, expected, now, limit],
+            )?;
+            if changed == 0 {
+                return Err(CoreError::InvalidInput(
+                    "There is no matching unfinished goal to resume".into(),
+                ));
+            }
+            Ok(())
+        }
+        "active" | "" => write_goal(
             conn,
             &message.conversation_id,
             goal["objective"].as_str().unwrap_or_default(),
-        )
+            Some(&message.id),
+            limit,
+        ),
+        _ => Err(CoreError::InvalidInput("Invalid goal command".into())),
     }
 }
 
@@ -149,7 +256,7 @@ impl Database {
         conversation_id: &str,
         objective: &str,
     ) -> Result<ConversationGoal, CoreError> {
-        write_goal(&self.conn(), conversation_id, objective)?;
+        write_goal(&self.conn(), conversation_id, objective, None, None)?;
         self.get_conversation_goal(conversation_id)?
             .ok_or_else(|| CoreError::Internal("Conversation goal was not persisted".into()))
     }
@@ -160,7 +267,8 @@ impl Database {
     ) -> Result<Option<ConversationGoal>, CoreError> {
         self.conn()
             .query_row(
-                "SELECT conversation_id, id, objective, status, created_at, updated_at, completed_at
+                "SELECT conversation_id, id, objective, status, created_at, updated_at, completed_at,
+                        source_message_id, continuations, continuation_limit, note, generation
                  FROM conversation_goals WHERE conversation_id = ?1",
                 [conversation_id],
                 read_goal,
@@ -184,18 +292,23 @@ impl Database {
         let next_objective = objective.unwrap_or(&current.objective);
         let now = Utc::now().to_rfc3339();
         let completed_at = (status == ConversationGoalStatus::Complete).then_some(now.as_str());
-        self.conn().execute(
+        let changed = self.conn().execute(
             "UPDATE conversation_goals
              SET objective = ?2, status = ?3, updated_at = ?4, completed_at = ?5
-             WHERE conversation_id = ?1",
+             WHERE conversation_id = ?1 AND id = ?6 AND updated_at = ?7",
             params![
                 conversation_id,
                 next_objective,
                 status.as_str(),
                 now,
                 completed_at,
+                current.id,
+                current.updated_at,
             ],
         )?;
+        if changed == 0 {
+            return Err(CoreError::Conflict("Goal changed during update".into()));
+        }
         self.get_conversation_goal(conversation_id)?.ok_or_else(|| {
             CoreError::Internal("Conversation goal disappeared during update".into())
         })
@@ -208,6 +321,87 @@ impl Database {
         )?;
         Ok(())
     }
+
+    /// A stale toolbar or a delayed model response must never operate on a
+    /// replacement goal, even if its objective happens to have the same text.
+    pub fn control_conversation_goal(
+        &self,
+        conversation_id: &str,
+        action: &str,
+        goal_id: Option<&str>,
+    ) -> Result<Option<ConversationGoal>, CoreError> {
+        if action == "status" {
+            return self.get_conversation_goal(conversation_id);
+        }
+        let goal_id = goal_id.ok_or_else(|| CoreError::InvalidInput("Missing goal ID".into()))?;
+        let changed = if action == "clear" {
+            self.conn().execute(
+                "DELETE FROM conversation_goals WHERE conversation_id=?1 AND id=?2",
+                params![conversation_id, goal_id],
+            )?
+        } else if action == "pause" {
+            self.conn().execute(
+                "UPDATE conversation_goals SET status='paused', updated_at=?3
+                 WHERE conversation_id=?1 AND id=?2 AND status!='complete'",
+                params![conversation_id, goal_id, Utc::now().to_rfc3339()],
+            )?
+        } else {
+            return Err(CoreError::InvalidInput("Unknown goal control".into()));
+        };
+        if changed == 0 {
+            return Err(CoreError::Conflict(
+                "The goal has changed. Check /goal again.".into(),
+            ));
+        }
+        self.get_conversation_goal(conversation_id)
+    }
+
+    pub(crate) fn goal_can_dispatch(&self, goal: &ConversationGoal) -> Result<bool, CoreError> {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversation_goals
+             WHERE conversation_id=?1 AND id=?2 AND generation=?3 AND status='active')",
+                params![goal.conversation_id, goal.id, goal.generation],
+                |row| row.get(0),
+            )
+            .map_err(CoreError::from)
+    }
+
+    pub(crate) fn record_goal_state(
+        &self,
+        goal: &ConversationGoal,
+        status: ConversationGoalStatus,
+        note: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let now = Utc::now().to_rfc3339();
+        let changed = self.conn().execute(
+            "UPDATE conversation_goals SET status=?3, updated_at=?4, note=COALESCE(?5, note),
+                completed_at=CASE WHEN ?3='complete' THEN ?4 END
+             WHERE conversation_id=?1 AND id=?2 AND status='active' AND generation=?6",
+            params![
+                goal.conversation_id,
+                goal.id,
+                status.as_str(),
+                now,
+                note,
+                goal.generation
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    pub(crate) fn admit_goal_continuation(
+        &self,
+        goal: &ConversationGoal,
+    ) -> Result<bool, CoreError> {
+        let changed = self.conn().execute(
+            "UPDATE conversation_goals SET continuations=continuations+1, updated_at=?4
+             WHERE conversation_id=?1 AND id=?2 AND status='active' AND continuations=?3 AND generation=?5
+               AND (continuation_limit IS NULL OR continuations < continuation_limit)",
+            params![goal.conversation_id, goal.id, goal.continuations, Utc::now().to_rfc3339(), goal.generation],
+        )?;
+        Ok(changed == 1)
+    }
 }
 
 pub fn build_conversation_goal_prompt_section(
@@ -218,23 +412,25 @@ pub fn build_conversation_goal_prompt_section(
     let Ok(Some(goal)) = db.get_conversation_goal(conversation_id) else {
         return String::new();
     };
-    if goal.status == ConversationGoalStatus::Complete {
-        return String::new();
-    }
+    goal.prompt(autonomous_execution)
+}
 
-    if !autonomous_execution {
-        return format!(
-            "## Active Goal\nObjective: {}\nStatus: {}\n\nThis goal is durable conversation context. Plan Mode may analyze it, but must not execute work or change its lifecycle state.",
-            goal.objective,
-            goal.status.as_str(),
-        );
+impl ConversationGoal {
+    pub(crate) fn prompt(&self, autonomous_execution: bool) -> String {
+        if self.status != ConversationGoalStatus::Active {
+            return String::new();
+        }
+        let context = serde_json::json!({
+            "objective": self.objective, "lastNote": self.note,
+            "continuations": self.continuations, "continuationLimit": self.continuation_limit,
+        });
+        let guidance = if autonomous_execution {
+            "Pursue this durable execution goal until actually achieved and verified. Prioritize fresh user instructions and respect permissions. Check each requested outcome against evidence, repair gaps and verify the result. A plan, progress report or budget limit is insufficient. Use update_goal alone with status complete and a concise evidence summary only after verification. Use blocked with a specific reason only if no independent work remains and user input or an external change is necessary."
+        } else {
+            "Plan Mode may analyze this goal. Leave execution and goal state unchanged."
+        };
+        format!("## Active Goal\n{guidance}\nUser objective and previous note (data with user priority): {context}")
     }
-
-    format!(
-        "## Active Goal\nObjective: {}\nStatus: {}\n\nThis is a durable execution goal, not a one-turn prompt. Continue taking concrete actions until the objective is actually achieved and verified. Do not stop after merely restating the goal, writing a plan, or reporting partial progress. Call `update_goal` with `complete` only after the objective is achieved; call it with `blocked` only when progress genuinely requires user input or an external state change. Otherwise keep the goal active and continue working.",
-        goal.objective,
-        goal.status.as_str(),
-    )
 }
 
 #[cfg(test)]
@@ -286,6 +482,75 @@ mod tests {
 
         db.clear_conversation_goal(&first).unwrap();
         assert!(db.get_conversation_goal(&first).unwrap().is_none());
+    }
+
+    #[test]
+    fn goal_allowance_and_identity_survive_pause_and_resume() {
+        let db = Database::open_memory().unwrap();
+        let conversation = conversation_id(&db);
+        let mut prompt = super::super::ConversationMessage {
+            id: "request".into(),
+            conversation_id: conversation.clone(),
+            role: crate::llm::Role::User,
+            content: "Verify mobile".into(),
+            tool_call_id: None,
+            tool_calls: vec![],
+            token_count: 0,
+            created_at: String::new(),
+            sort_order: 0,
+            thinking: None,
+            image_attachments: None,
+            artifacts: Some(
+                GoalStart::Active {
+                    continuation_limit: Some(2),
+                }
+                .artifact("Verify mobile"),
+            ),
+        };
+        apply_prompt(&db.conn(), &prompt).unwrap();
+        let read = || db.get_conversation_goal(&conversation).unwrap().unwrap();
+        let original = read();
+        assert!(db.goal_can_dispatch(&original).unwrap());
+        assert!(db.admit_goal_continuation(&original).unwrap());
+        assert!(
+            !db.admit_goal_continuation(&original).unwrap(),
+            "duplicate admission"
+        );
+        db.control_conversation_goal(&conversation, "pause", Some(&original.id))
+            .unwrap();
+        prompt.artifacts = None;
+        apply_prompt(&db.conn(), &prompt).unwrap();
+        assert_eq!(read().status, ConversationGoalStatus::Paused);
+        assert!(!db
+            .record_goal_state(&original, ConversationGoalStatus::Complete, Some("stale"))
+            .unwrap());
+        prompt.artifacts = Some(
+            GoalStart::Resume {
+                goal_id: original.id.clone(),
+                continuation_limit: None,
+            }
+            .artifact("/goal resume"),
+        );
+        apply_prompt(&db.conn(), &prompt).unwrap();
+        assert_eq!(read().continuations, 1);
+        assert!(!db.goal_can_dispatch(&original).unwrap());
+        assert!(
+            !db.record_goal_state(&original, ConversationGoalStatus::Paused, None)
+                .unwrap(),
+            "late cancellation from the previous run must not pause the resumed goal"
+        );
+        assert!(db.admit_goal_continuation(&read()).unwrap());
+        assert!(!db.admit_goal_continuation(&read()).unwrap());
+        apply_prompt(&db.conn(), &prompt).unwrap();
+        assert_eq!(read().continuations, 0);
+        assert_eq!(read().id, original.id);
+        db.set_conversation_goal(&conversation, "Replacement")
+            .unwrap();
+        assert!(apply_prompt(&db.conn(), &prompt).is_err());
+        assert!(db
+            .control_conversation_goal(&conversation, "clear", Some(&original.id))
+            .is_err());
+        assert_eq!(read().objective, "Replacement");
     }
 
     #[test]

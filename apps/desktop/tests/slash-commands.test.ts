@@ -7,9 +7,8 @@ import {
   resolveComposerCommandInput,
 } from '../src/lib/slashCommands';
 import {
-  buildGoalContinuationLlmContext,
+  activeGoalFromSnapshot,
   getActiveGoalContext,
-  mergeGoalContextArtifact,
 } from '../src/lib/goalContext';
 import type { ConversationMessage } from '../src/types/conversation';
 import type { Skill } from '../src/types/extensions';
@@ -247,23 +246,26 @@ test('keeps the latest goal active across assistant replies until replaced or co
   assertEqual(completed, null, 'terminal goal artifact clears active context');
 });
 
-test('builds hidden continuation context for normal messages under an active goal', () => {
-  const goal = {
+test('goal controls stay local and resume preserves the original goal across paged history', () => {
+  const options = buildSlashCommandOptions([], []);
+  const resolve = (text: string) => resolveSlashCommandMessage(text, options);
+  assertEqual(resolve('/goal')?.goalAction, 'status', 'empty command must never create an objective');
+  assertEqual(resolve('/goal pause')?.goalAction, 'pause', 'pause stays local');
+  assertEqual(resolve('/goal clear')?.goalAction, 'clear', 'clear stays local');
+  assertEqual(resolve('/goal resume 0')?.goalAction, 'usage', 'zero allowance is invalid');
+  assertEqual(resolve('/goal resume 7')?.artifact.continuationLimit, 7, 'resume can renew an allowance');
+  assertEqual(resolve('/goal --turns 2 修复同步')?.artifact.objective, '修复同步', 'preserve goal text');
+  assertEqual(resolve('/goal edit revised objective')?.artifact.objective, 'revised objective', 'edited objective');
+  assertEqual(resolve('please explain /goal pause'), null, 'prose must not change an objective');
+  const goal = activeGoalFromSnapshot({
+    id: 'g1', conversationId: 'thread', note: null, continuations: 2, continuationLimit: 7,
     objective: 'ship offline sync',
-    status: 'active' as const,
-    sourceMessageId: 'g1',
+    status: 'paused',
+    sourceMessageId: 'initial',
     createdAt: '2026-06-26T00:00:00.000Z',
-  };
-
-  const llmContext = buildGoalContinuationLlmContext(goal, 'continue with tests');
-  assert(llmContext.includes('Active conversation goal:'), 'context labels the active goal');
-  assert(llmContext.includes('ship offline sync'), 'context includes the active goal objective');
-  assert(llmContext.includes('continue with tests'), 'context includes the new user message');
-
-  const artifact = mergeGoalContextArtifact({ kind: 'executionMode', mode: 'plan' }, goal, llmContext);
-  assert(!Array.isArray(artifact), 'merged artifact stays object-shaped');
-  assertEqual(artifact.kind, 'executionMode', 'existing artifact kind is preserved');
-  assertEqual(artifact.llmContextContent, llmContext, 'hidden context is attached at the top level');
+  });
+  assertEqual(goal?.status, 'paused', 'a paused goal stays paused');
+  assertEqual(goal?.sourceMessageId, 'initial', 'status belongs to the correct turn');
 });
 
 test('does not expose question cards as a user slash command', () => {

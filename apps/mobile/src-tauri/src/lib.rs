@@ -508,6 +508,17 @@ async fn mobile_local(
                     .then_some(live::OWNER),
             )
         }
+        "goal" => {
+            let id = string("conversationId")?;
+            let action = string("action")?;
+            let goal_id = input["goalId"].as_str().map(str::to_owned);
+            state
+                .db_executor
+                .write(move |db| db.control_conversation_goal(&id, &action, goal_id.as_deref()))
+                .await
+                .map(|result| json!({ "goal": result.value }))
+                .map_err(|error| error.to_string())
+        }
         "start" => {
             state
                 .start(

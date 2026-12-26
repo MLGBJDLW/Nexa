@@ -866,7 +866,10 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
 
 fn main() {
     #[cfg(windows)]
-    if std::env::args_os().nth(1).is_some_and(|arg|arg==desktop_control_status::cursor::ARG) {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == desktop_control_status::cursor::ARG)
+    {
         desktop_control_status::cursor::worker();
         return;
     }
@@ -1104,6 +1107,7 @@ fn main() {
             async commands::list_conversations_cmd(state),
             async commands::list_archived_conversations_cmd(state),
             async commands::get_conversation_cmd(state, id),
+            async commands::conversation_goal_cmd(state, conversation_id, action, goal_id),
             async commands::get_conversation_turns_cmd(state, conversation_id),
             async commands::get_conversation_timeline_page_cmd(state, conversation_id, before, after, anchor_message_id, limit),
             async commands::get_conversation_timeline_details_cmd(state, conversation_id, anchor_message_id),
