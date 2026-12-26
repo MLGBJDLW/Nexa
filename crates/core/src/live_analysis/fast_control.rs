@@ -720,11 +720,16 @@ impl Floor {
                 if self.superseded || (manual && self.input_id.as_deref() != Some(id)) {
                     return None;
                 }
-                self.transcript_complete |= *complete;
+                // Gemini appends an empty user entry when the previous
+                // server turn closes. A new local speech edge can precede
+                // that packet. It must not seal an unheard replacement or
+                // cause its first proposal to skip the transcript wait.
+                let final_words = *complete && (manual || heard || !text.trim().is_empty());
+                self.transcript_complete |= final_words;
                 // Don't requeue a pending edit on each delta. That used to
                 // restart the timeout and could keep an old edit alive.
                 if self.pending.as_ref().is_some_and(|(_, call)| {
-                    *complete || (!text.trim().is_empty() && !(manual && needs_final_words(call)))
+                    final_words || (!text.trim().is_empty() && !(manual && needs_final_words(call)))
                 }) {
                     if let Some((_, call)) = self.pending.take() {
                         events.push_back(call);

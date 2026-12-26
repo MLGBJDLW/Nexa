@@ -246,6 +246,15 @@ async fn check_control_turn(panel: bool) {
 #[test]
 fn fast_panel_uses_visual_control_and_does_not_expose_a_second_execution_route() {
     let registry = crate::tools::default_tool_registry();
+    #[cfg(not(any(
+        feature = "headless-browser",
+        all(windows, feature = "desktop-control")
+    )))]
+    let registry = {
+        let mut registry = registry;
+        registry.register(Box::new(Page::default()));
+        registry
+    };
     let executor = AgentExecutor::new(
         Box::new(TextModel(AtomicUsize::new(0))),
         registry,
@@ -259,7 +268,16 @@ fn fast_panel_uses_visual_control_and_does_not_expose_a_second_execution_route()
     );
     assert!(!executor.tools.contains("desktop_automation"));
     assert!(!executor.tools.contains("run_shell"));
-    assert!(executor.tools.contains("computer_control") || executor.tools.contains("nexa_desktop"));
+    #[cfg(all(windows, feature = "desktop-control"))]
+    assert!(executor.tools.contains("nexa_desktop"));
+    #[cfg(not(all(windows, feature = "desktop-control")))]
+    {
+        assert!(executor.tools.contains("browser_session"));
+        assert!(!executor.tools.contains("computer_control"));
+    }
+    let definitions = executor.tools.definitions();
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0].name, "computer_use");
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]

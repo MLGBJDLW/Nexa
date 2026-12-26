@@ -2362,13 +2362,17 @@ async fn fast_gemini_accepts_natural_chinese_after_an_aside_without_a_wake_word(
             }
             while rx.next().await.unwrap()["realtimeInput"].get("activityEnd").is_none() {}
             if n==1 {
+                // End the aside only after the next local activity has
+                // started. Its empty final marker belongs to the old turn.
+                tx.send(packet(json!({"serverContent":{"turnComplete":true}}))).await.unwrap();
                 tx.send(packet(json!({"toolCall":{"functionCalls":[{"name":"computer_use","id":"go","args":{"action":"click","frame":321,"x":300,"y":401}}]}}))).await.unwrap();
             }
             tx.send(packet(json!({"serverContent":{"inputTranscription":{"text":words}}}))).await.unwrap();
-            tx.send(packet(json!({"serverContent":{"turnComplete":true}}))).await.unwrap();
             if n==0 {
                 until(|| manager.snapshot("fast",id).unwrap().entries.iter().any(|e| e.text.contains("小王"))).await;
                 assert!(host.0.lock().unwrap().is_empty());
+            } else {
+                tx.send(packet(json!({"serverContent":{"turnComplete":true}}))).await.unwrap();
             }
         }
         until(|| !host.0.lock().unwrap().is_empty()).await;

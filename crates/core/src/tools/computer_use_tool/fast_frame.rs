@@ -156,7 +156,7 @@ pub(super) fn adapt(args: &mut Value, height: u32) -> Result<(), String> {
 
 // The number is a lookup key on the model's image only. Reserve a strip so
 // the label never obscures a control. No desktop overlay or extra OCR pass.
-#[cfg(test)]
+#[cfg(all(test, windows, feature = "desktop-control"))]
 pub(super) fn encode(pixels: image::RgbaImage, number: u64) -> Result<(String, u32), String> {
     let view = image::DynamicImage::ImageRgba8(pixels)
         .thumbnail(1280, 1242)
