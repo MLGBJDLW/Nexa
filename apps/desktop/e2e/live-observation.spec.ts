@@ -633,7 +633,7 @@ test('sends the selected native monitor JPEG unchanged and previews the same cap
   await chooseQwen(page);
   await selectControl(page.getByLabel('Visual input'), 'monitor:test-monitor');
   await expect(page.getByLabel('Observation interval (seconds)',{exact:true})).toHaveValue('1');
-  await expect(page.getByText(/Fast can use tokens/)).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText:'Nexa Mode can use tokens and plan quota'})).toBeVisible();
   await page.getByRole('button', { name: 'Start Live', exact: true }).click();
   await expect.poll(async () => (await state(page)).frames).toBeGreaterThan(0);
   await expect.poll(() => page.evaluate(() => (window as any).__monitorReads)).toBeGreaterThanOrEqual(4);
@@ -664,7 +664,7 @@ test('Fast visual calls require an explicit source start and yield to double Esc
   const picker = page.getByRole('dialog',{name:'Take screenshot'});
   await page.getByTestId('screen-capture-toggle').click();
   await selectControl(picker.getByLabel('Visual input'), 'monitor:test-monitor');
-  await expect(picker).toContainText('Fast can use tokens');
+  await expect(picker.getByRole('status')).toContainText('Nexa Mode can use tokens and plan quota');
   await page.keyboard.press('Escape');
   await expect(picker).toBeHidden();
   await page.getByTestId('composer-voice-action').click();

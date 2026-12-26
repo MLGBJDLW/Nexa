@@ -312,7 +312,9 @@ impl VoiceDirect {
                 content: prompt.clone(),
                 tool_call_id: None,
                 tool_calls: vec![],
-                artifacts: Some(serde_json::json!({"kind":"liveToolRequest","nexaMode":parent.conversation.starts_with("fast-control-")})),
+                artifacts: Some(
+                    serde_json::json!({"kind":"liveToolRequest","nexaMode":parent.conversation.starts_with("fast-control-")}),
+                ),
                 token_count: 0,
                 created_at: String::new(),
                 sort_order: 0,
@@ -342,7 +344,10 @@ impl VoiceDirect {
                 .value
                 .ok_or("This voice request already has a tool record")?;
             let record = ledger.record.clone();
-            self.dialogue_after.store(record.user_message_sort_order, std::sync::atomic::Ordering::Release);
+            self.dialogue_after.store(
+                record.user_message_sort_order,
+                std::sync::atomic::Ordering::Release,
+            );
             let outbox = state
                 .run_event_outboxes
                 .open(&parent.conversation, &record.run_id)
@@ -439,15 +444,22 @@ impl VoiceDirect {
         // If the provider cancels the pending call, let the dispatcher release its
         // approval responder and journal any action that crossed the commit boundary.
         let result = tokio::spawn(async move {
-            turn.ledger.delivered.store(false, std::sync::atomic::Ordering::Release);
+            turn.ledger
+                .delivered
+                .store(false, std::sync::atomic::Ordering::Release);
             let output = turn
                 .host
                 .execute(call)
                 .await
                 .map_err(|_| "The host tool could not complete".to_string())?;
             let receipt = live_tool_text_result(turn.ledger.db.clone(), output.result).await;
-            if receipt.as_ref().is_ok_and(|text| text != nexa_core::live_analysis::control_session::NOT_FOUND) {
-                turn.ledger.delivered.store(true, std::sync::atomic::Ordering::Release);
+            if receipt
+                .as_ref()
+                .is_ok_and(|text| text != nexa_core::live_analysis::control_session::NOT_FOUND)
+            {
+                turn.ledger
+                    .delivered
+                    .store(true, std::sync::atomic::Ordering::Release);
             }
             receipt
         })

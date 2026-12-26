@@ -63,21 +63,68 @@ impl BrowserState {
         tab: &str,
         owner: &str,
         previous: Option<&str>,
+        previous_call: Option<&str>,
     ) -> Result<BrowserObservationPayload, String> {
-        let Some(previous) = previous else {
-            return self.observe(session, tab, owner).await;
-        };
         // A normal acquire clears every observation. Refreshing an existing
         // owner must neither invalidate the original id nor re-acquire it
         // after takeover. The normal before/after capture checks still run.
-        let options = BrowserObservationOptions::default();
+        let begin = async {
+            if previous.is_none() {
+                let expected = previous_call.map_or(BrowserControlOwner::None, |call| {
+                    BrowserControlOwner::Agent {
+                        call_id: call.to_owned(),
+                    }
+                });
+                self.acquire_observer(session, owner, Some(expected))?;
+            }
+            self.wait_until_workspace_visible(session, tab).await
+        };
         observe_across_navigation(
-            self.wait_until_workspace_visible(session, tab),
-            || self.observe_once(session, tab, owner, &options, Some(previous)),
+            begin,
+            || self.stable_fast_observation(session, tab, owner, previous),
             || self.agent_lease_generation(session, tab, owner),
             BROWSER_FINAL_OBSERVATION_TIMEOUT,
         )
         .await
+    }
+
+    async fn stable_fast_observation(
+        &self,
+        session: &str,
+        tab: &str,
+        owner: &str,
+        previous: Option<&str>,
+    ) -> Result<BrowserObservationPayload, String> {
+        // Retry only capture instability, never an action or lost ownership.
+        // All attempts share the navigation deadline and the original lease.
+        let options = BrowserObservationOptions::default();
+        let mut prior = previous.map(str::to_owned);
+        let generation = self.agent_lease_generation(session, tab, owner)?;
+        for delay in [0, 60, 160] {
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                self.revalidate_agent_lease(session, tab, owner, generation)?;
+            }
+            let view = match self
+                .observe_once(session, tab, owner, &options, prior.as_deref())
+                .await
+            {
+                Err(e) if e == UNSTABLE_CAPTURE => continue,
+                other => other?,
+            };
+            if view.viewport["privateInputVisible"] != false {
+                return Err(
+                    "Tab sharing stopped for a private input. Complete it manually.".into(),
+                );
+            }
+            if view.viewport["elementRefInputAvailable"] == true
+                && view.viewport["coordinateInputAvailable"] == true
+            {
+                return Ok(view);
+            }
+            prior = Some(view.observation_id);
+        }
+        Err("Tab controls did not settle. No input was sent.".into())
     }
 
     pub(crate) async fn bind_fast_point(
@@ -228,8 +275,8 @@ mod tests {
     }
 
     #[test]
-    fn fast_browser_maps_numbered_points_to_css_once_across_32_capture_geometries() {
-        for width in [640u32, 960, 1280, 1920] {
+    fn fast_browser_maps_numbered_points_to_css_once_across_capture_geometries() {
+        for width in [640u32, 960, 1280, 1920, 2560] {
             for ratio in [9, 10] {
                 let height = width * ratio / 16;
                 for dpr in [1., 1.25, 1.5, 2.] {

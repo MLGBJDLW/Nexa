@@ -4,7 +4,30 @@ use super::*;
 use crate::browser::BrowserState;
 use nexa_core::{browser_runtime::BrowserControlOwner, tools::computer_use_tool::fast_frame};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
+
+// Local, bounded projection of already observed controls. Do not keep or
+// return accessible names, field values, URLs, page text or raw selectors.
+type Controls = HashMap<blake3::Hash, (bool, Option<bool>)>;
+
+fn control_changes(before: &Controls, after: &Controls, target: blake3::Hash) -> Value {
+    let mut added = 0;
+    let mut changed = 0;
+    for (id, state) in after {
+        match before.get(id) {
+            None => added += 1,
+            Some(old) if old != state => changed += 1,
+            _ => {}
+        }
+    }
+    let target_changed = before
+        .get(&target)
+        .zip(after.get(&target))
+        .map(|(a, b)| a != b);
+    json!({"added":added,"removed":before.len() + added - after.len(),"stateChanged":changed,
+        "targetStateChanged":target_changed})
+}
 
 struct TabFrame {
     number: u64,
@@ -12,6 +35,19 @@ struct TabFrame {
     map: fast_frame::BrowserFrameMap,
     at: Instant,
     data: String,
+    pixels: String,
+    capture_ms: u64,
+    page: blake3::Hash,
+    controls: Arc<Controls>,
+}
+
+struct Dispatch {
+    call: String,
+    frame: u64,
+    pixels: String,
+    page: blake3::Hash,
+    target: blake3::Hash,
+    controls: Arc<Controls>,
 }
 
 pub(super) struct Tab {
@@ -20,7 +56,7 @@ pub(super) struct Tab {
     conversation: String,
     tab: String,
     owner: String,
-    last: Mutex<Option<String>>,
+    last: Mutex<Option<Dispatch>>,
     frame: Mutex<Option<Arc<TabFrame>>>,
     next_number: AtomicU64,
     pub gate: tokio::sync::Mutex<()>,
@@ -79,7 +115,12 @@ impl Tab {
             }
             BrowserControlOwner::Agent { call_id }
                 if call_id == self.owner
-                    || self.last.lock().unwrap().as_ref() == Some(&call_id) =>
+                    || self
+                        .last
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|last| last.call == call_id) =>
             {
                 Ok(())
             }
@@ -87,10 +128,18 @@ impl Tab {
         }
     }
 
-    pub async fn sample(&self) -> Result<(String, bool), String> {
+    // The watcher and the post-action readback share the gate, observation
+    // cache and frame clock. Only an actual capture may advance that clock.
+    pub async fn sample(&self, readback: bool) -> Result<control_session::View, String> {
         self.check_focus()?;
         let started = Instant::now();
         let prior = self.frame.lock().unwrap().clone();
+        let previous_call = self
+            .last
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|last| last.call.clone());
         let view = self
             .state
             .observe_fast(
@@ -98,18 +147,29 @@ impl Tab {
                 &self.tab,
                 &self.owner,
                 prior.as_ref().map(|f| f.id.as_str()),
+                previous_call.as_deref(),
             )
             .await?;
         self.check_focus()?;
         if let Some(prior) = prior.filter(|f| f.id == view.observation_id) {
-            return Ok((prior.data.clone(), false));
+            return Ok(self.view(&prior, readback, false));
         }
-        if view.viewport["elementRefInputAvailable"] != true
-            || view.viewport["coordinateInputAvailable"] != true
-        {
-            return Err("Tab controls are not stable.".into());
-        }
+        let observed = Instant::now();
+        let page = blake3::hash(view.url.as_bytes());
+        let controls = view
+            .elements
+            .iter()
+            .filter(|el| el.visible)
+            .take(300)
+            .map(|el| {
+                (
+                    blake3::hash(el.element_ref.as_bytes()),
+                    (el.enabled, el.checked.as_ref().and_then(Value::as_bool)),
+                )
+            })
+            .collect::<Controls>();
         let shot = view.screenshot.ok_or("No tab image")?;
+        let pixels = shot.content_hash.clone();
         let number = self.next_number.fetch_add(1, Ordering::Relaxed);
         let (data, map) = tokio::task::spawn_blocking(move || {
             let encoded = fast_frame::mapped_browser_view(&shot.image_bytes, number)?;
@@ -121,19 +181,63 @@ impl Tab {
         .await
         .map_err(|_| ENDED)??;
         self.check_focus()?;
-        *self.frame.lock().unwrap() = Some(Arc::new(TabFrame {
+        let frame = Arc::new(TabFrame {
             number,
             id: view.observation_id,
             map,
-            at: started,
-            data: data.clone(),
-        }));
-        Ok((data, true))
+            at: observed,
+            data,
+            pixels,
+            page,
+            capture_ms: started.elapsed().as_millis() as u64,
+            controls: Arc::new(controls),
+        });
+        *self.frame.lock().unwrap() = Some(frame.clone());
+        Ok(self.view(&frame, readback, true))
+    }
+
+    fn view(&self, frame: &TabFrame, readback: bool, renewed: bool) -> control_session::View {
+        // New labels and renewed leases must never count as visual progress.
+        // Compare against the dispatched pixels even if the watcher sampled first.
+        let changed = if readback {
+            self.last
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|last| frame.number > last.frame && frame.pixels != last.pixels)
+        } else {
+            renewed
+        };
+        control_session::View {
+            number: frame.number,
+            jpeg: frame.data.clone(),
+            changed,
+        }
+    }
+
+    pub fn metadata(&self, number: u64) -> Option<Value> {
+        let frame = self
+            .frame
+            .lock()
+            .ok()?
+            .clone()
+            .filter(|f| f.number == number)?;
+        let last = self.last.lock().ok()?;
+        let before = last.as_ref().filter(|b| b.frame < number);
+        let changes = before
+            .filter(|b| b.page == frame.page)
+            .map(|b| control_changes(&b.controls, &frame.controls, b.target));
+        Some(
+            json!({"surface":"browser","frame":number,"captureMs":frame.capture_ms,
+            "ageMs":frame.at.elapsed().as_millis() as u64, "controlChanges":changes,
+            "baselineFrame":before.map(|b|b.frame),"pageChanged":before.map(|b|b.page!=frame.page),
+            "image":frame.map.image_metadata()}),
+        )
     }
 
     pub async fn action(&self, call: &str, args: Value) -> Result<Value, String> {
         use crate::browser::state::FastPointError;
-        self.check_focus().map_err(|_| "browser_owner_changed")?;
+        self.check_focus().map_err(|_| control_session::TAB_LOST)?;
         if !matches!(args["action"].as_str(), Some("click" | "highlight"))
             && !(cfg!(windows) && args["action"] == "move")
         {
@@ -144,8 +248,10 @@ impl Tab {
             .lock()
             .unwrap()
             .clone()
-            .filter(|f| args["frame"] == f.number && f.at.elapsed() < Duration::from_secs(5))
-            .ok_or(control_session::STALE_VIEW)?;
+            .filter(|f| {
+                args["frame"] == f.number && f.at.elapsed() < crate::browser::state::FAST_INPUT_TTL
+            })
+            .ok_or(control_session::TAB_STALE)?;
         let (action, target) = self
             .state
             .bind_fast_point(
@@ -159,18 +265,43 @@ impl Tab {
             )
             .await
             .map_err(|e| match e {
-                FastPointError::Stale => control_session::STALE_VIEW,
-                FastPointError::InvalidPoint => "browser_invalid_point",
-                FastPointError::Unavailable => "browser_target_unavailable",
-                FastPointError::OwnerChanged => "browser_owner_changed",
+                FastPointError::Stale => control_session::TAB_STALE,
+                FastPointError::InvalidPoint => control_session::TAB_INVALID,
+                FastPointError::Unavailable => control_session::TAB_UNAVAILABLE,
+                FastPointError::OwnerChanged => control_session::TAB_LOST,
             })?;
-        self.check_focus().map_err(|_| "browser_owner_changed")?;
+        self.check_focus().map_err(|_| control_session::TAB_LOST)?;
         let result = json!({"action":action,"target":{"kind":"browser","session_id":self.session,"tab_id":self.tab},
             "observation_id":f.id,"target_ref":target});
         *self.frame.lock().unwrap() = None;
-        *self.last.lock().unwrap() = Some(call.to_owned());
+        *self.last.lock().unwrap() = Some(Dispatch {
+            call: call.to_owned(),
+            frame: f.number,
+            pixels: f.pixels.clone(),
+            page: f.page,
+            controls: f.controls.clone(),
+            target: blake3::hash(target.as_bytes()),
+        });
         Ok(result)
     }
+}
+
+#[test]
+fn fast_control_delta_drops_control_identity_and_distinguishes_removal_from_change() {
+    let id = |name: &str| blake3::hash(name.as_bytes());
+    let before = Controls::from([
+        (id("first"), (true, Some(false))),
+        (id("other"), (true, None)),
+    ]);
+    let after = Controls::from([
+        (id("first"), (true, Some(true))),
+        (id("new"), (false, None)),
+    ]);
+    assert_eq!(
+        control_changes(&before, &after, id("first")),
+        json!({"added":1,"removed":1,"stateChanged":1,"targetStateChanged":true})
+    );
+    assert!(control_changes(&before, &after, id("other"))["targetStateChanged"].is_null());
 }
 
 impl Drop for Tab {
@@ -178,7 +309,11 @@ impl Drop for Tab {
         let _ = self.state.release_fast_control(
             &self.session,
             &self.owner,
-            self.last.lock().unwrap().clone(),
+            self.last
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|last| last.call.clone()),
         );
     }
 }

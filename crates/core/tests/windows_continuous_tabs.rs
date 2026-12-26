@@ -263,7 +263,10 @@ async fn disposable_chrome_verifies_real_tab_close_restore_and_navigation() {
             assert_eq!(owner(front), self.child.id());
             let title = title(front);
             let page = title.strip_suffix(" - Google Chrome").unwrap_or(&title);
-            if matches!(page, "New Tab" | "新标签页" | "新建标签页" | "新分頁" | "新しいタブ") {
+            if matches!(
+                page,
+                "New Tab" | "新标签页" | "新建标签页" | "新分頁" | "新しいタブ"
+            ) {
                 return Some('N');
             }
             title.strip_prefix(&self.token)?.chars().next()
@@ -428,7 +431,9 @@ async fn disposable_chrome_verifies_real_tab_close_restore_and_navigation() {
                         tokio::task::spawn_blocking(move || {
                             sampler.sample().unwrap();
                             sampler.publish_latest();
-                        }).await.unwrap();
+                        })
+                        .await
+                        .unwrap();
                     }
                 };
                 tokio::select! {

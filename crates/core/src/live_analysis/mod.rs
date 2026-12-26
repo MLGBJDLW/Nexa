@@ -5,8 +5,8 @@ mod checkpoint;
 mod delegation;
 pub use checkpoint::forward_persisted_live_events;
 pub(crate) use delegation::MAX_RESULT_CHARS as LIVE_RESULT_CHARS;
-pub mod fast_control;
 pub mod control_session;
+pub mod fast_control;
 mod fast_speech;
 mod gemini_duplex;
 mod gpt_live;
@@ -640,11 +640,16 @@ impl LiveSessionManager {
         // 250 control-bar packets = 10 seconds (480 KB at 24 kHz mono).
         let (input, input_rx) = mpsc::channel(if options.input_only {
             250
-        } else if translation { 64 } else { 8 });
+        } else if translation {
+            64
+        } else {
+            8
+        });
         let (frames, frame_rx) = watch::channel(None);
         let (events, _) = broadcast::channel(LIVE_EVENT_CAPACITY);
         let snapshot = LiveSnapshot {
-            text_input: !options.input_only && options.meeting.is_none()
+            text_input: !options.input_only
+                && options.meeting.is_none()
                 && match mode {
                     LiveMode::OpenAiRealtime => !audio_only,
                     LiveMode::GeminiLive => !gemini_duplex && !translation,
@@ -834,11 +839,24 @@ impl LiveSessionManager {
 
     /// Internal desktop sampler only. The transport sequence counts uploads,
     /// while this number belongs to the actual image seen by the provider.
-    pub fn desktop_frame(&self, owner: &str, id: &str, number: u64, data: &str) -> Result<(), String> {
+    pub fn desktop_frame(
+        &self,
+        owner: &str,
+        id: &str,
+        number: u64,
+        data: &str,
+    ) -> Result<(), String> {
         self.submit_frame(owner, id, "image/jpeg", data, Some(number))
     }
 
-    fn submit_frame(&self, owner: &str, id: &str, mime_type: &str, data: &str, desktop_number: Option<u64>) -> Result<(), String> {
+    fn submit_frame(
+        &self,
+        owner: &str,
+        id: &str,
+        mime_type: &str,
+        data: &str,
+        desktop_number: Option<u64>,
+    ) -> Result<(), String> {
         let session = self.session(owner, id)?;
         if session.audio_only || session.microphone.is_some() {
             return Err("This voice model accepts microphone input only".into());

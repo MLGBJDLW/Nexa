@@ -49,6 +49,7 @@ fn cdp_point(bounds: &BrowserElementBounds, viewport: &serde_json::Value) -> (f6
 
 const MAX_OBSERVATIONS: usize = 64;
 mod fast;
+pub(crate) const FAST_INPUT_TTL: Duration = fast::INPUT_TTL;
 pub(crate) use fast::FastPointError;
 const MAX_BROWSER_TABS_PER_SESSION: usize = 16;
 
@@ -125,11 +126,15 @@ struct BrowserPageSnapshot {
 #[serde(rename_all = "camelCase")]
 struct BrowserVisualWitness {
     url: String,
+    private_input_visible: bool,
     interaction_fingerprint: String,
     coordinate_fingerprint: String,
     user_epoch: u64,
     text_match: Option<BrowserTextMatch>,
 }
+
+const UNSTABLE_CAPTURE: &str =
+    "stale observation: page changed while its visual evidence was captured; observe again";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2108,6 +2113,15 @@ impl BrowserState {
         session_id: &str,
         call_id: &str,
     ) -> Result<BrowserSessionInfo, String> {
+        self.acquire_observer(session_id, call_id, None)
+    }
+
+    fn acquire_observer(
+        &self,
+        session_id: &str,
+        call_id: &str,
+        expected: Option<BrowserControlOwner>,
+    ) -> Result<BrowserSessionInfo, String> {
         let session_id = session_id.to_owned();
         let call_id = call_id.to_owned();
         self.on_ui_sync(move |state| {
@@ -2121,6 +2135,12 @@ impl BrowserState {
                 .sessions
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+            if expected
+                .as_ref()
+                .is_some_and(|owner| owner != session.control_lease.owner())
+            {
+                return Err("Browser control changed before observation".into());
+            }
             if !session.control_lease.try_acquire_agent(call_id.to_string()) {
                 return Err(
                     "Browser control belongs to the user; wait until they hand it back".to_string(),
@@ -2585,7 +2605,7 @@ impl BrowserState {
         // Before the screenshot only the freshness witness crosses IPC. The
         // confirmation after capture supplies the actual DOM and element refs.
         let observe_expression = if capture_coordinates {
-            format!("(s => s && ({{url:s.url,readyState:s.readyState,interactionFingerprint:s.interactionFingerprint,coordinateFingerprint:s.coordinateFingerprint,userEpoch:s.userEpoch,textMatch:s.textMatch}}))({observation})")
+            format!("(s => s && ({{url:s.url,readyState:s.readyState,privateInputVisible:s.privateInputVisible ?? s.viewport?.privateInputVisible,interactionFingerprint:s.interactionFingerprint,coordinateFingerprint:s.coordinateFingerprint,userEpoch:s.userEpoch,textMatch:s.textMatch}}))({observation})")
         } else {
             observation
         };
@@ -2686,12 +2706,13 @@ impl BrowserState {
             || confirmation.user_epoch != snapshot.user_epoch
             || confirmation.text_match != snapshot.text_match
         {
-            return Err(
-                "stale observation: page changed while its visual evidence was captured; observe again"
-                    .to_string(),
-            );
+            return Err(UNSTABLE_CAPTURE.into());
         }
+        let private_before = snapshot.private_input_visible;
         let mut snapshot = confirmation;
+        if private_before {
+            snapshot.viewport["privateInputVisible"] = serde_json::Value::Bool(true);
+        }
         snapshot.viewport["elementRefInputAvailable"] = serde_json::json!(refs_stable);
         snapshot.viewport["coordinateInputAvailable"] =
             serde_json::json!(coordinate_fingerprint.is_some());
@@ -2753,12 +2774,18 @@ impl BrowserState {
                 claimed_for_action: false,
                 fast_pointer: None,
             };
-            if let Some(id) = reuse.filter(|id| session.observations.get(*id)
-                .is_some_and(|old| old.reusable_for(&stored))) {
+            if let Some(id) = reuse.filter(|id| {
+                session
+                    .observations
+                    .get(*id)
+                    .is_some_and(|old| old.reusable_for(&stored))
+            }) {
                 // The original receipt, including its timestamp, stays intact.
                 observation_id = id.to_owned();
             } else {
-                if let Some(id) = reuse { session.observations.remove(id); }
+                if let Some(id) = reuse {
+                    session.observations.remove(id);
+                }
                 session.observations.insert(observation_id.clone(), stored);
             }
             if session.observations.len() > MAX_OBSERVATIONS {
@@ -2903,9 +2930,9 @@ impl BrowserState {
                             .to_string(),
                     );
                 }
-                session
-                    .control_lease
-                    .acquire(BrowserControlOwner::Agent { call_id: call_id.clone() });
+                session.control_lease.acquire(BrowserControlOwner::Agent {
+                    call_id: call_id.clone(),
+                });
                 let generation = session.control_lease.generation();
                 let observation = session
                     .observations
@@ -2930,9 +2957,12 @@ impl BrowserState {
                 }
                 if let Some(bound) = &observation.fast_pointer {
                     if !bound.matches(&call_id, &action, target_ref.as_deref())
-                        || point.is_some() || end_point.is_some() || end_ref.is_some()
+                        || point.is_some()
+                        || end_point.is_some()
+                        || end_ref.is_some()
                         || delivery != BrowserInputDelivery::Webview
-                        || observation.created_at.elapsed() >= fast::INPUT_TTL {
+                        || observation.created_at.elapsed() >= fast::INPUT_TTL
+                    {
                         return Err("stale observation: browser point binding expired".into());
                     }
                 }
@@ -3149,7 +3179,11 @@ impl BrowserState {
             && feedback["presentationId"].as_str() == Some(progress.operation_id())
             && feedback["status"] == "arrived"
             && feedback["durationMs"] == 0;
-        let presentation_arrived = arrived || presentation.wait_for_arrival().await;
+        let glide = request
+            .mode
+            .is_fast()
+            .then(|| feedback["durationMs"].as_u64().unwrap_or(0));
+        let presentation_arrived = arrived || presentation.wait_for_arrival(glide).await;
         if !presentation_arrived {
             log::debug!(
                 "Browser operation {} continuing without presentation after host revalidation",
@@ -3278,9 +3312,21 @@ impl BrowserState {
                                 .into(),
                         );
                     }
-                    pointer.approach(point, request.mode, || self.revalidate_agent_lease(
-                        request.session_id, request.tab_id, request.call_id, observation.lease_generation,
-                    ), || request.commit_tracker.mark_committed()).await?;
+                    pointer
+                        .approach(
+                            point,
+                            request.mode,
+                            || {
+                                self.revalidate_agent_lease(
+                                    request.session_id,
+                                    request.tab_id,
+                                    request.call_id,
+                                    observation.lease_generation,
+                                )
+                            },
+                            || request.commit_tracker.mark_committed(),
+                        )
+                        .await?;
                     "system_pointer"
                 } else {
                     let point = cdp_point(&target_bounds, &prepared["systemViewport"]);
@@ -3652,14 +3698,21 @@ impl BrowserState {
             )
             .await?;
             if let Some(pointer) = &mut pointer {
-                pointer.approach(
-                    (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.),
-                    request.mode,
-                    || self.revalidate_agent_lease(
-                        request.session_id, request.tab_id, request.call_id, observation.lease_generation,
-                    ),
-                    || {},
-                ).await?;
+                pointer
+                    .approach(
+                        (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.),
+                        request.mode,
+                        || {
+                            self.revalidate_agent_lease(
+                                request.session_id,
+                                request.tab_id,
+                                request.call_id,
+                                observation.lease_generation,
+                            )
+                        },
+                        || {},
+                    )
+                    .await?;
                 // Hovering can reveal another element or displace the observed target.
                 let recheck = if input_action == "drag" {
                     prepare_expression.clone()

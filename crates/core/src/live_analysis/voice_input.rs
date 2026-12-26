@@ -404,7 +404,7 @@ pub(super) async fn run(
                 }
                 if dirty&&chunk.begin{native::send(&mut socket,json!({"type":"input_audio_buffer.clear"})).await?;}
                 native::send(&mut socket,protocol::audio(config.protocol,&chunk.pcm)).await?;
-                dirty=!chunk.end;
+                dirty = !chunk.end;
                 if chunk.end{
                     transcripts.commit(chunk.turn)?;
                     native::send(&mut socket,json!({"type":"input_audio_buffer.commit"})).await?;

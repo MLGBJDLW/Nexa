@@ -158,13 +158,28 @@ pub(super) struct DesktopMapping {
     pub full: super::ScreenMapping,
     pub view: super::ScreenMapping,
     pub layered: bool,
+    pub topology: u64,
+}
+
+// Monitor handles remain local. Reordering the same screens must invalidate
+// coordinates even when the virtual bounding rectangle remains identical.
+fn layout_stamp(displays: &mut [(usize, [i32; 4])]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    displays.sort_unstable();
+    let mut hash = DefaultHasher::new();
+    displays.hash(&mut hash);
+    hash.finish()
 }
 
 impl DesktopMapping {
+    pub(super) fn current(&self) -> bool {
+        matches_display_bounds(self.full) && native::topology() == Some(self.topology)
+    }
+
     pub(super) fn read(self) -> Result<image::RgbaImage, String> {
         let _dpi = super::platform::PhysicalPixels::enter().map_err(|e| e.to_string())?;
         let layout = native::layout();
-        if !matches_display_bounds(self.full) {
+        if !self.current() {
             return Err("Display layout changed".into());
         }
         let view = self.view;
@@ -176,10 +191,10 @@ impl DesktopMapping {
         };
         let mut pixels =
             native::read_bgra(area, view.image_width, view.image_height, self.layered)?;
-        if layout != native::layout() {
+        if layout != native::layout() || native::topology() != Some(self.topology) {
             return Err("Display layout changed".into());
         }
-        for p in pixels.chunks_exact_mut(4) {
+        for p in pixels.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
             p[3] = 255;
         }
@@ -198,6 +213,7 @@ pub(super) fn desktop_mapping(
     if layout.monitors <= 0 {
         return Err("No desktop display available".into());
     }
+    let topology = native::topology().ok_or("Display layout unavailable")?;
     let area = layout.area;
     let (width, height) = area.fit(1280, 1242)?;
     let full = super::ScreenMapping {
@@ -219,6 +235,7 @@ pub(super) fn desktop_mapping(
         full,
         view,
         layered,
+        topology,
     })
 }
 
@@ -294,6 +311,37 @@ mod native {
             }
         }
     }
+    pub(super) fn topology() -> Option<u64> {
+        // Use the enumeration's own physical rectangles. Walking display
+        // devices or opening their interfaces on every frame is expensive.
+        unsafe extern "system" fn collect(
+            handle: HMONITOR,
+            _: HDC,
+            rect: *mut RECT,
+            data: LPARAM,
+        ) -> BOOL {
+            let Some(rect) = (unsafe { rect.as_ref() }) else {
+                return false.into();
+            };
+            let entries = unsafe { &mut *(data.0 as *mut Vec<(usize, [i32; 4])>) };
+            entries.push((
+                handle.0 as usize,
+                [rect.left, rect.top, rect.right, rect.bottom],
+            ));
+            true.into()
+        }
+        let mut entries: Vec<(usize, [i32; 4])> = Vec::with_capacity(4);
+        let ok = unsafe {
+            EnumDisplayMonitors(
+                None,
+                None,
+                Some(collect),
+                LPARAM(&mut entries as *mut _ as isize),
+            )
+        };
+        (ok.as_bool() && !entries.is_empty()).then(|| super::layout_stamp(&mut entries))
+    }
+
     pub(super) fn read_monitors() -> Result<Vec<UserShareMonitor>, String> {
         unsafe extern "system" fn collect(
             handle: HMONITOR,
@@ -440,11 +488,12 @@ mod native {
             };
             // CAPTUREBLT can briefly withdraw the hardware cursor on every
             // sample. Use the composed screen for recurring Fast reads.
-            let copied = if layered {
-                copy(SRCCOPY | CAPTUREBLT) || copy(SRCCOPY)
+            let order = if layered {
+                [SRCCOPY | CAPTUREBLT, SRCCOPY]
             } else {
-                copy(SRCCOPY) || copy(SRCCOPY | CAPTUREBLT)
+                [SRCCOPY, SRCCOPY | CAPTUREBLT]
             };
+            let copied = order.into_iter().any(copy);
             if !copied {
                 return Err("Unable to capture the requested display area".into());
             }
@@ -503,6 +552,16 @@ fn encode_bgra(mut pixels: Vec<u8>, width: i32, height: i32) -> Result<Frame, St
         height,
         jpeg: encoded,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn a_display_swap_with_identical_desktop_bounds_invalidates_old_points() {
+    let left = [-1920, 0, 0, 1080];
+    let right = [0, 0, 1920, 1080];
+    let original = layout_stamp(&mut [(1, left), (2, right)]);
+    assert_eq!(original, layout_stamp(&mut [(2, right), (1, left)]));
+    assert_ne!(original, layout_stamp(&mut [(1, right), (2, left)]));
 }
 
 #[cfg(test)]

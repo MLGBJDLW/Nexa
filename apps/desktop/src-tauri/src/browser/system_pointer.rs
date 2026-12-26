@@ -68,7 +68,10 @@ pub(super) struct ObservedPointerFocus {
 impl ObservedPointerFocus {
     #[cfg(test)]
     pub(super) fn unavailable() -> Self {
-        Self { main: 0, focus: ObservedFocus::Unknown }
+        Self {
+            main: 0,
+            focus: ObservedFocus::Unknown,
+        }
     }
     pub(super) fn observe(webview: &Webview) -> Self {
         let main = webview.window().hwnd().map_or(0, |hwnd| hwnd.0 as isize);

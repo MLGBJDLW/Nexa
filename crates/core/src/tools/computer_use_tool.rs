@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering as AtomicOrder
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-mod visual_text;
+pub mod fast_frame;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub mod fast_live;
-pub mod fast_frame;
+mod visual_text;
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -149,11 +149,13 @@ pub fn configure_desktop_feedback(accent: [u8; 3], reduced_motion: bool) {
 }
 
 #[cfg(all(target_os = "windows", feature = "desktop-control"))]
-pub fn desktop_cursor_artwork(scale:f64) -> Option<(i32,i32,(i32,i32),Vec<u8>)> {
+pub type DesktopCursorArtwork = (i32, i32, (i32, i32), Vec<u8>);
+#[cfg(all(target_os = "windows", feature = "desktop-control"))]
+pub fn desktop_cursor_artwork(scale: f64) -> Option<DesktopCursorArtwork> {
     super::computer_pointer_feedback::cursor_artwork(scale)
 }
 
-#[cfg(all(target_os="windows",feature="desktop-control"))]
+#[cfg(all(target_os = "windows", feature = "desktop-control"))]
 pub fn set_desktop_control_targets(
     targets: &[u64],
     show_edges: bool,
@@ -3255,7 +3257,12 @@ fn valid_element_id(value: &str) -> bool {
 }
 
 fn supported_key_name(value: &str) -> bool {
-    if matches!(value.trim().to_ascii_lowercase().as_str(),"media_play_pause"|"mediaplaypause"|"volume_mute"|"volume_down"|"volume_up") {return true;}
+    if matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "media_play_pause" | "mediaplaypause" | "volume_mute" | "volume_down" | "volume_up"
+    ) {
+        return true;
+    }
     let normalized = value.trim().to_ascii_lowercase();
     matches!(
         normalized.as_str(),
@@ -5240,9 +5247,11 @@ impl Tool for ComputerControlTool {
 #[path = "computer_use_tool/windows.rs"]
 mod platform;
 #[cfg(all(windows, feature = "desktop-control"))]
-pub(super) use platform::PhysicalPixels;
+pub(super) use platform::browser::{
+    foreground_browser, reuse_application, reuse_package, reuse_running,
+};
 #[cfg(all(windows, feature = "desktop-control"))]
-pub(super) use platform::browser::{foreground_browser, reuse_application, reuse_package, reuse_running};
+pub(super) use platform::PhysicalPixels;
 
 #[cfg(not(all(target_os = "windows", feature = "desktop-control")))]
 mod platform {

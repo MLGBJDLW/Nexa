@@ -5,7 +5,23 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 pub const LIMIT: u8 = 24;
+const STEP_BUDGET: Duration = Duration::from_secs(30);
+pub const READBACK_BUDGET: Duration = Duration::from_millis(2400);
+pub(super) const CONTROL_VIEW_TIMEOUT: Duration =
+    READBACK_BUDGET.saturating_add(Duration::from_millis(600));
+pub const HOVER_WITHHELD: &str = "Pointer moved. The click was withheld. Inspect the new view.";
 pub const STALE_VIEW: &str = "Desktop target changed before dispatch. No input was sent.";
+pub const TAB_STALE: &str = "browser_stale_no_input";
+pub const TAB_UNAVAILABLE: &str = "browser_target_unavailable";
+pub const TAB_INVALID: &str = "browser_invalid_point";
+pub const TAB_LOST: &str = "browser_owner_changed";
+
+fn can_reobserve(error: &str) -> bool {
+    matches!(
+        error,
+        STALE_VIEW | TAB_STALE | TAB_UNAVAILABLE | TAB_INVALID | NOT_FOUND
+    )
+}
 pub const NOT_FOUND: &str = "app_not_found_in_catalog";
 pub const OPENED: &str = "launch_requested";
 pub const REUSED: &str = "window_activated";
@@ -21,7 +37,8 @@ pub const TAB_SENT: &str = "Tab shortcut delivered. Check the active tab and vis
 /// difference never attests to the user's goal, or even to a tab change.
 pub(crate) fn evidence(status: &str, fresh: bool, click: bool) -> Value {
     let delivery = match status {
-        "inspection" | "guide_shown" | NOT_FOUND | "stale_no_input" => "not_sent",
+        "inspection" | "guide_shown" | NOT_FOUND | "stale_no_input" | TAB_LOST => "not_sent",
+        "hover_withheld" => "partial",
         NO_EDITOR if click => "partial",
         NO_EDITOR => "not_sent",
         "unconfirmed" => "unknown",
@@ -55,6 +72,7 @@ pub(crate) fn receipt_status(
 ) -> &'static str {
     match outcome {
         Ok(INSPECTED) => "inspection",
+        Ok(HOVER_WITHHELD) => "hover_withheld",
         Ok(HIGHLIGHTED) => "guide_shown",
         Ok(SUBMITTED) => "submitted",
         Ok(SWITCHED) => "window_switched",
@@ -66,7 +84,8 @@ pub(crate) fn receipt_status(
         Ok(_) if has_text && intent.is_none() => "field_filled",
         Ok(_) => "input_delivered",
         Err(NO_EDITOR) => NO_EDITOR,
-        Err(STALE_VIEW) => "stale_no_input",
+        Err(TAB_LOST) => TAB_LOST,
+        Err(reason) if can_reobserve(reason) => "stale_no_input",
         Err(_) => "unconfirmed",
     }
 }
@@ -199,7 +218,7 @@ pub struct View {
 }
 
 #[derive(Default)]
-pub(super) struct Sequence {
+pub(crate) struct Sequence {
     epoch: u64,
     count: u8,
     minimum_frame: Option<u64>,
@@ -215,6 +234,7 @@ pub(super) struct Sequence {
     closes: u8,
     allowed_closes: u8,
     previous: Option<blake3::Hash>,
+    withheld: Option<blake3::Hash>,
     submitted: bool,
     filled: Option<blake3::Hash>,
     pub request_response: bool,
@@ -236,6 +256,7 @@ pub(super) struct Step {
     text: Option<blake3::Hash>,
     enter: bool,
     pub started: Instant,
+    pub execution_ms: Option<u64>,
 }
 
 pub(crate) fn closes_tab(args: &Value) -> bool {
@@ -252,24 +273,38 @@ pub(crate) fn closes_tab(args: &Value) -> bool {
 // A page change after Ctrl+W is expected. It is never a reason to close
 // the newly exposed page as well. A new request resets this bound.
 pub(crate) fn close_limit(words: &str) -> u8 {
-    let words = words
-        .trim()
-        .trim_end_matches(['。', '.', '!', '！'])
-        .to_ascii_lowercase();
-    for (idx, chinese) in ["两", "三", "四", "五", "六", "七", "八"]
-        .iter()
-        .enumerate()
+    // Whole utterances only. Never take a count from a quotation, a
+    // negation, a range, a model proposal or the content of a page.
+    static COUNT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?ix)^(?:",
+            r"(?:please\s+)?close\s+(?:the\s+)?(?:(?:next|last)\s+)?([2-8]|two|three|four|five|six|seven|eight)\s+tabs",
+            r"|(?:请|麻烦)?(?:帮我)?(?:",
+            r"(?:关掉|关闭)\s*(?:后面|最后|前面)?(?:的)?(?:那|这)?\s*([2-8二两三四五六七八])\s*个(?:标签页|页签|标签)",
+            r"|把(?:后面|最后|前面)?(?:的)?(?:那|这)?\s*([2-8二两三四五六七八])\s*个(?:标签页|页签|标签)(?:全|都)?(?:关掉|关闭)",
+            r"))[。.!！]?$"
+        )).expect("fixed close-count grammar")
+    });
+    match COUNT
+        .captures(words.trim())
+        .and_then(|m| {
+            m.iter()
+                .skip(1)
+                .flatten()
+                .next()
+                .map(|v| v.as_str().to_ascii_lowercase())
+        })
+        .as_deref()
     {
-        let n = idx + 2;
-        if words == format!("close {n} tabs")
-            || ["关掉", "关闭"].iter().any(|verb| {
-                words == format!("{verb}{chinese}个标签页") || words == format!("{verb}{n}个标签页")
-            })
-        {
-            return n as u8;
-        }
+        Some("2" | "two" | "二" | "两") => 2,
+        Some("3" | "three" | "三") => 3,
+        Some("4" | "four" | "四") => 4,
+        Some("5" | "five" | "五") => 5,
+        Some("6" | "six" | "六") => 6,
+        Some("7" | "seven" | "七") => 7,
+        Some("8" | "eight" | "八") => 8,
+        _ => 1,
     }
-    1
 }
 
 /// Only allowlisted action facts, never text, coordinates, titles or links.
@@ -311,6 +346,7 @@ pub(crate) fn signature(args: &Value) -> blake3::Hash {
         fields.remove("intent");
         fields.remove("hover_ms");
         fields.remove("wait_ms");
+        fields.remove("wait_for");
     }
     blake3::hash(shape.to_string().as_bytes())
 }
@@ -335,6 +371,46 @@ pub(crate) fn switches_window(args: &Value) -> bool {
 }
 
 impl Sequence {
+    pub(crate) fn for_request(words: &str) -> Self {
+        Self {
+            allowed_closes: close_limit(words),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn remaining(&self) -> u8 {
+        LIMIT.saturating_sub(self.count)
+    }
+
+    // A relayed microphone request runs in the typed agent loop. Feed
+    // its host receipts through the same transition as a socket request.
+    pub(crate) fn record_desktop(&mut self, mut args: Value, data: &Value) -> bool {
+        let Some(number) = data["frame"].as_u64() else {
+            return false;
+        };
+        let outcome = match data["status"].as_str() {
+            Some("inspection") => INSPECTED,
+            Some("hover_withheld") => HOVER_WITHHELD,
+            Some("window_switched") if data["evidence"]["effectVerified"] == true => SWITCHED,
+            Some("tab_shortcut_delivered") => TAB_SENT,
+            Some("submitted") => SUBMITTED,
+            Some(NOT_FOUND) => NOT_FOUND,
+            _ => "delivered",
+        };
+        let step = self.begin("computer_use", &mut args, &mut None);
+        let result = if outcome == NOT_FOUND {
+            Err(NOT_FOUND.into())
+        } else {
+            Ok(outcome.into())
+        };
+        let view = View {
+            number,
+            jpeg: String::new(),
+            changed: data["screenChanged"] == true,
+        };
+        self.advance(&step, &result, &view)
+    }
+
     pub fn stale_frame(&self, args: &Value) -> Option<u64> {
         self.minimum_frame
             .filter(|n| args["frame"].as_u64().is_some_and(|f| f < *n))
@@ -356,6 +432,7 @@ impl Sequence {
         }
         let launch = matches!(args["action"].as_str(), Some("open_app" | "open_url"));
         if !launch
+            && args["action"] != "observe"
             && !super::fast_control::absolute_look(args)
             && self
                 .minimum_frame
@@ -388,8 +465,12 @@ impl Sequence {
             return false;
         }
         // Never replay submissions, typed text or a launch request.
-        if self.previous == Some(signature(args)) {
-            if launch
+        let shape = signature(args);
+        if self.withheld == Some(shape) {
+            return false;
+        }
+        if self.previous == Some(shape)
+            && (launch
                 || args.get("text").is_some()
                 || args["submit"] == true
                 || args["action"] == "type"
@@ -399,21 +480,20 @@ impl Sequence {
                         || matches!(
                             args["key_sequence"].as_str(),
                             Some("ctrl+w" | "ctrl+t" | "alt+f4" | "enter" | "return")
-                        )))
-            {
-                return false;
-            }
+                        ))))
+        {
+            return false;
         }
         true
     }
 
-    pub fn begin(
+    pub(super) fn begin(
         &mut self,
         _name: &str,
         args: &mut Value,
         speech: &mut Option<(String, String)>,
     ) -> Step {
-        if self.count == 0 {
+        if self.count == 0 && self.allowed_closes == 0 {
             self.allowed_closes = speech.as_ref().map_or(1, |(_, words)| close_limit(words));
         }
         let shape = signature(args);
@@ -461,14 +541,17 @@ impl Sequence {
                 .cloned()
                 .collect(),
             started: Instant::now(),
+            execution_ms: None,
         }
     }
 
-    pub fn advance(&mut self, step: &Step, outcome: &Result<String, String>, view: &View) -> bool {
-        let stale = outcome
-            .as_deref()
-            .err()
-            .is_some_and(|e| e == STALE_VIEW || e == NOT_FOUND);
+    pub(super) fn advance(
+        &mut self,
+        step: &Step,
+        outcome: &Result<String, String>,
+        view: &View,
+    ) -> bool {
+        let stale = outcome.as_deref().err().is_some_and(|e| can_reobserve(e));
         let inspect = outcome.as_deref().ok() == Some(INSPECTED);
         // An unlabelled edit is not a completed task. Inspect its result
         // before accepting a stop, regardless of how the field was focused.
@@ -477,7 +560,7 @@ impl Sequence {
         if self.epoch != step.epoch
             || step.index != self.count
             || self.count >= LIMIT
-            || step.started.elapsed() > Duration::from_secs(30)
+            || step.started.elapsed() > STEP_BUDGET
             || !step.fresh(view)
             || (!stale && !missed && (outcome.is_err() || !(step.more || inspect || check_field)))
         {
@@ -485,7 +568,7 @@ impl Sequence {
         }
         let switched = step.window_switch && outcome.as_deref().ok() == Some(SWITCHED);
         self.last_changed = (view.changed || switched) && !stale;
-        if outcome.as_ref().is_err_and(|e| e == STALE_VIEW) {
+        if stale && outcome.as_deref().err().is_some_and(|e| e != NOT_FOUND) {
             // Nothing crossed the input boundary. A new proposal must still
             // reference new evidence, but it may choose the same gesture.
             self.previous = None;
@@ -499,10 +582,15 @@ impl Sequence {
         } else if step.enter && outcome.is_ok() && self.filled.is_some() {
             self.submitted = true;
         }
-        if !stale && !missed && !inspect && outcome.as_deref().ok() != Some(HIGHLIGHTED) {
-            self.switch_unconfirmed = step.window_switch && !self.last_changed;
+        if outcome.as_deref().ok() == Some(HOVER_WITHHELD) {
+            self.withheld = self.previous;
+            self.completed.push("move");
+        } else if !stale && !missed && !inspect && outcome.as_deref().ok() != Some(HIGHLIGHTED) {
+            if step.window_switch {
+                self.switch_unconfirmed = !switched;
+            }
             if step.operation == "ctrl+w" {
-                self.closes = if view.changed {
+                self.closes = if outcome.as_deref().ok() == Some(TAB_SENT) && view.changed {
                     self.closes.saturating_add(1)
                 } else {
                     self.allowed_closes
@@ -531,16 +619,45 @@ impl Sequence {
 }
 
 impl Step {
+    /// Store only fixed host vocabulary and numeric timing in the existing
+    /// bounded session history. No provider call IDs, labels or field values.
+    pub fn diagnostic(
+        &self,
+        result: &Result<String, String>,
+        view: Option<&View>,
+        advance: bool,
+    ) -> String {
+        let status = receipt_status(
+            result.as_deref().map_err(String::as_str),
+            self.text.is_some(),
+            self.enter,
+            self.intent,
+        );
+        let fresh = view.filter(|v| self.fresh(v));
+        let reason = match result.as_deref().map_err(String::as_str) {
+            Err(code @ (TAB_STALE | TAB_INVALID | TAB_UNAVAILABLE | TAB_LOST)) => code,
+            _ if self.needs_view(result) && fresh.is_none() => "readback_unavailable",
+            _ if self.started.elapsed() > STEP_BUDGET => "step_timeout",
+            _ if self.index >= LIMIT => "step_budget",
+            _ => status,
+        };
+        let elapsed = self.started.elapsed().as_millis() as u64;
+        json!({"step":self.index,"operation":self.operation,"status":status,"reason":reason,
+            "frame":self.frame,"nextFrame":fresh.map(|v|v.number),"continue":advance,
+            "elapsedMs":elapsed,"executionMs":self.execution_ms,
+            "readbackMs":self.execution_ms.map(|t|elapsed.saturating_sub(t))})
+        .to_string()
+    }
+
     pub fn fresh(&self, view: &View) -> bool {
         view.number > self.after_frame
     }
 
     pub fn needs_view(&self, result: &Result<String, String>) -> bool {
-        matches!(result.as_deref(), Ok(_))
+        result.is_ok()
             || result
-                .as_deref()
-                .err()
-                .is_some_and(|e| e == STALE_VIEW || e == NOT_FOUND || e == NO_EDITOR)
+                .as_ref()
+                .is_err_and(|e| can_reobserve(e) || e == NO_EDITOR)
     }
     pub fn receipt(
         &self,
@@ -564,6 +681,8 @@ impl Step {
             "No fresh view is available. Stop. Do not claim success or repeat any part of this input."
         } else if !advance {
             "Stop. Never repeat this input. Wait for a new user request."
+        } else if status == "hover_withheld" {
+            "Only the pointer moved. The click was withheld. Do not replay it. Inspect the new view and wait if the user is in control."
         } else if status == "submitted" {
             "Enter was delivered once. Check the resulting view. Do not repeat the input."
         } else if status == "focus_not_confirmed" {
@@ -579,23 +698,50 @@ impl Step {
         } else if self.operation == "ctrl+w" {
             "Check the tab strip and new page. Never repeat a close to test whether it worked. Handle any save prompt with the user. Continue only with remaining requested work."
         } else if self.window_switch {
-            if status == "window_switched" || view.is_some_and(|v| v.changed) {
+            if status == "window_switched" {
                 "Inspect the new foreground and its contents. Check the intended document or conversation before input. Return with alt+tab only if the task calls for it."
             } else {
-                "The view looks similar after alt+tab. Do not toggle again. Inspect the desktop or taskbar to locate the intended window."
+                "The foreground switch is unverified. Do not toggle again. Inspect the desktop or taskbar to locate the intended window."
             }
         } else if view.is_some_and(|v| !v.changed) {
             "The input was sent, but the view looks similar. Check focus or a different visual strategy. Do not repeat a toggle, close, submission or typed text."
         } else {
             "Check the latest image. Continue only with remaining user-requested actions. Stop immediately if complete."
         };
+        let tab_reason =
+            result.as_deref().err().map(String::as_str).filter(|code| {
+                matches!(*code, TAB_STALE | TAB_UNAVAILABLE | TAB_INVALID | TAB_LOST)
+            });
         let mut result = json!({"step":self.index,"action":self.gesture,"frame":self.frame,"intent":self.intent,
             "previousInputs":self.prior,"operation":self.operation,
             "draftInput":draft_written,
             "status":status,"elapsedMs":self.started.elapsed().as_millis() as u64,
+            "executionMs":self.execution_ms,
+            "readbackMs":self.execution_ms.map(|t|(self.started.elapsed().as_millis() as u64).saturating_sub(t)),
             "nextFrame":view.map(|v|v.number),"screenChanged":view.map(|v|v.changed),
             "stepsRemaining":if advance {LIMIT-self.index}else{0},"next":next});
         result["evidence"] = evidence(status, view.is_some(), self.gesture == "click");
+        if let Some(reason) = tab_reason {
+            result["reason"] = json!(reason);
+        }
+        result["decision"] = json!(if !advance {
+            "stop"
+        } else if matches!(status, "stale_no_input" | NOT_FOUND | NO_EDITOR) {
+            "replan"
+        } else {
+            "inspect_next_frame"
+        });
+        tracing::debug!(
+            step = self.index,
+            operation = self.operation,
+            status,
+            frame = self.frame,
+            next_frame = view.map(|v| v.number),
+            elapsed_ms = self.started.elapsed().as_millis() as u64,
+            advance,
+            reason = tab_reason.unwrap_or(status),
+            "Fast control receipt"
+        );
         if let Some(info) = metadata.filter(|m| {
             m["frame"]
                 .as_u64()
@@ -607,19 +753,62 @@ impl Step {
     }
 }
 
-pub(super) fn supports_steps(protocol: NativeLiveProtocol, browser: bool) -> bool {
-    !browser
-        && matches!(
-            protocol,
-            NativeLiveProtocol::OpenAiRealtime
-                | NativeLiveProtocol::GeminiLive
-                | NativeLiveProtocol::QwenRealtime
-        )
+pub(super) fn supports_steps(protocol: NativeLiveProtocol) -> bool {
+    matches!(
+        protocol,
+        NativeLiveProtocol::OpenAiRealtime
+            | NativeLiveProtocol::GeminiLive
+            | NativeLiveProtocol::QwenRealtime
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fast_tab_sequence_requires_fresh_views_and_exhausts_the_request_budget() {
+        for protocol in [
+            NativeLiveProtocol::GeminiLive,
+            NativeLiveProtocol::OpenAiRealtime,
+            NativeLiveProtocol::QwenRealtime,
+        ] {
+            assert!(supports_steps(protocol));
+        }
+        let mut sequence = Sequence::default();
+        for n in 1..=LIMIT {
+            let mut args = json!({"frame":n,"action":"click","x":40,"y":100+n,"more":true});
+            assert!(sequence.accepts("computer_use", &args));
+            let step = sequence.begin("computer_use", &mut args, &mut None);
+            assert!(args.get("more").is_none());
+            let view = View {
+                number: u64::from(n) + 1,
+                jpeg: String::new(),
+                changed: true,
+            };
+            assert_eq!(
+                sequence.advance(&step, &Ok("sent".into()), &view),
+                n < LIMIT
+            );
+            assert!(!sequence.accepts("computer_use", &args));
+        }
+        assert!(!sequence.accepts(
+            "computer_use",
+            &json!({"frame":25,"action":"click","x":50,"y":60})
+        ));
+        sequence.reset();
+        let mut args = json!({"frame":50,"action":"click","x":10,"y":55,"hover_ms":600});
+        let step = sequence.begin("computer_use", &mut args, &mut None);
+        let view = View {
+            number: 51,
+            jpeg: String::new(),
+            changed: true,
+        };
+        assert!(sequence.advance(&step, &Ok(HOVER_WITHHELD.into()), &view));
+        args["frame"] = json!(51);
+        assert!(!sequence.accepts("computer_use", &args));
+        assert!(sequence.accepts("computer_use", &json!({"action":"look","view":"active"})));
+    }
+
     #[test]
     fn only_explicit_host_facts_verify_effects_and_stale_inputs_can_replan() {
         for changed in [false, true] {
@@ -781,7 +970,12 @@ mod tests {
         for chord in ["ctrl+t", "enter", "alt+tab"] {
             for changed in [true, false] {
                 let mut seq = Sequence::default();
-                assert!(perform(&mut seq, 1, chord, Ok("sent".into()), changed));
+                let outcome = if chord == "alt+tab" && changed {
+                    SWITCHED
+                } else {
+                    "sent"
+                };
+                assert!(perform(&mut seq, 1, chord, Ok(outcome.into()), changed));
                 assert!(!seq.accepts(
                     "computer_use",
                     &json!({"frame":1,"action":"press","key_sequence":chord})
@@ -850,6 +1044,12 @@ mod tests {
             ("关掉刚才新建的那个标签页。", 1),
             ("关闭两个标签页", 2),
             ("close 3 tabs", 3),
+            ("请帮我关闭这两个页签", 2),
+            ("把后面那四个页签全关掉", 4),
+            ("Please close the last three tabs.", 3),
+            ("不要关闭三个标签页", 1),
+            ("don't close 3 tabs", 1),
+            ("close 30 tabs", 1),
         ] {
             let mut seq = Sequence::default();
             for n in 0..=limit {
@@ -868,7 +1068,7 @@ mod tests {
                     changed: true,
                     jpeg: String::new(),
                 };
-                assert!(seq.advance(&step, &Ok("delivered".into()), &view));
+                assert!(seq.advance(&step, &Ok(TAB_SENT.into()), &view));
             }
         }
     }
@@ -946,6 +1146,12 @@ mod tests {
         assert!(!seq.accepts("computer_use", &switch(12)));
         seq.reset();
         assert!(perform(&mut seq, 20, "alt+tab", delivered.clone(), true));
+        assert!(
+            !seq.accepts("computer_use", &switch(21)),
+            "animation cannot verify a switch"
+        );
+        seq.reset();
+        assert!(perform(&mut seq, 20, "alt+tab", Ok(SWITCHED.into()), true));
         assert!(!seq.accepts("computer_use", &switch(20)));
         assert!(seq.accepts("computer_use", &switch(21)));
         assert!(perform(&mut seq, 21, "alt+tab", delivered, true));

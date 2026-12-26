@@ -36,6 +36,19 @@ pub(super) fn stop(text: &str) -> bool {
             | "停"
             | "停下"
             | "别点"
+            | "先别点"
+            | "先别点那个"
+            | "不要点那个"
+            | "先别动"
+            | "先暂停"
+            | "先别操作"
+            | "停一下"
+            | "等一等"
+            | "stopnow"
+            | "pleasestop"
+            | "dontclickthat"
+            | "don'tclickthat"
+            | "holdon"
             | "不要点"
             | "等一下"
             | "取消"
@@ -325,8 +338,10 @@ pub(super) fn classify(words: &str) -> Intent {
     let text = compact(words);
     let text = request(&text);
     if stop(text) || text.ends_with("先别打开了") || text.ends_with("停止操作") {
+        tracing::debug!(decision = "stop", "Nexa Mode speech guard");
         Intent::Stop
     } else if text.is_empty() || peer(text) {
+        tracing::debug!(decision = "ignore", "Nexa Mode speech guard");
         Intent::Ignore
     } else {
         Intent::Other

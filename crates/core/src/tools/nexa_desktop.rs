@@ -390,6 +390,7 @@ pub(crate) fn inputs(args: &Value) -> Result<Vec<Value>, CoreError> {
         .ok_or_else(|| invalid("Expected an action object."))?;
     object.remove("intent");
     object.remove("wait_ms");
+    object.remove("wait_for");
     let hover = object.remove("hover_ms").is_some();
     if hover && !fast_control::valid_proposal(args) {
         return Err(invalid(
@@ -527,6 +528,40 @@ impl SessionTool {
             return camera.readback().await.map_err(invalid);
         }
         Self::sample(camera).await
+    }
+
+    // Poll observations, never input. Live sessions already have one
+    // compositor producer. Typed requests sample off the async executor.
+    async fn wait_for_change(
+        &self,
+        ctx: &ToolExecutionContext<'_>,
+        camera: &Arc<Desktop>,
+        budget: u64,
+        minimum: u64,
+    ) -> Result<(), CoreError> {
+        let start = tokio::time::Instant::now();
+        let input = super::computer_input::physical_epoch();
+        let mut delay = 60;
+        loop {
+            if stopped(ctx) || super::computer_input::physical_epoch() != input {
+                return Err(invalid("Control interrupted before the next observation."));
+            }
+            let elapsed = start.elapsed().as_millis() as u64;
+            if elapsed >= budget.max(minimum)
+                || (elapsed >= minimum && camera.pixels_changed_since_delivery())
+            {
+                return Ok(());
+            }
+            let remaining = budget.max(minimum) - elapsed;
+            settle(ctx, delay.min(remaining)).await?;
+            if !self.streaming && remaining > delay && !stopped(ctx) {
+                let screen = camera.clone();
+                tokio::task::spawn_blocking(move || screen.sample().map(|_| ()).map_err(invalid))
+                    .await
+                    .map_err(|_| invalid("Desktop capture unavailable."))??;
+            }
+            delay = (delay * 2).min(240);
+        }
     }
 
     async fn result(
@@ -968,6 +1003,12 @@ impl SessionTool {
         } else {
             None
         };
+        let hover_probe = hover.map(|_| {
+            (
+                super::computer_input::discrete_epoch(),
+                camera.desktop_point(&args),
+            )
+        });
         let click_point = if gesture == "click" && args.get("text").is_some() {
             Some(
                 camera
@@ -1013,7 +1054,33 @@ impl SessionTool {
                 }
                 let began = Instant::now();
                 if let Some((ms, _, _)) = hover {
-                    settle(&ctx, ms).await?;
+                    let wait = settle(&ctx, ms).await;
+                    if super::computer_input::physical_epoch() != physical {
+                        // Withhold the click even for tiny motion. Only a
+                        // monitored, motion-only interruption can return a
+                        // fresh view instead of terminating the request.
+                        if !stopped(&ctx)
+                            && hover_probe.is_some_and(|(epoch, point)| {
+                                epoch.is_monitored()
+                                    && epoch == super::computer_input::discrete_epoch()
+                                    && point.is_some_and(|p| camera.pointer_drifted(p))
+                            })
+                        {
+                            camera
+                                .look(&json!({"action":"look","view":"active"}))
+                                .map_err(invalid)?;
+                            return self
+                                .result(
+                                    &camera,
+                                    ctx.call_id,
+                                    control_session::HOVER_WITHHELD,
+                                    &args,
+                                )
+                                .await;
+                        }
+                        return Err(invalid("User input interrupted the hover. Click withheld."));
+                    }
+                    wait?;
                 }
                 loop {
                     let frame = self.after(&camera).await?;
@@ -1211,7 +1278,17 @@ impl SessionTool {
         } else {
             0
         };
-        settle(&ctx, wait.max(floor)).await?;
+        if args["wait_for"] == "change" {
+            self.wait_for_change(
+                &ctx,
+                &camera,
+                args["wait_ms"].as_u64().unwrap_or(1200),
+                floor,
+            )
+            .await?;
+        } else {
+            settle(&ctx, wait.max(floor)).await?;
+        }
         if browser_submitted {
             // Let the search suggestions give way to the destination. Only
             // return a view; never submit again on a slow or failed load.
@@ -1235,6 +1312,13 @@ mod tests {
 
     #[test]
     fn nexa_desktop_compiles_bounded_hover_without_carrying_extra_input() {
+        let wait =
+            json!({"action":"click","frame":9,"x":400,"y":500,"wait_for":"change","wait_ms":700});
+        assert!(fast_control::valid_proposal(&wait));
+        assert_eq!(
+            inputs(&wait).unwrap(),
+            vec![json!({"action":"click","frame":9,"x":400,"y":500})]
+        );
         let action =
             json!({"action":"click","frame":9,"x":401,"y":550,"wait_ms":130,"hover_ms":90});
         assert!(fast_control::valid_proposal(&action));

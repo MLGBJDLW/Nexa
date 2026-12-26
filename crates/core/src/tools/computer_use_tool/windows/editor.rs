@@ -37,11 +37,20 @@ pub(super) fn private_focus(window: &WindowSnapshot) -> bool {
     type Probe = (IUIAutomation, IUIAutomationCacheRequest, ComApartment);
     fn create_probe() -> Option<Probe> {
         let apartment = ComApartment::initialize().ok()?;
-        let automation = create_automation().ok()?;
+        // The legacy UI Automation class may not expose IUIAutomation2.
+        // This probe requires transaction timeouts, including on cold start.
+        let automation: IUIAutomation = unsafe {
+            CoCreateInstance(
+                &windows::Win32::UI::Accessibility::CUIAutomation8,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )
+        }
+        .ok()?;
         let limits = automation.cast::<IUIAutomation2>().ok()?;
         unsafe {
-            limits.SetConnectionTimeout(100).ok()?;
-            limits.SetTransactionTimeout(120).ok()?;
+            limits.SetConnectionTimeout(200).ok()?;
+            limits.SetTransactionTimeout(200).ok()?;
             let query = automation.CreateCacheRequest().ok()?;
             query.SetTreeScope(TreeScope_Element).ok()?;
             query.AddProperty(UIA_IsPasswordPropertyId).ok()?;
@@ -54,10 +63,10 @@ pub(super) fn private_focus(window: &WindowSnapshot) -> bool {
     }
     let sensitive = PROBE.with(|probe| {
         let Some((client, query, _)) = probe else {
-            return native_edit;
+            return true;
         };
         let Ok(field) = (unsafe { client.GetFocusedElementBuildCache(query) }) else {
-            return native_edit;
+            return true;
         };
         unsafe { field.CachedIsPassword() }.map_or_else(
             |_| {

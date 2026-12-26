@@ -15,6 +15,10 @@ pub struct BrowserFrameMap {
 }
 
 impl BrowserFrameMap {
+    pub fn image_metadata(self) -> Value {
+        json!({"width":self.content.0,"height":self.content.1+BAND,"band":BAND})
+    }
+
     pub fn point(self, args: Value) -> Result<(String, f64, f64), String> {
         browser_point(args, self.content.1)
     }
@@ -43,7 +47,7 @@ pub fn mapped_browser_view(bytes: &[u8], number: u64) -> Result<(String, Browser
 }
 
 pub fn browser_point(mut args: Value, height: u32) -> Result<(String, f64, f64), String> {
-    if height < 2 || height > 1280 {
+    if !(2..=1280).contains(&height) {
         return Err("Invalid image height".into());
     }
     adapt(&mut args, height)?;
@@ -175,8 +179,18 @@ pub(super) fn encode_marked(
             }
         }
     }
-    for (i, c) in format!("FRAME {number}  {mode}").chars().enumerate() {
+    // Include the dimensions on the actual provider copy. This remains
+    // paired with the image even on audio transports without frame captions.
+    let mut label = format!("FRAME {number}  {mode}");
+    let geometry = format!("  {width}X{}  BAND {BAND}", height + BAND);
+    if (label.len() + geometry.len()) * 19 + 10 <= width as usize {
+        label.push_str(&geometry);
+    }
+    for (i, c) in label.chars().enumerate() {
         let glyph = match c {
+            'B' => [30, 17, 17, 30, 17, 17, 30],
+            'N' => [17, 25, 25, 21, 19, 19, 17],
+            'D' => [30, 17, 17, 17, 17, 17, 30],
             'F' => [31, 16, 16, 30, 16, 16, 16],
             'R' => [30, 17, 17, 30, 20, 18, 17],
             'A' => [14, 17, 17, 31, 17, 17, 17],

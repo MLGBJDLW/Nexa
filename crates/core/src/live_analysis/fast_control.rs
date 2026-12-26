@@ -62,6 +62,7 @@ pub(super) fn wire_definition(protocol: NativeLiveProtocol) -> ToolDefinition {
 pub fn desktop_definition(mut tool: ToolDefinition, openings: bool, typed: bool) -> ToolDefinition {
     let fields = &mut tool.parameters["properties"];
     fields["wait_ms"] = json!({"type":"integer","minimum":0,"maximum":1200,"description":"Optional bounded wait for UI settling before the next image. Only look, observe, move, click, drag or scroll. Never repeats the input."});
+    fields["wait_for"] = json!({"type":"string","enum":["change"],"description":"After a pointer gesture, wait up to wait_ms (default 1200) for new pixels. A change is not proof of success. No replay."});
     fields["hover_ms"] = json!({"type":"integer","minimum":40,"maximum":600,"description":"Only for a plain left click, without text. Move to the point, hover for this time, inspect the same surface, then click once only if unchanged."});
     fields["modifiers"] = json!({"type":"array","items":{"type":"string","enum":["ctrl","shift","alt"]},"minItems":1,"maxItems":3,"uniqueItems":true,"description":"Only for click or drag. Held for this gesture only. Do not combine with text."});
     fields["highlight_style"] = json!({"type":"string","enum":["ring","box","arrow"],"description":"Only for highlight. Points without clicking or moving the cursor."});
@@ -239,6 +240,12 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
             "action" => true,
             "frame" => v.is_u64(),
             "more" => v.is_boolean(),
+            "wait_for" => {
+                v == "change"
+                    && matches!(action, "move" | "click" | "drag" | "scroll")
+                    && !fields.contains_key("text")
+                    && !fields.contains_key("submit")
+            }
             "wait_ms" => {
                 matches!(
                     action,
@@ -430,7 +437,7 @@ pub(super) fn available_on_surface(args: &Value, browser: bool, openings: bool) 
             && args.as_object().is_some_and(|fields| {
                 fields
                     .keys()
-                    .all(|k| matches!(k.as_str(), "frame" | "action" | "x" | "y"))
+                    .all(|k| matches!(k.as_str(), "frame" | "action" | "x" | "y" | "more"))
             });
     }
     match args["action"].as_str() {
@@ -531,9 +538,11 @@ impl Floor {
             }
             let ms = (1000 * samples as u32 / rate).max(1);
             let energy = chunk
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| {
-                    let n = i16::from_le_bytes([b[0], b[1]]) as i64;
+                    let n = i16::from_le_bytes(*b) as i64;
                     n * n
                 })
                 .sum::<i64>();

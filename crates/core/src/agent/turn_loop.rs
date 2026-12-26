@@ -1615,7 +1615,10 @@ impl AgentExecutor {
         let mut reasoning_disabled_for_tool_loop = false;
         let mut prompt_was_compacted = history_was_compacted;
 
-        let mut desktop_progress = desktop_progress::DesktopProgress::default();
+        let mut desktop_progress = desktop_progress::DesktopProgress::for_request(
+            fast_control && self.tools.contains("nexa_desktop"),
+            &user_query_text_for_tools,
+        );
         // The controller can only observe. The first input proposal comes
         // from the model after it has seen the current desktop evidence.
         if let Some(call) = fast_initial.filter(|_| turn_budget.can_dispatch_tool_round()) {

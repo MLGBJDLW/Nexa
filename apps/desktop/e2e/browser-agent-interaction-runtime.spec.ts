@@ -36,8 +36,36 @@ test('Fast visual witness exports only the pre-capture checks and keeps the obse
       changed:altered.interactionFingerprint!==witness.interactionFingerprint,
     };
   });
-  expect(result).toEqual({keys:['coordinateFingerprint','interactionFingerprint','readyState','textMatch','url','userEpoch'],
+  expect(result).toEqual({keys:['coordinateFingerprint','interactionFingerprint','privateInputVisible','readyState','textMatch','url','userEpoch'],
     same:true,interaction:true,coordinates:true,epoch:true,changed:true});
+});
+
+test('Fast tab detects private fields before and after capture and refuses their points', async ({page}) => {
+  await page.setContent('<main></main>');
+  await page.addScriptTag({ content: runtimeSource });
+  const result = await page.evaluate(() => {
+    const runtime = (window as any).__NEXA_BROWSER_RUNTIME__;
+    const root = document.querySelector('main')!.attachShadow({ mode: 'open' });
+    const input = document.createElement('input');
+    input.value = 'fixture-private-value';
+    root.append(input);
+    return ['current-password', 'section-b billing cc-number', 'one-time-code', 'password'].map(kind => {
+      input.type = kind === 'password' ? kind : 'text';
+      input.setAttribute('autocomplete', kind === 'password' ? 'off' : kind);
+      input.hidden = true;
+      const hidden = runtime.observe({}, true, true);
+      input.hidden = false;
+      const before = runtime.observe({}, true, true);
+      const after = runtime.observe();
+      const { x, y } = input.getBoundingClientRect();
+      let refused = false;
+      try { runtime.resolveObservedPointer({ ...after, action: 'click', point: { x: x + 4, y: y + 4 } }); }
+      catch (error) { refused = String(error).includes('private inputs'); }
+      return !hidden.privateInputVisible && before.privateInputVisible && after.viewport.privateInputVisible &&
+        refused && !JSON.stringify(after).includes(input.value);
+    });
+  });
+  expect(result).toEqual([true, true, true, true]);
 });
 
 for (const dpr of [1, 1.25, 1.5, 2]) {

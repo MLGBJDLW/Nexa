@@ -63,10 +63,12 @@ fn qwen_input_view<'a>(
     };
     sampled
         .filter(|frame| {
-            frame.desktop_number.zip(verified.desktop_number).map_or(
-                frame.sequence > verified.sequence,
-                |(number, floor)| number > floor,
-            )
+            frame
+                .desktop_number
+                .zip(verified.desktop_number)
+                .map_or(frame.sequence > verified.sequence, |(number, floor)| {
+                    number > floor
+                })
         })
         .or(Some(verified))
 }
@@ -74,7 +76,9 @@ fn qwen_input_view<'a>(
 /// The local sampler may already have a later desktop image. A provider
 /// cannot use that image by guessing its number before it sees the pixels.
 fn qwen_frame_mismatch(sent: SentView, args: &Value) -> Option<u64> {
-    let SentView::One(expected) = sent else { return None };
+    let SentView::One(expected) = sent else {
+        return None;
+    };
     if super::fast_control::absolute_look(args)
         || matches!(args["action"].as_str(), Some("open_app" | "open_url"))
     {
@@ -147,10 +151,14 @@ impl UserTurns {
         );
         let stop = session.cancel.clone();
         tasks.spawn(async move {
+            let mut step = step;
             let work = async {
                 let result = bridge.execute_for_speech(&id,&name,args,speech).await;
+                if let Some(step) = &mut step {
+                    step.execution_ms = Some(step.started.elapsed().as_millis() as u64);
+                }
                 let view = if step.as_ref().is_some_and(|step|step.needs_view(&result)) {
-                    tokio::time::timeout(Duration::from_secs(3),bridge.next_control_view()).await.ok().flatten()
+                    tokio::time::timeout(control_session::CONTROL_VIEW_TIMEOUT,bridge.next_control_view()).await.ok().flatten()
                 } else {None};
                 (Some(result),view)
             };
@@ -515,11 +523,8 @@ pub(super) async fn run_socket(
         Default::default()
     };
     let mut definitions = host.map(|bridge| bridge.definitions());
-    let steps = fast
-        && control_session::supports_steps(
-            config.protocol,
-            host.is_some_and(|b| b.browser_surface()),
-        );
+    let steps = fast && control_session::supports_steps(config.protocol);
+    let browser = host.is_some_and(|b| b.browser_surface());
     let instructions = if fast {
         if config.protocol.is_voice_only(&config.model)
             || !options.history.is_empty()
@@ -528,27 +533,32 @@ pub(super) async fn run_socket(
             return Err("Nexa Mode requires a dedicated visual control session".into());
         }
         let mut tool = super::fast_control::wire_definition(config.protocol);
-        if host.is_some_and(|b| b.browser_surface()) {
+        if browser {
             tool.parameters["properties"]["action"]["enum"] =
                 serde_json::json!(super::fast_control::browser_actions());
             if let Some(fields) = tool.parameters["properties"].as_object_mut() {
-                fields.retain(|key, _| matches!(key.as_str(), "action" | "frame" | "point" | "x" | "y"));
+                fields.retain(|key, _| {
+                    matches!(key.as_str(), "action" | "frame" | "point" | "x" | "y")
+                });
             }
-            let target=if config.protocol==NativeLiveProtocol::QwenRealtime {"point as [x,y]"}else{"x and y"};
+            let target = if config.protocol == NativeLiveProtocol::QwenRealtime {
+                "point as [x,y]"
+            } else {
+                "x and y"
+            };
             tool.description=format!("Use one visible control in the selected tab. Allowed actions: {}. Copy the integer FRAME. Supply {target} in 0–1000 across the full image including its label strip.", super::fast_control::browser_actions().join(", "));
         }
         let mut tools = vec![tool];
-        let mut prompt = crate::nexa_mode::live(
-            host.is_some_and(|b| b.browser_surface()),
-            steps,
-            &options.purpose,
-        );
+        let mut prompt = crate::nexa_mode::live(browser, steps, &options.purpose);
         if steps {
-            let openings = host.is_some_and(|h| h.allows_desktop_open());
-            if openings {
-                prompt.push_str(crate::nexa_mode::OPEN_ACTIONS);
+            if !browser {
+                let openings = host.is_some_and(|h| h.allows_desktop_open());
+                if openings {
+                    prompt.push_str(crate::nexa_mode::OPEN_ACTIONS);
+                }
+                tools[0] =
+                    super::fast_control::desktop_definition(tools[0].clone(), openings, false);
             }
-            tools[0] = super::fast_control::desktop_definition(tools[0].clone(), openings, false);
             for tool in &mut tools {
                 tool.parameters["properties"]["more"] = serde_json::json!({"type":"boolean","description":"True when the caller's task needs another action after this one. False on the final action."});
             }
@@ -636,7 +646,7 @@ pub(super) async fn run_socket(
     let mut frame_sequence = 0;
     // Host readbacks and the continuous watch stream have independent
     // counters. The numbered JPEG, not either counter, identifies a duplicate.
-    let mut readback_image: Option<(u64,blake3::Hash)> = None;
+    let mut readback_image: Option<(u64, blake3::Hash)> = None;
     let mut qwen_readback = None;
     let mut qwen_pending: Option<PendingQwenInput> = None;
     let mut qwen_onset = None;
@@ -1064,10 +1074,10 @@ pub(super) async fn run_socket(
                         }
                     }
                     let receipt = if result.is_ok() { "completed" } else { "failed" };
-                    session.entry(&format!("tool:{id}"), "notice", &format!("{name} · {receipt}"), false, true);
                     if let Some(step)=step {
                         let advance=current && !floor.superseded && turns.request_id.is_some()
                             && view.as_ref().is_some_and(|v|floor.resume_after(&step,&result,v));
+                        session.entry(&format!("tool:{id}"), "notice", &step.diagnostic(&result,view.as_ref(),advance),false,true);
                         if current && !floor.superseded && !advance && step.needs_view(&result)
                             && (view.is_none() || result.is_err()) {
                             if let Some(bridge) = host {
@@ -1113,6 +1123,7 @@ pub(super) async fn run_socket(
                             if let Some(bridge)=host {bridge.finish_control_turn().await;}
                         }
                     } else {
+                        session.entry(&format!("tool:{id}"), "notice", &format!("{name} · {receipt}"), false, true);
                         if fast && current {if let Some(bridge)=host {bridge.finish_control_turn().await;}}
                         let outcome=result.as_deref().map_err(String::as_str);
                         outbound.push(super::delegation::tool_result(config, &name, &id, outcome, current));
@@ -1370,7 +1381,7 @@ pub(super) async fn run_socket(
                     {
                         if floor.can_display(&words, responding, !turns.calls.is_empty()) {
                             if let Some(reply) = floor.answer(Some(&words)) {
-                                bridge.remember_panel_answer(&utterance,&words,reply);
+                                bridge.remember_panel_answer(&utterance, &words, reply);
                                 bridge.fast_answer(reply);
                             }
                         }
@@ -1401,7 +1412,9 @@ pub(super) async fn run_socket(
             && floor.take_commit()
         {
             turns.request_id = None;
-            if let Some(bridge) = host.filter(|_|config.protocol == NativeLiveProtocol::QwenRealtime) {
+            if let Some(bridge) =
+                host.filter(|_| config.protocol == NativeLiveProtocol::QwenRealtime)
+            {
                 qwen_committed = SentView::Empty;
                 floor.superseded = true;
                 // Long dictation may span a navigation or loading screen.

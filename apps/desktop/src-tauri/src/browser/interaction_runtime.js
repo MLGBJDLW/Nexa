@@ -98,9 +98,13 @@
   const textOf = (el) => String(
     labelledByText(el) || el.getAttribute?.('aria-label') || Array.from(el.labels || []).map(label => label.innerText).join(' ') || el.innerText || el.getAttribute?.('alt') || (['button','submit','reset'].includes(el.type) ? el.value : '') || el.getAttribute?.('placeholder') || el.getAttribute?.('title') || el.getAttribute?.('name') || ''
   ).trim().slice(0, 240);
+  // Match complete tokens, including section/shipping prefixes. Do not read
+  // field contents to decide whether a visual observation is safe to share.
+  const privateControl = el => el.type === 'password' ||
+    /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?=\s|$)/i.test(el.getAttribute?.('autocomplete') || '');
   const valueOf = (el) => {
     if (el.tagName === 'INPUT' && ['password', 'hidden', 'file', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image'].includes(el.type)) return null;
-    if (['current-password', 'new-password'].includes(el.autocomplete)) return null;
+    if (privateControl(el)) return null;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return String(el.value);
     if (el.isContentEditable) return el.innerText || '';
     return null;
@@ -625,7 +629,14 @@
     runtime.observationOptions = { query, offset, textQuery };
     const grid = captureCoordinates ? newCoordinateGrid() : null;
     const contextCache = { stamps: new Map(), context: new Map() };
-    const rootList = roots(grid ? element => indexCoordinateElement(grid, element, contextCache) : undefined);
+    let privateInputVisible = false;
+    const rootList = roots(element => {
+      if (grid) indexCoordinateElement(grid, element, contextCache);
+      if (!privateInputVisible && /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) && privateControl(element) && isObservable(element)) {
+        const rect = viewportBoundsOf(element);
+        privateInputVisible = rect.x < innerWidth && rect.y < innerHeight && rect.x + rect.width > 0 && rect.y + rect.height > 0;
+      }
+    });
     if (grid) coordinateGrid = grid;
     const coordinateFingerprint = grid ? grid.header + ':' + grid.cells.map(cell => cell.hash.toString(16)).join(',') : '';
     const matches = matchingElements(rootList);
@@ -636,7 +647,7 @@
     if (witnessOnly && !textQuery) {
       return {
         url: location.href, readyState: document.readyState,
-        userEpoch: runtime.userEpoch, coordinateFingerprint, textMatch: null,
+        userEpoch: runtime.userEpoch, coordinateFingerprint, textMatch: null, privateInputVisible,
         interactionFingerprint: interactionFingerprintOf(selected, contextCache.context),
       };
     }
@@ -673,7 +684,7 @@
       text: text.slice(0, 30000),
       textMatch: textQuery === null ? null : { query: textQuery, found: text.includes(textQuery), complete: incompleteReason === null,
         ...(incompleteReason ? { incompleteReason } : {}) },
-      viewport: viewportGeometry(),
+      viewport: { ...viewportGeometry(), privateInputVisible },
       historyLength: history.length,
       userEpoch: runtime.userEpoch,
       domFingerprint: domFingerprintOf(interactionFingerprint, text),
@@ -847,7 +858,14 @@
     }, 650);
     return true;
   };
-  runtime.presentationStatus = (id) => ({ id, status: presentation?.id === id ? presentation.status : 'unavailable' });
+  runtime.presentationStatus = (id) => {
+    if (presentation?.id !== id) return { id, status: 'unavailable' };
+    // The WebView may deliver onfinish a frame after the animation ends.
+    if (presentation.status === 'pending' && presentation.animation?.playState === 'finished') {
+      presentation.status = 'arrived';
+    }
+    return { id, status: presentation.status };
+  };
   runtime.cancelPresentation = cancelPresentation;
   runtime.beginCapture = (id) => {
     presentation?.releaseCursor?.();
@@ -1196,7 +1214,7 @@
     if (input.guideLabel != null && (!guide || typeof input.guideLabel !== 'string'
       || !input.guideLabel.trim() || Array.from(input.guideLabel).length > 40
       || /[\p{C}\p{Zl}\p{Zp}<>]/u.test(input.guideLabel)
-      || el.type === 'password' || /(?:password|one-time-code|cc-number|cc-csc)/i.test(el.autocomplete || ''))) {
+      || privateControl(el))) {
       throw new Error('A guide label requires a non-sensitive highlight target and short plain text');
     }
     if (input.pointerAppearance) runtime.setPointerAppearance(input.pointerAppearance);
@@ -1416,6 +1434,9 @@
     }
     let candidate;
     for (let el = hit; el; el = composedParent(el)) {
+      if (privateControl(el) || (el.control && privateControl(el.control))) {
+        throw new Error('Complete private inputs manually');
+      }
       if (!enabledOf(el)) throw new Error('Browser target is disabled');
       const ref = runtime.refIds.get(el);
       if (ref && runtime.refs.get(ref) === el && isObservable(el)) {

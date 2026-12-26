@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 const MAX_AGE: Duration = Duration::from_secs(6);
 const TEXT_MAX_AGE: Duration = Duration::from_secs(24);
 const MENU_VISIBILITY: Duration = Duration::from_millis(900);
+type DisplayRects = Arc<Vec<[i32; 4]>>;
+type ResolvedTarget<'a> = (&'a WindowSnapshot, Vec<(i32, i32)>);
 const STALE: &str = "The desktop changed. Wait for a fresh frame before acting.";
 
 #[derive(Clone)]
@@ -22,7 +24,8 @@ struct Evidence {
     capture_ms: u64,
     epoch: InputEpoch,
     redacted: bool,
-    displays: Arc<Vec<[i32; 4]>>,
+    displays: DisplayRects,
+    topology: u64,
     comparison: Option<Comparison>,
     fingerprint: blake3::Hash,
     marker: Option<(i32, i32)>,
@@ -263,7 +266,7 @@ pub struct Desktop {
     sampled: tokio::sync::watch::Sender<()>,
     before_input: Mutex<Option<Baseline>>,
     sampling: Mutex<()>,
-    layout: Mutex<Option<(Instant, ScreenMapping, Arc<Vec<[i32; 4]>>)>>,
+    layout: Mutex<Option<(u64, DisplayRects)>>,
 }
 
 /// A pending dialog reserves one published image. Never hold a mutex while
@@ -422,7 +425,7 @@ impl Evidence {
         Ok((axis(x, m.x, m.width)?, axis(y, m.y, m.height)?))
     }
 
-    fn resolve(&self, args: &mut Value) -> Result<(&WindowSnapshot, Vec<(i32, i32)>), String> {
+    fn resolve(&self, args: &mut Value) -> Result<ResolvedTarget<'_>, String> {
         if matches!(args["action"].as_str(), Some("press" | "type")) {
             return Ok((self.focused().ok_or(STALE)?, Vec::new()));
         }
@@ -451,6 +454,7 @@ impl Evidence {
             full: self.mapping,
             view: self.view,
             layered: self.layered,
+            topology: self.topology,
         }
     }
 
@@ -704,10 +708,10 @@ impl Desktop {
             .filter(|deadline| *deadline > Instant::now())
     }
 
-    fn displays(&self, mapping: ScreenMapping) -> Arc<Vec<[i32; 4]>> {
+    fn displays(&self, topology: u64) -> DisplayRects {
         let mut cache = self.layout.lock().unwrap();
-        if let Some((at, area, layouts)) = cache.as_ref() {
-            if *area == mapping && at.elapsed() < MAX_AGE {
+        if let Some((current, layouts)) = cache.as_ref() {
+            if *current == topology {
                 return layouts.clone();
             }
         }
@@ -719,7 +723,9 @@ impl Desktop {
             .collect();
         layouts.sort_unstable();
         let layouts = Arc::new(layouts);
-        *cache = Some((Instant::now(), mapping, layouts.clone()));
+        if !layouts.is_empty() {
+            *cache = Some((topology, layouts.clone()));
+        }
         layouts
     }
 
@@ -774,7 +780,10 @@ impl Desktop {
         };
         {
             let mut frames = self.frames.lock().unwrap();
-            if frames.back().is_some_and(|f| f.mapping != mapping) {
+            if frames
+                .back()
+                .is_some_and(|f| f.mapping != mapping || f.topology != capture.topology)
+            {
                 frames.clear();
             }
             let pending = self.camera.lock().unwrap().switching;
@@ -802,7 +811,7 @@ impl Desktop {
             _ => "ACTIVE",
         };
         let (data, _) = encode_marked(&pixels.convert(), number, label, marker)?;
-        let displays = self.displays(mapping);
+        let displays = self.displays(capture.topology);
         let mut frames = self.frames.lock().unwrap();
         // Intermediate local samples must not evict frames the model is
         // still using. Retain the latest plus bounded published history.
@@ -821,6 +830,7 @@ impl Desktop {
             capture_ms: started.elapsed().as_millis() as u64,
             redacted,
             displays,
+            topology: capture.topology,
             epoch,
             comparison: None,
             fingerprint,
@@ -1037,7 +1047,8 @@ impl Desktop {
         };
         // An absolute budget also covers continuous but ineligible samples.
         // An expired readback cannot be classified as pre-dispatch staleness.
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(2400);
+        let deadline =
+            tokio::time::Instant::now() + crate::live_analysis::control_session::READBACK_BUDGET;
         loop {
             if tokio::time::Instant::now() >= deadline
                 || !matches!(
@@ -1160,7 +1171,9 @@ impl Desktop {
                 && n > self.invalid_through.load(AtomicOrdering::Acquire)
         })?;
         let mut point = args.clone();
-        for key in ["intent", "submit", "more", "hover_ms", "wait_ms"] {
+        for key in [
+            "intent", "submit", "more", "hover_ms", "wait_ms", "wait_for",
+        ] {
             point.as_object_mut()?.remove(key);
         }
         adapt(&mut point, frame.view.image_height as u32).ok()?;
@@ -1220,7 +1233,31 @@ impl Desktop {
         Ok(true)
     }
 
+    pub(in crate::tools) fn pointer_drifted(&self, origin: (i32, i32)) -> bool {
+        let Ok(_physical) = platform::PhysicalPixels::enter() else {
+            return false;
+        };
+        platform::cursor_position()
+            .is_ok_and(|(x, y)| x.abs_diff(origin.0) <= 2 && y.abs_diff(origin.1) <= 2)
+    }
+
+    pub(in crate::tools) fn pixels_changed_since_delivery(&self) -> bool {
+        let frames = self.frames.lock().unwrap();
+        let Some(frame) = frames
+            .back()
+            .filter(|f| f.number > self.invalid_through.load(AtomicOrdering::Acquire))
+        else {
+            return false;
+        };
+        self.before_input.lock().unwrap().as_ref().is_some_and(|b| {
+            frame.number > b.number && b.view == frame.view && b.fingerprint != frame.fingerprint
+        })
+    }
+
     pub fn action(&self, scope: &str, mut args: Value) -> Result<Value, String> {
+        // Only one gesture owns this camera's gate. An abandoned dispatch
+        // must not supply the baseline for a later guide or rejected action.
+        self.before_input.lock().unwrap().take();
         let physical = physical_epoch();
         let number = args
             .get("frame")
@@ -1247,7 +1284,7 @@ impl Desktop {
             frame
         };
         let _physical = platform::PhysicalPixels::enter().map_err(|e| e.to_string())?;
-        if !monitors::matches_display_bounds(frame.mapping) {
+        if !frame.capture_mapping().current() {
             return Err(STALE.into());
         }
         frame.verify_slow_sample()?;
@@ -1270,6 +1307,9 @@ impl Desktop {
                 .as_str()
                 .is_some_and(|k| platform::navigation_chord(k) || k.eq_ignore_ascii_case("ctrl+v"));
         platform::check_fast_surface(window, &points, navigation).map_err(|e| e.to_string())?;
+        let observed = frame.observation(window)?;
+        let token = store_observation(Some(scope), vec![observed], Some(frame.effective_start()))
+            .map_err(|e| e.to_string())?;
         if action["action"] != "highlight" {
             if physical_epoch() != physical {
                 return Err("User input changed during preparation.".into());
@@ -1281,9 +1321,6 @@ impl Desktop {
                 ..Baseline::from_frame(&frame)
             });
         }
-        let observed = frame.observation(window)?;
-        let token = store_observation(Some(scope), vec![observed], Some(frame.effective_start()))
-            .map_err(|e| e.to_string())?;
         action["observation_id"] = json!(token);
         action["include_elements"] = json!(false);
         Ok(action)
@@ -1359,6 +1396,7 @@ mod tests {
             epoch: InputEpoch::default(),
             redacted: false,
             displays: Arc::new(vec![[-1000, -50, 1000, 500], [0, -50, 1000, 500]]),
+            topology: 0,
             comparison: None,
             fingerprint: blake3::hash(&[]),
             marker: None,

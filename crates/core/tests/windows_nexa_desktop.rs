@@ -335,7 +335,7 @@ async fn round_trip(
                 )
                 .await
                 .unwrap();
-            assert!(!result.is_error, "{}", result.content);
+            assert!(!result.is_error, "{id}: {}", result.content);
             let output = result.output_channels();
             if live {
                 assert!(output.attachments.is_empty());
@@ -439,7 +439,7 @@ async fn one_tool_launches_and_types_into_a_verified_fixture() {
                 )
                 .await
                 .unwrap();
-            assert!(!result.is_error, "{}", result.content);
+            assert!(!result.is_error, "{id}: {}", result.content);
             let out = result.output_channels();
             assert_eq!(out.attachments.len(), 1);
             assert_eq!(out.attachments[0].mime_type, "image/jpeg");

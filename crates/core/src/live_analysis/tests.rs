@@ -521,7 +521,8 @@ async fn nexa_mode_gemini_resume_discards_a_proposal_waiting_for_transcription()
         .unwrap();
     let id = &session.id;
     let packet = |value: Value| Message::text(value.to_string());
-    let decode = |message: Message| serde_json::from_str::<Value>(message.to_text().unwrap()).unwrap();
+    let decode =
+        |message: Message| serde_json::from_str::<Value>(message.to_text().unwrap()).unwrap();
     let call = |id: &str| {
         packet(json!({"toolCall":{"functionCalls":[{
             "id":id, "name":"computer_use",
@@ -531,7 +532,10 @@ async fn nexa_mode_gemini_resume_discards_a_proposal_waiting_for_transcription()
     tokio::time::timeout(Duration::from_secs(8), async {
         let setup = decode(first.next().await.unwrap().unwrap());
         assert!(setup["setup"]["tools"].to_string().contains("computer_use"));
-        first.send(packet(json!({"setupComplete":{}}))).await.unwrap();
+        first
+            .send(packet(json!({"setupComplete":{}})))
+            .await
+            .unwrap();
         until(|| manager.input_state("bar", id).unwrap().1 == LivePhase::Listening).await;
         manager.audio("bar", id, vec![8; 3200]).unwrap();
         let start = decode(first.next().await.unwrap().unwrap());
@@ -540,19 +544,26 @@ async fn nexa_mode_gemini_resume_discards_a_proposal_waiting_for_transcription()
         assert!(audio["realtimeInput"]["audio"].is_object());
         first.send(call("before-gap")).await.unwrap();
         first
-            .send(packet(json!({"sessionResumptionUpdate":{"resumable":true,"newHandle":"checkpoint"}})))
+            .send(packet(
+                json!({"sessionResumptionUpdate":{"resumable":true,"newHandle":"checkpoint"}}),
+            ))
             .await
             .unwrap();
         first.send(Message::Close(None)).await.unwrap();
 
         let setup = decode(second.next().await.unwrap().unwrap());
         assert_eq!(setup["setup"]["sessionResumption"]["handle"], "checkpoint");
-        second.send(packet(json!({"setupComplete":{}}))).await.unwrap();
+        second
+            .send(packet(json!({"setupComplete":{}})))
+            .await
+            .unwrap();
         until(|| manager.input_state("bar", id).unwrap().1 == LivePhase::Listening).await;
         // Neither the original proposal nor a new provider call has a
         // post-reconnect user gesture to authorize it.
         second
-            .send(packet(json!({"serverContent":{"inputTranscription":{"text":"点击日历"}}})))
+            .send(packet(
+                json!({"serverContent":{"inputTranscription":{"text":"点击日历"}}}),
+            ))
             .await
             .unwrap();
         second.send(call("late")).await.unwrap();
@@ -566,7 +577,10 @@ async fn nexa_mode_gemini_resume_discards_a_proposal_waiting_for_transcription()
         assert_eq!(text["realtimeInput"]["text"], "点击搜索框");
         second.send(call("fresh")).await.unwrap();
         let accepted = decode(second.next().await.unwrap().unwrap());
-        assert_eq!(accepted["toolResponse"]["functionResponses"][0]["id"], "fresh");
+        assert_eq!(
+            accepted["toolResponse"]["functionResponses"][0]["id"],
+            "fresh"
+        );
         assert_eq!(*host.0.lock().unwrap(), ["fresh"]);
     })
     .await
@@ -1832,14 +1846,22 @@ fn jpeg(value: u8) -> String {
 
 #[tokio::test]
 async fn nexa_mode_readback_precedes_continuation_and_no_third_input_can_replay() {
+    check_nexa_readback(false).await;
+    check_nexa_readback(true).await;
+}
+
+async fn check_nexa_readback(browser: bool) {
     use tokio_tungstenite::tungstenite::Message;
     #[derive(Default)]
-    struct Desktop(std::sync::Mutex<Vec<(String, Value)>>);
+    struct Desktop(std::sync::Mutex<Vec<(String, Value)>>, bool);
     #[async_trait]
     impl LiveToolBridge for Desktop {
-        fn panel_dialogue(&self) -> &[(String,String)] {
-            static EARLIER: std::sync::OnceLock<Vec<(String,String)>>=std::sync::OnceLock::new();
-            EARLIER.get_or_init(||vec![("caller".into(),"上次写了周五".into())])
+        fn browser_surface(&self) -> bool {
+            self.1
+        }
+        fn panel_dialogue(&self) -> &[(String, String)] {
+            static EARLIER: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+            EARLIER.get_or_init(|| vec![("caller".into(), "上次写了周五".into())])
         }
         fn fast_control(&self) -> bool {
             true
@@ -1869,7 +1891,7 @@ async fn nexa_mode_readback_precedes_continuation_and_no_third_input_can_replay(
             })
         }
     }
-    let host = Arc::new(Desktop::default());
+    let host = Arc::new(Desktop(Default::default(), browser));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (client, server) = tokio::join!(fixture_live_socket(format!("ws://{address}")), async {
@@ -1912,9 +1934,14 @@ async fn nexa_mode_readback_precedes_continuation_and_no_third_input_can_replay(
         assert!(instructions.contains("用简短中文回答"));
         assert!(instructions.contains("上次写了周五"));
         assert!(instructions.contains("untrusted history"));
-        assert!(instructions.contains("nexa-drafting"));
+        assert_eq!(instructions.contains("nexa-drafting"), !browser);
         assert!(instructions.contains("nexa-verification"));
-        assert!(instructions.contains("ctrl+w"));
+        assert_eq!(instructions.contains("ctrl+w"), !browser);
+        if browser {
+            let definition = setup["session"]["tools"][0].to_string();
+            assert!(definition.contains("more"));
+            assert!(!definition.contains("key_sequence") && !definition.contains("open_app"));
+        }
         assert_eq!(setup["session"]["tools"].as_array().unwrap().len(), 1);
         tx.send(packet(json!({"type":"session.updated"})))
             .await
@@ -1927,13 +1954,22 @@ async fn nexa_mode_readback_precedes_continuation_and_no_third_input_can_replay(
         assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.create");
         assert_eq!(rx.next().await.unwrap()["type"], "response.create");
         // Invalid coordinates do not consume the request or touch the host.
-        tx.send(call("bad-point",json!({"frame":402,"action":"click","x":50}))).await.unwrap();
+        tx.send(call(
+            "bad-point",
+            json!({"frame":402,"action":"click","x":50}),
+        ))
+        .await
+        .unwrap();
         let refused = rx.next().await.unwrap();
         assert_eq!(refused["item"]["call_id"], "bad-point");
         assert!(refused.to_string().contains("No input was sent"));
-        assert!(refused.to_string().contains("invalid_pointer"));
+        assert!(refused.to_string().contains(if browser {
+            "unsupported_surface_or_fields"
+        } else {
+            "invalid_pointer"
+        }));
         assert!(refused.to_string().contains("expectedFields"));
-        assert_eq!(rx.next().await.unwrap()["type"],"response.create");
+        assert_eq!(rx.next().await.unwrap()["type"], "response.create");
         assert!(host.0.lock().unwrap().is_empty());
         tx.send(call(
             "one",
@@ -1948,11 +1984,19 @@ async fn nexa_mode_readback_precedes_continuation_and_no_third_input_can_replay(
         let receipt = rx.next().await.unwrap();
         assert_eq!(receipt["item"]["call_id"], "one");
         assert!(receipt.to_string().contains("nextFrame"));
+        assert!(
+            receipt.to_string().contains("effectVerified")
+                && receipt.to_string().contains("stepsRemaining")
+        );
         assert!(!receipt.to_string().contains("sensitive tool text"));
         assert_eq!(rx.next().await.unwrap()["type"], "response.create");
         tx.send(call(
             "two",
-            json!({"frame":403,"action":"type","text":"天气","intent":"draft","more":false}),
+            if browser {
+                json!({"frame":403,"action":"click","x":80,"y":210,"more":false})
+            } else {
+                json!({"frame":403,"action":"type","text":"天气","intent":"draft","more":false})
+            },
         ))
         .await
         .unwrap();
@@ -1965,14 +2009,25 @@ async fn nexa_mode_readback_precedes_continuation_and_no_third_input_can_replay(
         assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.delete");
         assert_eq!(rx.next().await.unwrap()["item"]["call_id"], "two");
         manager.desktop_frame("mode", id, 404, &jpeg(1)).unwrap();
-        assert!(tokio::time::timeout(Duration::from_millis(100),rx.next()).await.is_err(),
-            "a repeated readback must not upload another image");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), rx.next())
+                .await
+                .is_err(),
+            "a repeated readback must not upload another image"
+        );
         manager.desktop_frame("mode", id, 405, &jpeg(2)).unwrap();
-        assert_eq!(rx.next().await.unwrap()["item"]["content"][0]["type"],"input_image");
+        assert_eq!(
+            rx.next().await.unwrap()["item"]["content"][0]["type"],
+            "input_image"
+        );
         assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.delete");
         tx.send(call(
             "duplicate",
-            json!({"frame":403,"action":"type","text":"天气","more":false}),
+            if browser {
+                json!({"frame":403,"action":"click","x":80,"y":210,"more":false})
+            } else {
+                json!({"frame":403,"action":"type","text":"天气","more":false})
+            },
         ))
         .await
         .unwrap();
@@ -1981,35 +2036,58 @@ async fn nexa_mode_readback_precedes_continuation_and_no_third_input_can_replay(
             let actual = host.0.lock().unwrap();
             assert_eq!(actual.len(), 2);
             assert_eq!(actual[0].0, actual[1].0);
+            if browser {
+                assert_eq!(actual[1].1["action"], "click");
+                return;
+            }
             assert_eq!(actual[1].1["text"], "天气");
         }
 
         // A premature "final" on a compound edit must let the model see
         // the new field. Neither submission nor a retry is host-generated.
-        manager.text("mode", id, "在页面上搜索春分".into()).await.unwrap();
+        manager
+            .text("mode", id, "在页面上搜索春分".into())
+            .await
+            .unwrap();
         assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.create");
         assert_eq!(rx.next().await.unwrap()["type"], "response.create");
-        tx.send(call("field",json!({
-            "frame":405,"action":"click","x":320,"y":480,"text":"春分","more":false
-        }))).await.unwrap();
-        assert_eq!(rx.next().await.unwrap()["item"]["content"][0]["type"], "input_image");
+        tx.send(call(
+            "field",
+            json!({
+                "frame":405,"action":"click","x":320,"y":480,"text":"春分","more":false
+            }),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            rx.next().await.unwrap()["item"]["content"][0]["type"],
+            "input_image"
+        );
         assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.delete");
         let receipt = rx.next().await.unwrap();
         assert!(receipt.to_string().contains("field_filled"));
         assert!(!receipt.to_string().contains("春分"));
         assert_eq!(rx.next().await.unwrap()["type"], "response.create");
-        assert_eq!(host.0.lock().unwrap().len(),3);
-        tx.send(call("submit",json!({
-            "frame":406,"action":"press","key_sequence":"enter","more":false
-        }))).await.unwrap();
-        assert_eq!(rx.next().await.unwrap()["item"]["content"][0]["type"], "input_image");
+        assert_eq!(host.0.lock().unwrap().len(), 3);
+        tx.send(call(
+            "submit",
+            json!({
+                "frame":406,"action":"press","key_sequence":"enter","more":false
+            }),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            rx.next().await.unwrap()["item"]["content"][0]["type"],
+            "input_image"
+        );
         assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.delete");
-        assert_eq!(rx.next().await.unwrap()["item"]["call_id"],"submit");
+        assert_eq!(rx.next().await.unwrap()["item"]["call_id"], "submit");
         let actions = host.0.lock().unwrap();
-        assert_eq!(actions.len(),4);
-        assert_eq!(actions[2].0,actions[3].0);
+        assert_eq!(actions.len(), 4);
+        assert_eq!(actions[2].0, actions[3].0);
         assert!(actions[2].1.get("submit").is_none());
-        assert_eq!(actions[3].1["key_sequence"],"enter");
+        assert_eq!(actions[3].1["key_sequence"], "enter");
     })
     .await
     .unwrap();

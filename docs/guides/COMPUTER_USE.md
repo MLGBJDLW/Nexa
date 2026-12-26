@@ -71,7 +71,16 @@ still run after approval. Full and active views can be requested without a
 frame number. A detail view needs the original frame and center point.
 After six seconds, a text request must pass a new pixel, window and
 input check. Its frame expires at 24 seconds. A realtime frame expires
-after six seconds without a matching sample.
+after six seconds without a matching sample on Windows. A tab binding
+expires after five seconds. A fresh capture cannot extend an old approval.
+
+Desktop captures bind each monitor to its physical rectangle. Changing the
+display layout invalidates old points even if the outer bounds stay the same.
+Windows checks the input queue, mouse capture, menu owner and process
+integrity before input. A small hand movement during a hover withholds the
+click. A key, button or larger movement interrupts the gesture. The model
+can request `wait_for: "change"` on a pointer gesture to wait up to
+`wait_ms` (1,200 ms by default) for new pixels without repeating the action.
 
 Use `highlight` with a ring, box or arrow to point without taking focus.
 For tiny controls, `look` with view `aim` adds a blue marker to the
@@ -89,6 +98,28 @@ to the previous external window only while Nexa's own bar still has focus.
 The cursor reply follows the compositor, avoids nearby floating windows and
 types text progressively unless reduced motion is enabled. A red cross marks
 the last pointer destination on the provider image only.
+
+### Reading a control receipt
+
+The bar and direct voice routes enforce a per-request sequence of up to
+24 steps. A new user request starts a new sequence. A tab accepts only its
+advertised pointer actions. Desktop-only commands stay unavailable in the tab.
+An unstable tab gets two short observation retries under its original lease.
+Taking control or switching tabs stops the old request.
+
+Direct voice receipts identify the source and next frame, input delivery,
+remaining steps, and separate execution and readback times. A changed image
+can be a clock, animation or an unrelated update. Verify the requested result
+in the new image. The tab also reports counts of added and removed controls
+and changes to enabled or checked state, without sending control labels or
+values in this summary. The host only marks verified effects it can establish
+independently. If delivery is uncertain, inspect before doing anything else.
+
+Tab sharing stops when Nexa detects a visible password field or a marked
+payment or one-time-code field. The checks include open shadow roots and
+accessible subframes. Custom widgets, protected subframes and unmarked
+fields may be impossible to classify. Hide sensitive information before
+sharing any application or tab.
 
 ### Realtime control
 

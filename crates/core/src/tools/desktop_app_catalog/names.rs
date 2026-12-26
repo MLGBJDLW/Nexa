@@ -467,7 +467,8 @@ impl AppIndex {
     /// Only names and file identities are cached. Call on a blocking
     /// worker. A token is minted and reverified for each individual launch.
     pub fn cached() -> Result<Arc<Self>, crate::error::CoreError> {
-        static CACHE: OnceLock<Mutex<Option<(Instant, Arc<AppIndex>)>>> = OnceLock::new();
+        type CachedIndex = Option<(Instant, Arc<AppIndex>)>;
+        static CACHE: OnceLock<Mutex<CachedIndex>> = OnceLock::new();
         let mut cache = CACHE
             .get_or_init(Default::default)
             .lock()

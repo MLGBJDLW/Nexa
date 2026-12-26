@@ -2,7 +2,7 @@
 //! facts go into controller text. Never elevate page text or echo a draft.
 use super::{prompt_ir, tool_dispatch::ToolDispatchSummary, Message, ToolCallRequest};
 use crate::agent::loop_guard::{LoopGuardAction, LoopGuardIntervention};
-use crate::live_analysis::control_session::{operation, signature, NOT_FOUND};
+use crate::live_analysis::control_session::{operation, signature, Sequence, NOT_FOUND};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 
@@ -13,6 +13,8 @@ type Decision = (blake3::Hash, blake3::Hash);
 
 #[derive(Default)]
 pub(super) struct DesktopProgress {
+    sequence: Option<Box<Sequence>>,
+    stopped: bool,
     directive: Option<u64>,
     recent: VecDeque<(&'static str, &'static str)>,
     observe_after: Option<u64>,
@@ -22,10 +24,21 @@ pub(super) struct DesktopProgress {
 }
 
 impl DesktopProgress {
+    pub(super) fn for_request(enabled: bool, request: &str) -> Self {
+        Self {
+            sequence: enabled.then(|| Box::new(Sequence::for_request(request))),
+            ..Self::default()
+        }
+    }
+
     // A correction retires stale guidance. An uncertain desktop effect
     // still needs a new observation, even if the user changed the task.
     pub(super) fn user_steered(&mut self, messages: &mut Vec<Message>) {
         self.remove_directive(messages);
+        if let Some(sequence) = &mut self.sequence {
+            sequence.reset();
+        }
+        self.stopped = false;
         self.pending = None;
         self.delivered.clear();
         self.blocked = None;
@@ -60,10 +73,29 @@ impl DesktopProgress {
         }
         let [call] = calls else { return None };
         let call = crate::tools::unified_control::effective_request(call);
-        if call.name != "nexa_desktop" || self.needs_observation() {
+        if call.name != "nexa_desktop" {
             return None;
         }
         let args: Value = serde_json::from_str(&call.arguments).ok()?;
+        if let Some(sequence) = &self.sequence {
+            // Typed and microphone handoffs have one owner per turn. Allow
+            // read-only reconciliation after an uncertain effect, never a replay.
+            let inspect = matches!(args["action"].as_str(), Some("look" | "observe"));
+            if (!inspect && self.stopped) || !sequence.accepts("computer_use", &args) {
+                return Some(LoopGuardIntervention {
+                    action: if self.stopped || sequence.remaining() == 0 {
+                        LoopGuardAction::StopLoop
+                    } else {
+                        LoopGuardAction::BlockToolCalls
+                    },
+                    reason: "No input sent. The desktop sequence refused a stale, repeated or unsupported action. Inspect the latest frame without replaying earlier input. Wait for a new request if stopped.".into(),
+                    prompt: String::new(),
+                });
+            }
+        }
+        if self.needs_observation() {
+            return None;
+        }
         // Repeated shortcuts and typing identical characters can be deliberate.
         // Count wheel inputs only when readback explicitly found no change.
         if !matches!(
@@ -159,6 +191,13 @@ impl DesktopProgress {
             } else {
                 "delivered"
             };
+            if let Some(sequence) = &mut self.sequence {
+                if status == "effect uncertain" {
+                    self.stopped = true;
+                } else if !receipt.is_error && kind != "highlight" {
+                    self.stopped |= !data.is_some_and(|d| sequence.record_desktop(args, d));
+                }
+            }
             if self.recent.len() >= 4 {
                 self.recent.pop_front();
             }
@@ -188,7 +227,9 @@ impl DesktopProgress {
         } else {
             "Check the actual target and effect in the latest view. Pixel changes alone prove nothing."
         };
-        let progress = json!({"recent":self.recent,"latestFrame":frame,"pixelsChanged":changed,"lastActionMs":timing});
+        let progress = json!({"recent":self.recent,"latestFrame":frame,"pixelsChanged":changed,"lastActionMs":timing,
+            "stepsRemaining":self.sequence.as_deref().map(|s| if self.stopped {0} else {s.remaining()}),
+            "inputStopped":self.stopped});
         let text = format!(
             "Desktop progress {progress}\n{next} Check the requested end state before any more input. If already satisfied, stop. Preserve completed steps, including after a view change. Report only verified effects."
         );
@@ -229,6 +270,37 @@ mod tests {
             artifacts: Some(metadata),
         };
         state.update(&[call], &[summary], messages);
+    }
+
+    #[test]
+    fn relayed_speech_obeys_the_same_frame_and_submission_fences_as_live_input() {
+        let mut state = DesktopProgress::for_request(true, "search for a title");
+        let mut messages = Vec::new();
+        let edit = json!({"action":"type","frame":1,"text":"private query","submit":true});
+        assert!(state.before_dispatch(&[request(&edit)], |_| None).is_none());
+        result(
+            &mut state,
+            &mut messages,
+            edit.clone(),
+            false,
+            json!({"data":{"frame":2,"status":"submitted","screenChanged":true}}),
+        );
+        for action in [
+            json!({"frame":1,"action":"press","key_sequence":"tab"}),
+            json!({"frame":2,"action":"press","key_sequence":"enter"}),
+            json!({"frame":2,"action":"type","text":"private query"}),
+        ] {
+            assert!(state
+                .before_dispatch(&[request(&action)], |_| None)
+                .is_some());
+        }
+        assert!(!messages
+            .last()
+            .unwrap()
+            .text_content()
+            .contains("private query"));
+        state.user_steered(&mut messages);
+        assert!(state.before_dispatch(&[request(&edit)], |_| None).is_none());
     }
 
     #[test]

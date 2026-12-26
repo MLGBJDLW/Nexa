@@ -708,6 +708,95 @@ pub(super) fn foreground_receiver() -> Option<(u64, u32, u64)> {
     ))
 }
 
+// SendInput does not distinguish a UIPI refusal from other failures. Check
+// the actual integrity labels before delivery and still check accepted counts.
+fn integrity_level(process: windows::Win32::Foundation::HANDLE) -> Option<u32> {
+    use windows::Win32::{
+        Security::{
+            GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+            TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        },
+        System::Threading::OpenProcessToken,
+    };
+    let mut token = windows::Win32::Foundation::HANDLE::default();
+    // The aligned buffer holds TOKEN_MANDATORY_LABEL and a maximum-sized SID.
+    let mut buffer = [0usize; 32];
+    let mut length = 0;
+    unsafe {
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let result = GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buffer.as_mut_ptr().cast()),
+            std::mem::size_of_val(&buffer) as u32,
+            &mut length,
+        );
+        let _ = CloseHandle(token);
+        result.ok()?;
+        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = (*GetSidSubAuthorityCount(sid)).checked_sub(1)?;
+        Some(*GetSidSubAuthority(sid, u32::from(last)))
+    }
+}
+
+fn check_input_receiver(window: &WindowSnapshot, pointer: bool) -> Result<(), CoreError> {
+    use windows::Win32::{
+        System::Threading::GetCurrentProcess,
+        UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO},
+    };
+    let target = hwnd(window.id);
+    let thread = unsafe { GetWindowThreadProcessId(target, None) };
+    if thread == 0 || !unsafe { IsWindowEnabled(target) }.as_bool() {
+        return Err(invalid(
+            "The receiver is unavailable or blocked by a dialog.",
+        ));
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, window.pid) }
+        .map_err(|_| invalid("Cannot verify the target process for input."))?;
+    let level = integrity_level(process);
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    let Some((sender, receiver)) = integrity_level(unsafe { GetCurrentProcess() }).zip(level)
+    else {
+        return Err(invalid(
+            "Cannot verify Windows input integrity. No input was sent.",
+        ));
+    };
+    if receiver > sender {
+        return Err(invalid(
+            "An elevated window blocks input. Select a normal window.",
+        ));
+    }
+    // A click may target a visible background window. The foreground queue
+    // can own a capture even when WindowFromPoint identifies our target.
+    for queue in [0, thread] {
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetGUIThreadInfo(queue, &mut gui) }
+            .map_err(|_| invalid("Windows could not verify the active input queue."))?;
+        if pointer && !gui.hwndCapture.0.is_null() {
+            return Err(invalid(
+                "Mouse capture is active. Wait for release and observe again.",
+            ));
+        }
+        if !gui.hwndMenuOwner.0.is_null()
+            && gui.hwndMenuOwner != target
+            && unsafe { GetAncestor(gui.hwndMenuOwner, GA_ROOT) } != target
+        {
+            return Err(invalid(
+                "Another window owns the active menu. Observe again.",
+            ));
+        }
+        if queue == 0 && gui.hwndActive == target {
+            break;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_fast_surface(
     window: &WindowSnapshot,
     points: &[(i32, i32)],
@@ -716,6 +805,7 @@ pub(super) fn check_fast_surface(
     let _physical = PhysicalPixels::enter()?;
     let (_, current) = current_window(window)?;
     capture::ensure_visible(&current)?;
+    check_input_receiver(&current, !points.is_empty())?;
     // A browser can update its tab title long after the OS reports the
     // switch. Navigation is bound to the same process, HWND, geometry,
     // input epoch and foreground, not the changing document title.
@@ -3792,8 +3882,7 @@ impl Drop for DragModifiers<'_> {
 }
 
 fn drag_mouse(
-    from: (i32, i32),
-    to: (i32, i32),
+    [from, to]: [(i32, i32); 2],
     window: &WindowSnapshot,
     from_live: Option<&LiveElement>,
     to_live: Option<&LiveElement>,
@@ -4654,8 +4743,7 @@ pub(super) fn control_window(
             )?;
             status.show_target(from.point, false, PointerGlyph::Drag { held: true });
             commit_tracker.result(drag_mouse(
-                from.point,
-                to.point,
+                [from.point, to.point],
                 &current,
                 from.live.as_ref(),
                 to.live.as_ref(),
@@ -5104,6 +5192,7 @@ mod native_input_tests {
             full: view,
             view,
             layered: false,
+            topology: 0,
         });
         observed.screenshot_guard = Some(guard);
         let start = Instant::now();

@@ -215,7 +215,7 @@ impl Host {
             if !urgent && !dirty && now < next_sample {
                 continue;
             }
-            let (jpeg, changed) = match &self.target {
+            let (jpeg, changed, tab_number) = match &self.target {
                 #[cfg(windows)]
                 Surface::Native(desktop) => {
                     let camera = desktop.clone();
@@ -252,16 +252,16 @@ impl Host {
                             continue;
                         }
                     };
-                    view
+                    (view.0, view.1, None)
                 }
                 Surface::Browser(tab) => {
                     self.check()?;
                     let Ok(_guard) = tab.gate.try_lock() else {
                         continue;
                     };
-                    let frame = tab.sample().await?;
+                    let frame = tab.sample(false).await?;
                     self.check()?;
-                    frame
+                    (frame.jpeg, frame.changed, Some(frame.number))
                 }
             };
             if !self.mic.lock().unwrap().current() {
@@ -306,7 +306,9 @@ impl Host {
                     };
                     manager.desktop_frame(OWNER, id, number, &jpeg)?;
                 }
-                Surface::Browser(_) => manager.frame(OWNER, id, "image/jpeg", &jpeg)?,
+                Surface::Browser(_) => {
+                    manager.desktop_frame(OWNER, id, tab_number.ok_or(ENDED)?, &jpeg)?
+                }
             }
             // In-flight and skipped captures must not satisfy a refresh.
             self.published.send_replace(Some(now));
@@ -359,26 +361,27 @@ impl LiveToolBridge for Host {
             && panel::permits_fast_voice(&self.desktop.app, &self.owner, Some(&self.capture_id))
     }
     async fn next_control_view(&self) -> Option<control_session::View> {
-        #[cfg(windows)]
-        if let Surface::Native(desktop) = &self.target {
-            self.check().ok()?;
-            if !self.mic.lock().ok()?.current() {
-                return None;
-            }
-            let view = desktop.readback().await.ok()?;
-            self.check().ok()?;
-            if !self.mic.lock().ok()?.current() {
-                return None;
-            }
-            return Some(view);
+        self.check().ok()?;
+        if !self.mic.lock().ok()?.current() {
+            return None;
         }
-        None
+        let view = match &self.target {
+            #[cfg(windows)]
+            Surface::Native(desktop) => desktop.readback().await.ok()?,
+            Surface::Browser(tab) => {
+                let _guard = tab.gate.lock().await;
+                self.check().ok()?;
+                tab.sample(true).await.ok()?
+            }
+        };
+        self.check().ok()?;
+        self.mic.lock().ok()?.current().then_some(view)
     }
     fn control_view_metadata(&self, frame: u64) -> Option<serde_json::Value> {
         match &self.target {
             #[cfg(windows)]
             Surface::Native(screen) => screen.frame_metadata(frame),
-            Surface::Browser(_) => None,
+            Surface::Browser(tab) => tab.metadata(frame),
         }
     }
     fn fast_control(&self) -> bool {
@@ -482,12 +485,7 @@ impl LiveToolBridge for Host {
                 Err(code) => {
                     self.refresh.notify_one();
                     self.fast_status(fast_control::SpeechStatus::TargetChanged);
-                    return Err(
-                        serde_json::json!({"surface":"browser","delivery":"not_sent",
-                        "reason":if code==control_session::STALE_VIEW{"stale_no_input"}else{&code},
-                        "retry":"observe_only"})
-                        .to_string(),
-                    );
+                    return Err(code);
                 }
             },
         };
@@ -573,6 +571,7 @@ impl LiveToolBridge for Host {
                     s.as_str(),
                     control_session::OPENED
                         | control_session::REUSED
+                        | control_session::HOVER_WITHHELD
                         | control_session::HIGHLIGHTED
                         | control_session::SUBMITTED
                         | control_session::SWITCHED

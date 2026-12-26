@@ -35,7 +35,9 @@ pub(crate) fn live(browser_only: bool, steps: bool, preferences: &str) -> String
     } else {
         parts.push("For corrections, inspect the visible draft first. Editing hints never authorize submission.");
     }
-    if steps {
+    if steps && browser_only {
+        parts.push("Use more=true only for remaining requested actions and more=false on the last step. Inspect the new FRAME and receipt after each action. A stale_no_input receipt permits replanning on the new image. Never replay an uncertain action or act after a host stop.");
+    } else if steps {
         parts.push("Use more=true while work remains, including a return trip, more=false on the final action. For a small target use look with view detail at its center. The 2X image has its own coordinates. Use view desktop for all displays or active for the current display. A stale_no_input receipt permits replanning. Follow the host's stop signal.");
     } else {
         parts.push("This session supports one input per request. Omit more and look. Never assume a second action happened.");

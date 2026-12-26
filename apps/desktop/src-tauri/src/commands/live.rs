@@ -567,7 +567,9 @@ pub async fn start(
                 app,
                 conversation,
                 mode,
-                direct::Route::Conversation { visual: input.images },
+                direct::Route::Conversation {
+                    visual: input.images,
+                },
             )?) as Arc<dyn LiveToolBridge>)
         }
         _ => None,
@@ -919,8 +921,12 @@ pub async fn test_live_handshake_cmd(
     let mut definitions =
         LocalLiveTools::new(app.state::<AppState>().db.clone(), String::new()).definitions();
     definitions.extend(
-        direct::VoiceDirect::new(&app, nexa_core::agent::AgentExecutionMode::Normal, direct::Route::Conversation { visual: true })?
-            .definitions(),
+        direct::VoiceDirect::new(
+            &app,
+            nexa_core::agent::AgentExecutionMode::Normal,
+            direct::Route::Conversation { visual: true },
+        )?
+        .definitions(),
     );
     let definitions = desktop_voice_definitions(definitions);
     NativeLiveConfig {

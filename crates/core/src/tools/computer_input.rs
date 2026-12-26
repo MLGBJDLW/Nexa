@@ -8,6 +8,8 @@ use std::{
 };
 
 static PHYSICAL: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(windows, feature = "desktop-control"))]
+static DISCRETE_INPUT: AtomicU64 = AtomicU64::new(0);
 static ESCAPE: AtomicU64 = AtomicU64::new(0);
 static WINDOWS: OnceLock<Mutex<WindowRevisions>> = OnceLock::new();
 #[cfg(test)]
@@ -67,6 +69,8 @@ fn record_event(window: u64, injected: bool, escape: bool, affects_window: bool)
     }
     PHYSICAL.fetch_add(1, Ordering::AcqRel);
     if affects_window {
+        #[cfg(all(windows, feature = "desktop-control"))]
+        DISCRETE_INPUT.fetch_add(1, Ordering::AcqRel);
         windows()
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -114,6 +118,15 @@ pub(crate) fn window_epoch(window: u64) -> InputEpoch {
 pub(crate) fn physical_epoch() -> InputEpoch {
     let mut epoch = monitor_epoch();
     epoch.revision = PHYSICAL.load(Ordering::Acquire);
+    epoch
+}
+
+/// Only used to distinguish pointer drift from a user command after a
+/// withheld hover. This never replaces the physical epoch at dispatch.
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(super) fn discrete_epoch() -> InputEpoch {
+    let mut epoch = monitor_epoch();
+    epoch.revision = DISCRETE_INPUT.load(Ordering::Acquire);
     epoch
 }
 pub(super) fn escape_epoch() -> u64 {
