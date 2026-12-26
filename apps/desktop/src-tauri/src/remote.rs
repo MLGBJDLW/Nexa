@@ -846,7 +846,7 @@ impl RemoteHost for DesktopHost {
                 commands::conversation_goal_cmd(app.state(), conversation_id, action, goal_id).await
             }
             StartTurn { conversation_id, connection_id, message, idempotency_key, model_selection, attachments, execution_mode, power_mode, collaboration_mode, vision_turn_override, goal } => {
-                let artifacts = goal.map(serde_json::from_value::<nexa_core::conversation::goal::GoalStart>)
+                let artifacts = goal.map(|value| serde_json::from_value::<nexa_core::conversation::goal::GoalStart>(*value))
                     .transpose().map_err(|error| error.to_string())?
                     .map(|intent| intent.artifact(&message));
                 let request = serde_json::from_value(json!({

@@ -174,8 +174,7 @@ pub enum RemoteCommand {
         power_mode: Option<String>,
         collaboration_mode: Option<String>,
         vision_turn_override: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        goal: Option<Value>,
+        goal: Option<Box<Value>>,
     },
     #[serde(rename = "chat.goal")]
     Goal {
