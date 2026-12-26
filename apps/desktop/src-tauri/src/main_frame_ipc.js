@@ -1,4 +1,4 @@
-// Adapted from pinned Tauri 2.11.5 scripts/ipc-protocol.js and process-ipc-message-fn.js.
+// Adapted from pinned Tauri 2.12.5 scripts/ipc-protocol.js and process-ipc-message-fn.js.
 // Wry on Windows ignores for_main_frame_only for initialization scripts.
 // Return before constructing the key-bearing transport in every subframe.
 // Copyright 2019-2024 Tauri Programme within The Commons Conservancy

@@ -12,10 +12,9 @@ tauri-build = { version = "=2.7.4", features = [] }
 [dependencies]
 nexa-desktop-command = { path = "../../../crates/desktop-command" }
 nexa-agent-runtime = { path = "../../../crates/agent-runtime" }
-tauri = { version = "=2.11.5", features = ["tray-icon", "protocol-asset", "unstable", "macos-proxy", "macos-private-api"] }
+tauri = { version = "=2.12.5", features = ["tray-icon", "protocol-asset", "unstable", "macos-proxy", "macos-private-api"] }
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
-# 2.4 requires Tauri 2.12. Keep the native-only plugin on the host's 2.11 line.
 tauri-plugin-global-shortcut = "=2.3.2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
@@ -45,8 +44,7 @@ encoding_rs = "0.8"
 portable-pty = "0.9"
 
 [target.'cfg(windows)'.dependencies]
-webview2-com = "=0.38.2"
-windows-core-webview2 = { package = "windows-core", version = "0.61" }
+webview2-com = "=0.39.1"
 windows = { version = "0.62", features = ["Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Win32_System_Threading"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
@@ -62,7 +60,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["block2", "objc2-app-kit", "WKSnapshotConfiguration", "WKWebView"] }
 
 [dev-dependencies]
-tauri = { version = "=2.11.5", features = ["test"] }
+tauri = { version = "=2.12.5", features = ["test"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [features]

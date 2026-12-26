@@ -280,7 +280,7 @@ mod native {
         BytesReceivedChangedEventHandler, CoTaskMemPWSTR, DownloadStartingEventHandler,
         StateChangedEventHandler,
     };
-    use windows_core_webview2::Interface;
+    use windows::core::Interface;
 
     struct Operation {
         operation: ICoreWebView2DownloadOperation,
@@ -307,7 +307,7 @@ mod native {
         let app = webview.app_handle().clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         webview.with_webview(move |platform| unsafe {
-            let installed = (|| -> windows_core_webview2::Result<()> {
+            let installed = (|| -> windows::core::Result<()> {
                 let core: ICoreWebView2_4 = platform.controller().CoreWebView2()?.cast()?;
                 let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()); };
@@ -317,12 +317,12 @@ mod native {
                     args.SetHandled(true)?;
                     let Some(job) = gate.claim() else {
                         gate.record_blocked();
-                        let mut raw_url = windows_core_webview2::PWSTR::null();
+                        let mut raw_url = windows::core::PWSTR::null();
                         let _ = args.DownloadOperation().and_then(|operation| operation.Uri(&mut raw_url));
                         blocked(CoTaskMemPWSTR::from(raw_url).to_string());
                         return Ok(());
                     };
-                    let setup = (|| -> windows_core_webview2::Result<()> {
+                    let setup = (|| -> windows::core::Result<()> {
                         let operation = args.DownloadOperation()?;
                         let mut total = 0;
                         operation.TotalBytesToReceive(&mut total)?;
@@ -351,7 +351,7 @@ mod native {
                             if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
                                 OPERATIONS.with(|operations| { operations.borrow_mut().remove(&state_job.id()); });
                                 if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
-                                    let mut raw_path = windows_core_webview2::PWSTR::null();
+                                    let mut raw_path = windows::core::PWSTR::null();
                                     operation.ResultFilePath(&mut raw_path)?;
                                     let actual_path = PathBuf::from(CoTaskMemPWSTR::from(raw_path).to_string());
                                     let mut bytes = 0;

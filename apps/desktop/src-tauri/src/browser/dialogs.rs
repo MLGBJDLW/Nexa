@@ -219,7 +219,7 @@ pub(super) async fn install(
     use tauri::Manager;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{CoTaskMemPWSTR, ScriptDialogOpeningEventHandler};
-    use windows_core_webview2::PWSTR;
+    use windows::core::PWSTR;
     // with_webview runs on the main thread; initialization must report failure
     // through the callback channel before the tab can be used by an Agent.
     let emit = Arc::new(emit);
@@ -231,7 +231,7 @@ pub(super) async fn install(
     let (sender, receiver) = tokio::sync::oneshot::channel();
     webview
         .with_webview(move |platform| unsafe {
-            let installed = (|| -> windows_core_webview2::Result<()> {
+            let installed = (|| -> windows::core::Result<()> {
                 let core = platform.controller().CoreWebView2()?;
                 core.Settings()?
                     .SetAreDefaultScriptDialogsEnabled(!restricted.load(Ordering::Acquire))?;
