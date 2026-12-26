@@ -740,17 +740,7 @@ fn integrity_level(process: windows::Win32::Foundation::HANDLE) -> Option<u32> {
 }
 
 fn check_input_receiver(window: &WindowSnapshot, pointer: bool) -> Result<(), CoreError> {
-    use windows::Win32::{
-        System::Threading::GetCurrentProcess,
-        UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO},
-    };
-    let target = hwnd(window.id);
-    let thread = unsafe { GetWindowThreadProcessId(target, None) };
-    if thread == 0 || !unsafe { IsWindowEnabled(target) }.as_bool() {
-        return Err(invalid(
-            "The receiver is unavailable or blocked by a dialog.",
-        ));
-    }
+    use windows::Win32::System::Threading::GetCurrentProcess;
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, window.pid) }
         .map_err(|_| invalid("Cannot verify the target process for input."))?;
     let level = integrity_level(process);
@@ -766,6 +756,18 @@ fn check_input_receiver(window: &WindowSnapshot, pointer: bool) -> Result<(), Co
     if receiver > sender {
         return Err(invalid(
             "An elevated window blocks input. Select a normal window.",
+        ));
+    }
+    check_input_queue(window, pointer)
+}
+
+fn check_input_queue(window: &WindowSnapshot, pointer: bool) -> Result<(), CoreError> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+    let target = hwnd(window.id);
+    let thread = unsafe { GetWindowThreadProcessId(target, None) };
+    if thread == 0 || !unsafe { IsWindowEnabled(target) }.as_bool() {
+        return Err(invalid(
+            "The receiver is unavailable or blocked by a dialog.",
         ));
     }
     // A click may target a visible background window. The foreground queue
@@ -3898,6 +3900,9 @@ fn drag_mouse(
         ensure_point_matches_live_element(live, from)?;
     }
     ensure_mouse_button_not_physically_pressed(MouseButton::Left)?;
+    if capture::desktop_mapping().is_some() {
+        check_input_queue(window, true)?;
+    }
     let mut held = DragModifiers::press(modifiers, tracker)?;
     send_mouse_button(MouseButton::Left, true, tracker)?;
     let mut movement_error = None;
@@ -4650,6 +4655,11 @@ pub(super) fn control_window(
                     }
                     return Err(ControlFailure::effect_may_have_occurred(error));
                 }
+                // A move handler can acquire capture without changing pixels
+                // or WindowFromPoint. Check again just before each press.
+                if desktop.is_some() {
+                    commit_tracker.result(check_input_queue(&current, true))?;
+                }
                 commit_tracker.result(send_mouse_click(
                     button,
                     Some(target.point),
@@ -4823,6 +4833,9 @@ pub(super) fn control_window(
                 PointerGlyph::Scroll(scroll_x, scroll_y),
             );
             if scroll_y != 0 {
+                if desktop.is_some() {
+                    commit_tracker.result(check_input_queue(&current, true))?;
+                }
                 commit_tracker.result(commit_tracker.mark())?;
                 commit_tracker.result(send_scroll_steps(false, scroll_y, commit_tracker))?;
             }
@@ -4851,6 +4864,9 @@ pub(super) fn control_window(
                             ))
                         }))?;
                     }
+                }
+                if desktop.is_some() {
+                    commit_tracker.result(check_input_queue(&current, true))?;
                 }
                 commit_tracker.result(commit_tracker.mark())?;
                 commit_tracker.result(send_scroll_steps(true, scroll_x, commit_tracker))?;

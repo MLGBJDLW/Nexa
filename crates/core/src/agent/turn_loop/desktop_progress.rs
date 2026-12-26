@@ -11,6 +11,15 @@ use std::collections::VecDeque;
 // exact same decision. These hashes never leave the current turn.
 type Decision = (blake3::Hash, blake3::Hash);
 
+fn gesture(arguments: &str) -> Option<Value> {
+    let mut args: Value = serde_json::from_str(arguments).ok()?;
+    if args["wait_for_previous"].is_boolean() {
+        args.as_object_mut()?.remove("wait_for_previous");
+    }
+    crate::live_analysis::fast_control::normalize_key(&mut args);
+    Some(args)
+}
+
 #[derive(Default)]
 pub(super) struct DesktopProgress {
     sequence: Option<Box<Sequence>>,
@@ -76,7 +85,7 @@ impl DesktopProgress {
         if call.name != "nexa_desktop" {
             return None;
         }
-        let args: Value = serde_json::from_str(&call.arguments).ok()?;
+        let args = gesture(&call.arguments)?;
         if let Some(sequence) = &self.sequence {
             // Typed and microphone handoffs have one owner per turn. Allow
             // read-only reconciliation after an uncertain effect, never a replay.
@@ -141,7 +150,7 @@ impl DesktopProgress {
             let Some(receipt) = summaries.iter().find(|s| s.call_id == call.id) else {
                 continue;
             };
-            let Ok(args) = serde_json::from_str::<Value>(&call.arguments) else {
+            let Some(args) = gesture(&call.arguments) else {
                 continue;
             };
             let kind = operation(&args);
@@ -182,6 +191,8 @@ impl DesktopProgress {
                 "effect uncertain"
             } else if receipt.is_error {
                 "blocked"
+            } else if data.is_some_and(|d| d["status"] == "hover_withheld") {
+                "click withheld"
             } else if receipt.content.starts_with(NOT_FOUND) {
                 "not found"
             } else if data.is_some_and(|d| d["evidence"]["effectVerified"] == true) {
@@ -210,6 +221,8 @@ impl DesktopProgress {
         };
         let next = if self.needs_observation() {
             "Input may have occurred. Only observe the current desktop. Reconcile the effect before any further input."
+        } else if status == "click withheld" {
+            "Only the pointer moved. The click was withheld. Inspect the latest image without replaying the click."
         } else if status == "blocked" {
             "Follow the refusal or correction. Never work around a denial."
         } else if status == "repeat withheld" {
@@ -276,7 +289,7 @@ mod tests {
     fn relayed_speech_obeys_the_same_frame_and_submission_fences_as_live_input() {
         let mut state = DesktopProgress::for_request(true, "search for a title");
         let mut messages = Vec::new();
-        let edit = json!({"action":"type","frame":1,"text":"private query","submit":true});
+        let edit = json!({"action":"type","frame":1,"text":"private query","submit":true,"wait_for_previous":true});
         assert!(state.before_dispatch(&[request(&edit)], |_| None).is_none());
         result(
             &mut state,
@@ -288,6 +301,7 @@ mod tests {
         for action in [
             json!({"frame":1,"action":"press","key_sequence":"tab"}),
             json!({"frame":2,"action":"press","key_sequence":"enter"}),
+            json!({"frame":2,"action":"press","key_sequence":" RETURN "}),
             json!({"frame":2,"action":"type","text":"private query"}),
         ] {
             assert!(state

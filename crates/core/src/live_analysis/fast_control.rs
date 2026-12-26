@@ -208,12 +208,19 @@ pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> O
             args["more"] = more;
         }
     }
+    normalize_key(&mut args);
+    valid_proposal(&args).then_some(args)
+}
+
+pub(crate) fn normalize_key(args: &mut Value) {
     if args["action"] == "press" {
-        let key = args["key_sequence"].as_str()?.trim().to_ascii_lowercase();
+        let Some(key) = args["key_sequence"].as_str() else {
+            return;
+        };
+        let key = key.trim().to_ascii_lowercase();
         args["key_sequence"] =
             Value::String(key.split('+').map(str::trim).collect::<Vec<_>>().join("+"));
     }
-    valid_proposal(&args).then_some(args)
 }
 
 /// Provider-side mistakes can be corrected before the utterance is consumed.

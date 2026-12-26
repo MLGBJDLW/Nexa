@@ -29,10 +29,23 @@ pub fn browser_view(bytes: &[u8], number: u64) -> Result<(String, u32), String> 
 }
 
 pub fn mapped_browser_view(bytes: &[u8], number: u64) -> Result<(String, BrowserFrameMap), String> {
+    masked_browser_view(bytes, number, &[]).map(|(jpeg, map, _)| (jpeg, map))
+}
+
+/// A cross-origin subframe can contain an unobservable payment or sign-in
+/// form. Mask on the model copy, using the same viewport as point projection.
+pub fn masked_browser_view(
+    bytes: &[u8],
+    number: u64,
+    areas: &[[f64; 4]],
+) -> Result<(String, BrowserFrameMap, blake3::Hash), String> {
+    if areas.len() > 32 {
+        return Err("Too many private browser regions.".into());
+    }
     let image = image::load_from_memory(bytes).map_err(|_| "Invalid browser screenshot")?;
     let capture = (image.width(), image.height());
     // Do not upscale a small WebView before compressing it a second time.
-    let view = if capture.0 > 1280 || capture.1 > 1280 - BAND {
+    let mut view = if capture.0 > 1280 || capture.1 > 1280 - BAND {
         image.thumbnail(1280, 1280 - BAND)
     } else {
         image
@@ -42,8 +55,24 @@ pub fn mapped_browser_view(bytes: &[u8], number: u64) -> Result<(String, Browser
         capture,
         content: view.dimensions(),
     };
+    for &[x, y, right, bottom] in areas {
+        if ![x, y, right, bottom].into_iter().all(f64::is_finite) || right <= x || bottom <= y {
+            return Err("Invalid private browser region.".into());
+        }
+        // Expand at both edges to cover fractional rounding and resampling.
+        let range = |start: f64, end: f64, extent: u32| {
+            let extent = extent as f64;
+            ((start * extent).floor() - 3.).clamp(0., extent) as u32
+                ..((end * extent).ceil() + 3.).clamp(0., extent) as u32
+        };
+        for row in range(y, bottom, view.height()) {
+            for column in range(x, right, view.width()) {
+                view.put_pixel(column, row, Rgb([0; 3]));
+            }
+        }
+    }
     let (jpeg, _) = encode_view(&view, number)?;
-    Ok((jpeg, map))
+    Ok((jpeg, map, blake3::hash(view.as_raw())))
 }
 
 pub fn browser_point(mut args: Value, height: u32) -> Result<(String, f64, f64), String> {
@@ -243,6 +272,22 @@ pub(super) fn encode_marked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_mask_precedes_numbering_and_pixel_comparison() {
+        let render = |color| {
+            let mut image = RgbImage::new(640, 400);
+            for y in 120..280 {
+                for x in 180..460 {
+                    image.put_pixel(x, y, Rgb([color; 3]));
+                }
+            }
+            let mut raw = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut raw, image::ImageFormat::Png).unwrap();
+            masked_browser_view(raw.get_ref(), 10, &[[0.25, 0.25, 0.75, 0.75]]).unwrap()
+        };
+        assert_eq!(render(255), render(0));
+    }
+
     #[test]
     fn fast_browser_frame_keeps_source_and_encoded_dimensions_and_rejects_the_strip() {
         for (size, expected) in [((640, 400), (640, 400)), ((1600, 900), (1280, 720))] {

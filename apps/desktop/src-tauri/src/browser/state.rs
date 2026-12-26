@@ -127,6 +127,7 @@ struct BrowserPageSnapshot {
 struct BrowserVisualWitness {
     url: String,
     private_input_visible: bool,
+    opaque_areas: serde_json::Value,
     interaction_fingerprint: String,
     coordinate_fingerprint: String,
     user_epoch: u64,
@@ -2135,10 +2136,11 @@ impl BrowserState {
                 .sessions
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-            if expected
-                .as_ref()
-                .is_some_and(|owner| owner != session.control_lease.owner())
-            {
+            if expected.as_ref().is_some_and(|owner| {
+                owner != session.control_lease.owner()
+                    && !matches!(session.control_lease.owner(),
+                        BrowserControlOwner::Agent { call_id: current } if current == call_id)
+            }) {
                 return Err("Browser control changed before observation".into());
             }
             if !session.control_lease.try_acquire_agent(call_id.to_string()) {
@@ -2605,7 +2607,7 @@ impl BrowserState {
         // Before the screenshot only the freshness witness crosses IPC. The
         // confirmation after capture supplies the actual DOM and element refs.
         let observe_expression = if capture_coordinates {
-            format!("(s => s && ({{url:s.url,readyState:s.readyState,privateInputVisible:s.privateInputVisible ?? s.viewport?.privateInputVisible,interactionFingerprint:s.interactionFingerprint,coordinateFingerprint:s.coordinateFingerprint,userEpoch:s.userEpoch,textMatch:s.textMatch}}))({observation})")
+            format!("(s => s && ({{url:s.url,readyState:s.readyState,privateInputVisible:s.privateInputVisible ?? s.viewport?.privateInputVisible,opaqueAreas:s.opaqueAreas ?? s.viewport?.opaqueAreas,interactionFingerprint:s.interactionFingerprint,coordinateFingerprint:s.coordinateFingerprint,userEpoch:s.userEpoch,textMatch:s.textMatch}}))({observation})")
         } else {
             observation
         };
@@ -2708,7 +2710,8 @@ impl BrowserState {
         {
             return Err(UNSTABLE_CAPTURE.into());
         }
-        let private_before = snapshot.private_input_visible;
+        let private_before = snapshot.private_input_visible
+            || snapshot.opaque_areas != confirmation.viewport["opaqueAreas"];
         let mut snapshot = confirmation;
         if private_before {
             snapshot.viewport["privateInputVisible"] = serde_json::Value::Bool(true);

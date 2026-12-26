@@ -36,7 +36,7 @@ test('Fast visual witness exports only the pre-capture checks and keeps the obse
       changed:altered.interactionFingerprint!==witness.interactionFingerprint,
     };
   });
-  expect(result).toEqual({keys:['coordinateFingerprint','interactionFingerprint','privateInputVisible','readyState','textMatch','url','userEpoch'],
+  expect(result).toEqual({keys:['coordinateFingerprint','interactionFingerprint','opaqueAreas','privateInputVisible','readyState','textMatch','url','userEpoch'],
     same:true,interaction:true,coordinates:true,epoch:true,changed:true});
 });
 
@@ -66,6 +66,14 @@ test('Fast tab detects private fields before and after capture and refuses their
     });
   });
   expect(result).toEqual([true, true, true, true]);
+  await page.setContent('<iframe sandbox srcdoc="<input autocomplete=cc-number>"></iframe>');
+  await page.addScriptTag({content:runtimeSource});
+  const regions = await page.evaluate(() => {
+    const runtime = (window as any).__NEXA_BROWSER_RUNTIME__;
+    return [runtime.observe({}, true, true).opaqueAreas, runtime.observe().viewport.opaqueAreas];
+  });
+  expect(regions[0]).toHaveLength(1);
+  expect(regions[1]).toEqual(regions[0]);
 });
 
 for (const dpr of [1, 1.25, 1.5, 2]) {

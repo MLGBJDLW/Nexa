@@ -162,8 +162,10 @@ Speech and input wake it early. Changed frames normally publish every
 upload skips an already delivered numbered view.
 Media and network protocols can impose additional pacing.
 
-Direct multimodal sessions on Windows can request up to 24 actions.
-A click can include text. An explicit search can include one
+The bar and direct multimodal sessions share a 24-step budget per request.
+Browser sessions permit only the advertised pointer actions on the selected
+tab. The host checks a fresh numbered view between actions. On Windows,
+a click can include text. An explicit search can include one
 Enter. Each follow-up checks the same receiver and stops on takeover.
 All steps of one request share a turn ledger with separate call IDs.
 The provider can correct up to two malformed proposals before dispatch.

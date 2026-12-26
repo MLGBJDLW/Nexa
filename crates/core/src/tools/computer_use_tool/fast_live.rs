@@ -460,7 +460,7 @@ impl Evidence {
 
     // Extending a text turn's inference budget requires live evidence.
     // The old image is never rebound to a changed surface.
-    fn verify_slow_sample(&self) -> Result<(), String> {
+    fn verify_slow_sample(&self, target: Option<&WindowSnapshot>) -> Result<(), String> {
         if self.started.elapsed() < MAX_AGE {
             return Ok(());
         }
@@ -472,10 +472,46 @@ impl Evidence {
             &mut pixels,
             platform::fast_private_window,
         );
-        if windows != self.windows || blake3::hash(pixels.as_raw()) != self.fingerprint {
+        if !platform::foreground_matches(&windows)
+            || !self.same_slow_view(&windows, &pixels, target)?
+        {
             return Err(STALE.into());
         }
         Ok(())
+    }
+
+    fn same_slow_view(
+        &self,
+        windows: &[WindowSnapshot],
+        pixels: &RgbaImage,
+        target: Option<&WindowSnapshot>,
+    ) -> Result<bool, String> {
+        let Some(target) = target else {
+            return Ok(windows == self.windows && blake3::hash(pixels.as_raw()) == self.fingerprint);
+        };
+        // An unrelated taskbar clock or video on another monitor must not
+        // invalidate approval. Require identical pixels over the entire
+        // receiver and identical ownership, focus, geometry and occluders.
+        let relevant = |w: &&WindowSnapshot| {
+            let overlaps = |x: i32, width: u32, y: i32, span: u32| {
+                i64::from(x) < i64::from(y) + i64::from(span)
+                    && i64::from(y) < i64::from(x) + i64::from(width)
+            };
+            w.focused
+                || w.id == target.id
+                || (overlaps(w.x, w.width, target.x, target.width)
+                    && overlaps(w.y, w.height, target.y, target.height))
+        };
+        if !self
+            .windows
+            .iter()
+            .filter(relevant)
+            .eq(windows.iter().filter(relevant))
+        {
+            return Ok(false);
+        }
+        Ok(window_pixels(self.view, &self.pixels, target)?
+            == window_pixels(self.view, pixels, target)?)
     }
 
     fn observation(&self, target: &WindowSnapshot) -> Result<ObservedWindow, String> {
@@ -854,6 +890,18 @@ impl Desktop {
         self.publish(false).map(|(number, _)| number)
     }
 
+    // A skipped capture must still notice a physical handoff, a foreground
+    // switch or a pending readback. Never wait for the compositor lock here.
+    pub fn refresh_due(&self) -> bool {
+        self.frames.try_lock().is_ok_and(|frames| {
+            frames.back().is_none_or(|last| {
+                last.number <= self.invalid_through.load(AtomicOrdering::Acquire)
+                    || last.epoch != physical_epoch()
+                    || !platform::foreground_matches(&last.windows)
+            })
+        })
+    }
+
     pub(in crate::tools) fn publish_text_view(&self) -> Option<(u64, Option<bool>)> {
         self.publish(true)
     }
@@ -1209,10 +1257,10 @@ impl Desktop {
                     && n > self.invalid_through.load(AtomicOrdering::Acquire)
             })
             .ok_or(STALE)?;
-        frame.verify_slow_sample()?;
         if frame.focused().is_some() {
             return Ok(false);
         }
+        frame.verify_slow_sample(None)?;
         if frame
             .windows
             .iter()
@@ -1287,9 +1335,9 @@ impl Desktop {
         if !frame.capture_mapping().current() {
             return Err(STALE.into());
         }
-        frame.verify_slow_sample()?;
         adapt(&mut args, frame.view.image_height as u32)?;
         let (window, points) = frame.resolve(&mut args)?;
+        frame.verify_slow_sample(Some(window))?;
         let target = json!({"kind":"window","window_id":window.id});
         let mut action: Value = serde_json::from_str(
             &bind(
@@ -1810,6 +1858,16 @@ mod tests {
         let text = Desktop::for_conversation("slow-inference-test");
         let live = Desktop::default();
         let mut frame = desktop_frame();
+        let target = &frame.windows[0];
+        let mut fresh = (*frame.pixels).clone();
+        fresh.put_pixel(900, 50, image::Rgba([1; 4]));
+        assert!(frame
+            .same_slow_view(&frame.windows, &fresh, Some(target))
+            .unwrap());
+        fresh.put_pixel(50, 50, image::Rgba([1; 4]));
+        assert!(!frame
+            .same_slow_view(&frame.windows, &fresh, Some(target))
+            .unwrap());
         frame.started -= Duration::from_secs(10);
         let args = json!({"frame":400,"action":"type","text":"sample"});
         text.frames.lock().unwrap().push_back(frame.clone());

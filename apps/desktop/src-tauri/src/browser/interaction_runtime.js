@@ -630,8 +630,28 @@
     const grid = captureCoordinates ? newCoordinateGrid() : null;
     const contextCache = { stamps: new Map(), context: new Map() };
     let privateInputVisible = false;
+    const opaqueAreas = [];
     const rootList = roots(element => {
       if (grid) indexCoordinateElement(grid, element, contextCache);
+      if (element.tagName === 'IFRAME' && isObservable(element)) {
+        try {
+          if (!element.contentDocument?.documentElement) {
+            const rect = viewportBoundsOf(element, true);
+            const v = window.visualViewport;
+            const x = rect.x - (v?.offsetLeft || 0), y = rect.y - (v?.offsetTop || 0);
+            // The WebView screenshot may include a classic scrollbar while
+            // visualViewport excludes it. Cover both inverse projections.
+            const w = innerWidth / (v?.scale || 1), h = innerHeight / (v?.scale || 1);
+            const vw = v?.width || w, vh = v?.height || h;
+            if (x < Math.max(w,vw) && y < Math.max(h,vh) && x + rect.width > 0 && y + rect.height > 0) {
+              if (opaqueAreas.length >= 32) privateInputVisible = true;
+              else opaqueAreas.push([Math.min(x/w, x/vw), Math.min(y/h, y/vh),
+                Math.max((x+rect.width)/w, (x+rect.width)/vw),
+                Math.max((y+rect.height)/h, (y+rect.height)/vh)]);
+            }
+          }
+        } catch { privateInputVisible = true; }
+      }
       if (!privateInputVisible && /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) && privateControl(element) && isObservable(element)) {
         const rect = viewportBoundsOf(element);
         privateInputVisible = rect.x < innerWidth && rect.y < innerHeight && rect.x + rect.width > 0 && rect.y + rect.height > 0;
@@ -647,7 +667,7 @@
     if (witnessOnly && !textQuery) {
       return {
         url: location.href, readyState: document.readyState,
-        userEpoch: runtime.userEpoch, coordinateFingerprint, textMatch: null, privateInputVisible,
+        userEpoch: runtime.userEpoch, coordinateFingerprint, textMatch: null, privateInputVisible, opaqueAreas,
         interactionFingerprint: interactionFingerprintOf(selected, contextCache.context),
       };
     }
@@ -684,7 +704,7 @@
       text: text.slice(0, 30000),
       textMatch: textQuery === null ? null : { query: textQuery, found: text.includes(textQuery), complete: incompleteReason === null,
         ...(incompleteReason ? { incompleteReason } : {}) },
-      viewport: { ...viewportGeometry(), privateInputVisible },
+      viewport: { ...viewportGeometry(), privateInputVisible, opaqueAreas },
       historyLength: history.length,
       userEpoch: runtime.userEpoch,
       domFingerprint: domFingerprintOf(interactionFingerprint, text),

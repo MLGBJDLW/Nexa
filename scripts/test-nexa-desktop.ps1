@@ -40,8 +40,11 @@ class Fixture:Form{
                 BackColor=reference ? Color.LightSkyBlue : Color.Wheat,
                 Size=new Size(650,320),StartPosition=FormStartPosition.CenterScreen
             };
-            window.Shown+=(s,e)=>File.WriteAllText(reference ? "reference" : "editor",
-                window.Handle.ToInt64()+" "+Process.GetCurrentProcess().Id);
+            window.Shown+=(s,e)=>{
+                window.Activate();
+                File.WriteAllText(reference ? "reference" : "editor",
+                    window.Handle.ToInt64()+" "+Process.GetCurrentProcess().Id);
+            };
             Application.Run(window);
             return;
         }
@@ -128,30 +131,35 @@ $reference=$null
 try {
     & $compiler /nologo /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$program" $source
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile the disposable form.' }
+    $other = Join-Path $dir "Reference$name.exe"
+    Copy-Item -LiteralPath $program -Destination $other
     if ($CrossAppOnly) {
         # Use two visible applications with distinct executable names. The
         # test verifies both PIDs and the switch order before any shortcut.
-        $other = Join-Path $dir "Reference$name.exe"
-        Copy-Item -LiteralPath $program -Destination $other
         $fixture=Start-Process -FilePath $program -ArgumentList 'editor' -WorkingDirectory $dir -PassThru
         for ($attempt=0;$attempt -lt 60 -and !(Test-Path -LiteralPath (Join-Path $dir 'editor'));$attempt++) {
             Start-Sleep -Milliseconds 100
         }
         if ($fixture.HasExited -or !(Test-Path -LiteralPath (Join-Path $dir 'editor'))) { throw 'Editor did not initialize.' }
-        $reference=Start-Process -FilePath $other -ArgumentList 'reference' -WorkingDirectory $dir -PassThru
-        for ($attempt=0;$attempt -lt 60 -and !(Test-Path -LiteralPath (Join-Path $dir 'reference'));$attempt++) {
+    } else {
+        $fixture=Start-Process -FilePath $program -WorkingDirectory $dir -PassThru
+        for ($attempt=0;$attempt -lt 60 -and !(Test-Path -LiteralPath (Join-Path $dir 'target'));$attempt++) {
             Start-Sleep -Milliseconds 100
         }
-        if ($reference.HasExited -or !(Test-Path -LiteralPath (Join-Path $dir 'reference'))) { throw 'Reference did not initialize.' }
+        if ($fixture.HasExited -or !(Test-Path -LiteralPath (Join-Path $dir 'target'))) { throw 'Fixture did not initialize.' }
+    }
+    # Launch a known foreground after the editor has initialized. Otherwise
+    # the first observation may see the shell or an unrelated user window.
+    $reference=Start-Process -FilePath $other -ArgumentList 'reference' -WorkingDirectory $dir -PassThru
+    for ($attempt=0;$attempt -lt 60 -and !(Test-Path -LiteralPath (Join-Path $dir 'reference'));$attempt++) {
+        Start-Sleep -Milliseconds 100
+    }
+    if ($reference.HasExited -or !(Test-Path -LiteralPath (Join-Path $dir 'reference'))) { throw 'Reference did not initialize.' }
+    if ($CrossAppOnly) {
         & $TestBinary --ignored --exact alt_tab_between_two_disposable_applications --nocapture
         if ($LASTEXITCODE -ne 0) { throw 'Cross-application switch regression' }
         return
     }
-    $fixture=Start-Process -FilePath $program -WorkingDirectory $dir -PassThru
-    for ($attempt=0;$attempt -lt 60 -and !(Test-Path -LiteralPath (Join-Path $dir 'target'));$attempt++) {
-        Start-Sleep -Milliseconds 100
-    }
-    if ($fixture.HasExited -or !(Test-Path -LiteralPath (Join-Path $dir 'target'))) { throw 'Fixture did not initialize.' }
     & $TestBinary --ignored --exact one_tool_launches_and_types_into_a_verified_fixture --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Desktop session regression' }
 } finally {

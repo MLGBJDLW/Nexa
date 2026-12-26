@@ -117,8 +117,8 @@ independently. If delivery is uncertain, inspect before doing anything else.
 
 Tab sharing stops when Nexa detects a visible password field or a marked
 payment or one-time-code field. The checks include open shadow roots and
-accessible subframes. Custom widgets, protected subframes and unmarked
-fields may be impossible to classify. Hide sensitive information before
+accessible subframes. The model image masks inaccessible embedded frames.
+Custom widgets and unmarked fields may be impossible to classify. Hide sensitive information before
 sharing any application or tab.
 
 ### Realtime control

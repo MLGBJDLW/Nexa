@@ -347,6 +347,15 @@ pub(crate) fn signature(args: &Value) -> blake3::Hash {
         fields.remove("hover_ms");
         fields.remove("wait_ms");
         fields.remove("wait_for");
+        if fields.get("button").is_some_and(|b| b == "left") {
+            fields.remove("button");
+        }
+        if fields.get("click_count").is_some_and(|n| n == 1) {
+            fields.remove("click_count");
+        }
+        if fields.get("submit").is_some_and(|v| v == false) {
+            fields.remove("submit");
+        }
     }
     blake3::hash(shape.to_string().as_bytes())
 }
@@ -385,6 +394,12 @@ impl Sequence {
     // A relayed microphone request runs in the typed agent loop. Feed
     // its host receipts through the same transition as a socket request.
     pub(crate) fn record_desktop(&mut self, mut args: Value, data: &Value) -> bool {
+        if data["elapsedMs"]
+            .as_u64()
+            .is_some_and(|ms| Duration::from_millis(ms) > STEP_BUDGET)
+        {
+            return false;
+        }
         let Some(number) = data["frame"].as_u64() else {
             return false;
         };

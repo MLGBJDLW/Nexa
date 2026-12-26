@@ -35,7 +35,7 @@ struct TabFrame {
     map: fast_frame::BrowserFrameMap,
     at: Instant,
     data: String,
-    pixels: String,
+    pixels: blake3::Hash,
     capture_ms: u64,
     page: blake3::Hash,
     controls: Arc<Controls>,
@@ -44,7 +44,7 @@ struct TabFrame {
 struct Dispatch {
     call: String,
     frame: u64,
-    pixels: String,
+    pixels: blake3::Hash,
     page: blake3::Hash,
     target: blake3::Hash,
     controls: Arc<Controls>,
@@ -146,7 +146,9 @@ impl Tab {
                 &self.session,
                 &self.tab,
                 &self.owner,
-                prior.as_ref().map(|f| f.id.as_str()),
+                // Even an unsent, rejected proposal needs a new observation.
+                // A cached image with an old number cannot reopen the sequence.
+                prior.as_ref().filter(|_| !readback).map(|f| f.id.as_str()),
                 previous_call.as_deref(),
             )
             .await?;
@@ -169,10 +171,11 @@ impl Tab {
             })
             .collect::<Controls>();
         let shot = view.screenshot.ok_or("No tab image")?;
-        let pixels = shot.content_hash.clone();
+        let masks: Vec<[f64; 4]> = serde_json::from_value(view.viewport["opaqueAreas"].clone())
+            .map_err(|_| "Invalid private browser regions.")?;
         let number = self.next_number.fetch_add(1, Ordering::Relaxed);
-        let (data, map) = tokio::task::spawn_blocking(move || {
-            let encoded = fast_frame::mapped_browser_view(&shot.image_bytes, number)?;
+        let (data, map, pixels) = tokio::task::spawn_blocking(move || {
+            let encoded = fast_frame::masked_browser_view(&shot.image_bytes, number, &masks)?;
             if encoded.1.capture != (shot.width, shot.height) {
                 return Err::<_, String>("Browser screenshot dimensions changed.".into());
             }
@@ -277,7 +280,7 @@ impl Tab {
         *self.last.lock().unwrap() = Some(Dispatch {
             call: call.to_owned(),
             frame: f.number,
-            pixels: f.pixels.clone(),
+            pixels: f.pixels,
             page: f.page,
             controls: f.controls.clone(),
             target: blake3::hash(target.as_bytes()),

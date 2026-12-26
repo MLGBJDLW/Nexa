@@ -213,7 +213,11 @@ impl Host {
             // desktop is static, skip expensive bitmap reads. A speech edge
             // or post-action refresh always bypasses this delay.
             if !urgent && !dirty && now < next_sample {
-                continue;
+                match &self.target {
+                    #[cfg(windows)]
+                    Surface::Native(screen) if screen.refresh_due() => {}
+                    _ => continue,
+                }
             }
             let (jpeg, changed, tab_number) = match &self.target {
                 #[cfg(windows)]
