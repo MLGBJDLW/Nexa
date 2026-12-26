@@ -11,6 +11,8 @@ pub(super) struct RunShellIsolationSandbox {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RunShellArgs {
+    #[serde(default)]
+    pub(super) mode: Option<String>,
     #[serde(default, rename = "wait_for_previous", alias = "waitForPrevious")]
     pub(super) _wait_for_previous: Option<bool>,
     #[serde(default)]

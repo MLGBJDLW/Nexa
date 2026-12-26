@@ -6,8 +6,8 @@ import { ComputerUseGlyph } from '../ComputerUseGlyph';
 
 type Mode = NonNullable<AppConfig['computerUseMode']>;
 
-export function ComputerUseModePicker({ mode = 'standard', disabled, onChange }: {
-  mode?: Mode; disabled: boolean; onChange: (mode: Mode) => void;
+export function ComputerUseModePicker({ mode = 'standard', disabled, onChange, phone = false }: {
+  mode?: Mode; disabled: boolean; onChange: (mode: Mode) => void; phone?: boolean;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -29,7 +29,7 @@ export function ComputerUseModePicker({ mode = 'standard', disabled, onChange }:
               <span className={`grid size-4 shrink-0 place-items-center rounded-full border ${selected ? 'border-accent bg-accent text-white' : 'border-border'}`}>{selected && <Check size={12} strokeWidth={3} aria-hidden/>}</span>
             </span>
             <span className="mt-1 block text-xs leading-5 text-text-secondary" id={`${id}-${value}-hint`}>
-              {t(fast ? 'settings.computerUseFastHint' : 'settings.computerUseStandardHint')}
+              {fast ? t(phone ? 'settings.computerUseFastPhoneHint' : 'settings.computerUseFastHint') : t('settings.computerUseStandardHint')}
             </span>
           </span>
         </label>;

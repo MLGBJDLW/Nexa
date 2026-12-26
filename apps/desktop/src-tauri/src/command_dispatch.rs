@@ -103,6 +103,7 @@ impl DispatchCapacity {
                     | "approve_tool_call_cmd"
                     | "stop_desktop_control_cmd"
                     | "stop_live_cmd"
+                    | "stop_fast_voice_cmd"
                     | "cancel_voice_audio_spool_cmd"
                     | "cancel_realtime_transcription_cmd"
                     | "terminal_close_session_cmd"
@@ -117,6 +118,9 @@ impl DispatchCapacity {
             command,
             "sync_computer_use_panel_cmd"
                 | "fit_computer_use_panel_cmd"
+                | "fast_voice_audio_cmd"
+                | "fast_pointer_place_cmd"
+                | "fast_pointer_reply_cmd"
                 | "read_computer_use_panel_cmd"
                 | "open_computer_use_panel_cmd"
                 | "computer_use_panel_action_cmd"

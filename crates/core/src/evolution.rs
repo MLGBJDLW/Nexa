@@ -67,6 +67,14 @@ impl TryFrom<&str> for SkillChangeAction {
     type Error = CoreError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl std::str::FromStr for SkillChangeAction {
+    type Err = CoreError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "create" => Ok(Self::Create),
             "patch" => Ok(Self::Patch),
@@ -99,6 +107,14 @@ impl TryFrom<&str> for SkillProposalStatus {
     type Error = CoreError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl std::str::FromStr for SkillProposalStatus {
+    type Err = CoreError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "pending" => Ok(Self::Pending),
             "applied" => Ok(Self::Applied),

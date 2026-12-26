@@ -4259,8 +4259,13 @@ impl LlmProvider for GoalLifecycleProvider {
 
     async fn stream_events(
         &self,
-        _request: &CompletionRequest,
+        request: &CompletionRequest,
     ) -> Result<futures::stream::BoxStream<'_, crate::llm::ProviderStreamEvent>, CoreError> {
+        let names = request.tools.as_deref().unwrap_or_default();
+        assert!(names.iter().any(|tool| tool.name == "update_goal"));
+        assert!(!names
+            .iter()
+            .any(|tool| tool.name == "definition_counting_tool"));
         let call_no = self.stream_calls.fetch_add(1, Ordering::SeqCst);
         let chunks = match call_no {
             0 => vec![StreamChunk {
@@ -4270,12 +4275,31 @@ impl LlmProvider for GoalLifecycleProvider {
                 usage: None,
                 thinking_delta: None,
             }],
-            1 => vec![StreamChunk {
+            1 => {
+                assert!(names.iter().any(|tool| tool.name == "record_verification"));
+                vec![StreamChunk {
+                    delta: String::new(),
+                    tool_call_delta: Some(ToolCallDelta {
+                        id: "verify-goal".to_owned(),
+                        name: Some("record_verification".to_owned()),
+                        arguments_delta: r#"{"checks":[{"name":"Check the source inventory","status":"passed"}]}"#.to_string().into(),
+                        index: Some(0),
+                        thought_signature: None,
+                    }),
+                    finish_reason: Some(FinishReason::Stop),
+                    usage: None,
+                    thinking_delta: None,
+                }]
+            }
+            2 => vec![StreamChunk {
                 delta: String::new(),
                 tool_call_delta: Some(ToolCallDelta {
                     id: "complete-goal".to_string(),
                     name: Some("update_goal".to_string()),
-                    arguments_delta: r#"{"status":"complete"}"#.to_string().into(),
+                    arguments_delta:
+                        r#"{"status":"complete","evidence":"All requested checks passed."}"#
+                            .to_string()
+                            .into(),
                     index: Some(0),
                     thought_signature: None,
                 }),
@@ -6554,9 +6578,12 @@ async fn test_non_concurrency_safe_tool_creates_execution_barrier() {
 }
 
 #[tokio::test]
-async fn request_user_input_defers_every_later_tool_call() {
+async fn request_user_input_defers_every_later_tool_call_and_resumes_goal() {
     let executions = Arc::new(AtomicUsize::new(0));
     let mut registry = ToolRegistry::new();
+    registry.register(Box::new(
+        crate::tools::conversation_goal_tool::UpdateGoalTool,
+    ));
     registry.register(Box::new(
         crate::tools::request_user_input_tool::RequestUserInputTool,
     ));
@@ -6650,6 +6677,9 @@ async fn request_user_input_defers_every_later_tool_call() {
         Some("mock-model"),
     )
     .unwrap();
+    let goal = db
+        .set_conversation_goal(&conversation.id, "Change the requested scope")
+        .unwrap();
     let (tx, mut rx) = mpsc::channel(64);
 
     let result = executor
@@ -6666,7 +6696,32 @@ async fn request_user_input_defers_every_later_tool_call() {
         )
         .await;
 
-    assert!(matches!(result, Err(CoreError::AwaitingUserInput { .. })));
+    let Err(CoreError::AwaitingUserInput { interaction_id }) = result else {
+        panic!("the question must suspend the turn");
+    };
+    assert!(db.goal_can_dispatch(&goal).unwrap());
+    let request = db.get_interaction_request(&interaction_id).unwrap();
+    let response = crate::interaction::SubmitInteractionResponse {
+        interaction_id,
+        resume_token: request.resume_token,
+        answers: crate::interaction::InteractionAnswers::from([(
+            "scope".into(),
+            vec!["Repo".into()],
+        )]),
+    };
+    let (answer, run) = db.prepare_phone_answer(&response).unwrap();
+    let resumed = db
+        .resume_agent_turn_with_interaction_response(
+            &answer,
+            Some("mock"),
+            Some("mock-model"),
+            &response.interaction_id,
+            &response,
+        )
+        .unwrap();
+    assert_eq!(resumed.turn_id, turn.id);
+    assert_eq!(resumed.run_id, run.id);
+    assert!(db.goal_can_dispatch(&goal).unwrap());
     assert_eq!(executions.load(Ordering::SeqCst), 0);
     let mut deferred = false;
     while let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(10), rx.recv()).await {
@@ -6684,6 +6739,16 @@ async fn request_user_input_defers_every_later_tool_call() {
 #[tokio::test]
 async fn active_goal_continues_until_the_model_explicitly_completes_it() {
     let mut registry = ToolRegistry::new();
+    registry.register(Box::new(crate::tools::list_sources_tool::ListSourcesTool));
+    registry.register(Box::new(
+        crate::tools::record_verification_tool::RecordVerificationTool,
+    ));
+    // Force cached-prefix discovery, the normal large desktop registry path.
+    registry.register(Box::new(NamedMockTool("tool_search")));
+    registry.register(Box::new(DefinitionCountingTool {
+        definition_calls: Arc::new(AtomicUsize::new(0)),
+        schema_repetitions: 4_000,
+    }));
     registry.register(Box::new(
         crate::tools::conversation_goal_tool::UpdateGoalTool,
     ));
@@ -6695,6 +6760,7 @@ async fn active_goal_continues_until_the_model_explicitly_completes_it() {
         registry,
         AgentConfig {
             model: Some("mock-model".to_string()),
+            provider_type: Some(ProviderType::OpenAi),
             max_iterations: 5,
             ..AgentConfig::default()
         },
@@ -6719,7 +6785,9 @@ async fn active_goal_continues_until_the_model_explicitly_completes_it() {
         .run(
             vec![],
             vec![ContentPart::Text {
-                text: "Begin the goal".to_string(),
+                // Ordinary chat can directly dispatch this prompt. Goals
+                // must still pass through the final evidence checks.
+                text: "list sources".to_string(),
             }],
             &db,
             Some(&conversation.id),
@@ -6730,15 +6798,21 @@ async fn active_goal_continues_until_the_model_explicitly_completes_it() {
         .await
         .expect("goal run should finish");
 
-    assert_eq!(stream_calls.load(Ordering::SeqCst), 3);
+    // Partial answer, verification record, completion proposal, final answer.
+    assert_eq!(stream_calls.load(Ordering::SeqCst), 4);
     assert!(result.text_content().contains("complete and verified"));
+    let goal = db.get_conversation_goal(&conversation.id).unwrap().unwrap();
     assert_eq!(
-        db.get_conversation_goal(&conversation.id)
-            .unwrap()
-            .unwrap()
-            .status,
+        goal.status,
         crate::conversation::ConversationGoalStatus::Complete
     );
+    assert_eq!(goal.continuations, 1);
+    assert_eq!(goal.note.as_deref(), Some("All requested checks passed."));
+    assert!(db
+        .get_messages(&conversation.id)
+        .unwrap()
+        .iter()
+        .any(|message| message.content == "I made partial progress."));
 }
 
 #[tokio::test]
@@ -6809,8 +6883,12 @@ async fn active_goal_cannot_repeat_final_answers_without_tool_progress() {
                 .unwrap()
                 .unwrap()
                 .status,
-            crate::conversation::ConversationGoalStatus::Active,
-            "never invent goal completion"
+            if lifecycle_available {
+                crate::conversation::ConversationGoalStatus::Paused
+            } else {
+                crate::conversation::ConversationGoalStatus::Active
+            },
+            "stalled prose pauses; a registry without goal authority leaves it alone"
         );
     }
 }

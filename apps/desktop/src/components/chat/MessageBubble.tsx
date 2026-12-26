@@ -17,6 +17,7 @@ import {
 import { markdownProse } from '../../lib/markdownCodeProtection';
 import type { CitationCardData } from '../../lib/citationParser';
 import { goalObjectiveFromMessage, isGoalMessage, isSteeringMessage, isTurnPrompt } from '../../lib/chatMessageGuards';
+import { goalStatusKeys } from '../../lib/goalContext';
 import { buildEvidenceItemsFromContent } from '../../lib/evidenceItems';
 import { MessageActions } from './MessageActions';
 import { UserMessageText } from './UserMessageText';
@@ -57,7 +58,7 @@ export interface MessageBubbleProps {
   /** Called when a proposed plan is approved for implementation */
   onApprovePlan?: (planMarkdown: string, sourceMessageId: string) => void;
   /** Goal status shown for dedicated /goal user messages */
-  goalStatus?: 'active' | 'complete' | 'set';
+  goalStatus?: keyof typeof goalStatusKeys | 'set';
   /** Fixed wall duration for the completed assistant turn. */
   turnDurationLabel?: string | null;
 }
@@ -335,11 +336,7 @@ function MessageBubbleInner({ msg, chunkIds, queryText, citationLookup, isLastAs
   const steering = isSteeringMessage(msg);
   const goalMessage = isGoalMessage(msg);
   const goalObjective = goalMessage ? goalObjectiveFromMessage(msg) : '';
-  const goalLabel = goalStatus === 'active'
-    ? t('chat.goalStatusActive')
-    : goalStatus === 'complete'
-      ? t('chat.goalStatusComplete')
-      : t('chat.goalStatusSet');
+  const goalLabel = t(goalStatus === 'set' ? 'chat.goalStatusSet' : goalStatusKeys[goalStatus]);
   const ariaLabel = goalMessage
     ? t('chat.goalMessage')
     : steering

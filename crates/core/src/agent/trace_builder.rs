@@ -345,7 +345,6 @@ pub(super) fn build_turn_trace_with_verification(
 
 pub(super) fn evidence_signals_from_trace(items: &[PersistedTraceItem]) -> EvidenceSignals {
     let mut successful_evidence_tool_calls = 0usize;
-    let mut verification_tool_recorded = false;
     let mut verification_artifact_status: Option<String> = None;
     let mut runtime_verification_reasons: Vec<String> = Vec::new();
 
@@ -374,19 +373,26 @@ pub(super) fn evidence_signals_from_trace(items: &[PersistedTraceItem]) -> Evide
             successful_evidence_tool_calls += 1;
         }
         if ok && tool_call.tool_name == "record_verification" {
-            verification_tool_recorded = true;
-            if let Some(status) = verification_status_from_artifacts(tool_call.artifacts.as_ref()) {
-                verification_artifact_status = Some(status.to_string());
+            // The call can succeed while the recorded checks fail. Never let
+            // an incomplete receipt reuse the outcome of an earlier check.
+            verification_artifact_status = Some(
+                verification_status_from_artifacts(tool_call.artifacts.as_ref())
+                    .unwrap_or("pending")
+                    .to_owned(),
+            );
+        } else if let Some(reason) = runtime_verification_reason(tool_call, ok) {
+            // Every mutation invalidates the previous result, including a
+            // second write of the same kind whose reason is already listed.
+            verification_artifact_status = None;
+            if !runtime_verification_reasons.iter().any(|s| s == reason) {
+                runtime_verification_reasons.push(reason.to_owned());
             }
-        }
-        if ok {
-            push_runtime_verification_reason(tool_call, &mut runtime_verification_reasons);
         }
     }
 
     EvidenceSignals {
         successful_evidence_tool_calls,
-        verification_tool_recorded,
+        verification_tool_recorded: verification_artifact_status.is_some(),
         runtime_verification: RuntimeVerificationSignals {
             required: !runtime_verification_reasons.is_empty(),
             reasons: runtime_verification_reasons,
@@ -395,31 +401,30 @@ pub(super) fn evidence_signals_from_trace(items: &[PersistedTraceItem]) -> Evide
     }
 }
 
-fn push_runtime_verification_reason(tool_call: &PersistedTraceToolCall, reasons: &mut Vec<String>) {
-    let reason = match tool_call.tool_name.as_str() {
-        "edit_file" => Some(format!("{} modified source files", tool_call.tool_name)),
-        "create_file" => Some("create_file created or overwrote files".to_string()),
-        "write_note" => Some("write_note created or updated local files".to_string()),
+fn runtime_verification_reason(
+    tool_call: &PersistedTraceToolCall,
+    ok: bool,
+) -> Option<&'static str> {
+    match tool_call.tool_name.as_str() {
+        "edit_file" if ok => Some("edit_file modified source files"),
+        "create_file" if ok => Some("create_file created or overwrote files"),
+        "write_note" if ok => Some("write_note created or updated local files"),
+        // A command can write files and then exit with a nonzero status.
         "run_shell" if artifact_has_file_changes(tool_call.artifacts.as_ref()) => {
-            Some("run_shell changed files".to_string())
+            Some("run_shell changed files")
         }
         "run_shell"
-            if tool_call
-                .artifacts
-                .as_ref()
-                .and_then(|artifact| artifact.get("fileChangeTracking"))
-                .and_then(serde_json::Value::as_str)
-                == Some("untracked") =>
+            if ok
+                && tool_call
+                    .artifacts
+                    .as_ref()
+                    .and_then(|artifact| artifact.get("fileChangeTracking"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("untracked") =>
         {
-            Some("run_shell executed without tracking filesystem changes".to_string())
+            Some("run_shell executed without tracking filesystem changes")
         }
         _ => None,
-    };
-
-    if let Some(reason) = reason {
-        if !reasons.iter().any(|existing| existing == &reason) {
-            reasons.push(reason);
-        }
     }
 }
 
@@ -896,22 +901,40 @@ mod tests {
     }
 
     #[test]
-    fn evidence_signals_capture_explicit_verification_artifact_status() {
-        let items = vec![done_tool_with_artifacts(
-            "record_verification",
-            Some(serde_json::json!({
-                "kind": "verification",
-                "overallStatus": "passed",
-                "checks": [{ "name": "tests", "status": "passed" }]
-            })),
-        )];
-
-        let signals = evidence_signals_from_trace(&items);
-
-        assert!(signals.verification_tool_recorded);
-        assert_eq!(
-            signals.runtime_verification.verification_artifact_status,
-            Some("passed".to_string())
+    fn evidence_signals_only_accept_verification_after_the_latest_mutation() {
+        let verify = |status| {
+            done_tool_with_artifacts(
+                "record_verification",
+                Some(serde_json::json!({"kind":"verification", "overallStatus":status})),
+            )
+        };
+        let mut items = vec![
+            done_tool("edit_file"),
+            verify("passed"),
+            done_tool("read_file"),
+        ];
+        let status = |items: &[PersistedTraceItem]| {
+            let signals = evidence_signals_from_trace(items);
+            assert!(signals.runtime_verification.required);
+            let result = signals.runtime_verification.verification_artifact_status;
+            assert_eq!(signals.verification_tool_recorded, result.is_some());
+            result
+        };
+        assert_eq!(status(&items).as_deref(), Some("passed"));
+        items.push(done_tool("edit_file"));
+        assert_eq!(status(&items), None);
+        items.push(verify("failed"));
+        assert_eq!(status(&items).as_deref(), Some("failed"));
+        items.push(verify("passed"));
+        assert_eq!(status(&items).as_deref(), Some("passed"));
+        let mut command = done_tool_with_artifacts(
+            "run_shell",
+            Some(serde_json::json!({"fileChanges":[{"path":"result.txt"}]})),
         );
+        if let PersistedTraceItem::Tool { tool_call } = &mut command {
+            tool_call.is_error = Some(true);
+        }
+        items.push(command);
+        assert_eq!(status(&items), None);
     }
 }

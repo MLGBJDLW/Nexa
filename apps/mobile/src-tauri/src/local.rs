@@ -44,6 +44,7 @@ pub struct LocalSettings {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnOptions {
+    pub goal: Option<nexa_core::conversation::goal::GoalStart>,
     /// Optional narrowing for image-only overlays; never expands scheduled grants.
     #[serde(default)]
     pub allowed_tools: Option<Vec<String>>,
@@ -500,7 +501,11 @@ impl LocalRuntime {
             content: text.clone(),
             tool_call_id: None,
             tool_calls: Vec::new(),
-            artifacts: None,
+            artifacts: options
+                .goal
+                .as_ref()
+                .filter(|_| continuation.is_none() && workflow_run.is_none())
+                .map(|intent| intent.artifact(&text)),
             token_count: 0,
             created_at: chrono::Utc::now().to_rfc3339(),
             // The launch transaction assigns the authoritative order.
@@ -650,6 +655,17 @@ impl LocalRuntime {
         tools.register(Box::new(nexa_core::portable_workspace::PocketSearch));
         tools.register(Box::new(nexa_core::tools::search_tool::SearchTool));
         tools.register(Box::new(nexa_core::tools::update_plan_tool::UpdatePlanTool));
+        if workflow_run.is_none() {
+            tools.register(Box::new(
+                nexa_core::tools::conversation_goal_tool::GetGoalTool,
+            ));
+            tools.register(Box::new(
+                nexa_core::tools::conversation_goal_tool::UpdateGoalTool,
+            ));
+            tools.register(Box::new(
+                nexa_core::tools::record_verification_tool::RecordVerificationTool,
+            ));
+        }
         tools.register(Box::new(
             nexa_core::tools::request_user_input_tool::RequestUserInputTool,
         ));
@@ -694,6 +710,16 @@ impl LocalRuntime {
         };
         let mut config = AgentConfig {
             system_prompt: nexa_core::agent::build_system_prompt(Some(&conversation_prompt), &[]),
+            volatile_system_sections: if workflow_run.is_none() {
+                let goal = nexa_core::conversation::goal::build_conversation_goal_prompt_section(
+                    &self.db,
+                    &conversation.id,
+                    !options.execution_mode.is_plan(),
+                );
+                (!goal.is_empty()).then_some(goal).into_iter().collect()
+            } else {
+                Vec::new()
+            },
             native_search_plan:
                 nexa_core::llm::native_search::NativeSearchPlan::resolve_with_engine(
                     web.execution_mode,

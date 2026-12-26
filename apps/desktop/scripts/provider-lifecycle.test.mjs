@@ -27,6 +27,12 @@ test('gateway retirements stay independent of the publisher and regional routes'
   for (const id of ['tencent/Hy4-preview', 'XingChenAGI/Xing4.0-29B', 'Pro/zai-org/GLM-5.1', 'zai-org/GLM-4.5V']) {
     assert.equal(model('siliconflow', id).status, 'removed', id);
   }
+  const baseten = models('baseten').filter(row => row.deprecationDate === '2026-12-23');
+  assert.equal(baseten.length, 5);
+  for (const row of baseten) {
+    assert.equal(row.status, 'removed', row.id);
+    assert.equal(model('baseten', row.replacementModelId)?.status, 'active', row.id);
+  }
   for (const preset of providers.filter(item => item.id.startsWith('tencent-'))) {
     const oldFlash = model(preset.id, 'deepseek-v4-flash-202605');
     assert.ok(oldFlash.aliases.includes('deepseek/deepseek-v4-flash-0731'));
@@ -207,7 +213,7 @@ test('native and OpenRouter Grok Build retirements retain independent evidence',
 
 test('aggregator availability follows current endpoint evidence and announced retirement dates', () => {
   const inkling = model('openrouter', 'thinkingmachines/inkling-small');
-  assert.equal(inkling.status, 'deprecated');
+  assert.equal(inkling.status, 'removed');
   assert.equal(inkling.deprecationDate, '2026-12-24');
   assert(!inkling.replacementModelId);
   for (const [id, date, status] of [

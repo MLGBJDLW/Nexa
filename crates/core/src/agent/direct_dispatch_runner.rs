@@ -122,72 +122,16 @@ impl AgentExecutor {
                     return Ok(DirectDispatchOutcome::ExecutedButFailed);
                 }
 
-                // Emit the content as text so streaming listeners see it.
-                let _ = tx
-                    .send(AgentEvent::TextDelta {
-                        delta: tool_result.content.clone(),
-                    })
-                    .await;
-
-                let msg = Message::text(Role::Assistant, tool_result.content);
-
-                // Persist the assistant message.
-                if let Some(cid) = conversation_id {
-                    let assistant_message_id = Uuid::new_v4().to_string();
-                    let conv_msg = ConversationMessage {
-                        id: assistant_message_id.clone(),
-                        conversation_id: cid.to_string(),
-                        role: Role::Assistant,
-                        content: msg.text_content(),
-                        tool_call_id: None,
-                        tool_calls: vec![],
-                        artifacts: None,
-                        token_count: estimate_message_tokens_for_model(model, &msg),
-                        created_at: String::new(),
-                        sort_order,
-                        thinking: None,
-                        image_attachments: None,
-                    };
-                    if let Err(e) = db.add_message(&conv_msg) {
-                        error!("Failed to persist message: {e}");
-                        let _ = tx
-                            .send(AgentEvent::Status {
-                                content: format!("Warning: message was not saved to history: {e}"),
-                                tone: Some("warning".to_string()),
-                            })
-                            .await;
-                    }
-                    if let Some(tid) = turn_id {
-                        let trace = serde_json::json!({
-                            "kind": "turnTrace",
-                            "routeKind": "DirectResponse",
-                            "items": [{
-                                "kind": "status",
-                                "text": "Handled via direct dispatch without a full agent loop.",
-                                "tone": "success"
-                            }]
-                        });
-                        let _ = db.finalize_conversation_turn(
-                            tid,
-                            "success",
-                            Some(&assistant_message_id),
-                            Some(&trace),
-                        );
-                    }
-                }
-
-                let _ = tx
-                    .send(AgentEvent::Done {
-                        message: msg.clone(),
-                        usage_total: Usage::default(),
-                        last_prompt_tokens: 0,
-                        context_breakdown: None,
-                        assistant_message_id: None,
-                        cached: false,
-                        finish_reason: Some("stop".to_string()),
-                    })
-                    .await;
-
+                let msg = finish_direct_response(
+                    tool_result.content,
+                    model,
+                    db,
+                    tx,
+                    conversation_id,
+                    turn_id,
+                    sort_order,
+                )
+                .await;
                 DirectDispatchOutcome::Completed(msg)
             }
             Err(e) => {
@@ -213,4 +157,84 @@ impl AgentExecutor {
             }
         })
     }
+}
+
+// The caller must already have dispatched the tool and verified its receipt.
+// This only streams and saves the answer. It never grants permission to act.
+pub(super) async fn finish_direct_response(
+    content: String,
+    model: &str,
+    db: &Database,
+    tx: &mpsc::Sender<AgentEvent>,
+    conversation_id: Option<&str>,
+    turn_id: Option<&str>,
+    sort_order: i64,
+) -> Message {
+    // Emit the content as text so streaming listeners see it.
+    let _ = tx
+        .send(AgentEvent::TextDelta {
+            delta: content.clone(),
+        })
+        .await;
+
+    let msg = Message::text(Role::Assistant, content);
+
+    // Persist the assistant message.
+    if let Some(cid) = conversation_id {
+        let assistant_message_id = Uuid::new_v4().to_string();
+        let conv_msg = ConversationMessage {
+            id: assistant_message_id.clone(),
+            conversation_id: cid.to_string(),
+            role: Role::Assistant,
+            content: msg.text_content(),
+            tool_call_id: None,
+            tool_calls: vec![],
+            artifacts: None,
+            token_count: estimate_message_tokens_for_model(model, &msg),
+            created_at: String::new(),
+            sort_order,
+            thinking: None,
+            image_attachments: None,
+        };
+        if let Err(e) = db.add_message(&conv_msg) {
+            error!("Failed to persist message: {e}");
+            let _ = tx
+                .send(AgentEvent::Status {
+                    content: format!("Warning: message was not saved to history: {e}"),
+                    tone: Some("warning".to_string()),
+                })
+                .await;
+        }
+        if let Some(tid) = turn_id {
+            let trace = serde_json::json!({
+                "kind": "turnTrace",
+                "routeKind": "DirectResponse",
+                "items": [{
+                    "kind": "status",
+                    "text": "Handled via direct dispatch without a full agent loop.",
+                    "tone": "success"
+                }]
+            });
+            let _ = db.finalize_conversation_turn(
+                tid,
+                "success",
+                Some(&assistant_message_id),
+                Some(&trace),
+            );
+        }
+    }
+
+    let _ = tx
+        .send(AgentEvent::Done {
+            message: msg.clone(),
+            usage_total: Usage::default(),
+            last_prompt_tokens: 0,
+            context_breakdown: None,
+            assistant_message_id: None,
+            cached: false,
+            finish_reason: Some("stop".to_string()),
+        })
+        .await;
+
+    msg
 }

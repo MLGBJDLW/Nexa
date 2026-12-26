@@ -6,6 +6,7 @@ import { useRequestDeadline } from '../../lib/useRequestDeadline';
 import { formatUserError } from '../../lib/userError';
 
 interface ApprovalDialogProps {
+  embedded?: boolean;
   request: ApprovalRequest | null;
   /** Called after the user clicks a button and the backend confirms. */
   onResolved?: (request: ApprovalRequest, decision: ApprovalDecisionValue) => void;
@@ -17,11 +18,11 @@ const RISK_COLOR: Record<ApprovalRequest['riskLevel'], string> = {
   high: 'bg-rose-50 text-rose-700 border-rose-200',
 };
 
-export function ApprovalDialog({ request, onResolved }: ApprovalDialogProps) {
-  return request ? <PendingApproval key={request.id} request={request} onResolved={onResolved} /> : null;
+export function ApprovalDialog({ request, onResolved, embedded }: ApprovalDialogProps) {
+  return request ? <PendingApproval key={request.id} embedded={embedded} request={request} onResolved={onResolved} /> : null;
 }
 
-function PendingApproval({ request, onResolved }: ApprovalDialogProps & { request: ApprovalRequest }) {
+function PendingApproval({ request, onResolved, embedded }: ApprovalDialogProps & { request: ApprovalRequest }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -52,26 +53,31 @@ function PendingApproval({ request, onResolved }: ApprovalDialogProps & { reques
     [request, expired, onResolved, t],
   );
 
-  const reusableWindowGrant = request.targetKind === 'desktop_window_task'
-    && ['computer_control', 'computer_observe'].includes(request.toolName);
+  const nexaDesktop = request.toolName === 'nexa_desktop';
+  const reusableWindowGrant = (request.targetKind === 'desktop_window_task'
+    && ['computer_control', 'computer_observe'].includes(request.toolName))
+    || (nexaDesktop && ['desktop_session_control', 'desktop_session_view'].includes(request.targetKind));
   const choices = request.choices ?? [];
-  const oneShotOnly = choices.length > 0 || (!reusableWindowGrant && (request.toolName === 'computer_control'
-    || request.targetKind === 'screen_disclosure'));
+  const oneShotOnly = choices.length > 0
+    || request.targetKind === 'desktop_view_action'
+    || request.targetKind === 'desktop_submission'
+    || (!reusableWindowGrant && (request.toolName === 'computer_control' || request.targetKind === 'screen_disclosure'));
   const targetIsInternalScope = request.targetKind === 'desktop_action'
+    || nexaDesktop
     || request.targetKind === 'screen_disclosure' || request.targetKind === 'external_agent_choice' || reusableWindowGrant;
 
   return (
     <div
       role="dialog"
-      aria-modal="true"
+      aria-modal={!embedded}
       aria-labelledby="approval-dialog-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
+      className={embedded?'relative max-h-64 overflow-auto':'fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm'}
     >
       <div className="w-full max-w-lg rounded-xl bg-white shadow-xl dark:bg-zinc-900 dark:text-zinc-100">
         <div className="flex items-center gap-3 border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
           <span aria-hidden className="text-2xl">🛠</span>
           <h2 id="approval-dialog-title" className="flex-1 text-lg font-semibold">
-            {request.toolName}
+            {nexaDesktop ? 'Nexa Mode' : request.toolName}
           </h2>
           <span
             className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${RISK_COLOR[request.riskLevel]}`}

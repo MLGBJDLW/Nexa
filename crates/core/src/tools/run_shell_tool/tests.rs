@@ -945,10 +945,10 @@ async fn test_managed_http_service_start_status_and_stop() {
     let db = db_with_source(tmp.path());
     let tool = RunShellTool;
     let conversation_id = "managed-http-conversation";
-    let service_id = format!("managed-http-{}", uuid::Uuid::new_v4());
+    let call_id = format!("managed-http-{}", uuid::Uuid::new_v4());
     let ready_url = format!("http://127.0.0.1:{port}");
     let start_args = json!({
-        "command": format!("python -m http.server {port}"),
+        "command": format!("python -m http.server {port} --bind 127.0.0.1"),
         "cwd": tmp.path().to_string_lossy(),
         "background": true,
         "ready_url": ready_url,
@@ -957,7 +957,7 @@ async fn test_managed_http_service_start_status_and_stop() {
 
     let started = tool
         .execute(
-            crate::tools::ToolExecutionContext::new(&service_id, &start_args.to_string(), &db, &[])
+            crate::tools::ToolExecutionContext::new(&call_id, &start_args.to_string(), &db, &[])
                 .with_conversation_id(Some(conversation_id)),
         )
         .await
@@ -968,6 +968,10 @@ async fn test_managed_http_service_start_status_and_stop() {
         started.content
     );
     assert_eq!(started.artifacts.as_ref().unwrap()["status"], "ready");
+    let service_id = started.artifacts.as_ref().unwrap()["serviceId"]
+        .as_str()
+        .unwrap();
+    assert_ne!(service_id, call_id);
 
     let permits = managed_loopback_permits(conversation_id).await;
     assert_eq!(permits.len(), 1);
@@ -984,7 +988,6 @@ async fn test_managed_http_service_start_status_and_stop() {
     let status_args = json!({
         "service_action": "status",
         "service_id": service_id,
-        "cwd": tmp.path().to_string_lossy(),
     });
     let status = tool
         .execute(
@@ -1008,7 +1011,6 @@ async fn test_managed_http_service_start_status_and_stop() {
     let stop_args = json!({
         "service_action": "stop",
         "service_id": service_id,
-        "cwd": tmp.path().to_string_lossy(),
     });
     let stopped = tool
         .execute(
@@ -1042,7 +1044,7 @@ async fn test_managed_python_server_infers_port_without_ready_url_or_url_log() {
     let db = db_with_source(tmp.path());
     let tool = RunShellTool;
     let conversation_id = "managed-inferred-http-conversation";
-    let service_id = format!("managed-inferred-http-{}", uuid::Uuid::new_v4());
+    let call_id = format!("managed-inferred-http-{}", uuid::Uuid::new_v4());
     let script = format!(
         "from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler; server = ThreadingHTTPServer(('127.0.0.1', {port}), SimpleHTTPRequestHandler); print('serving {port}', flush=True); server.serve_forever()"
     );
@@ -1055,7 +1057,7 @@ async fn test_managed_python_server_infers_port_without_ready_url_or_url_log() {
 
     let started = tool
         .execute(
-            crate::tools::ToolExecutionContext::new(&service_id, &start_args.to_string(), &db, &[])
+            crate::tools::ToolExecutionContext::new(&call_id, &start_args.to_string(), &db, &[])
                 .with_conversation_id(Some(conversation_id)),
         )
         .await
@@ -1072,8 +1074,7 @@ async fn test_managed_python_server_infers_port_without_ready_url_or_url_log() {
 
     let stop_args = json!({
         "service_action": "stop",
-        "service_id": service_id,
-        "cwd": tmp.path().to_string_lossy(),
+        "service_id": started.artifacts.as_ref().unwrap()["serviceId"],
     });
     let stopped = tool
         .execute(
@@ -1112,7 +1113,7 @@ async fn test_python_server_script_is_auto_promoted_and_discovers_url() {
     let db = db_with_source(tmp.path());
     let tool = RunShellTool;
     let start_args = json!({
-        "command": "python3 server.py",
+        "command": if cfg!(windows) { "python server.py" } else { "python3 server.py" },
         "cwd": tmp.path().to_string_lossy(),
     });
 
@@ -1133,8 +1134,7 @@ async fn test_python_server_script_is_auto_promoted_and_discovers_url() {
 
     let stop_args = json!({
         "service_action": "stop",
-        "service_id": "auto-python-server",
-        "cwd": tmp.path().to_string_lossy(),
+        "service_id": artifacts["serviceId"],
     });
     let stopped = tool
         .execute(crate::tools::ToolExecutionContext::new(
@@ -1496,6 +1496,10 @@ fn test_env_build_strips_secrets() {
         ),
         (OsString::from("MY_SECRET_TOKEN"), OsString::from("hunter2")),
         (OsString::from("GITHUB_TOKEN"), OsString::from("ghp_...")),
+        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        ("GIT_CONFIG_KEY_0".into(), "http.extraHeader".into()),
+        ("GIT_CONFIG_VALUE_0".into(), "private".into()),
+        ("GIT_CONFIG_GLOBAL".into(), "global.config".into()),
         (OsString::from("OPENAI_API_KEY"), OsString::from("sk-...")),
         (OsString::from("LANG"), OsString::from("en_US.UTF-8")),
         (OsString::from("HOME"), OsString::from("/home/user")),
@@ -1522,6 +1526,13 @@ fn test_env_build_strips_secrets() {
     assert!(!keys.iter().any(|k| k == "AWS_ACCESS_KEY_ID"));
     assert!(!keys.iter().any(|k| k == "MY_SECRET_TOKEN"));
     assert!(!keys.iter().any(|k| k == "GITHUB_TOKEN"));
+    assert_eq!(
+        keys.iter()
+            .filter(|k| k.starts_with("GIT_CONFIG_"))
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["GIT_CONFIG_GLOBAL"]
+    );
     assert!(!keys.iter().any(|k| k == "OPENAI_API_KEY"));
     assert!(!keys.iter().any(|k| k == "FOO_PASSWORD"));
     assert!(!keys.iter().any(|k| k == "CREDENTIALS_DIR"));
@@ -2185,7 +2196,7 @@ async fn test_git_status() {
     )
     .await
     .expect("run ok");
-    assert_eq!(out.exit_code, Some(0));
+    assert_eq!(out.exit_code, Some(0), "{}", out.stderr);
 }
 
 fn source(id: &str, root: &Path) -> Source {
@@ -2258,4 +2269,194 @@ fn test_open_mode_skips_scoped_path_validation() {
         &sources,
     )
     .is_ok());
+}
+
+#[test]
+fn shell_is_the_only_process_interface_when_both_backends_are_available() {
+    let tools = crate::tools::default_tool_registry();
+    let definitions = tools.definitions();
+    assert!(!definitions.iter().any(|d| d.name == "activity_observe"));
+    let shell = definitions.iter().find(|d| d.name == "run_shell").unwrap();
+    assert_eq!(
+        shell.parameters["properties"]["mode"]["enum"],
+        json!(["auto", "sync", "async"])
+    );
+    assert!(tools.contains("activity_observe"));
+    for invalid in [
+        json!({"activityId":"a","command":"pwd"}),
+        json!({"activityId":"a","mode":"async"}),
+        json!({"activityId":"a","args":["x"]}),
+        json!({"command":"ls","mode":"unknown"}),
+        json!({"program":"node","mode":"async","background":true}),
+        json!({"command":"ls","afterSeq":5}),
+    ] {
+        assert!(crate::tools::run_shell_contract::argument_issue(&invalid).is_some());
+    }
+}
+
+#[tokio::test]
+#[cfg(windows)]
+#[ignore = "requires a Windows PowerShell installation"]
+async fn shell_profiles_read_unicode_files_and_emit_plain_utf8() {
+    use crate::tools::ToolExecutionContext;
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_with_source(dir.path());
+    let mut config = db.load_app_config().unwrap();
+    config.shell_access_mode = ShellAccessMode::Open;
+    let text = "description: 操作当前窗口 · 한국어 🧪";
+    std::fs::write(dir.path().join("中文.txt"), text).unwrap();
+    for shell in ["powershell", "pwsh"] {
+        if shell == "pwsh" && crate::shell_environment::resolve_profile(shell).is_err() {
+            continue;
+        }
+        config.default_shell = shell.into();
+        db.save_app_config(&config).unwrap();
+        for mode in ["sync", "auto"] {
+            let mut args = json!({
+                "mode": mode,
+                "cwd":dir.path(),
+                "command":"Get-Content -LiteralPath '中文.txt' | Select-String script; [Console]::Error.WriteLine('错误信息🦀')"
+            });
+            if mode == "sync" {
+                args["shell"] = json!(shell);
+            }
+            let runtime = crate::activity::ActivityRuntime::new();
+            let mut result = RunShellTool
+                .execute(
+                    ToolExecutionContext::new("unicode", &args.to_string(), &db, &[])
+                        .with_activity_runtime(&runtime),
+                )
+                .await
+                .unwrap();
+            if let Some(next) = result
+                .artifacts
+                .as_ref()
+                .and_then(|a| a.pointer("/nextAction/arguments"))
+            {
+                let wait = json!({"afterSeq":0,"activityId":next["activityId"]}).to_string();
+                result = RunShellTool
+                    .execute(
+                        ToolExecutionContext::new("resume", &wait, &db, &[])
+                            .with_activity_runtime(&runtime),
+                    )
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                !result.is_error
+                    && result.content.contains(text)
+                    && result.content.contains("错误信息🦀"),
+                "{shell} {mode}: {}",
+                result.content
+            );
+            assert!(!result.content.contains(['\x1b', '\u{fffd}']));
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires node on PATH"]
+async fn shell_can_run_and_resume_a_single_process_with_the_same_tool() {
+    use crate::tools::ToolExecutionContext;
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_with_source(dir.path());
+    let runtime = crate::activity::ActivityRuntime::new();
+    let registry = crate::tools::default_tool_registry();
+    std::fs::write(dir.path().join("input.txt"), "独立读取").unwrap();
+    let start = json!({"program":"node","mode":"async","args":["-"],
+        "stdin":r#"const fs = require('fs');
+const limit = setTimeout(() => process.exit(3), 15000);
+const poll = setInterval(() => {
+    if (!fs.existsSync('release')) return;
+    clearInterval(poll);
+    clearTimeout(limit);
+    console.log('only once \x1b[7m中文🧪\x1b[0m');
+}, 30);"#,
+        "cwd":dir.path()})
+    .to_string();
+    let run = registry
+        .execute(
+            "run_shell",
+            ToolExecutionContext::new("spawn", &start, &db, &[])
+                .with_activity_runtime(&runtime)
+                .with_conversation_id(Some("s1")),
+        )
+        .await
+        .unwrap();
+    assert!(!run.is_error, "{}", run.content);
+    let receipt = run.artifacts.unwrap();
+    assert_eq!(receipt["nextAction"]["tool"], "run_shell");
+    let id = receipt["activityId"].as_str().unwrap();
+    let poll = json!({"activityId":id,"waitUpToMs":0}).to_string();
+    let snapshot = registry
+        .execute(
+            "run_shell",
+            ToolExecutionContext::new("poll", &poll, &db, &[]).with_conversation_id(Some("s1")),
+        )
+        .await
+        .unwrap();
+    assert!(!snapshot.is_error, "{}", snapshot.content);
+    assert_eq!(snapshot.artifacts.unwrap()["activity"]["timedOut"], false);
+    let read = json!({"path":dir.path().join("input.txt")}).to_string();
+    let independent = registry
+        .execute(
+            "read_file",
+            ToolExecutionContext::new("read", &read, &db, &[]).with_conversation_id(Some("s1")),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !independent.is_error && independent.content.contains("独立读取"),
+        "{}",
+        independent.content
+    );
+    assert!(!runtime.get(id).unwrap().state.is_terminal());
+    std::fs::write(dir.path().join("release"), "").unwrap();
+    let request = receipt["nextAction"]["arguments"].to_string();
+    let other = registry
+        .execute(
+            "run_shell",
+            ToolExecutionContext::new("wrong", &request, &db, &[])
+                .with_activity_runtime(&runtime)
+                .with_conversation_id(Some("s2")),
+        )
+        .await;
+    assert!(other.is_err() || other.unwrap().is_error);
+    let result = registry
+        .execute(
+            "run_shell",
+            ToolExecutionContext::new("wait", &request, &db, &[])
+                .with_activity_runtime(&runtime)
+                .with_conversation_id(Some("s1")),
+        )
+        .await
+        .unwrap();
+    assert!(!result.is_error, "{}", result.content);
+    let out = result.artifacts.unwrap();
+    assert_eq!(
+        out["activity"]["record"]["activityId"],
+        receipt["activityId"]
+    );
+    assert!(out["nextAction"].is_null());
+    assert!(
+        result.content.contains("only once 中文🧪"),
+        "{}",
+        result.content
+    );
+    assert!(!result.content.contains("\\u001b"));
+    let sync=json!({"program":"node","mode":"sync","args":["-e","console.log('synchronous')"],"cwd":dir.path()}).to_string();
+    let result = registry
+        .execute(
+            "run_shell",
+            ToolExecutionContext::new("sync", &sync, &db, &[])
+                .with_activity_runtime(&runtime)
+                .with_conversation_id(Some("s1")),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !result.is_error && result.content.contains("synchronous"),
+        "{}",
+        result.content
+    );
 }

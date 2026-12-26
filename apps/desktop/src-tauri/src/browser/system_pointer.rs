@@ -66,6 +66,13 @@ pub(super) struct ObservedPointerFocus {
     focus: ObservedFocus<(ForegroundInputWatch, ForegroundInputWatch)>,
 }
 impl ObservedPointerFocus {
+    #[cfg(test)]
+    pub(super) fn unavailable() -> Self {
+        Self {
+            main: 0,
+            focus: ObservedFocus::Unknown,
+        }
+    }
     pub(super) fn observe(webview: &Webview) -> Self {
         let main = webview.window().hwnd().map_or(0, |hwnd| hwnd.0 as isize);
         let focus = if main == 0 {
@@ -322,7 +329,62 @@ impl SystemPointer {
         }
         Ok(point)
     }
-    pub fn move_to(&self, css: (f64, f64), before_send: impl FnOnce()) -> Result<(), String> {
+    /// Use the desktop motion profile only for the approach. Drag already
+    /// interpolates its held-button samples. Never hover outside this tab.
+    pub async fn approach(
+        &mut self,
+        css: (f64, f64),
+        mode: nexa_core::app_settings::ComputerUseMode,
+        revalidate: impl Fn() -> Result<(), String>,
+        before_send: impl FnOnce(),
+    ) -> Result<(), String> {
+        let (from, to) = {
+            let _pixels = Pixels::enter()?;
+            (cursor()?, self.checked_point(css)?)
+        };
+        let mut commit = Some(before_send);
+        if !nexa_core::agent_pointer::reduced_motion() {
+            let (duration, path) = nexa_core::agent_pointer::pointer_motion_path(
+                (from.x, from.y),
+                (to.x, to.y),
+                self.scale,
+                mode,
+            );
+            let start = tokio::time::Instant::now();
+            for (index, &(x, y)) in path.iter().enumerate() {
+                if (x, y) == (to.x, to.y) {
+                    break;
+                }
+                if !(self.rect.left..self.rect.right).contains(&x)
+                    || !(self.rect.top..self.rect.bottom).contains(&y)
+                {
+                    continue;
+                }
+                let due = duration.mul_f64((index + 1) as f64 / path.len() as f64);
+                tokio::time::sleep_until(start + due).await;
+                revalidate()?;
+                self.check_idle()?;
+                let sample = (
+                    f64::from(x - self.rect.left) / self.scale,
+                    f64::from(y - self.rect.top) / self.scale,
+                );
+                self.move_to(sample, || {
+                    if let Some(mark) = commit.take() {
+                        mark();
+                    }
+                })?;
+            }
+        }
+        revalidate()?;
+        self.check_idle()?;
+        self.move_to(css, || {
+            if let Some(mark) = commit {
+                mark();
+            }
+        })
+    }
+
+    fn move_to(&self, css: (f64, f64), before_send: impl FnOnce()) -> Result<(), String> {
         let _pixels = Pixels::enter()?;
         let p = self.checked_point(css)?;
         let movement = nexa_core::browser_runtime::absolute_pointer_input((p.x, p.y))

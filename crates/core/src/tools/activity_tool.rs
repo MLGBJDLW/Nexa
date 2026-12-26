@@ -87,110 +87,146 @@ impl Tool for ActivityObserveTool {
     }
 
     async fn execute(&self, context: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
-        let ToolExecutionContext {
-            call_id,
-            arguments,
-            conversation_id,
-            activity_runtime,
-            ..
-        } = context;
-        let args: ObserveArgs = serde_json::from_str(arguments).map_err(|error| {
-            CoreError::InvalidInput(format!("Invalid activity_observe arguments: {error}"))
-        })?;
-        let activity_id = args.activity_id.trim();
-        if activity_id.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "activityId cannot be empty".to_string(),
-            ));
-        }
-        let runtime = activity_runtime.ok_or_else(|| {
-            CoreError::Internal("Activity Runtime is unavailable for this tool call".to_string())
-        })?;
-        let Some(record) = runtime.get(activity_id) else {
-            return Ok(super::structured_tool_error_result_with_side_effect(
-                call_id,
-                "activity_not_found",
-                "No running or recorded activity matched this activityId.",
-                serde_json::json!({
-                    "tool":"activity_observe",
-                    "recovery":"Inspect the originating tool receipt in this conversation. Copy its exact activityId and cursor. If the receipt already reports completion, use that result. Do not guess an ID or restart the process to poll it."
-                }),
-                true,
-                super::ToolSideEffect::NotStarted,
-                None,
-            ));
-        };
-        if record.conversation_id.as_deref() != conversation_id {
-            return Err(CoreError::InvalidInput(
-                "Activity belongs to a different conversation".to_string(),
-            ));
-        }
-        let started = std::time::Instant::now();
-        let budget = Duration::from_millis(args.wait_up_to_ms);
-        let mut observation = match args.wait_for {
-            WaitFor::Output => runtime.observe(activity_id, args.after_seq, budget).await?,
-            WaitFor::Completion => {
-                runtime
-                    .wait_for_completion(activity_id, args.after_seq, budget)
-                    .await?
-            }
-        };
-        // Output observation must also discover readiness after a service has
-        // detached. Completion waits intentionally remain tied to process exit.
-        let service = if matches!(args.wait_for, WaitFor::Output)
-            && record.owner_tool == "run_shell"
-        {
-            super::run_shell_tool::observe_managed_service(call_id, activity_id, conversation_id)
-                .await
-        } else {
-            None
-        };
-        if service.is_some() {
-            let mut refreshed = runtime
-                .observe(activity_id, args.after_seq, Duration::ZERO)
-                .await?;
-            refreshed.timed_out = observation.timed_out && refreshed.cursor == observation.cursor;
-            observation = refreshed;
-        }
-        let ready = observation.record.state == crate::activity::ActivityState::Ready
-            && service.as_ref().is_none_or(|result| {
-                result
-                    .artifacts
-                    .as_ref()
-                    .is_some_and(|value| value["status"] == "ready")
-            });
-        let (wait_for, wait_ms) = match args.wait_for {
-            WaitFor::Output => ("output", 2500),
-            WaitFor::Completion => ("completion", 30000),
-        };
-        let mut content = serde_json::to_string_pretty(&observation)?;
-        if let Some(service) = &service {
-            content.push_str("\n\n");
-            content.push_str(&service.content);
-            if ready {
-                content.push_str(
-                    " Use this verified URL for browser work now; do not wait for service exit.",
-                );
-            }
-        }
-        Ok(ToolResult {
-            call_id: call_id.to_string(),
-            content,
-            is_error: false,
-            artifacts: Some(serde_json::json!({
-                "kind": "activityObservation",
-                "activity": observation,
-                "service": service.as_ref().and_then(|result| result.artifacts.as_ref()),
-                "waitedMs": started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
-                "nextAction": if observation.record.state.is_terminal() || ready { serde_json::Value::Null } else {
-                    serde_json::json!({"tool":"activity_observe", "arguments": {
-                        "activityId":activity_id, "afterSeq":observation.cursor,
-                        "waitFor":wait_for, "waitUpToMs":wait_ms
-                    }})
-                },
-            })),
-        })
+        observe(context, false).await
     }
+}
+
+pub(super) async fn observe(
+    context: ToolExecutionContext<'_>,
+    shell: bool,
+) -> Result<ToolResult, CoreError> {
+    let next_tool = if shell {
+        "run_shell"
+    } else {
+        "activity_observe"
+    };
+    let shell_only = shell
+        && !context
+            .tool_registry
+            .is_some_and(|r| r.contains("activity_observe"));
+    let ToolExecutionContext {
+        call_id,
+        arguments,
+        conversation_id,
+        activity_runtime,
+        ..
+    } = context;
+    let args: ObserveArgs = serde_json::from_str(arguments).map_err(|error| {
+        CoreError::InvalidInput(format!("Invalid {next_tool} activity arguments: {error}"))
+    })?;
+    let activity_id = args.activity_id.trim();
+    if activity_id.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "activityId cannot be empty".to_string(),
+        ));
+    }
+    let runtime = activity_runtime.ok_or_else(|| {
+        CoreError::Internal("Activity Runtime is unavailable for this tool call".to_string())
+    })?;
+    let Some(record) = runtime.get(activity_id) else {
+        return Ok(super::structured_tool_error_result_with_side_effect(
+            call_id,
+            "activity_not_found",
+            "No running or recorded activity matched this activityId.",
+            serde_json::json!({
+                "tool":next_tool,
+                "recovery":"Inspect the originating tool receipt in this conversation. Copy its exact activityId and cursor. If the receipt already reports completion, use that result. Do not guess an ID or restart the process to poll it."
+            }),
+            true,
+            super::ToolSideEffect::NotStarted,
+            None,
+        ));
+    };
+    if record.conversation_id.as_deref() != conversation_id
+        || (shell_only && record.owner_tool != "run_shell")
+    {
+        return Err(CoreError::InvalidInput(
+            "Activity belongs to a different conversation".to_string(),
+        ));
+    }
+    let started = std::time::Instant::now();
+    let budget = Duration::from_millis(args.wait_up_to_ms.min(60_000));
+    let mut observation = match args.wait_for {
+        WaitFor::Completion if budget.is_zero() => {
+            runtime.observe(activity_id, args.after_seq, budget).await?
+        }
+        WaitFor::Output => runtime.observe(activity_id, args.after_seq, budget).await?,
+        WaitFor::Completion => {
+            runtime
+                .wait_for_completion(activity_id, args.after_seq, budget)
+                .await?
+        }
+    };
+    // Output observation must also discover readiness after a service has
+    // detached. Completion waits intentionally remain tied to process exit.
+    let service = if !budget.is_zero()
+        && matches!(args.wait_for, WaitFor::Output)
+        && record.owner_tool == "run_shell"
+    {
+        super::run_shell_tool::observe_managed_service(call_id, activity_id, conversation_id).await
+    } else {
+        None
+    };
+    if service.is_some() {
+        let mut refreshed = runtime
+            .observe(activity_id, args.after_seq, Duration::ZERO)
+            .await?;
+        refreshed.timed_out = observation.timed_out && refreshed.cursor == observation.cursor;
+        observation = refreshed;
+    }
+    let ready = observation.record.state == crate::activity::ActivityState::Ready
+        && service.as_ref().is_none_or(|result| {
+            result
+                .artifacts
+                .as_ref()
+                .is_some_and(|value| value["status"] == "ready")
+        });
+    let (wait_for, wait_ms) = match args.wait_for {
+        WaitFor::Output => ("output", 2500),
+        WaitFor::Completion => ("completion", 30000),
+    };
+    let resumed_process = shell && record.owner_tool == "run_shell";
+    let mut content = if resumed_process {
+        super::run_shell_tool::observation_content(&observation, args.after_seq)
+    } else {
+        serde_json::to_string_pretty(&observation)?
+    };
+    if let Some(service) = &service {
+        content.push_str("\n\n");
+        // The journal already carries this poll's delta. Repeating the entire
+        // service tail here can hide new output behind an old diagnostic.
+        if resumed_process {
+            content.push_str(service.content.lines().next().unwrap_or_default());
+        } else {
+            content.push_str(&service.content);
+        }
+        if ready {
+            content.push_str(
+                " Use this verified URL for browser work now; do not wait for service exit.",
+            );
+        }
+    }
+    Ok(ToolResult {
+        call_id: call_id.to_string(),
+        content,
+        // A resumed shell job reports the same failure as a foreground run.
+        // A timed observation of a still-running process is successful.
+        is_error: resumed_process
+            && observation.record.state.is_terminal()
+            && observation.record.state != crate::activity::ActivityState::Completed,
+        artifacts: Some(serde_json::json!({
+            "kind": "activityObservation",
+            "activity": observation,
+            "service": service.as_ref().and_then(|result| result.artifacts.as_ref()),
+            "waitedMs": started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+            "nextAction": if observation.record.state.is_terminal() || ready { serde_json::Value::Null } else {
+                serde_json::json!({"tool":next_tool, "arguments": {
+                    "activityId":activity_id, "afterSeq":observation.cursor,
+                    "waitFor":wait_for, "waitUpToMs":wait_ms
+                }})
+            },
+        })),
+    })
 }
 
 #[cfg(test)]
@@ -288,6 +324,44 @@ mod tests {
             .unwrap()
             .iter()
             .any(|event| event["payload"]["data"] == "Compiling 1/2"));
+    }
+
+    #[tokio::test]
+    async fn shell_resume_joins_split_output_and_propagates_exit_failure() {
+        use crate::activity::ActivityState;
+        let db = Database::open_memory().unwrap();
+        let runtime = ActivityRuntime::new();
+        let activity = runtime
+            .start(ActivitySpec::new(ActivitySurface::Process, "run_shell"))
+            .unwrap();
+        for chunk in ["发生", "错误"] {
+            runtime
+                .append(
+                    &activity.activity_id,
+                    ActivityEventKind::StderrChunk,
+                    serde_json::json!({"data": chunk}),
+                )
+                .unwrap();
+        }
+        runtime
+            .transition(
+                &activity.activity_id,
+                ActivityState::Failed,
+                serde_json::json!({"exitCode": 7}),
+            )
+            .unwrap();
+        let args =
+            serde_json::json!({"activityId": activity.activity_id, "waitUpToMs":0}).to_string();
+        let result = crate::tools::run_shell_tool::RunShellTool
+            .execute(
+                ToolExecutionContext::new("resume", &args, &db, &[])
+                    .with_activity_runtime(&runtime),
+            )
+            .await
+            .unwrap();
+        assert!(result.is_error && result.content.contains("发生错误"));
+        assert!(result.content.contains(r#""exitCode":7"#));
+        assert!(result.artifacts.unwrap()["nextAction"].is_null());
     }
 
     #[tokio::test]

@@ -212,14 +212,20 @@ pub(super) fn capture_model_pixels(
             Ok((region, encode_png(&region.pixels(&image)?)?))
         })
         .transpose()?;
-    let dimensions = image.dimensions();
     Ok(WindowPixels {
         started_at,
         captured_at_ms,
         detail,
         snapshot: post_capture,
-        image: model_pixels(image),
-        native_dimensions: dimensions,
+        // The desktop sampler has already scaled its image. A detail crop
+        // may reconstruct a padded window larger than MAX_CAPTURE_EDGE.
+        // A second resize here would misalign the original patch guard.
+        image: if capture_backend == "desktop_gdi" {
+            image
+        } else {
+            model_pixels(image)
+        },
+        native_dimensions: frame.native_dimensions,
         backend: capture_backend,
     })
 }

@@ -25,6 +25,7 @@ use tauri::{AppHandle, Manager, State};
 #[derive(Clone, Default)]
 pub struct LiveState {
     pub manager: LiveSessionManager,
+    fast: Arc<Mutex<Option<fast::Active>>>,
     bindings: Arc<Mutex<HashMap<String, Arc<LiveAsr>>>>,
 }
 
@@ -106,15 +107,38 @@ pub struct VoiceAgentMode {
 }
 
 mod direct;
+mod fast;
+pub use fast::*;
 
 struct DesktopLiveTools {
     direct: direct::VoiceDirect,
+    browser_scope: Option<String>,
     app: AppHandle,
     conversation: String,
     session_key: uuid::Uuid,
     runs: Mutex<HashMap<String, LiveTaskStatus>>,
     mode: VoiceAgentMode,
     local: LocalLiveTools,
+}
+
+impl DesktopLiveTools {
+    fn new(
+        app: &AppHandle,
+        conversation: &str,
+        mode: VoiceAgentMode,
+        route: direct::Route,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            direct: direct::VoiceDirect::new(app, mode.execution_mode, route)?,
+            browser_scope: None,
+            app: app.clone(),
+            conversation: conversation.to_owned(),
+            session_key: uuid::Uuid::new_v4(),
+            runs: Mutex::new(HashMap::new()),
+            mode,
+            local: LocalLiveTools::new(app.state::<AppState>().db.clone(), conversation.to_owned()),
+        })
+    }
 }
 
 fn desktop_voice_definitions(
@@ -539,18 +563,14 @@ pub async fn start(
                 power_mode: Default::default(),
                 collaboration_mode: Default::default(),
             });
-            Some(Arc::new(DesktopLiveTools {
-                direct: direct::VoiceDirect::new(app, mode.execution_mode, input.images)?,
-                app: app.clone(),
-                conversation: conversation.clone(),
-                session_key: uuid::Uuid::new_v4(),
-                runs: Mutex::new(HashMap::new()),
+            Some(Arc::new(DesktopLiveTools::new(
+                app,
+                conversation,
                 mode,
-                local: LocalLiveTools::new(
-                    app.state::<AppState>().db.clone(),
-                    conversation.clone(),
-                ),
-            }) as Arc<dyn LiveToolBridge>)
+                direct::Route::Conversation {
+                    visual: input.images,
+                },
+            )?) as Arc<dyn LiveToolBridge>)
         }
         _ => None,
     };
@@ -559,6 +579,7 @@ pub async fn start(
         owner,
         route,
         LiveOptions {
+            input_only: false,
             meeting: input.meeting,
             reconnect_translation: false,
             archive_db: Some(app.state::<AppState>().db_executor.clone()),
@@ -900,8 +921,12 @@ pub async fn test_live_handshake_cmd(
     let mut definitions =
         LocalLiveTools::new(app.state::<AppState>().db.clone(), String::new()).definitions();
     definitions.extend(
-        direct::VoiceDirect::new(&app, nexa_core::agent::AgentExecutionMode::Normal, true)?
-            .definitions(),
+        direct::VoiceDirect::new(
+            &app,
+            nexa_core::agent::AgentExecutionMode::Normal,
+            direct::Route::Conversation { visual: true },
+        )?
+        .definitions(),
     );
     let definitions = desktop_voice_definitions(definitions);
     NativeLiveConfig {
@@ -969,6 +994,11 @@ pub async fn live_audio_cmd(
     app: AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
+    let (session_id, bytes) = pcm_request(request)?;
+    audio(&app, "desktop", &session_id, bytes).await
+}
+
+fn pcm_request(request: tauri::ipc::Request<'_>) -> Result<(String, Vec<u8>), String> {
     let session_id = request
         .headers()
         .get("x-nexa-live-session")
@@ -982,7 +1012,7 @@ pub async fn live_audio_cmd(
     if bytes.len() > MAX_AUDIO_BYTES || bytes.len() % 2 != 0 {
         return Err("Invalid Live PCM audio length".into());
     }
-    audio(&app, "desktop", &session_id, bytes.clone()).await
+    Ok((session_id, bytes.clone()))
 }
 #[tauri::command]
 pub fn live_resolve_delegation_cmd(

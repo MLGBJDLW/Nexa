@@ -1431,6 +1431,17 @@ impl Tool for NativeBrowserSessionTool {
                     data.insert("interaction".into(), serde_json::to_value(interaction)?);
                     if let Some(delivery) = pointer_delivery {
                         data.insert("pointerDelivery".into(), serde_json::json!(delivery));
+                        // Report the actual path, not an inferred DOM isTrusted
+                        // value. A guide does not send input.
+                        if let Some(path) = match delivery {
+                            "system_pointer" => Some("trusted_window"),
+                            "webview_input" => Some("trusted_webview"),
+                            "webview_dom" => Some("synthetic_dom"),
+                            "overlay" => Some("guide"),
+                            _ => None,
+                        } {
+                            data.insert("inputDelivery".into(), serde_json::json!(path));
+                        }
                     }
                 }
                 output.llm_content.push_str(&format!("\nAction receipt: {}. A visual change alone does not verify the requested goal.", serde_json::to_string(&interaction)?));

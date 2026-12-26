@@ -882,7 +882,7 @@ class StreamStoreImpl {
     nextAnimationFrame(() => {
       nextAnimationFrame(() => {
         const current = this._streams[conversationId];
-        if (!current || current._frontendPaintReported || !current.turnHandle) return;
+        if (current !== state || current._frontendPaintReported || !current.turnHandle) return;
         current._frontendPaintScheduled = false;
         current._frontendPaintReported = true;
         if (current.turnTiming && current.turnTiming.firstVisibleOutputAtEpochMs == null) {
@@ -987,6 +987,8 @@ class StreamStoreImpl {
     }
     if (state.isStreaming) this.resetTimeout(conversationId);
 
+    const hadOutput = state._frontendPaintScheduled || state._frontendPaintReported || stateHasVisibleGeneratedContent(state);
+    const hadAnswer = !!state.streamText;
     applyAgentRunEvent(state, runEvent, {
         scheduleToolPreparing: payload => {
           this.scheduleToolPreparing(
@@ -1008,6 +1010,10 @@ class StreamStoreImpl {
     if (
       isTerminalEvent
       || isResumableSuspension
+      // Deliver the first visible sample and the answer after thinking
+      // immediately. Subsequent tokens remain coalesced once per frame.
+      || (!hadOutput && stateHasVisibleGeneratedContent(state))
+      || (!hadAnswer && !!state.streamText)
       || runEvent.kind === 'approvalRequested'
       || runEvent.kind === 'approvalResolved'
     ) {

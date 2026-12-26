@@ -96,7 +96,24 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   assert.equal(flash.id, 'moonshotai/kimi-k3.2-flash');
   assert.equal(flash.descriptor.lifecycle, 'gated');
   assert.equal(flash.descriptor.limits.maxOutputTokens, null);
-  assert.equal(find({ provider: 'moonshot', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.2-flash' }), null);
+  const direct = find({ provider: 'moonshot', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.2-flash' });
+  assert.equal(direct.descriptor.lifecycle, 'gated');
+  assert.equal(direct.descriptor.access, 'application');
+  assert.equal(direct.recommended, false);
+  const vercel = { provider: 'open_ai', baseUrl: 'https://ai-gateway.vercel.sh/v1' };
+  for (const [endpoint, model, limit, video] of [
+    [router, flash.id, 943_718, true],
+    [vercel, flash.id, 1_048_576, false],
+    [router, 'tencent/hy4.1-flash', 65_536, false],
+    [vercel, 'tencent/hy4.1-flash', 64_000, true],
+  ]) {
+    const row = find({ ...endpoint, model });
+    assert.equal(row.descriptor.limits.maxOutputTokens, limit);
+    assert.equal(row.descriptor.inputModalities.includes('video'), video);
+    assert.ok(row.descriptor.capabilities.vision && row.descriptor.capabilities.toolCalling);
+    assert.deepEqual(row.capabilities.reasoning.effortLevels,
+      model === flash.id ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['none', 'high']);
+  }
   // Qiniu can still advertise retired IDs as available in its general list.
   assert.equal(isRemovedProviderModel('qiniu-ai', 'moonshotai/kimi-k2.5'), true);
   assert.equal(isRemovedProviderModel('openrouter', 'moonshotai/kimi-k2.5'), false);

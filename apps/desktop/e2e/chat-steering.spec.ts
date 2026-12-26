@@ -251,6 +251,9 @@ test.beforeEach(async ({ page }) => {
         case 'plugin:event|unlisten':
           listeners.delete(Number(args.eventId ?? 0));
           return null;
+        case 'create_fast_workspace_cmd': return 'fast-control-test';
+        case 'computer_use_bar_enabled_cmd': return localStorage.getItem('test.controlMode') !== 'standard';
+        case 'get_app_config_cmd': return {computerUseMode:localStorage.getItem('test.controlMode') ?? 'fast'};
         case 'list_agent_configs_cmd':
           return [clone(defaultAgentConfig)];
         case 'get_model_context_window':
@@ -927,7 +930,145 @@ test('generates the initial empty chat title once and keeps it stable on later t
   await expect(page.getByText('Focused edge case analysis', { exact: true })).toBeVisible();
 });
 
-test('Computer Use types and steers an ordinary chat without starting voice or consuming its draft', async ({ page }, info) => {
+test('Chat publishes first thinking and first answer synchronously, then batches subsequent tokens', async ({page}) => {
+  await page.goto('/chat/conv-steering');
+  await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
+  const metrics = await page.evaluate(async () => {
+    const {streamStore} = await import('/src/lib/streamStore.ts');
+    const id = 'first-answer-test';
+    streamStore.startStream(id);
+    streamStore.bindTurnHandle(id, {conversationId:id,runId:'ttft',turnId:'test',state:'running'});
+    let notifications = 0;
+    const stop=streamStore.subscribe((conversation:string)=>{ if(conversation===id) notifications++; });
+    function send(channel:string,delta:string,offset:number,eventSeq:number) {
+      streamStore.dispatch(id, {runEvent:{version:2,runId:'ttft',turnId:'test',eventSeq,kind:'outputDelta',
+        phase:'responding',label:'Text',status:'running',visibility:'user',persistence:'durable',displayKind:'output',
+        importance:'normal',payload:{blockId:channel,channel,offset,delta},createdAt:new Date().toISOString()}});
+      return notifications;
+    }
+    const counts=[send('thinking','a',0,1),send('thinking','b',1,2),send('answer','c',0,3),send('answer','d',1,4)];
+    await new Promise(requestAnimationFrame);
+    const result={counts,notifications,answer:streamStore.getStream(id)?.streamText};
+    stop();
+    streamStore.clearStream(id);
+    return result;
+  });
+  expect(metrics).toEqual({counts:[1,1,2,2],notifications:3,answer:'cd'});
+});
+
+test('Standard mode has no control bar launcher or keyboard entry', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('test.controlMode', 'standard'));
+  await page.goto('/chat/conv-steering');
+  await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('nexa:toggle-computer-use')));
+  await expect(page.getByTestId('open-computer-use-panel')).toHaveCount(0);
+  await expect(page.getByTestId('computer-use-panel')).toHaveCount(0);
+});
+
+test('Fast from a shortcut leaves an active chat and its Stop button independent',async({page})=>{
+  await page.goto('/chat/conv-steering');
+  const chat=page.getByTestId('chat-input-textarea');
+  await expect(chat).toBeVisible();
+  await page.evaluate(()=>{
+    const w=window as any;
+    w.__separateRuns=[];
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke=async (cmd:string,args:any,options:any)=>{
+      if(cmd==='agent_chat_cmd'){
+        w.__separateRuns.push([args.request.conversationId,args.request.userArtifacts?.computerUseFast===true]);
+        return {sessionId:args.request.conversationId,runId:'run-'+args.request.conversationId,turnId:'turn-'+args.request.conversationId,state:'starting'};
+      }
+      return invoke(cmd,args,options);
+    };
+  });
+  await chat.fill('Continue my ordinary chat work');
+  await chat.press('Enter');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__separateRuns)).toEqual([['conv-steering',false]]);
+  await page.evaluate(()=>window.dispatchEvent(new Event('nexa:toggle-computer-use')));
+  const panel=page.getByTestId('computer-use-panel');
+  await panel.getByRole('textbox').fill('Click the calendar');
+  await panel.getByRole('textbox').press('Enter');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__separateRuns)).toEqual([['conv-steering',false],['fast-control-test',true]]);
+  await expect(panel.getByRole('textbox')).toHaveValue('');
+  await panel.getByRole('button',{name:'Stop current action'}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__STEERING_E2E__.stops)).toEqual([
+      {conversationId:'fast-control-test',target:{runId:'run-fast-control-test'}}]);
+  await expect(page).toHaveURL(/chat\/conv-steering$/);
+  await expect.poll(()=>page.evaluate(()=>(window as any).__STEERING_E2E__.steerCalls)).toEqual([]);
+});
+
+test('Fast final-only reply and Stop are isolated from ordinary chat',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('e2e-title-once','1'));
+  await page.goto('/chat/conv-steering');
+  const draft=page.getByTestId('chat-input-textarea');
+  await draft.fill('Keep this regular draft');
+  await page.getByTestId('open-computer-use-panel').click();
+  const bar=page.getByTestId('computer-use-panel');
+  await bar.getByRole('textbox').fill('Where is the calendar?');
+  await bar.getByRole('textbox').press('Enter');
+  await expect(page.getByTestId('fast-pointer-reply')).toContainText('Completed answer 1');
+  await expect(page).toHaveURL(/chat\/conv-steering$/);
+  await expect(draft).toHaveText('Keep this regular draft');
+  await expect(bar).not.toContainText('Completed answer 1');
+  await expect(page.getByTestId('followup-suggestions')).toHaveCount(0);
+});
+
+test('Fast keeps intermediate attempts and routine final receipts off the desktop', async ({page}) => {
+  await page.goto('/chat/conv-steering');
+  await page.getByTestId('open-computer-use-panel').click();
+  const bar=page.getByTestId('computer-use-panel');
+  const reply=page.getByTestId('fast-pointer-reply');
+  const stop=bar.getByRole('button',{name:'Stop current action'});
+  for (const result of ['已关闭当前标签页。','已打开，但需要登录。']) {
+    await bar.getByRole('textbox').fill('Close the current tab');
+    await bar.getByRole('textbox').press('Enter');
+    await expect(stop).toBeVisible();
+    await page.evaluate(()=>{
+      const send=(window as any).__EMIT_AGENT_PROGRESS__;
+      send('agent://run-event',{conversationId:'fast-control-test',type:'textDelta',delta:'Trying to click again…'});
+    });
+    await expect(reply).toHaveCount(0);
+    await page.evaluate(result=>{
+      const send=(payload:object)=>(window as any).__EMIT_AGENT_PROGRESS__('agent://run-event',{conversationId:'fast-control-test',...payload});
+      const run={callId:crypto.randomUUID(),toolName:'computer_use',arguments:'{"action":"press","targetKind":"window"}',
+        capabilities:{inputStreaming:'none',renderKind:'generic',readOnly:false,destructive:false,concurrencySafe:false,interruptBehavior:'block',resourceKeys:[]}};
+      send({type:'toolCallStart',...run});
+      send({type:'toolCallResult',...run,isError:false,content:'delivered'});
+      send({type:'done',finishReason:'stop',message:{
+        id:crypto.randomUUID(),conversationId:'fast-control-test',role:'assistant',content:result,
+        toolCallId:null,toolCalls:[],artifacts:null,tokenCount:0,createdAt:new Date().toISOString(),
+        sortOrder:1,thinking:null,imageAttachments:null,
+      }});
+    },result);
+    await expect(stop).toHaveCount(0);
+    if (result.includes('登录')) await expect(reply).toHaveText(result);
+    else await expect(reply).toHaveCount(0);
+  }
+});
+
+test('Fast panel sends a dedicated control request even without custom instructions', async ({page}) => {
+  await page.goto('/chat/conv-steering');
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    host.invoke = (cmd:string, args:any, options:any) => {
+      if (cmd === 'agent_chat_cmd') (window as any).__panelRequest = args.request;
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const input = page.getByTestId('computer-use-panel').getByRole('textbox');
+  await input.fill('Click the first visible video thumbnail');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => !!(window as any).__panelRequest)).toBe(true);
+  const request = await page.evaluate(() => (window as any).__panelRequest);
+  expect(request.userArtifacts?.computerUseFast).toBe(true);
+  expect(request.userArtifacts.computerUseModelReasoning).toBeUndefined();
+  expect(request).toMatchObject({powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced'});
+  await expect(page.getByTestId('followup-suggestions')).toHaveCount(0);
+});
+
+test('Computer Use steers the active command without touching the composer or showing chat UI', async ({ page }, info) => {
   await page.addInitScript(() => localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({pet:true})));
   await page.goto('/chat/conv-steering');
   const draft = page.getByRole('textbox', {name:'Type a message...',exact:true});
@@ -944,9 +1085,9 @@ test('Computer Use types and steers an ordinary chat without starting voice or c
   await expect(input).toHaveValue('');
   await input.fill('Highlight it without clicking');
   await panel.getByRole('button', {name:'Send',exact:true}).click();
-  await expect(panel.getByTestId('computer-use-reply')).toContainText('Adjusted answer after steering.');
+  await expect(panel.getByTestId('computer-use-reply')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (window as any).__STEERING_E2E__.steerCalls)).toEqual([
-    {conversationId:'conv-steering',message:'Highlight it without clicking'},
+    {conversationId:'fast-control-test',message:'Highlight it without clicking'},
   ]);
   await expect(draft).toHaveText('Keep this private draft');
   await input.fill('Keep this next request');
@@ -958,63 +1099,39 @@ test('Computer Use types and steers an ordinary chat without starting voice or c
   await panel.screenshot({path:info.outputPath('pet-collapsed.png')});
   await page.getByTestId('open-computer-use-panel').click();
   await expect(input).toHaveValue('Keep this next request');
-  await panel.getByRole('button', {name:'Clear the reply and visual guides'}).click();
+  await expect(page.getByTestId('followup-suggestions')).toHaveCount(0);
   await expect(panel.getByTestId('computer-use-reply')).toHaveCount(0);
   await page.setViewportSize({width:360,height:680});
-  await panel.getByRole('button',{name:'More options'}).click();
-  await expect(panel.getByRole('button',{name:'Settings'})).toBeInViewport();
+  await expect(panel.getByRole('button', {name:/chat|screen|attach|live|voice chat/i})).toHaveCount(0);
   expect(await panel.evaluate(node=>node.scrollWidth <= node.clientWidth)).toBe(true);
   await panel.screenshot({path:info.outputPath('pet-narrow.png')});
   await expect(page.getByTestId('chat-duplex-control').locator('dialog')).toHaveCount(0);
 });
 
-test('panel reviews one screenshot, asks for OCR and sends only its own attachment', async ({page}) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('nexa.computerUse.preferences', JSON.stringify({instructions:'Confirm before sharing.'}));
-    Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {configurable:true, value: async () => {
-      const canvas = document.createElement('canvas');
-      canvas.width = 360; canvas.height = 144;
-      const context = canvas.getContext('2d')!;
-      context.font = '22px sans-serif';
-      context.fillText('Temporary notebook', 12, 60);
-      const stream = canvas.captureStream(10);
-      (window as any).__shotTrack = stream.getVideoTracks()[0];
-      return stream;
-    }});
-  });
+test('Fast bar has no screen sharing, attachment or chat actions and keeps control preferences', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('nexa.computerUse.preferences',
+    JSON.stringify({instructions:'Confirm before sharing.', useModelReasoning:true, observeForeground:true,
+      fastModel:{connectionId:'dedicated',provider:'deep_seek',providerEndpointId:'text:deepseek',model:'deepseek-flash'}})));
   await page.goto('/chat/conv-steering');
-  const draft = page.getByRole('textbox', {name:'Type a message...',exact:true});
-  await draft.fill('Private draft');
   await page.evaluate(() => {
     const host = (window as any).__TAURI_INTERNALS__;
     const invoke = host.invoke;
     host.invoke = (cmd:string, args:any, options:any) => {
-      if (cmd === 'get_capability_registry_projection_cmd') return Promise.resolve({capabilities:[{capabilityId:'vision',options:{mode:'ask'}}]});
-      if (cmd === 'agent_chat_cmd') (window as any).__shotRequest = args.request;
+      if (cmd === 'agent_chat_cmd') (window as any).__command = args.request;
       return invoke(cmd,args,options);
     };
   });
   await page.getByTestId('open-computer-use-panel').click();
   const panel = page.getByTestId('computer-use-panel');
-  await panel.getByRole('button', {name:'Screen and voice'}).click();
-  await page.getByRole('button', {name:'Window / system picker…'}).click();
-  const preview = page.getByTestId('computer-use-preview');
-  await expect(preview.locator('img')).toBeVisible();
-  expect(await page.evaluate(() => (window as any).__shotTrack.readyState)).toBe('ended');
-  const attach = preview.getByRole('button',{name:'Attach image'});
-  await expect(attach).toBeDisabled();
-  await preview.getByLabel('Image processing for this turn').click();
-  await page.getByText('OCR only',{exact:true}).last().click();
-  await attach.click();
-  await expect(panel.getByRole('button', {name:'Remove attachment'})).toBeVisible();
-  expect(await page.evaluate(() => (window as any).__shotRequest)).toBeUndefined();
-  await panel.getByRole('textbox').fill('Read the notebook');
+  await expect(panel.getByRole('textbox')).toBeFocused();
+  await expect(panel.getByRole('button',{name:/screen|chat|more options|live|attach/i})).toHaveCount(0);
+  await panel.getByRole('textbox').fill('Open Calendar');
   await panel.getByRole('textbox').press('Enter');
-  await expect.poll(() => page.evaluate(() => (window as any).__shotRequest?.visionTurnOverride)).toBe('ocr_only');
-  expect(await page.evaluate(() => (window as any).__shotRequest.userArtifacts.computerUseInstructions)).toBe('Confirm before sharing.');
-  expect(await page.evaluate(() => (window as any).__shotRequest.attachments.map((a:any) => [a.mediaType,a.base64Data.length>0]))).toEqual([['image/jpeg',true]]);
-  await expect(panel.getByRole('button', {name:'Remove attachment'})).toHaveCount(0);
-  await expect(draft).toHaveText('Private draft');
+  await expect.poll(() => page.evaluate(() => (window as any).__command?.userArtifacts)).toMatchObject({
+    computerUseFast:true,computerUseModelReasoning:true,computerUseInstructions:'Confirm before sharing.',
+    computerUseObserveForeground:true,computerUseModel:{connectionId:'dedicated',model:'deepseek-flash'},
+  });
+  expect(await page.evaluate(() => (window as any).__command.attachments)).toEqual([]);
 });
 
 test('Stop during the first panel request cancels creation or its exact launch and preserves both drafts', async ({page}) => {
@@ -1027,10 +1144,10 @@ test('Stop during the first panel request cancels creation or its exact launch a
     const original = host.invoke;
     const db = w.__firstLaunch = {created:0,deleted:[],key:'',requests:0};
     host.invoke = async (cmd:string, args:any, options:any) => {
-      if (cmd === 'create_conversation_cmd') {
+      if (cmd === 'create_fast_workspace_cmd') {
         db.created++;
         if (db.created === 1) await new Promise<void>(resolve => {db.release = resolve;});
-        return {...(await original('list_conversations_cmd',{}))[0],id:'fresh-'+db.created};
+        return 'fresh-'+db.created;
       }
       if (cmd === 'delete_conversation_cmd') { db.deleted.push(args.id); return null; }
       if (cmd === 'agent_chat_cmd') {
@@ -1048,7 +1165,7 @@ test('Stop during the first panel request cancels creation or its exact launch a
   const panel = page.getByTestId('computer-use-panel');
   const field = panel.getByRole('textbox');
   await field.fill('Read this surface');
-  const stop = panel.getByRole('button',{name:'Stop the current chat or call'});
+  const stop = panel.getByRole('button',{name:'Stop current action'});
   const release = () => page.evaluate(() => (window as any).__firstLaunch.release());
   await field.press('Enter');
   await expect.poll(()=>page.evaluate(() => (window as any).__firstLaunch.created)).toBe(1);
@@ -1064,7 +1181,7 @@ test('Stop during the first panel request cancels creation or its exact launch a
     {conversationId:'fresh-2',target:{idempotencyKey:key}},
   ]);
   await release();
-  await expect(page).toHaveURL(/\/chat\/fresh-2$/);
+  await expect(page).toHaveURL(/\/chat$/);
   await expect(field).toHaveValue('Read this surface');
   await expect(input).toHaveText('Keep my main text');
   expect(await page.evaluate(() => (window as any).__firstLaunch.requests)).toBe(1);
@@ -1085,7 +1202,7 @@ test('native panel rejects an expired transcript and honors a Stop sent just bef
       }
       if (cmd === 'agent_chat_cmd') {
         w.__STEERING_E2E__.chatMessages.push(args.request.message);
-        return {sessionId:'conv-steering',turnId:'accepted',runId:'just-started',state:'starting'};
+        return {sessionId:'fast-control-test',turnId:'accepted',runId:'just-started',state:'starting'};
       }
       return original(cmd,args,options);
     };
@@ -1103,7 +1220,7 @@ test('native panel rejects an expired transcript and honors a Stop sent just bef
   await page.waitForFunction(()=>(window as any).__view?.data.response?.id==='issued');
   await post({kind:'stop',launchId:'issued'});
   await expect.poll(()=>page.evaluate(()=>(window as any).__STEERING_E2E__.stops)).toEqual([
-    {conversationId:'conv-steering',target:{runId:'just-started'}},
+    {conversationId:'fast-control-test',target:{runId:'just-started'}},
   ]);
   expect(await page.evaluate(()=>(window as any).__STEERING_E2E__.chatMessages)).toEqual(['Click Calendar']);
 });

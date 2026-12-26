@@ -12,8 +12,9 @@ use super::super::run_shell_contract::{
     MAX_OUTPUT_BYTES, MIN_TIMEOUT_SECS,
 };
 
-/// How long to keep draining a timed-out command's pipes after killing it.
-const PIPE_FLUSH_GRACE: Duration = Duration::from_millis(400);
+/// A descendant that inherited stdout or stdin must not hold a completed
+/// command open. Allow readers to flush buffered output after tree teardown.
+pub(super) const PIPE_FLUSH_GRACE: Duration = Duration::from_secs(2);
 
 const ENV_STRIP_PATTERNS: &[&str] = &[
     "KEY",
@@ -252,6 +253,13 @@ where
     for (k, v) in &parent {
         let key_str = k.to_string_lossy();
         let key_upper = key_str.to_uppercase();
+        // Git rejects incomplete indexed configuration. The secret filter
+        // removes GIT_CONFIG_KEY_n, so drop its count and paired values too.
+        // Per-process overrides may contain authentication headers. Preserve
+        // the user's system, global and repository configuration files.
+        if key_upper == "GIT_CONFIG_COUNT" || key_upper.starts_with("GIT_CONFIG_VALUE_") {
+            continue;
+        }
         let is_preserve = ENV_PRESERVE.iter().any(|p| key_upper == p.to_uppercase());
         let is_stripped = ENV_STRIP_PATTERNS
             .iter()
@@ -289,6 +297,7 @@ where
     // Force UTF-8 output from Python subprocesses regardless of system locale.
     out.push((OsString::from("PYTHONUTF8"), OsString::from("1")));
     out.push((OsString::from("PYTHONIOENCODING"), OsString::from("utf-8")));
+    out.push((OsString::from("NO_COLOR"), OsString::from("1")));
     // wsl.exe emits its own diagnostics as UTF-16 by default, while Linux
     // children emit UTF-8. Request one encoding before either stream is read.
     #[cfg(windows)]
@@ -341,6 +350,27 @@ fn prepend_path_from_parent_env(
 // ---------------------------------------------------------------------------
 // Output handling
 // ---------------------------------------------------------------------------
+
+/// Retain enough of both ends to render a complete diagnostic without keeping
+/// an unbounded Vec for a verbose build. Compact in batches to avoid moving
+/// the tail on every small write.
+#[derive(Default)]
+pub(super) struct OutputBuffer(String);
+
+impl OutputBuffer {
+    pub(super) fn append(&mut self, text: &str) {
+        self.0.push_str(text);
+        if self.0.len() > 2 * MAX_OUTPUT_BYTES {
+            let head = self.0.floor_char_boundary(MAX_OUTPUT_BYTES / 2);
+            let tail = self.0.ceil_char_boundary(self.0.len() - MAX_OUTPUT_BYTES);
+            self.0.drain(head..tail);
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> (String, bool) {
+        bytes_to_clamped_string(self.0.as_bytes(), MAX_OUTPUT_BYTES)
+    }
+}
 
 /// Truncate a byte buffer to at most `max` bytes, decode as UTF-8 (lossy),
 /// and report whether truncation occurred.
@@ -490,19 +520,21 @@ fn attach_process_tree(child: &mut tokio::process::Child) -> Result<ProcessTreeG
     })
 }
 
-pub(super) fn spawn_background_process(
+pub(super) fn spawn_process(
     program: &str,
     args: &[String],
     cwd: &Path,
+    with_stdin: bool,
 ) -> Result<(tokio::process::Child, ProcessTreeGuard), String> {
     let (args, wsl) = super::wsl_process::prepare(program, args)?;
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
         .current_dir(cwd)
-        .stdin(Stdio::null())
-        // Keep bounded tails in the managed-service registry. Besides making
-        // status calls useful, startup logs are often the only reliable way
-        // to discover the ephemeral URL selected by a dev server.
+        .stdin(if with_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // Until startup succeeds, the child is not yet reachable through the
@@ -515,7 +547,7 @@ pub(super) fn spawn_background_process(
     apply_os_options(&mut cmd);
     let mut child = cmd
         .spawn()
-        .map_err(|error| spawn_error_message("start background service", program, &error))?;
+        .map_err(|error| spawn_error_message("spawn", program, &error))?;
     match attach_process_tree(&mut child) {
         Ok(mut process_tree) => {
             process_tree.wsl = wsl;
@@ -549,52 +581,15 @@ pub(super) async fn execute_inner(
     timeout_secs: u64,
     stdin: Option<&str>,
 ) -> Result<RunShellOutput, String> {
-    let (args, wsl) = super::wsl_process::prepare(program, args)?;
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_clear();
-    for (k, v) in build_env() {
-        cmd.env(k, v);
-    }
-    apply_os_options(&mut cmd);
-
     let started = Instant::now();
-    let mut child = cmd
-        .spawn()
-        .map_err(|error| spawn_error_message("spawn", program, &error))?;
-    let mut process_tree = attach_process_tree(&mut child).inspect_err(|_| {
-        let _ = child.start_kill();
-    })?;
-    process_tree.wsl = wsl;
-
-    let stdin_task = if let Some(input) = stdin {
-        let mut child_stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "failed to open child stdin".to_string())?;
-        let input = input.to_string();
-        Some(tokio::spawn(async move {
-            child_stdin.write_all(input.as_bytes()).await?;
-            child_stdin.shutdown().await
-        }))
-    } else {
-        None
-    };
+    let (mut child, process_tree) = spawn_process(program, args, cwd, stdin.is_some())?;
+    let stdin_task = write_stdin(&mut child, stdin.map(str::to_owned));
 
     // Read both pipes incrementally instead of `wait_with_output()`. A command
     // that hits the timeout is the case where its output matters most, and
     // `wait_with_output()` discards everything the process already printed.
-    let stdout_sink = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
-    let stderr_sink = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+    let stdout_sink = Arc::new(tokio::sync::Mutex::new(OutputBuffer::default()));
+    let stderr_sink = Arc::new(tokio::sync::Mutex::new(OutputBuffer::default()));
     let stdout_task = child
         .stdout
         .take()
@@ -612,38 +607,22 @@ pub(super) async fn execute_inner(
     };
 
     let killed_by_timeout = result.is_err();
-    let is_wsl = process_tree.wsl.is_some();
-    if is_wsl {
-        // The Linux supervisor can exit while a descendant still owns a pipe.
-        process_tree.terminate();
-    }
+    process_tree.terminate();
     if killed_by_timeout {
-        if let Some(task) = &stdin_task {
-            task.abort();
-        }
-        // The child owns the pipes; killing it lets the drain tasks reach EOF
-        // so the partial output collected so far can still be reported.
-        process_tree.terminate();
         let _ = child.kill().await;
     }
-    join_pipe_task(stdout_task, killed_by_timeout || is_wsl).await;
-    join_pipe_task(stderr_task, killed_by_timeout || is_wsl).await;
+    let (_, _, input) = tokio::join!(
+        join_pipe_task(stdout_task, PIPE_FLUSH_GRACE),
+        join_pipe_task(stderr_task, PIPE_FLUSH_GRACE),
+        finish_stdin(stdin_task),
+    );
     process_tree.wait_for_cleanup().await?;
-    let stdout_bytes = std::mem::take(&mut *stdout_sink.lock().await);
-    let stderr_bytes = std::mem::take(&mut *stderr_sink.lock().await);
-    let (stdout, truncated_stdout) = bytes_to_clamped_string(&stdout_bytes, MAX_OUTPUT_BYTES);
-    let (mut stderr, truncated_stderr) = bytes_to_clamped_string(&stderr_bytes, MAX_OUTPUT_BYTES);
+    let (stdout, truncated_stdout) = stdout_sink.lock().await.snapshot();
+    let (mut stderr, truncated_stderr) = stderr_sink.lock().await.snapshot();
 
     match result {
         Ok(Ok(status)) => {
-            if let Some(task) = stdin_task {
-                match task.await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
-                    Ok(Err(e)) => return Err(format!("failed to write stdin: {e}")),
-                    Err(e) => return Err(format!("stdin writer task failed: {e}")),
-                }
-            }
+            input?;
             Ok(RunShellOutput {
                 exit_code: status.code(),
                 stdout,
@@ -673,15 +652,46 @@ pub(super) async fn execute_inner(
     }
 }
 
-async fn drain_pipe<R>(mut reader: R, sink: Arc<tokio::sync::Mutex<Vec<u8>>>)
+pub(super) type StdinTask = tokio::task::JoinHandle<std::io::Result<()>>;
+
+pub(super) fn write_stdin(
+    child: &mut tokio::process::Child,
+    input: Option<String>,
+) -> Option<StdinTask> {
+    let input = input?;
+    let mut pipe = child.stdin.take().expect("spawned with piped stdin");
+    Some(tokio::spawn(async move {
+        pipe.write_all(input.as_bytes()).await?;
+        pipe.shutdown().await
+    }))
+}
+
+pub(super) async fn finish_stdin(task: Option<StdinTask>) -> Result<(), String> {
+    let Some(mut task) = task else { return Ok(()) };
+    match tokio::time::timeout(PIPE_FLUSH_GRACE, &mut task).await {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(e))) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Ok(Ok(Err(e))) => Err(format!("failed to write stdin: {e}")),
+        Ok(Err(e)) => Err(format!("stdin writer task failed: {e}")),
+        Err(_) => {
+            task.abort();
+            Err("stdin writer did not finish after process exit".into())
+        }
+    }
+}
+
+async fn drain_pipe<R>(mut reader: R, sink: Arc<tokio::sync::Mutex<OutputBuffer>>)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
     let mut buffer = [0_u8; 8 * 1024];
+    let mut decoder = crate::shell_environment::output::ProcessDecoder::default();
     loop {
-        match reader.read(&mut buffer).await {
-            Ok(0) | Err(_) => break,
-            Ok(read) => sink.lock().await.extend_from_slice(&buffer[..read]),
+        let read = reader.read(&mut buffer).await.unwrap_or(0);
+        let text = decoder.push(&buffer[..read]);
+        sink.lock().await.append(&text);
+        if read == 0 {
+            break;
         }
     }
 }
@@ -689,18 +699,12 @@ where
 /// Wait for a pipe drain task. After a timeout kill the reader should reach EOF
 /// almost immediately, but a grandchild that inherited the pipe can hold it
 /// open, so the post-kill wait is bounded and the task is then aborted.
-async fn join_pipe_task(task: Option<tokio::task::JoinHandle<()>>, bounded: bool) {
+pub(super) async fn join_pipe_task(task: Option<tokio::task::JoinHandle<()>>, timeout: Duration) {
     let Some(mut task) = task else { return };
-    if bounded {
-        if tokio::time::timeout(PIPE_FLUSH_GRACE, &mut task)
-            .await
-            .is_err()
-        {
-            task.abort();
-        }
-        return;
+    if tokio::time::timeout(timeout, &mut task).await.is_err() {
+        task.abort();
+        let _ = task.await;
     }
-    let _ = task.await;
 }
 
 // ---------------------------------------------------------------------------

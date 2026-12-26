@@ -389,7 +389,7 @@ export default function PhoneSettingsSheet({ open, initialGroup, state, host, sy
         </div>}
         {host && <strong className="block text-sm">{t('remote.mobilePhone')}</strong>}
         <p className="mobile-section-hint">{t('settings.computerUsePhone')}</p>
-        <ComputerUseModePicker mode={state.computerUseMode} disabled={busy}
+        <ComputerUseModePicker phone mode={state.computerUseMode} disabled={busy}
           onChange={mode => void action(async () => {
             await invoke('mobile_set_computer_use_mode', { mode });
             window.dispatchEvent(new Event('nexa:computer-use-changed'));

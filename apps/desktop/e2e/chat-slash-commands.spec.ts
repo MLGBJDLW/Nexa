@@ -234,6 +234,8 @@ test.beforeEach(async ({ page }) => {
           return [];
         case 'list_agent_configs_cmd':
           return [clone(defaultAgentConfig)];
+        case 'model_choices_cmd':
+          return {connectionId:args.connectionId,discoverySucceeded:true,error:null,models:['design-model','analysis-model'].map(id=>({id,name:id,available:true,reasoning:null,vision:null}))};
         case 'get_model_context_window':
           return 1047576;
         case 'get_wizard_state_cmd':
@@ -760,4 +762,35 @@ test('Custom orchestration exposes bounded runtime controls', async ({ page }) =
     minEvidenceSources: 4,
     verificationReservePercent: 40,
   });
+});
+
+test('Architecture assigns roles in the existing MoA contract and restores them on reload',async({page},info)=>{
+  await page.goto('/chat/conv-slash');
+  const trigger=page.getByTestId('chat-architecture');
+  await trigger.click();
+  const menu=page.getByTestId('architecture-menu');
+  await expect(menu).toContainText('gpt-4.1');
+  for(const [role,model] of [['architect','design-model'],['analyst','analysis-model']]){
+    await menu.getByTestId('architecture-role-'+role).click();
+    await menu.locator('[data-model="'+model+'"]').click();
+  }
+  await expect(menu).toContainText('2 advisors');
+  await page.screenshot({path:info.outputPath('architecture.png')});
+  await menu.getByTestId('architecture-apply').click();
+  await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Custom');
+  await page.reload();
+  await trigger.click();
+  await expect(menu.getByTestId('architecture-role-analyst')).toContainText('analysis-model');
+  await page.keyboard.press('Escape');
+  await page.getByTestId('chat-input-textarea').fill('Implement this feature');
+  await page.getByTestId('chat-send').click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__slashAgentChatCalls__[0])).toMatchObject({
+    collaborationMode:'mixtureOfAgents',moaPreset:'custom',moaRoles:{
+      architect:{connectionId:'cfg-slash',model:'design-model',provider:'open_ai'},
+      analyst:{connectionId:'cfg-slash',model:'analysis-model',provider:'open_ai'}
+    }});
+  const sent=await page.evaluate(()=>(window as any).__slashAgentChatCalls__[0]);
+  expect(JSON.stringify(sent.moaRoles)).not.toContain('apiKey');
+  expect(sent.moaRoles.reviewer).toBeUndefined();
+  expect(sent.modelSelection?.model).toBe('gpt-4.1');
 });

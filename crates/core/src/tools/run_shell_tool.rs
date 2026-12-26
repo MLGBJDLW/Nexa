@@ -20,6 +20,47 @@ pub use tool_impl::{
     managed_loopback_permits, ManagedLoopbackPermit, ManagedLoopbackPermitIssuer, RunShellTool,
 };
 
+/// Keep the cursor, exit result and complete text close together for the model.
+/// The UI retains the individual events and their ordering in the artifact.
+pub(super) fn observation_content(
+    observation: &crate::activity::ActivityObservation,
+    after_seq: u64,
+) -> String {
+    use crate::activity::ActivityEventKind;
+    let mut stdout = shell_adapter::OutputBuffer::default();
+    let mut stderr = shell_adapter::OutputBuffer::default();
+    let mut metadata = Vec::new();
+    for event in &observation.events {
+        let buffer = match event.kind {
+            ActivityEventKind::StdoutChunk => &mut stdout,
+            ActivityEventKind::StderrChunk => &mut stderr,
+            ActivityEventKind::CommandStarted | ActivityEventKind::Started => continue,
+            _ => {
+                metadata.push(&event.payload);
+                continue;
+            }
+        };
+        if let Some(data) = event.payload["data"].as_str() {
+            buffer.append(data);
+        }
+    }
+    let mut text = serde_json::json!({
+        "activityId": observation.record.activity_id,
+        "state": observation.record.state,
+        "cursor": observation.cursor,
+        "timedOut": observation.timed_out,
+        "historyTruncated": observation.events.first().is_some_and(|e| e.seq > after_seq.saturating_add(1)),
+        "events": metadata,
+    }).to_string();
+    for (name, buffer) in [("stdout", stdout), ("stderr", stderr)] {
+        let (output, _) = buffer.snapshot();
+        if !output.is_empty() {
+            text.push_str(&format!("\n── {name} ──\n{output}"));
+        }
+    }
+    text
+}
+
 pub(crate) async fn execute_tracked_command<R: Send + 'static>(
     paths: Vec<std::path::PathBuf>,
     cwd: std::path::PathBuf,
@@ -46,30 +87,26 @@ pub(crate) fn uses_managed_background(parsed_args: &serde_json::Value) -> bool {
     {
         return false;
     }
-    if parsed.isolation_sandbox.is_some() {
+    if parsed.isolation_sandbox.is_some() || parsed.mode.as_deref() == Some("sync") {
         return false;
     }
-    if parsed.stdin.is_some() {
+    if parsed.stdin.is_some() && parsed.mode.as_deref() != Some("async") {
         return false;
     }
-
-    let invocation = if let Some(program) = parsed.program.as_deref() {
-        Some((program.to_string(), parsed.args))
-    } else if let Some(command) = parsed.command.as_deref() {
-        parser::split_simple_command_string(command)
+    if let Some(program) = parsed.program.as_deref() {
+        return !native_fs::is_native_filesystem_program(program);
+    }
+    parsed.command.as_deref().is_some_and(|command| {
+        shell_adapter::parse_shell_selector(parsed.shell.as_ref())
             .ok()
-            .and_then(|parts| {
-                let (program, args) = parts.split_first()?;
-                Some((program.clone(), args.to_vec()))
+            .flatten()
+            .is_some()
+            || parser::split_simple_command_string(command).map_or(true, |parts| {
+                parts
+                    .first()
+                    .is_some_and(|program| !native_fs::is_native_filesystem_program(program))
             })
-    } else {
-        // A command containing shell syntax could not be split as exact argv,
-        // but it still launches an external process and therefore belongs to
-        // the managed runtime.
-        return parsed.command.is_some();
-    };
-
-    invocation.is_some_and(|(program, _)| !native_fs::is_native_filesystem_program(&program))
+    })
 }
 
 #[cfg(test)]

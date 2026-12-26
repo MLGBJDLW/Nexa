@@ -56,13 +56,20 @@ impl Output {
 }
 async fn capture(mut pipe: impl AsyncRead + Unpin, output: Arc<Mutex<Output>>) {
     let mut bytes = [0; 4096];
+    // Decode before merging. An intervening stderr write must never split
+    // a UTF-8 scalar, legacy code page character or escape sequence on stdout.
+    let mut decoder = nexa_core::shell_environment::output::ProcessDecoder::default();
     loop {
-        match pipe.read(&mut bytes).await {
-            Ok(0) | Err(_) => break,
-            Ok(count) => output
+        let count = pipe.read(&mut bytes).await.unwrap_or(0);
+        let text = decoder.push(&bytes[..count]);
+        if !text.is_empty() {
+            output
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push(&bytes[..count]),
+                .push(text.as_bytes());
+        }
+        if count == 0 {
+            break;
         }
     }
 }
@@ -191,7 +198,7 @@ impl Terminals {
             let readers = async {
                 tokio::join!(
                     capture(stdout, capture_output.clone()),
-                    capture(stderr, capture_output)
+                    capture(stderr, capture_output.clone())
                 );
             };
             let process = async {
@@ -207,7 +214,18 @@ impl Terminals {
                     { json!({"exitCode":status.code()}) }
                 }).unwrap_or_else(|| json!({"signal":"terminated"}))
             };
-            let (status, ()) = tokio::join!(process, readers);
+            // Descendants can retain a pipe after the command exits. Bound
+            // only that final drain, never the executing command itself.
+            tokio::pin!(readers, process);
+            let status = tokio::select! {
+                () = &mut readers => process.await,
+                status = &mut process => {
+                    if tokio::time::timeout(std::time::Duration::from_secs(2), &mut readers).await.is_err() {
+                        capture_output.lock().unwrap_or_else(|e| e.into_inner()).truncated = true;
+                    }
+                    status
+                }
+            };
             let _ = exit_tx.send(Some(status));
         });
         let id = uuid::Uuid::new_v4().to_string();
@@ -348,9 +366,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let terminals = Terminals::default();
         let command = if cfg!(windows) {
-            "Write-Output 'native shell ✓' | ForEach-Object { $_ }"
+            "Write-Output ('native shell ' + [char]27 + '[7m中文✓' + [char]27 + '[0m') | ForEach-Object { $_ }"
         } else {
-            "printf 'native shell ✓\\n' | cat"
+            "printf 'native shell \\033[7m中文✓\\033[0m\\n' | cat"
         };
         let created = terminals
             .create(&json!({"command":command}), directory.path(), None)
@@ -368,7 +386,7 @@ mod tests {
             terminals.request("terminal/output", id).await.unwrap()["output"]
                 .as_str()
                 .unwrap()
-                .contains("native shell")
+                .contains("native shell 中文✓")
         );
         terminals.request("terminal/release", id).await.unwrap();
         assert!(terminals.snapshot(id).unwrap().is_some());

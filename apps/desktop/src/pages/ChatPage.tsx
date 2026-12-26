@@ -1,7 +1,6 @@
 import { ChatDuplexControl, type ChatVoiceDelegate } from '../features/live/ChatDuplexControl';
 import { ComputerUseMenu } from '../components/chat/ComputerUseMenu';
-import { ComputerUseController } from '../features/computerUse/ComputerUseController';
-import type { PanelSubmit } from '../features/computerUse/panel';
+import { useFastActivity } from '../features/computerUse/FastWorkspace';
 import { desktopLiveTransport } from '../features/live/desktopLiveTransport';
 import { chatVoiceResult } from '../features/live/chatVoiceResult';
 import { discardChatDrafts, promoteVoiceChatDraft } from '../components/chat/ChatInput';
@@ -9,7 +8,7 @@ import type { DuplexSelection } from '../features/live/DuplexModelSetup';
 import { ImageEditProvider } from '../components/chat/ImageEditContext';
 import { useConversationSchedules } from "../lib/useConversationSchedules";
 import { isTextToSpeechConfigured } from '../lib/autoSpeech';
-import { defaultFollowupSuggestions, latestFollowupSuggestions } from '../lib/followupSuggestions';
+import { defaultFollowupSuggestions, latestFollowupSuggestions, latestTurnIsFastControl } from '../lib/followupSuggestions';
 import type { ArtifactPayload } from '../types/conversation';
 import { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
@@ -52,7 +51,7 @@ import type { AgentConfig, AppConfig, Conversation, ImageAttachment } from '../t
 import { formatUserError } from '../lib/userError';
 import { useSpeechPlayback } from '../features/voice/SpeechPlaybackProvider';
 import { isGoalMessage, isSteeringMessage } from '../lib/chatMessageGuards';
-import { getActiveGoalContext } from '../lib/goalContext';
+import { activeGoalFromSnapshot, getActiveGoalContext, goalSummary, type GoalControl, type GoalSnapshot } from '../lib/goalContext';
 import { interactionStore } from '../lib/interactionStore';
 import type { FormattedQuestionResponse } from '../lib/questionCards';
 import {
@@ -523,15 +522,8 @@ export function ChatPage() {
   const focusMessageId = useMemo(() => new URLSearchParams(location.search).get('message'), [location.search]);
   const { activeProjectId, setProject } = useActiveProject();
   const promotedVoiceDraft = useRef<string | null>(null);
-  const panelAllocation = useRef<{id: string; projectId: string | null} | null>(null);
-
   const onConversationCreated = useCallback(
     (id: string) => {
-      if (panelAllocation.current?.id === id) {
-        promoteVoiceChatDraft(panelAllocation.current.projectId, id);
-        promotedVoiceDraft.current = id;
-        panelAllocation.current = null;
-      }
       navigate(`/chat/${id}`, { replace: true });
     },
     [navigate],
@@ -614,8 +606,12 @@ export function ChatPage() {
   }, []);
 
   const [duplexActive, setDuplexActive] = useState(false);
-  const [panelDictating, setPanelDictating] = useState(false);
+  const {mic:panelDictating,bar:controlPanel,setComposer} = useFastActivity();
   const [composerDictating, setComposerDictating] = useState(false);
+  useEffect(()=>{
+    setComposer(composerDictating || duplexActive);
+    return ()=>setComposer(false);
+  },[composerDictating,duplexActive,setComposer]);
   const [autoSpeechSaving, setAutoSpeechSaving] = useState(false);
   const { state: speechPlaybackState, speakMessage, stop: stopSpeech } = useSpeechPlayback();
   const finalSpeechCandidateRef = useRef<{ conversationId: string; text: string } | null>(null);
@@ -685,7 +681,7 @@ export function ChatPage() {
         };
         finalSpeechCandidateRef.current = null;
       }
-      if (!autoSpeechEnabled) return;
+      if (!autoSpeechEnabled || latestTurnIsFastControl(chat.messages)) return;
       const conversationId = chat.activeId;
       const capture = () => {
         const text = streamStore.selectStream(conversationId, state => state?.streamText);
@@ -721,7 +717,7 @@ export function ChatPage() {
     if (!candidate) return;
     autoSpeechRunRef.current = null;
     finalSpeechCandidateRef.current = null;
-    if (!autoSpeechEnabled || chat.activeConversation?.archivedAt) return;
+    if (!autoSpeechEnabled || chat.activeConversation?.archivedAt || latestTurnIsFastControl(chat.messages)) return;
     void speakMessage(`auto:${candidate.conversationId}`, candidate.text);
   }, [autoSpeechEnabled, chat.activeConversation, chat.activeId, chat.isStreaming, chat.messages, speakMessage]);
 
@@ -765,10 +761,35 @@ export function ChatPage() {
       .map((message) => message.content),
     [chat.messages],
   );
-  const activeGoalContext = useMemo(
-    () => getActiveGoalContext(chat.messages, chat.toolCalls),
-    [chat.messages, chat.toolCalls],
-  );
+  const [goalState, setGoalState] = useState<{ id: string; goal: GoalSnapshot | null }>();
+  const goalRevision = useRef(0);
+  useEffect(() => {
+    const id = chat.activeId;
+    const revision = ++goalRevision.current;
+    if (!id) return;
+    void api.conversationGoal(id).then(result => {
+      if (result && goalRevision.current === revision) setGoalState({ id, goal: result.goal });
+    }).catch(() => { /* Older hosts can still display transcript artifacts. */ });
+    return () => { ++goalRevision.current; };
+  }, [chat.activeId, chat.isStreaming, chat.taskRun?.id]);
+  const goalSnapshot = goalState?.id === chat.activeId ? goalState?.goal : undefined;
+  const activeGoalContext = useMemo(() => goalSnapshot !== undefined
+    ? activeGoalFromSnapshot(goalSnapshot)
+    : getActiveGoalContext(chat.messages, chat.toolCalls),
+  [goalSnapshot, chat.messages, chat.toolCalls]);
+  const controlGoal = useCallback(async (action: GoalControl) => {
+    const id = chat.activeId;
+    if (!id) { toast.info(goalSummary(null, t)); return; }
+    const current = (await api.conversationGoal(id)).goal;
+    if (current && goalSnapshot && current.id !== goalSnapshot.id && action !== 'status') {
+      throw new Error(t('common.retry'));
+    }
+    const update = current && action !== 'status';
+    const next = update ? (await api.conversationGoal(id, action, current.id)).goal : current;
+    if (update && chat.isStreaming && current.status === 'active') chat.stop();
+    setGoalState({ id, goal: next });
+    toast.info(update && action === 'clear' ? t('chat.goalCleared') : goalSummary(next, t));
+  }, [chat.activeId, chat.isStreaming, chat.stop, goalSnapshot, t]);
   const [pendingGraphContext, setPendingGraphContext] = useState<GraphAgentContext | null>(
     () => readGraphAgentContext(),
   );
@@ -814,6 +835,12 @@ export function ChatPage() {
         && inputOptions.userArtifacts.kind === 'questionResponse'
         && inputOptions.userArtifacts.version === 2,
       );
+      // Keep control commands independent of persona selection, graph
+      // attachments and implicit goals prepared for the next chat message.
+      if (inputOptions?.userArtifacts && !Array.isArray(inputOptions.userArtifacts)
+          && inputOptions.userArtifacts.computerUseFast === true) {
+        return chat.send(content, undefined, undefined, inputOptions);
+      }
       const suggestedPersonaId =
         !isDurableInteractionResponse && activePersonaId === 'default'
           ? suggestPersonaId(content, personas)
@@ -832,8 +859,13 @@ export function ChatPage() {
       const contextContent = inputOptions?.userArtifacts && !Array.isArray(inputOptions.userArtifacts)
         ? inputOptions.userArtifacts.llmContextContent
         : null;
+      // Goal admission reads the root artifact, including on Retry. Graph
+      // context can accompany the goal without turning it into a generic send.
       const userArtifacts =
-        graphContext && inputOptions?.userArtifacts
+        graphContext && inputOptions?.userArtifacts && !Array.isArray(inputOptions.userArtifacts)
+          && inputOptions.userArtifacts.kind === 'goal'
+          ? { ...inputOptions.userArtifacts, graphContext }
+          : graphContext && inputOptions?.userArtifacts
           ? {
               kind: 'chatSendContext',
               graphContext,
@@ -866,13 +898,12 @@ export function ChatPage() {
               powerMode: inputOptions?.powerMode,
               collaborationMode: inputOptions?.collaborationMode,
               moaPreset: inputOptions?.moaPreset,
+              moaRoles: inputOptions?.moaRoles,
               orchestrationProfile: inputOptions?.orchestrationProfile,
               customOrchestration: inputOptions?.customOrchestration,
               visionTurnOverride: inputOptions?.visionTurnOverride,
               taskOrchestratorRunId: inputOptions?.taskOrchestratorRunId,
               interactionContinuation: isDurableInteractionResponse,
-              signal: inputOptions?.signal,
-              onConversationAllocated: inputOptions?.onConversationAllocated,
             }
           : undefined,
       );
@@ -920,29 +951,7 @@ export function ChatPage() {
     return true;
   }, [activeInteraction, chat.reloadMessages, handleChatSend, t]);
 
-  const voiceSendRef = useRef<PanelSubmit | null>(null);
-  const [controlPanel, setControlPanel] = useState<{owner: string; collapsed: boolean} | null>(null);
-  const toggleControlPanel = useCallback(() => {
-    setControlPanel(current => current
-      ? {...current, collapsed: !current.collapsed}
-      : {owner: crypto.randomUUID(), collapsed: false});
-  }, []);
-  const closeControlPanel = useCallback(() => setControlPanel(null), []);
-  const openControlPanel = useCallback(() => {
-    setControlPanel(current => ({owner: current?.owner ?? crypto.randomUUID(), collapsed:false}));
-  }, []);
-  useEffect(() => {
-    if (chat.activeConversation?.archivedAt) return;
-    const open = (event: Event) => { event.preventDefault(); openControlPanel(); };
-    window.addEventListener('nexa:open-computer-use', open);
-    return () => window.removeEventListener('nexa:open-computer-use', open);
-  }, [chat.activeConversation?.archivedAt, openControlPanel]);
-  const collapseControlPanel = useCallback((collapsed: boolean) => {
-    setControlPanel(current => current && {...current, collapsed});
-  }, []);
-  useAppCommand({ id: 'chat.computerUse', label: 'settings.computerUseOpen',
-    keywords: 'computer use fast screen control voice 电脑操作 浮窗 快速 屏幕 语音', enabled: !chat.activeConversation?.archivedAt,
-    run: toggleControlPanel });
+  const voiceSendRef = useRef<((prompt:string)=>Promise<boolean>) | null>(null);
   const voiceLaunchQueue = useRef<Promise<void>>(Promise.resolve());
   const delegateVoiceTask = useCallback<ChatVoiceDelegate>(async (prompt, signal) => {
     const id = chat.activeId;
@@ -1141,7 +1150,7 @@ export function ChatPage() {
     },
     [chat, t, modelPickerRoute, savedAgentConfigs, planModeEnabled],
   );
-  const sessionControls = agentConfigs.length > 0 || personas.length > 0 ? (
+  const sessionControls = agentConfigs.length > 0 || personas.length > 0 ? (architecture: React.ReactNode) => (
     <div className="flex min-w-0 flex-wrap items-center gap-1">
       {agentConfigs.length > 0 && (
         <AgentModelPicker
@@ -1153,6 +1162,7 @@ export function ChatPage() {
           onSelect={handleAgentModelSelection}
         />
       )}
+      {architecture}
       {personas.length > 0 && (
         <SessionSelect
           icon={<UserRound className="h-3.5 w-3.5" />}
@@ -1540,9 +1550,9 @@ export function ChatPage() {
 
   const isArchivedConversation = Boolean(chat.activeConversation?.archivedAt);
 
-  const followupSuggestions = useMemo(() => chat.isStreaming || chat.loadingMsgs || chat.error
+  const followupSuggestions = useMemo(() => controlPanel || chat.isStreaming || chat.loadingMsgs || chat.error
     || (chat.taskRun && chat.taskRun.status !== 'completed')
-    ? null : latestFollowupSuggestions(chat.messages, defaultFollowupSuggestions(t)), [chat.isStreaming, chat.loadingMsgs, chat.messages, chat.error, chat.taskRun, t]);
+    ? null : latestFollowupSuggestions(chat.messages, defaultFollowupSuggestions(t)), [controlPanel, chat.isStreaming, chat.loadingMsgs, chat.messages, chat.error, chat.taskRun, t]);
 
   /* ── Suggestion prefill ─────────────────────────────────────────── */
 
@@ -1779,24 +1789,16 @@ export function ChatPage() {
     location.state as { pendingChatAction?: string } | null
   )?.pendingChatAction;
   const consumedWorkspaceAction = useRef<string | null>(null);
-  const panelDestination = useRef<string | null>(null);
   useEffect(() => {
-    if (panelDestination.current && location.key !== consumedWorkspaceAction.current) {
-      const open = panelDestination.current === location.pathname && !pendingChatAction;
-      panelDestination.current = null;
-      if (open) openControlPanel();
-    }
-    if (!pendingChatAction || !['new','browser','terminal','computerUse'].includes(pendingChatAction) || chat.loadingConfig ||
-        (pendingChatAction === 'computerUse' && chat.loadingMsgs) || consumedWorkspaceAction.current === location.key) return;
+    if (!pendingChatAction || !['new','browser','terminal','computerUse'].includes(pendingChatAction) ||
+        chat.loadingConfig || consumedWorkspaceAction.current === location.key) return;
     consumedWorkspaceAction.current = location.key;
-    // A blank chat's owner includes the navigation key. Bind to the final
-    // route after consuming the action so the replacement cannot close it.
-    if (pendingChatAction === 'computerUse') panelDestination.current = location.pathname;
+    if (pendingChatAction==='computerUse') window.dispatchEvent(new Event('nexa:open-computer-use'));
     navigate(location.pathname, { replace: true, state: null });
     if (pendingChatAction === 'new') handleNewConversation();
     else if (chat.agentConfig && pendingChatAction === 'browser') handleToggleBrowser();
     else if (chat.agentConfig && pendingChatAction === 'terminal') handleToggleTerminal();
-  }, [pendingChatAction, chat.loadingConfig, chat.loadingMsgs, chat.agentConfig, location.key, location.pathname, navigate, handleNewConversation, handleToggleBrowser, handleToggleTerminal, openControlPanel]);
+  }, [pendingChatAction, chat.loadingConfig, chat.agentConfig, location.key, location.pathname, navigate, handleNewConversation, handleToggleBrowser, handleToggleTerminal]);
 
   useEffect(() => {
     if (pendingChatAction !== 'compact') return;
@@ -1914,7 +1916,7 @@ export function ChatPage() {
             >
               {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
             </button>
-            <ComputerUseMenu mode={appConfig?.computerUseMode} inCall={duplexActive}
+            <ComputerUseMenu inCall={duplexActive}
               onBrowser={chat.agentConfig && !chat.loadingConfig ? () => handleBrowserOpenChange(true) : undefined}/>
           </div>
         )}
@@ -1985,7 +1987,7 @@ export function ChatPage() {
                           </div>}
                         </details>
                       </div>
-                      <ComputerUseMenu mode={appConfig?.computerUseMode} conversationId={chat.activeId} inCall={duplexActive}
+                      <ComputerUseMenu conversationId={chat.activeId} inCall={duplexActive}
                         onBrowser={chat.agentConfig && !chat.loadingConfig ? () => handleBrowserOpenChange(true) : undefined}/>
                       <button
                         type="button"
@@ -2064,6 +2066,7 @@ export function ChatPage() {
             >
               <LiveChatMessages
               livePreviewId={chat.livePreviewId}
+              goalSnapshot={goalSnapshot}
               conversationId={chat.activeId}
               messages={chat.messages}
               turns={chat.turns}
@@ -2237,17 +2240,6 @@ export function ChatPage() {
                 })}
                 onFinish={conversationId => { void chat.reloadMessages({ conversationId }); }}
                 disabled={chat.loadingConfig || chat.loadingMsgs || !chat.agentConfig || !!acpAgent && planModeEnabled} onActiveChange={setDuplexActive}>
-              {controlPanel && !isArchivedConversation && <ComputerUseController key={controlPanel.owner}
-                {...controlPanel} chat={chat} fast={appConfig?.computerUseMode === 'fast'} plan={planModeEnabled && !acpAgent}
-                route={modelPickerRoute} promoted={!!chat.activeId && promotedVoiceDraft.current === chat.activeId}
-                planUnavailable={!!acpAgent && planModeEnabled} composerDictating={composerDictating}
-                onDictationChange={setPanelDictating}
-                onBrowser={() => handleBrowserOpenChange(true)}
-                needsReview={!!activeInteraction || chat.taskRun?.status === 'waiting_approval' || chat.toolCalls.some(call => call.status === 'approvalPending')}
-                submit={async (text, instructions, shot, launch) => await voiceSendRef.current?.(text, instructions, shot, launch && {
-                  signal:launch.signal, onConversationAllocated:id => { panelAllocation.current = {id, projectId:initialProjectId}; },
-                }) ?? false}
-                onCollapse={collapseControlPanel} onClose={closeControlPanel}/>}
               <ChatInput
               workspaceHost={fleetHost} workspacePane={workspacePane && workspacePane.owner === chat.activeId ? workspacePane.view : null}
               onWorkspacePane={openWorkspacePane} onOpenFleet={chat.activeId ? () => handleFleetOpenChange(true) : undefined}
@@ -2272,6 +2264,7 @@ export function ChatPage() {
               draftModel={selectedAgentConfig?.model}
               inputHistory={chatInputHistory}
               sessionControls={sessionControls}
+              modelConnections={agentConfigs}
               prefillText={prefillText}
               prefillKey={prefillKey}
               followupSuggestions={followupSuggestions}
@@ -2282,6 +2275,7 @@ export function ChatPage() {
               planModeEnabled={planModeEnabled}
               onPlanModeChange={setPlanModeEnabled}
               activeGoalContext={activeGoalContext}
+              onGoalControl={controlGoal}
               contextIndicator={selectedAgentConfig ? (
                 <ContextPolicyPopover
                   key={`${selectedAgentConfig.id}:${selectedAgentConfig.model}`}

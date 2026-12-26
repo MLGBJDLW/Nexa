@@ -1,4 +1,4 @@
-import type { ConversationMessage, ArtifactPayload } from "../types/conversation";
+import type { ConversationMessage } from "../types/conversation";
 import type { ToolCallEvent } from "./streaming/protocol";
 
 export type GoalLifecycleStatus =
@@ -9,10 +9,49 @@ export type GoalLifecycleStatus =
   | "cleared";
 
 export interface ActiveGoalContext {
+  id?: string;
+  continuations?: number;
+  continuationLimit?: number | null;
   objective: string;
   status: Extract<GoalLifecycleStatus, "active" | "blocked" | "paused">;
   sourceMessageId: string;
   createdAt: string;
+}
+
+export interface GoalSnapshot {
+  id: string;
+  conversationId: string;
+  objective: string;
+  status: Exclude<GoalLifecycleStatus, "cleared">;
+  createdAt: string;
+  sourceMessageId: string | null;
+  continuations: number;
+  continuationLimit: number | null;
+  note: string | null;
+}
+
+export type GoalControl = "status" | "pause" | "clear";
+
+export const goalStatusKeys = {
+  active: "chat.goalStatusActive",
+  blocked: "chat.goalStatusBlocked",
+  paused: "chat.goalStatusPaused",
+  complete: "chat.goalStatusComplete",
+} as const;
+
+export function goalSummary(goal: GoalSnapshot | null, t: (key: import("../i18n/types").TranslationKey) => string) {
+  if (!goal) return t("chat.slashCommand.goal.description");
+  const count = goal.continuationLimit ? `${goal.continuations}/${goal.continuationLimit}` : goal.continuations;
+  return [
+    `${t(goalStatusKeys[goal.status])} · ${t("chat.goalContinuations")} ${count}`,
+    goal.objective,
+    goal.note,
+  ].filter(Boolean).join("\n");
+}
+
+export function activeGoalFromSnapshot(goal: GoalSnapshot | null): ActiveGoalContext | null {
+  if (!goal || goal.status === "complete") return null;
+  return { ...goal, status: goal.status, sourceMessageId: goal.sourceMessageId ?? "" };
 }
 
 const GOAL_ARTIFACT_KINDS = new Set(["goal", "agentGoal"]);
@@ -78,6 +117,10 @@ export function getActiveGoalContext(
   ) => {
     const artifacts = findGoalArtifact(value);
     if (!artifacts) return;
+    if (artifacts.status === "resume") {
+      if (current) current = { ...current, status: "active" };
+      return;
+    }
     const status = artifactStatus(artifacts);
     if (status === "complete" || status === "cleared") {
       current = null;
@@ -85,7 +128,7 @@ export function getActiveGoalContext(
     }
     const objective = artifactObjective(artifacts, fallbackObjective);
     if (!objective) return;
-    current = { objective, status, sourceMessageId, createdAt };
+    current = { objective, status, sourceMessageId: typeof artifacts.sourceMessageId === "string" ? artifacts.sourceMessageId : sourceMessageId, createdAt };
   };
 
   for (const message of messages) {
@@ -95,45 +138,4 @@ export function getActiveGoalContext(
     applyArtifact(call.artifacts, "", call.callId, "");
   }
   return current;
-}
-
-export function buildGoalContinuationLlmContext(goal: ActiveGoalContext, userMessage: string): string {
-  return [
-    "Active conversation goal:",
-    goal.objective,
-    "",
-    "Continue treating the user's message as part of this active goal. Keep work oriented toward the goal until it is explicitly replaced, cleared, or completed.",
-    "",
-    "User message:",
-    userMessage,
-  ].join("\n");
-}
-
-export function mergeGoalContextArtifact(
-  artifact: ArtifactPayload | null | undefined,
-  goal: ActiveGoalContext,
-  llmContextContent: string,
-): ArtifactPayload {
-  const goalPayload = {
-    objective: goal.objective,
-    status: goal.status,
-    sourceMessageId: goal.sourceMessageId,
-  };
-
-  if (artifact && !Array.isArray(artifact) && typeof artifact === "object") {
-    return {
-      ...artifact,
-      activeGoal: goalPayload,
-      llmContextContent,
-      llmContextVersion: 1,
-    };
-  }
-
-  return {
-    kind: "goalContinuation",
-    version: 1,
-    activeGoal: goalPayload,
-    llmContextContent,
-    llmContextVersion: 1,
-  };
 }

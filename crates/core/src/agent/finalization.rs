@@ -173,6 +173,7 @@ impl AgentExecutor {
         context_breakdown: Option<context::ContextUsageBreakdown>,
         last_finish_reason: Option<String>,
         delegated_recovery: Option<model_recovery::DelegatedRecoveryGuard<'_>>,
+        goal_completion: Option<(&crate::conversation::ConversationGoal, String)>,
     ) -> Result<Message, CoreError> {
         let TurnFinalizationContext {
             db,
@@ -353,6 +354,24 @@ impl AgentExecutor {
                 )?;
             } else {
                 db.add_message(&conv_msg)?;
+            }
+            // The proposal is provisional until the answer and verification
+            // are durable. A pause, clear or replacement wins the race.
+            if let Some((goal, evidence)) = goal_completion {
+                if verification_passed
+                    && !self.cancel_token.is_cancelled()
+                    && db.record_goal_state(
+                        goal,
+                        crate::conversation::ConversationGoalStatus::Complete,
+                        Some(&evidence),
+                    )?
+                {
+                    append_persisted_trace_status(
+                        persisted_trace_items,
+                        "Goal complete.",
+                        "success",
+                    );
+                }
             }
             if let Some(tid) = turn_id {
                 let mut trace_payload = build_turn_trace_with_verification(

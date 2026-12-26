@@ -13,8 +13,24 @@ use serde::Serialize;
 
 use crate::error::CoreError;
 
+mod names;
+pub use names::{app_request, AppIndex, LookupError};
+#[cfg(windows)]
+pub(super) mod shortcuts;
+
 const CATALOG_TTL: Duration = Duration::from_secs(300);
 const MAX_CATALOG_ENTRIES: usize = 256;
+
+/// Bound to the one-use token on the host. The provider cannot pass
+/// command-line flags or a window handle to the installed-app launcher.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tools) enum BrowserIntent {
+    #[default]
+    PreferCurrent,
+    ExistingOnly,
+    Original,
+    NewWindow,
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct InstalledApplication {
@@ -22,11 +38,56 @@ pub(super) struct InstalledApplication {
     pub executable: PathBuf,
     pub executable_name: String,
     pub registration: String,
+    pub browser_intent: BrowserIntent,
     size: u64,
     modified: SystemTime,
 }
 
 impl InstalledApplication {
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub(in crate::tools) fn path_hash(&self) -> String {
+        let path = self.executable.to_string_lossy();
+        let path = path
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&path)
+            .to_ascii_lowercase();
+        blake3::hash(path.as_bytes()).to_hex().to_string()
+    }
+
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub(in crate::tools) fn system_package(&self) -> Option<&'static str> {
+        if self.registration != "Windows system application" {
+            return None;
+        }
+        match self.executable_name.to_ascii_lowercase().as_str() {
+            "notepad.exe" => Some(shortcuts::NOTEPAD),
+            "calc.exe" => Some(shortcuts::CALCULATOR),
+            "mspaint.exe" => Some(shortcuts::PAINT),
+            _ => None,
+        }
+    }
+
+    pub fn browser_class(&self) -> Option<&'static str> {
+        match self.executable_name.to_ascii_lowercase().as_str() {
+            "chrome.exe" | "msedge.exe" | "brave.exe" | "vivaldi.exe" => Some("Chrome_WidgetWin_1"),
+            "firefox.exe" => Some("MozillaWindowClass"),
+            _ => None,
+        }
+    }
+
+    pub fn launch_args(&self) -> Vec<String> {
+        if self.browser_class().is_some() && self.browser_intent == BrowserIntent::NewWindow {
+            let flag = if self.executable_name.eq_ignore_ascii_case("firefox.exe") {
+                "-new-window"
+            } else {
+                "--new-window"
+            };
+            vec![flag.into(), "about:blank".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
     #[cfg(any(windows, test))]
     fn from_registered_path(path: &str, registration: &str) -> Option<Self> {
         let path = path.trim();
@@ -76,11 +137,25 @@ impl InstalledApplication {
             executable,
             executable_name,
             registration: registration.to_string(),
+            browser_intent: BrowserIntent::default(),
             size: metadata.len(),
             modified: metadata.modified().ok()?,
         })
     }
 
+    pub fn stable_id(&self) -> String {
+        let path = self.executable.to_string_lossy().to_lowercase();
+        let identity = format!(
+            "{path}|{}|{}|{:?}",
+            self.size,
+            self.modified
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            self.browser_intent
+        );
+        blake3::hash(identity.as_bytes()).to_hex().to_string()
+    }
     pub fn verify(&self) -> Result<(), CoreError> {
         let metadata = self.executable.metadata().map_err(|_| stale_catalog())?;
         if !metadata.is_file()
@@ -156,6 +231,28 @@ fn remember_applications(
     Ok(discovered)
 }
 
+/// Authorization follows the verified installation, not the short-lived
+/// one-use handle. An expired/unrecognized token never grants execution.
+pub(crate) fn approved_identity(id: &str) -> Option<String> {
+    let entries = catalog().lock().ok()?;
+    entries
+        .iter()
+        .find(|e| e.id == id && e.created_at.elapsed() <= CATALOG_TTL)
+        .map(|e| e.application.stable_id())
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(super) fn token_for(
+    scope: Option<&str>,
+    app: InstalledApplication,
+) -> Result<String, CoreError> {
+    app.verify()?;
+    remember_applications(scope, vec![app])?
+        .pop()
+        .map(|e| e.app_id)
+        .ok_or_else(stale_catalog)
+}
+
 pub(super) fn resolve_application(
     conversation_id: Option<&str>,
     app_id: &str,
@@ -211,6 +308,7 @@ pub(super) fn discover_applications(
         query.is_empty()
             || application.name.to_lowercase().contains(&query)
             || application.executable_name.to_lowercase().contains(&query)
+            || names::matches(application, &query)
     });
     applications.sort_by_key(|application| {
         (
@@ -218,11 +316,8 @@ pub(super) fn discover_applications(
             application.executable.clone(),
         )
     });
-    applications.dedup_by(|left, right| {
-        left.executable
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&right.executable.to_string_lossy())
-    });
+    let mut seen = std::collections::HashSet::new();
+    applications.retain(|app| seen.insert(app.executable.to_string_lossy().to_lowercase()));
     applications.truncate(max_results);
     remember_applications(conversation_id, applications)
 }
@@ -268,6 +363,7 @@ fn platform_applications() -> Result<Vec<InstalledApplication>, CoreError> {
         for relative in [
             r"System32\notepad.exe",
             r"System32\calc.exe",
+            r"System32\mspaint.exe",
             "explorer.exe",
         ] {
             if let Some(application) = InstalledApplication::from_registered_path(
@@ -276,6 +372,26 @@ fn platform_applications() -> Result<Vec<InstalledApplication>, CoreError> {
             ) {
                 applications.push(application);
             }
+        }
+    }
+    shortcuts::append(&mut applications);
+    // Preserve the OS registration when App Paths contains the same launcher.
+    applications.sort_by_key(|app| app.registration != "Windows system application");
+    for (launcher, package) in [
+        ("notepad.exe", r"\windowsapps\microsoft.windowsnotepad_"),
+        ("calc.exe", r"\windowsapps\microsoft.windowscalculator_"),
+        ("mspaint.exe", r"\windowsapps\microsoft.paint_"),
+    ] {
+        if applications.iter().any(|a| {
+            a.registration == "Windows system application"
+                && a.executable_name.eq_ignore_ascii_case(launcher)
+        }) {
+            applications.retain(|a| {
+                !a.executable
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains(package)
+            });
         }
     }
     Ok(applications)

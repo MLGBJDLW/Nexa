@@ -43,6 +43,7 @@ export interface ResolvedSlashCommand {
   localAction?: Exclude<SlashCommandAction, "prompt" | "planMode">;
   executionMode?: SlashCommandExecutionMode;
   artifact: Record<string, unknown>;
+  goalAction?: "status" | "pause" | "clear" | "usage";
 }
 
 const COMMAND_NAME_PATTERN = "[a-zA-Z0-9_.:@-]+";
@@ -73,7 +74,7 @@ const COMMON_COMMANDS: Array<Omit<SlashCommandOption, "id" | "kind" | "sourceLab
   {
     name: "goal",
     title: "Goal",
-    description: "Set a persistent active goal with success criteria, constraints, and checkpoints.",
+    description: "Set a goal or use /goal, /goal pause, /goal resume [N], or /goal clear.",
     action: "prompt",
     promptTemplate:
       "Start executing this durable conversation goal immediately. Establish success criteria and a short working plan, then keep taking concrete actions until the goal is actually achieved and verified. Do not stop after restating the goal, planning, or reporting partial progress. Ask only for information that genuinely blocks safe progress; otherwise continue autonomously. Use update_goal to mark the goal complete only after verification, or blocked only when external input is required.\n\nGoal:\n{{input}}",
@@ -457,7 +458,7 @@ export function resolveSlashCommandMessage(
   const commandStart = match.index + leadingWhitespace.length;
   // Mentioning a path in ordinary prose must not consume a send as a UI action.
   // An explicitly selected suggestion still resolves through resolveSlashCommandSelection.
-  if (option.action === "composer" && message.slice(0, commandStart).trim()) return null;
+  if ((option.action === "composer" || option.name === "goal") && message.slice(0, commandStart).trim()) return null;
   const commandEnd = commandStart + commandName.length + 1;
   const remainder = `${message.slice(0, commandStart)}${message.slice(commandEnd)}`.trim();
 
@@ -494,14 +495,32 @@ export function resolveSlashCommandSelection(
   const skillIds = option.skillId ? [option.skillId] : [];
   const expandedMessage = expandPromptTemplate(option.promptTemplate, remainder);
   if (option.kind === "command" && option.name === "goal") {
-    const objective = remainder || option.title;
-    const clearsGoal = /^(clear|cancel|stop)$/i.test(remainder.trim());
+    const raw = remainder.toLowerCase();
+    const resume = /^resume(?:\s+(\d+))?$/i.exec(remainder);
+    const limited = /^--turns\s+(\d+)\s+([\s\S]+)$/i.exec(remainder);
+    const limit = resume?.[1] ?? limited?.[1];
+    const invalid = (limit !== undefined && !(Number(limit) > 0 && Number(limit) <= 0xffffffff))
+      || (/^resume\s/i.test(remainder) && !resume)
+      || (/^--turns(?:\s|$)/i.test(remainder) && !limited) || raw === "edit";
+    const goalAction = invalid ? "usage" : !raw || raw === "status" ? "status"
+      : raw === "pause" ? "pause" : /^(clear|cancel|stop)$/.test(raw) ? "clear" : undefined;
+    const objective = limited?.[2].trim() ?? remainder.replace(/^edit\s+/i, "");
+    const status = goalAction === "clear" ? "cleared" : goalAction === "pause" ? "paused"
+      : goalAction ? "status" : resume ? "resume" : "active";
     return {
       command: option,
-      message: clearsGoal ? "Clear the active conversation goal." : expandedMessage,
-      displayMessage: objective,
+      goalAction,
+      message: goalAction === "clear" ? "Clear the active conversation goal."
+        : goalAction ? `/goal ${goalAction}`
+        : resume ? "Resume the current goal. Review the latest state and continue from verified progress without repeating prior actions."
+        : expandPromptTemplate(option.promptTemplate, objective),
+      displayMessage: resume ? `/goal ${remainder}` : objective,
       skillIds,
-      artifact: goalCommandArtifact(option, objective, clearsGoal ? "cleared" : "active"),
+      artifact: {
+        ...slashCommandArtifact(option), kind: "goal", version: 2, status,
+        ...(status === "active" && { objective }),
+        ...(limit && !invalid && { continuationLimit: Number(limit) }),
+      },
     };
   }
 
@@ -524,19 +543,5 @@ export function slashCommandArtifact(option: SlashCommandOption): Record<string,
     skillId: option.skillId ?? null,
     workflowTemplateId: option.workflowTemplateId ?? null,
     executionMode: option.action === "planMode" ? "plan" : null,
-  };
-}
-
-function goalCommandArtifact(
-  option: SlashCommandOption,
-  objective: string,
-  status: "active" | "cleared",
-): Record<string, unknown> {
-  return {
-    ...slashCommandArtifact(option),
-    kind: "goal",
-    version: 1,
-    objective,
-    status,
   };
 }

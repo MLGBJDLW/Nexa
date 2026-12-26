@@ -16,7 +16,7 @@ import type {
   VerificationArtifact,
   VerificationCheckArtifact,
 } from '../../lib/taskArtifacts';
-import type { ActiveGoalContext } from '../../lib/goalContext';
+import { goalStatusKeys, type ActiveGoalContext } from '../../lib/goalContext';
 import { compactTaskLabel } from '../../lib/taskArtifacts';
 import type { useGitWorkspace } from '../../lib/gitWorkspace';
 import { GitWorkspaceDetails } from './GitWorkspaceDetails';
@@ -290,7 +290,7 @@ export function PlanProgressPanel({
   const subtaskCounts = getSubtaskCounts(subtasks);
   const activeWorker = subtasks.find(task => task.runtimeState === 'live' && ['running', 'queued', 'cancelling'].includes(task.status));
   const panelLabel = activeWorker ? t('chat.subtasksLabel') : goal
-    ? t('chat.goalStatusTitle')
+    ? `${t(goal.status === 'active' ? 'chat.goalStatusTitle' : goalStatusKeys[goal.status])}${goal.continuationLimit ? ` · ${goal.continuations ?? 0}/${goal.continuationLimit}` : ''}`
     : plan
       ? t('chat.taskBoardDetails')
       : subtasks.length ? t('chat.subtasksLabel') : schedules.length ? t('chat.scheduledTasks') : 'Git';
@@ -307,9 +307,9 @@ export function PlanProgressPanel({
     currentIcon = <AlertTriangle className="h-3 w-3 text-warning" />;
   } else if (goal?.status === 'active') {
     currentIcon = <Loader2 className="h-3 w-3 animate-spin text-accent motion-reduce:animate-none" />;
-  } else if (current?.status === 'completed') {
+  } else if (!goal && current?.status === 'completed') {
     currentIcon = <CheckCircle2 className="h-3 w-3 text-success" />;
-  } else if (current?.status === 'in_progress') {
+  } else if (!goal && current?.status === 'in_progress') {
     currentIcon = <Loader2 className="h-3 w-3 animate-spin text-accent" />;
   }
 

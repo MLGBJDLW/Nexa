@@ -15,6 +15,223 @@ if (!takeoverSource) throw new Error('Could not extract the native Browser Works
 // Match visible native WebViews: headless Chromium otherwise hides scrollbar chrome.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
+test('Fast visual witness exports only the pre-capture checks and keeps the observed ref live',async({page})=>{
+  await page.setContent('<button id="go">Preview</button><p>Offscreen text never returned by the witness.</p>');
+  await page.addScriptTag({content:runtimeSource});
+  const result=await page.evaluate(()=>{
+    const runtime=(window as any).__NEXA_BROWSER_RUNTIME__;
+    const first=runtime.observe();
+    const witness=runtime.observe({},true,true);
+    const ref=first.elements[0].ref;
+    const point={x:20,y:14};
+    const before=runtime.resolveObservedPointer({...first,action:'click',point});
+    const confirm=runtime.observe();
+    document.querySelector('button')!.setAttribute('aria-label','Updated label');
+    const altered=runtime.observe({},true,true);
+    return {
+      keys:Object.keys(witness).sort(),same:before===ref&&confirm.elements[0].ref===ref,
+      interaction:witness.interactionFingerprint===confirm.interactionFingerprint,
+      coordinates:witness.coordinateFingerprint===confirm.coordinateFingerprint,
+      epoch:witness.userEpoch===confirm.userEpoch,
+      changed:altered.interactionFingerprint!==witness.interactionFingerprint,
+    };
+  });
+  expect(result).toEqual({keys:['coordinateFingerprint','interactionFingerprint','opaqueAreas','privateInputVisible','readyState','textMatch','url','userEpoch'],
+    same:true,interaction:true,coordinates:true,epoch:true,changed:true});
+});
+
+test('Fast tab detects private fields before and after capture and refuses their points', async ({page}) => {
+  await page.setContent('<main></main>');
+  await page.addScriptTag({ content: runtimeSource });
+  const result = await page.evaluate(() => {
+    const runtime = (window as any).__NEXA_BROWSER_RUNTIME__;
+    const root = document.querySelector('main')!.attachShadow({ mode: 'open' });
+    const input = document.createElement('input');
+    input.value = 'fixture-private-value';
+    root.append(input);
+    return ['current-password', 'section-b billing cc-number', 'one-time-code', 'password'].map(kind => {
+      input.type = kind === 'password' ? kind : 'text';
+      input.setAttribute('autocomplete', kind === 'password' ? 'off' : kind);
+      input.hidden = true;
+      const hidden = runtime.observe({}, true, true);
+      input.hidden = false;
+      const before = runtime.observe({}, true, true);
+      const after = runtime.observe();
+      const { x, y } = input.getBoundingClientRect();
+      let refused = false;
+      try { runtime.resolveObservedPointer({ ...after, action: 'click', point: { x: x + 4, y: y + 4 } }); }
+      catch (error) { refused = String(error).includes('private inputs'); }
+      return !hidden.privateInputVisible && before.privateInputVisible && after.viewport.privateInputVisible &&
+        refused && !JSON.stringify(after).includes(input.value);
+    });
+  });
+  expect(result).toEqual([true, true, true, true]);
+  await page.setContent('<iframe sandbox srcdoc="<input autocomplete=cc-number>"></iframe>');
+  await page.addScriptTag({content:runtimeSource});
+  const regions = await page.evaluate(() => {
+    const runtime = (window as any).__NEXA_BROWSER_RUNTIME__;
+    return [runtime.observe({}, true, true).opaqueAreas, runtime.observe().viewport.opaqueAreas];
+  });
+  expect(regions[0]).toHaveLength(1);
+  expect(regions[1]).toEqual(regions[0]);
+});
+
+for (const dpr of [1, 1.25, 1.5, 2]) {
+  test(`Fast tab preserves a nested hit at eight real viewport sizes with DPR ${dpr}`, async ({ browser }, info) => {
+    test.setTimeout(90_000);
+    const context = await browser.newContext({ deviceScaleFactor: dpr, offline: true });
+    const page = await context.newPage();
+    const measurements = [];
+    try {
+      await page.setContent(`<style>body{margin:0}button{position:absolute;left:71%;top:64%;width:121px;height:58px;
+        padding:0;border:0}span{display:block;height:100%;width:100%}</style>
+        <button><span tabindex="0">Nested hit</span></button>
+        <script>window.seen=[];document.addEventListener('click',e=>window.seen.push([e.target.tagName,e.isTrusted,e.clientX,e.clientY]));</script>`);
+      await page.addScriptTag({content:runtimeSource});
+      for (const width of [640, 960, 1280, 1920]) for (const ratio of [9, 10]) {
+        const height = width * ratio / 16;
+        await page.setViewportSize({width, height});
+        const png = await page.screenshot({type:'png',scale:'device'});
+        const size = [png.readUInt32BE(16),png.readUInt32BE(20)];
+        expect(size).toEqual([Math.round(width*dpr),Math.round(height*dpr)]);
+        const target = await page.evaluate(({width,height,size})=>{
+          const runtime = (window as any).__NEXA_BROWSER_RUNTIME__;
+          const observation = runtime.observe();
+          const button = document.querySelector('button')!.getBoundingClientRect();
+          // Pick an intentionally off-center point. Snapping to the ref's
+          // center would be a different click despite targeting the same DOM.
+          const cx=button.left+26,cy=button.top+17;
+          const contentHeight=Math.round(size[1]*Math.min(1,1280/size[0],1242/size[1]));
+          const gx=Math.round(cx/width*1000);
+          const gy=Math.round((38+cy/height*(contentHeight-1))/(contentHeight+37)*1000);
+          const point={x:gx/1000*width,y:(gy/1000*(contentHeight+37)-38)/(contentHeight-1)*height};
+          const input={...observation,action:'click',observedPoint:true,point,button:'left',modifiers:[]};
+          const ref=runtime.resolveObservedPointer(input);
+          const expected=observation.elements.find((e:any)=>e.ref===ref);
+          const prepared=runtime.prepareNativePointer({...input,targetRef:ref,expected});
+          return {cx,cy,point,tag:expected.tag,bounds:prepared.bounds,refs:observation.elements.length};
+        },{width,height,size});
+        expect(target.refs).toBe(2);
+        expect(target.tag).toBe('button');
+        expect(target.bounds).toEqual({...target.point,width:0,height:0});
+        await page.mouse.click(target.bounds.x,target.bounds.y);
+        const clicks=await page.evaluate(()=>(window as any).seen.splice(0));
+        expect(clicks).toHaveLength(1);
+        expect(clicks[0].slice(0,2)).toEqual(['SPAN',true]);
+        const error=Math.hypot(clicks[0][2]-target.cx,clicks[0][3]-target.cy);
+        expect(error).toBeLessThan(2.6);
+        measurements.push({width,height,dpr,size,error});
+      }
+      await info.attach('capture-to-viewport.json',{body:JSON.stringify(measurements),contentType:'application/json'});
+      console.log('Fast tab CSS residual',dpr,Math.max(...measurements.map(m=>m.error)));
+    } finally {await context.close();}
+  });
+}
+
+test('Fast tab refuses overlays, stale controls and takeover before a synthetic fallback', async ({page}) => {
+  await page.setContent(`<style>body{margin:0}button,aside{position:absolute;inset:0 auto auto 0;width:220px;height:90px}
+    aside{z-index:2;background:white}span{display:block;width:100%;height:100%}</style>
+    <button><span tabindex="0">Nested</span></button>
+    <script>window.seen=[];document.addEventListener('click',e=>window.seen.push([e.target.tagName,e.isTrusted,e.clientX,e.clientY]));</script>`);
+  await page.addScriptTag({content:runtimeSource});
+  const result=await page.evaluate(()=>{
+    const runtime=(window as any).__NEXA_BROWSER_RUNTIME__;
+    const input=()=>({...runtime.observe(),point:{x:33,y:37},observedPoint:true,action:'click',button:'left',modifiers:[]});
+    const bind=()=>{
+      const args=input();
+      const targetRef=runtime.resolveObservedPointer(args);
+      return {...args,targetRef,expected:args.elements.find((e:any)=>e.ref===targetRef)};
+    };
+    const rejected=(fn:()=>void)=>{try{fn();return false;}catch{return true;}};
+    const old=bind();
+    const shield=document.createElement('aside');
+    document.body.append(shield);
+    const lateOverlay=rejected(()=>runtime.act(old));
+    const visibleOverlay=rejected(()=>bind());
+    shield.remove();
+    const button=document.querySelector('button')!;
+    button.disabled=true;
+    const disabled=rejected(()=>bind());
+    button.disabled=false;
+    const before=bind();
+    button.setAttribute('aria-label','Different operation');
+    const aria=rejected(()=>runtime.act(before));
+    const taken=bind();
+    runtime.invalidateForUserTakeover();
+    const user=rejected(()=>runtime.act(taken));
+    const fresh=bind();
+    runtime.act(fresh);
+    return {lateOverlay,visibleOverlay,disabled,aria,user,seen:(window as any).seen};
+  });
+  expect(result).toEqual({lateOverlay:true,visibleOverlay:true,disabled:true,aria:true,user:true,seen:[['BUTTON',false,33,37]]});
+});
+
+test('Fast tab follows the observed control through open shadow roots and scaled same-origin frames',async ({page})=>{
+  await page.setContent(`<div id="host"></div><iframe style="position:absolute;left:40px;top:170px;border:4px solid;transform:scale(1.25);transform-origin:0 0"></iframe>`);
+  await page.evaluate(()=>{
+    const host=document.getElementById('host')!;
+    host.attachShadow({mode:'open'}).innerHTML='<button style="width:160px;height:64px">Shadow</button>';
+    document.querySelector('iframe')!.contentDocument!.body.innerHTML='<button style="width:160px;height:64px">Frame</button>';
+  });
+  await page.addScriptTag({content:runtimeSource});
+  const names=await page.evaluate(()=>{
+    const runtime=(window as any).__NEXA_BROWSER_RUNTIME__;
+    const obs=runtime.observe();
+    return [{x:42,y:28},{x:85,y:210}].map(point=>{
+      const input={...obs,point,observedPoint:true,action:'click'};
+      const targetRef=runtime.resolveObservedPointer(input);
+      const expected=obs.elements.find((e:any)=>e.ref===targetRef);
+      runtime.prepareNativePointer({...input,targetRef,expected});
+      return expected.name;
+    });
+  });
+  expect(names).toEqual(['Shadow','Frame']);
+});
+
+test('Video cards accept exactly one direct coordinate click per observation in both modes', async ({page}, info) => {
+  // No network or media autoplay. The card IDs are known to the test but the
+  // runtime receives only a screenshot point and a fresh observation.
+  await page.setContent('<style>body{margin:0}button{width:280px;height:160px;margin:10px}canvas{display:block;width:100%;height:120px}</style>'
+    + ['First','Second','Third'].map(name => '<button><canvas></canvas>'+name+'</button>').join(''));
+  await page.addScriptTag({content:runtimeSource});
+  await page.evaluate(() => {
+    const hits: string[] = [];
+    (window as any).__hits = hits;
+    document.querySelectorAll('button').forEach(button => button.addEventListener('click', () => {
+      hits.push(button.textContent!);
+    }));
+  });
+  const timings: Record<string,number[]> = {standard:[],fast:[]};
+  const expected: string[] = [];
+  for (const mode of ['standard','fast']) {
+    for (let index=0; index<10; index++) {
+      const x = index % 2 ? 750 : 150;
+      const start = performance.now();
+      const id = mode + index;
+      const action = await page.evaluate(({x,id,mode}) => {
+        const runtime = (window as any).__NEXA_BROWSER_RUNTIME__ as BrowserBridge;
+        const point = {x,y:65};
+        const observation = runtime.observe();
+        const input = {...observation,action:'click',point,coordinateOnly:true,targetRef:'',button:'left',
+          modifiers:[],presentationId:id,showCursor:true,fastFeedback:mode==='fast'};
+        const expected = runtime.resolvePointerTarget(input, point);
+        const resolved = {...input,expected,targetRef:expected.ref};
+        runtime.previewAction(resolved);
+        return resolved;
+      },{x,id,mode});
+      await page.waitForFunction(id => (window as any).__NEXA_BROWSER_RUNTIME__.presentationStatus(id).status === 'arrived',id);
+      const target = await page.evaluate(input => (window as any).__NEXA_BROWSER_RUNTIME__.prepareNativePointer(input).bounds,action);
+      await page.mouse.click(target.x,target.y);
+      timings[mode].push(Math.round(performance.now()-start));
+      expected.push(index % 2 ? 'Third' : 'First');
+      expect(await page.evaluate(() => (window as any).__hits)).toEqual(expected);
+      await page.evaluate(id => (window as any).__NEXA_BROWSER_RUNTIME__.finishPresentation(id), id);
+    }
+  }
+  await info.attach('observation-through-click-ms',{body: JSON.stringify(timings),contentType:'application/json'});
+  console.log('Local observation through click, milliseconds',JSON.stringify(timings));
+});
+
 test('Browser pages retain draggable vertical and horizontal scrollbars', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 700, height: 500 });
   await page.setContent(`<!doctype html><style>
@@ -183,6 +400,42 @@ test('Already satisfied form actions report no input and dispatch no events', as
   expect(results.events).toBe(2);
 });
 
+test('Only the agent cursor is shown until takeover, cancellation, capture or timeout', async ({page}) => {
+  await page.setContent('<button style="margin:50px;cursor:crosshair">Calendar</button>');
+  await page.addScriptTag({content:runtimeSource});
+  const target = page.locator('button');
+  const installed = await page.evaluate(() => document.adoptedStyleSheets.length);
+  const before = await observe(page);
+  const preview = (id:string) => page.evaluate(input => {
+    const bridge = (window as any).__NEXA_BROWSER_RUNTIME__ as BrowserBridge;
+    bridge.previewAction(input);
+  }, {...actionInput(before,'click',before.elements[0].ref),showCursor:true,fastFeedback:true,presentationId:id});
+  await preview('first');
+  await expect(target).toHaveCSS('cursor','none');
+  await preview('second');
+  await page.evaluate(() => (window as any).__NEXA_BROWSER_RUNTIME__.cancelPresentation('first'));
+  await expect(target).toHaveCSS('cursor','none');
+  await page.evaluate(() => (window as any).__NEXA_BROWSER_RUNTIME__.cancelPresentation('second'));
+  await expect(target).toHaveCSS('cursor','crosshair');
+  await preview('current');
+  await page.evaluate(() => (window as any).__NEXA_BROWSER_RUNTIME__.finishPresentation('current'));
+  await page.mouse.move(352,153);
+  await expect(target).toHaveCSS('cursor','crosshair');
+  await expect(page.locator('[data-nexa-agent-cursor]')).toHaveCount(0);
+  await preview('capture');
+  await page.evaluate(() => {
+    const bridge = (window as any).__NEXA_BROWSER_RUNTIME__;
+    bridge.beginCapture('s');
+    bridge.endCapture('s');
+  });
+  await expect(target).toHaveCSS('cursor','crosshair');
+  await preview('orphan');
+  await expect(target).toHaveCSS('cursor','none');
+  await expect(target).toHaveCSS('cursor','crosshair',{timeout:3500});
+  await expect(page.locator('[data-nexa-agent-cursor]')).toHaveCount(0);
+  expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(installed);
+});
+
 test('Preview introduces no second pointer and ignores stale cancellation', async ({ page }) => {
   await page.setContent('<button style="margin:100px">Target</button>');
   await page.addScriptTag({ content: runtimeSource });
@@ -255,7 +508,7 @@ test('WebView click coordinates and painted hotspot agree inside a zoomed modal 
   expect(geometry.scroll).toBeGreaterThan(0);
   expect(geometry.hit).toBe('target');
   expect(geometry.focused).toBe('target');
-  expect(geometry.physicalCursor).not.toBe('none');
+  expect(geometry.physicalCursor).toBe('none');
   const paintedPixels = await page.screenshot({ clip });
   expect(paintedPixels.equals(baseline)).toBe(false);
   await testInfo.attach('pixels-next-to-arrow-tip.png', { body: paintedPixels, contentType: 'image/png' });
@@ -267,6 +520,7 @@ test('WebView click coordinates and painted hotspot agree inside a zoomed modal 
     return { x: center.x, y: center.y };
   }, input);
   await page.mouse.click(geometry.x, geometry.y);
+  await expect(page.locator('#target')).not.toHaveCSS('cursor','none');
   const hits = await page.evaluate(() => (window as unknown as { hits: Array<{id:string;x:number;y:number;trusted:boolean;detail:number}> }).hits);
   expect(hits.map(event => [event.id, event.trusted, event.detail])).toEqual([['target', false, 1], ['target', true, 1]]);
   for (const point of [geometry.painted, pulse, ...hits]) {
@@ -306,10 +560,36 @@ test('WebView shows the agent travelling to the next target before committing in
   expect((await cursor.boundingBox())!.x - start.x).toBeGreaterThan(500);
   const fast = await page.evaluate(input => {
     const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
-    return bridge.previewAction(input);
+    const started = bridge.previewAction(input);
+    const cursor = document.querySelector('[data-nexa-agent-cursor]')!;
+    const animation = cursor.getAnimations()[0];
+    animation.pause();
+    animation.currentTime = started.durationMs / 2;
+    const { x, y } = cursor.getBoundingClientRect();
+    const status = bridge.presentationStatus('fast').status;
+    animation.play();
+    return { ...started, x, y, status };
   }, { ...first, presentationId: 'fast', fastFeedback: true });
-  expect(fast.durationMs).toBeGreaterThan(0);
-  expect(fast.durationMs).toBeLessThan(progress.durationMs);
+  expect(fast.durationMs).toBeGreaterThanOrEqual(60);
+  expect(fast.durationMs).toBeLessThanOrEqual(145);
+  expect(fast.status).toBe('pending');
+  expect(fast.x).toBeGreaterThan(start.x + 20);
+  expect(fast.x).toBeLessThan(start.x + 500);
+  expect(fast.y).toBeGreaterThan(start.y + 3);
+  await expect.poll(() => page.evaluate(() => (window as any).__NEXA_BROWSER_RUNTIME__.presentationStatus('fast')))
+    .toEqual({id:'fast',status:'arrived'});
+  expect((await cursor.boundingBox())!.x).toBeCloseTo(start.x, 0);
+  expect((await cursor.boundingBox())!.y).toBeCloseTo(start.y, 0);
+  const system = await page.evaluate(input => (window as any).__NEXA_BROWSER_RUNTIME__.previewAction(input),
+    {...second, presentationId:'physical', showCursor:false, systemPointer:true, fastFeedback:true});
+  expect(system.durationMs).toBe(0);
+  await expect(cursor).toHaveCount(0);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const reduced = await page.evaluate(input => (window as any).__NEXA_BROWSER_RUNTIME__.previewAction(input),
+    {...first, presentationId:'quiet', fastFeedback:true});
+  expect(reduced.durationMs).toBe(0);
+  await expect(cursor).toBeVisible();
+  await page.emulateMedia({reducedMotion:'no-preference'});
   await page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.invalidateForUserTakeover());
   await expect(cursor).toHaveCount(0);
   const fresh = await observe(page);

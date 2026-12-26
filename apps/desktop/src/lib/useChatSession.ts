@@ -13,8 +13,10 @@ import type {
   AgentPowerMode,
   CustomOrchestrationOptions,
   MoaPresetId,
+  MoaRoleModels,
   OrchestrationProfile,
 } from './api';
+import { readMoaRoles } from './agentChatRequest';
 import { useSessionAgentStream, useRunningConversationIds } from './useAgentStream';
 import { streamStore } from './streamStore';
 import { replaceRunUsage, sameUsageCounters } from './liveUsageAggregate';
@@ -328,6 +330,7 @@ interface ChatSendOptionsBase {
   powerMode?: AgentPowerMode;
   collaborationMode?: AgentCollaborationMode;
   moaPreset?: MoaPresetId;
+  moaRoles?: MoaRoleModels;
   orchestrationProfile?: OrchestrationProfile;
   customOrchestration?: CustomOrchestrationOptions | null;
   visionTurnOverride?: import('../types/conversation').VisionTurnOverride | null;
@@ -834,8 +837,11 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       // same durable flag atomically, so later turns and concurrent manual
       // renames cannot change the initial title.
       const conv = conversationsRef.current.find((c) => c.id === completedConversationId);
+      const launch = lastUserMessageRef.current;
+      const artifacts = launch?.conversationId === completedConversationId ? launch.options?.userArtifacts : null;
+      const control = artifacts && !Array.isArray(artifacts) && artifacts.computerUseFast === true;
       if (
-        conv
+        conv && !control
         && conv.initialAutoTitlePending !== false
         && !conv.title.trim()
         && !autoTitleInFlightRef.current.has(completedConversationId)
@@ -1223,6 +1229,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
           powerMode: options?.powerMode,
           collaborationMode: options?.collaborationMode,
           moaPreset: options?.moaPreset,
+          moaRoles: options?.moaRoles,
           orchestrationProfile: options?.orchestrationProfile,
           customOrchestration: options?.customOrchestration,
           visionTurnOverride: options?.visionTurnOverride,
@@ -1410,7 +1417,9 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       refreshVision ? { ...attachment, visionAnalysis: null } : attachment
     ));
     const personaId = fallbackRetry?.personaId ?? activePersonaId;
+    const storedRoles = readMoaRoles((targetMessage.artifacts as Record<string, unknown> | null)?.moaRoles);
     const savedOptions: ChatSendOptions = fallbackRetry?.options ?? {
+      ...(storedRoles && {collaborationMode:'mixtureOfAgents' as const, moaPreset:'custom' as const, moaRoles:storedRoles}),
       userArtifacts: targetMessage.artifacts ?? null,
       visionTurnOverride: persistedVisionOverride(targetMessage.artifacts, attachments),
     };
@@ -1462,6 +1471,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         powerMode: retryOptions.powerMode,
         collaborationMode: retryOptions.collaborationMode,
         moaPreset: retryOptions.moaPreset,
+        moaRoles: retryOptions.moaRoles,
         orchestrationProfile: retryOptions.orchestrationProfile,
         customOrchestration: retryOptions.customOrchestration,
         visionTurnOverride: retryOptions.visionTurnOverride,

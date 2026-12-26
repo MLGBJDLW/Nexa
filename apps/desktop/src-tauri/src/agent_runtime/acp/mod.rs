@@ -162,6 +162,14 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
     request.cancellation = request.cancellation.child_token();
     let definitions = if request.config.max_iterations == 0 {
         vec![]
+    } else if cfg!(windows) && request.config.request_kind.is_fast_computer_use() {
+        // ACP advertises tools before its host session exists.
+        request
+            .dependencies
+            .tools
+            .clone()
+            .for_fast_computer_use(&request.config)
+            .definitions()
     } else {
         request.dependencies.tools.definitions()
     };

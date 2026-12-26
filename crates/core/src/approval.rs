@@ -178,6 +178,95 @@ impl ApprovalRequest {
         }
     }
 
+    pub fn is_desktop_session_grant(&self) -> bool {
+        self.tool_name == "nexa_desktop"
+            && self.choices.is_empty()
+            && matches!(
+                self.target_kind.as_str(),
+                "desktop_session_control" | "desktop_session_view"
+            )
+    }
+
+    /// Only the desktop adapter can supply the receiver of a published
+    /// frame. Never accept a model-provided window ID as a session grant.
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub(crate) fn bind_desktop_scope(
+        &mut self,
+        args: &serde_json::Value,
+        conversation: &str,
+        session: uuid::Uuid,
+        receiver: Option<(u64, u32, u64)>,
+        sensitive: bool,
+    ) {
+        let action = args["action"].as_str().unwrap_or_default();
+        let read = matches!(action, "observe" | "look");
+        if sensitive {
+            self.target_kind = "desktop_submission".into();
+            self.permission_key = ToolPermissionKey::from_request(self).permission_key();
+            self.append_scope_reason(" This may submit a draft or cause an external change. Verify the recipient, contents and effect before allowing this one action.");
+            return;
+        }
+        let ordinary = !sensitive
+            && args["submit"] != true
+            && args["intent"] != "submit"
+            && args.get("text").is_none()
+            && args.get("modifiers").is_none()
+            && match action {
+                "scroll" | "move" => true,
+                "click" => {
+                    args.get("button").is_none_or(|v| v == "left")
+                        && args.get("click_count").is_none_or(|v| v == 1)
+                }
+                "press" => matches!(
+                    args["key_sequence"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "tab"
+                        | "shift+tab"
+                        | "home"
+                        | "end"
+                        | "ctrl+t"
+                        | "ctrl+l"
+                        | "ctrl+tab"
+                        | "ctrl+shift+tab"
+                        | "ctrl+f"
+                        | "ctrl+pageup"
+                        | "ctrl+pagedown"
+                        | "alt+left"
+                        | "alt+right"
+                        | "escape"
+                        | "esc"
+                        | "pageup"
+                        | "pagedown"
+                        | "left"
+                        | "up"
+                        | "down"
+                        | "right"
+                        | "f6"
+                ),
+                _ => false,
+            };
+        let (kind, target, explanation) = if read {
+            (
+                "desktop_session_view",
+                None,
+                " Session approval shares subsequent desktop views in this conversation.",
+            )
+        } else if ordinary && receiver.is_some() {
+            ("desktop_session_control", receiver, " Session approval covers ordinary clicks, pointer movement, scrolling and navigation on this window, including updated views. Typing and submitting are separate.")
+        } else {
+            return;
+        };
+        let scope = computer_constraint_hmac(&serde_json::json!([conversation, session, target]));
+        let key = ToolPermissionKey::new(&self.tool_name, kind, scope);
+        self.permission_key = key.permission_key();
+        self.target_kind = key.target_kind;
+        self.target_value = key.target_value;
+        self.append_scope_reason(explanation);
+    }
+
     pub fn audit_safe_for_persistence(&self) -> Self {
         let mut projected = self.clone();
         if let Some(reason) = self.durable_reason.as_ref() {
@@ -254,6 +343,22 @@ impl ToolPermissionKey {
             return Self::for_mcp_identity(&invocation.tool_name, identity);
         }
         let args = &invocation.arguments;
+        if invocation.tool_name == "nexa_desktop" {
+            #[cfg(all(windows, feature = "desktop-control"))]
+            if args["action"] == "open_app" {
+                let target = crate::tools::nexa_desktop::authorization_target(
+                    args["app"].as_str().unwrap_or_default(),
+                );
+                return Self::new(&invocation.tool_name, "installed_desktop_launch", target);
+            }
+            // Without a host-bound session this is strictly a one-shot action.
+            // Only bind_desktop_scope may promote a read or simple gesture.
+            return Self::new(
+                &invocation.tool_name,
+                "desktop_view_action",
+                computer_constraint_hmac(args),
+            );
+        }
         if invocation.tool_name == "run_shell" {
             let shell_enabled = args.get("shell").is_some_and(|value| match value {
                 serde_json::Value::Null => false,
@@ -314,7 +419,8 @@ impl ToolPermissionKey {
             return Self::new(
                 &invocation.tool_name,
                 "installed_desktop_launch",
-                blake3::hash(app_id.as_bytes()).to_hex().to_string(),
+                crate::tools::desktop_app_catalog::approved_identity(app_id)
+                    .unwrap_or_else(|| blake3::hash(app_id.as_bytes()).to_hex().to_string()),
             );
         }
 

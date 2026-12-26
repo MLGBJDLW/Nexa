@@ -41,6 +41,7 @@ test.beforeEach(async ({ page }) => {
 
     const nowIso = new Date().toISOString();
     let seq = 0;
+    let goal: { id: string; conversationId: string; status: string; objective: string; sourceMessageId: string; continuations: number; continuationLimit?: number } | null = null;
     const nextId = (prefix: string) => `${prefix}-${Date.now()}-${seq++}`;
 
     const conversations: Record<string, Conversation> = {
@@ -416,6 +417,11 @@ test.beforeEach(async ({ page }) => {
         }
         case 'agent_stop_cmd':
           return null;
+        case 'conversation_goal_cmd':
+          if (args.action !== 'status' && args.goalId !== goal?.id) throw new Error('Goal owner changed');
+          if (args.action === 'pause' && goal) goal.status = 'paused';
+          if (args.action === 'clear') goal = null;
+          return { goal: goal?.conversationId === args.conversationId ? structuredClone(goal) : null };
         case 'agent_chat_cmd': {
           const conversationId = String(args.conversationId ?? '');
           const userText = String(args.message ?? '');
@@ -489,6 +495,17 @@ test.beforeEach(async ({ page }) => {
             artifacts: null,
           };
           messagesByConversation[conversationId] = [...currentMessages, userMessage, assistantMessage];
+          const command = args.userArtifacts as { kind?: string; status?: string; goalId?: string; continuationLimit?: number } | null;
+          if (command?.kind === 'goal') {
+            if (command.status === 'active') {
+              goal = { id: nextId('goal'), conversationId, objective: userText, sourceMessageId: userMessage.id, status: 'active', continuations: 0 };
+            } else if (command.status === 'resume' && goal && command.goalId === goal.id) {
+              goal.status = 'active';
+              goal.continuationLimit = command.continuationLimit;
+            } else {
+              throw new Error('Unexpected goal launch');
+            }
+          }
           recordUsageSample(conversationId, streamUsage);
           if (conversations[conversationId]) {
             conversations[conversationId].updatedAt = new Date().toISOString();
@@ -772,6 +789,18 @@ test('active goal owns the top-right task capsule and stays out of context detai
     return box ? Math.abs(box.x - initialBox.x) : Number.POSITIVE_INFINITY;
   }).toBeLessThan(1);
   await expect(panel).not.toHaveAttribute('data-dragging');
+
+  const sendGoalCommand = async (command: string) => {
+    await page.getByTestId('chat-input-textarea').fill(command);
+    await page.getByTestId('chat-send').click();
+  };
+  await sendGoalCommand('/goal pause');
+  await expect(collapsed).toContainText('Goal paused');
+  await sendGoalCommand('/goal resume 4');
+  await expect(collapsed).toContainText('0/4');
+  await expect(collapsed).toContainText('Finish the performance release');
+  await sendGoalCommand('/goal clear');
+  await expect(panel).toHaveCount(0);
 });
 
 test('manual compact keeps canonical messages and yields its temporary estimate to current usage', async ({ page }) => {

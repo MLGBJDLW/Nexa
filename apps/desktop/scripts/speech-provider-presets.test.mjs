@@ -127,6 +127,9 @@ test('TTS model changes replace incompatible system voices and preserve private 
   assert.equal(tts.ttsOutputFormatForModel(router, 'fish-audio/s3-pro:free', 'wav'), 'mp3');
   assert.deepEqual(tts.ttsSpeedRange(router, router.baseUrl, heygen), [1, 1]);
   const fish = { provider: 'openrouter', apiStyle: router.apiStyle, baseUrl: router.baseUrl, apiKey: 'test', model: 'fish-audio/s3-pro:free', voice: '' };
+  assert.equal(playback.speechPlaybackInputLimit({ ...fish, model: heygen }), 10_000);
+  assert.equal(playback.speechPlaybackInputLimit({ ...fish, model: inworld }), 4_000);
+  assert.equal(playback.speechPlaybackInputLimit({ ...fish, model: 'hexgrad/kokoro-82m' }), Infinity);
   assert.equal(isTextToSpeechConfigured(fish), true);
   assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl: 'https://OPENROUTER.AI:443/api/v1/' }), true);
   for (const baseUrl of ['https://user@openrouter.ai/api/v1', 'https://openrouter.ai/api/v1?', 'https://openrouter.ai/other']) {
@@ -216,6 +219,10 @@ test('every curated voice model binding resolves inside its own provider', () =>
   }
   const china = stt.STT_PROVIDER_PRESETS.find(preset => preset.id === 'siliconflow');
   const international = stt.STT_PROVIDER_PRESETS.find(preset => preset.id === 'siliconflow-international');
+  const retired = { provider: china.provider, apiStyle: china.apiStyle, model: 'XingChenAGI/XingChenGSR-V1.0' };
+  assert.equal(stt.retiredSttModel({ ...retired, baseUrl: china.baseUrl }), true);
+  assert.equal(stt.retiredSttModel({ ...retired, baseUrl: international.baseUrl }), false);
+  assert.equal(stt.retiredSttModel({ ...retired, baseUrl: 'https://relay.example/v1' }), false);
   const preview = china.models.find(model => model.id === 'XingChenAGI/Xing-Audio4.0-ASR-Preview');
   assert.equal(preview.descriptor.lifecycle, 'preview');
   assert.equal(preview.descriptor.access, 'public');

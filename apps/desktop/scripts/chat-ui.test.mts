@@ -126,6 +126,11 @@ test('followups require a complete final assistant block and never activate quot
   assert.deepEqual(parseFollowupSuggestions(json), items);
   const message = {id:'final',role:'assistant',content:'Done.\n\n```nexa-followups\n'+json+'\n```',toolCalls:[],artifacts:null} as any;
   assert.deepEqual(latestFollowupSuggestions([message]), {key:'final',items});
+  const panel = {id:'panel', role:'user', content:'click', artifacts:{kind:'fastComputerUse',computerUseFast:true}};
+  const correction = {id:'edit', role:'user', content:'second video', artifacts:{kind:'steering'}};
+  assert.equal(latestFollowupSuggestions([panel,correction,message],items), null);
+  assert.equal(latestFollowupSuggestions([panel,{...message,content:'Done.'}],items), null);
+  assert.deepEqual(latestFollowupSuggestions([panel,message,{...panel,id:'chat',artifacts:null},message], items), {key:'final',items});
   for (const marker of ['nexa-followup', 'nexa_followups json', 'json nexa-followups']) {
     const block = '\`\`\`' + marker + '\n' + JSON.stringify({suggestions:items}, null, 2);
     assert.equal(stripFollowupBlocks('Done.\n' + block), 'Done.\n');

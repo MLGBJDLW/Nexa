@@ -101,6 +101,7 @@ pub async fn build_desktop_agent_turn_config(
     request: DesktopAgentTurnConfigRequest<'_>,
 ) -> DesktopAgentTurnConfig {
     let DesktopAgentTurnConfigRequest {
+        request_kind,
         live_limits,
         source_scope_override,
         db,
@@ -118,12 +119,17 @@ pub async fn build_desktop_agent_turn_config(
         custom_orchestration,
     } = request;
 
-    let source_scope_ids = source_scope_override
-        .map(<[String]>::to_vec)
-        .unwrap_or_else(|| {
-            db.get_effective_conversation_source_scope(&conversation.id)
-                .unwrap_or_default()
-        });
+    let fast_control = request_kind.is_fast_computer_use();
+    let source_scope_ids = if fast_control {
+        Vec::new()
+    } else {
+        source_scope_override
+            .map(<[String]>::to_vec)
+            .unwrap_or_else(|| {
+                db.get_effective_conversation_source_scope(&conversation.id)
+                    .unwrap_or_default()
+            })
+    };
     let mut source_scope_section =
         nexa_core::conversation::build_source_scope_prompt_section(db, &source_scope_ids)
             .unwrap_or_default();
@@ -160,12 +166,16 @@ pub async fn build_desktop_agent_turn_config(
     } else {
         String::new()
     };
-    let project_memory_section = nexa_core::project_memory::build_project_memory_summary_for_query(
-        db,
-        conversation.project_id.as_deref(),
-        Some(message),
-    )
-    .unwrap_or_default();
+    let project_memory_section = if fast_control {
+        String::new()
+    } else {
+        nexa_core::project_memory::build_project_memory_summary_for_query(
+            db,
+            conversation.project_id.as_deref(),
+            Some(message),
+        )
+        .unwrap_or_default()
+    };
     let project_workspace = conversation.project_id.as_deref().and_then(|project_id| {
         db.get_project_workspace_snapshot(project_id, Some(message))
             .ok()
@@ -178,15 +188,22 @@ pub async fn build_desktop_agent_turn_config(
         .as_ref()
         .map(nexa_core::project_runtime::build_project_evidence_section)
         .unwrap_or_default();
-    let narrative_evidence_section = conversation
-        .project_id
-        .as_deref()
-        .and_then(|project_id| db.build_project_narrative_plan(project_id, message, 8).ok())
-        .map(|plan| nexa_core::event_claim_graph::build_narrative_evidence_section(&plan))
-        .unwrap_or_default();
-    let procedural_memories =
+    let narrative_evidence_section = if fast_control {
+        String::new()
+    } else {
+        conversation
+            .project_id
+            .as_deref()
+            .and_then(|project_id| db.build_project_narrative_plan(project_id, message, 8).ok())
+            .map(|plan| nexa_core::event_claim_graph::build_narrative_evidence_section(&plan))
+            .unwrap_or_default()
+    };
+    let procedural_memories = if fast_control {
+        Vec::new()
+    } else {
         nexa_core::evolution::procedural_memories_for_prompt(db, &conversation.id, Some(message))
-            .unwrap_or_default();
+            .unwrap_or_default()
+    };
     let agent_memory_section =
         nexa_core::evolution::render_procedural_memory_summary(&procedural_memories);
     let preference_section = if app_cfg.personal_memory_reads {
@@ -212,7 +229,7 @@ pub async fn build_desktop_agent_turn_config(
     } else {
         String::new()
     };
-    let scratchpad_section = if app_cfg.context_management_mode.uses_history() {
+    let scratchpad_section = if fast_control || app_cfg.context_management_mode.uses_history() {
         // History handoffs must not reinject the old reasoning through notes.
         // The same scratchpad is archived and remains readable on demand.
         String::new()
@@ -307,11 +324,15 @@ pub async fn build_desktop_agent_turn_config(
                 &db_config.model,
             )
         });
-    let goal_section = nexa_core::conversation::goal::build_conversation_goal_prompt_section(
-        db,
-        &conversation.id,
-        !execution_mode.is_plan(),
-    );
+    let goal_section = if request_kind == nexa_core::agent::AgentRequestKind::MainAgentStep {
+        nexa_core::conversation::goal::build_conversation_goal_prompt_section(
+            db,
+            &conversation.id,
+            !execution_mode.is_plan(),
+        )
+    } else {
+        String::new()
+    };
     // A durable goal can span turns, but it cannot silently erase a tool-round
     // cap the user explicitly saved for each turn.
     let configured_max_iterations = db_config
@@ -420,7 +441,16 @@ pub async fn build_desktop_agent_turn_config(
                 conversation.system_prompt.clone()
             }
         });
-    let base_system_prompt = build_system_prompt(Some(&conversation_system_prompt), &[]);
+    let base_system_prompt = if fast_control {
+        pinned_skill_ids.clear();
+        format!(
+            "{}\n\n{}",
+            nexa_core::agent::FAST_COMPUTER_USE_PROMPT,
+            conversation_system_prompt
+        )
+    } else {
+        build_system_prompt(Some(&conversation_system_prompt), &[])
+    };
     let context_budget = context_window_resolution
         .capacity_tokens
         .map(|window| window.saturating_mul(3) / 5);
@@ -589,6 +619,18 @@ pub async fn build_desktop_agent_turn_config(
         ),
     ];
     for item in context_items {
+        if fast_control
+            && !matches!(
+                item.id.as_str(),
+                "system-instructions"
+                    | "project-instructions"
+                    | "workspace-file-instructions"
+                    | "current-turn-time"
+                    | "execution-mode"
+            )
+        {
+            continue;
+        }
         context_assembler
             .add(item)
             .expect("desktop context contributors use stable unique ids");
@@ -638,7 +680,7 @@ pub async fn build_desktop_agent_turn_config(
             &db_config.model,
             app_cfg.web_search.provider_native_engine,
         ),
-        request_kind: AgentRequestKind::MainAgentStep,
+        request_kind,
         summarization_model: db_config.summarization_model.clone(),
         summarization_provider_type: db_config
             .summarization_provider

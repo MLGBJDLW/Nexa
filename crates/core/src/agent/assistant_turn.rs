@@ -154,7 +154,7 @@ impl AgentExecutor {
         );
     }
 
-    fn persist_replayable_assistant_draft(
+    pub(super) fn persist_replayable_assistant_draft(
         &self,
         ctx: AssistantTurnPersistenceContext<'_>,
         assistant_msg: &Message,

@@ -90,6 +90,7 @@ pub mod mixture_of_agents;
 pub mod model_catalog;
 pub mod model_choices;
 pub mod models;
+mod nexa_mode;
 pub mod observed_interaction;
 #[cfg(feature = "ocr")]
 pub mod ocr;

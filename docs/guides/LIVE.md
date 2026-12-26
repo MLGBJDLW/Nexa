@@ -128,9 +128,69 @@ screen after about ten seconds at the default intervals. Reconnecting drops
 in-flight samples from the previous connection. End a minimized screen call
 with its Stop button or press Escape twice while the chat has focus.
 
+### Nexa Mode voice control
+
+The [Nexa Mode bar](COMPUTER_USE.md#realtime-control) has its
+own microphone setting. Automatic mode inherits the saved compatible
+duplex selection. On Windows, OpenAI Realtime and Qwen Realtime connections
+with correlated transcripts carry microphone input only. The configured
+control agent owns observation and input. Speech onset revokes the previous
+handoff locally. Only one final transcript or typed correction can start
+the next turn. The audio-only, translation and delegation-only
+models are excluded. Nexa Mode has its own session owner. Chat text, external image
+uploads, other tools and a general conversation archive cannot enter it.
+
+OpenAI Realtime and Qwen Omni use explicit audio commits after detected
+phrases. Standard Gemini Live receives activity boundaries. Gemini Live Duplex
+keeps its native stream and automatic turn detection. The host keeps reading
+the microphone during inference and can revoke a pending call locally.
+A short pause after a single syllable allows extra time for the target.
+The model uses conversational context to distinguish a direct request from
+an aside. There is no required form of address. The optional local Mandarin recognizer can stop an action. It does not
+select a UI control. Playback levels never silence realtime microphone data.
+
+Windows desktop sessions expose a single visual input tool. A numbered
+active-monitor image preserves detail. `look` can request the full virtual
+desktop or a native 2× crop. Each coordinate is relative to the numbered
+image and excludes the frame label after conversion. The next image can
+carry a red pointer marker that never appears on the physical desktop.
+
+The remaining direct multimodal path samples the selected region directly, targeting 125 ms on
+an active desktop and backing off to about 500 ms on a static one.
+Speech and input wake it early. Changed frames normally publish every
+375 ms. A readback subscribes to the same stream. The next scheduled
+upload skips an already delivered numbered view.
+Media and network protocols can impose additional pacing.
+
+The bar and direct multimodal sessions share a 24-step budget per request.
+Browser sessions permit only the advertised pointer actions on the selected
+tab. The host checks a fresh numbered view between actions. On Windows,
+a click can include text. An explicit search can include one
+Enter. Each follow-up checks the same receiver and stops on takeover.
+All steps of one request share a turn ledger with separate call IDs.
+The provider can correct up to two malformed proposals before dispatch.
+Neither a correction nor a prior conversation extends the caller's authority.
+After an action, a short selection such as “第二个” can identify a visible
+result. A bare confirmation such as “好” still needs a preceding question.
+When enabled, open_app and open_url use approved system activation through
+the same computer_use tool. The model supplies the app name.
+
+An omitted continuation flag allows visual verification. Repeated ineffective
+actions, user takeover and unconfirmed delivery stop the sequence. A new
+utterance revokes pending actions. Qwen Omni commits a JPEG with its audio
+buffer for typed turns and action readbacks. A short silent buffer avoids
+resubmitting previous speech. [Qwen buffer protocol](https://help.aliyun.com/zh/model-studio/client-events)
+
+Shared browser tabs retain single-input semantics. Stop or collapse the
+controller to end sharing. The shared visual agent follows the normal
+control bar tool budget and captures images on demand.
+
 ### Type during a call
 
-Look for the input field below the conversation or in the Computer Use bar.
+Use the input field below the Live conversation. The standalone Nexa Mode bar
+routes typed corrections to the same visual agent on supported Windows
+connections. Other sessions use their own socket when that model accepts
+text. It keeps listening after an acknowledged correction.
 Press Enter to send or Shift+Enter for a new line. Typing works while muted.
 The correction goes to that same session. If delivery fails, your draft
 remains editable. Check the transcript after a lost acknowledgement on a

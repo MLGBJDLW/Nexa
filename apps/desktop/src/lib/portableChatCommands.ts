@@ -1,7 +1,7 @@
 import { buildSlashCommandOptions, resolveSlashCommandSelection } from './slashCommands';
 
-// These prompt-only commands can run on phone, paired and desktop chat without host UI actions.
-const names = new Set(['debug', 'refactor', 'test', 'docs', 'research', 'summarize', 'compare', 'tasks', 'review-prompt', 'skills']);
+// Goal controls require the host's chat-goal-v1 capability. Other entries are prompts.
+const names = new Set(['goal', 'debug', 'refactor', 'test', 'docs', 'research', 'summarize', 'compare', 'tasks', 'review-prompt', 'skills']);
 export const portableCommands = buildSlashCommandOptions([], []).filter(option => names.has(option.name));
 
 const intentPatterns: [string, RegExp][] = [

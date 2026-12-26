@@ -68,7 +68,7 @@ export function DesktopControlStatusPage() {
     }).catch(() => {});
     return () => { cancelled = true; void unlisten.then(dispose => dispose()).catch(() => {}); };
   }, []);
-  const active = activities[0];
+  const active = panel && panel.data.workspaceId!==undefined ? activities.find(a=>a.conversationId===panel.data.workspaceId) : activities[0];
   const error = failure && failure.runId === active?.runId ? failure.error : '';
   const stop = async () => {
     if (!active) return;
@@ -97,9 +97,9 @@ export function DesktopControlStatusPage() {
     <div className="min-w-0 flex-1" role="status">
       <div className="flex items-center gap-2 text-xs font-semibold">Nexa{path}</div>
       <p className="truncate text-sm">{phase}</p>
-      {error && <p className="truncate text-xs text-red-500" role="alert">{error}</p>}
+      {error && <p className="truncate text-xs text-danger" role="alert">{error}</p>}
     </div>
-    <button aria-label={t('chat.computerUseStop')} title={t('chat.computerUseStop')} className="flex min-h-9 shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onClick={() => void stop()} disabled={stopping === active.runId}><Square size={12} />{t('chat.stop')}</button>
+    <button aria-label={t('chat.computerUseStop')} title={t('chat.computerUseStop')} className="flex min-h-9 shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:border-accent hover:bg-[var(--overlay-item-hover)] focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onClick={() => void stop()} disabled={stopping === active.runId}><Square size={12} fill="currentColor"/>{t('chat.stop')}</button>
     <span className="nexa-control-thread" aria-hidden="true" />
   </div>;
 }

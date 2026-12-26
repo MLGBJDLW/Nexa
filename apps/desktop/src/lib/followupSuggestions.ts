@@ -54,11 +54,25 @@ export function stripFollowupBlocks(content: string): string {
 }
 
 type FollowupMessage = Pick<ConversationMessage, 'id' | 'content'> & { role: string; toolCalls?: readonly unknown[]; artifacts?: ConversationMessage['artifacts'] };
+export function latestTurnIsFastControl(messages: FollowupMessage[]) {
+  // A steering message belongs to the same launch. Keep this decision on
+  // reload and after the bar closes, including the local fallback chips.
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const { role, artifacts } = messages[index];
+    if (role !== 'user') continue;
+    if (!artifacts || Array.isArray(artifacts)) break;
+    if (artifacts.computerUseFast === true) return true;
+    if (!['steering', 'questionResponse', 'checkpointContinuation'].includes(String(artifacts.kind))) break;
+  }
+  return false;
+}
+
 export function latestFollowupSuggestions(messages: FollowupMessage[], fallback: FollowupSuggestion[] = []): { key: string; items: FollowupSuggestion[] } | null {
   const message = [...messages].reverse().find(item => item.role === 'user' || item.role === 'assistant');
   if (!message || message.role !== 'assistant' || message.toolCalls?.length) return null;
   if (message.artifacts && !Array.isArray(message.artifacts) && message.artifacts.phase === 'commentary') return null;
   if (!message.content.trim()) return null;
+  if (latestTurnIsFastControl(messages)) return null;
   // Parse Markdown structure so examples inside longer fences cannot become actions.
   const children = fromMarkdown(message.content).children;
   const last = children[children.length - 1];

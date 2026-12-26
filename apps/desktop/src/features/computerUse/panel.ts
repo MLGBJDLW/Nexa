@@ -1,63 +1,61 @@
-import type { ImageAttachment, VisionTurnOverride } from '../../types/conversation';
-import type { VoiceAvailability, VoiceStatus } from '../live/ChatDuplexControl';
 import type { Gesture } from './GestureTrail';
 
-export interface PanelScreenshot {
-  id: string;
-  agentId: string;
-  image: ImageAttachment;
-  vision: VisionTurnOverride | null;
+import type { LiveProtocol } from '../live/liveTransport';
+
+export interface FastVoiceChoice {
+  connectionId: string;
+  protocol: LiveProtocol;
+  model: string;
 }
+
+export interface FastModelChoice {
+  connectionId: string;
+  provider: string;
+  providerEndpointId: string | null;
+  model: string;
+}
+
 export interface PanelLaunch {
+  voiceTicket?: string;
+  fastModel?: FastModelChoice;
+  observeForeground?: boolean;
+  useModelReasoning?: boolean;
   signal: AbortSignal;
-  onConversationAllocated?: (id: string) => void;
 }
-export type PanelSubmit = (text: string, instructions?: string, shot?: PanelScreenshot, launch?: PanelLaunch) => Promise<boolean>;
+export type PanelSubmit = (text: string, instructions?: string, launch?: PanelLaunch) => Promise<boolean>;
 
 export type ComputerPanelCommand =
-  | { kind: 'submit'; id: string; text: string; voiceId?: string; screenshotId?: string; recordingId?: string }
-  | { kind: 'detach'; screenshotId: string }
-  | { kind: 'stop'; launchId?: string; runId?: string; voiceId?: string; dictationId?: string }
+  | {kind:'liveText'; id:string; captureId:string; text:string}
+  | { kind: 'submit'; id: string; text: string; recordingId?: string }
+  | { kind: 'stop'; launchId?: string; runId?: string; dictationId?: string }
   | { kind: 'startDictation'; id:string; continuous?:boolean; after?:string }
   | { kind: 'finishDictation' | 'cancelDictation'; id: string }
-  | { kind: 'setMute'; voiceId: string; muted: boolean }
-  | { kind: 'endVoice'; voiceId: string }
-  | { kind: 'settings'; section?: 'voice' | 'dictation' }
-  | { kind: 'startVoice' | 'chat' | 'source' | 'clear' | 'collapse' | 'expand' | 'drag' | 'close' };
+  | { kind: 'clear' | 'collapse' | 'expand' | 'drag' | 'close' };
 
 export type ComputerPanelAction =
   | (ComputerPanelCommand & {epoch: string})
   | {kind: 'inline' | 'nativeClose' | 'rendererLost'};
 
+export type SpeechStatus = 'understanding' | 'noAction' | 'targetChanged' | 'screenDelayed' | 'invalidAction' | 'noTranscript';
+
 export interface ComputerPanelData {
   epoch: string;
+  workspaceId?:string|null;
   runId?: string;
-  fast: boolean;
   plan: boolean;
-  model: string;
   busy: boolean;
   canSend: boolean;
   approval: boolean;
+  review?:import('../../types/conversation').ApprovalRequest;
   path?: Gesture[];
-  voiceAvailability: VoiceAvailability;
-  voiceId?: string;
-  screenshotId?: string;
-  voiceBusy: boolean;
-  voiceStatus?: VoiceStatus;
-  heard?: string;
-  runTokens?: number;
-  muted: boolean;
-  sharing: boolean;
-  frames: number;
-  reply: string;
-  replyReady?: boolean;
   notice: string;
   response?: {id: string; accepted: boolean; listenAgain?: boolean};
   micBlocked: boolean;
+  realtime?: {model: string; textInput?: boolean; app?: string; speech?: SpeechStatus; unconfirmed?: boolean};
   continuous?: boolean;
   handsFree?: boolean;
-  dictation?: { id: string; recording: boolean; processing: boolean; partial: string };
-  transcript?: { id: string; text: string; auto: boolean };
+  dictation?: { id: string; recording: boolean; processing: boolean; levels: number[] };
+  transcript?: { id: string; text: string; auto: boolean; listenAgain?: boolean };
   pet?: boolean;
 }
 
@@ -72,6 +70,11 @@ export const TOGGLE_EVENT = 'nexa:toggle-computer-use';
 export const PANEL_PREFERENCES = 'nexa.computerUse.preferences';
 
 export interface ComputerPreferences {
+  voiceMode?: 'auto' | 'dictate';
+  realtime?: FastVoiceChoice;
+  fastModel?: FastModelChoice;
+  observeForeground?: boolean;
+  useModelReasoning?: boolean;
   autoSend: boolean;
   continuous?: boolean;
   instructions: string;
@@ -81,10 +84,18 @@ export interface ComputerPreferences {
 export function readComputerPreferences(): ComputerPreferences {
   try {
     const value = JSON.parse(localStorage.getItem(PANEL_PREFERENCES) || '{}');
-    return { autoSend: value.autoSend === true, instructions: typeof value.instructions === 'string' ? value.instructions : '',
-      continuous: value.autoSend === true && value.continuous === true,
+    const model = value.fastModel;
+    const fastModel = model && typeof model.connectionId === 'string' && typeof model.provider === 'string'
+      && typeof model.model === 'string' ? {connectionId:model.connectionId,provider:model.provider,
+        providerEndpointId:typeof model.providerEndpointId === 'string' ? model.providerEndpointId : null,model:model.model} : undefined;
+    const voice = value.realtime;
+    const realtime = typeof voice?.connectionId === 'string' && typeof voice.model === 'string' &&
+      ['geminiLive','openAiRealtime','qwenRealtime'].includes(voice.protocol)
+      ? {connectionId:voice.connectionId, protocol:voice.protocol, model:voice.model} : undefined;
+    return { realtime, voiceMode:value.voiceMode==='dictate'?'dictate':'auto', fastModel, observeForeground:value.observeForeground !== false, useModelReasoning: value.useModelReasoning === true, autoSend: value.autoSend !== false, instructions: typeof value.instructions === 'string' ? value.instructions : '',
+      continuous: value.autoSend !== false && (value.continuous === true || value.autoSend===undefined),
       pet: typeof value.pet === 'boolean' ? value.pet : undefined };
   } catch {
-    return { autoSend: false, instructions: '' };
+    return { autoSend:true, continuous:true, observeForeground:true, instructions: '' };
   }
 }

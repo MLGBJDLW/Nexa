@@ -21,11 +21,19 @@ const UPDATE_DEF_JSON: &str = include_str!("../../prompts/tools/update_goal.json
 pub struct GetGoalTool;
 pub struct UpdateGoalTool;
 
+// The main loop owns a completion proposal until its final evidence audit.
+// Scope follows the dispatch future and cannot leak across chats or workers.
+tokio::task_local! {
+    pub(crate) static GOAL_OWNER: Option<(String, u64)>;
+}
+
 #[derive(Debug, Deserialize)]
 struct UpdateGoalArgs {
     status: ConversationGoalStatus,
     #[serde(default)]
     objective: Option<String>,
+    #[serde(default)]
+    evidence: Option<String>,
 }
 
 fn missing_conversation_id() -> CoreError {
@@ -71,7 +79,7 @@ impl Tool for GetGoalTool {
             }),
         };
         let content = match goal {
-            Some(goal) => format!("Goal {}: {}", goal.status.as_str(), goal.objective),
+            Some(_) => serde_json::to_string(&artifacts)?,
             None => "This conversation has no goal.".to_string(),
         };
 
@@ -123,23 +131,61 @@ impl Tool for UpdateGoalTool {
         let args: UpdateGoalArgs = serde_json::from_str(arguments).map_err(|error| {
             CoreError::InvalidInput(format!("Invalid update_goal arguments: {error}"))
         })?;
-        let objective = args.objective.as_deref().map(str::trim);
-        if matches!(objective, Some("")) {
+        let goal = db.get_conversation_goal(conversation_id)?.ok_or_else(|| {
+            CoreError::InvalidInput("There is no goal for this conversation.".into())
+        })?;
+        let owner = GOAL_OWNER.try_with(Clone::clone).ok().flatten();
+        if goal.status != ConversationGoalStatus::Active
+            || owner
+                .as_ref()
+                .is_none_or(|(id, generation)| *id != goal.id || *generation != goal.generation)
+            || args.status == ConversationGoalStatus::Paused
+        {
             return Err(CoreError::InvalidInput(
-                "update_goal objective cannot be empty when supplied".into(),
+                "Use update_goal on its own for the current active goal. Only the user may resume or pause a goal.".into(),
             ));
         }
-        let goal = db.update_conversation_goal(conversation_id, args.status, objective)?;
-        let artifact = serde_json::json!({
-            "kind": "goal",
-            "id": goal.id,
-            "conversationId": goal.conversation_id,
-            "objective": goal.objective,
-            "status": goal.status.as_str(),
-            "createdAt": goal.created_at,
-            "updatedAt": goal.updated_at,
-            "completedAt": goal.completed_at,
-        });
+        if args
+            .objective
+            .as_deref()
+            .is_some_and(|text| text.trim() != goal.objective)
+        {
+            return Err(CoreError::InvalidInput(
+                "The objective belongs to the user. Preserve it and report progress in evidence."
+                    .into(),
+            ));
+        }
+        let evidence = args
+            .evidence
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        if args.status != ConversationGoalStatus::Active && evidence.is_none() {
+            return Err(CoreError::InvalidInput(
+                "Include evidence summarizing the verified results or explaining the specific blocker.".into(),
+            ));
+        }
+        if args.status == ConversationGoalStatus::Complete {
+            return Ok(ToolResult {
+                call_id: call_id.to_string(),
+                content: "Completion submitted for the final evidence checks. Give the user the verified result now, with required citations and any limitations.".into(),
+                is_error: false,
+                artifacts: Some(serde_json::json!({
+                    "kind": "goalReview", "id": goal.id, "evidence": evidence,
+                })),
+            });
+        }
+        if !db.record_goal_state(&goal, args.status, evidence)? {
+            return Err(CoreError::Conflict(
+                "Goal changed before the update.".into(),
+            ));
+        }
+        let goal = db
+            .get_conversation_goal(conversation_id)?
+            .filter(|updated| updated.id == goal.id)
+            .ok_or_else(|| CoreError::Conflict("Goal changed after the update.".into()))?;
+        let mut artifact = serde_json::to_value(&goal)?;
+        artifact["kind"] = serde_json::json!("goal");
 
         Ok(ToolResult {
             call_id: call_id.to_string(),
@@ -168,28 +214,41 @@ mod tests {
                 persona_id: None,
             })
             .unwrap();
-        db.set_conversation_goal(&conversation.id, "Finish the work")
+        let goal = db
+            .set_conversation_goal(&conversation.id, "Finish the work")
             .unwrap();
 
-        let result = UpdateGoalTool
-            .execute(
-                crate::tools::ToolExecutionContext::new(
-                    "call-1",
-                    r#"{"status":"complete"}"#,
-                    &db,
-                    &[],
-                )
-                .with_conversation_id(Some(&conversation.id)),
+        let request = || {
+            crate::tools::ToolExecutionContext::new(
+                "call-1",
+                r#"{"status":"complete","evidence":"All requested checks passed."}"#,
+                &db,
+                &[],
+            )
+            .with_conversation_id(Some(&conversation.id))
+        };
+        assert!(UpdateGoalTool.execute(request()).await.is_err());
+        assert!(GOAL_OWNER
+            .scope(
+                Some((goal.id.clone(), goal.generation + 1)),
+                UpdateGoalTool.execute(request())
+            )
+            .await
+            .is_err());
+        let result = GOAL_OWNER
+            .scope(
+                Some((goal.id.clone(), goal.generation)),
+                UpdateGoalTool.execute(request()),
             )
             .await
             .unwrap();
-        assert_eq!(result.artifacts.unwrap()["status"], "complete");
+        assert_eq!(result.artifacts.unwrap()["kind"], "goalReview");
         assert_eq!(
             db.get_conversation_goal(&conversation.id)
                 .unwrap()
                 .unwrap()
                 .status,
-            ConversationGoalStatus::Complete
+            ConversationGoalStatus::Active
         );
     }
 }

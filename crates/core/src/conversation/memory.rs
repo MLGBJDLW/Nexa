@@ -37,6 +37,16 @@ pub(crate) fn heuristic_token_count(text: &str) -> u32 {
     ascii_tokens + cjk_tokens + other_tokens
 }
 
+/// Build the two shared chat counters off the first-send path. The tokenizer
+/// library owns the process-wide singletons. No request or user data is used.
+pub fn warm_chat_tokenizers() {
+    for encoding in [Tokenizer::Cl100kBase, Tokenizer::O200kBase] {
+        if let Ok(counter) = bpe_for_tokenizer(encoding) {
+            let _ = counter.count_with_special_tokens("Nexa");
+        }
+    }
+}
+
 fn tokenizer_count(model_hint: Option<&str>, text: &str) -> Option<u32> {
     if text.is_empty() {
         return Some(0);

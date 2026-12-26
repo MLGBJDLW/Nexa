@@ -12,7 +12,7 @@ use crate::tools::MAX_TOOL_CALL_ARGUMENT_BYTES;
 #[derive(Debug, Clone)]
 pub(super) struct VerifiedToolCallBatch {
     calls: Vec<ToolCallRequest>,
-    /// Kept only when a short control expands after the provider batch seals.
+    /// Preserve the original response when the host binds a control or units.
     sampled: Option<Vec<ToolCallRequest>>,
 }
 
@@ -82,6 +82,20 @@ impl VerifiedToolCallBatch {
     pub(super) fn bind_control(&mut self, choice: super::observed_controls::BoundChoice) {
         self.sampled = Some(self.calls.clone());
         choice.apply(&mut self.calls);
+    }
+
+    /// Resolve the declared grid before scheduling, approval and execution.
+    /// The provider envelope always retains the unmodified sampled arguments.
+    pub(super) fn bind_screen_grid(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.calls.len() {
+            if let Some(bound) = super::deepseek_grounding::bind(&self.calls[index]) {
+                self.sampled.get_or_insert_with(|| self.calls.clone());
+                self.calls[index].arguments = bound;
+                changed = true;
+            }
+        }
+        changed
     }
 }
 

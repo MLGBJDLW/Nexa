@@ -24,6 +24,7 @@
 | [MCP resources and prompt templates](MCP_CONTENT.md) | Browse connector content, validate template arguments, and add reviewed text to drafts |
 | [MCP OAuth sign-in](MCP_OAUTH.md) | Sign in, renew or disconnect remote connector accounts with system credential storage |
 | [Chat worktrees](CHAT_WORKTREES.md) | Keep parallel chat checkouts, archive work safely, and restore local snapshots |
+| [Conversation goals](../reference/TOOLS.md#conversation-goals) | Start a persistent goal, inspect progress, pause or resume with a new continuation allowance |
 | [Code review and GitHub PRs](CODE_REVIEW.md) | Record version-bound findings, hand selected fixes to the Agent, and inspect PR checks and threads |
 | [Experimental Code Mode](CODE_MODE.md) | Analyze earlier tool results with local scripts on desktop and Android |
 

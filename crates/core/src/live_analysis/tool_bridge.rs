@@ -78,6 +78,47 @@ impl Database {
 
 #[async_trait]
 pub trait LiveToolBridge: Send + Sync {
+    /// Only an isolated desktop control host opts into the Fast wire policy.
+    fn fast_control(&self) -> bool {
+        false
+    }
+
+    /// Ephemeral display only. The empty string retires a previous reply.
+    fn fast_answer(&self, _text: &str) {}
+    /// Synchronous input edge. Do not block or re-enter the capture manager.
+    fn voice_input(&self, _event: super::voice_input::Event) {}
+    /// Optional transcription model for this very same realtime account.
+    /// It never changes the connection or the configured visual executor.
+    fn input_recognizer(&self) -> Option<&str> {
+        None
+    }
+    /// Wait until a capture that started after the input boundary has
+    /// actually reached the host's authorized frame stream.
+    async fn wait_for_control_frame(&self, _since: std::time::Instant) -> bool {
+        true
+    }
+    fn panel_dialogue(&self) -> &[(String, String)] {
+        &[]
+    }
+    fn remember_panel_answer(&self, _id: &str, _words: &str, _answer: &str) {}
+    /// End the ledger when the whole request finishes or is interrupted.
+    async fn finish_control_turn(&self) {}
+    fn allows_desktop_open(&self) -> bool {
+        false
+    }
+    fn browser_surface(&self) -> bool {
+        false
+    }
+    /// Ephemeral progress only. No transcripts or model text go to the bar.
+    fn fast_status(&self, _state: super::fast_control::SpeechStatus) {}
+    async fn next_control_view(&self) -> Option<super::control_session::View> {
+        None
+    }
+    /// Ephemeral host geometry/timing for an already published frame only.
+    fn control_view_metadata(&self, _frame: u64) -> Option<Value> {
+        None
+    }
+
     fn definitions(&self) -> Vec<ToolDefinition>;
     /// A native session-delegation event carries user speech, not a function call.
     /// Hosts without a durable task launcher use the bound chat client.

@@ -28,8 +28,9 @@ use super::policy::{
     normalize_run_shell_with_preference, validate_args, validate_scoped_args, validate_stdin,
 };
 use super::shell_adapter::{
-    clamp_timeout, format_confirmation, format_output, format_shell_confirmation,
-    parse_shell_selector, spawn_background_process, ProcessTreeGuard, RunShellOutput,
+    clamp_timeout, finish_stdin, format_confirmation, format_output, format_shell_confirmation,
+    join_pipe_task, parse_shell_selector, spawn_process, write_stdin, OutputBuffer,
+    ProcessTreeGuard, RunShellOutput, StdinTask, PIPE_FLUSH_GRACE,
 };
 
 pub struct RunShellTool;
@@ -174,9 +175,8 @@ impl ManagedLoopbackPermitIssuer {
 }
 
 const AUTO_SERVICE_SETTLE_MS: u64 = 1_500;
-const MAX_SERVICE_LOG_BYTES: usize = 32 * 1024;
+
 const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(500);
-const SERVICE_LOG_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_WAIT_TIMEOUT_SECS: u64 = 10;
 const MAX_WAIT_TIMEOUT_SECS: u64 = 60;
 const MANAGED_LOOPBACK_LEASE_TTL: Duration = Duration::from_secs(3);
@@ -188,7 +188,12 @@ pub(super) fn managed_wait_budget_secs(requested: Option<u64>) -> u64 {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
+struct ServiceOutput {
+    stdout: OutputBuffer,
+    stderr: OutputBuffer,
+}
+
 struct ManagedServiceLogs {
     stdout: String,
     stderr: String,
@@ -204,11 +209,12 @@ struct ManagedService {
     program: String,
     ready_url: Option<reqwest::Url>,
     ready_url_candidate: Option<reqwest::Url>,
-    logs: Arc<tokio::sync::Mutex<ManagedServiceLogs>>,
+    logs: Arc<tokio::sync::Mutex<ServiceOutput>>,
     auto_promoted: bool,
     started_at: Instant,
     activity_runtime: ActivityRuntime,
     conversation_id: Option<String>,
+    stdin_task: Option<StdinTask>,
     stdout_task: Option<tokio::task::JoinHandle<()>>,
     stderr_task: Option<tokio::task::JoinHandle<()>>,
     loopback_permit_issuer: ManagedLoopbackPermitIssuer,
@@ -473,23 +479,10 @@ fn validate_ready_url(raw: &str) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-fn append_bounded_log(target: &mut String, bytes: &[u8]) -> bool {
-    target.push_str(&String::from_utf8_lossy(bytes));
-    if target.len() <= MAX_SERVICE_LOG_BYTES {
-        return false;
-    }
-    let mut start = target.len() - MAX_SERVICE_LOG_BYTES;
-    while start < target.len() && !target.is_char_boundary(start) {
-        start += 1;
-    }
-    target.drain(..start);
-    true
-}
-
 fn collect_service_output<R>(
     runtime: &tokio::runtime::Runtime,
     mut reader: R,
-    logs: Arc<tokio::sync::Mutex<ManagedServiceLogs>>,
+    logs: Arc<tokio::sync::Mutex<ServiceOutput>>,
     stdout: bool,
     activity_runtime: ActivityRuntime,
     activity_id: String,
@@ -499,31 +492,28 @@ where
 {
     runtime.spawn(async move {
         let mut buffer = [0_u8; 2_048];
+        let mut decoder = crate::shell_environment::output::ProcessDecoder::default();
         loop {
-            match reader.read(&mut buffer).await {
-                Ok(0) | Err(_) => break,
-                Ok(read) => {
-                    let data = String::from_utf8_lossy(&buffer[..read]).into_owned();
-                    let mut logs = logs.lock().await;
-                    if stdout {
-                        if append_bounded_log(&mut logs.stdout, &buffer[..read]) {
-                            logs.stdout_truncated = true;
-                        }
-                    } else if append_bounded_log(&mut logs.stderr, &buffer[..read]) {
-                        logs.stderr_truncated = true;
-                    }
-                    drop(logs);
-                    let kind = if stdout {
-                        ActivityEventKind::StdoutChunk
-                    } else {
-                        ActivityEventKind::StderrChunk
-                    };
-                    let _ = activity_runtime.append(
-                        &activity_id,
-                        kind,
-                        serde_json::json!({ "data": data }),
-                    );
-                }
+            let read = reader.read(&mut buffer).await.unwrap_or(0);
+            let data = decoder.push(&buffer[..read]);
+            if !data.is_empty() {
+                let mut logs = logs.lock().await;
+                let kind = if stdout {
+                    logs.stdout.append(&data);
+                    ActivityEventKind::StdoutChunk
+                } else {
+                    logs.stderr.append(&data);
+                    ActivityEventKind::StderrChunk
+                };
+                drop(logs);
+                let _ = activity_runtime.append(
+                    &activity_id,
+                    kind,
+                    serde_json::json!({ "data": data }),
+                );
+            }
+            if read == 0 {
+                break;
             }
         }
     })
@@ -725,32 +715,25 @@ pub(super) fn infer_ready_url_from_invocation(
     ready_url_for_host_port(host, port)
 }
 
-async fn service_log_snapshot(
-    logs: &Arc<tokio::sync::Mutex<ManagedServiceLogs>>,
-) -> ManagedServiceLogs {
+async fn service_log_snapshot(logs: &Arc<tokio::sync::Mutex<ServiceOutput>>) -> ManagedServiceLogs {
     let logs = logs.lock().await;
-    logs.clone()
-}
-
-async fn await_service_output_task(task: Option<tokio::task::JoinHandle<()>>, timeout: Duration) {
-    let Some(mut task) = task else {
-        return;
-    };
-    if tokio::time::timeout(timeout, &mut task).await.is_err() {
-        task.abort();
-        let _ = task.await;
+    let (stdout, stdout_truncated) = logs.stdout.snapshot();
+    let (stderr, stderr_truncated) = logs.stderr.snapshot();
+    ManagedServiceLogs {
+        stdout,
+        stderr,
+        stdout_truncated,
+        stderr_truncated,
     }
 }
 
-async fn drain_service_output_tasks(
-    stdout_task: Option<tokio::task::JoinHandle<()>>,
-    stderr_task: Option<tokio::task::JoinHandle<()>>,
-    timeout: Duration,
-) {
-    tokio::join!(
-        await_service_output_task(stdout_task, timeout),
-        await_service_output_task(stderr_task, timeout),
+async fn drain_service_pipes(service: &mut ManagedService) -> Result<(), String> {
+    let (_, _, input) = tokio::join!(
+        join_pipe_task(service.stdout_task.take(), PIPE_FLUSH_GRACE),
+        join_pipe_task(service.stderr_task.take(), PIPE_FLUSH_GRACE),
+        finish_stdin(service.stdin_task.take()),
     );
+    input
 }
 
 async fn readiness_probe(url: &reqwest::Url) -> bool {
@@ -933,9 +916,11 @@ struct ManagedServiceRequest<'a> {
     call_id: &'a str,
     program: &'a str,
     args: &'a [String],
+    stdin: Option<String>,
     cwd: &'a Path,
     ready_url_candidate: Option<ReadyUrlCandidate>,
     persistent_invocation: bool,
+    settle_ms: u64,
     auto_promoted: bool,
     activity_runtime: ActivityRuntime,
     conversation_id: Option<&'a str>,
@@ -954,11 +939,13 @@ async fn start_managed_service(request: ManagedServiceRequest<'_>) -> ToolResult
             call_id: &call_id,
             program: &program,
             args: &args,
+            stdin: request.stdin,
             cwd: &cwd,
             conversation_id: conversation.as_deref(),
             ready_url_candidate: request.ready_url_candidate,
             persistent_invocation: request.persistent_invocation,
             auto_promoted: request.auto_promoted,
+            settle_ms: request.settle_ms,
             activity_runtime: request.activity_runtime,
             workspace_activity: request.workspace_activity,
         })
@@ -992,9 +979,11 @@ async fn start_managed_service_owned(request: ManagedServiceRequest<'_>) -> Tool
         call_id,
         program,
         args,
+        stdin,
         cwd,
         mut ready_url_candidate,
         persistent_invocation,
+        settle_ms,
         auto_promoted,
         activity_runtime,
         conversation_id,
@@ -1044,7 +1033,7 @@ async fn start_managed_service_owned(request: ManagedServiceRequest<'_>) -> Tool
     // as their monitors, not a short-lived delegated worker's runtime.
     let spawned = {
         let _entered = process_runtime.enter();
-        spawn_background_process(program, args, cwd)
+        spawn_process(program, args, cwd, stdin.is_some())
     };
     let (mut child, process_tree) = match spawned {
         Ok(spawned) => spawned,
@@ -1057,7 +1046,8 @@ async fn start_managed_service_owned(request: ManagedServiceRequest<'_>) -> Tool
             return error_result(call_id, error);
         }
     };
-    let logs = Arc::new(tokio::sync::Mutex::new(ManagedServiceLogs::default()));
+    let logs = Arc::new(tokio::sync::Mutex::new(ServiceOutput::default()));
+    let stdin_task = write_stdin(&mut child, stdin);
     let process_id = child.id();
     let loopback_permit_issuer = ManagedLoopbackPermitIssuer::new(&service_id, process_id);
     let _ = activity_runtime.append(
@@ -1090,216 +1080,160 @@ async fn start_managed_service_owned(request: ManagedServiceRequest<'_>) -> Tool
         )
     });
     let started_at = Instant::now();
-
+    let mut service = ManagedService {
+        child,
+        process_tree,
+        activity_id: activity_id.clone(),
+        process_id,
+        program: program.to_owned(),
+        ready_url: None,
+        ready_url_candidate: ready_url_candidate.map(|candidate| candidate.url),
+        logs,
+        auto_promoted,
+        started_at,
+        activity_runtime: activity_runtime.clone(),
+        conversation_id: conversation_id.map(str::to_owned),
+        stdin_task,
+        stdout_task,
+        stderr_task,
+        loopback_permit_issuer,
+        _workspace_activity: workspace_activity,
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(settle_ms);
     loop {
-        match child.try_wait() {
+        match service.child.try_wait() {
             Ok(Some(status)) => {
-                // The leader may have exited while descendants still hold its pipes.
-                // Terminate the whole tree before draining so finalization cannot hang.
-                let service = ManagedService {
-                    child,
-                    process_tree,
-                    activity_id,
-                    process_id,
-                    program: program.to_string(),
-                    ready_url: None,
-                    ready_url_candidate: ready_url_candidate
-                        .as_ref()
-                        .map(|value| value.url.clone()),
-                    logs,
-                    auto_promoted,
-                    started_at,
-                    activity_runtime,
-                    conversation_id: conversation_id.map(str::to_string),
-                    stdout_task,
-                    stderr_task,
-                    loopback_permit_issuer,
-                    _workspace_activity: workspace_activity,
-                };
                 return finalize_exited_service(call_id, &service_id, service, status).await;
             }
             Ok(None) => {}
             Err(error) => {
-                process_tree.terminate();
-                let _ = child.kill().await;
+                service.process_tree.terminate();
+                let _ = service.child.kill().await;
                 let _ = activity_runtime.transition(
                     &activity_id,
                     ActivityState::Failed,
                     serde_json::json!({ "error": error.to_string() }),
                 );
-                if let Err(cleanup) = process_tree.wait_for_cleanup().await {
-                    retain_service_for_cleanup_retry(
-                        &service_id,
-                        ManagedService {
-                            child,
-                            process_tree,
-                            activity_id,
-                            process_id,
-                            program: program.to_owned(),
-                            ready_url: None,
-                            ready_url_candidate: None,
-                            logs,
-                            auto_promoted,
-                            started_at,
-                            activity_runtime,
-                            conversation_id: conversation_id.map(str::to_owned),
-                            stdout_task,
-                            stderr_task,
-                            loopback_permit_issuer,
-                            _workspace_activity: workspace_activity,
-                        },
-                    )
-                    .await;
-                    return error_result(call_id, format!("Failed to inspect process; cleanup remains unconfirmed for service_id {service_id}: {cleanup}"));
+                let _ = drain_service_pipes(&mut service).await;
+                if let Err(cleanup) = service.process_tree.wait_for_cleanup().await {
+                    retain_service_for_cleanup_retry(&service_id, service).await;
+                    return error_result(call_id, format!("Failed to inspect process. Cleanup remains unconfirmed for service_id {service_id}: {cleanup}"));
                 }
-                drain_service_output_tasks(stdout_task, stderr_task, SERVICE_LOG_DRAIN_TIMEOUT)
-                    .await;
                 return error_result(
                     call_id,
-                    format!("failed to inspect background service: {error}"),
+                    format!("Failed to inspect background service: {error}"),
                 );
             }
         }
 
-        let log_snapshot = service_log_snapshot(&logs).await;
-        let candidate = ready_url_candidate
-            .clone()
-            .map(|candidate| candidate.url)
-            .or_else(|| discover_ready_url(&log_snapshot.stdout, &log_snapshot.stderr));
-        if let Some(candidate) = candidate.as_ref() {
-            let probe_succeeded = readiness_probe(candidate).await;
-            if let Some(ready_url) = verified_ready_url(candidate, probe_succeeded) {
+        // A zero-budget launch hands off immediately, even if the server's
+        // first response is slow. Readiness can still be verified on resume.
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        let candidate = if let Some(url) = service.ready_url_candidate.as_ref() {
+            Some(url.clone())
+        } else {
+            let snapshot = service_log_snapshot(&service.logs).await;
+            discover_ready_url(&snapshot.stdout, &snapshot.stderr)
+        };
+        if let Some(candidate) = candidate {
+            let probe = tokio::time::timeout_at(deadline, readiness_probe(&candidate)).await;
+            if let Some(candidate) = verified_ready_url(
+                &candidate,
+                matches!(probe, Ok(true)) && matches!(service.child.try_wait(), Ok(None)),
+            ) {
                 let _ = activity_runtime.append(
                     &activity_id,
                     ActivityEventKind::ReadyUrl,
-                    serde_json::json!({ "url": ready_url.as_str() }),
+                    serde_json::json!({ "url": candidate.as_str() }),
                 );
                 let _ = activity_runtime.transition(
                     &activity_id,
                     ActivityState::Ready,
-                    serde_json::json!({ "url": ready_url.as_str() }),
+                    serde_json::json!({ "url": candidate.as_str() }),
                 );
-                managed_services().lock().await.insert(
-                    service_id.clone(),
-                    ManagedService {
-                        child,
-                        process_tree,
-                        activity_id: activity_id.clone(),
-                        process_id,
-                        program: program.to_string(),
-                        ready_url: Some(ready_url.clone()),
-                        ready_url_candidate: None,
-                        logs,
-                        auto_promoted,
-                        started_at,
-                        activity_runtime: activity_runtime.clone(),
-                        conversation_id: conversation_id.map(str::to_string),
-                        stdout_task,
-                        stderr_task,
-                        loopback_permit_issuer,
-                        _workspace_activity: workspace_activity,
-                    },
-                );
-                spawn_service_monitor(process_runtime, service_id.clone());
-                return ToolResult {
-                call_id: call_id.to_string(),
-                content: format!(
-                    "Background service is ready at {ready_url}. service_id: {service_id}; process_id: {}. Open the verified URL for browser work now; do not wait for this persistent service to exit. Recheck with service_action=status and stop it with service_action=stop when finished.",
-                    process_id.map_or_else(|| "unknown".to_string(), |id| id.to_string()),
-                ),
-                is_error: false,
-                artifacts: Some(serde_json::json!({
-                    "kind": "managedService",
-                    "fileChangeTracking": "untracked",
-                    "activityId": activity_id,
-                    "cursor": activity_runtime.get(&activity_id).map(|record| record.last_event_seq),
-                    "serviceId": service_id,
-                    "processId": process_id,
-                    "status": "ready",
-                    "readyUrl": ready_url.as_str(),
-                    "program": program,
-                    "autoPromoted": auto_promoted,
-                    "stdoutTail": log_snapshot.stdout,
-                    "stderrTail": log_snapshot.stderr,
-                    "stdoutTruncated": log_snapshot.stdout_truncated,
-                    "stderrTruncated": log_snapshot.stderr_truncated,
-                })),
-                };
+                service.ready_url = Some(candidate);
+                break;
             }
         }
-
-        if started_at.elapsed() >= Duration::from_millis(AUTO_SERVICE_SETTLE_MS) {
-            managed_services().lock().await.insert(
-                service_id.clone(),
-                ManagedService {
-                    child,
-                    process_tree,
-                    activity_id: activity_id.clone(),
-                    process_id,
-                    program: program.to_string(),
-                    ready_url: None,
-                    ready_url_candidate: ready_url_candidate
-                        .as_ref()
-                        .map(|value| value.url.clone()),
-                    logs,
-                    auto_promoted,
-                    started_at,
-                    activity_runtime: activity_runtime.clone(),
-                    conversation_id: conversation_id.map(str::to_string),
-                    stdout_task,
-                    stderr_task,
-                    loopback_permit_issuer,
-                    _workspace_activity: workspace_activity,
-                },
-            );
-            spawn_service_monitor(process_runtime, service_id.clone());
-            let wait_for = if persistent_service {
-                "output"
-            } else {
-                "completion"
-            };
-            let wait_ms = if persistent_service { 2500 } else { 30000 };
-            let guidance = if persistent_service {
-                "Observe startup with activity_observe using the returned cursor, waitFor=output and waitUpToMs=2500. It refreshes service readiness; use the verified readyUrl for browser work as soon as ready. Do not wait for the service to exit."
-            } else {
-                "Keep this build/test attached using activity_observe with the returned cursor, waitFor=completion and waitUpToMs=30000. Progress continues while waiting; read its final exit status before reporting success."
-            };
-            return ToolResult {
-                call_id: call_id.to_string(),
-                content: format!(
-                    "Command is still running. activityId: {activity_id}; service_id: {service_id}; process_id: {}. {guidance} Do not restart it or guess a browser port. Use service_action=stop with this service_id to terminate the process.",
-                    process_id.map_or_else(|| "unknown".to_string(), |id| id.to_string()),
-                ),
-                is_error: false,
-                artifacts: Some(serde_json::json!({
-                    "kind": "managedService",
-                    "fileChangeTracking": "untracked",
-                    "activityId": activity_id,
-                    "cursor": activity_runtime.get(&activity_id).map(|record| record.last_event_seq),
-                    "serviceId": service_id,
-                    "processId": process_id,
-                    "status": "running",
-                    "readyUrl": null,
-                    "program": program,
-                    "autoPromoted": auto_promoted,
-                    "nextAction": {"tool":"activity_observe", "arguments": {
-                        "activityId":activity_id, "afterSeq":activity_runtime.get(&activity_id).map(|record| record.last_event_seq).unwrap_or(0),
-                        "waitFor":wait_for, "waitUpToMs":wait_ms
-                    }},
-                    "stdoutTail": log_snapshot.stdout,
-                    "stderrTail": log_snapshot.stderr,
-                    "stdoutTruncated": log_snapshot.stdout_truncated,
-                    "stderrTruncated": log_snapshot.stderr_truncated,
-                })),
-            };
-        }
-
-        // Wake immediately when a short command exits. The timer only controls
-        // readiness probes and automatic detachment for a still-running child.
+        // Wake immediately for a short command, regardless of the probe cadence.
+        let next_probe = tokio::time::Instant::now() + Duration::from_millis(200);
         tokio::select! {
-            _ = child.wait() => {}
-            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+            _ = service.child.wait() => {}
+            _ = tokio::time::sleep_until(deadline.min(next_probe)) => {}
         }
+    }
+
+    // Capture the cursor before copying the logs and starting the monitor.
+    // Otherwise output or even the exit event can be skipped by the first poll.
+    let cursor = activity_runtime
+        .get(&activity_id)
+        .map_or(0, |record| record.last_event_seq);
+    let snapshot = service_log_snapshot(&service.logs).await;
+    let ready_url = service.ready_url.as_ref().map(ToString::to_string);
+    managed_services()
+        .lock()
+        .await
+        .insert(service_id.clone(), service);
+    spawn_service_monitor(process_runtime, service_id.clone());
+
+    let (wait_for, wait_ms) = if persistent_service {
+        ("output", 2500)
+    } else {
+        ("completion", 30000)
+    };
+    let next = serde_json::json!({
+        "activityId":activity_id, "afterSeq":cursor, "waitFor":wait_for, "waitUpToMs":wait_ms
+    });
+    let (status, mut content, next_action) = if let Some(url) = &ready_url {
+        (
+            "ready",
+            format!("Background service is ready at {url}. Open the verified URL now. Do not wait for this service to exit."),
+            serde_json::Value::Null,
+        )
+    } else {
+        let purpose = if persistent_service {
+            "verify readiness before using a server URL"
+        } else {
+            "check the final exit status before reporting success"
+        };
+        (
+            "running",
+            format!("Command is still running. Continue independent tool work now. When its result is needed, call run_shell with {next} to {purpose}. Set waitUpToMs to 0 for a snapshot. Do not restart the command."),
+            serde_json::json!({"tool":"run_shell", "arguments":next}),
+        )
+    };
+    content.push_str(&format!(
+        "\nactivityId: {activity_id}, cursor: {cursor}, service_id: {service_id}, process_id: {}. Use service_action=stop with this service_id to terminate it.",
+        process_id.map_or_else(|| "unknown".to_string(), |id| id.to_string()),
+    ));
+    for (name, text) in [("stdout", &snapshot.stdout), ("stderr", &snapshot.stderr)] {
+        if !text.is_empty() {
+            content.push_str(&format!("\n── {name} ──\n{text}"));
+        }
+    }
+    ToolResult {
+        call_id: call_id.to_string(),
+        content,
+        is_error: false,
+        artifacts: Some(serde_json::json!({
+            "kind": "managedService",
+            "fileChangeTracking": "untracked",
+            "activityId": activity_id,
+            "cursor": cursor,
+            "serviceId": service_id,
+            "processId": process_id,
+            "status": status,
+            "readyUrl": ready_url,
+            "program": program,
+            "autoPromoted": auto_promoted,
+            "nextAction": next_action,
+            "stdoutTail": snapshot.stdout,
+            "stderrTail": snapshot.stderr,
+            "stdoutTruncated": snapshot.stdout_truncated,
+            "stderrTruncated": snapshot.stderr_truncated,
+        })),
     }
 }
 
@@ -1445,11 +1379,9 @@ async fn status_service_owned(
             let ready_url = (ready_url_was_verified || promoted)
                 .then(|| ready_url_candidate.clone())
                 .flatten();
-            let healthy = if candidate_health == Some(true) && ready_url.is_none() {
-                None
-            } else {
-                candidate_health
-            };
+            // An inferred port can still be starting. Report a failed health
+            // check only after this exact service has verified its URL.
+            let healthy = ready_url.as_ref().and(candidate_health);
             ToolResult {
                 call_id: call_id.to_string(),
                 content: match (healthy, ready_url.as_ref()) {
@@ -1552,21 +1484,11 @@ async fn manage_service_owned(
             serde_json::json!({ "reason": "cleanup_unconfirmed" }),
         );
         let result = error_result(call_id, message);
-        drain_service_output_tasks(
-            service.stdout_task.take(),
-            service.stderr_task.take(),
-            SERVICE_LOG_DRAIN_TIMEOUT,
-        )
-        .await;
+        let _ = drain_service_pipes(&mut service).await;
         retain_service_for_cleanup_retry(service_id, service).await;
         return result;
     }
-    drain_service_output_tasks(
-        service.stdout_task.take(),
-        service.stderr_task.take(),
-        SERVICE_LOG_DRAIN_TIMEOUT,
-    )
-    .await;
+    let _ = drain_service_pipes(&mut service).await;
     let log_snapshot = service_log_snapshot(&service.logs).await;
     let _ = service.activity_runtime.transition(
         &service.activity_id,
@@ -1606,9 +1528,11 @@ async fn exited_service_result(
     service: &ManagedService,
     status: std::process::ExitStatus,
     logs: &ManagedServiceLogs,
+    input_error: Option<String>,
 ) -> ToolResult {
     let exit_code = status.code();
-    let state = if status.success() {
+    let success = status.success() && input_error.is_none();
+    let state = if success {
         ActivityState::Completed
     } else {
         ActivityState::Failed
@@ -1616,7 +1540,7 @@ async fn exited_service_result(
     let _ = service.activity_runtime.append(
         &service.activity_id,
         ActivityEventKind::CommandFinished,
-        serde_json::json!({ "exitCode": exit_code }),
+        serde_json::json!({ "exitCode": exit_code, "inputError":input_error }),
     );
     let _ = service.activity_runtime.transition(
         &service.activity_id,
@@ -1633,7 +1557,10 @@ async fn exited_service_result(
         truncated_stderr: logs.stderr_truncated,
         killed_by_timeout: false,
     };
-    let content = format_output(&output);
+    let mut content = format_output(&output);
+    if let Some(error) = &input_error {
+        content.push_str(&format!("\n{error}"));
+    }
     let mut artifacts = serde_json::json!({
         "kind": "managedService",
         "fileChangeTracking": "untracked",
@@ -1677,7 +1604,7 @@ async fn exited_service_result(
     ToolResult {
         call_id: call_id.to_string(),
         content,
-        is_error: !status.success(),
+        is_error: !success,
         artifacts: Some(artifacts),
     }
 }
@@ -1698,24 +1625,21 @@ async fn finalize_exited_service(
             serde_json::json!({ "reason": "cleanup_unconfirmed" }),
         );
         let result = error_result(call_id, message);
-        drain_service_output_tasks(
-            service.stdout_task.take(),
-            service.stderr_task.take(),
-            SERVICE_LOG_DRAIN_TIMEOUT,
-        )
-        .await;
+        let _ = drain_service_pipes(&mut service).await;
         retain_service_for_cleanup_retry(service_id, service).await;
         return result;
     }
-    drain_service_output_tasks(
-        service.stdout_task.take(),
-        service.stderr_task.take(),
-        SERVICE_LOG_DRAIN_TIMEOUT,
+    let input_error = drain_service_pipes(&mut service).await.err();
+    let log_snapshot = service_log_snapshot(&service.logs).await;
+    let stored_result = exited_service_result(
+        service_id,
+        service_id,
+        &service,
+        status,
+        &log_snapshot,
+        input_error,
     )
     .await;
-    let log_snapshot = service_log_snapshot(&service.logs).await;
-    let stored_result =
-        exited_service_result(service_id, service_id, &service, status, &log_snapshot).await;
     cache_completed_service(
         service_id,
         stored_result.clone(),
@@ -1926,14 +1850,23 @@ mod review_regression_tests {
             assert!(!started.is_error, "{}", started.content);
             let receipt = started.artifacts.as_ref().unwrap();
             let service_id = receipt["serviceId"].as_str().unwrap();
+            // The selected shell can return before Python imports its HTTP
+            // server. Probe the same managed process, without relaunching it.
+            let mut observed = receipt.clone();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while ready && observed["status"] == "running" && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let status = manage_service("status", "status", service_id, Some(&owner)).await;
+                observed = status.artifacts.unwrap_or_default();
+            }
             let permits = managed_loopback_permits(&owner).await;
             // Always stop the child before checking expectations so a failed
             // regression cannot leave a server or sleeper behind.
             let stopped = manage_service("stop", "stop", service_id, Some(&owner)).await;
             assert!(!stopped.is_error, "{}", stopped.content);
             if ready {
-                assert_eq!(receipt["status"], "ready", "{}", started.content);
-                assert_eq!(receipt["readyUrl"], format!("http://127.0.0.1:{port}/"));
+                assert_eq!(observed["status"], "ready", "{observed}");
+                assert_eq!(observed["readyUrl"], format!("http://127.0.0.1:{port}/"));
                 assert_eq!(permits.len(), 1);
                 assert_eq!(permits[0].port, port);
             } else {
@@ -1993,12 +1926,14 @@ mod review_regression_tests {
         let db = crate::db::Database::open_memory().unwrap();
         let launched = start_managed_service(ManagedServiceRequest {
             call_id: "delayed-service",
+            stdin: None,
             program: executable.to_str().unwrap(),
             args: &args,
             cwd: tmp.path(),
             ready_url_candidate: Some(ReadyUrlCandidate::explicit(url.clone())),
             persistent_invocation: false,
             auto_promoted: false,
+            settle_ms: AUTO_SERVICE_SETTLE_MS,
             activity_runtime: runtime.clone(),
             conversation_id: Some("delayed-owner"),
             workspace_activity: None,
@@ -2007,6 +1942,7 @@ mod review_regression_tests {
         assert!(!launched.is_error, "{}", launched.content);
         let receipt = launched.artifacts.as_ref().unwrap();
         let service_id = receipt["serviceId"].as_str().unwrap();
+        let warming = manage_service("warming", "status", service_id, Some("delayed-owner")).await;
         std::fs::write(tmp.path().join("fixture-release"), b"ready").unwrap();
         let result = tokio::time::timeout(Duration::from_secs(6), async {
             let mut arguments = receipt["nextAction"]["arguments"].clone();
@@ -2034,6 +1970,10 @@ mod review_regression_tests {
         .await;
         let alive_at_ready = runtime.get(service_id).unwrap().state;
         let _ = manage_service("cleanup-delayed", "stop", service_id, Some("delayed-owner")).await;
+        assert!(!warming.is_error, "{}", warming.content);
+        let warming = warming.artifacts.unwrap();
+        assert_eq!(warming["status"], "running");
+        assert!(warming["readyUrl"].is_null());
         assert_eq!(receipt["status"], "running");
         assert_eq!(receipt["nextAction"]["arguments"]["waitFor"], "output");
         let observed =
@@ -2113,8 +2053,9 @@ mod review_regression_tests {
                 mutation_namespace: Some("worker-instance".into()),
             });
             let result = runtime.block_on(start_managed_service(ManagedServiceRequest {
+                stdin: None,
                 call_id: &worker_id, program: executable.to_str().unwrap(), args: &args,
-                cwd: executable.parent().unwrap(), ready_url_candidate: None, persistent_invocation: false, auto_promoted: true,
+                cwd: executable.parent().unwrap(), ready_url_candidate: None, persistent_invocation: false, auto_promoted: true, settle_ms:AUTO_SERVICE_SETTLE_MS,
                 activity_runtime: ActivityRuntime::new(), conversation_id: process_conversation_id(&context),
                 workspace_activity: None,
             }));
@@ -2171,12 +2112,14 @@ mod review_regression_tests {
             "tools::run_shell_tool::tool_impl::review_regression_tests::delayed_service_output_fixture".into(), "--nocapture".into()];
         let request = || ManagedServiceRequest {
             call_id: &call_id,
+            stdin: None,
             program: executable.to_str().unwrap(),
             args: &args,
             cwd: executable.parent().unwrap(),
             ready_url_candidate: None,
             persistent_invocation: false,
             auto_promoted: true,
+            settle_ms: AUTO_SERVICE_SETTLE_MS,
             activity_runtime: ActivityRuntime::new(),
             conversation_id: Some("collision-owner"),
             workspace_activity: None,
@@ -2231,14 +2174,17 @@ mod review_regression_tests {
     }
 
     #[test]
-    fn bounded_service_logs_report_when_the_head_is_discarded() {
-        let mut output = String::new();
-        assert!(!append_bounded_log(&mut output, b"short output"));
-        assert!(append_bounded_log(
-            &mut output,
-            &vec![b'x'; MAX_SERVICE_LOG_BYTES + 128]
-        ));
-        assert!(output.len() <= MAX_SERVICE_LOG_BYTES);
+    fn bounded_service_logs_keep_both_ends_without_splitting_characters() {
+        let mut output = OutputBuffer::default();
+        output.append("开始");
+        for _ in 0..128 {
+            output.append(&"中文🧪".repeat(512));
+        }
+        output.append("结束");
+        let (text, truncated) = output.snapshot();
+        assert!(truncated && text.starts_with("开始") && text.ends_with("结束"));
+        assert!(!text.contains('\u{fffd}'));
+        assert!(text.len() <= crate::tools::run_shell_contract::MAX_OUTPUT_BYTES);
     }
 
     #[tokio::test]
@@ -2285,7 +2231,7 @@ mod review_regression_tests {
         let blocked = tokio::spawn(async {
             std::future::pending::<()>().await;
         });
-        drain_service_output_tasks(Some(blocked), None, Duration::from_millis(10)).await;
+        join_pipe_task(Some(blocked), Duration::from_millis(10)).await;
     }
 }
 
@@ -2375,6 +2321,73 @@ impl Tool for RunShellTool {
         &self,
         context: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
+        if let Ok(mut args) = serde_json::from_str::<serde_json::Value>(context.arguments) {
+            if args.get("activityId").is_some() {
+                if let Some(message) = super::super::run_shell_contract::argument_issue(&args) {
+                    return Ok(tool_contract_error_result(
+                        context.call_id,
+                        "invalid_run_shell_arguments",
+                        message,
+                        run_shell_expected_format(),
+                    ));
+                }
+                let fields = args.as_object_mut().expect("validated observation");
+                fields.remove("wait_for_previous");
+                fields.remove("waitForPrevious");
+                fields
+                    .entry("waitFor")
+                    .or_insert(serde_json::json!("completion"));
+                let timeout = if fields["waitFor"] == "output" {
+                    2500
+                } else {
+                    30000
+                };
+                fields
+                    .entry("waitUpToMs")
+                    .or_insert(serde_json::json!(timeout));
+                let arguments = args.to_string();
+                let owner = process_conversation_id(&context).map(str::to_owned);
+                // Direct tool callers may have no shared activity journal.
+                // Resume through the same host-owned job without creating a
+                // second process or losing its conversation boundary.
+                let runtime = if let Some(runtime) = context.activity_runtime {
+                    runtime.clone()
+                } else {
+                    let id = args["activityId"].as_str().unwrap_or_default().trim();
+                    let active = managed_services()
+                        .lock()
+                        .await
+                        .get(id)
+                        .filter(|job| {
+                            belongs_to_conversation(&job.conversation_id, owner.as_deref())
+                        })
+                        .map(|job| job.activity_runtime.clone());
+                    let Some(runtime) = active else {
+                        return Ok(
+                            inactive_service_result(context.call_id, id, owner.as_deref())
+                                .await
+                                .unwrap_or_else(|| {
+                                    error_result(
+                                        context.call_id,
+                                        "No matching shell activity in this conversation.",
+                                    )
+                                }),
+                        );
+                    };
+                    runtime
+                };
+                return super::super::activity_tool::observe(
+                    crate::tools::ToolExecutionContext {
+                        arguments: &arguments,
+                        conversation_id: owner.as_deref(),
+                        activity_runtime: Some(&runtime),
+                        ..context
+                    },
+                    true,
+                )
+                .await;
+            }
+        }
         let file_change_scope = crate::turn_file_changes::FileChangeScope::from_context(&context);
         let process_owner = process_conversation_id(&context).map(str::to_owned);
         let native_cancel = context.cancel_token.cloned().unwrap_or_default();
@@ -2480,7 +2493,8 @@ impl Tool for RunShellTool {
                 "service_id is only valid with service_action=status, wait, or stop",
             ));
         }
-        if isolation_sandbox.is_some() && parsed.background {
+        let asynchronous = parsed.mode.as_deref() == Some("async");
+        if isolation_sandbox.is_some() && (parsed.background || asynchronous) {
             return Ok(error_result(
                 call_id,
                 "Code Ultra isolation does not allow detached processes.",
@@ -2595,16 +2609,23 @@ impl Tool for RunShellTool {
             return Ok(error_result(call_id, message));
         }
 
+        if (asynchronous || parsed.background) && is_native_filesystem_program(&canonical_program) {
+            return Ok(error_result(
+                call_id,
+                "Native filesystem commands run synchronously. Omit mode=async and background.",
+            ));
+        }
         let auto_promoted = isolation_sandbox.is_none()
+            && parsed.mode.as_deref() != Some("sync")
             && !parsed.background
-            && parsed.stdin.is_none()
+            && (parsed.stdin.is_none() || asynchronous)
             && !is_native_filesystem_program(&canonical_program);
         let managed_background =
             isolation_sandbox.is_none() && (parsed.background || auto_promoted);
-        if managed_background && parsed.stdin.is_some() {
+        if parsed.background && parsed.stdin.is_some() {
             return Ok(error_result(
                 call_id,
-                "background run_shell does not accept stdin",
+                "Use mode=async instead of background for a job with stdin",
             ));
         }
         let ready_url_candidate = if managed_background {
@@ -2624,9 +2645,15 @@ impl Tool for RunShellTool {
                 call_id,
                 program: &canonical_program,
                 args: &normalized_args,
+                stdin: parsed.stdin,
                 cwd: &cwd_path,
                 ready_url_candidate,
                 persistent_invocation,
+                settle_ms: if asynchronous {
+                    0
+                } else {
+                    AUTO_SERVICE_SETTLE_MS
+                },
                 auto_promoted,
                 activity_runtime: activity_runtime.cloned().unwrap_or_default(),
                 conversation_id,

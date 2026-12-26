@@ -23,8 +23,12 @@ impl FeedbackScope {
         format!("window.__NEXA_BROWSER_RUNTIME__?.{method}({})", self.id)
     }
 
-    async fn wait(&self, method: &str, ready: &str) -> Result<(), String> {
-        tokio::time::timeout(Duration::from_millis(1500), async {
+    async fn wait(&self, method: &str, ready: &str, glide: Option<u64>) -> Result<(), String> {
+        let (first_poll, budget) = arrival_window(glide);
+        tokio::time::timeout(budget, async {
+            if !first_poll.is_zero() {
+                tokio::time::sleep(first_poll).await;
+            }
             loop {
                 let value = eval_json(&self.webview, &self.expression(method)).await?;
                 if serde_json::to_string(&value["id"]).ok().as_deref() != Some(&self.id) {
@@ -40,6 +44,19 @@ impl FeedbackScope {
         .await
         .map_err(|_| "Browser feedback did not settle before capture or input".to_string())?
     }
+}
+
+// Page feedback is advisory. Only a host-selected Fast pointer can shorten
+// the wait. Capture and standard presentation keep their usual deadline.
+fn arrival_window(glide: Option<u64>) -> (Duration, Duration) {
+    let Some(duration) = glide else {
+        return (Duration::ZERO, Duration::from_millis(1500));
+    };
+    let duration = duration.min(145);
+    (
+        Duration::from_millis(duration.saturating_sub(8)),
+        Duration::from_millis(duration + 120),
+    )
 }
 
 impl Drop for FeedbackScope {
@@ -58,8 +75,13 @@ impl PresentationGuard {
     pub fn finish(mut self) {
         self.0.cleanup = "finishPresentation";
     }
-    pub async fn wait_for_arrival(&self) -> bool {
-        if self.0.wait("presentationStatus", "arrived").await.is_ok() {
+    pub async fn wait_for_arrival(&self, glide: Option<u64>) -> bool {
+        if self
+            .0
+            .wait("presentationStatus", "arrived", glide)
+            .await
+            .is_ok()
+        {
             return true;
         }
         // Decoration is optional. Remove an interrupted/stalled animation and
@@ -81,7 +103,14 @@ impl CaptureFeedbackGuard {
             "endCapture",
         ));
         eval_json(webview, &scope.0.expression("beginCapture")).await?;
-        scope.0.wait("captureStatus", "ready").await?;
+        scope.0.wait("captureStatus", "ready", None).await?;
         Ok(scope)
     }
+}
+
+#[test]
+fn fast_arrival_is_bounded_even_for_stalled_or_malformed_feedback() {
+    assert_eq!(arrival_window(None).1.as_millis(), 1500);
+    assert_eq!(arrival_window(Some(100)).0.as_millis(), 92);
+    assert_eq!(arrival_window(Some(u64::MAX)).1.as_millis(), 265);
 }

@@ -1,3 +1,4 @@
+import { FastWorkspaceProvider } from '../features/computerUse/FastWorkspace';
 import { lazy, Suspense, useState, useEffect, useMemo, useRef, type CSSProperties } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { Search, FolderOpen, MessageCircle, Settings, Brain, BotMessageSquare, ClipboardList, Workflow, Download, AlertCircle, RefreshCw, Radio, Command } from 'lucide-react';
@@ -239,7 +240,7 @@ export function Layout() {
   const unifiedReadingCanvas = isUnifiedReadingCanvasRoute(location.pathname);
 
   return (
-    <>
+    <FastWorkspaceProvider>
       <div
       className="relative flex h-full min-h-0 overflow-hidden bg-surface-0 text-text-primary"
       data-theme-surface="workspace"
@@ -364,6 +365,6 @@ export function Layout() {
       </div>
       <Notifications />
       <WorkspaceRadialMenu />
-    </>
+    </FastWorkspaceProvider>
   );
 }

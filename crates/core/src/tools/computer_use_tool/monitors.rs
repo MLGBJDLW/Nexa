@@ -13,12 +13,17 @@ pub(super) struct Area {
 
 impl Area {
     fn frame_size(self) -> Result<(i32, i32), String> {
+        let edge = crate::media::MAX_LLM_IMAGE_DIMENSION as i32;
+        self.fit(edge, edge)
+    }
+
+    fn fit(self, max_width: i32, max_height: i32) -> Result<(i32, i32), String> {
         if self.width <= 0 || self.height <= 0 {
             return Err("The desktop has no capturable display area".into());
         }
-        let scale = (f64::from(crate::media::MAX_LLM_IMAGE_DIMENSION)
-            / f64::from(self.width.max(self.height)))
-        .min(1.0);
+        let scale = (f64::from(max_width) / f64::from(self.width))
+            .min(f64::from(max_height) / f64::from(self.height))
+            .min(1.0);
         Ok((
             (f64::from(self.width) * scale).round().max(1.0) as i32,
             (f64::from(self.height) * scale).round().max(1.0) as i32,
@@ -60,6 +65,9 @@ impl DesktopFrame {
 }
 
 pub(super) fn matches_display_bounds(mapping: super::ScreenMapping) -> bool {
+    let Ok(_physical) = super::platform::PhysicalPixels::enter() else {
+        return false;
+    };
     let current = native::layout().area;
     current.x == mapping.x
         && current.y == mapping.y
@@ -141,6 +149,143 @@ pub(super) fn capture_desktop() -> Result<DesktopFrame, String> {
     capture_virtual_screen(native::layout, native::read_frame)
 }
 
+/// Fast uses the composed desktop for both the numbered image and input
+/// verification. Scale once in GDI, before allocating the pixel buffer.
+/// Plan the selected monitor/crop before allocating a bitmap. Commit checks
+/// re-read precisely this area and scaling, with the original display bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DesktopMapping {
+    pub full: super::ScreenMapping,
+    pub view: super::ScreenMapping,
+    pub layered: bool,
+    pub topology: u64,
+}
+
+// Monitor handles remain local. Reordering the same screens must invalidate
+// coordinates even when the virtual bounding rectangle remains identical.
+fn layout_stamp(displays: &mut [(usize, [i32; 4])]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    displays.sort_unstable();
+    let mut hash = DefaultHasher::new();
+    displays.hash(&mut hash);
+    hash.finish()
+}
+
+impl DesktopMapping {
+    pub(super) fn current(&self) -> bool {
+        matches_display_bounds(self.full) && native::topology() == Some(self.topology)
+    }
+
+    pub(super) fn read(self) -> Result<image::RgbaImage, String> {
+        let _dpi = super::platform::PhysicalPixels::enter().map_err(|e| e.to_string())?;
+        let layout = native::layout();
+        if !self.current() {
+            return Err("Display layout changed".into());
+        }
+        let view = self.view;
+        let area = Area {
+            x: view.x,
+            y: view.y,
+            width: view.width,
+            height: view.height,
+        };
+        let mut pixels =
+            native::read_bgra(area, view.image_width, view.image_height, self.layered)?;
+        if layout != native::layout() || native::topology() != Some(self.topology) {
+            return Err("Display layout changed".into());
+        }
+        for p in pixels.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+            p[3] = 255;
+        }
+        image::RgbaImage::from_raw(view.image_width as u32, view.image_height as u32, pixels)
+            .ok_or_else(|| "Invalid desktop bitmap".into())
+    }
+}
+
+pub(super) fn desktop_mapping(
+    center: Option<(i32, i32)>,
+    zoom: bool,
+    layered: bool,
+) -> Result<DesktopMapping, String> {
+    let _dpi = super::platform::PhysicalPixels::enter().map_err(|e| e.to_string())?;
+    let layout = native::layout();
+    if layout.monitors <= 0 {
+        return Err("No desktop display available".into());
+    }
+    let topology = native::topology().ok_or("Display layout unavailable")?;
+    let area = layout.area;
+    let (width, height) = area.fit(1280, 1242)?;
+    let full = super::ScreenMapping {
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: area.height,
+        image_width: width,
+        image_height: height,
+    };
+    let view = match center {
+        Some(point) if zoom || layout.monitors > 1 => live_region(point, zoom)?,
+        _ => full,
+    };
+    if layout != native::layout() {
+        return Err("Display layout changed".into());
+    }
+    Ok(DesktopMapping {
+        full,
+        view,
+        layered,
+        topology,
+    })
+}
+
+fn live_region(center: (i32, i32), zoom: bool) -> Result<super::ScreenMapping, String> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    let _physical = super::platform::PhysicalPixels::enter().map_err(|e| e.to_string())?;
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let monitor = unsafe {
+        MonitorFromPoint(
+            POINT {
+                x: center.0,
+                y: center.1,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        )
+    };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return Err("Display unavailable".into());
+    }
+    let r = info.rcMonitor;
+    let mut area = Area {
+        x: r.left,
+        y: r.top,
+        width: r.right - r.left,
+        height: r.bottom - r.top,
+    };
+    let (width, height) = area.fit(1280, 1242)?;
+    if zoom {
+        area.width = (area.width / 2).max(1);
+        area.height = (area.height / 2).max(1);
+        area.x = (center.0 - area.width / 2).clamp(r.left, r.right - area.width);
+        area.y = (center.1 - area.height / 2).clamp(r.top, r.bottom - area.height);
+    }
+    let map = super::ScreenMapping {
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: area.height,
+        image_width: width,
+        image_height: height,
+    };
+    Ok(map)
+}
+
 mod native {
     use super::{Area, Frame, Layout, UserShareMonitor};
     use windows::core::{BOOL, PCWSTR};
@@ -166,6 +311,37 @@ mod native {
             }
         }
     }
+    pub(super) fn topology() -> Option<u64> {
+        // Use the enumeration's own physical rectangles. Walking display
+        // devices or opening their interfaces on every frame is expensive.
+        unsafe extern "system" fn collect(
+            handle: HMONITOR,
+            _: HDC,
+            rect: *mut RECT,
+            data: LPARAM,
+        ) -> BOOL {
+            let Some(rect) = (unsafe { rect.as_ref() }) else {
+                return false.into();
+            };
+            let entries = unsafe { &mut *(data.0 as *mut Vec<(usize, [i32; 4])>) };
+            entries.push((
+                handle.0 as usize,
+                [rect.left, rect.top, rect.right, rect.bottom],
+            ));
+            true.into()
+        }
+        let mut entries: Vec<(usize, [i32; 4])> = Vec::with_capacity(4);
+        let ok = unsafe {
+            EnumDisplayMonitors(
+                None,
+                None,
+                Some(collect),
+                LPARAM(&mut entries as *mut _ as isize),
+            )
+        };
+        (ok.as_bool() && !entries.is_empty()).then(|| super::layout_stamp(&mut entries))
+    }
+
     pub(super) fn read_monitors() -> Result<Vec<UserShareMonitor>, String> {
         unsafe extern "system" fn collect(
             handle: HMONITOR,
@@ -263,6 +439,15 @@ mod native {
 
     pub(super) fn read_frame(area: Area) -> Result<Frame, String> {
         let (width, height) = area.frame_size()?;
+        super::encode_bgra(read_bgra(area, width, height, true)?, width, height)
+    }
+
+    pub(super) fn read_bgra(
+        area: Area,
+        width: i32,
+        height: i32,
+        layered: bool,
+    ) -> Result<Vec<u8>, String> {
         let mut pixels = vec![0u8; width as usize * height as usize * 4];
         unsafe {
             let mut resources = CaptureResources {
@@ -301,8 +486,15 @@ mod native {
                 )
                 .as_bool()
             };
-            // Remote and older display drivers may reject the layered-window flag.
-            if !copy(SRCCOPY | CAPTUREBLT) && !copy(SRCCOPY) {
+            // CAPTUREBLT can briefly withdraw the hardware cursor on every
+            // sample. Use the composed screen for recurring Fast reads.
+            let order = if layered {
+                [SRCCOPY | CAPTUREBLT, SRCCOPY]
+            } else {
+                [SRCCOPY, SRCCOPY | CAPTUREBLT]
+            };
+            let copied = order.into_iter().any(copy);
+            if !copied {
                 return Err("Unable to capture the requested display area".into());
             }
             SelectObject(resources.memory, resources.previous);
@@ -332,7 +524,7 @@ mod native {
                 return Err("Unable to read desktop pixels".into());
             }
         }
-        super::encode_bgra(pixels, width, height)
+        Ok(pixels)
     }
 }
 
@@ -360,6 +552,16 @@ fn encode_bgra(mut pixels: Vec<u8>, width: i32, height: i32) -> Result<Frame, St
         height,
         jpeg: encoded,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn a_display_swap_with_identical_desktop_bounds_invalidates_old_points() {
+    let left = [-1920, 0, 0, 1080];
+    let right = [0, 0, 1920, 1080];
+    let original = layout_stamp(&mut [(1, left), (2, right)]);
+    assert_eq!(original, layout_stamp(&mut [(2, right), (1, left)]));
+    assert_ne!(original, layout_stamp(&mut [(1, right), (2, left)]));
 }
 
 #[cfg(test)]

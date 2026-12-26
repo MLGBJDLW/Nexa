@@ -114,6 +114,18 @@ test.beforeEach(async ({ page }) => {
         case "get_web_search_status_cmd":
         case "list_mcp_servers_cmd":
           return [];
+        case "live_connections_cmd":
+          return localStorage.getItem('test.voiceModels') ? [
+            {id:"rt",name:"Realtime",computerUseMode:"fast",duplexModels:{openAiRealtime:["gpt-realtime-2.1-mini","gpt-live-1","no-tools"]},
+              toolModels:["gpt-realtime-2.1-mini","gpt-live-1"],audioOnlyModels:["gpt-live-1"]},
+            {id:"qw",name:"Qwen",duplexModels:{qwenRealtime:["qwen3.5-omni-flash-realtime"]},
+              toolModels:["qwen3.5-omni-flash-realtime"],audioOnlyModels:[]},
+          ] : [];
+        case "model_choices_cmd":
+          return {connectionId:_args.connectionId, models:[
+            {id:"deepseek-flash", name:"DeepSeek Flash",available:true, vision:true},
+            {id:"deepseek-v4-pro", name:"DeepSeek Pro",available:true, vision:false},
+          ]};
         case "list_builtin_skills_cmd":
           return [{ id: 'builtin-evidence-first', canonicalName: 'evidence-first', name: 'Evidence First', description: 'Ground answers in evidence.', content: 'Verify claims before answering.', builtin: true, enabled: localStorage.getItem('e2e-builtin-enabled') !== 'false', resources: [] }];
         case "toggle_skill_cmd":
@@ -127,6 +139,7 @@ test.beforeEach(async ({ page }) => {
             { id: "powershell", label: "Windows PowerShell", kind: "powershell", program: "powershell.exe" },
             { id: "wsl:Ubuntu", label: "WSL · Ubuntu", kind: "wsl", program: "wsl.exe", distribution: "Ubuntu" },
           ], defaultProfileId: "powershell", warnings: [] };
+        case 'computer_use_bar_enabled_cmd': return localStorage.getItem('test.computerUseMode') === 'fast';
         case "get_app_config_cmd":
           return {
             computerUseMode: localStorage.getItem('test.computerUseMode') ?? undefined,
@@ -320,6 +333,56 @@ test("close-to-tray is visible in appearance and saves immediately", async ({ pa
   ).__savedAppConfig?.windowCloseBehavior)).toBe("minimize_to_tray");
 });
 
+test('Fast realtime selection excludes audio-only and tools-disabled models and keeps the text route',async({page},info)=>{
+  await page.addInitScript(()=>{
+    localStorage.setItem('test.computerUseMode','fast');
+    localStorage.setItem('test.voiceModels','true');
+  });
+  await page.goto('/settings?tab=computer_use');
+  const picker=page.getByTestId('fast-voice-picker');
+  const model=picker.getByRole('combobox');
+  await expect(model).toContainText('Use realtime automatically');
+  await model.click();
+  await expect(page.getByRole('option',{name:/gpt-live-1|no-tools/})).toHaveCount(0);
+  await page.getByRole('option',{name:/gpt-realtime-2.1-mini/}).click();
+  await expect(page.getByText('Send dictated requests after a pause',{exact:true})).toHaveCount(0);
+  await page.reload();
+  await expect(model).toContainText('gpt-realtime-2.1-mini');
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('nexa.computerUse.preferences')!).realtime))
+    .toEqual({connectionId:'rt',protocol:'openAiRealtime',model:'gpt-realtime-2.1-mini'});
+  await expect(page.getByTestId('fast-voice-address')).toHaveCount(0);
+  await expect(page.getByTestId('fast-voice-intent')).toBeVisible();
+  await expect(page.getByTestId('fast-model-picker')).toContainText('Use the chat model');
+  await page.screenshot({path:info.outputPath('fast-realtime-settings.png')});
+  await selectControl(model,'');
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('nexa.computerUse.preferences')!).realtime)).toBeUndefined();
+});
+
+test('Fast model selection stays local to the bar and can be reset without touching chat', async ({page}, info) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('test.computerUseMode','fast');
+    localStorage.setItem('e2e-synced-connections', JSON.stringify([
+      {id:'deep',name:'DeepSeek',provider:'deep_seek',providerEndpointId:'text:deepseek',model:'deepseek-v4-pro',apiKey:'fixture-private',baseUrl:null,isDefault:true},
+    ]));
+  });
+  await page.goto('/settings?tab=computer_use');
+  const picker=page.getByTestId('fast-model-picker');
+  await expect(picker).toContainText('Use the chat model');
+  await selectControl(picker.getByRole('combobox').first(),'deep');
+  await selectControl(picker.getByRole('combobox').last(),'deepseek-flash');
+  await page.getByText('Observe the active window first',{exact:true}).click();
+  const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('nexa.computerUse.preferences')!));
+  expect((await stored()).fastModel).toEqual({connectionId:'deep',provider:'deep_seek',providerEndpointId:'text:deepseek',model:'deepseek-flash'});
+  expect((await stored()).observeForeground).toBe(false);
+  expect(JSON.stringify(await stored())).not.toContain('fixture-private');
+  await page.reload();
+  await expect(picker).toContainText('deepseek-flash');
+  await page.screenshot({path:info.outputPath('control-model.png')});
+  await selectControl(picker.getByRole('combobox').first(),'');
+  expect((await stored()).fastModel).toBeUndefined();
+  expect(await page.evaluate(() => (window as any).__savedAppConfig)).toBeUndefined();
+});
+
 test('Computer Use is opt-in, preserves approvals and links to the real tools on narrow screens', async ({ page }, info) => {
   await page.addInitScript(() => localStorage.setItem('e2e-synced-connections', JSON.stringify([
     {id:'settings-agent',name:'Settings fixture',provider:'open_ai',model:'gpt-4o',apiKey:'',baseUrl:null,isDefault:true},
@@ -328,14 +391,15 @@ test('Computer Use is opt-in, preserves approvals and links to the real tools on
   const modes = page.getByTestId('computer-use-modes');
   await expect(modes.getByRole('radio', {name:'Standard'})).toBeChecked();
   await expect(modes).toContainText('tokens');
-  await modes.getByText('Fast', {exact:true}).click();
-  await expect(modes.getByRole('radio', {name:'Fast'})).toBeChecked();
+  await expect(page.getByRole('button',{name:'Open Computer Use'})).toHaveCount(0);
+  await modes.getByText('Nexa Mode', {exact:true}).click();
+  await expect(modes.getByRole('radio', {name:'Nexa Mode'})).toBeChecked();
   await expect(page.getByRole('link', {name:/Tool Approval/})).toContainText('Allow all');
   expect(await page.evaluate(() => (window as any).__savedAppConfig)).toBeUndefined();
   await page.screenshot({path:info.outputPath('computer-use-settings.png')});
   await page.setViewportSize({width:390,height:820});
   await page.reload();
-  await expect(modes.getByRole('radio', {name:'Fast'})).toBeChecked();
+  await expect(modes.getByRole('radio', {name:'Nexa Mode'})).toBeChecked();
   const links = page.getByRole('navigation', {name: 'Computer Use'});
   const heading = page.getByRole('heading', { name: 'Computer Use' });
   await expect(heading).toBeInViewport();
@@ -343,8 +407,8 @@ test('Computer Use is opt-in, preserves approvals and links to the real tools on
     const navigation = await page.getByRole('combobox', { name:'Settings', exact:true }).boundingBox();
     return !!navigation && (await heading.boundingBox())!.y >= navigation.y + navigation.height;
   }).toBe(true);
-  await expect(links.getByRole('link', {name:'Browser Workspace'})).toHaveAttribute('href', '/chat');
-  await expect(links.getByRole('link', {name:'Live observation'})).toHaveAttribute('href', '/live');
+  await expect(links.getByRole('link', {name:/Browser Workspace|Live observation|Duplex voice models|Chat/})).toHaveCount(0);
+  await expect(page.getByText('Minimize thinking',{exact:true})).toBeVisible();
   await expect(links.getByRole('link', {name:'Desktop Pets'})).toHaveAttribute('href','/settings?tab=appearance&surface=companion');
   await expect(links.getByRole('link', {name:'Speech to Text'})).toHaveAttribute('href','/settings?tab=providers&surface=speech-to-text');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
@@ -357,9 +421,19 @@ test('Computer Use is opt-in, preserves approvals and links to the real tools on
   await links.getByRole('link', {name:'Speech to Text'}).click();
   await expect(page.getByTestId('speech-to-text-settings-panel')).toBeInViewport();
   await page.goBack();
-  await page.getByRole('link',{name:'Open Computer Use'}).click();
-  await expect(page).toHaveURL(/\/chat$/);
-  await expect(page.getByTestId('computer-use-panel').getByRole('textbox')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Open Computer Use'})).toHaveCount(0);
+  await modes.getByText('Nexa Mode', {exact:true}).click();
+  await page.getByTestId('settings-tab-panel').getByRole('button',{name:'Open Computer Use'}).click();
+  await expect(page).toHaveURL(/settings\?tab=computer_use/);
+  const field=page.getByTestId('computer-use-panel').getByRole('textbox');
+  await expect(field).toBeVisible();
+  await field.fill('Keep this Fast request');
+  await page.getByRole('link',{name:/Tool Approval/}).click();
+  await expect(page).toHaveURL(/settings\?tab=appearance/);
+  await expect(field).toHaveValue('Keep this Fast request');
+  await page.evaluate(()=>window.dispatchEvent(new Event('nexa:toggle-computer-use')));
+  await expect(page.getByTestId('computer-use-panel')).toHaveAttribute('data-collapsed','true');
+  await expect(page).toHaveURL(/settings\?tab=appearance/);
 });
 
 test("desktop pet settings are visible and persist locally", async ({ page }) => {
@@ -486,7 +560,7 @@ test('built-in skills can be disabled, restored, and retain their state after re
 
 test('paired connection changes refresh desktop settings without a reload', async ({ page }) => {
   await page.goto('/settings?tab=computer_use');
-  await page.getByRole('link', { name: 'Open Computer Use' }).click();
+  await page.getByRole('navigation', {name:'Computer Use'}).getByRole('link', { name: 'Chat', exact:true }).click();
   await page.getByRole('button', { name: 'Configure Provider' }).click();
   await expect(page.getByRole('tab', { name: 'AI Providers', exact: true })).toHaveAttribute('aria-selected','true');
   await page.evaluate(() => {

@@ -1781,12 +1781,28 @@ impl Database {
         self.get_conversation(&id)
     }
 
+    /// A standalone control bar needs a durable owner for approvals, input
+    /// evidence and cancellation. It never adopts the mounted chat, its
+    /// sources, persona, prompt, draft, or a previous bar's turn.
+    pub fn create_fast_workspace(&self, connection_id: &str) -> Result<String, CoreError> {
+        let id = format!("fast-control-{}", new_id());
+        let rows = self.conn().execute(
+            "INSERT INTO conversations(id,title,provider,model,agent_config_id,title_is_auto)
+             SELECT ?1,'Nexa Mode',provider,model,id,0 FROM agent_configs WHERE id=?2",
+            rusqlite::params![id, connection_id],
+        )?;
+        if rows != 1 {
+            return Err(CoreError::NotFound("Nexa Mode connection".into()));
+        }
+        Ok(id)
+    }
+
     /// List top-level conversations ordered by most-recently updated first.
     pub fn list_conversations(&self) -> Result<Vec<Conversation>, CoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, title, provider, model, system_prompt, collection_context_json, project_id, persona_id, title_is_auto, archived_at, created_at, updated_at, agent_config_id, model_selection_json
-             FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL ORDER BY updated_at DESC",
+             FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL AND id NOT GLOB 'fast-control-*' ORDER BY updated_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(Conversation {
@@ -1818,7 +1834,7 @@ impl Database {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, title, provider, model, system_prompt, collection_context_json, project_id, persona_id, title_is_auto, archived_at, created_at, updated_at, agent_config_id, model_selection_json
-             FROM conversations WHERE archived_at IS NOT NULL AND parent_conversation_id IS NULL ORDER BY archived_at DESC",
+             FROM conversations WHERE archived_at IS NOT NULL AND parent_conversation_id IS NULL AND id NOT GLOB 'fast-control-*' ORDER BY archived_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(Conversation {
@@ -2659,7 +2675,21 @@ impl Database {
             ));
         }
 
-        goal::apply_prompt(&tx, message)?;
+        // A retry replaces the anchor and withdraws its suffix. Retire only
+        // the goal owned by those messages before applying the replacement.
+        // Earlier goals and legacy goals without a known anchor survive.
+        tx.execute(
+            "DELETE FROM conversation_goals WHERE conversation_id=?1 AND EXISTS (
+                SELECT 1 FROM messages WHERE conversation_id=?1
+                AND id=conversation_goals.source_message_id AND (sort_order,id)>=(?2,?3)
+            )",
+            rusqlite::params![
+                &message.conversation_id,
+                anchor_sort_order,
+                retry_from_user_message_id
+            ],
+        )?;
+        goal::apply_prompt_at(&tx, message, retry_from_user_message_id)?;
         // The turn owns the task, its ledger, and checkpoints by cascade.
         tx.execute(
             &format!("DELETE FROM conversation_turns AS t WHERE {SUFFIX}"),
@@ -6655,6 +6685,27 @@ mod tests {
     }
 
     #[test]
+    fn fast_workspace_isolated_from_chat_history_and_remote_access() {
+        let db = Database::open_memory().unwrap();
+        db.conn().execute("INSERT INTO agent_configs(id,name,provider,model,api_key) VALUES('fixture','Fixture','open_ai','test','')",[]).unwrap();
+        let a = db.create_fast_workspace("fixture").unwrap();
+        let b = db.create_fast_workspace("fixture").unwrap();
+        assert_ne!(a, b);
+        let saved = db.get_conversation(&a).unwrap();
+        assert!(
+            saved.project_id.is_none()
+                && saved.persona_id.is_none()
+                && saved.system_prompt.is_empty()
+        );
+        assert!(!saved.initial_auto_title_pending);
+        assert!(db.list_conversations().unwrap().is_empty());
+        assert!(db.require_remote_conversation(&a).is_err());
+        db.archive_conversation(&a).unwrap();
+        assert!(db.list_archived_conversations().unwrap().is_empty());
+        assert!(db.create_fast_workspace("missing").is_err());
+    }
+
+    #[test]
     fn delegated_native_conversations_are_parent_owned_and_hidden_from_chat_lists() {
         let db = Database::open_memory().unwrap();
         let parent = db
@@ -7352,6 +7403,58 @@ mod tests {
         let messages = db.get_messages(&chat.id).unwrap();
         assert_eq!(messages.len(), 2);
         assert!(messages.iter().all(|msg| msg.id == "a" || msg.id == "b"));
+    }
+
+    #[test]
+    fn retry_goal_uses_the_persisted_anchor_and_retracts_it_with_the_suffix() {
+        let db = Database::open_memory().unwrap();
+        let chat = db
+            .create_conversation(&CreateConversationInput {
+                provider: "open_ai".into(),
+                model: "fixture".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let mut prompt: ConversationMessage = serde_json::from_value(serde_json::json!({
+            "id":"a","conversationId":chat.id,"role":"user","content":"first",
+            "toolCalls":[],"tokenCount":1,"createdAt":"","sortOrder":0,
+        }))
+        .unwrap();
+        db.add_message(&prompt).unwrap();
+        prompt.id = "b".into();
+        db.add_message(&prompt).unwrap();
+        prompt.id = "temporary".into();
+        prompt.artifacts = Some(serde_json::json!({"kind":"goal","objective":"Verify output"}));
+        let retry = |prompt: &ConversationMessage, anchor: &str| {
+            db.retry_agent_turn_and_run(
+                prompt,
+                anchor,
+                "Retry",
+                Some("open_ai"),
+                Some("fixture"),
+                anchor,
+            )
+            .unwrap()
+        };
+        let launch = retry(&prompt, "b");
+        assert_eq!(
+            db.get_conversation_goal(&chat.id)
+                .unwrap()
+                .unwrap()
+                .source_message_id
+                .as_deref(),
+            Some("b")
+        );
+        db.finalize_conversation_turn(&launch.turn_id, "success", None, None)
+            .unwrap();
+        db.finish_agent_task_run(&launch.run_id, "completed", None, None, None)
+            .unwrap();
+        prompt.artifacts = None;
+        retry(&prompt, "a");
+        assert!(db.get_conversation_goal(&chat.id).unwrap().is_none());
     }
 
     #[test]

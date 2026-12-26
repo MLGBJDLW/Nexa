@@ -55,7 +55,7 @@ export function usePanelWindow(
     request.current = immediate => {
       if (inFlight) { pending = true; return; }
       if (immediate) { clearTimeout(timer); timer = undefined; void publish(); }
-      else if (!timer) timer = setTimeout(() => { timer = undefined; void publish(); }, 100);
+      else if (!timer) timer = setTimeout(() => { timer = undefined; void publish(); }, latest.current.data.dictation?.recording ? 48 : 100);
     };
     return () => {
       active = false;
@@ -66,12 +66,14 @@ export function usePanelWindow(
     };
   }, [owner, inline]);
 
-  const urgent = JSON.stringify([collapsed, data.epoch, data.busy, data.canSend, data.screenshotId, data.response,
-    data.muted, data.voiceBusy, data.handsFree, data.dictation?.id, data.dictation?.recording, data.transcript?.id]);
+  const urgent = JSON.stringify([collapsed, data.epoch, data.workspaceId, data.busy, data.canSend, data.response,
+    data.handsFree, data.dictation?.id, data.dictation?.recording, data.transcript?.id]);
   const encoded = JSON.stringify(data);
   const lastUrgent = useRef('');
   useLayoutEffect(() => {
-    request.current(urgent !== lastUrgent.current);
+    // The PCM meter has already coalesced its frames. A second timer in
+    // a hidden owner WebView would freeze this independent native surface.
+    request.current(urgent !== lastUrgent.current || !!data.dictation?.recording);
     lastUrgent.current = urgent;
   }, [owner, inline, encoded, urgent]);
   return inline;

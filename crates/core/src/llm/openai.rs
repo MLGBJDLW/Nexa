@@ -1161,7 +1161,10 @@ fn build_request_body_with_config(
     };
     let openrouter_glm53_contract =
         is_openrouter_glm53_profile(&reasoning_profile.id, &request.model);
-    let openrouter_glm = reasoning_profile.id == "openrouter-normalized-reasoning-v1";
+    let openrouter = matches!(
+        reasoning_profile.id.as_str(),
+        "openrouter-normalized-reasoning-v1" | "openrouter-retained-history-v1"
+    );
     let gateway_omits_parallel_tools = matches!(
         reasoning_profile.id.as_str(),
         "vercel-glm54-reasoning-v1"
@@ -1182,7 +1185,7 @@ fn build_request_body_with_config(
             | "verda-catalog-chat-v1"
             | "tencent-catalog-chat-v1"
             | "ark-plan-catalog-chat-v1"
-    ) || ((openrouter_glm
+    ) || ((openrouter
         || reasoning_profile.key.endpoint_id == "zenmux")
         && contract.catalog_parallel_tool_calls == Some(false));
     let ling_contract = reasoning_profile.id == "alibaba-antdigital-ling-v1";
@@ -1384,16 +1387,22 @@ fn build_request_body_with_config(
                 .as_ref()
                 .is_some_and(|tools| !tools.is_empty()))
         .then_some(true),
-        parallel_tool_calls: match request.tools.as_ref() {
-            Some(tools)
-                if !tools.is_empty()
-                    && request.parallel_tool_calls
-                    && supports_parallel_tool_calls =>
-            {
-                Some(true)
-            }
-            _ => None,
-        },
+        // Omission defaults to parallel calls on these hosts. Fast control needs
+        // an explicit false for one action per observation. Keep the field off
+        // routes that have no such parameter, including private gateways.
+        parallel_tool_calls: (supports_parallel_tool_calls
+            && request
+                .tools
+                .as_ref()
+                .is_some_and(|tools| !tools.is_empty())
+            && (request.parallel_tool_calls
+                || (openrouter && contract.catalog_parallel_tool_calls == Some(true))
+                || (provider_type == ProviderType::OpenAi
+                    && super::provider_boundary::is_openai_public_endpoint(
+                        provider_type,
+                        config.and_then(|config| config.base_url.as_deref()),
+                    ))))
+        .then_some(request.parallel_tool_calls),
         stop: if suppress_stop {
             None
         } else {
@@ -7244,9 +7253,13 @@ data: [DONE]
     }
 
     #[test]
-    fn moonshot_k31_pro_and_highspeed_use_the_direct_reasoning_and_output_contract() {
+    fn moonshot_pro_and_flash_use_their_direct_reasoning_and_output_contracts() {
         let config = endpoint_config(ProviderType::Moonshot, "https://api.moonshot.ai/v1");
-        for model in ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"] {
+        for model in [
+            "kimi-k3.1-pro",
+            "kimi-k3.1-pro-highspeed",
+            "kimi-k3.2-flash",
+        ] {
             let mut request = endpoint_reasoning_request(model);
             request.max_tokens = Some(131_072);
             request.reasoning_enabled = Some(false);
@@ -7262,14 +7275,22 @@ data: [DONE]
             assert!(body.get("temperature").is_none());
             assert!(body.get("thinking_budget").is_none());
             request.reasoning_enabled = Some(true);
-            request.reasoning_effort = Some(ReasoningEffort::Low);
+            let flash = model == "kimi-k3.2-flash";
+            request.reasoning_effort = Some(if flash {
+                ReasoningEffort::XHigh
+            } else {
+                ReasoningEffort::Low
+            });
             let body = serde_json::to_value(build_request_body_with_config(
                 &request,
                 false,
                 Some(&config),
             ))
             .unwrap();
-            assert_eq!(body["reasoning_effort"], "low");
+            assert_eq!(
+                body["reasoning_effort"],
+                if flash { "xhigh" } else { "low" }
+            );
         }
     }
 
@@ -7437,6 +7458,29 @@ data: [DONE]
         .unwrap();
         assert_eq!(body["reasoning_effort"], "low");
         assert!(body.get("enable_thinking").is_none());
+    }
+
+    #[test]
+    fn fast_computer_use_qwen4_disables_thinking_on_the_wire() {
+        let config = endpoint_config(
+            ProviderType::Qwen,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        );
+        let mut request = endpoint_reasoning_request("qwen4-max");
+        request.reasoning_enabled = Some(false);
+        request.reasoning_effort = None;
+        request.thinking_budget = None;
+        request.parallel_tool_calls = false;
+        let body = serde_json::to_value(build_request_body_with_config(
+            &request,
+            true,
+            Some(&config),
+        ))
+        .unwrap();
+        assert_eq!(body["enable_thinking"], false);
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("thinking_budget").is_none());
+        assert_ne!(body["preserve_thinking"], true);
     }
 
     #[test]
@@ -9888,20 +9932,21 @@ data: [DONE]
         }
 
         let openrouter = (ProviderType::OpenRouter, "https://openrouter.ai/api/v1");
-        for ((provider, url), model, supports_stop) in [
-            (openrouter, "z-ai/glm-5.4", true),
-            (openrouter, "~z-ai/glm-latest", true),
-            (openrouter, "z-ai/glm-5.3", false),
-            (openrouter, "z-ai/glm-5.3:free", true),
-            (openrouter, "~z-ai/glm-latest:free", true),
-            (openrouter, "z-ai/glm-5.3-flash", false),
+        for ((provider, url), model, supports_stop, parallel) in [
+            (openrouter, "z-ai/glm-5.4", true, true),
+            (openrouter, "~z-ai/glm-latest", true, true),
+            (openrouter, "z-ai/glm-5.3", false, false),
+            (openrouter, "z-ai/glm-5.3:free", true, false),
+            (openrouter, "~z-ai/glm-latest:free", true, false),
+            (openrouter, "z-ai/glm-5.3-flash", false, false),
             (
                 (ProviderType::OpenAi, "https://ai-gateway.vercel.sh/v1"),
                 "zai/glm-5.4",
                 true,
+                false,
             ),
         ] {
-            let request = request_for(provider, model);
+            let mut request = request_for(provider, model);
             let config = endpoint_config(provider, url);
             let body = serde_json::to_value(build_request_body_with_config(
                 &request,
@@ -9912,7 +9957,18 @@ data: [DONE]
             assert_eq!(body["reasoning"]["effort"], "max", "{model}");
             assert!(body.get("thinking").is_none(), "{model}");
             assert!(body.get("tool_stream").is_none(), "{model}");
-            assert!(body.get("parallel_tool_calls").is_none(), "{model}");
+            assert_eq!(
+                body["parallel_tool_calls"].as_bool(),
+                parallel.then_some(true),
+                "{model}"
+            );
+            request.parallel_tool_calls = false;
+            let fast = build_request_body_with_config(&request, true, Some(&config));
+            assert_eq!(
+                fast.parallel_tool_calls,
+                parallel.then_some(false),
+                "{model}"
+            );
             if provider == ProviderType::OpenAi {
                 assert_eq!(body["messages"][1]["reasoning"], "full prior reasoning");
                 assert!(body["messages"][1].get("reasoning_content").is_none());
@@ -10610,8 +10666,11 @@ data: [DONE]
     #[test]
     fn gateways_replay_raw_reasoning_details_without_text_rewrite() {
         let openrouter = (ProviderType::OpenRouter, "https://openrouter.ai/api/v1");
+        let vercel = (ProviderType::OpenAi, "https://ai-gateway.vercel.sh/v1");
         for ((provider, url), model) in [
             (openrouter, "moonshotai/kimi-k3"),
+            (openrouter, "moonshotai/kimi-k3.2-flash"),
+            (openrouter, "tencent/hy4.1-flash"),
             (openrouter, "future/newly-discovered-reasoner"),
             (openrouter, "google/gemini-4-carbon"),
             (openrouter, "google/gemini-4-hydrogen"),
@@ -10622,10 +10681,9 @@ data: [DONE]
                 (ProviderType::OpenAi, "https://zenmux.ai/api/v1"),
                 "z-ai/glm-5.4",
             ),
-            (
-                (ProviderType::OpenAi, "https://ai-gateway.vercel.sh/v1"),
-                "zai/glm-5.4",
-            ),
+            (vercel, "zai/glm-5.4"),
+            (vercel, "moonshotai/kimi-k3.2-flash"),
+            (vercel, "tencent/hy4.1-flash"),
         ] {
             let config = endpoint_config(provider, url);
             let profile = resolve_reasoning_profile(
@@ -10695,6 +10753,14 @@ data: [DONE]
                 serde_json::Value::Array(details)
             );
             assert!(body["messages"][0].get("reasoning_content").is_none());
+            if model == "moonshotai/kimi-k3.2-flash" {
+                assert_eq!(
+                    profile.replay_policy,
+                    ReasoningReplayPolicy::RequiredOnToolCall
+                );
+                assert_eq!(body["reasoning"]["effort"], "low");
+                assert!(body.get("reasoning_effort").is_none());
+            }
         }
     }
 

@@ -1166,8 +1166,8 @@ fn spawn_terminal_waiter(
 fn shell_integration_bootstrap(shell_kind: &str) -> Option<String> {
     if matches!(shell_kind, "powershell" | "pwsh") {
         return Some(
-            "$global:NexaOriginalPrompt=${function:prompt}; function global:prompt { $nexaSucceeded=$?; $nexaExit=if ($nexaSucceeded) { 0 } elseif ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) { $global:LASTEXITCODE } else { 1 }; $nexaEsc=[char]27; [Console]::Write(\"$nexaEsc]633;D;$nexaExit`a$nexaEsc]633;P;Cwd=$($PWD.Path)`a$nexaEsc]633;A`a\"); if ($global:NexaOriginalPrompt) { & $global:NexaOriginalPrompt } else { \"PS $($PWD.Path)> \" } }\r"
-                .to_string(),
+            nexa_core::shell_environment::POWERSHELL_UTF8_IO.to_owned()
+                + "$global:NexaOriginalPrompt=${function:prompt}; function global:prompt { $nexaSucceeded=$?; $nexaExit=if ($nexaSucceeded) { 0 } elseif ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) { $global:LASTEXITCODE } else { 1 }; $nexaEsc=[char]27; [Console]::Write(\"$nexaEsc]633;D;$nexaExit`a$nexaEsc]633;P;Cwd=$($PWD.Path)`a$nexaEsc]633;A`a\"); if ($global:NexaOriginalPrompt) { & $global:NexaOriginalPrompt } else { \"PS $($PWD.Path)> \" } }\r",
         );
     }
     let tools = nexa_core::shell_environment::bundled_tools::posix_bootstrap(shell_kind);

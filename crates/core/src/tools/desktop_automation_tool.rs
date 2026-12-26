@@ -17,7 +17,11 @@ use crate::execution_environment::{
     ExecutionEnvironment, ExecutionRequest, LocalDetachedProcessExecutionEnvironment,
 };
 
-use super::desktop_app_catalog::{claim_application, discover_applications, resolve_application};
+use super::desktop_app_catalog::{
+    claim_application, discover_applications, resolve_application, BrowserIntent,
+};
+pub const BROWSER_REUSED: &str = "Existing browser window activated.";
+pub use super::desktop_app_catalog::{app_request, AppIndex, LookupError};
 use super::path_utils::{resolve_path_in_sources, PathKind};
 use super::{scoped_sources, Tool, ToolCategory, ToolDef, ToolResult};
 
@@ -268,11 +272,17 @@ impl Tool for DesktopAutomationTool {
                 )
             })?;
             let application = resolve_application(conversation_id, app_id)?;
+            let prompt=match (application.browser_class(),application.browser_intent) {
+                (Some(_),BrowserIntent::PreferCurrent)=>"Return to the current browser window, or start the browser if no window exists?",
+                (Some(_),BrowserIntent::ExistingOnly | BrowserIntent::Original)=>"Return to an existing browser window without opening a new one?",
+                (Some(_),BrowserIntent::NewWindow)=>"Open a new blank browser window?",
+                _=>"Launch this installed application with no arguments?",
+            };
             return Ok(Some(format!(
-                "Launch this installed application with no arguments?\n{}",
+                "{prompt}\n{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "name": application.name, "executable": application.executable,
-                    "registration": application.registration, "args": [],
+                    "registration": application.registration, "args": application.launch_args(),
                 }))
                 .expect("application approval is serializable")
             )));
@@ -352,7 +362,42 @@ impl Tool for DesktopAutomationTool {
                 })?;
                 let application = claim_application(conversation_id, app_id)?;
                 let target = application.executable.to_string_lossy().into_owned();
-                let mut request = DesktopLaunchCommand::new(&target, Vec::new())
+                #[cfg(all(windows, feature = "desktop-control"))]
+                if application.browser_class().is_some() {
+                    let verified = application.clone();
+                    let existing = tokio::task::spawn_blocking(move || {
+                        super::computer_use_tool::reuse_application(&verified)
+                    })
+                    .await
+                    .map_err(|_| CoreError::Internal("Browser activation interrupted.".into()))??;
+                    if let Some((window, pid)) = existing {
+                        let mut receipt = artifact(&args, Some(target), false, false, Some(pid));
+                        receipt["installedCatalogVerified"] = true.into();
+                        receipt["reusedWindow"] = true.into();
+                        receipt["windowId"] = window.into();
+                        receipt["appId"] = app_id.into();
+                        return Ok(ToolResult{
+                            call_id:call_id.into(), is_error:false,artifacts:Some(receipt),
+                            content:format!("{BROWSER_REUSED} No process or tab was created. Observe the active window before additional input."),
+                        });
+                    }
+                }
+                #[cfg(not(all(windows, feature = "desktop-control")))]
+                if matches!(
+                    application.browser_intent,
+                    BrowserIntent::Original | BrowserIntent::ExistingOnly
+                ) {
+                    return Err(CoreError::InvalidInput(
+                        "Existing window control is unavailable in this build.".into(),
+                    ));
+                }
+                let launch_args = application.launch_args();
+                let launch_kind = if launch_args.is_empty() {
+                    "with no arguments"
+                } else {
+                    "with a new blank window"
+                };
+                let mut request = DesktopLaunchCommand::new(&target, launch_args)
                     .into_execution_request(source_scope);
                 request.cwd = application
                     .executable
@@ -367,7 +412,7 @@ impl Tool for DesktopAutomationTool {
                 receipt["launchExecutableName"] = application.executable_name.clone().into();
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
-                    content: format!("Launched installed application {} with no arguments. Initial process id: {:?}; launch executable hint: {}. Applications can hand off to a different process id AND name. Call computer_use with target.kind=window and action=list_windows to discover the actual window/appName, then capture the chosen window to verify readiness before input. Only use wait_for_window with an app_name already verified in that inventory. This single-use launch token was consumed; inspect state before requesting another launch.", application.name, launched.process_id, application.executable_name),
+                    content: format!("Launched installed application {} {launch_kind}. Initial process id: {:?}; launch executable hint: {}. Applications can hand off to a different process id AND name. Call computer_use with target.kind=window and action=list_windows to discover the actual window/appName, then capture the chosen window to verify readiness before input. Only use wait_for_window with an app_name already verified in that inventory. This single-use launch token was consumed; inspect state before requesting another launch.", application.name, launched.process_id, application.executable_name),
                     is_error: false,
                     artifacts: Some(receipt),
                 })

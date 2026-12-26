@@ -1,6 +1,7 @@
 //! Nexa tools for an upstream-owned agent loop. No model is sampled here.
 
 use super::tool_dispatch::{ToolDispatchContext, ToolDispatchRuntime};
+use super::turn_loop::goal::{GoalRun, Next as GoalNext};
 use super::*;
 use crate::runtime_receipts::RuntimeReceipts;
 use crate::tools::ToolResult;
@@ -142,6 +143,103 @@ mod tests {
         };
         (ExternalToolSession::new(input).unwrap(), count, rx)
     }
+    #[tokio::test]
+    async fn subscription_goal_cleanup_is_bound_to_the_admitted_request() {
+        use crate::conversation::ConversationGoalStatus::{Active, Paused};
+        for provider in ["github_copilot", "openai_codex"] {
+            let (fixture, _, _rx) = session(4);
+            let mut input = fixture.input;
+            input.tools.register(Box::new(
+                crate::tools::conversation_goal_tool::UpdateGoalTool,
+            ));
+            let db = &input.db;
+            let id = input.conversation_id.as_str();
+            let begin = |scoped| {
+                SubscriptionGoalGuard::begin(
+                    provider,
+                    scoped,
+                    &input.tools,
+                    &input.config,
+                    db.clone(),
+                    id,
+                )
+                .unwrap()
+            };
+            let status = || db.get_conversation_goal(id).unwrap().unwrap().status;
+            db.set_conversation_goal(id, "Check the current result")
+                .unwrap();
+            begin(false).finish(
+                false,
+                Some(&CoreError::AwaitingUserInput {
+                    interaction_id: "q".into(),
+                }),
+            );
+            begin(false).finish(
+                false,
+                Some(&CoreError::RecoveryRequired {
+                    message: "connection lost".into(),
+                    action_reconciliation: true,
+                }),
+            );
+            begin(true).finish(true, None);
+            assert_eq!(status(), Active);
+            let late = begin(false);
+            begin(false).finish(true, None);
+            assert_eq!(status(), Paused);
+            db.set_conversation_goal(id, "Replacement").unwrap();
+            drop(late);
+            assert_eq!(status(), Active);
+            begin(false).finish(false, Some(&CoreError::Agent("startup failed".into())));
+            assert_eq!(status(), Paused);
+            db.set_conversation_goal(id, "Abort before first tool")
+                .unwrap();
+            drop(begin(false));
+            assert_eq!(status(), Paused);
+        }
+    }
+
+    #[tokio::test]
+    async fn subscription_goal_waits_for_verified_persisted_answer() {
+        for provider in ["github_copilot", "openai_codex"] {
+            let (fixture, _, _rx) = session(4);
+            let mut input = fixture.input;
+            input.runtime_provider = provider.into();
+            input.tools.register(Box::new(
+                crate::tools::conversation_goal_tool::UpdateGoalTool,
+            ));
+            let db = input.db.clone();
+            let id = input.conversation_id.clone();
+            let goal = db.set_conversation_goal(&id, "Count three items").unwrap();
+            let tools = ExternalToolSession::new(input).unwrap();
+            assert!(tools
+                .goal_repair_status("A first attempt")
+                .await
+                .unwrap()
+                .is_some());
+            let result = tools
+                .execute(ToolCallRequest {
+                    id: "done".into(),
+                    name: "update_goal".into(),
+                    arguments: r#"{"status":"complete","evidence":"Counted A, B and C."}"#.into(),
+                    thought_signature: None,
+                })
+                .await
+                .unwrap();
+            assert!(!result.result.is_error);
+            assert!(tools
+                .goal_repair_status("Three items.")
+                .await
+                .unwrap()
+                .is_none());
+            assert!(db.goal_can_dispatch(&goal).unwrap());
+            tools.persist_answer("Three items.").await.unwrap();
+            assert_eq!(
+                db.get_conversation_goal(&id).unwrap().unwrap().status,
+                crate::conversation::ConversationGoalStatus::Complete
+            );
+        }
+    }
+
     fn call(id: &str, value: i32) -> ToolCallRequest {
         ToolCallRequest {
             id: id.into(),
@@ -149,6 +247,81 @@ mod tests {
             arguments: serde_json::json!({"value":value}).to_string(),
             thought_signature: None,
         }
+    }
+
+    #[cfg(all(windows, feature = "desktop-control"))]
+    #[test]
+    fn fast_computer_use_shares_the_realtime_limit_without_widening_policy() {
+        for (max, expected) in [(u32::MAX, 24), (48, 24), (5, 5), (0, 0)] {
+            let mut cfg = AgentConfig {
+                max_iterations: max,
+                ..Default::default()
+            };
+            cfg.apply_control_budget();
+            assert_eq!(
+                cfg.max_iterations, max,
+                "ordinary chat retains its own budget"
+            );
+            cfg.request_kind = AgentRequestKind::FastComputerUse {
+                minimum_reasoning: false,
+                observe_foreground: true,
+            };
+            cfg.apply_control_budget();
+            assert_eq!(cfg.max_iterations, expected);
+        }
+    }
+
+    #[cfg(all(windows, feature = "desktop-control"))]
+    #[test]
+    fn external_fast_control_uses_the_same_scoped_numbered_desktop_as_discovery() {
+        let (fixture, _, _events) = session(8);
+        assert!(fixture.input.tools.contains("count_effect"));
+        let mut input = fixture.input;
+        input.config.request_kind = AgentRequestKind::FastComputerUse {
+            minimum_reasoning: true,
+            observe_foreground: true,
+        };
+        let registry = crate::tools::default_tool_registry();
+        input.tools = registry.clone();
+        let session = ExternalToolSession::new(input).unwrap();
+        let definitions = session.definitions();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0].name, "computer_use");
+        let fields = &definitions[0].parameters["properties"];
+        assert!(fields.get("frame").is_some() && fields.get("app").is_some());
+        assert!(fields.get("target").is_none());
+        let tools = &session.input.tools;
+        assert_eq!(tools.tool_names(), ["nexa_desktop"]);
+        assert!(tools.requires_confirmation(
+            "computer_use",
+            &serde_json::json!({
+                "action":"press", "key_sequence":"alt+tab", "frame":201
+            })
+        ));
+
+        // ACP may already have projected its registry before connecting.
+        let config = &session.input.config;
+        let projected = tools.clone().for_fast_computer_use(config);
+        assert_eq!(
+            projected.definitions()[0].parameters,
+            definitions[0].parameters
+        );
+        let limited = registry
+            .without_names(&["desktop_automation"])
+            .for_fast_computer_use(config);
+        assert!(limited.definitions()[0].parameters["properties"]
+            .get("app")
+            .is_none());
+        let observe_only = registry
+            .filtered(&["computer_observe".into()])
+            .for_fast_computer_use(config);
+        assert_eq!(observe_only.tool_names(), ["computer_observe"]);
+        let mut plan = session.input.config;
+        plan.execution_mode = AgentExecutionMode::Plan;
+        assert!(!registry
+            .plan_mode_filtered()
+            .for_fast_computer_use(&plan)
+            .contains("nexa_desktop"));
     }
 
     #[tokio::test]
@@ -1740,6 +1913,64 @@ pub struct ExternalToolOutput {
     pub visual_parts: Vec<ContentPart>,
 }
 
+// Only a main subscription driver with a verification callback may own
+// the goal. A live session or a worker sharing tool scope cannot claim it.
+fn subscription_goal(
+    provider: &str,
+    scoped: bool,
+    tools: &ToolRegistry,
+    config: &AgentConfig,
+    db: &Database,
+    conversation: &str,
+) -> Result<Option<GoalRun>, CoreError> {
+    if scoped
+        || !matches!(provider, "github_copilot" | "openai_codex")
+        || !tools.contains("update_goal")
+    {
+        return Ok(None);
+    }
+    GoalRun::load(config, db, Some(conversation))
+}
+
+/// Bind before connection setup. A driver can fail before preparing tools
+/// or be dropped while waiting for a provider. Neither path necessarily
+/// reaches the final answer hook. The database checks ID and generation.
+#[must_use]
+pub struct SubscriptionGoalGuard {
+    db: Arc<Database>,
+    run: Option<GoalRun>,
+}
+
+impl SubscriptionGoalGuard {
+    pub fn begin(
+        provider: &str,
+        scoped: bool,
+        tools: &ToolRegistry,
+        config: &AgentConfig,
+        db: Arc<Database>,
+        conversation: &str,
+    ) -> Result<Self, CoreError> {
+        let run = subscription_goal(provider, scoped, tools, config, &db, conversation)?;
+        Ok(Self { db, run })
+    }
+
+    pub fn finish(mut self, cancelled: bool, error: Option<&CoreError>) {
+        if !GoalRun::should_pause(cancelled, error) {
+            self.run = None;
+        }
+    }
+}
+
+impl Drop for SubscriptionGoalGuard {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.take() {
+            if let Err(error) = run.pause(&self.db) {
+                tracing::warn!("Could not pause interrupted subscription goal: {error}");
+            }
+        }
+    }
+}
+
 pub struct ExternalToolSession {
     pending_interaction: tokio::sync::watch::Sender<Option<String>>,
     tool_cancellation: CancellationToken,
@@ -1755,6 +1986,7 @@ pub struct ExternalToolSession {
 }
 
 struct ExternalToolState {
+    goal: Option<GoalRun>,
     needs_screen_pixels: bool,
     plan: AgentTaskPlan,
     recorder: TurnLoopRecorder,
@@ -1789,7 +2021,11 @@ impl ExternalToolState {
 }
 
 impl ExternalToolSession {
-    pub fn new(input: ExternalToolSessionInput) -> Result<Self, CoreError> {
+    pub fn new(mut input: ExternalToolSessionInput) -> Result<Self, CoreError> {
+        input.config.apply_control_budget();
+        if cfg!(all(windows, feature = "desktop-control")) {
+            input.tools = input.tools.for_fast_computer_use(&input.config);
+        }
         let privacy_lease = input.db.privacy_lease(&input.cancellation)?;
         let parent_run_id = input
             .db
@@ -1810,8 +2046,24 @@ impl ExternalToolSession {
         let saved_plan = resumed_execution
             .as_ref()
             .and_then(|saved| saved.plan.as_ref());
-        let routing_objective = saved_plan
-            .map(|plan| plan.objective.as_str())
+        let goal = subscription_goal(
+            &input.runtime_provider,
+            input.tool_scope.is_some(),
+            &input.tools,
+            &input.config,
+            &input.db,
+            &input.conversation_id,
+        )?;
+        if goal.is_none() && input.tools.contains("update_goal") {
+            input.tools = input.tools.without_names(&["update_goal"]);
+        }
+        let goal_objective = goal.as_ref().map(|run| {
+            let text = run.routing_objective(&input.user_prompt);
+            privacy_lease.policy.project_text(&text).into_owned()
+        });
+        let routing_objective = goal_objective
+            .as_deref()
+            .or_else(|| saved_plan.map(|plan| plan.objective.as_str()))
             .or_else(|| {
                 (input.config.request_kind == AgentRequestKind::SubagentWorker)
                     .then_some(input.config.delegated_task.as_deref())
@@ -1823,14 +2075,23 @@ impl ExternalToolSession {
             &input.config.system_prompt,
             !source_scope.is_empty(),
         );
-        let plan = saved_plan.cloned().unwrap_or_else(|| {
+        let build_plan = || {
             build_task_plan(TaskPlanningInput::for_requirements(
                 routing_objective,
                 &route.requirements,
                 !source_scope.is_empty(),
                 source_scope.len(),
             ))
-        });
+        };
+        let plan = match saved_plan.cloned() {
+            Some(mut saved) => {
+                if goal.is_some() {
+                    super::turn_loop::goal::refresh_plan(&mut saved, build_plan());
+                }
+                saved
+            }
+            None => build_plan(),
+        };
         let privacy = privacy_lease.policy.config().clone();
         let activity = crate::activity::ActivityRuntime::with_database((*input.db).clone())?;
         let desktop_profile = resolve_orchestration_profile(OrchestrationProfileInput {
@@ -1881,6 +2142,7 @@ impl ExternalToolSession {
             action_reconciliation.retain_unknown_action();
         }
         let state = ExternalToolState {
+            goal,
             needs_screen_pixels: crate::vision_router::NativeImagePolicy::needs_screen_pixels(
                 &input.user_prompt,
             ),
@@ -2033,6 +2295,11 @@ impl ExternalToolSession {
                 visual_parts: Vec::new(),
             });
         }
+        if let Some(run) = &state.goal {
+            if !self.input.db.goal_can_dispatch(&run.goal)? {
+                return Err(CoreError::Cancelled("Goal changed or suspended".into()));
+            }
+        }
         // The automatic/unlimited sentinel must remain unlimited. Converting it
         // into 256 callbacks terminated healthy long-running subscription work.
         let limit = self.input.config.max_iterations;
@@ -2084,6 +2351,7 @@ impl ExternalToolSession {
         let mut started = HashSet::new();
         let approval = Some(self.input.approval.clone());
         let ExternalToolState {
+            goal,
             needs_screen_pixels,
             plan,
             recorder,
@@ -2097,9 +2365,12 @@ impl ExternalToolSession {
             desktop_profile,
             ..
         } = &mut *state;
-        let outcome = ToolDispatchRuntime {
+        let runtime = ToolDispatchRuntime {
             native_vision: Some(self.input.native_vision),
             live_voice: self.input.runtime_provider == "live",
+            steering: None,
+            #[cfg(all(windows, feature = "desktop-control"))]
+            external_prompt: Some(&self.input.user_prompt),
             tools: &self.input.tools,
             config: &self.input.config,
             context_window_resolution: self.input.config.context_window_resolution,
@@ -2110,43 +2381,55 @@ impl ExternalToolSession {
             activity_runtime: &self.activity,
             tool_scope: self.input.tool_scope.as_ref(),
             anonymous_window_scope: &self.input.conversation_id,
+        };
+        let owner = goal
+            .as_ref()
+            .filter(|_| call.name == "update_goal")
+            .map(|run| (run.goal.id.clone(), run.goal.generation));
+        let outcome = crate::tools::conversation_goal_tool::GOAL_OWNER
+            .scope(
+                owner,
+                runtime.dispatch_tool_calls(
+                    ToolDispatchContext {
+                        needs_screen_pixels: *needs_screen_pixels,
+                        delegated_recovery: self.delegated_recovery(),
+                        db: &self.input.db,
+                        tx: &self.input.events,
+                        conversation_id: Some(&self.input.conversation_id),
+                        turn_id: Some(&self.input.turn_id),
+                        source_scope: &self.source_scope,
+                        model,
+                        privacy_cfg: &self.privacy,
+                        route_kind: AgentRouteKind::InteractionOperation,
+                        tool_round_index: *rounds,
+                        execution_batch_id: &execution_batch_id,
+                        tool_defs: &mut definitions,
+                        messages: &mut messages,
+                        persisted_trace_items: trace_items,
+                        task_plan: plan,
+                        loop_recorder: recorder,
+                        loop_guard: guard,
+                        trace: &mut trace,
+                        sort_order: next_sort_order,
+                        pending_action_reconciliation: action_reconciliation
+                            .blocks_interactive_input()
+                            || desktop_resume_workflow
+                                .as_ref()
+                                .is_some_and(|workflow| workflow.has_pending_local_targets()),
+                        workspace_isolation: false,
+                    },
+                    &batch,
+                    block,
+                    &mut started,
+                    super::tool_dispatch::DispatchOrigin::Model {
+                        child_budget: Some(limit.saturating_sub(*rounds).saturating_sub(1)),
+                    },
+                ),
+            )
+            .await?;
+        if let Some(run) = goal {
+            run.observe(batch.as_slice(), &outcome.summaries);
         }
-        .dispatch_tool_calls(
-            ToolDispatchContext {
-                needs_screen_pixels: *needs_screen_pixels,
-                delegated_recovery: self.delegated_recovery(),
-                db: &self.input.db,
-                tx: &self.input.events,
-                conversation_id: Some(&self.input.conversation_id),
-                turn_id: Some(&self.input.turn_id),
-                source_scope: &self.source_scope,
-                model,
-                privacy_cfg: &self.privacy,
-                route_kind: AgentRouteKind::InteractionOperation,
-                tool_round_index: *rounds,
-                execution_batch_id: &execution_batch_id,
-                tool_defs: &mut definitions,
-                messages: &mut messages,
-                persisted_trace_items: trace_items,
-                task_plan: plan,
-                loop_recorder: recorder,
-                loop_guard: guard,
-                trace: &mut trace,
-                sort_order: next_sort_order,
-                pending_action_reconciliation: action_reconciliation.blocks_interactive_input()
-                    || desktop_resume_workflow
-                        .as_ref()
-                        .is_some_and(|workflow| workflow.has_pending_local_targets()),
-                workspace_isolation: false,
-            },
-            &batch,
-            block,
-            &mut started,
-            super::tool_dispatch::DispatchOrigin::Model {
-                child_budget: Some(limit.saturating_sub(*rounds).saturating_sub(1)),
-            },
-        )
-        .await?;
         if spends_tool_budget {
             *rounds = rounds.saturating_add(1).saturating_add(outcome.child_calls);
         }
@@ -2159,7 +2442,6 @@ impl ExternalToolSession {
         action_reconciliation.observe_tool_results(batch.as_slice(), &outcome.summaries);
         if outcome.summaries.iter().any(|summary| {
             execution_calls
-                .as_slice()
                 .iter()
                 .find(|call| call.id == summary.call_id)
                 .is_some_and(|call| {
@@ -2180,7 +2462,6 @@ impl ExternalToolSession {
         }
         if outcome.summaries.iter().any(|summary| {
             execution_calls
-                .as_slice()
                 .iter()
                 .find(|call| call.id == summary.call_id)
                 .is_some_and(|call| {
@@ -2202,7 +2483,7 @@ impl ExternalToolSession {
         }
         if let Some(workflow) = desktop_resume_workflow.as_mut() {
             let had_browser_targets = !workflow.checkpoint.browser_observation_targets.is_empty();
-            for call in execution_calls.as_slice().iter().filter(|call| {
+            for call in execution_calls.iter().filter(|call| {
                 matches!(
                     call.name.as_str(),
                     "computer_observe" | "computer_control" | "browser_session"
@@ -2345,6 +2626,9 @@ impl ExternalToolSession {
         ))?;
         state.needs_screen_pixels |=
             crate::vision_router::NativeImagePolicy::needs_screen_pixels(&steering.content);
+        if let Some(run) = &mut state.goal {
+            run.invalidate_proposal();
+        }
         // No suspension point between the commit and the receipt. A hard
         // stop joins the driver before recovering any remaining messages.
         if let Some(receipt) = &steering.receipt {
@@ -2481,6 +2765,56 @@ impl ExternalToolSession {
             })
     }
 
+    /// Subscription drivers already have a post-answer verification loop.
+    /// Admit a continuation through that loop without queuing a second run.
+    pub async fn goal_repair_status(
+        &self,
+        answer: &str,
+    ) -> Result<Option<(String, Vec<String>)>, CoreError> {
+        let mut state = self.state.lock().await;
+        let ExternalToolState {
+            goal,
+            plan,
+            trace_items,
+            rounds,
+            ..
+        } = &mut *state;
+        let Some(run) = goal else { return Ok(None) };
+        self.privacy_lease.ensure_current()?;
+        self.ensure_not_suspended()?;
+        self.ensure_delegated_recovery_clear()?;
+        if self.input.cancellation.is_cancelled() {
+            return Err(CoreError::Cancelled("Stopped by user".into()));
+        }
+        match run.reconcile(
+            &self.input.db,
+            *rounds < self.input.config.max_iterations,
+            plan,
+            answer,
+            trace_items,
+        )? {
+            GoalNext::Continue { prompt, .. } => Ok(Some((
+                self.privacy_lease.policy.project_text(&prompt).into_owned(),
+                vec![format!("goal-round-{rounds}")],
+            ))),
+            GoalNext::Paused(reason) => {
+                append_persisted_trace_status(trace_items, reason, "warning");
+                drop(state);
+                let _ = self
+                    .input
+                    .events
+                    .send(AgentEvent::ControllerStatus {
+                        code: "goal_paused".into(),
+                        content: reason.into(),
+                        tone: Some("warning".into()),
+                    })
+                    .await;
+                Ok(None)
+            }
+            GoalNext::Finish(_) | GoalNext::Done => Ok(None),
+        }
+    }
+
     /// Durable progress/partial output does not assert that final verification
     /// completed. Use the same sort owner as tools to preserve message ordering.
     pub async fn persist_intermediate(
@@ -2580,6 +2914,27 @@ impl ExternalToolSession {
             image_attachments: None,
         })?;
         state.next_sort_order += 1;
+        if !intermediate && !self.input.cancellation.is_cancelled() {
+            let ExternalToolState {
+                goal,
+                plan,
+                trace_items,
+                ..
+            } = &mut *state;
+            if let Some(run) = goal {
+                // Recheck the final text after the hook, pending-action and
+                // durable-message gates, using the same audit as API turns.
+                if let GoalNext::Finish(evidence) =
+                    run.reconcile(&self.input.db, false, plan, text, trace_items)?
+                {
+                    self.input.db.record_goal_state(
+                        &run.goal,
+                        crate::conversation::ConversationGoalStatus::Complete,
+                        Some(&evidence),
+                    )?;
+                }
+            }
+        }
         Ok(PersistedAssistantMessage { id, message })
     }
 }

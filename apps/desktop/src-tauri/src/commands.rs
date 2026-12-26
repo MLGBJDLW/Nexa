@@ -114,6 +114,7 @@ mod app_config;
 mod approval;
 mod chat_worktrees;
 mod code_review;
+mod panel_dialogue;
 pub use code_review::*;
 mod companion;
 mod context_policy;

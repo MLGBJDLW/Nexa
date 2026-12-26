@@ -2,6 +2,7 @@
 //! distributions supply missing ACP adapters; a similarly named CLI is not ACP.
 use super::{ExternalAgentLaunch, ExternalAgentPreset, PackageDistribution};
 use crate::error::CoreError;
+use crate::shell_environment::executable as is_executable;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -254,22 +255,6 @@ pub fn process_environment(overrides: &BTreeMap<String, String>) -> BTreeMap<Str
         set_env(&mut env, "PATH", path.to_string_lossy().into_owned());
     }
     env
-}
-
-fn is_executable(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
 }
 
 pub fn find_executable(command: &str, env: &BTreeMap<String, String>) -> Option<PathBuf> {

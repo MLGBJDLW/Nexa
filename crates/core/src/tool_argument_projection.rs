@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 pub fn is_sensitive_computer_control_name(name: &str) -> bool {
     name.trim().eq_ignore_ascii_case("computer_control")
+        || name.trim().eq_ignore_ascii_case("nexa_desktop")
         || name.trim().eq_ignore_ascii_case("computer_use")
         || name.trim().eq_ignore_ascii_case("phone_control")
 }
@@ -130,6 +131,20 @@ fn redacted_invalid_value(kind: &str, value: &Value) -> Value {
 
 /// Return the audit-safe form of a parsed tool argument object.
 pub fn audit_safe_arguments(tool_name: &str, arguments: &Value) -> Value {
+    if tool_name.eq_ignore_ascii_case("nexa_desktop") {
+        let mut result = audit_safe_computer_control_arguments(arguments);
+        if let Some(map) = result.as_object_mut() {
+            map.remove("url");
+            map.remove("app");
+            if let Some(n) = arguments["frame"].as_u64() {
+                map.insert("frame".into(), json!(n));
+            }
+            if let Some(submit) = arguments["submit"].as_bool() {
+                map.insert("submit".into(), json!(submit));
+            }
+        }
+        return result;
+    }
     if tool_name.trim().eq_ignore_ascii_case("computer_use") {
         let Ok(Some(route)) = crate::tools::unified_control::route_call("computer_use", arguments)
         else {

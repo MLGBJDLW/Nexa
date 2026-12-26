@@ -129,7 +129,10 @@ pub(super) struct ModelStepContext<'a> {
 
 pub(super) enum ModelStepOutcome {
     Completed(Box<ModelStepOutput>),
-    Restart { prompt_was_compacted: bool },
+    Restart {
+        prompt_was_compacted: bool,
+        user_steered: bool,
+    },
 }
 
 pub(super) struct ModelStepOutput {
@@ -223,7 +226,13 @@ impl AgentExecutor {
             force_answer_only,
             reasoning_disabled_for_tool_loop,
         } = options;
-        let request_tools = request_tools_with_native_search_plan(tool_defs, native_search_plan)?;
+        let mut request_tools =
+            request_tools_with_native_search_plan(tool_defs, native_search_plan)?;
+        if self.config.native_vision != Some(false)
+            && super::deepseek_grounding::uses_grid(self.config.provider_type, model)
+        {
+            super::deepseek_grounding::describe(&mut request_tools);
+        }
         let cumulative_budget_requires_low_reasoning =
             self.config.max_actual_tokens_per_run.is_some() && max_response_tokens <= 4_096;
         // An explicit native Off is already the lowest possible effort and
@@ -234,6 +243,13 @@ impl AgentExecutor {
             .as_ref()
             .is_some_and(ReasoningEffort::disables_thinking);
         let forced_progress_controls = (!explicit_off
+            && !matches!(
+                self.config.request_kind,
+                AgentRequestKind::FastComputerUse {
+                    minimum_reasoning: true,
+                    ..
+                }
+            )
             && (force_answer_only
                 || reasoning_disabled_for_tool_loop
                 || cumulative_budget_requires_low_reasoning))
@@ -293,15 +309,16 @@ impl AgentExecutor {
                 .map_or(self.config.reasoning_enabled, |controls| {
                     controls.reasoning_enabled
                 }),
-            reasoning_effort: forced_progress_controls.as_ref().map_or_else(
-                || configured_reasoning_effort,
-                |controls| controls.reasoning_effort.clone(),
-            ),
+            reasoning_effort: forced_progress_controls
+                .as_ref()
+                .map_or(configured_reasoning_effort, |controls| {
+                    controls.reasoning_effort.clone()
+                }),
             provider_type: self.config.provider_type,
             service_tier: self.config.service_tier,
             routing_session_id: conversation_id
                 .and_then(crate::llm::prompt_cache::privacy_preserving_routing_session_id),
-            parallel_tool_calls: true,
+            parallel_tool_calls: !self.config.request_kind.is_fast_computer_use(),
         })
     }
 
@@ -603,6 +620,20 @@ impl AgentExecutor {
             }};
         }
 
+        // Transport setup, the first decoded event and the first semantic
+        // token are different milestones. Never wait on diagnostics.
+        let report_timing = self.config.request_kind.is_main_agent() && turn_id.is_some();
+        let report_launch = |code: &str| {
+            if report_timing {
+                let _ = tx.try_send(AgentEvent::ControllerStatus {
+                    code: code.to_owned(),
+                    content: String::new(),
+                    tone: None,
+                });
+            }
+        };
+        report_launch("model_request_started");
+        let mut first_decoded = false;
         let attempt_timing = 'model_attempt: loop {
             let signal = if model_attempt.accepts_stream_steering()
                 && self.steering_rx.is_some()
@@ -711,8 +742,16 @@ impl AgentExecutor {
                 ModelStepWaitSignal::Progress(progress) => *progress,
             };
 
+            if !first_decoded
+                && matches!(&progress, model_attempt::ModelAttemptProgress::Provider(_))
+            {
+                first_decoded = true;
+                report_launch("provider_event_decoded");
+            }
             match progress {
-                model_attempt::ModelAttemptProgress::StreamOpened => {}
+                model_attempt::ModelAttemptProgress::StreamOpened => {
+                    report_launch("provider_stream_opened")
+                }
                 model_attempt::ModelAttemptProgress::Provider(
                     model_attempt::ModelAttemptProviderEvent {
                         event: model_attempt::AcceptedProviderEvent::Chunk(chunk),
@@ -1341,6 +1380,7 @@ impl AgentExecutor {
             if steering_texts.is_empty() {
                 return Ok(ModelStepOutcome::Restart {
                     prompt_was_compacted: false,
+                    user_steered: false,
                 });
             }
             final_answer_hygiene_scope.observe_user_texts(&steering_texts);
@@ -1369,6 +1409,7 @@ impl AgentExecutor {
             // preparation owns all summary/history reduction decisions.
             return Ok(ModelStepOutcome::Restart {
                 prompt_was_compacted: false,
+                user_steered: true,
             });
         }
 

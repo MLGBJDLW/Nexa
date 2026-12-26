@@ -89,7 +89,7 @@ impl Database {
         };
         let sql = format!("WITH scope AS (
             SELECT c.id,c.title,c.project_id FROM conversations c
-            WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+            WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL AND c.id NOT GLOB 'fast-control-*'
               AND (:global OR EXISTS (SELECT 1 FROM conversations current
                   WHERE current.id=:current AND current.project_id IS c.project_id)
                   OR (:current IS NULL AND c.project_id IS NULL))
@@ -184,7 +184,7 @@ impl Database {
         let sql = format!(
             "WITH scope AS (
                 SELECT id,title,updated_at FROM conversations
-                WHERE parent_conversation_id IS NULL AND (archived_at IS NOT NULL) = :archived
+                WHERE parent_conversation_id IS NULL AND id NOT GLOB 'fast-control-*' AND (archived_at IS NOT NULL) = :archived
                   AND (:date IS NULL OR (updated_at,id) < (:date,:id))
             ) {matches}
             SELECT s.id,coalesce(s.title,''),s.updated_at,hit.id,hit.sort_order,
