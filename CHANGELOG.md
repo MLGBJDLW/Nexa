@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.22.26](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.25...nexa-monorepo-v0.22.26) (2026-12-26)
+
+### Highlights
+
+- Keep working while long shell commands run. Follow a job with its activity ID and read new output without restarting it. PowerShell and terminal results preserve multilingual text across reads and omit formatting codes.
+- Use Nexa Mode from the desktop control bar by typing, dictating or speaking with a supported realtime model. Select a separate control model, correct an instruction or stop a pending gesture.
+- Fast Computer Use rechecks screen layout, focus and pointer ownership before input. Browser actions use fresh numbered views and report control changes. If text may have reached a draft, Nexa still asks before sending it.
+- Check progress with `/goal`, pause with `/goal pause`, and continue with `/goal resume`. Use `/goal --turns N <objective>` to set a continuation allowance. Completion checks use the latest work and verification results.
+- Updated Kimi and Hy4.1 routes, voice limits and external agent presets reflect provider availability. Some models require separate account access.
+
+### Features
+
+* **agent:** run shell jobs concurrently, verify Fast actions and resume goals ([#703](https://github.com/MLGBJDLW/Nexa/issues/703)) ([0391f64](https://github.com/MLGBJDLW/Nexa/commit/0391f64eabb723bd0249ded4fb56ab9b4e3cdf3a))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 0391f64eabb723bd0249ded4fb56ab9b4e3cdf3a -->
+
+### What's Changed
+* feat(agent): run shell jobs concurrently, verify Fast actions and resume goals by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/703
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.25...nexa-monorepo-v0.22.26
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.25](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.24...nexa-monorepo-v0.22.25) (2026-12-24)
 
 ### Highlights
