@@ -309,15 +309,17 @@ const heygenVoices = Array.from({ length: 10 }, (_, i) => `preset-${i}`);
 assert.deepEqual(summarizeSpeechInventory([
   {
     id: 'google/gemini-2.5-flash-tts',
+    input_modalities: [{ type: 'text', max_characters: 1000 }],
     output_modalities: [speechOutput(googleVoices, ['pcm', 'wav'])],
     endpoints: [{ provider_slug: 'google-vertex/global', output_modalities: [speechOutput(['voice-0'], ['pcm'])] }],
   },
   {
     id: 'heygen/heygen-voice-1-turbo',
+    input_modalities: [{ type: 'text', max_characters: 10000 }],
     output_modalities: [speechOutput(heygenVoices, ['pcm'])],
     endpoints: [
-      { provider_slug: 'heygen', output_modalities: [speechOutput(heygenVoices, ['pcm'])] },
-      { provider_slug: 'text-only', output_modalities: [{ type: 'text' }] },
+      { provider_slug: 'heygen', input_modalities: [{type:'text',max_characters:10000}], output_modalities: [speechOutput(heygenVoices, ['pcm'])] },
+      { provider_slug: 'text-only', input_modalities: [{type:'text',max_characters:10000}], output_modalities: [{ type: 'text' }] },
     ],
   },
   { id: 'example/audio', output_modalities: [{ type: 'audio' }] },
@@ -329,7 +331,7 @@ assert.deepEqual(summarizeSpeechInventory([
     endpoints: [{ provider: 'google-vertex/global', voices: ['voice-0'], formats: ['pcm'] }],
   },
   {
-    id: 'heygen/heygen-voice-1-turbo', voices: heygenVoices, formats: ['pcm'],
+    id: 'heygen/heygen-voice-1-turbo', voices: heygenVoices, formats: ['pcm'], maxInputCharacters: 10000,
     endpoints: [{ provider: 'heygen', voices: heygenVoices, formats: ['pcm'] }],
   },
   { id: 'example/untyped-voice', formats: ['pcm'], endpoints: [] },
@@ -630,10 +632,10 @@ assert.deepEqual(
 {
   for (const [id, version, command, pack] of [
     ['cline', '3.0.77', 'npx', 'cline'],
-    ['codebuddy-code', '2.191.6', 'npx', '@tencent-ai/codebuddy-code'],
-    ['codex-acp', '2.17.0', 'codex-acp', '@agentclientprotocol/codex-acp'],
+    ['codebuddy-code', '2.192.0', 'npx', '@tencent-ai/codebuddy-code'],
+    ['codex-acp', '2.18.0', 'codex-acp', '@agentclientprotocol/codex-acp'],
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
-    ['qwen-code', '0.31.0', 'qwen', '@qwen-code/qwen-code'],
+    ['qwen-code', '0.31.1', 'qwen', '@qwen-code/qwen-code'],
   ]) {
     const row = agents.find(item => item.registryId === id);
     const pin = pack + '@' + version;
@@ -661,7 +663,7 @@ assert.deepEqual(
 
 {
   const devin = agents.find(entry => entry.registryId === 'devin');
-  assert.equal(devin.registryVersion, '3000.18.2');
+  assert.equal(devin.registryVersion, '3000.18.13');
   assert.equal(Object.keys(devin.distribution.binary).length, 6);
   for (const artifact of Object.values(devin.distribution.binary)) {
     assert.ok(artifact.archive.startsWith('https://static.devin.ai/cli/' + devin.registryVersion + '/'));

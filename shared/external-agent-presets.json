@@ -14,34 +14,34 @@
     "env": {},
     "docsUrl": "https://github.com/tao12345666333/amp-acp",
     "registryId": "amp-acp",
-    "registryVersion": "0.13.0",
+    "registryVersion": "0.14.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.13.0/amp-acp-darwin-aarch64.tar.gz",
+          "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.14.0/amp-acp-darwin-aarch64.tar.gz",
           "cmd": "./amp-acp",
-          "sha256": "ca3315e3e54ea85c7e5db09d19a1908cd2ea149c8e83a728cefb814c7a490edf"
+          "sha256": "4401ce379163ba45b05cd36dd83bfd74d9886980dd2b1cacfd2e00663c0bdbb6"
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.13.0/amp-acp-darwin-x86_64.tar.gz",
+          "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.14.0/amp-acp-darwin-x86_64.tar.gz",
           "cmd": "./amp-acp",
-          "sha256": "75aeeb10a346276151fb38812a8aafd95d108765e794da0e1ff30b0aebfc6752"
+          "sha256": "87112a66a5418abf336e3aaf11bfd1c2a0182393c5b54cae704a5eb001af450d"
         },
         "linux-aarch64": {
-          "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.13.0/amp-acp-linux-aarch64.tar.gz",
+          "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.14.0/amp-acp-linux-aarch64.tar.gz",
           "cmd": "./amp-acp",
-          "sha256": "ad7e1c23ec29bf47f757d656fc4c9a957dd60533da034213a6bc7d33d1813d32"
+          "sha256": "2ba36221b8bf98dea44f84efa5e3ad5f533f288cad2c0db4d64adec4771fbc5c"
         },
         "linux-x86_64": {
-          "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.13.0/amp-acp-linux-x86_64.tar.gz",
+          "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.14.0/amp-acp-linux-x86_64.tar.gz",
           "cmd": "./amp-acp",
-          "sha256": "205c819383b6fd389b408120ebea9cdde5c2957530b5ce4ebc912998d4118f8b"
+          "sha256": "79b822653f718efcba0a32cc9facf2711164b920366b4b42829a2d0dc0077353"
         },
         "windows-x86_64": {
-          "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.13.0/amp-acp-windows-x86_64.zip",
+          "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.14.0/amp-acp-windows-x86_64.zip",
           "cmd": "amp-acp.exe",
-          "sha256": "5bb7aad1f40f6a1c41a81dbb566bf550a00a627da41508b035cca8765a1422dd"
+          "sha256": "7a7c3b058ab9744bd1575afad91ad9bac9865062f69efa8bf1154e2a685481fe"
         }
       }
     }
@@ -376,17 +376,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@tencent-ai/codebuddy-code@2.191.6",
+      "@tencent-ai/codebuddy-code@2.192.0",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://www.codebuddy.cn/cli/",
     "registryId": "codebuddy-code",
-    "registryVersion": "2.191.6",
+    "registryVersion": "2.192.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@tencent-ai/codebuddy-code@2.191.6",
+        "package": "@tencent-ai/codebuddy-code@2.192.0",
         "args": [
           "--acp"
         ]
@@ -408,11 +408,11 @@
     "env": {},
     "docsUrl": "https://github.com/agentclientprotocol/codex-acp",
     "registryId": "codex-acp",
-    "registryVersion": "2.17.0",
+    "registryVersion": "2.18.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@agentclientprotocol/codex-acp@2.17.0"
+        "package": "@agentclientprotocol/codex-acp@2.18.0"
       }
     }
   },
@@ -554,45 +554,45 @@
     "env": {},
     "docsUrl": "https://crow-ai.dev",
     "registryId": "crow-cli",
-    "registryVersion": "0.1.53",
+    "registryVersion": "0.1.56",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-darwin-aarch64.tar.gz",
-          "sha256": "6216e390d5d7f9c3767c9314c5fa84f02606881e36dddd947075080994fd1576",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.56/crow-cli-darwin-aarch64.tar.gz",
+          "sha256": "c3ac3a3c3f2d68640093f67361b3b48f0ba0a648ac2dcf77475817e58d53fcec",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-darwin-x86_64.tar.gz",
-          "sha256": "07f8013ccf4d43ead77cbbb8973d57271dca5f4d06c5e4880fbe754cf441e04a",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.56/crow-cli-darwin-x86_64.tar.gz",
+          "sha256": "5cefc2a229a531785554c222b49b673e88899baf475749d757b4d318a85ee996",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "linux-aarch64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-linux-aarch64.tar.gz",
-          "sha256": "5dadaf315b6173613cc6018801c8a68c991259028060449fb745a63e6be123e9",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.56/crow-cli-linux-aarch64.tar.gz",
+          "sha256": "43cee85cb85a4dc8df953b33be04d138f74626f50da5b091ecd273cf40433d91",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "linux-x86_64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-linux-x86_64.tar.gz",
-          "sha256": "918011f61140b59a5ec0a12f4c79af8b6be108a2e7c94f842ebb0fda311d17d7",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.56/crow-cli-linux-x86_64.tar.gz",
+          "sha256": "587af210576b173bff35fe2d84b334ca2996bfbd085dbb7aedcf66d990dbfa48",
           "cmd": "./crow-cli",
           "args": [
             "acp"
           ]
         },
         "windows-x86_64": {
-          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-windows-x86_64.zip",
-          "sha256": "8f50bdf60e8c446138811bce34215453864663b925160732b3a29792cfe4818e",
+          "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.56/crow-cli-windows-x86_64.zip",
+          "sha256": "de5f782f096b855411e0822e8124af50efe2d398d943cc7042d5b41d8d0f693a",
           "cmd": "./crow-cli.exe",
           "args": [
             "acp"
@@ -618,57 +618,57 @@
     "env": {},
     "docsUrl": "https://cursor.com/docs/cli/acp",
     "registryId": "cursor",
-    "registryVersion": "2026.12.15",
+    "registryVersion": "2026.12.23",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://downloads.cursor.com/lab/2026.12.15-99da7c2/darwin/arm64/agent-cli-package.tar.gz",
+          "archive": "https://downloads.cursor.com/lab/2026.12.23-045d656/darwin/arm64/agent-cli-package.tar.gz",
           "cmd": "./dist-package/cursor-agent",
           "args": [
             "acp"
           ],
-          "sha256": "d2b3a158776ff32817672cce28e516bf9a0d0e589c7ee37e93ff5c7cf6f1a9dd"
+          "sha256": "9bc6d9a99fe771015175a198dc2fd727d5d782ebc12cb1b4642ad3a2ec74189a"
         },
         "darwin-x86_64": {
-          "archive": "https://downloads.cursor.com/lab/2026.12.15-99da7c2/darwin/x64/agent-cli-package.tar.gz",
+          "archive": "https://downloads.cursor.com/lab/2026.12.23-045d656/darwin/x64/agent-cli-package.tar.gz",
           "cmd": "./dist-package/cursor-agent",
           "args": [
             "acp"
           ],
-          "sha256": "9f156e3a6346ff072694acf1d8a9f8b11baca31f8a6d88fedbf1dd55377e2b21"
+          "sha256": "0299749f699ec2ad2f72f269c205e071cbad51696e09e8e2012fdb716ca5a59a"
         },
         "linux-aarch64": {
-          "archive": "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/arm64/agent-cli-package.tar.gz",
+          "archive": "https://downloads.cursor.com/lab/2026.12.23-045d656/linux/arm64/agent-cli-package.tar.gz",
           "cmd": "./dist-package/cursor-agent",
           "args": [
             "acp"
           ],
-          "sha256": "9a0046ecf1269b3f58e2254ac2329f2694e40c6ecc1829434597f0bf8bf37c3c"
+          "sha256": "9e4036633c7f34754a335156876a5bd257c97387e8f2de39277205ecbaaa004d"
         },
         "linux-x86_64": {
-          "archive": "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/x64/agent-cli-package.tar.gz",
+          "archive": "https://downloads.cursor.com/lab/2026.12.23-045d656/linux/x64/agent-cli-package.tar.gz",
           "cmd": "./dist-package/cursor-agent",
           "args": [
             "acp"
           ],
-          "sha256": "af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343"
+          "sha256": "a3e30342107d18925ec8f0caaddfdaea187ea05b7d8498259c34e3bbb5635094"
         },
         "windows-aarch64": {
-          "archive": "https://downloads.cursor.com/lab/2026.12.15-99da7c2/windows/arm64/agent-cli-package.zip",
+          "archive": "https://downloads.cursor.com/lab/2026.12.23-045d656/windows/arm64/agent-cli-package.zip",
           "cmd": "./dist-package\\cursor-agent.cmd",
           "args": [
             "acp"
           ],
-          "sha256": "9bd9f126ed3b007a91163a289a192277493c70f925ad86f553408f382b101012"
+          "sha256": "f4d335aa1919a9da33090b48b824d7c7f1e2be710de1581fc534e35a61f32147"
         },
         "windows-x86_64": {
-          "archive": "https://downloads.cursor.com/lab/2026.12.15-99da7c2/windows/x64/agent-cli-package.zip",
+          "archive": "https://downloads.cursor.com/lab/2026.12.23-045d656/windows/x64/agent-cli-package.zip",
           "cmd": "./dist-package\\cursor-agent.cmd",
           "args": [
             "acp"
           ],
-          "sha256": "da84f801731f98867a219aa98735f049268db689df1c160467e36dfa4e58ac85"
+          "sha256": "1e30ad3277ace7bd53a0ea49ef1d6ed73e205612172381a14acfc8d784fc28a2"
         }
       }
     }
@@ -717,57 +717,57 @@
     "env": {},
     "docsUrl": "https://docs.devin.ai/cli",
     "registryId": "devin",
-    "registryVersion": "3000.18.2",
+    "registryVersion": "3000.18.13",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://static.devin.ai/cli/3000.18.2/devin-3000.18.2-aarch64-apple-darwin.tar.gz",
+          "archive": "https://static.devin.ai/cli/3000.18.13/devin-3000.18.13-aarch64-apple-darwin.tar.gz",
           "cmd": "./bin/devin",
           "args": [
             "acp"
           ],
-          "sha256": "3a2952389d27a556a68e197db58ecd4d1c642a660276ee3c32cb7fcdc0961b28"
+          "sha256": "c917e3f7e070fa4166ef56caef1797e8298e40003c747079a639c97dbb26440a"
         },
         "darwin-x86_64": {
-          "archive": "https://static.devin.ai/cli/3000.18.2/devin-3000.18.2-x86_64-apple-darwin.tar.gz",
+          "archive": "https://static.devin.ai/cli/3000.18.13/devin-3000.18.13-x86_64-apple-darwin.tar.gz",
           "cmd": "./bin/devin",
           "args": [
             "acp"
           ],
-          "sha256": "4a2551003cc6e6ea2f2952ee16629e4016855a684735cc9dfd8bc66c540b7459"
+          "sha256": "3641e2a8815b182fecbfb0ad172456d35bcaf33e87122e754c7aef116d32d30b"
         },
         "linux-aarch64": {
-          "archive": "https://static.devin.ai/cli/3000.18.2/devin-3000.18.2-aarch64-unknown-linux.tar.gz",
+          "archive": "https://static.devin.ai/cli/3000.18.13/devin-3000.18.13-aarch64-unknown-linux.tar.gz",
           "cmd": "./bin/devin",
           "args": [
             "acp"
           ],
-          "sha256": "e882c8fec54338cbb93cbe1c56e3d6c107c7c620d07f3f983ba7d3dc2990c2eb"
+          "sha256": "b21fd1d1fb0f00bdc05adb81cd9e0ef535e96ae35ca8a3f7ade008b7391b400f"
         },
         "linux-x86_64": {
-          "archive": "https://static.devin.ai/cli/3000.18.2/devin-3000.18.2-x86_64-unknown-linux.tar.gz",
+          "archive": "https://static.devin.ai/cli/3000.18.13/devin-3000.18.13-x86_64-unknown-linux.tar.gz",
           "cmd": "./bin/devin",
           "args": [
             "acp"
           ],
-          "sha256": "62ce560074330aee1276a6823c1793660f040e91ecd3b289fbf70f8bcc8fe8a4"
+          "sha256": "1edcb419fd3b1327624c2458d7d08db653a7619a6b57831076a7fe6c89f3589d"
         },
         "windows-aarch64": {
-          "archive": "https://static.devin.ai/cli/3000.18.2/devin-3000.18.2-aarch64-pc-windows.zip",
+          "archive": "https://static.devin.ai/cli/3000.18.13/devin-3000.18.13-aarch64-pc-windows.zip",
           "cmd": "./bin\\devin.exe",
           "args": [
             "acp"
           ],
-          "sha256": "f5971d76fdea3940ac558fc21c132ac876b3156e9ee3dd129ceefc47f436a916"
+          "sha256": "5eec618c29b410fd40c81ea22b79877c5e66ea1dc31f6e3380a51a4122a614ed"
         },
         "windows-x86_64": {
-          "archive": "https://static.devin.ai/cli/3000.18.2/devin-3000.18.2-x86_64-pc-windows.zip",
+          "archive": "https://static.devin.ai/cli/3000.18.13/devin-3000.18.13-x86_64-pc-windows.zip",
           "cmd": "./bin\\devin.exe",
           "args": [
             "acp"
           ],
-          "sha256": "32056fe246700fa4503f4d212c9e9763494e98cf3939b5c81bf991e323e5376f"
+          "sha256": "e3c1bdad47da782179031652d105ab9daf5c9784eac19b3eb50274a848395bf2"
         }
       }
     }
@@ -815,17 +815,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "dirac-cli@0.6.8",
+      "dirac-cli@0.6.9",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://dirac.run",
     "registryId": "dirac",
-    "registryVersion": "0.6.8",
+    "registryVersion": "0.6.9",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "dirac-cli@0.6.8",
+        "package": "dirac-cli@0.6.9",
         "args": [
           "--acp"
         ]
@@ -845,7 +845,7 @@
     "command": "npx",
     "args": [
       "--yes",
-      "droid@1.40.0",
+      "droid@1.42.0",
       "exec",
       "--output-format",
       "acp-daemon"
@@ -856,11 +856,11 @@
     },
     "docsUrl": "https://factory.ai/product/cli",
     "registryId": "factory-droid",
-    "registryVersion": "1.40.0",
+    "registryVersion": "1.42.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "droid@1.40.0",
+        "package": "droid@1.42.0",
         "args": [
           "exec",
           "--output-format",
@@ -1051,7 +1051,7 @@
       "glm-acp-agent@1.21.1"
     ],
     "env": {},
-    "docsUrl": "https://github.com/natchster/glm-acp-agent",
+    "docsUrl": "https://github.com/stefandevo/glm-acp-agent",
     "registryId": "glm-acp-agent",
     "registryVersion": "1.21.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
@@ -1154,18 +1154,18 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@xai-official/grok@1.0.119",
+      "@xai-official/grok@1.0.120",
       "agent",
       "stdio"
     ],
     "env": {},
     "docsUrl": "https://x.ai/cli",
     "registryId": "grok-build",
-    "registryVersion": "1.0.119",
+    "registryVersion": "1.0.120",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@xai-official/grok@1.0.119",
+        "package": "@xai-official/grok@1.0.120",
         "args": [
           "agent",
           "stdio"
@@ -1191,54 +1191,54 @@
     "env": {},
     "docsUrl": "https://harnlang.com",
     "registryId": "harn",
-    "registryVersion": "0.10.204",
+    "registryVersion": "0.10.205",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.204/harn-aarch64-apple-darwin.tar.gz",
+          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.205/harn-aarch64-apple-darwin.tar.gz",
           "cmd": "./harn",
           "args": [
             "serve",
             "acp"
           ],
-          "sha256": "06b855dff3803956fddb5b1dbe57c1730e63a8afacdd07ba41a98133f8c09404"
+          "sha256": "2e1dd7b678d35eb2a33eb8f43fad968bbfe2aa7bc74881797ec756770b35eb25"
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.204/harn-x86_64-apple-darwin.tar.gz",
+          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.205/harn-x86_64-apple-darwin.tar.gz",
           "cmd": "./harn",
           "args": [
             "serve",
             "acp"
           ],
-          "sha256": "1fa88a9e217704aa6e6d1e0fa4f07b5f03e9c562352805e3296a57d95bc9bd61"
+          "sha256": "4a834bcc09d239088c9194af7ebf3263fe7420e5c74624843bf5ca78ca450fc4"
         },
         "linux-aarch64": {
-          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.204/harn-aarch64-unknown-linux-gnu.tar.gz",
+          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.205/harn-aarch64-unknown-linux-gnu.tar.gz",
           "cmd": "./harn",
           "args": [
             "serve",
             "acp"
           ],
-          "sha256": "41eb5312d14cdbca374207fc7e30a526457bd51cd1562d76bc10b02cdd91f028"
+          "sha256": "dd6f1bb65f2ab0d5b7c28a0c5baac337a915e15c038008d7a063af35a7803d2c"
         },
         "linux-x86_64": {
-          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.204/harn-x86_64-unknown-linux-gnu.tar.gz",
+          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.205/harn-x86_64-unknown-linux-gnu.tar.gz",
           "cmd": "./harn",
           "args": [
             "serve",
             "acp"
           ],
-          "sha256": "95e4a129e2b2582795b7c15d20742cd78226a9dda79a39308c9f947eb8da6173"
+          "sha256": "f9369a04e85cdc487261b5ed1061c42a6c2b1a03944f42172ce0c9f2872c0650"
         },
         "windows-x86_64": {
-          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.204/harn-x86_64-pc-windows-msvc.zip",
+          "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.205/harn-x86_64-pc-windows-msvc.zip",
           "cmd": "harn.exe",
           "args": [
             "serve",
             "acp"
           ],
-          "sha256": "05004782e9044304d3da2e8bd95707bfdb9dfb079398fea51463614702050801"
+          "sha256": "43cf06ba4bdb6c32d0626b189b05b417306cf538bc9840d097f97624fb79b7f2"
         }
       }
     }
@@ -2101,17 +2101,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@qoder-ai/qodercli@1.2.4",
+      "@qoder-ai/qodercli@1.2.6",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://qoder.com",
     "registryId": "qoder",
-    "registryVersion": "1.2.4",
+    "registryVersion": "1.2.6",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qoder-ai/qodercli@1.2.4",
+        "package": "@qoder-ai/qodercli@1.2.6",
         "args": [
           "--acp"
         ]
@@ -2135,11 +2135,11 @@
     "env": {},
     "docsUrl": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
     "registryId": "qwen-code",
-    "registryVersion": "0.31.0",
+    "registryVersion": "0.31.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qwen-code/qwen-code@0.31.0",
+        "package": "@qwen-code/qwen-code@0.31.1",
         "args": [
           "--acp"
         ]

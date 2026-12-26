@@ -813,6 +813,8 @@ pub fn resolve_reasoning_profile(
             value.effort_budget_exclusive = true;
             value.confidence = CapabilityConfidence::CuratedCompatibility;
             value.replay_policy = ReasoningReplayPolicy::Unknown;
+        } else if model == "moonshotai/kimi-k3.2-flash" {
+            value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;
         }
         value.preserve_reasoning_history = true;
         return value;
@@ -1447,6 +1449,7 @@ pub fn resolve_reasoning_profile(
                 | "~moonshotai/kimi-latest:tee"
                 | "moonshotai/kimi-k3.1-pro"
                 | "moonshotai/kimi-k3.1-pro:tee"
+                | "moonshotai/kimi-k3.2-flash"
                 | "~moonshotai/kimi-pro-latest:tee"
         ) {
             value.preserve_reasoning_history = true;
@@ -1478,22 +1481,31 @@ pub fn resolve_reasoning_profile(
 
     if provider == ProviderType::Moonshot && is_moonshot_public_endpoint(provider, base_url) {
         let mut value = match model.as_str() {
-            "kimi-k3.1-pro" | "kimi-k3.1-pro-highspeed" => profile(
-                key,
-                "moonshot-kimi-k31-pro-v1",
-                ThinkingModeControl::AlwaysOn,
-                ReasoningEffortField::TopLevel,
-                ReasoningEffortMapping::Exact,
-                (
-                    &[
-                        ReasoningEffort::Low,
-                        ReasoningEffort::High,
-                        ReasoningEffort::Max,
-                    ],
-                    Some(ReasoningEffort::Max),
-                ),
-                ReasoningBudgetField::None,
-            ),
+            "kimi-k3.1-pro" | "kimi-k3.1-pro-highspeed" | "kimi-k3.2-flash" => {
+                let Some((levels, default, _)) = catalog_reasoning_effort_policy(provider, &model)
+                else {
+                    return ReasoningProfile::unsupported(key);
+                };
+                let flash = model == "kimi-k3.2-flash";
+                let mut value = profile(
+                    key,
+                    if flash {
+                        "moonshot-kimi-k32-flash-v1"
+                    } else {
+                        "moonshot-kimi-k31-pro-v1"
+                    },
+                    ThinkingModeControl::AlwaysOn,
+                    ReasoningEffortField::TopLevel,
+                    ReasoningEffortMapping::Exact,
+                    (&levels, default),
+                    ReasoningBudgetField::None,
+                );
+                value.use_max_completion_tokens = true;
+                if flash {
+                    value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;
+                }
+                value
+            }
             "kimi-k3" => profile(
                 key,
                 "moonshot-kimi-k3-v1",
@@ -1539,8 +1551,6 @@ pub fn resolve_reasoning_profile(
             ),
             _ => return ReasoningProfile::unsupported(key),
         };
-        value.use_max_completion_tokens =
-            matches!(model.as_str(), "kimi-k3.1-pro" | "kimi-k3.1-pro-highspeed");
         value.preserve_reasoning_history = true;
         value.omit_temperature_when_reasoning = true;
         return value;

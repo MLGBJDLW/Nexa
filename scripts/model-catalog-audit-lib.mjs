@@ -386,11 +386,13 @@ export function driftDetected(comparison) {
     .some(field => comparison[field]?.length > 0);
 }
 
-/** Voices and formats reported by each backend of the routed speech models. */
+/** Voices, formats and text limits reported by each routed speech backend. */
 export function summarizeSpeechInventory(rows) {
   const speech = row => (Array.isArray(row?.output_modalities) ? row.output_modalities : [])
     .find(modality => modality?.type === 'speech');
   const values = item => item?.type === 'enum' ? stringArray(item.values) : undefined;
+  const textLimit = row => (Array.isArray(row?.input_modalities) ? row.input_modalities : [])
+    .find(modality => modality?.type === 'text')?.max_characters;
   const capabilities = output => ({
     ...(values(output?.supported_parameters?.voice) ? { voices: [...new Set(output.supported_parameters.voice.values)] } : {}),
     ...(values(output?.supported_parameters?.response_format) ? { formats: [...new Set(output.supported_parameters.response_format.values)] } : {}),
@@ -398,19 +400,25 @@ export function summarizeSpeechInventory(rows) {
   return rows.flatMap(row => {
     const output = speech(row);
     if (!output || typeof row?.id !== 'string' || !row.id.trim()) return [];
-    const endpoints = (Array.isArray(row.endpoints) ? row.endpoints : []).flatMap(endpoint => {
+    const backends = Array.isArray(row.endpoints) ? row.endpoints : [];
+    const endpoints = backends.flatMap(endpoint => {
       const provider = endpoint?.provider_slug;
       const endpointOutput = speech(endpoint);
       return typeof provider === 'string' && provider && endpointOutput
         ? [{ provider, ...capabilities(endpointOutput) }] : [];
     });
-    return [{ id: row.id, ...capabilities(output), endpoints }];
+    // A single backend's ceiling is unsafe as a limit for an entire route.
+    const limit = textLimit(row);
+    const agreed = Number.isSafeInteger(limit) && limit > 0 && backends.length > 0
+      && backends.every(endpoint => textLimit(endpoint) === limit);
+    return [{ id: row.id, ...capabilities(output), ...(agreed ? { maxInputCharacters: limit } : {}), endpoints }];
   });
 }
 
 /** A general audio listing needs the model's exact speech operation and modalities. */
-export function summarizeAudioOperationModels(rows, surface) {
+export function summarizeAudioOperationModels(rows, surface, speechModels = []) {
   const transcription = surface === 'speech_to_text';
+  const limits = new Map(speechModels.map(model => [model.id, model.maxInputCharacters]));
   const path = transcription ? '/api/v1/audio/transcriptions' : '/api/v1/audio/speech';
   const models = rows.flatMap(row => {
     const inputs = row?.architecture?.input_modalities;
@@ -419,7 +427,11 @@ export function summarizeAudioOperationModels(rows, surface) {
       && Array.isArray(inputs) && inputs.includes(transcription ? 'audio' : 'text')
       && Array.isArray(outputs) && outputs.includes(transcription ? 'transcription' : 'speech')
       && Array.isArray(row.endpoints) && row.endpoints.includes(path)
-      ? [{ id: row.id, ...(Object.hasOwn(row, 'expiration_date') ? { expiration_date: row.expiration_date } : {}) }] : [];
+      ? [{
+        id: row.id,
+        ...(Object.hasOwn(row, 'expiration_date') ? { expiration_date: row.expiration_date } : {}),
+        ...(!transcription && limits.get(row.id) ? { limits: { maxInputCharacters: limits.get(row.id) } } : {}),
+      }] : [];
   });
   if (rows.length && !models.length) throw new Error('invalid_catalog');
   return models;

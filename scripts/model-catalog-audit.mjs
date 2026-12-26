@@ -163,6 +163,7 @@ async function buildStaticCatalog() {
           limits: {
             ...(model.contextTokens ? { contextTokens: model.contextTokens } : {}),
             ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}),
+            ...(model.maxInputCharacters ? { maxInputCharacters: model.maxInputCharacters } : {}),
           },
           ...(model.inputModalities ? { inputModalities: model.inputModalities } : {}),
           ...(model.outputModalities ? { outputModalities: model.outputModalities } : {}),
@@ -217,10 +218,12 @@ async function probeEndpoint(endpoint) {
         : anthropic ? { 'x-api-key': credential, 'anthropic-version': '2023-06-01' }
           : { Authorization: `Bearer ${credential}` } : undefined,
     });
+    const speechModels = endpoint.endpointId === 'text_to_speech:openrouter' && !credential
+      ? (await speechInventoryPromise).models : undefined;
     const liveModels = google ? normalizeGoogleCatalog(endpoint, rows)
       : mistralCapability ? normalizeMistralCatalog(mistralCapability, rows)
         : ['speech_to_text:openrouter', 'text_to_speech:openrouter'].includes(endpoint.endpointId)
-          ? summarizeAudioOperationModels(rows, endpoint.endpointId.split(':')[0])
+          ? summarizeAudioOperationModels(rows, endpoint.endpointId.split(':')[0], speechModels)
         : normalizeGatewayChatCatalog(endpoint.endpointId, rows);
     const comparison = compareCatalogInventory({
       ...endpoint,
@@ -318,11 +321,13 @@ const modelCount = staticCatalog.endpoints.reduce((total, endpoint) => total + e
 const completedProbeCount = probes.filter((probe) => probe.status === 'ok').length;
 const attemptedProbeCount = probes.filter((probe) => probe.status !== 'skipped').length;
 const failedProbeCount = probes.filter((probe) => probe.status === 'error').length;
-const allAttemptedProbesSucceeded = attemptedProbeCount > 0 && failedProbeCount === 0;
+const speechInventory = await speechInventoryPromise;
+const allAttemptedProbesSucceeded = attemptedProbeCount > 0 && failedProbeCount === 0
+  && speechInventory.status !== 'error';
 const hasDrift = staticCatalog.errors.length > 0
   || failedProbeCount > 0
+  || speechInventory.status === 'error'
   || probes.some((probe) => probe.status === 'ok' && driftDetected(probe));
-const speechInventory = await speechInventoryPromise;
 const report = {
   schemaVersion: 1,
   generatedAt: new Date().toISOString(),

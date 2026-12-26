@@ -4235,6 +4235,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -5983,6 +5984,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -6354,6 +6356,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -6575,6 +6578,7 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -8315,6 +8319,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -8600,6 +8605,7 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -9046,6 +9052,7 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -9748,6 +9755,7 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -21451,6 +21459,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -22392,7 +22401,7 @@
       {
         "id": "thinkingmachines/inkling-small",
         "name": "Thinking Machines: Inkling Small",
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-24",
         "access": "public",
         "productReadiness": "known",
@@ -22427,7 +22436,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-18",
+        "lastVerifiedAt": "2026-12-26",
         "documentationRef": "https://openrouter.ai/thinkingmachines/inkling-small",
         "maxOutputTokens": 262144,
         "capabilities": {
@@ -24362,6 +24371,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -25193,6 +25203,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -25877,6 +25888,7 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -26609,7 +26621,9 @@
       {"id":"~moonshotai/kimi-pro-latest:tee","name":"MoonshotAI: Kimi Pro Latest (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true,"disabledMode":"effort"}}},
       {"id":"z-ai/glm-5.3:tee","name":"Z.ai: GLM 5.3 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models/z-ai/glm-5.3:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"~z-ai/glm-latest:tee","name":"Z.ai: GLM Latest (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
-      {"id":"subquadratic/subq-savant-1.5","name":"Subquadratic: SubQ Savant 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models/subquadratic/subq-savant-1.5/endpoints","contextTokens":4194304,"maxOutputTokens":32768,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","max_tokens","parallel_tool_calls","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}}
+      {"id":"subquadratic/subq-savant-1.5","name":"Subquadratic: SubQ Savant 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models/subquadratic/subq-savant-1.5/endpoints","contextTokens":4194304,"maxOutputTokens":32768,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","max_tokens","parallel_tool_calls","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
+      {"id":"moonshotai/kimi-k3.2-flash","name":"MoonshotAI: Kimi K3.2 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://openrouter.ai/api/v1/models/moonshotai/kimi-k3.2-flash/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","response_format","stop","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"max"}}},
+      {"id":"tencent/hy4.1-flash","name":"Tencent: Hy4.1 flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://openrouter.ai/api/v1/models/tencent/hy4.1-flash/endpoints","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logit_bias","max_completion_tokens","max_tokens","min_p","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"disabledMode":"effort","defaultEnabled":true,"defaultEffort":"high"}}}
     ]
   },
   {
@@ -26735,7 +26749,9 @@
       {"id":"anthropic/claude-opus-5.6","name":"Claude Opus 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://vercel.com/ai-gateway/models/anthropic/claude-opus-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"regions":["us"]},
       {"id":"anthropic/claude-sonnet-5.6","name":"Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://vercel.com/ai-gateway/models/anthropic/claude-sonnet-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"regions":["eu","us"]},
       {"id":"subquadratic/subq-savant-1.5","name":"SubQ Savant 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://vercel.com/ai-gateway/models/subquadratic/subq-savant-1.5","contextTokens":4194304,"maxOutputTokens":4194304,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","temperature"]},
-      {"id":"deepseek/deepseek-v4.1-flash-1214-ultrafast","name":"DeepSeek V4.1 Flash 1214 Ultrafast","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-21","documentationRef":"https://ai-gateway.vercel.sh/v1/models/deepseek/deepseek-v4.1-flash-1214-ultrafast","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","medium","high","max"],"disabledMode":"effort","thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}}
+      {"id":"deepseek/deepseek-v4.1-flash-1214-ultrafast","name":"DeepSeek V4.1 Flash 1214 Ultrafast","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-21","documentationRef":"https://ai-gateway.vercel.sh/v1/models/deepseek/deepseek-v4.1-flash-1214-ultrafast","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","medium","high","max"],"disabledMode":"effort","thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}},
+      {"id":"moonshotai/kimi-k3.2-flash","name":"Kimi K3.2 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://ai-gateway.vercel.sh/v1/models/moonshotai/kimi-k3.2-flash","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}},
+      {"id":"tencent/hy4.1-flash","name":"Tencent Hy4.1 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://ai-gateway.vercel.sh/v1/models/tencent/hy4.1-flash","contextTokens":1024000,"maxOutputTokens":64000,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{"mode":"optional","effortLevels":["none","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"disabledMode":"effort"}}}
     ]
   },
   {
@@ -26904,7 +26920,8 @@
       {"id":"tencent/hy4-preview","name":"Hy4 Preview","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/tencent/hy4-preview","status":"removed","deprecationDate":"2026-12-07"},
       {"id":"z-ai/glm-4.5-air-free","name":"GLM-4.5-air-Free","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/z-ai/glm-4.5-air-free","status":"removed","deprecationDate":"2026-06-25"},
       {"id":"z-ai/glm-4.6","name":"GLM-4.6","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/z-ai/glm-4.6","status":"removed","deprecationDate":"2026-06-30"},
-      {"id":"z-ai/glm-4.7","name":"GLM-4.7","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/z-ai/glm-4.7","status":"removed","deprecationDate":"2026-06-30"}
+      {"id":"z-ai/glm-4.7","name":"GLM-4.7","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/z-ai/glm-4.7","status":"removed","deprecationDate":"2026-06-30"},
+      {"id":"tencent/hy4.1-flash","name":"Hy4.1 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://www.qiniu.com/ai/model/tencent/hy4.1-flash","contextTokens":1048576,"maxOutputTokens":64000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"regions":["cn-mainland"],"capabilities":{"vision":true,"reasoning":{}}}
     ]
   },
   {
@@ -34147,6 +34164,33 @@
           }
         },
         "documentationRef": "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart"
+      },
+      {
+        "id": "kimi-k3.2-flash",
+        "name": "Kimi K3.2 Flash (sales access only)",
+        "source": "official",
+        "status": "gated",
+        "access": "application",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-26",
+        "documentationRef": "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart",
+        "inputModalities": ["text", "image", "video"],
+        "outputModalities": ["text"],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 1048576,
+        "capabilities": {
+          "vision": true,
+          "videoInput": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": ["low", "medium", "high", "xhigh", "max"],
+            "defaultEffort": "max",
+            "thinkingBudget": { "enabled": false }
+          }
+        }
       },
       {
         "id": "kimi-k3.1-pro-highspeed",
@@ -41395,10 +41439,10 @@
         "id": "deepseek-ai/DeepSeek-V4-Flash-0731",
         "name": "DeepSeek V4 Flash 0731",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-26",
         "documentationRef": "https://docs.baseten.co/inference/model-apis/deprecation",
         "inputModalities": [
           "text"
@@ -41429,16 +41473,17 @@
         },
         "contextTokens": 1048000,
         "maxOutputTokens": 384000,
-        "deprecationDate": "2026-12-23"
+        "deprecationDate": "2026-12-23",
+        "replacementModelId": "deepseek-ai/DeepSeek-V4.1-Flash-1017"
       },
       {
         "id": "deepseek-ai/DeepSeek-V4.1-Flash",
         "name": "DeepSeek V4.1 Flash",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-26",
         "documentationRef": "https://docs.baseten.co/inference/model-apis/deprecation",
         "inputModalities": [
           "text",
@@ -41468,7 +41513,8 @@
         },
         "contextTokens": 1048000,
         "maxOutputTokens": 262000,
-        "deprecationDate": "2026-12-23"
+        "deprecationDate": "2026-12-23",
+        "replacementModelId": "deepseek-ai/DeepSeek-V4.1-Flash-1017"
       },
       {
         "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -41556,10 +41602,10 @@
         "id": "deepseek-ai/DeepSeek-V4.1-Flash-Fast",
         "name": "DeepSeek V4.1 Flash Fast",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-26",
         "documentationRef": "https://docs.baseten.co/inference/model-apis/deprecation",
         "inputModalities": [
           "text",
@@ -41589,7 +41635,8 @@
         },
         "contextTokens": 1048000,
         "maxOutputTokens": 131000,
-        "deprecationDate": "2026-12-23"
+        "deprecationDate": "2026-12-23",
+        "replacementModelId": "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast"
       },
       {
         "id": "zai-org/GLM-5.2",
@@ -41632,10 +41679,10 @@
         "id": "zai-org/GLM-5.2-Fast",
         "name": "GLM 5.2 Fast",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-26",
         "documentationRef": "https://docs.baseten.co/inference/model-apis/deprecation",
         "inputModalities": [
           "text",
@@ -41664,7 +41711,8 @@
         },
         "contextTokens": 1048000,
         "maxOutputTokens": 262000,
-        "deprecationDate": "2026-12-23"
+        "deprecationDate": "2026-12-23",
+        "replacementModelId": "zai-org/GLM-5.3-Fast"
       },
       {
         "id": "zai-org/GLM-5.3",
@@ -41936,10 +41984,10 @@
         "id": "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B",
         "name": "Nemotron 3 Ultra",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-26",
         "documentationRef": "https://docs.baseten.co/inference/model-apis/deprecation",
         "inputModalities": [
           "text"
@@ -41964,7 +42012,8 @@
         },
         "contextTokens": 202000,
         "maxOutputTokens": 202000,
-        "deprecationDate": "2026-12-23"
+        "deprecationDate": "2026-12-23",
+        "replacementModelId": "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B"
       },
       {
         "id": "openai/gpt-oss-120b",
@@ -42249,7 +42298,8 @@
       {"id":"google/gemini-helium","name":"Google: Gemini Helium","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://zenmux.ai/google/gemini-helium","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["audio","file","image","text","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["temperature","top_p","top_k","max_completion_tokens","stop","logprobs","presence_penalty","frequency_penalty","seed","response_format","tools","web_search_options","tool_choice"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
       {"id":"anthropic/claude-opus-5.6","name":"Anthropic: Claude Opus 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-22","documentationRef":"https://zenmux.ai/anthropic/claude-opus-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","response_format","stop","system","tools","tool_choice","parallel_tool_calls","web_search_options"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
       {"id":"anthropic/claude-sonnet-5.6","name":"Anthropic: Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-22","documentationRef":"https://zenmux.ai/anthropic/claude-sonnet-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","response_format","stop","system","tools","tool_choice","parallel_tool_calls","web_search_options"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
-      {"id":"meituan/longcat-2.6-flash-preview","name":"Meituan: LongCat-2.6-Flash-Preview","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-21","documentationRef":"https://zenmux.ai/meituan/longcat-2.6-flash-preview","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","temperature","top_p","tools","tool_choice"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}}
+      {"id":"meituan/longcat-2.6-flash-preview","name":"Meituan: LongCat-2.6-Flash-Preview","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-21","documentationRef":"https://zenmux.ai/meituan/longcat-2.6-flash-preview","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","temperature","top_p","tools","tool_choice"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
+      {"id":"tencent/hy4.1-flash","name":"Tencent: Hy4.1 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://zenmux.ai/tencent/hy4.1-flash","contextTokens":1048576,"maxOutputTokens":64000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["model","messages","stream","max_tokens","seed","stop","temperature","top_p","tools","tool_choice"],"capabilities":{"vision":true,"reasoning":{}}}
     ]
   },
   {
@@ -42290,12 +42340,12 @@
       },
       {
         "id": "hy4-flash",
-        "name": "Hy4 Flash",
+        "name": "Hy4.1 Flash",
         "source": "official",
         "status": "active",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-26",
         "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
         "inputModalities": [
           "text",
@@ -43358,12 +43408,12 @@
       },
       {
         "id": "hy4-flash",
-        "name": "Hy4 Flash",
+        "name": "Hy4.1 Flash",
         "source": "official",
         "status": "active",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-26",
         "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
         "inputModalities": [
           "text",
@@ -44376,12 +44426,12 @@
       },
       {
         "id": "hy4-flash",
-        "name": "Hy4 Flash",
+        "name": "Hy4.1 Flash",
         "source": "official",
         "status": "active",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-26",
         "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/78934",
         "inputModalities": [
           "text",
@@ -45478,12 +45528,12 @@
       },
       {
         "id": "hy4-flash",
-        "name": "Hy4 Flash",
+        "name": "Hy4.1 Flash",
         "source": "official",
         "status": "active",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-26",
         "documentationRef": "https://cloud.tencent.com/document/product/1823/130060",
         "inputModalities": [
           "text"

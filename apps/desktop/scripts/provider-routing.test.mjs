@@ -262,7 +262,8 @@ test('Kimi Pro keeps its own rolling route and parallel tool controls', () => {
   assert.deepEqual(kimi.capabilities.reasoning.effortLevels, ['none', 'low', 'high', 'max']);
   assert.equal(kimi.maxOutputTokens, 943718);
   assert(kimi.supportedParameters.includes('parallel_tool_calls'));
-  assert(!model('openrouter', '~moonshotai/kimi-latest').supportedParameters.includes('parallel_tool_calls'));
+  assert(model('openrouter', '~moonshotai/kimi-latest').supportedParameters.includes('parallel_tool_calls'));
+  assert(!model('openrouter', 'moonshotai/kimi-k3.2-flash').supportedParameters.includes('parallel_tool_calls'));
   assert.equal(model('moonshot', '~moonshotai/kimi-pro-latest'), undefined);
 });
 
