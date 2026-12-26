@@ -6,7 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [build-dependencies]
-tauri-build = { version = "=2.6.3", features = [] }
+# Understand Cargo 1.100+ build directories when staging resources and WebView2.
+tauri-build = { version = "=2.7.4", features = [] }
 
 [dependencies]
 nexa-desktop-command = { path = "../../../crates/desktop-command" }
