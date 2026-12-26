@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.26](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.25...nexa-monorepo-v0.22.26) (2026-12-26)
+
+
+### Features
+
+* **agent:** run shell jobs concurrently, verify Fast actions and resume goals ([#703](https://github.com/MLGBJDLW/Nexa/issues/703)) ([0391f64](https://github.com/MLGBJDLW/Nexa/commit/0391f64eabb723bd0249ded4fb56ab9b4e3cdf3a))
+
 ## [0.22.25](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.24...nexa-monorepo-v0.22.25) (2026-12-24)
 
 ### Highlights
