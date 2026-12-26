@@ -102,7 +102,8 @@ test('desktop computer-use status identifies active control and stops only its o
     return [style.backgroundColor, style.color];
   });
   const initialHover = await hoverStyle();
-  await expect(panel.locator('.nexa-logo-mark')).toHaveCount(1);
+  await expect(panel.locator('.cu-perch .cu-avatar .cu-pet')).toBeVisible();
+  await expect(panel.locator('.cu-avatar .nexa-logo-mark')).toHaveCount(0);
   await page.evaluate(() => (window as any).__desktopTheme('#aa65ef'));
   await expect.poll(hoverStyle).not.toEqual(initialHover);
   await expect(panel.locator('.cu-avatar')).toHaveCSS('--color-accent','#aa65ef');
@@ -194,6 +195,8 @@ test('Fast native panel keeps the same voice session when the Chinese listening 
   await expect(bar.getByRole('button',{name:'停止当前操作'})).toBeInViewport({ratio:1});
   await expect(bar.getByRole('button',{name:'停止录音'})).toBeInViewport({ratio:1});
   await expect(bar.locator('.cu-avatar .nexa-logo-mark')).toBeVisible();
+  await expect(bar.locator('.cu-perch')).toHaveCount(0);
+  await expect(bar.locator('.cu-avatar')).toHaveCSS('height','36px');
   await expect(bar.locator('.cu-meter')).toHaveCSS('color','rgb(20, 184, 166)');
   expect(await bar.evaluate(el => el.scrollWidth <= el.clientWidth && el.offsetHeight <= 64)).toBe(true);
   await bar.screenshot({path:info.outputPath('listening-zh.png'),omitBackground:true});

@@ -356,7 +356,10 @@ test('phone settings search reveals matching sections and keeps other groups col
   await expect(modes.getByRole('radio', {name:'Standard'})).toBeChecked();
   await expect(modes).toContainText('tokens');
   await page.screenshot({path:info.outputPath('phone-computer-use.png')});
-  await expect(modes).toContainText('tasks on this phone');
+  await expect(modes).toContainText('Controls the selected device');
+  const phoneScope = page.getByTestId('mobile-computer-use').getByText('This setting applies to tasks run on this phone.', { exact: false });
+  await expect(phoneScope).toBeVisible();
+  await expect(phoneScope).toContainText('Paired tasks use the computer’s setting.');
   await modes.getByText('Nexa Mode', {exact:true}).click();
   await expect(modes.getByRole('radio', {name:'Nexa Mode',exact:true})).toBeChecked();
   await expect.poll(() => page.evaluate(() => (window as any).__MOBILE_SETTINGS__

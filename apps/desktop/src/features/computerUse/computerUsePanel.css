@@ -206,6 +206,7 @@
    drawing independent of the grip so loading a pack cannot move Send. */
 .cu-avatar:focus-visible { outline: 2px solid var(--cu-accent); outline-offset: 1px; }
 .cu-avatar:has(.cu-orbit) { flex-basis: 36px; }
+.cu-panel[data-pet=false][data-compact=true] .cu-bar .cu-avatar { height: 36px; }
 .cu-character { display:grid; place-items:center; position:absolute; inset:-2px 0 2px; pointer-events:none; }
 .cu-pet { width: min(64px, calc(64px * var(--cu-ratio, 1))); max-height: 64px; position: absolute;
   pointer-events: none; image-rendering: pixelated; }
