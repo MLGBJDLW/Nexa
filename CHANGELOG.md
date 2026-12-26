@@ -2,6 +2,13 @@
 
 ## [0.22.26](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.25...nexa-monorepo-v0.22.26) (2026-12-26)
 
+### Highlights
+
+- Keep working while long shell commands run. Follow a job with its activity ID and read new output without restarting it. PowerShell and terminal results preserve multilingual text across reads and omit formatting codes.
+- Use Nexa Mode from the desktop control bar by typing, dictating or speaking with a supported realtime model. Select a separate control model, correct an instruction or stop a pending gesture.
+- Fast Computer Use rechecks screen layout, focus and pointer ownership before input. Browser actions use fresh numbered views and report control changes. If text may have reached a draft, Nexa still asks before sending it.
+- Check progress with `/goal`, pause with `/goal pause`, and continue with `/goal resume`. Use `/goal --turns N <objective>` to set a continuation allowance. Completion checks use the latest work and verification results.
+- Updated Kimi and Hy4.1 routes, voice limits and external agent presets reflect provider availability. Some models require separate account access.
 
 ### Features
 
