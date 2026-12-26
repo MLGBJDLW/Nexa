@@ -39,6 +39,8 @@ struct TabFrame {
     capture_ms: u64,
     page: blake3::Hash,
     controls: Arc<Controls>,
+    submissions: std::collections::HashSet<blake3::Hash>,
+    closures: std::collections::HashSet<blake3::Hash>,
 }
 
 struct Dispatch {
@@ -170,6 +172,22 @@ impl Tab {
                 )
             })
             .collect::<Controls>();
+        let submissions = view
+            .elements
+            .iter()
+            .filter(|el| {
+                el.visible
+                    && (el.input_type.as_deref() == Some("submit")
+                        || control_session::submission_label(&el.name))
+            })
+            .map(|el| blake3::hash(el.element_ref.as_bytes()))
+            .collect();
+        let closures = view
+            .elements
+            .iter()
+            .filter(|el| el.visible && control_session::close_label(&el.name))
+            .map(|el| blake3::hash(el.element_ref.as_bytes()))
+            .collect();
         let shot = view.screenshot.ok_or("No tab image")?;
         let masks: Vec<[f64; 4]> = serde_json::from_value(view.viewport["opaqueAreas"].clone())
             .map_err(|_| "Invalid private browser regions.")?;
@@ -194,6 +212,8 @@ impl Tab {
             page,
             capture_ms: started.elapsed().as_millis() as u64,
             controls: Arc::new(controls),
+            submissions,
+            closures,
         });
         *self.frame.lock().unwrap() = Some(frame.clone());
         Ok(self.view(&frame, readback, true))
@@ -231,14 +251,14 @@ impl Tab {
             .filter(|b| b.page == frame.page)
             .map(|b| control_changes(&b.controls, &frame.controls, b.target));
         Some(
-            json!({"surface":"browser","frame":number,"captureMs":frame.capture_ms,
+            json!({"surface":"browser","backend":"browser","sameReceiver":before.map(|b|b.page==frame.page),"frame":number,"captureMs":frame.capture_ms,
             "ageMs":frame.at.elapsed().as_millis() as u64, "controlChanges":changes,
             "baselineFrame":before.map(|b|b.frame),"pageChanged":before.map(|b|b.page!=frame.page),
             "image":frame.map.image_metadata()}),
         )
     }
 
-    pub async fn action(&self, call: &str, args: Value) -> Result<Value, String> {
+    pub async fn action(&self, call: &str, mut args: Value) -> Result<(Value, bool), String> {
         use crate::browser::state::FastPointError;
         self.check_focus().map_err(|_| control_session::TAB_LOST)?;
         if !matches!(args["action"].as_str(), Some("click" | "highlight"))
@@ -255,6 +275,14 @@ impl Tab {
                 args["frame"] == f.number && f.at.elapsed() < crate::browser::state::FAST_INPUT_TTL
             })
             .ok_or(control_session::TAB_STALE)?;
+        // The browser binder accepts only action/frame/x/y. Review hints
+        // have already been validated and must not change the bound point.
+        let close = args["intent"] == "close";
+        if args["action"] == "click" && (close || args["intent"] == "submit") {
+            args.as_object_mut()
+                .ok_or(control_session::TAB_INVALID)?
+                .remove("intent");
+        }
         let (action, target) = self
             .state
             .bind_fast_point(
@@ -274,6 +302,10 @@ impl Tab {
                 FastPointError::OwnerChanged => control_session::TAB_LOST,
             })?;
         self.check_focus().map_err(|_| control_session::TAB_LOST)?;
+        if action == "click" && !close && f.closures.contains(&blake3::hash(target.as_bytes())) {
+            *self.frame.lock().unwrap() = None;
+            return Err(control_session::TAB_INVALID.into());
+        }
         let result = json!({"action":action,"target":{"kind":"browser","session_id":self.session,"tab_id":self.tab},
             "observation_id":f.id,"target_ref":target});
         *self.frame.lock().unwrap() = None;
@@ -285,7 +317,8 @@ impl Tab {
             controls: f.controls.clone(),
             target: blake3::hash(target.as_bytes()),
         });
-        Ok(result)
+        let submit = action == "click" && f.submissions.contains(&blake3::hash(target.as_bytes()));
+        Ok((result, submit))
     }
 }
 

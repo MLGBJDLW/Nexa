@@ -80,6 +80,59 @@ pub(super) fn attach(window: &WebviewWindow) {
     }
 }
 
+// Transparent WebView2 corners can still consume clicks. Limit only the
+// status window to a short perch and a full-width editor. The reply overlay
+// has its own click-through window. Never clip the passive Stop control.
+fn fit_region(hwnd: HWND, width: i32, height: i32, scale: f64, pet: bool) -> bool {
+    use windows::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_ERROR, RGN_OR,
+    };
+    let half = (66. * scale).ceil() as i32;
+    let seam = (56. * scale).floor() as i32;
+    // SetWindowRgn takes ownership only on success. If a shape fails, fall
+    // back to a full window so the emergency Stop always remains reachable.
+    unsafe {
+        if !pet || width <= 2 * half || height <= seam {
+            return SetWindowRgn(hwnd, None, true) != 0;
+        }
+        let body = CreateRectRgn(0, seam, width, height);
+        let crown = CreateRectRgn(width / 2 - half, 0, width / 2 + half, seam);
+        let ready = !body.is_invalid()
+            && !crown.is_invalid()
+            && CombineRgn(Some(body), Some(body), Some(crown), RGN_OR) != RGN_ERROR;
+        if !crown.is_invalid() {
+            let _ = DeleteObject(crown.into());
+        }
+        if ready && SetWindowRgn(hwnd, Some(body), true) != 0 {
+            return true;
+        }
+        if !body.is_invalid() {
+            let _ = DeleteObject(body.into());
+        }
+        let _ = SetWindowRgn(hwnd, None, true);
+        false
+    }
+}
+
+pub(super) fn fit_pet_region(
+    window: &WebviewWindow,
+    size: tauri::PhysicalSize<u32>,
+    scale: f64,
+    pet: bool,
+) {
+    if let Ok(handle) = window.hwnd() {
+        if !fit_region(
+            HWND(handle.0),
+            size.width as i32,
+            size.height as i32,
+            scale,
+            pet,
+        ) {
+            log::debug!("Could not update the Pet hit region");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +163,25 @@ mod tests {
             .unwrap();
             assert!(install(hwnd));
             assert!(install(hwnd));
+            {
+                use windows::Win32::Graphics::Gdi::{
+                    CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion, RGN_ERROR,
+                };
+                let probe = CreateRectRgn(0, 0, 0, 0);
+                assert!(!probe.is_invalid());
+                for scale in [1., 1.25, 2.] {
+                    let width = (310. * scale) as i32;
+                    let height = (120. * scale) as i32;
+                    assert!(fit_region(hwnd, width, height, scale, true));
+                    assert_ne!(GetWindowRgn(hwnd, probe), RGN_ERROR);
+                    assert!(!PtInRegion(probe, 12, 10).as_bool());
+                    assert!(PtInRegion(probe, width / 2, 10).as_bool());
+                    assert!(PtInRegion(probe, width - 15, height - 20).as_bool());
+                }
+                assert!(fit_region(hwnd, 350, 76, 1., false));
+                assert_eq!(GetWindowRgn(hwnd, probe), RGN_ERROR);
+                let _ = DeleteObject(probe.into());
+            }
             for flags in [
                 0,                                                          // editor
                 WS_EX_NOACTIVATE.0,                                         // collapsed bar or Stop

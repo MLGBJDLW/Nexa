@@ -25,24 +25,24 @@
 .fast-reply-line i {
   flex: 0 0 10px;
   height: 10px;
-  border-radius: 3px;
-  transform: translateX(50%) rotate(45deg);
+  border-radius: 50%;
+  transform: translateX(42%);
   background: var(--color-accent);
   box-shadow: 0 0 0 2px var(--reply-surface);
   z-index: 1;
 }
-.fast-reply-line[data-reverse=true] i { transform: translateX(-50%) rotate(45deg); }
+.fast-reply-line[data-reverse=true] i { transform: translateX(-42%); }
 .fast-reply-line span {
   min-width: 0;
   max-width: 346px;
   padding: 9px 14px;
-  border-radius: clamp(8px, var(--radius-md), 14px);
+  border-radius: 19px;
   box-sizing: border-box;
   background: var(--reply-tint);
   color: var(--color-text-primary);
   font-family: inherit;
-  font-size: 15px;
-  line-height: 1.45;
+  font-size: 16px;
+  line-height: 1.37;
   font-weight: 450;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -61,16 +61,16 @@
 .fast-reply-line span:not([data-remainder=""]) b:last-child::after {
   content: "";
   position: absolute;
-  width: 2px;
-  height: 1em;
-  margin: .23em 0 0 .15em;
+  width: .52em;
+  height: .52em;
+  margin: .47em 0 0 .12em;
   background: var(--color-accent);
-  border-radius: 2px;
+  border-radius: 50%;
 }
 @media (prefers-reduced-motion:no-preference){
-  .fast-reply-line b { animation: nexa-reveal var(--motion-duration-fast) ease-out both; }
+  .fast-reply-line b { animation: nexa-reveal 85ms ease-out both; }
   .fast-reply-line i { animation: fast-dot-in var(--motion-duration-normal) ease-out; }
-  .fast-reply-line span { animation: fast-caption-in var(--motion-duration-normal) ease-out; }
+  .fast-reply-line span { animation: fast-caption-in 120ms ease-out; }
   @keyframes fast-dot-in {from{opacity:0}to{opacity:1}}
   @keyframes fast-caption-in {from{opacity:.2;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
   @keyframes nexa-reveal {from{opacity:0;filter:blur(2px)}to{opacity:1;filter:blur(0)}}

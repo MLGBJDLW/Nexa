@@ -605,6 +605,7 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "chat-continue-v1".into(),
         "chat-retry-v1".into(),
         "chat-duplex-v1".into(),
+        "chat-fast-v1".into(),
         "chat-duplex-default-v1".into(),
         "live-record-management-v1".into(),
         "live-meeting-v1".into(),
@@ -622,7 +623,10 @@ impl RemoteHost for DesktopHost {
         let app = &self.app;
         let state = app.state::<AppState>();
         use RemoteCommand::*;
-        if let StartTurn {
+        if let StartFastTurn {
+            conversation_id, ..
+        }
+        | StartTurn {
             conversation_id, ..
         }
         | Goal {
@@ -844,6 +848,21 @@ impl RemoteHost for DesktopHost {
             }
             Goal { conversation_id, action, goal_id } => {
                 commands::conversation_goal_cmd(app.state(), conversation_id, action, goal_id).await
+            }
+            StartFastTurn {conversation_id, connection_id, message, idempotency_key, model_selection, read_only, spoken, reasoning, adaptive} => {
+                let read_only=read_only || (spoken && nexa_core::live_analysis::voice_input::route_final(&message,state.db.recent_fast_selection(&conversation_id).unwrap_or(false))
+                    .ok_or("No actionable voice instruction.")?);
+                if !state.db.load_computer_use_mode().map_err(|e| e.to_string())?.is_fast() {
+                    return Err("Enable Nexa Mode on the paired computer first.".into());
+                }
+                let request=serde_json::from_value(json!({
+                    "conversationId":conversation_id,"agentConfigId":connection_id,"message":message,
+                    "idempotencyKey":idempotency_key,"modelSelection":model_selection,
+                    "executionMode":if read_only {"plan"}else{"normal"},"powerMode":"standard","collaborationMode":"direct",
+                    "attachments":[], "userArtifacts":{"kind":"fastComputerUse","computerUseFast":true,
+                        "skipPersonalMemory":true,"computerUseModelReasoning":reasoning,"computerUseAdaptive":adaptive,"controlSurface":"paired"}
+                })).map_err(|e|e.to_string())?;
+                value(commands::agent_chat_cmd(app.state(),app.state(),app.state(),app.state(),app.state(),app.state(),app.clone(),request).await?)
             }
             StartTurn { conversation_id, connection_id, message, idempotency_key, model_selection, attachments, execution_mode, power_mode, collaboration_mode, vision_turn_override, goal } => {
                 let artifacts = goal.map(|value| serde_json::from_value::<nexa_core::conversation::goal::GoalStart>(*value))

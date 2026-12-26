@@ -6,8 +6,9 @@ import { ComputerUseGlyph } from '../ComputerUseGlyph';
 
 type Mode = NonNullable<AppConfig['computerUseMode']>;
 
-export function ComputerUseModePicker({ mode = 'standard', disabled, onChange, phone = false }: {
+export function ComputerUseModePicker({ mode = 'standard', disabled, onChange, phone = false, onOpenFast }: {
   mode?: Mode; disabled: boolean; onChange: (mode: Mode) => void; phone?: boolean;
+  onOpenFast?: () => void;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -20,6 +21,7 @@ export function ComputerUseModePicker({ mode = 'standard', disabled, onChange, p
         return <label key={value} data-selected={selected}
           className={`relative flex min-w-0 cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-colors focus-within:ring-2 focus-within:ring-accent motion-reduce:transition-none ${disabled ? 'cursor-wait opacity-65' : ''} ${selected ? 'border-accent bg-accent/5' : 'border-border hover:bg-surface-2'}`}>
           <input type="radio" name={id} value={value} checked={selected} className="sr-only"
+            onClick={fast && selected && !disabled ? onOpenFast : undefined}
             aria-labelledby={`${id}-${value}`} aria-describedby={`${id}-${value}-hint${fast ? ' ' + id + '-cost' : ''}`}
             onChange={() => onChange(value)} />
           <span className={`mt-0.5 shrink-0 ${selected ? 'text-accent' : 'text-text-secondary'}`}><ComputerUseGlyph size={21} fast={fast}/></span>

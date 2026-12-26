@@ -19,6 +19,8 @@ const ENDED: &str = "Nexa Mode voice control stopped.";
 pub struct FastVoiceRequest {
     owner: String,
     capture_id: String,
+    #[serde(default)]
+    live_view: bool,
     conversation_id: String,
     connection_id: String,
     model: String,
@@ -34,6 +36,7 @@ pub struct FastVoiceReady {
     app_name: String,
     text_input: bool,
     shared_agent: bool,
+    sharing: bool,
 }
 
 fn main_view(view: &Webview) -> Result<(), String> {
@@ -338,6 +341,13 @@ impl LiveToolBridge for Host {
             );
         }
     }
+    fn voice_preview(&self, _turn: u64, preview: &voice_input::Preview) {
+        if panel::permits_fast_voice(&self.desktop.app, &self.owner, Some(&self.capture_id)) {
+            let _ = self
+                .updates
+                .send(serde_json::json!({"kind":"preview","hint":preview}));
+        }
+    }
     fn fast_answer(&self, text: &str) {
         if text.is_empty() {
             self.mic.lock().unwrap().unconfirmed = None;
@@ -380,6 +390,13 @@ impl LiveToolBridge for Host {
         };
         self.check().ok()?;
         self.mic.lock().ok()?.current().then_some(view)
+    }
+    fn control_field_key(&self, _args: &serde_json::Value) -> Option<blake3::Hash> {
+        #[cfg(windows)]
+        if let Surface::Native(screen) = &self.target {
+            return screen.field_key(_args);
+        }
+        None
     }
     fn control_view_metadata(&self, frame: u64) -> Option<serde_json::Value> {
         match &self.target {
@@ -432,6 +449,7 @@ impl LiveToolBridge for Host {
             return Err(ENDED.into());
         }
         let intent = EditIntent::read(&args);
+        let review_action = sensitive_action(words, &args);
         let draft_input = control_session::draft_input(&args);
         let gesture = args["action"].as_str().unwrap_or_default().to_owned();
         let _tab_guard = match &self.target {
@@ -439,6 +457,7 @@ impl LiveToolBridge for Host {
             #[cfg(windows)]
             Surface::Native(_) => None,
         };
+        let mut button_submit = false;
         let action = match &self.target {
             #[cfg(windows)]
             Surface::Native(screen) => {
@@ -485,7 +504,10 @@ impl LiveToolBridge for Host {
                 args
             }
             Surface::Browser(tab) => match tab.action(call_id, args).await {
-                Ok(action) => action,
+                Ok((action, submit)) => {
+                    button_submit = submit;
+                    action
+                }
                 Err(code) => {
                     self.refresh.notify_one();
                     self.fast_status(fast_control::SpeechStatus::TargetChanged);
@@ -495,8 +517,8 @@ impl LiveToolBridge for Host {
         };
         // Native voice and text go through the same workspace guard in
         // tool dispatch. Browser-only sessions still use the native dialog.
-        let review_draft = intent == Some(EditIntent::Submit);
-        if self.browser_surface() && (review_draft || sensitive_action(words, &action)) {
+        let review_draft = button_submit || intent == Some(EditIntent::Submit);
+        if self.browser_surface() && (review_draft || review_action) {
             use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
             let (tx, rx) = tokio::sync::oneshot::channel();
             let op = action["key_sequence"].as_str().unwrap_or(&gesture);
@@ -571,6 +593,9 @@ impl LiveToolBridge for Host {
             .map(|_| Instant::now());
         result
             .map(|s| {
+                if button_submit {
+                    return control_session::BUTTON_SUBMITTED.to_owned();
+                }
                 if matches!(
                     s.as_str(),
                     control_session::OPENED
@@ -612,6 +637,7 @@ pub async fn start_fast_voice_cmd(
             &request.owner,
             &request.capture_id,
             &request.conversation_id,
+            request.live_view,
         )
         .ok_or(ENDED)?;
         if request.connection_id != profile.connection_id
@@ -629,6 +655,9 @@ pub async fn start_fast_voice_cmd(
         if instructions.chars().count() > 4000 {
             return Err("Nexa Mode instructions must fit within 4000 characters.".into());
         }
+        // Spatial decisions belong to the selected visual actor. Even
+        // during opt-in live viewing, never give a transcription model
+        // input authority over the desktop.
         let relay = cfg!(windows) && voice_input::supported(profile.protocol, &profile.model);
         let choice = profile.fast_model.clone();
         let (saved, mode, permission, archived, preferences, (after, prior), recognizer, actor) =
@@ -677,6 +706,21 @@ pub async fn start_fast_voice_cmd(
         // Only an isolated tab or a transport without correlated transcripts
         // still needs the native multimodal bridge below.
         if let Some(actor) = actor {
+            if request.live_view {
+                let permissions = DesktopLiveTools::new(
+                    &app,
+                    &request.conversation_id,
+                    VoiceAgentMode {
+                        execution_mode: nexa_core::agent::AgentExecutionMode::Normal,
+                        power_mode: Default::default(),
+                        collaboration_mode: Default::default(),
+                    },
+                    direct::Route::Fast,
+                )?;
+                if !permissions.direct.contains("computer_observe") {
+                    return Err("Desktop observation is disabled.".into());
+                }
+            }
             let listener = Arc::new(relay::Listener::new(
                 app.clone(),
                 request.owner,
@@ -685,6 +729,7 @@ pub async fn start_fast_voice_cmd(
                 updates,
                 permission,
                 recognizer,
+                request.live_view,
                 relay::Policy {
                     actor,
                     profile,
@@ -752,7 +797,9 @@ pub async fn start_fast_voice_cmd(
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         host.check()?;
-        if permission == ToolApprovalMode::Ask || matches!(host.target, Surface::Browser(_)) {
+        // Sharing all displays is a separate, session-scoped choice, even
+        // when ordinary tool approvals are set to Allow All.
+        {
             use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
             let (tx, rx) = tokio::sync::oneshot::channel();
             let scope = match &host.target {
@@ -760,9 +807,18 @@ pub async fn start_fast_voice_cmd(
                 Surface::Native(_) => "the entire Windows desktop, including all displays and visible apps, even when you switch windows",
                 Surface::Browser(_) => "the selected Nexa Browser tab",
             };
-            app.dialog().message(format!("Allow {} to receive microphone audio, images of {} and up to five recent exchanges from this bar until Nexa Mode stops? Input still follows your approval settings.",native.model,scope))
-                .title("Nexa Mode").buttons(MessageDialogButtons::OkCancel)
-                .show(move|allow|{let _=tx.send(allow);});
+            let disclosure=match &host.target {
+                #[cfg(windows)]
+                Surface::Native(_) => format!("允许 {} 在本次会话中持续接收麦克风音频、所有显示器的桌面画面和最近最多五轮对话，并直接执行电脑操作吗？切换应用后仍会共享，可能产生模型费用。操作仍受现有权限与审批约束。按停止即可结束共享。\n\nAllow the same model to receive microphone audio, images of {} and up to five recent exchanges, and control the desktop directly? Model usage may incur charges. Existing approval rules apply. Stop ends sharing.", native.model, scope),
+                Surface::Browser(_)=>format!("Allow {} to receive microphone audio, images of {} and up to five recent exchanges from this bar until Nexa Mode stops? Input still follows your approval settings.",native.model,scope),
+            };
+            app.dialog()
+                .message(disclosure)
+                .title("Nexa Mode")
+                .buttons(MessageDialogButtons::OkCancel)
+                .show(move |allow| {
+                    let _ = tx.send(allow);
+                });
             if !rx.await.unwrap_or(false) {
                 return Err(ENDED.into());
             }
@@ -813,8 +869,10 @@ async fn connect(
         ),
     };
     let text_input = relay.is_some();
+    let sharing = relay.as_ref().is_none_or(|listener| listener.live_view);
     let live = app.state::<LiveState>().inner().clone();
     let manager = live.manager.clone();
+    let connecting_since = Instant::now();
     let opened = {
         let mut active = live.fast.lock().unwrap();
         if !panel::permits_fast_voice(app, &owner, Some(&capture)) {
@@ -838,7 +896,7 @@ async fn connect(
     tauri::async_runtime::spawn(async move {
         let result = match host {
             VoiceHost::Listener(h) => {
-                let result = h.watch(&task, &id).await;
+                let result = h.watch(&task, &id, connecting_since).await;
                 h.close();
                 result
             }
@@ -870,11 +928,31 @@ async fn connect(
                 sample_rate: opened.sample_rate,
                 text_input: text_input || opened.text_input,
                 shared_agent: text_input,
+                sharing,
                 app_name,
             });
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+#[tauri::command]
+pub fn dismiss_fast_voice_offer_cmd(
+    app: AppHandle,
+    webview: Webview,
+    session_id: String,
+    ticket: String,
+) -> Result<bool, String> {
+    main_view(&webview)?;
+    let listener = app
+        .state::<LiveState>()
+        .fast
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|binding| binding.id == session_id)
+        .and_then(|binding| binding.relay.clone());
+    Ok(listener.is_some_and(|listener| listener.dismiss_offer(&ticket)))
 }
 
 #[tauri::command]

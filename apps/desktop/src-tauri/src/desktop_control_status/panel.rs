@@ -37,6 +37,8 @@ pub struct PanelView {
     layout: PanelLayout,
     #[serde(skip)]
     height: Option<u16>,
+    #[serde(skip)]
+    width: Option<u16>,
 }
 
 #[tauri::command]
@@ -89,6 +91,28 @@ pub fn create_fast_workspace_cmd(
     Ok(workspace)
 }
 
+#[tauri::command]
+pub async fn fast_bar_checkpoint_cmd(
+    app: AppHandle,
+    webview: Webview,
+    workspace: String,
+    connection_id: String,
+    model: String,
+) -> Result<Option<Value>, String> {
+    if !owns_view(&webview, "main")
+        || workspace.len() > 128
+        || !computer_use_bar_enabled_cmd(app.clone())
+    {
+        return Err("Nexa Mode is unavailable".into());
+    }
+    app.state::<crate::commands::AppState>()
+        .db_executor
+        .read(move |db| db.fast_bar_checkpoint(&workspace, &connection_id, &model))
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+
 // Private mount state. Never serialize preferences or account identifiers
 // into the status renderer's PanelView, a message, or a provider payload.
 #[derive(Clone, Deserialize)]
@@ -99,8 +123,11 @@ pub struct VoiceProfile {
     pub(crate) model: String,
     pub(crate) fast_model: Option<Value>,
     pub(crate) instructions: String,
-    pub(crate) observe_foreground: bool,
     pub(crate) use_model_reasoning: bool,
+    #[serde(default)]
+    pub(crate) adaptive: bool,
+    #[serde(default)]
+    pub(crate) rapid_reply: bool,
 }
 
 struct Workspace {
@@ -113,6 +140,7 @@ struct Workspace {
 struct VoiceBinding {
     workspace: Option<Workspace>,
     gesture: Option<String>,
+    live_view: bool,
     claimed: bool,
     pending_text: Option<(blake3::Hash, std::time::Instant)>,
 }
@@ -138,9 +166,18 @@ pub(crate) fn consume_voice_text(app: &AppHandle, owner: &str, capture: &str, te
 }
 
 impl VoiceBinding {
-    fn take(&mut self, capture: &str, conversation: &str) -> Option<(String, VoiceProfile)> {
+    fn take(
+        &mut self,
+        capture: &str,
+        conversation: &str,
+        live_view: bool,
+    ) -> Option<(String, VoiceProfile)> {
         let ws = self.workspace.as_ref()?;
-        if self.claimed || self.gesture.as_deref() != Some(capture) || ws.id != conversation {
+        if self.claimed
+            || self.live_view != live_view
+            || self.gesture.as_deref() != Some(capture)
+            || ws.id != conversation
+        {
             return None;
         }
         self.claimed = true;
@@ -161,13 +198,14 @@ pub(crate) fn claim_fast_voice(
     owner: &str,
     capture: &str,
     conversation: &str,
+    live_view: bool,
 ) -> Option<(String, VoiceProfile)> {
     let state = app.state::<DesktopControlStatusState>();
     let mut active = state.panel.active.lock().ok()?;
     let binding = active
         .as_mut()
         .filter(|b| b.view.owner == owner && !b.view.collapsed && b.view.data["plan"] == false)?;
-    binding.voice.take(capture, conversation)
+    binding.voice.take(capture, conversation, live_view)
 }
 
 pub(super) fn permits_reply(app: &AppHandle, owner: &str) -> bool {
@@ -214,23 +252,36 @@ pub async fn computer_use_playback_active_cmd(webview: Webview) -> Result<bool, 
 }
 
 impl PanelView {
-    pub(super) fn size(&self) -> (f64, f64) {
-        let (width, fallback) = if self.collapsed {
-            (284., 68)
-        } else {
-            match self.layout {
-                PanelLayout::Idle => (334., 64),
-                PanelLayout::Listening => (260., 64),
-                PanelLayout::Expanded => (412., 76),
-                PanelLayout::Review => (496., 76),
-            }
-        };
-        (width, self.height.unwrap_or(fallback).into())
+    pub(super) fn has_pet(&self) -> bool {
+        self.data.get("pet").and_then(Value::as_bool) != Some(false)
     }
 
-    fn measure(&mut self, height: f64, layout: PanelLayout) -> Result<bool, String> {
-        if !height.is_finite() || height <= 0. {
-            return Err("Invalid Computer Use height.".into());
+    pub(super) fn size(&self) -> (f64, f64) {
+        let width = if self.collapsed {
+            174
+        } else {
+            match self.layout {
+                PanelLayout::Idle => 293,
+                PanelLayout::Listening => 154,
+                PanelLayout::Expanded => 412,
+                PanelLayout::Review => 496,
+            }
+        };
+        let fallback = if self.has_pet() { 120 } else { 76 };
+        (
+            self.width.unwrap_or(width).into(),
+            self.height.unwrap_or(fallback).into(),
+        )
+    }
+
+    fn measure(
+        &mut self,
+        height: f64,
+        layout: PanelLayout,
+        width: Option<f64>,
+    ) -> Result<bool, String> {
+        if !height.is_finite() || height <= 0. || width.is_some_and(|w| !w.is_finite() || w <= 0.) {
+            return Err("Invalid Computer Use dimensions.".into());
         }
         let old = self.size();
         self.layout = if self.collapsed {
@@ -238,6 +289,12 @@ impl PanelView {
         } else {
             layout
         };
+        let minimum = if self.layout == PanelLayout::Review {
+            496.
+        } else {
+            122.
+        };
+        self.width = width.map(|w| w.ceil().clamp(minimum, 530.) as u16);
         self.height = Some(height.ceil().clamp(48., 430.) as u16);
         Ok(old != self.size())
     }
@@ -249,6 +306,7 @@ impl PanelView {
         let changed = self.collapsed != next.collapsed;
         if !changed {
             next.height = self.height;
+            next.width = self.width;
             next.layout = self.layout;
         }
         *self = next;
@@ -551,6 +609,12 @@ pub fn sync_computer_use_panel_cmd(
     }
     let state = app.state::<DesktopControlStatusState>();
     let mut active = state.panel.active.lock().map_err(|_| "Panel unavailable")?;
+    #[cfg(windows)]
+    let old_protocol = active.as_ref().filter(|b| !b.view.collapsed).and_then(|b| {
+        b.view.data["realtime"]["protocol"]
+            .as_str()
+            .map(str::to_owned)
+    });
     let mut placement_changed = true;
     let mut retired = None;
     if let Some(view) = view {
@@ -595,7 +659,21 @@ pub fn sync_computer_use_panel_cmd(
     let open = active
         .as_ref()
         .is_some_and(|binding| !binding.view.collapsed);
+    #[cfg(windows)]
+    let preload = active.as_ref().filter(|_| open).and_then(|b| {
+        let protocol = b.view.data["realtime"]["protocol"].as_str()?;
+        if old_protocol.as_deref() == Some(protocol) {
+            return None;
+        }
+        serde_json::from_value::<nexa_core::live_analysis::NativeLiveProtocol>(json!(protocol)).ok()
+    });
     drop(active);
+    #[cfg(windows)]
+    if let Some(protocol) = preload {
+        tauri::async_runtime::spawn(
+            nexa_core::live_analysis::voice_input::prepare_local_decoder(protocol),
+        );
+    }
     if retired.is_some() || !open && placement_changed {
         super::reply::clear(&app);
     }
@@ -633,6 +711,7 @@ pub fn fit_computer_use_panel_cmd(
     height: f64,
     collapsed: Option<bool>,
     layout: Option<PanelLayout>,
+    width: Option<f64>,
 ) -> Result<(), String> {
     if !owns_view(&webview, WINDOW_LABEL) {
         return Err("Unknown panel".into());
@@ -646,7 +725,9 @@ pub fn fit_computer_use_panel_cmd(
         // A resize from the old renderer can arrive after switching chats.
         return Ok(());
     };
-    let changed = binding.view.measure(height, layout.unwrap_or_default())?;
+    let changed = binding
+        .view
+        .measure(height, layout.unwrap_or_default(), width)?;
     drop(active);
     if !changed || state.panel.resizing.swap(true, Ordering::AcqRel) {
         return Ok(());
@@ -709,6 +790,23 @@ pub fn computer_use_panel_action_cmd(
                 && binding.view.data["realtime"]["model"].is_string()
                 && binding.view.data["micBlocked"] != true
             {
+                let live_view = match action.get("liveView") {
+                    None => false,
+                    Some(serde_json::Value::Bool(value)) => *value,
+                    _ => return None,
+                };
+                if live_view
+                    && (binding.view.data["busy"] == true
+                        || binding.view.data["approval"] == true
+                        || binding.view.data["plan"] != false
+                        || action["continuous"] == true
+                        || !action["after"].is_null())
+                {
+                    return None;
+                }
+                // Bind the selected transport to the one native panel gesture.
+                // It is not a preference or a capability for the next call.
+                binding.voice.live_view = live_view;
                 binding.voice.gesture = action["id"]
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 128)
@@ -741,10 +839,25 @@ pub fn computer_use_panel_action_cmd(
         Some("drag") => webview.window().start_dragging().map_err(|e| e.to_string()),
         Some(
             "submit" | "liveText" | "stop" | "startDictation" | "finishDictation"
-            | "cancelDictation" | "collapse" | "expand" | "close" | "clear",
+            | "cancelDictation" | "collapse" | "expand" | "close" | "clear" | "recall",
         ) => channel.send(action).map_err(|e| e.to_string()),
         _ => Err("Unsupported Computer Use control".into()),
     }
+}
+
+/// Pure, local preview during workspace creation. It grants no tool,
+/// microphone or screen authority. The run still records its own answer.
+#[tauri::command]
+pub fn fast_local_answer_cmd(
+    app: AppHandle,
+    webview: Webview,
+    owner: String,
+    text: String,
+) -> Option<String> {
+    if !owns_view(&webview, "main") || !permits_reply(&app, &owner) {
+        return None;
+    }
+    nexa_core::nexa_mode::quick_reply(&text)
 }
 
 #[tauri::command]
@@ -780,7 +893,7 @@ mod tests {
     fn fast_voice_requires_a_fresh_native_gesture_and_issued_workspace() {
         let profile: VoiceProfile = serde_json::from_value(json!({
             "connectionId":"ears","protocol":"qwenRealtime","model":"fixture",
-            "instructions":"Short replies","observeForeground":false,"useModelReasoning":true
+            "instructions":"Short replies","useModelReasoning":true
         }))
         .unwrap();
         let mut voice = VoiceBinding {
@@ -792,14 +905,21 @@ mod tests {
             ..Default::default()
         };
         let mut display = json!({"workspaceId":"fast-control-a","dictation":{"id":"capture"},"realtime":{"model":"fixture"}});
-        assert!(voice.take("capture", "fast-control-a").is_none());
+        assert!(voice.take("capture", "fast-control-a", false).is_none());
         voice.gesture = Some("capture".into());
-        assert!(voice.take("stale", "fast-control-a").is_none());
-        assert!(voice.take("capture", "fast-control-b").is_none());
+        assert!(voice.take("capture", "fast-control-a", true).is_none());
+        voice.live_view = true;
+        assert!(voice.take("capture", "fast-control-a", false).is_none());
+        voice.live_view = false;
+        assert!(voice.take("stale", "fast-control-a", false).is_none());
+        assert!(voice.take("capture", "fast-control-b", false).is_none());
         assert!(!voice.matches(&display, "capture"));
-        assert_eq!(voice.take("capture", "fast-control-a").unwrap().0, "eyes");
+        assert_eq!(
+            voice.take("capture", "fast-control-a", false).unwrap().0,
+            "eyes"
+        );
         assert!(voice.matches(&display, "capture"));
-        assert!(voice.take("capture", "fast-control-a").is_none());
+        assert!(voice.take("capture", "fast-control-a", false).is_none());
         display["realtime"]["model"] = json!("new");
         assert!(!voice.matches(&display, "capture"));
         display["realtime"]["model"] = json!("fixture");
@@ -882,26 +1002,41 @@ mod tests {
             .unwrap()
         };
         let mut panel = view("a", 1, false);
-        assert_eq!(panel.size(), (334., 64.));
-        assert!(panel.measure(193.4, PanelLayout::Review).unwrap());
-        assert!(!panel.measure(193.8, PanelLayout::Review).unwrap());
+        assert_eq!(panel.size(), (293., 120.));
+        assert!(panel.measure(193.4, PanelLayout::Review, None).unwrap());
+        assert!(!panel.measure(193.8, PanelLayout::Review, None).unwrap());
         assert_eq!(panel.size(), (496., 194.));
-        assert!(panel.measure(193.8, PanelLayout::Expanded).unwrap());
+        assert!(panel.measure(193.8, PanelLayout::Expanded, None).unwrap());
         assert_eq!(panel.update(view("a", 2, false)), Some(false));
         assert_eq!(panel.update(view("a", 1, true)), None);
         assert_eq!(panel.update(view("b", 3, true)), None);
         assert_eq!(panel.size(), (412., 194.));
         assert_eq!(panel.update(view("a", 3, true)), Some(true));
-        assert_eq!(panel.size(), (284., 68.));
-        assert!(panel.measure(9999., PanelLayout::Listening).unwrap());
-        assert_eq!(panel.size(), (284., 430.));
+        assert_eq!(panel.size(), (174., 120.));
+        assert!(panel.measure(9999., PanelLayout::Listening, None).unwrap());
+        assert_eq!(panel.size(), (174., 430.));
         assert_eq!(panel.update(view("a", 4, false)), Some(true));
-        assert_eq!(panel.size(), (334., 64.));
-        assert!(panel.measure(f64::NAN, PanelLayout::Review).is_err());
-        assert!(panel.measure(0., PanelLayout::Review).is_err());
-        assert_eq!(panel.size(), (334., 64.));
+        assert_eq!(panel.size(), (293., 120.));
+        assert!(panel.measure(f64::NAN, PanelLayout::Review, None).is_err());
+        assert!(panel.measure(0., PanelLayout::Review, None).is_err());
+        assert_eq!(panel.size(), (293., 120.));
         let encoded = serde_json::to_value(&panel).unwrap();
         assert!(encoded.get("height").is_none());
+        assert!(encoded.get("width").is_none());
+        assert!(panel
+            .measure(108., PanelLayout::Listening, Some(110.))
+            .unwrap());
+        assert_eq!(panel.size(), (122., 108.));
+        assert!(panel.measure(113., PanelLayout::Idle, Some(570.)).unwrap());
+        assert_eq!(panel.size(), (530., 113.));
+        assert!(panel
+            .measure(110., PanelLayout::Review, Some(150.))
+            .unwrap());
+        assert_eq!(panel.size(), (496., 110.));
+        assert!(panel
+            .measure(110., PanelLayout::Review, Some(f64::NAN))
+            .is_err());
+        assert_eq!(panel.size(), (496., 110.));
         assert!(encoded.get("layout").is_none());
     }
 
@@ -924,10 +1059,10 @@ mod tests {
         let mut old = pixels(panel.size());
         let mut position = PhysicalPosition::new(-960 - old.width as i32 / 2, 32);
         for (name, size) in [
-            ("listening", (260., 64.)),
-            ("expanded", (412., 76.)),
-            ("review", (496., 76.)),
-            ("idle", (334., 64.)),
+            ("listening", (154., 120.)),
+            ("expanded", (412., 120.)),
+            ("review", (496., 120.)),
+            ("idle", (293., 120.)),
         ] {
             panel.layout = serde_json::from_value(json!(name)).unwrap();
             assert_eq!(panel.size(), size);

@@ -6,7 +6,8 @@ import { useApprovalQueue } from '../../lib/useApprovalQueue';
 import { modelSelectionForConfig } from '../../lib/conversationModelSelection';
 import { streamStore } from '../../lib/streamStore';
 import type { AgentConfig } from '../../types/conversation';
-import type { ComputerPreferences, PanelSubmit } from './panel';
+import { supportsRapidReply, type ComputerPreferences, type PanelSubmit } from './panel';
+import { firstControlSentence } from './fastReply';
 import { useFastVoiceChoice } from './voiceRoute';
 
 // A panel owns a private run stream. Opening it does not write anything,
@@ -18,15 +19,28 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
   const [activeId,setId]=useState<string>();
   const session=useRef<string|undefined>(undefined);
   const voiceBound=useRef(false);
-  const creating=useRef(false);
+  const creating=useRef<{signal:AbortSignal;finished:Promise<void>}|null>(null);
   const mounted=useRef(false);
   const stream=useAgentStream(activeId??null);
   const voice=useFastVoiceChoice(preferences,agentConfig?.id);
+  const rapid=preferences.rapidReply!==false && supportsRapidReply(agentConfig,preferences);
   // Rotate the host-issued workspace on a route change. No previous
   // microphone ticket, conversation or pending allocation crosses accounts.
   const scope=JSON.stringify([owner,agentConfig?.id,agentConfig?.provider,agentConfig?.baseUrl,
     modelSelectionForConfig(agentConfig),voice.revision,preferences.voiceMode,preferences.realtime,preferences.fastModel,preferences.instructions,
-    preferences.observeForeground,preferences.useModelReasoning]);
+    preferences.useModelReasoning,preferences.adaptive,rapid]);
+  const actor=preferences.fastModel?.connectionId??agentConfig?.id;
+  const model=preferences.fastModel?.model??agentConfig?.model;
+  const slot=JSON.stringify(['nexa.control.previous',actor,model]);
+  const previous=useMemo(()=>{
+    try{return localStorage.getItem(slot);}catch{return null;}
+  },[slot]);
+  const canRecall=!!previous && !activeId && !!actor && !!model;
+  const recall=async()=>{
+    if(!canRecall || session.current || !previous || !actor || !model)return null;
+    return invoke<{request:string;views:number;delivered:number;uncertain:boolean}|null>(
+      'fast_bar_checkpoint_cmd',{workspace:previous,connectionId:actor,model});
+  };
   const epoch=useMemo(()=>crypto.randomUUID(),[scope]);
   const currentEpoch=useRef(epoch);
   useLayoutEffect(()=>{
@@ -57,13 +71,24 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
     // Automatic voice discovery may finish after the first typed launch.
     // Never abort that text turn just because an audio route was found.
     if(session.current && (!forVoice || voiceBound.current))return session.current;
+    // An explicit retry can race the final cleanup of a cancelled
+    // allocation. Do not drop it, borrow that allocation, or create two
+    // voice bindings at once. Only the current scope may start again.
+    const previous=creating.current;
+    if(previous?.signal.aborted){
+      await previous.finished;
+      signal.throwIfAborted();
+      if(!mounted.current || currentEpoch.current!==epoch)throw new DOMException('Cancelled','AbortError');
+    }
     if(!agentConfig || creating.current)throw new Error('Nexa Mode is not ready');
-    creating.current=true;
+    let release!:()=>void;
+    const allocation={signal,finished:new Promise<void>(done=>{release=done;})};
+    creating.current=allocation;
     try{
       const id=await invoke<string>('create_fast_workspace_cmd',{connectionId:agentConfig.id,owner,epoch,
-        voice:voice.choice ? {...voice.choice,fastModel:preferences.fastModel,
-          instructions:preferences.instructions.trim(),observeForeground:!!preferences.observeForeground,
-          useModelReasoning:!!preferences.useModelReasoning} : null});
+        voice:voice.choice ? {...voice.choice,fastModel:preferences.fastModel,...(rapid && {rapidReply:true}),
+          instructions:preferences.instructions.trim(),
+          ...(preferences.adaptive && {adaptive:true}),useModelReasoning:!!preferences.useModelReasoning} : null});
       if(!id)throw new Error('Nexa Mode could not start');
       if(signal.aborted || !mounted.current || currentEpoch.current!==epoch){
         // No action has been submitted against this private allocation.
@@ -71,8 +96,11 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
         throw new DOMException('Cancelled','AbortError');
       }
       session.current=id;voiceBound.current=!!voice.choice;setId(id);return id;
-    }finally{creating.current=false;}
-  },[agentConfig,owner,epoch,preferences,voice.choice]);
+    }finally{
+      if(creating.current===allocation)creating.current=null;
+      release();
+    }
+  },[agentConfig,owner,epoch,preferences,voice.choice,rapid]);
 
   const submit:PanelSubmit=async (message,instructions,launch)=>{
     if(!launch || !agentConfig || launch.signal.aborted || approval)return false;
@@ -89,23 +117,29 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
     }
     await stream.send({
       conversationId:id,message,agentConfigId:agentConfig.id,modelSelection:modelSelectionForConfig(agentConfig),
-      executionMode:'normal',powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced',
+      executionMode:launch.reviewOnly?'plan':'normal',powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced',
       userArtifacts:{
         kind:'fastComputerUse',computerUseFast:true,skipPersonalMemory:true,
         ...(launch.voiceTicket && {computerUseTicket:launch.voiceTicket}),
         ...(launch.fastModel && {computerUseModel:launch.fastModel}),
-        ...(launch.observeForeground && {computerUseObserveForeground:true}),
         ...(launch.useModelReasoning && {computerUseModelReasoning:true}),
+        ...(launch.adaptive && {computerUseAdaptive:true}),
+        ...(rapid && !launch.reviewOnly && {computerUseRapidReply:true}),
         ...(instructions?.trim() && {computerUseInstructions:instructions.trim()}),
       },
     },{propagateErrors:true,signal:launch.signal});
+    if(!launch.signal.aborted && currentEpoch.current===epoch && id.startsWith('fast-control-') && !launch.reviewOnly){
+      try{localStorage.setItem(slot,id);}catch{/* Recovery is optional. */}
+    }
     return !launch.signal.aborted;
   };
   // A completion can arrive as one terminal packet. The stream projection
   // moves that answer into the final round and clears its provisional text.
   const finalRound=stream.streamRounds[stream.streamRounds.length-1];
   const answer=stream.streamText || (!stream.isStreaming && !stream.error ? finalRound?.reply : '') || '';
-  return {agentConfig,loading,activeId,ensure,submit,approval,epoch,voice,isStreaming:stream.isStreaming,
+  const preview=stream.isStreaming && stream.fastAnswerOnly && !stream.toolCalls.length && !approval
+    ? firstControlSentence(stream.streamText) : undefined;
+  return {preview,agentConfig,loading,activeId,canRecall,recall,ensure,submit,approval,epoch,voice,isStreaming:stream.isStreaming,
     toolCalls:stream.toolCalls,error:error||stream.error,streamText:answer,
     needsReview:!!approval||stream.taskRun?.status==='waiting_approval'||stream.toolCalls.some(call=>call.status==='approvalPending'),
     stop:()=>{if(activeId)stream.stop(activeId);}};

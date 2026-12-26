@@ -153,6 +153,12 @@ export function applyAgentRunEvent(
 ): void {
   const payload = asRecord(runEvent.payload);
   const lifecycle = classifyAgentRunEventLifecycle(runEvent);
+  if (runEvent.kind==='status' && payload.code==='fast_answer_only'){
+    state.fastAnswerOnly=true;
+    return;
+  }
+  if(state.fastAnswerOnly && (runEvent.kind.startsWith('tool')||['approvalRequested','streamReset','error','done'].includes(runEvent.kind)
+    || runEvent.displayKind==='steering'))state.fastAnswerOnly=false;
 
   if (lifecycle === 'resume') {
     state.isStreaming = true;

@@ -1,3 +1,4 @@
+import { panelErrorKey } from './panel';
 import { captureMeter } from './voiceMeter';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -41,7 +42,7 @@ export function usePanelDictation(options: {
     owner.current = null;
     if (result.status === 'transcribed') latest.current.options.onFinal(id, result.text.trim(), interrupted, playback.current);
     else if (result.status === 'error') latest.current.options.onError(result.code === 'permission_denied'
-      ? t('voice.permissionDenied') : result.message || t('settings.computerUseSpeechSetup'));
+      ? t('voice.permissionDenied') : t(panelErrorKey(result.message,true)));
     else latest.current.options.onFinal(id, '', true, playback.current);
   }, [t]);
   useEffect(() => {
@@ -67,12 +68,12 @@ export function usePanelDictation(options: {
       // explicit pause policy may send or start another utterance.
       publish(id, result, finish && !detectedPause);
     } catch (cause) {
-      if (owner.current === id) { cancel(); latest.current.options.onError(String(cause)); }
+      if (owner.current === id) { cancel(); latest.current.options.onError(t(panelErrorKey(cause,true))); }
     } finally {
       operating.current = false;
       setPending(false);
     }
-  }, [cancel, publish]);
+  }, [cancel, publish, t]);
 
   // One sample drives both the symmetric volume meter and pause detection.
   // Only normalized levels cross to the small native bar, never microphone PCM.

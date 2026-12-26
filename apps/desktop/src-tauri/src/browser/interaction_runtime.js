@@ -100,8 +100,15 @@
   ).trim().slice(0, 240);
   // Match complete tokens, including section/shipping prefixes. Do not read
   // field contents to decide whether a visual observation is safe to share.
-  const privateControl = el => el.type === 'password' ||
-    /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?=\s|$)/i.test(el.getAttribute?.('autocomplete') || '');
+  const formField = el => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable ||
+    /^(textbox|combobox|spinbutton)$/.test(el.getAttribute?.('role') || '');
+  const privateControl = el => {
+    if (el.type === 'password' || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?=\s|$)/i.test(el.getAttribute?.('autocomplete') || '')) return true;
+    if (!formField(el)) return false;
+    const names = ['name','id','aria-label','placeholder','data-field','title'].map(key => el.getAttribute?.(key) || '');
+    for (const label of Array.from(el.labels || []).slice(0,4)) names.push((label.textContent || '').slice(0,120));
+    return names.some(name => /(?:password|passcode|passphrase|cardnumber|creditcard|ccnumber|cccsc|ccexp|securitycode|cvv|cvc|onetimecode|银行卡|信用卡|卡号|验证码|安全码|密码|口令|パスワード|비밀번호|passwort|contraseña|motdepasse|пароль)/iu.test(name.slice(0,200).replace(/[\s_.-]+/g,'')));
+  };
   const valueOf = (el) => {
     if (el.tagName === 'INPUT' && ['password', 'hidden', 'file', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image'].includes(el.type)) return null;
     if (privateControl(el)) return null;
@@ -652,7 +659,7 @@
           }
         } catch { privateInputVisible = true; }
       }
-      if (!privateInputVisible && /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) && privateControl(element) && isObservable(element)) {
+      if (!privateInputVisible && formField(element) && privateControl(element) && isObservable(element)) {
         const rect = viewportBoundsOf(element);
         privateInputVisible = rect.x < innerWidth && rect.y < innerHeight && rect.x + rect.width > 0 && rect.y + rect.height > 0;
       }
