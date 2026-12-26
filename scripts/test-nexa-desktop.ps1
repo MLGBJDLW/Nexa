@@ -1,6 +1,6 @@
 # Interactive Windows checkout test. The temporary editor records input
 # receipts locally. It has no network, messaging or browser dependency.
-param([string]$TestBinary, [switch]$CrossAppOnly)
+param([string]$TestBinary, [switch]$CrossAppOnly, [switch]$WaitForStart)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -40,6 +40,16 @@ class Fixture:Form{
                 BackColor=reference ? Color.LightSkyBlue : Color.Wheat,
                 Size=new Size(650,320),StartPosition=FormStartPosition.CenterScreen
             };
+            if (reference && File.Exists("manual")) {
+                var start = new Button { Text="Start Nexa fixture test", Dock=DockStyle.Fill };
+                start.Click += (s,e) => {
+                    if (GetForegroundWindow()==window.Handle) {
+                        start.Enabled=false;
+                        File.WriteAllText("ready", "1");
+                    }
+                };
+                window.Controls.Add(start);
+            }
             window.Shown+=(s,e)=>{
                 window.Activate();
                 File.WriteAllText(reference ? "reference" : "editor",
@@ -132,6 +142,7 @@ try {
     & $compiler /nologo /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$program" $source
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile the disposable form.' }
     $other = Join-Path $dir "Reference$name.exe"
+    if ($WaitForStart) { Set-Content -LiteralPath (Join-Path $dir 'manual') -Value '1' -Encoding ascii }
     Copy-Item -LiteralPath $program -Destination $other
     if ($CrossAppOnly) {
         # Use two visible applications with distinct executable names. The
@@ -155,6 +166,12 @@ try {
         Start-Sleep -Milliseconds 100
     }
     if ($reference.HasExited -or !(Test-Path -LiteralPath (Join-Path $dir 'reference'))) { throw 'Reference did not initialize.' }
+    if ($WaitForStart) {
+        for ($attempt=0;$attempt -lt 900 -and !$reference.HasExited -and !(Test-Path -LiteralPath (Join-Path $dir 'ready'));$attempt++) {
+            Start-Sleep -Milliseconds 100
+        }
+        if ($reference.HasExited -or !(Test-Path -LiteralPath (Join-Path $dir 'ready'))) { throw 'The fixture was not activated.' }
+    }
     if ($CrossAppOnly) {
         & $TestBinary --ignored --exact alt_tab_between_two_disposable_applications --nocapture
         if ($LASTEXITCODE -ne 0) { throw 'Cross-application switch regression' }
@@ -173,7 +190,7 @@ try {
     }
     $env:NEXA_DESKTOP_FIXTURE=$prior
     if ((!$fixture -or $fixture.HasExited) -and (!$reference -or $reference.HasExited) -and (Get-Item -LiteralPath $dir).FullName -eq [IO.Path]::GetFullPath($dir)) {
-        foreach ($file in @('name','Form.cs',"$name.exe","Reference$name.exe",'editor','reference','target','receipt','shift-enter','ctrl-click','shift-drag','start-switch','windows','motion-target','measure','trajectory')) {
+        foreach ($file in @('name','Form.cs',"$name.exe","Reference$name.exe",'editor','reference','target','receipt','shift-enter','ctrl-click','shift-drag','start-switch','windows','motion-target','measure','trajectory','manual','ready')) {
             $item=Join-Path $dir $file
             if (Test-Path -LiteralPath $item -PathType Leaf) { Remove-Item -LiteralPath $item }
         }
