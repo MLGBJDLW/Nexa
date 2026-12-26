@@ -1379,11 +1379,9 @@ async fn status_service_owned(
             let ready_url = (ready_url_was_verified || promoted)
                 .then(|| ready_url_candidate.clone())
                 .flatten();
-            let healthy = if candidate_health == Some(true) && ready_url.is_none() {
-                None
-            } else {
-                candidate_health
-            };
+            // An inferred port can still be starting. Report a failed health
+            // check only after this exact service has verified its URL.
+            let healthy = ready_url.as_ref().and(candidate_health);
             ToolResult {
                 call_id: call_id.to_string(),
                 content: match (healthy, ready_url.as_ref()) {
@@ -1852,14 +1850,23 @@ mod review_regression_tests {
             assert!(!started.is_error, "{}", started.content);
             let receipt = started.artifacts.as_ref().unwrap();
             let service_id = receipt["serviceId"].as_str().unwrap();
+            // The selected shell can return before Python imports its HTTP
+            // server. Probe the same managed process, without relaunching it.
+            let mut observed = receipt.clone();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while ready && observed["status"] == "running" && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let status = manage_service("status", "status", service_id, Some(&owner)).await;
+                observed = status.artifacts.unwrap_or_default();
+            }
             let permits = managed_loopback_permits(&owner).await;
             // Always stop the child before checking expectations so a failed
             // regression cannot leave a server or sleeper behind.
             let stopped = manage_service("stop", "stop", service_id, Some(&owner)).await;
             assert!(!stopped.is_error, "{}", stopped.content);
             if ready {
-                assert_eq!(receipt["status"], "ready", "{}", started.content);
-                assert_eq!(receipt["readyUrl"], format!("http://127.0.0.1:{port}/"));
+                assert_eq!(observed["status"], "ready", "{observed}");
+                assert_eq!(observed["readyUrl"], format!("http://127.0.0.1:{port}/"));
                 assert_eq!(permits.len(), 1);
                 assert_eq!(permits[0].port, port);
             } else {
@@ -1935,6 +1942,7 @@ mod review_regression_tests {
         assert!(!launched.is_error, "{}", launched.content);
         let receipt = launched.artifacts.as_ref().unwrap();
         let service_id = receipt["serviceId"].as_str().unwrap();
+        let warming = manage_service("warming", "status", service_id, Some("delayed-owner")).await;
         std::fs::write(tmp.path().join("fixture-release"), b"ready").unwrap();
         let result = tokio::time::timeout(Duration::from_secs(6), async {
             let mut arguments = receipt["nextAction"]["arguments"].clone();
@@ -1962,6 +1970,10 @@ mod review_regression_tests {
         .await;
         let alive_at_ready = runtime.get(service_id).unwrap().state;
         let _ = manage_service("cleanup-delayed", "stop", service_id, Some("delayed-owner")).await;
+        assert!(!warming.is_error, "{}", warming.content);
+        let warming = warming.artifacts.unwrap();
+        assert_eq!(warming["status"], "running");
+        assert!(warming["readyUrl"].is_null());
         assert_eq!(receipt["status"], "running");
         assert_eq!(receipt["nextAction"]["arguments"]["waitFor"], "output");
         let observed =
