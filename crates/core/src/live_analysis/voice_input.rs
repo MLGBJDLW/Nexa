@@ -40,6 +40,124 @@ pub enum Event {
     },
 }
 
+/// No interim transcript, tool arguments, app names, frames or permission
+/// tokens are exposed by a preview. It has no conversion to a final event.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum Preview {
+    Calculation(String),
+    Application,
+    Pointing,
+    Selection,
+    Search,
+    Edit,
+    Cleared,
+}
+
+pub fn preview(text: &str) -> Preview {
+    if text.is_empty() || text.len() > 440 || text.contains(['\r', '\n']) {
+        return Preview::Cleared;
+    }
+    let s = text.trim().to_lowercase();
+    if !matches!(fast_speech::classify(&s), Intent::Other)
+        || [
+            "等等", "不对", "取消", "先别", "先停", "算了", "改成", "改为", "其实", "算错", "刪除",
+            "删除", "付款", "发送", "wait", "don't", "cancel", "instead", "delete", "send ",
+            "pay ",
+        ]
+        .iter()
+        .any(|w| s.contains(w))
+    {
+        return Preview::Cleared;
+    }
+    if let Some(n) = crate::nexa_mode::quick_reply(&s).filter(|v| {
+        v.len() <= 16
+            && v.bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'/' | b'.'))
+            && s.contains([
+                '+', '*', '/', '÷', '×', '＋', '加', '减', '減', '乘', '除', '-',
+            ])
+    }) {
+        return Preview::Calculation(n);
+    }
+    if !fast_speech::actionable(&s) && !fast_speech::question(&s) {
+        return Preview::Cleared;
+    }
+    if crate::nexa_mode::desktop_intent(&s) == crate::nexa_mode::DesktopIntent::Guide {
+        return Preview::Pointing;
+    }
+    if s.starts_with("打开") || s.starts_with("打開") || s.starts_with("open ") {
+        return Preview::Application;
+    }
+    if [
+        "填进", "填入", "输入", "輸入", "写入", "写上", "type ", "fill ",
+    ]
+    .iter()
+    .any(|w| s.contains(w))
+    {
+        return Preview::Edit;
+    }
+    if ["检索", "搜索", "搜一下", "search "]
+        .iter()
+        .any(|w| s.contains(w))
+    {
+        return Preview::Search;
+    }
+    if ["选择", "选中", "点击", "點擊", "click ", "select "]
+        .iter()
+        .any(|w| s.contains(w))
+    {
+        return Preview::Selection;
+    }
+    Preview::Cleared
+}
+
+/// Some(true) is an observation-only question. Ambiguity must never
+/// promote a question or an aside to an input-capable request.
+pub fn route_final(text: &str, selection_context: bool) -> Option<bool> {
+    if !matches!(fast_speech::classify(text), Intent::Other) || fast_speech::confirmation(text) {
+        return None;
+    }
+    if crate::nexa_mode::answer_only(text)
+        || crate::nexa_mode::desktop_intent(text) == crate::nexa_mode::DesktopIntent::Guide
+    {
+        return Some(true);
+    }
+    if fast_speech::selector(text) {
+        return selection_context.then_some(false);
+    }
+    let phrase = fast_speech::compact(text);
+    let directive = [
+        "帮我",
+        "请你",
+        "麻烦你",
+        "给我",
+        "请把",
+        "再点",
+        "能不能打开",
+        "canyouplease",
+        "please",
+    ]
+    .iter()
+    .any(|word| phrase.contains(word));
+    let question = fast_speech::question(text);
+    if question && !directive {
+        return Some(true);
+    }
+    if fast_speech::actionable(text) {
+        Some(false)
+    } else {
+        question.then_some(true)
+    }
+}
+
+/// Preload the optional local decoder only. Never opens a recording
+/// device, publishes the screen, or contacts a model provider.
+#[cfg(windows)]
+pub async fn prepare_local_decoder(protocol: NativeLiveProtocol) {
+    fast_speech::warm(protocol.sample_rate()).await;
+}
+
 pub fn options(bridge: Arc<dyn LiveToolBridge>) -> LiveOptions {
     LiveOptions {
         input_only: true,
@@ -87,7 +205,10 @@ pub(super) fn capture(
         .as_ref()
         .ok_or("No voice input recipient")?;
     Ok(Some(Capture {
-        gate: Mutex::default(),
+        gate: Mutex::new(Gate {
+            local: Some(fast_speech::Listener::new(protocol.sample_rate())),
+            ..Default::default()
+        }),
         bridge: Arc::downgrade(bridge),
     }))
 }
@@ -106,6 +227,8 @@ struct Gate {
     turn: u64,
     retired: u64,
     last_request: Option<Instant>,
+    local: Option<fast_speech::Listener>,
+    hint: Option<Preview>,
 }
 
 pub(super) struct Chunk {
@@ -117,6 +240,50 @@ pub(super) struct Chunk {
 }
 
 impl Capture {
+    pub(super) fn close(&self) {
+        // Completed snapshots outlive sockets. Do not keep a local recognizer
+        // process or the previous syllable alive with their metadata.
+        let local = {
+            let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+            gate.prefix.clear();
+            gate.hint = None;
+            gate.retired = gate.turn;
+            gate.local.take()
+        };
+        drop(local);
+    }
+    fn local_update(&self, g: &mut Gate, input: Option<(&[u8], bool, u32)>) -> bool {
+        let Some(local) = g.local.as_mut() else {
+            return false;
+        };
+        let stopped = if let Some((pcm, begin, rate)) = input {
+            if begin {
+                local.reset();
+            }
+            local.feed(pcm, begin, rate)
+        } else {
+            local.poll()
+        };
+        if stopped {
+            g.retired = g.turn;
+            g.hint = None;
+            if let Some(host) = self.bridge.upgrade() {
+                host.voice_input(Event::Stop { turn: g.turn });
+            }
+            return true;
+        }
+        if let Some(text) = local.take_preview() {
+            let next = preview(&text);
+            if g.hint.as_ref() != Some(&next) && (next != Preview::Cleared || g.hint.is_some()) {
+                if let Some(host) = self.bridge.upgrade() {
+                    host.voice_preview(g.turn, &next);
+                }
+                g.hint = Some(next);
+            }
+        }
+        false
+    }
+
     // Run on capture, not the websocket task. Even a stalled write cannot
     // postpone the user's interruption. Gate serializes the event order.
     pub(super) fn audio(&self, pcm: Vec<u8>, rate: u32) -> Option<Chunk> {
@@ -126,15 +293,24 @@ impl Capture {
         if begin {
             g.turn += 1;
             g.open = true;
+            g.hint = None;
             self.bridge
                 .upgrade()?
                 .voice_input(Event::Begin { turn: g.turn });
         }
         let active = g.open;
         if end {
+            if g.turn > g.retired {
+                self.bridge.upgrade()?.voice_committed(g.turn);
+            }
             g.open = false;
         }
         if !active {
+            // A cold local decoder may emit its last hypothesis while the
+            // final transcript is still in flight. Never send silent packets.
+            if g.turn > g.retired {
+                self.local_update(&mut g, None);
+            }
             g.prefix.extend_from_slice(&pcm);
             let excess = g
                 .prefix
@@ -153,8 +329,15 @@ impl Capture {
         } else {
             pcm
         };
+        let captured = Instant::now();
+        // Feed the local helper while the network connection is warming up.
+        // It only receives the same authorized, already gated PCM. No second
+        // microphone, screenshot, action offer, or extra provider call.
+        if self.local_update(&mut g, Some((&pcm, begin, rate))) {
+            return None;
+        }
         Some(Chunk {
-            captured: Instant::now(),
+            captured,
             turn: g.turn,
             pcm,
             begin,
@@ -186,26 +369,26 @@ impl Capture {
             return;
         }
         g.retired = turn;
+        g.hint = None;
         let selectable = g
             .last_request
             .take()
             .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
             && fast_speech::selector(text)
             && !fast_speech::confirmation(text);
-        let actionable = fast_speech::actionable(text) || selectable;
-        let event = match fast_speech::classify(text) {
-            Intent::Stop => Event::Stop { turn },
-            Intent::Other if actionable || fast_speech::question(text) => {
-                if actionable {
-                    g.last_request = Some(Instant::now());
-                }
-                Event::Final {
-                    turn,
-                    text: text.into(),
-                    read_only: !actionable,
-                }
+        let event = if matches!(fast_speech::classify(text), Intent::Stop) {
+            Event::Stop { turn }
+        } else if let Some(read_only) = route_final(text, selectable) {
+            if !read_only {
+                g.last_request = Some(Instant::now());
             }
-            _ => Event::Discarded { turn },
+            Event::Final {
+                turn,
+                text: text.into(),
+                read_only,
+            }
+        } else {
+            Event::Discarded { turn }
         };
         host.voice_input(event)
     }
@@ -223,6 +406,7 @@ impl LiveSessionManager {
         let mut g = capture.gate.lock().unwrap();
         g.retired = g.turn;
         g.last_request = None;
+        g.hint = None;
         g.prefix.clear();
         Ok(g.retired)
     }
@@ -356,7 +540,6 @@ pub(super) async fn run(
     }
     let mut decoder = Decoder::new(false);
     native::handshake(&mut socket, config, &mut decoder, setup).await?;
-    let mut listener = fast_speech::Listener::new(config.protocol.sample_rate());
     let mut transcripts = Transcripts::default();
     let mut dirty = false;
     let mut watchdog = tokio::time::interval(Duration::from_secs(1));
@@ -399,9 +582,6 @@ pub(super) async fn run(
                 if chunk.captured.elapsed()>Duration::from_secs(10){
                     return Err("Microphone input expired before transcription".into())
                 }
-                if listener.feed(&chunk.pcm,chunk.begin,config.protocol.sample_rate()){
-                    cap.notify(chunk.turn,"stop",true);continue
-                }
                 if dirty&&chunk.begin{native::send(&mut socket,json!({"type":"input_audio_buffer.clear"})).await?;}
                 native::send(&mut socket,protocol::audio(config.protocol,&chunk.pcm)).await?;
                 dirty = !chunk.end;
@@ -436,6 +616,28 @@ mod tests {
     }
 
     #[test]
+    fn fast_hints_are_ephemeral_and_never_carry_raw_words() {
+        assert_eq!(preview("一加一"), Preview::Calculation("2".into()));
+        assert_eq!(preview("三加四乘五"), Preview::Calculation("23".into()));
+        assert_eq!(preview("打开计算器"), Preview::Application);
+        assert_eq!(preview("在画布上选中五角星"), Preview::Selection);
+        assert_eq!(preview("请用箭头指向这个按钮"), Preview::Pointing);
+        for text in [
+            "一加一，不对",
+            "等一下",
+            "先停一下",
+            "取消",
+            "一加一然后发送",
+            "打开计算器，算了",
+        ] {
+            assert_eq!(preview(text), Preview::Cleared, "{text}");
+        }
+        let packet = serde_json::to_string(&preview("搜索 SIMULATED_PRIVATE_QUERY")).unwrap();
+        assert!(!packet.to_lowercase().contains("private"));
+        assert!(route_final("请用箭头指向这个按钮", false) == Some(true));
+    }
+
+    #[test]
     fn constraint_survives_both_transcript_orders_without_becoming_an_action() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let opts = options(Arc::new(Recipient(tx)));
@@ -466,6 +668,24 @@ mod tests {
             };
             assert_eq!(rx.try_recv().unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn fast_voice_questions_without_asr_punctuation_have_no_input_authority() {
+        for words in ["一加一等於雞", "一加一等于机。"] {
+            assert_eq!(route_final(words, false), Some(true));
+            assert!(crate::nexa_mode::answer_only(words));
+        }
+        for speech in [
+            "一加一等于几",
+            "一加一等於幾",
+            "1+1等于几。",
+            "只回答，如何打开微信",
+            "請問十二除以三是多少",
+        ] {
+            assert_eq!(route_final(speech, false), Some(true), "{speech}");
+        }
+        assert_eq!(route_final("打开计算器", false), Some(false));
     }
 
     #[test]

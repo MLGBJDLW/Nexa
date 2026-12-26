@@ -55,6 +55,7 @@ const SCREENSHOT_GUARD_EDGE: u32 = 256;
 struct ControlSession {
     stopped: crate::agent::CancellationToken,
     input_stopped: Arc<AtomicBool>,
+    guide_stopped: Arc<AtomicBool>,
 }
 
 fn control_sessions() -> &'static Mutex<HashMap<(String, String), ControlSession>> {
@@ -79,6 +80,7 @@ fn control_session(conversation_id: Option<&str>, turn_id: Option<&str>) -> Cont
 pub fn stop_desktop_session(conversation_id: &str, turn_id: &str) {
     let session = control_session(Some(conversation_id), Some(turn_id));
     session.input_stopped.store(true, AtomicOrdering::Release);
+    session.guide_stopped.store(true, AtomicOrdering::Release);
     session.stopped.cancel();
 }
 
@@ -188,6 +190,14 @@ struct ScreenshotGuard {
     // Set only by the local Fast desktop sampler. Retires with its pixels.
     #[cfg(all(windows, feature = "desktop-control"))]
     desktop: Option<monitors::DesktopMapping>,
+    #[cfg(all(windows, feature = "desktop-control"))]
+    route: Vec<(i32, i32)>,
+    #[cfg(all(windows, feature = "desktop-control"))]
+    guide_points: Vec<(i32, i32)>,
+    #[cfg(all(windows, feature = "desktop-control"))]
+    guide_ink: Option<[u8; 3]>,
+    #[cfg(all(windows, feature = "desktop-control"))]
+    hold_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -569,6 +579,14 @@ fn frame_guard<P: image::Pixel<Subpixel = u8> + 'static>(
         frame_hashes: None,
         #[cfg(all(windows, feature = "desktop-control"))]
         desktop: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        route: Vec::new(),
+        #[cfg(all(windows, feature = "desktop-control"))]
+        guide_points: Vec::new(),
+        #[cfg(all(windows, feature = "desktop-control"))]
+        guide_ink: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        hold_ms: 0,
     }
 }
 
@@ -2480,6 +2498,8 @@ struct ControlCommitTracker {
     input_interrupted: Arc<AtomicBool>,
     monitor_interrupted: Arc<AtomicBool>,
     session_stopped: Arc<AtomicBool>,
+    #[cfg(all(windows, feature = "desktop-control"))]
+    guide_stopped: Arc<AtomicBool>,
     session_cancel: crate::agent::CancellationToken,
     worker_state: Arc<AtomicU8>,
     input_watch: Arc<Mutex<Option<(u64, super::computer_input::InputEpoch, bool)>>>,
@@ -4070,14 +4090,6 @@ impl WindowInventory {
     }
 }
 
-/// Supply the same title-free discovery metadata that list_windows returns,
-/// before the first Fast model request. This never captures pixels, reads a
-/// control tree, changes focus or grants permission to input.
-pub(crate) struct FastInventory {
-    pub(crate) context: String,
-    pub(crate) first_read: Option<crate::llm::ToolCallRequest>,
-}
-
 #[cfg(all(windows, feature = "desktop-control"))]
 pub fn remember_fast_panel_focus(panel_id: u64) {
     platform::remember_panel_focus(panel_id);
@@ -4097,32 +4109,24 @@ pub fn yield_fast_panel_focus() {
 
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(in crate::tools) use platform::editor::{
-    verify_browser_edit_focus, verify_browser_query, verify_browser_search_focus,
+    button_intent, editor_identity, verify_browser_edit_focus, verify_browser_query,
+    verify_browser_search_focus,
 };
 
-pub(crate) async fn fast_window_inventory(scope: &str, observe: bool) -> Option<FastInventory> {
+/// Title-free discovery metadata only. The model requests any screen
+/// observation through the usual permission checks.
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(crate) async fn fast_window_inventory(scope: &str) -> Option<String> {
     let windows =
         tokio::time::timeout(Duration::from_millis(150), blocking(platform::list_windows))
             .await
             .ok()?
             .ok()?;
-    #[cfg(all(windows, feature = "desktop-control"))]
-    let focused = observe
-        .then(|| platform::focused_control_target(&windows))
-        .flatten();
-    #[cfg(not(all(windows, feature = "desktop-control")))]
-    let focused = {
-        let _ = observe;
-        None
-    };
-    compact_inventory(scope, windows, focused)
+    compact_inventory(scope, windows)
 }
 
-fn compact_inventory(
-    scope: &str,
-    windows: Vec<WindowSnapshot>,
-    focused: Option<u64>,
-) -> Option<FastInventory> {
+#[cfg(any(test, all(windows, feature = "desktop-control")))]
+fn compact_inventory(scope: &str, windows: Vec<WindowSnapshot>) -> Option<String> {
     let windows: Vec<_> = windows
         .into_iter()
         .filter(|w| !w.observation_only && !w.minimized)
@@ -4131,7 +4135,6 @@ fn compact_inventory(
     if windows.is_empty() {
         return None;
     }
-    let focus = focused.filter(|id| windows.iter().filter(|w| w.id == *id).count() == 1);
     let rows: Vec<_> = windows
         .iter()
         .map(|w| serde_json::json!({"window_id":w.id, "app":w.app_name, "focused":w.focused}))
@@ -4144,16 +4147,7 @@ fn compact_inventory(
             .collect(),
     )
     .ok()?;
-    let first_read = focus.map(|id| crate::llm::ToolCallRequest {
-        id: format!("fast_observe_{}", uuid::Uuid::new_v4().simple()),
-        name: "computer_use".into(),
-        arguments: serde_json::json!({"action":"observe","target":{"kind":"window","window_id":id},"observation_id":token}).to_string(),
-        thought_signature: None,
-    });
-    Some(FastInventory {
-        context: serde_json::json!({"observation_id":token,"visibleWindows":rows}).to_string(),
-        first_read,
-    })
+    Some(serde_json::json!({"observation_id":token,"visibleWindows":rows}).to_string())
 }
 
 async fn matching_window_inventory<F, Fut>(
@@ -4749,6 +4743,8 @@ impl Tool for ComputerControlTool {
             escape_baseline: Arc::new(AtomicU64::new(super::computer_input::escape_epoch())),
             call_cancel: context.cancel_token.cloned().unwrap_or_default(),
             session_stopped: session.input_stopped.clone(),
+            #[cfg(all(windows, feature = "desktop-control"))]
+            guide_stopped: session.guide_stopped.clone(),
             session_cancel: session.stopped.clone(),
             ..Default::default()
         };
@@ -5248,7 +5244,7 @@ impl Tool for ComputerControlTool {
 mod platform;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(super) use platform::browser::{
-    foreground_browser, reuse_application, reuse_package, reuse_running,
+    foreground_browser, reuse_application, reuse_package, reuse_running, Match as ApplicationMatch,
 };
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(super) use platform::PhysicalPixels;

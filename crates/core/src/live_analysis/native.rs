@@ -338,6 +338,35 @@ impl Reconnect {
     }
 }
 
+/// Only retry the initial transport upgrade. At this point the session
+/// has no socket, no bytes of speech have been sent, and no turn exists at
+/// the provider. Never reconnect an active transcription or replay input.
+async fn initial_link<T, F, Fut>(input_only: bool, mut open: F) -> Result<T, LinkError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, LinkError>>,
+{
+    let started = Instant::now();
+    let first = match open().await {
+        Err(error)
+            if input_only && error.transient && started.elapsed() < Duration::from_secs(6) =>
+        {
+            error
+        }
+        other => return other,
+    };
+    // Existing capture queues have a ten-second deadline. Reserve time
+    // for session configuration and reject expired audio as before.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let budget = Duration::from_millis(8500).saturating_sub(started.elapsed());
+    if budget.is_zero() {
+        return Err(first);
+    }
+    tokio::time::timeout(budget, open())
+        .await
+        .unwrap_or(Err(first))
+}
+
 pub(super) async fn run(
     session: &Session,
     config: NativeLiveConfig,
@@ -357,8 +386,9 @@ pub(super) async fn run(
         .await;
     }
     let socket = tokio::select! {
+        biased;
         _ = session.cancel.cancelled() => return Ok(()),
-        result = connect(&config) => result?,
+        result = initial_link(options.input_only,||connect(&config)) => result?,
     };
     run_socket(
         session,
@@ -538,9 +568,14 @@ pub(super) async fn run_socket(
                 serde_json::json!(super::fast_control::browser_actions());
             if let Some(fields) = tool.parameters["properties"].as_object_mut() {
                 fields.retain(|key, _| {
-                    matches!(key.as_str(), "action" | "frame" | "point" | "x" | "y")
+                    matches!(
+                        key.as_str(),
+                        "action" | "frame" | "point" | "x" | "y" | "intent"
+                    )
                 });
             }
+            tool.parameters["properties"]["intent"]["enum"] =
+                serde_json::json!(["submit", "close"]);
             let target = if config.protocol == NativeLiveProtocol::QwenRealtime {
                 "point as [x,y]"
             } else {
@@ -910,7 +945,10 @@ pub(super) async fn run_socket(
                                         repair = floor.repair_proposal(speech.as_ref().map(|(_,text)|text.as_str()));
                                         if !repair {bridge.fast_status(super::fast_control::SpeechStatus::TargetChanged);}
                                         Some(format!("No input was sent. The previous action has already returned a newer image. Inspect FRAME {} or later, then propose only remaining work.", floor.sequence.stale_frame(&args).unwrap()))
-                                    } else if fast && (!floor.sequence.accepts(&name,&args) || !floor.authorize(speech.as_ref())) {
+                                    } else if fast && {
+                                        floor.sequence.focus(bridge.control_field_key(&args));
+                                        !floor.sequence.accepts(&name,&args) || !floor.authorize_action(speech.as_ref(),&args)
+                                    } {
                                         Some("Wait for a new spoken instruction.".into())
                                     } else {
                                         if qwen_live && name == "delegate_agent_task" { delegated_revision = speech_revision; }
@@ -1203,6 +1241,11 @@ pub(super) async fn run_socket(
                     }
                     let stop=listener.feed(&pcm,start,rate);
                     if stop {floor.revoke();}
+                    else if let (Some(text),Some(bridge))=(listener.take_preview(),host){
+                        if floor.accepts_local_preview() {
+                            bridge.voice_preview(0,&super::voice_input::preview(&text));
+                        }
+                    }
                     if edge.interrupt || stop {
                         if qwen_pending.take().is_some() && pending_audio_bytes != 0 {
                             outbound.push(serde_json::json!({"type":"input_audio_buffer.clear"}));
@@ -1606,6 +1649,46 @@ mod function_schema_tests {
 #[cfg(test)]
 mod desktop_frame_tests {
     use super::*;
+    #[tokio::test]
+    async fn fast_initial_link_retries_only_transient_pre_audio_failures_once() {
+        for (speech, transient, recover, count) in [
+            (true, true, true, 2),
+            (true, true, false, 2),
+            (true, false, false, 1),
+            (false, true, false, 1),
+        ] {
+            let mut attempts = 0;
+            let result = initial_link(speech, || {
+                attempts += 1;
+                std::future::ready(if recover && attempts == 2 {
+                    Ok(24)
+                } else {
+                    Err(LinkError {
+                        message: "fixture".into(),
+                        transient,
+                    })
+                })
+            })
+            .await;
+            assert_eq!(attempts, count);
+            assert_eq!(result.is_ok(), recover);
+        }
+    }
+    #[tokio::test]
+    async fn fast_initial_link_stop_during_backoff_cannot_open_again() {
+        let mut attempts = 0;
+        let retry = initial_link::<(), _, _>(true, || {
+            attempts += 1;
+            std::future::ready(Err(LinkError::interrupted("fixture")))
+        });
+        tokio::select! {
+           biased;
+           _=retry=>panic!("must wait before a retry"),
+           _=std::future::ready(())=>{}
+        }
+        assert_eq!(attempts, 1);
+    }
+
     #[test]
     fn qwen_checks_only_the_numbered_input_surface() {
         let click = serde_json::json!({"action":"click","frame":67,"x":123,"y":456});

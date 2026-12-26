@@ -2,6 +2,7 @@
 
 use super::computer_use_tool::HighlightStyle;
 mod arrow;
+pub(super) mod fast_guides;
 mod guide_note;
 use crate::agent_pointer::accent;
 pub(super) use crate::agent_pointer::reduced_motion;

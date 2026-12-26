@@ -161,6 +161,24 @@ pub enum RemoteCommand {
         #[serde(default)]
         for_duplex: bool,
     },
+    /// The caller cannot attach files, escalate tool policy or start a goal.
+    /// A distinct method makes old peers reject rather than silently run Chat.
+    #[serde(rename = "chat.fastStart")]
+    StartFastTurn {
+        conversation_id: String,
+        connection_id: String,
+        message: String,
+        idempotency_key: String,
+        model_selection: Option<Value>,
+        #[serde(default)]
+        read_only: bool,
+        #[serde(default)]
+        spoken: bool,
+        #[serde(default)]
+        reasoning: bool,
+        #[serde(default)]
+        adaptive: bool,
+    },
     #[serde(rename = "chat.start")]
     StartTurn {
         conversation_id: String,
@@ -318,6 +336,24 @@ impl RemoteCommand {
             if !matches!(channel.as_str(), "content" | "thinking") {
                 return Err("Unsupported message channel".into());
             }
+        }
+        if let Self::StartFastTurn {
+            message,
+            idempotency_key,
+            conversation_id,
+            connection_id,
+            ..
+        } = self
+        {
+            if message.trim().is_empty()
+                || message.chars().count() > 4000
+                || connection_id.trim().is_empty()
+                || conversation_id.trim().is_empty()
+            {
+                return Err("Invalid Nexa Mode command".into());
+            }
+            uuid::Uuid::parse_str(idempotency_key)
+                .map_err(|_| "A stable control request ID is required".to_string())?;
         }
         if let Self::StartTurn {
             message,

@@ -7,6 +7,7 @@ pub use checkpoint::forward_persisted_live_events;
 pub(crate) use delegation::MAX_RESULT_CHARS as LIVE_RESULT_CHARS;
 pub mod control_session;
 pub mod fast_control;
+pub(crate) mod fast_sequence;
 mod fast_speech;
 mod gemini_duplex;
 mod gpt_live;
@@ -779,6 +780,9 @@ impl LiveSessionManager {
                     Ok(()) => session.phase(LivePhase::Stopped, None),
                     Err(error) => session.phase(LivePhase::Error, Some(error)),
                 }
+            }
+            if let Some(microphone) = &session.microphone {
+                microphone.close();
             }
             // Release the final media frame even while the bounded text record is retained.
             session.frames.send_replace(None);

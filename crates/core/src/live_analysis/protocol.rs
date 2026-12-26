@@ -492,7 +492,16 @@ pub(super) fn frame(protocol: NativeLiveProtocol, frame: &Frame, item_id: &str) 
             json!({"type":"input_image_buffer.append","image":frame.data})
         }
         NativeLiveProtocol::OpenAiRealtime => {
-            json!({"type":"conversation.item.create","item":{"id":item_id,"type":"message","role":"user","content":[{"type":"input_image","image_url":format!("data:{};base64,{}",frame.mime_type,frame.data)}]}})
+            // Keep the frame id beside the pixels in one deletable item.
+            // A small image label can be unreadable after provider resizing.
+            // Never include a title, OCR, caller text or an id for ordinary Live.
+            let mut content = vec![
+                json!({"type":"input_image","image_url":format!("data:{};base64,{}",frame.mime_type,frame.data)}),
+            ];
+            if let Some(n) = frame.desktop_number {
+                content.push(json!({"type":"input_text","text":format!("FRAME {n} — current view only, no new request. For a visible target use frame={n} and integer x,y (0 to 1000 across this image). No extra look needed.")}));
+            }
+            json!({"type":"conversation.item.create","item":{"id":item_id,"type":"message","role":"user","content":content}})
         }
         NativeLiveProtocol::GeminiLive => {
             json!({"realtimeInput":{"video":{"data":frame.data,"mimeType":frame.mime_type}}})

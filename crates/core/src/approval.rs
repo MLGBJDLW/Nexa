@@ -209,6 +209,8 @@ impl ApprovalRequest {
         let ordinary = !sensitive
             && args["submit"] != true
             && args["intent"] != "submit"
+            && args["intent"] != "close"
+            && args.get("confirm_ms").is_none()
             && args.get("text").is_none()
             && args.get("modifiers").is_none()
             && match action {

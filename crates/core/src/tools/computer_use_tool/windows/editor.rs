@@ -1,5 +1,5 @@
-//! A visual click chooses the field. Inspect only the keyboard recipient to
-//! verify that it can safely receive text. Never walk the page or set focus.
+//! Visual selection remains authoritative. Inspect only accessibility
+//! metadata for protection. Read actual text only for explicit query checks.
 use super::*;
 use windows::Win32::UI::Accessibility::{
     IUIAutomationTextRange, TextPatternRangeEndpoint_End, UIA_AriaRolePropertyId,
@@ -78,6 +78,248 @@ pub(super) fn private_focus(window: &WindowSnapshot) -> bool {
     });
     sensitive || unsafe { GetForegroundWindow() } != target
 }
+
+// Do not request the Value pattern, document text or selection here.
+// UIA's property filter runs in the provider. Limit the returned metadata
+// and fail closed on a broken browser provider or ambiguous form.
+fn sensitive_field_hint(value: &str) -> bool {
+    let compact: String = value
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    [
+        "password",
+        "passcode",
+        "passphrase",
+        "currentpassword",
+        "onetimecode",
+        "creditcard",
+        "cardnumber",
+        "securitycode",
+        "cvv",
+        "cvc",
+        "ccnumber",
+        "cccsc",
+        "ccexp",
+        "cardholder",
+        "银行卡",
+        "信用卡",
+        "持卡人",
+        "卡号",
+        "安全码",
+        "验证码",
+        "密码",
+        "口令",
+        "有效期",
+        "パスワード",
+        "暗証番号",
+        "비밀번호",
+        "contraseña",
+        "passwort",
+        "motdepasse",
+        "пароль",
+    ]
+    .iter()
+    .any(|s| compact.contains(s))
+}
+
+fn protection_client() -> Option<(IUIAutomation, ComApartment)> {
+    let apartment = ComApartment::initialize().ok()?;
+    let client: IUIAutomation = unsafe {
+        CoCreateInstance(
+            &windows::Win32::UI::Accessibility::CUIAutomation8,
+            None,
+            CLSCTX_INPROC_SERVER,
+        )
+    }
+    .ok()?;
+    let limits = client.cast::<IUIAutomation2>().ok()?;
+    unsafe {
+        limits.SetConnectionTimeout(125).ok()?;
+        limits.SetTransactionTimeout(125).ok()?;
+    }
+    Some((client, apartment))
+}
+
+thread_local! {
+    static PROTECTION_CLIENT: Option<(IUIAutomation,ComApartment)>=protection_client();
+}
+
+pub(super) fn protected_form(window: &WindowSnapshot) -> bool {
+    if window.minimized || window.width == 0 || window.height == 0 {
+        return false;
+    }
+    let browser = is_browser(window)
+        || window.window_class.starts_with("Chrome_WidgetWin")
+        || window.window_class == "MozillaWindowClass";
+    PROTECTION_CLIENT.with(|probe| {
+        let Some((client, _)) = probe else {
+            return true;
+        };
+        scan_fields(client, window, browser).unwrap_or(true)
+    })
+}
+
+fn scan_fields(client: &IUIAutomation, window: &WindowSnapshot, browser: bool) -> Option<bool> {
+    use windows::Win32::UI::Accessibility::{
+        TreeScope_Descendants, UIA_AriaPropertiesPropertyId, UIA_HelpTextPropertyId,
+    };
+    let start = Instant::now();
+    unsafe {
+        let root = client.ElementFromHandle(hwnd(window.id)).ok()?;
+        let password = client
+            .CreatePropertyCondition(UIA_IsPasswordPropertyId, &true.into())
+            .ok()?;
+        let mut filter = password;
+        for role in [
+            UIA_EditControlTypeId,
+            UIA_ComboBoxControlTypeId,
+            UIA_DocumentControlTypeId,
+        ] {
+            let cond = client
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &role.0.into())
+                .ok()?;
+            filter = client.CreateOrCondition(&filter, &cond).ok()?;
+        }
+        let request = client.CreateCacheRequest().ok()?;
+        request.SetTreeScope(TreeScope_Element).ok()?;
+        for property in [
+            UIA_ControlTypePropertyId,
+            UIA_IsPasswordPropertyId,
+            UIA_NamePropertyId,
+            UIA_AutomationIdPropertyId,
+            UIA_AriaPropertiesPropertyId,
+            UIA_HelpTextPropertyId,
+        ] {
+            request.AddProperty(property).ok()?;
+        }
+        let fields = root
+            .FindAllBuildCache(TreeScope_Descendants, &filter, &request)
+            .ok()?;
+        let len = fields.Length().ok()?;
+        if !(0..=128).contains(&len) {
+            return None;
+        }
+        let mut document = false;
+        for i in 0..len {
+            if start.elapsed() > Duration::from_millis(170) {
+                return None;
+            }
+            let field = fields.GetElement(i).ok()?;
+            if field.CachedIsPassword().ok()?.as_bool() {
+                return Some(true);
+            }
+            if field.CachedControlType().ok()? == UIA_DocumentControlTypeId {
+                document = true;
+                continue;
+            }
+            for hint in [
+                field.CachedName(),
+                field.CachedAutomationId(),
+                field.CachedAriaProperties(),
+                field.CachedHelpText(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if sensitive_field_hint(&hint.to_string()) {
+                    return Some(true);
+                }
+            }
+        }
+        // A browser frame without an accessible document may be a
+        // protected page. Never use a prior successful scan as consent.
+        Some(browser && !document)
+    }
+}
+
+// Only a local field identity survives this query and only in RAM. An
+// absent, unnamed or protected field keeps the conservative replay fence.
+pub(in crate::tools) fn editor_identity(
+    receiver: Receiver,
+    point: Option<(i32, i32)>,
+) -> Option<blake3::Hash> {
+    let _dpi = PhysicalPixels::enter().ok()?;
+    PROTECTION_CLIENT.with(|probe| {
+        let (client, _) = probe.as_ref()?;
+        let field = unsafe {
+            if let Some((x, y)) = point {
+                if GetAncestor(
+                    WindowFromPoint(windows::Win32::Foundation::POINT { x, y }),
+                    GA_ROOT,
+                ) != hwnd(receiver.0)
+                {
+                    return None;
+                }
+                client
+                    .ElementFromPoint(windows::Win32::Foundation::POINT { x, y })
+                    .ok()?
+            } else {
+                if foreground_receiver() != Some(receiver) {
+                    return None;
+                }
+                client.GetFocusedElement().ok()?
+            }
+        };
+        unsafe {
+            if field.CurrentIsPassword().ok()?.as_bool()
+                || field.CurrentControlType().ok()? != UIA_EditControlTypeId
+            {
+                return None;
+            }
+            let id = field.CurrentAutomationId().ok()?.to_string();
+            if id.trim().is_empty() {
+                return None;
+            }
+            Some(blake3::hash(format!("{receiver:?}/{id}").as_bytes()))
+        }
+    })
+}
+
+pub(in crate::tools) fn button_intent(point: (i32, i32)) -> Option<&'static str> {
+    let _dpi = PhysicalPixels::enter().ok()?;
+    PROTECTION_CLIENT.with(|probe| {
+        let (client, _) = probe.as_ref()?;
+        let element = unsafe {
+            client.ElementFromPoint(windows::Win32::Foundation::POINT {
+                x: point.0,
+                y: point.1,
+            })
+        }
+        .ok()?;
+        if unsafe { element.CurrentControlType() }.ok()? != UIA_ButtonControlTypeId {
+            return None;
+        }
+        let label = unsafe { element.CurrentName() }
+            .ok()?
+            .to_string()
+            .to_lowercase();
+        if crate::live_analysis::control_session::submission_label(&label) {
+            return Some("submit");
+        }
+        crate::live_analysis::control_session::close_label(&label).then_some("close")
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn fast_sensitive_form_hints_cover_nonfocused_credentials_and_card_fields() {
+    for input in [
+        "Card number",
+        "CC-CSC",
+        "one-time-code",
+        "current-password",
+        "银行卡号",
+        "密码",
+        "验证码",
+        "CVV2",
+    ] {
+        assert!(sensitive_field_hint(input), "{input}");
+    }
+    assert!(!sensitive_field_hint("Search term"));
+}
+
 const MOVED: &str =
     "The browser changed while verifying input. Observe again without repeating the click.";
 const PROTECTED: &str = "Password fields are protected. No further input was sent.";

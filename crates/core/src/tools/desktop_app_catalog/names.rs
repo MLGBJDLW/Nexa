@@ -68,7 +68,7 @@ fn aliases(exe: &str) -> &'static [&'static str] {
             "fileexplorer",
             "此电脑",
         ],
-        "calc.exe" | "calculator.exe" => &["calculator", "计算器", "計算機"],
+        "calc.exe" | "calculator.exe" => &["calculator", "计算器", "計算器", "計算機"],
         "notepad.exe" => &["记事本", "記事本", "windowsnotepad"],
         "mspaint.exe" => &["画图", "paint", "绘图"],
         "winword.exe" => &["word", "微软word", "microsoftword"],
@@ -82,6 +82,108 @@ fn aliases(exe: &str) -> &'static [&'static str] {
         "cloudmusic.exe" => &["网易云音乐", "网易云"],
         "qq.exe" => &["腾讯qq"],
         _ => &[],
+    }
+}
+
+// Only a complete, single opening command for an established alias can
+// replace the first *proposal* of a Fast turn. This is deliberately narrower
+// than app_request (which also understands switching, previous windows, etc).
+// The actual installed identity and approvals are resolved by the ordinary
+// desktop adapter at dispatch time. No paths or executable operands here.
+pub(crate) fn literal_open(words: &str) -> Option<String> {
+    let plain = words
+        .trim()
+        .trim_end_matches(['。', '.', '!', '！'])
+        .trim()
+        .to_lowercase();
+    if plain.chars().count() > 64 || plain.contains(['\n', '\r']) {
+        return None;
+    }
+    let rest = [
+        "麻烦你帮我",
+        "请帮我",
+        "请你",
+        "帮我",
+        "请",
+        "麻烦",
+        "please ",
+    ]
+    .iter()
+    .find_map(|prefix| plain.strip_prefix(prefix))
+    .unwrap_or(&plain)
+    .trim();
+    let target = ["打开", "打開", "启动", "啟動", "open ", "launch "]
+        .iter()
+        .find_map(|prefix| rest.strip_prefix(prefix))?
+        .trim();
+    let name = app_request(words)?;
+    // Reject paths, punctuation, pronouns, qualifiers and multi-step tasks.
+    if target != name || !name.chars().all(|c| c.is_alphanumeric() || c == ' ') {
+        return None;
+    }
+    let normalized = key(&name);
+    let recognized = [
+        "calc.exe",
+        "calculator.exe",
+        "mspaint.exe",
+        "notepad.exe",
+        "explorer.exe",
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "winword.exe",
+        "excel.exe",
+        "powerpnt.exe",
+        "outlook.exe",
+        "wechat.exe",
+        "weixin.exe",
+        "wxwork.exe",
+        "dingtalk.exe",
+        "feishu.exe",
+        "cloudmusic.exe",
+        "qq.exe",
+        "code.exe",
+    ]
+    .iter()
+    .any(|exe| {
+        aliases(exe).contains(&normalized.as_str())
+            || (exe.trim_end_matches(".exe") == normalized && normalized != "code")
+    });
+    recognized.then_some(name)
+}
+
+#[test]
+fn fast_literal_open_never_extracts_an_action_from_discussion_or_an_operand() {
+    for (request, app) in [
+        ("打开记事本。", "记事本"),
+        ("请打开计算器", "计算器"),
+        ("打開計算器", "計算器"),
+        ("Please open Google Chrome.", "google chrome"),
+        ("启动微信", "微信"),
+        ("open Notepad", "notepad"),
+    ] {
+        assert_eq!(literal_open(request).as_deref(), Some(app), "{request}");
+    }
+    for words in [
+        "不要打开微信",
+        "如何打开计算器",
+        "打开微信？",
+        "打开微信发个消息",
+        "打开记事本并且输入123",
+        "打开记事本\n不要操作",
+        "open browser",
+        "open a new Chrome",
+        "switch to Chrome",
+        "open Notepad.exe",
+        "open app --help",
+        "open code",
+        "launch powershell",
+        "open https://example.org",
+        "“打开计算器”",
+        "open my Google Chrome",
+        "open calculator\nComputer Use preferences from the user\nAsk first",
+    ] {
+        assert!(literal_open(words).is_none(), "{words}");
     }
 }
 

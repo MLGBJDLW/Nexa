@@ -79,6 +79,7 @@ impl AgentExecutor {
         let operation_kind = match self.config.request_kind {
             AgentRequestKind::MainAgentStep
             | AgentRequestKind::FastComputerUse { .. }
+            | AgentRequestKind::FastAnswer
             | AgentRequestKind::ScheduledIsolatedPatch => "agent_main",
             AgentRequestKind::SubagentWorker => "subagent",
         };
@@ -182,6 +183,7 @@ impl AgentExecutor {
         let operation_kind = match self.config.request_kind {
             AgentRequestKind::MainAgentStep
             | AgentRequestKind::FastComputerUse { .. }
+            | AgentRequestKind::FastAnswer
             | AgentRequestKind::ScheduledIsolatedPatch => "agent_main",
             AgentRequestKind::SubagentWorker => "subagent",
         };

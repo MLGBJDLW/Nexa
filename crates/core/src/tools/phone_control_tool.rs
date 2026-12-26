@@ -11,6 +11,11 @@ use tokio_util::sync::CancellationToken;
 
 #[async_trait]
 pub trait PhoneControlHost: Send + Sync {
+    /// Only a local, explicitly requested guide can draw on the phone.
+    /// Paired hosts and ordinary phone tasks retain their current schemas.
+    fn guidance_only(&self) -> bool {
+        false
+    }
     async fn control(
         &self,
         call_id: &str,
@@ -18,6 +23,145 @@ pub trait PhoneControlHost: Send + Sync {
         cancel: CancellationToken,
     ) -> Result<Value, CoreError>;
 }
+/// One guard per Fast turn. The observation key and sensitive node IDs
+/// never leave the phone, and a dropped call retains its reservation.
+#[derive(Default)]
+pub struct ControlFence {
+    observation: Option<String>,
+    submissions: Vec<u64>,
+    committed: bool,
+    edited: bool,
+    sensitive: bool,
+    guide_only: bool,
+    steps: u8,
+}
+
+impl ControlFence {
+    pub fn new(request: &str) -> Self {
+        let lower = request.to_lowercase();
+        let sensitive = [
+            "send", "pay", "submit", "purchase", "发送", "转账", "支付", "付款", "下单", "提交",
+            "发布",
+        ]
+        .iter()
+        .any(|s| lower.contains(s));
+        Self {
+            sensitive,
+            guide_only: crate::nexa_mode::guidance_only(request),
+            ..Default::default()
+        }
+    }
+    pub fn reserve(&mut self, args: &Value) -> Result<bool, CoreError> {
+        if self.steps >= crate::live_analysis::control_session::LIMIT {
+            return Err(CoreError::InvalidInput(
+                "Nexa Mode step budget reached.".into(),
+            ));
+        }
+        self.steps += 1;
+        if self.guide_only
+            && !matches!(
+                args["action"].as_str(),
+                Some("observe" | "status" | "list_devices" | "highlight")
+            )
+        {
+            return Err(CoreError::InvalidInput(
+                "Guidance only. No phone input is permitted.".into(),
+            ));
+        }
+        if args["action"] == "highlight"
+            && (!self.guide_only
+                || !valid_phone_guide(args)
+                || self
+                    .observation
+                    .as_deref()
+                    .is_none_or(|key| args["observationId"] != key))
+        {
+            return Err(CoreError::InvalidInput(
+                "Point only to a node in the current phone observation.".into(),
+            ));
+        }
+        let input = matches!(
+            args["action"].as_str(),
+            Some("click" | "tap" | "set_text" | "open_app" | "back" | "home")
+        );
+        if self.committed && input {
+            return Err(CoreError::InvalidInput("An earlier submission may have been delivered. Check the current state before a new request.".into()));
+        }
+        let current = self
+            .observation
+            .as_deref()
+            .is_some_and(|key| args["observationId"] == key);
+        let commit = matches!(args["action"].as_str(), Some("click" | "tap"))
+            && ((current
+                && args["nodeId"]
+                    .as_u64()
+                    .is_some_and(|id| self.submissions.contains(&id)))
+                || (self.sensitive && (self.edited || args["action"] == "tap")));
+        self.committed |= commit;
+        Ok(commit)
+    }
+
+    pub fn finish(&mut self, op: &str, commit: bool, receipt: &Value) {
+        if receipt["actionPerformed"] == false && receipt["actionOutcomeUnknown"] != true {
+            if commit {
+                self.committed = false;
+            }
+        } else {
+            if op == "set_text" {
+                self.edited = true;
+            }
+            if receipt["actionOutcomeUnknown"] == true {
+                self.committed = true;
+            }
+        }
+        if let Some(key) = receipt["observationId"].as_str() {
+            self.observation = Some(key.to_owned());
+            self.submissions = receipt["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|node| {
+                    node["clickable"] == true
+                        && ["text", "description"].iter().any(|k| {
+                            node[*k].as_str().is_some_and(
+                                crate::live_analysis::control_session::submission_label,
+                            )
+                        })
+                })
+                .filter_map(|node| node["nodeId"].as_u64())
+                .take(512)
+                .collect();
+        }
+    }
+}
+
+#[test]
+fn fast_phone_rejects_a_second_submit_even_when_the_node_changes() {
+    let mut fence = ControlFence::default();
+    fence.finish(
+        "observe",
+        false,
+        &json!({"observationId":"a","nodes":[{"nodeId":9,"clickable":true,"text":"Send"}]}),
+    );
+    let a = json!({"action":"click","observationId":"a","nodeId":9});
+    assert!(fence.reserve(&a).unwrap());
+    fence.finish(
+        "click",
+        true,
+        &json!({"actionPerformed":false,"code":"stale_observation"}),
+    );
+    assert!(fence.reserve(&a).unwrap());
+    fence.finish(
+        "click",
+        true,
+        &json!({"actionAccepted":true,"observationId":"b"}),
+    );
+    assert!(fence
+        .reserve(&json!({"action":"tap","observationId":"b","x":0.3,"y":0.2}))
+        .is_err());
+    assert!(!fence.reserve(&json!({"action":"observe"})).unwrap());
+}
+
 pub struct PhoneControlTool(pub Arc<dyn PhoneControlHost>);
 
 pub(crate) const PHONE_ACTIONS: &[&str] = &[
@@ -35,6 +179,56 @@ pub(crate) const PHONE_ACTIONS: &[&str] = &[
     "home",
     "open_app",
 ];
+
+fn valid_phone_guide(args: &Value) -> bool {
+    args["action"] == "highlight"
+        && args["deviceId"] == "local"
+        && args["nodeId"].as_u64().is_some_and(|id| id < 512)
+        && ["observationId", "packageName"]
+            .iter()
+            .all(|key| args[key].as_str().is_some_and(|s| !s.trim().is_empty()))
+        && args
+            .get("highlightStyle")
+            .is_none_or(|s| matches!(s.as_str(), Some("arrow" | "ring" | "box")))
+        && args.as_object().is_some_and(|fields| {
+            fields.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "action"
+                        | "observationId"
+                        | "packageName"
+                        | "deviceId"
+                        | "nodeId"
+                        | "highlightStyle"
+                )
+            })
+        })
+}
+
+#[test]
+fn fast_phone_guide_requires_fresh_local_node_and_forbids_mutations() {
+    let mut guard = ControlFence::new("请用箭头指向这个按钮");
+    let action = json!({"action":"highlight","deviceId":"local","nodeId":4,"packageName":"demo","observationId":"seen"});
+    assert!(guard.reserve(&action).is_err());
+    guard.finish("observe", false, &json!({"observationId":"seen"}));
+    assert!(!guard.reserve(&action).unwrap());
+    assert!(!is_phone_mutation(&action));
+    for (key, value) in [
+        ("nodeId", json!(512)),
+        ("text", json!("no")),
+        ("deviceId", json!("paired")),
+        ("highlightStyle", json!("other")),
+        ("action", json!("click")),
+        ("observationId", json!("stale")),
+    ] {
+        let mut bad = action.clone();
+        bad[key] = value;
+        assert!(guard.reserve(&bad).is_err());
+    }
+    let mut ordinary = ControlFence::new("打开时钟");
+    ordinary.finish("observe", false, &json!({"observationId":"seen"}));
+    assert!(ordinary.reserve(&action).is_err());
+}
 
 pub(crate) fn is_phone_mutation(args: &Value) -> bool {
     matches!(
@@ -173,6 +367,15 @@ impl Tool for PhoneControlTool {
         "Control the local Android phone or an explicitly enabled paired phone. list_devices/status checks available devices and access; keep deviceId for a paired target. list_apps finds installed apps. observe returns nodes; prefer node click/set_text. set_text replaces Unicode text and verifies readback; omit nodeId only for the focused editor (Android 13+ native fallback). screenshot returns pixels (Android 11+) for coordinate tap. Targeted input and back need observationId and packageName. Recovery home needs neither; open_app needs only the target packageName. Use these to recover from ui_unavailable, then observe again. Actions return a new post-action observation: inspect it and use its new IDs. Coordinates are revalidated; stale_observation sends no input. Use returned fresh evidence if present; if the UI is still unavailable, recover with home/open_app or ask the user to continue manually. Sensitive/locked screens are unavailable. Verify the user's recipient and text before sending; never repeat an uncertain send. Missing access requires user recovery."
     }
     fn parameters_schema(&self) -> Value {
+        if self.0.guidance_only() {
+            return json!({"type":"object","additionalProperties":false,"properties":{
+                "action":{"type":"string","enum":["list_devices","status","observe","highlight"]},
+                "deviceId":{"type":"string","enum":["local"]},
+                "observationId":{"type":"string"},"packageName":{"type":"string"},
+                "nodeId":{"type":"integer","minimum":0,"maximum":511},
+                "highlightStyle":{"type":"string","enum":["arrow","ring","box"]}
+            },"required":["action"]});
+        }
         json!({"type":"object","properties":{
             "action":{"type":"string","enum":PHONE_ACTIONS},
             "deviceId":{"type":"string","description":"Exact ID from list_devices, including local for this phone."},
@@ -181,12 +384,18 @@ impl Tool for PhoneControlTool {
         },"required":["action"]})
     }
     fn requires_confirmation(&self, args: &Value) -> bool {
+        if self.0.guidance_only() && valid_phone_guide(args) {
+            return false;
+        }
         !matches!(
             args["action"].as_str(),
             Some("observe" | "status" | "list_apps" | "list_devices")
         )
     }
     fn is_read_only(&self, args: &Value) -> bool {
+        if self.0.guidance_only() && valid_phone_guide(args) {
+            return true;
+        }
         matches!(
             args["action"].as_str(),
             Some("observe" | "status" | "list_apps" | "list_devices" | "screenshot")
@@ -205,10 +414,17 @@ impl Tool for PhoneControlTool {
     }
     async fn execute(&self, context: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
         let mut arguments: Value = serde_json::from_str(context.arguments)?;
-        if !arguments["action"]
-            .as_str()
-            .is_some_and(|action| PHONE_ACTIONS.contains(&action))
-        {
+        let allowed = if self.0.guidance_only() {
+            matches!(
+                arguments["action"].as_str(),
+                Some("list_devices" | "status" | "observe")
+            ) || valid_phone_guide(&arguments)
+        } else {
+            arguments["action"]
+                .as_str()
+                .is_some_and(|action| PHONE_ACTIONS.contains(&action))
+        };
+        if !allowed {
             return Err(CoreError::InvalidInput(
                 "Provide an object with a supported phone action.".into(),
             ));
@@ -223,7 +439,10 @@ impl Tool for PhoneControlTool {
             }
         }
         let device_id = arguments["deviceId"].as_str().map(str::to_owned);
-        let capture = matches!(arguments["action"].as_str(), Some("observe" | "screenshot"));
+        let capture = matches!(
+            arguments["action"].as_str(),
+            Some("observe" | "screenshot" | "highlight")
+        );
         let expected_package = arguments["packageName"].as_str().map(str::to_owned);
         let cancel = context.cancel_token.cloned().unwrap_or_default();
         if cancel.is_cancelled() {

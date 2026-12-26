@@ -1797,6 +1797,62 @@ impl Database {
         Ok(id)
     }
 
+    /// Short follow-ups such as “the second one” require a real prior
+    /// control turn in this conversation. Never reuse an old input grant.
+    pub fn recent_fast_selection(&self, conversation_id: &str) -> Result<bool, CoreError> {
+        Ok(self.conn().query_row(
+            "SELECT COALESCE((SELECT display_artifact_kind='fastComputerUse'
+                 AND unixepoch(created_at) BETWEEN unixepoch('now')-45 AND unixepoch('now')
+                 FROM messages WHERE conversation_id=?1 AND role='user'
+                 ORDER BY sort_order DESC LIMIT 1),0)",
+            [conversation_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Local, user-requested recovery. Reconstruct a checkpoint from the
+    /// durable ledger without loading graphics, tool arguments or credentials.
+    pub fn fast_bar_checkpoint(
+        &self,
+        workspace: &str,
+        connection: &str,
+        model: &str,
+    ) -> Result<Option<serde_json::Value>, CoreError> {
+        if !workspace.starts_with("fast-control-") {
+            return Ok(None);
+        }
+        let db = self.conn();
+        let mut stmt=db.prepare(
+            "SELECT r.id,r.status,substr(m.content,1,480),r.error_message IS NOT NULL
+             FROM agent_task_runs r
+             JOIN conversations c ON c.id=r.conversation_id
+             JOIN messages m ON m.id=r.user_message_id AND m.conversation_id=c.id
+             WHERE c.id=?1 AND c.archived_at IS NULL AND m.role='user'
+             AND m.display_artifact_kind='fastComputerUse'
+             AND coalesce(json_extract(m.artifacts_json,'$.computerUseModel.connectionId'),c.agent_config_id)=?2
+             AND r.model=?3 AND r.finished_at IS NOT NULL
+             ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1")?;
+        let mut rows = stmt.query(rusqlite::params![workspace, connection, model])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let run: String = row.get(0)?;
+        let state: String = row.get(1)?;
+        let request: String = row.get(2)?;
+        let error: bool = row.get(3)?;
+        let (views,delivered,uncertain):(i64,i64,i64)=db.query_row(
+            "SELECT count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.status')='inspection'),
+               count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.evidence.delivery')='delivered'),
+               count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.evidence.uncertain')=1 OR
+                                      json_extract(payload_json,'$.run.artifacts.sideEffect')='may_have_occurred')
+             FROM agent_run_events WHERE run_id=?1 AND kind='toolCompleted'",
+            [&run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        Ok(Some(
+            serde_json::json!({"request":request,"views":views,"delivered":delivered,
+            "uncertain":error||uncertain>0||state!="completed"}),
+        ))
+    }
+
     /// List top-level conversations ordered by most-recently updated first.
     pub fn list_conversations(&self) -> Result<Vec<Conversation>, CoreError> {
         let conn = self.conn();

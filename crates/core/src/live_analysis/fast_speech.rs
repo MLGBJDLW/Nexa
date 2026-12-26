@@ -348,18 +348,82 @@ pub(super) fn classify(words: &str) -> Intent {
     }
 }
 
+// At most one *unused* decoder may be ready for a bar. It receives no
+// PCM, has no device/connection handle and is consumed once. A worker
+// which has seen audio is always destroyed with its own capture.
+#[cfg(windows)]
+struct Standby {
+    rate: u32,
+    id: std::sync::Arc<()>,
+    worker: Option<Worker>,
+}
+#[cfg(windows)]
+static STANDBY: std::sync::Mutex<Option<Standby>> = std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+pub(super) async fn warm(rate: u32) {
+    use std::sync::Arc;
+    let id = Arc::new(());
+    {
+        let mut slot = STANDBY.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        *slot = Some(Standby {
+            rate,
+            id: id.clone(),
+            worker: None,
+        });
+    }
+    let worker = tokio::task::spawn_blocking(move || Worker::open(rate))
+        .await
+        .ok()
+        .flatten();
+    {
+        let mut slot = STANDBY.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(reserved) = slot.as_mut().filter(|s| Arc::ptr_eq(&s.id, &id)) else {
+            return;
+        };
+        if worker.is_none() {
+            *slot = None;
+            return;
+        }
+        reserved.worker = worker;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+    let unused = STANDBY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take_if(|s| Arc::ptr_eq(&s.id, &id));
+    if unused.is_some() {
+        let _ = tokio::task::spawn_blocking(move || drop(unused)).await;
+    }
+}
+
+fn fresh_worker(rate: u32) -> Option<Worker> {
+    #[cfg(windows)]
+    {
+        let mut slot = STANDBY.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(worker) = slot.take_if(|s| s.rate == rate).and_then(|s| s.worker) {
+            return Some(worker);
+        }
+    }
+    Worker::open(rate)
+}
+
 #[derive(Default)]
 pub(super) struct Listener {
     worker: Option<Worker>,
     epoch: u32,
     prefix: Vec<u8>,
     stopped: bool,
+    preview: Option<String>,
 }
 
 impl Listener {
     pub fn new(rate: u32) -> Self {
         Self {
-            worker: Worker::open(rate),
+            worker: fresh_worker(rate),
             ..Self::default()
         }
     }
@@ -367,10 +431,17 @@ impl Listener {
         self.prefix.clear();
         self.epoch = 0;
         self.stopped = false;
+        self.preview = None;
     }
-    // Local ASR is only an emergency stop. It never chooses a coordinate
-    // or consumes the caller's command before the model has heard it.
+    // Preview text is transient inside the capture worker. Only a sanitized
+    // category or exact small calculation may cross to the control bar.
+    pub(super) fn take_preview(&mut self) -> Option<String> {
+        self.preview.take()
+    }
+    // Stop is the only local hypothesis allowed to interrupt a task.
+    // A hypothesis never authorizes input, observation or a new command.
     pub fn feed(&mut self, pcm: &[u8], start: bool, rate: u32) -> bool {
+        self.preview = None;
         if self.worker.is_none() {
             return false;
         }
@@ -398,11 +469,23 @@ impl Listener {
             self.worker = None;
             return false;
         }
+        self.poll()
+    }
+
+    pub(super) fn poll(&mut self) -> bool {
+        let Some(worker) = self.worker.as_mut() else {
+            return false;
+        };
         while let Ok((epoch, words)) = worker.words.try_recv() {
-            if epoch == self.epoch && !self.stopped && classify(&words) == Intent::Stop {
+            if epoch != self.epoch || self.stopped {
+                continue;
+            }
+            if classify(&words) == Intent::Stop {
                 self.stopped = true;
+                self.preview = None;
                 return true;
             }
+            self.preview = Some(words);
         }
         false
     }

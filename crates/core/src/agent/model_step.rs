@@ -156,6 +156,84 @@ pub(super) struct ModelStepOutput {
     pub(super) discarded_sample_tokens: u32,
 }
 
+/// A controller proposal follows the normal tool-call validation, persistence,
+/// permission, cancellation and evidence path. There is no provider sample to
+/// bill for it. Only the host capability can route the resulting public call.
+pub(super) enum ControllerStep {
+    Propose(String),
+    Observe { local_phone: bool },
+    Highlight(serde_json::Value),
+    Report(String),
+}
+
+pub(super) fn fast_controller_step(
+    step: ControllerStep,
+    model: &str,
+    context_breakdown: context::ContextUsageBreakdown,
+) -> ModelStepOutcome {
+    let (full_content, tool_calls, finish) = match step {
+        ControllerStep::Propose(app) => (
+            String::new(),
+            vec![ToolCallRequest {
+                id: format!("bar-open-{}", Uuid::new_v4()),
+                name: crate::tools::unified_control::TOOL_NAME.to_owned(),
+                arguments: serde_json::json!({"action":"open_app","app":app}).to_string(),
+                thought_signature: None,
+            }],
+            FinishReason::ToolCalls,
+        ),
+        ControllerStep::Observe {local_phone} => (
+            String::new(),
+            vec![ToolCallRequest {
+                id: format!("bar-view-{}", Uuid::new_v4()),
+                name: crate::tools::unified_control::TOOL_NAME.to_owned(),
+                arguments: if local_phone{
+                     serde_json::json!({"action":"observe","target":{"kind":"phone","device_id":"local"}})
+                }else{
+                     serde_json::json!({"action":"observe"})
+                }.to_string(),
+                thought_signature: None,
+            }],
+            FinishReason::ToolCalls,
+        ),
+        ControllerStep::Highlight(args)=>(
+            String::new(),
+            vec![ToolCallRequest{
+                id:format!("bar-guide-{}",Uuid::new_v4()),
+                name:crate::tools::unified_control::TOOL_NAME.to_owned(),
+                arguments:args.to_string(),
+                thought_signature: None,
+            }],
+            FinishReason::ToolCalls,
+        ),
+        ControllerStep::Report(reply) => (reply, Vec::new(), FinishReason::Stop),
+    };
+    ModelStepOutcome::Completed(Box::new(ModelStepOutput {
+        context_breakdown,
+        full_content,
+        tool_calls,
+        tool_call_assembly_rejected: false,
+        provider_replay: None,
+        chunk_usage: None,
+        iteration_thinking: String::new(),
+        answer_delta_seen: false,
+        thinking_delta_seen: false,
+        finish_reason: Some(finish),
+        tool_run_started_ids: HashSet::new(),
+        prompt_cache_observation: None,
+        request_latency_ms: 0,
+        time_to_first_token_ms: None,
+        sample_id: Uuid::new_v4().to_string(),
+        route_snapshot: crate::llm::provider_turn::RouteSnapshot::unknown(
+            "nexaController",
+            model,
+            ReasoningReplayPolicy::NotRequired,
+        ),
+        reasoning_was_requested: false,
+        discarded_sample_tokens: 0,
+    }))
+}
+
 struct InterruptedProviderDraftCapture<'a> {
     accepted: &'a model_attempt::AcceptedModelAttempt,
     sample_content: &'a str,
@@ -247,8 +325,7 @@ impl AgentExecutor {
                 self.config.request_kind,
                 AgentRequestKind::FastComputerUse {
                     minimum_reasoning: true,
-                    ..
-                }
+                } | AgentRequestKind::FastAnswer
             )
             && (force_answer_only
                 || reasoning_disabled_for_tool_loop
@@ -633,6 +710,20 @@ impl AgentExecutor {
             }
         };
         report_launch("model_request_started");
+        // The bar may present complete sentences only from a model step
+        // without any available action, never a provisional tool round.
+        if self.config.request_kind.is_fast_computer_use()
+            && current_request.tools.is_none()
+            && !buffer_answer_projection
+        {
+            let _ = tx
+                .send(AgentEvent::ControllerStatus {
+                    code: "fast_answer_only".into(),
+                    content: "Answering without tools".into(),
+                    tone: Some("muted".into()),
+                })
+                .await;
+        }
         let mut first_decoded = false;
         let attempt_timing = 'model_attempt: loop {
             let signal = if model_attempt.accepts_stream_steering()

@@ -264,7 +264,6 @@ mod tests {
             );
             cfg.request_kind = AgentRequestKind::FastComputerUse {
                 minimum_reasoning: false,
-                observe_foreground: true,
             };
             cfg.apply_control_budget();
             assert_eq!(cfg.max_iterations, expected);
@@ -279,7 +278,6 @@ mod tests {
         let mut input = fixture.input;
         input.config.request_kind = AgentRequestKind::FastComputerUse {
             minimum_reasoning: true,
-            observe_foreground: true,
         };
         let registry = crate::tools::default_tool_registry();
         input.tools = registry.clone();
@@ -315,13 +313,29 @@ mod tests {
         let observe_only = registry
             .filtered(&["computer_observe".into()])
             .for_fast_computer_use(config);
-        assert_eq!(observe_only.tool_names(), ["computer_observe"]);
+        assert_eq!(observe_only.tool_names(), ["nexa_desktop"]);
+        let readonly = observe_only.definition("computer_use").unwrap();
+        let choices = readonly.parameters["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(
+            choices.iter().any(|s| s == "list_windows") && !choices.iter().any(|s| s == "click")
+        );
+        let control_only = registry
+            .filtered(&["computer_control".into()])
+            .for_fast_computer_use(config);
+        assert!(control_only.definitions().is_empty());
         let mut plan = session.input.config;
         plan.execution_mode = AgentExecutionMode::Plan;
-        assert!(!registry
-            .plan_mode_filtered()
-            .for_fast_computer_use(&plan)
-            .contains("nexa_desktop"));
+        let planned = registry.plan_mode_filtered().for_fast_computer_use(&plan);
+        assert!(!planned.contains("computer_control"));
+        if let Some(d) = planned.definition("computer_use") {
+            assert!(!d.parameters["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s == "click"));
+        }
     }
 
     #[tokio::test]
@@ -1997,6 +2011,7 @@ struct ExternalToolState {
     tool_budget_rejected: bool,
     completed: RuntimeReceipts,
     action_reconciliation: super::turn_loop::ActionReconciliationFence,
+    desktop_progress: Option<super::turn_loop::desktop_progress::DesktopProgress>,
     desktop_resume_workflow: Option<crate::workflow_ir::WorkflowIr>,
     desktop_profile: crate::quality_profile::ResolvedOrchestrationProfile,
 }
@@ -2142,6 +2157,17 @@ impl ExternalToolSession {
             action_reconciliation.retain_unknown_action();
         }
         let state = ExternalToolState {
+            // Live sockets reserve in Floor. Upstream-owned Agent loops
+            // must take the same reservation as the built-in actor.
+            desktop_progress: (input.config.request_kind.is_fast_computer_use()
+                && input.runtime_provider != "live"
+                && input.tools.contains("nexa_desktop"))
+            .then(|| {
+                super::turn_loop::desktop_progress::DesktopProgress::for_request(
+                    true,
+                    &input.user_prompt,
+                )
+            }),
             goal,
             needs_screen_pixels: crate::vision_router::NativeImagePolicy::needs_screen_pixels(
                 &input.user_prompt,
@@ -2305,7 +2331,45 @@ impl ExternalToolSession {
         let limit = self.input.config.max_iterations;
         let budget_reached = state.rounds >= limit;
         state.tool_budget_rejected |= budget_reached;
-        let block = state.guard.observe_model_step("", batch.as_slice());
+        let mut block = state.guard.observe_model_step("", batch.as_slice());
+        if !budget_reached && block.is_none() {
+            if let Some(progress) = state.desktop_progress.as_mut() {
+                #[cfg(all(windows, feature = "desktop-control"))]
+                {
+                    let scope = self
+                        .input
+                        .tool_scope
+                        .as_ref()
+                        .map(|s| s.0.as_str())
+                        .unwrap_or(&self.input.conversation_id);
+                    progress.focus(serde_json::from_str(&call.arguments).ok().and_then(|args| {
+                        self.input
+                            .tools
+                            .get("nexa_desktop")?
+                            .desktop_camera(scope)?
+                            .field_key(&args)
+                    }));
+                }
+                block = progress.before_dispatch(batch.as_slice(), |_n| {
+                    #[cfg(all(windows, feature = "desktop-control"))]
+                    {
+                        let scope = self
+                            .input
+                            .tool_scope
+                            .as_ref()
+                            .map(|s| s.0.as_str())
+                            .unwrap_or(&self.input.conversation_id);
+                        self.input
+                            .tools
+                            .get("nexa_desktop")?
+                            .desktop_camera(scope)?
+                            .published_fingerprint(_n)
+                    }
+                    #[cfg(not(all(windows, feature = "desktop-control")))]
+                    None
+                });
+            }
+        }
         if block
             .as_ref()
             .is_some_and(|block| block.action == LoopGuardAction::StopLoop)
@@ -2360,6 +2424,7 @@ impl ExternalToolSession {
             next_sort_order,
             rounds,
             tool_budget_rejected,
+            desktop_progress,
             action_reconciliation,
             desktop_resume_workflow,
             desktop_profile,
@@ -2411,8 +2476,10 @@ impl ExternalToolSession {
                         loop_guard: guard,
                         trace: &mut trace,
                         sort_order: next_sort_order,
-                        pending_action_reconciliation: action_reconciliation
-                            .blocks_interactive_input()
+                        pending_action_reconciliation: desktop_progress
+                            .as_ref()
+                            .is_some_and(|p| p.needs_observation())
+                            || action_reconciliation.blocks_interactive_input()
                             || desktop_resume_workflow
                                 .as_ref()
                                 .is_some_and(|workflow| workflow.has_pending_local_targets()),
@@ -2427,6 +2494,9 @@ impl ExternalToolSession {
                 ),
             )
             .await?;
+        if let Some(progress) = desktop_progress.as_mut() {
+            progress.update(batch.as_slice(), &outcome.summaries, &mut messages);
+        }
         if let Some(run) = goal {
             run.observe(batch.as_slice(), &outcome.summaries);
         }

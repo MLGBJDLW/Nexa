@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::error::CoreError;
 
 mod names;
+pub(crate) use names::literal_open;
 pub use names::{app_request, AppIndex, LookupError};
 #[cfg(windows)]
 pub(super) mod shortcuts;
