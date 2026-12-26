@@ -997,6 +997,27 @@ test('Fast from a shortcut leaves an active chat and its Stop button independent
   await expect.poll(()=>page.evaluate(()=>(window as any).__STEERING_E2E__.steerCalls)).toEqual([]);
 });
 
+test('Fast hides private startup errors without consuming the draft',async({page})=>{
+  await page.goto('/chat/conv-steering');
+  await page.evaluate(()=>{
+    const host=(window as any).__TAURI_INTERNALS__;
+    const original=host.invoke;
+    host.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='create_fast_workspace_cmd')throw new Error('private fixture address or transcript');
+      return original(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const bar=page.getByTestId('computer-use-panel');
+  const draft=bar.getByRole('textbox');
+  await draft.fill('Inspect my fixture');
+  await draft.press('Enter');
+  await expect(bar.getByRole('alert')).toContainText('Task interrupted');
+  await expect(bar).not.toContainText('private fixture');
+  await expect(draft).toHaveValue('Inspect my fixture');
+  expect(await page.evaluate(()=>(window as any).__STEERING_E2E__.chatMessages)).toHaveLength(0);
+});
+
 test('Fast final-only reply and Stop are isolated from ordinary chat',async({page})=>{
   await page.addInitScript(()=>localStorage.setItem('e2e-title-once','1'));
   await page.goto('/chat/conv-steering');
@@ -1011,6 +1032,35 @@ test('Fast final-only reply and Stop are isolated from ordinary chat',async({pag
   await expect(draft).toHaveText('Keep this regular draft');
   await expect(bar).not.toContainText('Completed answer 1');
   await expect(page.getByTestId('followup-suggestions')).toHaveCount(0);
+});
+
+test('Fast recolors, enlarges and clears its own caption without editing documents or making a model request',async({page},info)=>{
+  await page.addInitScript(()=>localStorage.setItem('e2e-title-once','1'));
+  await page.goto('/chat/conv-steering');
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  const reply=page.getByTestId('fast-pointer-reply');
+  const field=panel.getByRole('textbox');
+  const ask=async(text:string)=>{
+    await field.fill(text);
+    await field.press('Enter');
+    await expect(field).toHaveValue('');
+  };
+  await ask('Where is the calendar?');
+  await expect(reply).toContainText('Completed answer 1');
+  await ask('把回复文字改成红色');
+  await expect(reply.locator('span')).toHaveCSS('color','rgb(255, 114, 130)');
+  await ask('make the reply bigger');
+  await expect(reply.locator('span')).toHaveCSS('font-size','23px');
+  await ask('把回复背景换成绿色');
+  await expect(reply.locator('span')).toHaveCSS('background-color','rgb(83, 228, 140)');
+  await expect(reply).toContainText('Completed answer 1');
+  await reply.screenshot({path:info.outputPath('reply-look.png')});
+  await ask('清除屏幕标注');
+  await expect(reply).toHaveCount(0);
+  expect(await page.evaluate(()=>(window as any).__STEERING_E2E__.chatMessages)).toEqual(['Where is the calendar?']);
+  await ask('把文档里的标题改成红色');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__STEERING_E2E__.chatMessages)).toEqual(['Where is the calendar?','把文档里的标题改成红色']);
 });
 
 test('Fast keeps intermediate attempts and routine final receipts off the desktop', async ({page}) => {
@@ -1046,6 +1096,65 @@ test('Fast keeps intermediate attempts and routine final receipts off the deskto
   }
 });
 
+test('Fast answer-only stream can show a complete sentence and Stop retires it',async({page})=>{
+  await page.goto('/chat/conv-steering');
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  const field=panel.getByRole('textbox');
+  await field.fill('Just answer in two sentences.');
+  await field.press('Enter');
+  const stop=panel.getByRole('button',{name:'Stop current action'});
+  await expect(stop).toBeVisible();
+  const reply=page.getByTestId('fast-pointer-reply');
+  await page.evaluate(()=>{
+    const send=(payload:object)=>(window as any).__EMIT_AGENT_PROGRESS__('agent://run-event',{conversationId:'fast-control-test',...payload});
+    send({type:'controllerStatus',code:'fast_answer_only',content:'Answering without tools'});
+    send({type:'textDelta',delta:'The first complete sentence'});
+  });
+  await expect(reply).toHaveText('The first complete…');
+  await page.evaluate(()=>{
+    const send=(payload:object)=>(window as any).__EMIT_AGENT_PROGRESS__('agent://run-event',{conversationId:'fast-control-test',...payload});
+    send({type:'textDelta',delta:'. Still writing'});
+  });
+  await expect(reply).toHaveText('The first complete sentence.');
+  await stop.click();
+  await expect(reply).toHaveCount(0);
+});
+
+test('Fast recovery only fills a new read-only review draft without replaying an input', async({page})=>{
+  await page.addInitScript(()=>{
+    localStorage.setItem(JSON.stringify(['nexa.control.previous','cfg-steering','gpt-4.1']),'fast-control-prior');
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({adaptive:true}));
+  });
+  await page.goto('/chat/conv-steering');
+  await page.evaluate(()=>{
+    const w=window as any;
+    const host=w.__TAURI_INTERNALS__;
+    const invoke=host.invoke;
+    w.__checkpointCalls=[];
+    host.invoke=(cmd:string,args:any,options:any)=>{
+      if(cmd==='fast_bar_checkpoint_cmd'){
+        w.__checkpointData=args;
+        return Promise.resolve({request:'Previous fixture task',views:2,delivered:1,uncertain:true});
+      }
+      if(cmd==='agent_chat_cmd')w.__checkpointCalls.push(args.request);
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  await panel.getByRole('button',{name:'Continue previous task'}).click();
+  const field=panel.getByRole('textbox');
+  await expect(field).toHaveValue(/Previous fixture task/);
+  expect(await page.evaluate(()=>(window as any).__checkpointData)).toMatchObject({workspace:'fast-control-prior',model:'gpt-4.1',connectionId:'cfg-steering'});
+  expect(await page.evaluate(()=>(window as any).__checkpointCalls)).toEqual([]);
+  await field.press('Enter');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__checkpointCalls)).toHaveLength(1);
+  expect(await page.evaluate(()=>(window as any).__checkpointCalls[0])).toMatchObject({
+    conversationId:'fast-control-test',executionMode:'plan',userArtifacts:{computerUseFast:true,computerUseAdaptive:true}
+  });
+});
+
 test('Fast panel sends a dedicated control request even without custom instructions', async ({page}) => {
   await page.goto('/chat/conv-steering');
   await page.evaluate(() => {
@@ -1066,6 +1175,109 @@ test('Fast panel sends a dedicated control request even without custom instructi
   expect(request.userArtifacts.computerUseModelReasoning).toBeUndefined();
   expect(request).toMatchObject({powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced'});
   await expect(page.getByTestId('followup-suggestions')).toHaveCount(0);
+});
+
+test('Fast rapid reply is limited to the measured automatic connection and can be disabled', async({page})=>{
+  await page.goto('/chat/conv-steering');
+  await page.evaluate(()=>{
+    const w=window as any;
+    const native=w.__TAURI_INTERNALS__;
+    const invoke=native.invoke;
+    w.__speedRequests=[];
+    w.__speedUrl='https://token-plan.cn-beijing.maas.aliyuncs.com/v1';
+    native.invoke=async (cmd:string,args:any,opts:any)=>{
+      if(cmd==='agent_chat_cmd')w.__speedRequests.push(args.request);
+      const value=await invoke(cmd,args,opts);
+      if(cmd==='list_agent_configs_cmd')return value.map((c:any)=>({...c,baseUrl:w.__speedUrl,model:'qwen4-max',provider:'qwen'}));
+      return value;
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  await panel.getByRole('textbox').fill('什么是光合作用？');
+  await panel.getByRole('textbox').press('Enter');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__speedRequests[0]?.userArtifacts?.computerUseRapidReply)).toBe(true);
+  const request=await page.evaluate(()=>(window as any).__speedRequests[0]);
+  expect(request.userArtifacts.computerUseModel).toBeUndefined();
+  expect(request.agentConfigId).toEqual('cfg-steering');
+  await panel.getByRole('button',{name:'Stop current action'}).click();
+  await page.evaluate(()=>{
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({rapidReply:false}));
+    window.dispatchEvent(new Event('nexa:fast-preferences'));
+  });
+  await panel.getByRole('textbox').fill('什么是白噪声？');
+  await panel.getByRole('textbox').press('Enter');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__speedRequests.length)).toBe(2);
+  expect(await page.evaluate(()=>(window as any).__speedRequests[1].userArtifacts.computerUseRapidReply)).toBeUndefined();
+});
+
+test('Fast bar uses the selected Pet independently of the standalone window and supports pet controls', async ({page},info)=>{
+  await page.goto('/chat/conv-steering');
+  await page.evaluate(()=>{
+    const w=window as any;
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    const pet={enabled:false,selectedPetId:'builtin:pico',animationFpsCap:16,reducedMotion:false,idleActions:true};
+    w.__petChanges=[];
+    w.__TAURI_INTERNALS__.invoke=async (cmd:string,params:any,options:any)=>{
+      if(cmd==='get_companion_settings_cmd')return {...pet};
+      if(cmd==='scan_companion_packs_cmd')return {packs:[],errors:[]};
+      if(cmd==='update_companion_settings_cmd'){
+        w.__petChanges.push(params.patch);Object.assign(pet,params.patch);return {...pet};
+      }
+      if(cmd==='show_companion_cmd'){w.__petChanges.push('show');return;}
+      return invoke(cmd,params,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  const avatar=panel.locator('.cu-avatar');
+  const pet=avatar.locator('.cu-pet');
+  await expect(pet).toHaveAttribute('aria-label','Pico');
+  expect((await pet.boundingBox())!.width).toBe(64);
+  expect((await panel.boundingBox())!.y).toBe(62);
+  const pill=panel.locator('.cu-shell');
+  const pos=(await avatar.boundingBox())!;
+  const frame=(await pill.boundingBox())!;
+  expect(Math.abs(pos.x+pos.width/2-frame.x-frame.width/2)).toBeLessThan(1);
+  expect(pos.y+pos.height).toBeLessThanOrEqual(frame.y+1);
+  expect(frame.height).toBeLessThanOrEqual(48);
+  const textbox=panel.getByRole('textbox');
+  await textbox.fill('Highlight the precise position of the requested control in the editor');
+  await expect.poll(async()=> (await pill.boundingBox())!.width).toBeGreaterThan(frame.width+80);
+  expect(Math.abs((await avatar.boundingBox())!.x-pos.x)).toBeLessThan(1);
+  await textbox.fill('Keep me');
+  await panel.screenshot({path:info.outputPath('pet-pico.png')});
+  await avatar.click({button:'right'});
+  const actions=panel.getByRole('group',{name:'Pet actions'});
+  await expect(actions).toBeVisible();
+  await actions.getByRole('button',{name:'Next pet'}).click();
+  await expect(pet).toHaveAttribute('aria-label','Miso');
+  await avatar.press('Shift+F10');
+  await actions.getByRole('button',{name:'Enable desktop pet'}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__petChanges)).toEqual([{selectedPetId:'builtin:miso'},{enabled:true},'show']);
+  await avatar.click({button:'right'});
+  await actions.getByRole('button',{name:'Pet',exact:true}).click();
+  await expect(pet).toHaveAttribute('data-animation','beingPetted');
+  const box=(await avatar.boundingBox())!;
+  await page.mouse.move(box.x+18,box.y+22);
+  await page.mouse.down();
+  await page.mouse.move(box.x+104,box.y+76,{steps:6});
+  await page.mouse.up();
+  expect((await panel.boundingBox())!.y).toBeGreaterThan(98);
+  await page.getByTestId('open-computer-use-panel').click();
+  await expect(panel).toHaveAttribute('data-collapsed','true');
+  await avatar.click();
+  await expect(panel.getByRole('textbox')).toHaveValue('Keep me');
+  expect(await page.evaluate(()=>(window as any).__STEERING_E2E__.chatMessages)).toEqual([]);
+});
+
+test('Fast bar honors an explicit pet opt-out without losing its drag grip',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({pet:false})));
+  await page.goto('/chat/conv-steering');
+  await page.getByTestId('open-computer-use-panel').click();
+  const bar=page.getByTestId('computer-use-panel');
+  await expect(bar.locator('.cu-avatar .nexa-logo-mark')).toBeVisible();
+  await expect(bar.locator('.cu-pet')).toHaveCount(0);
 });
 
 test('Computer Use steers the active command without touching the composer or showing chat UI', async ({ page }, info) => {
@@ -1129,8 +1341,9 @@ test('Fast bar has no screen sharing, attachment or chat actions and keeps contr
   await panel.getByRole('textbox').press('Enter');
   await expect.poll(() => page.evaluate(() => (window as any).__command?.userArtifacts)).toMatchObject({
     computerUseFast:true,computerUseModelReasoning:true,computerUseInstructions:'Confirm before sharing.',
-    computerUseObserveForeground:true,computerUseModel:{connectionId:'dedicated',model:'deepseek-flash'},
+    computerUseModel:{connectionId:'dedicated',model:'deepseek-flash'},
   });
+  expect(await page.evaluate(() => (window as any).__command.userArtifacts)).not.toHaveProperty('computerUseObserveForeground');
   expect(await page.evaluate(() => (window as any).__command.attachments)).toEqual([]);
 });
 
@@ -1170,11 +1383,15 @@ test('Stop during the first panel request cancels creation or its exact launch a
   await field.press('Enter');
   await expect.poll(()=>page.evaluate(() => (window as any).__firstLaunch.created)).toBe(1);
   await stop.click();
+  await expect(field).toHaveValue('Read this surface');
+  // Retry while the first allocation is still awaiting its IPC reply.
+  await field.press('Enter');
+  await expect(stop).toBeVisible();
+  expect(await page.evaluate(()=>(window as any).__firstLaunch.created)).toBe(1);
   await release();
   await expect.poll(()=>page.evaluate(() => (window as any).__firstLaunch.deleted)).toEqual(['fresh-1']);
-  await expect(field).toHaveValue('Read this surface');
-  await field.press('Enter');
   await expect.poll(()=>page.evaluate(() => (window as any).__firstLaunch.key)).toBeTruthy();
+  expect(await page.evaluate(()=>(window as any).__firstLaunch.created)).toBe(2);
   await stop.click();
   const key = await page.evaluate(() => (window as any).__firstLaunch.key);
   await expect.poll(()=>page.evaluate(() => (window as any).__STEERING_E2E__.stops)).toEqual([
@@ -1445,4 +1662,44 @@ test('ACP external agent progress replaces one compact status and keeps cancella
   await page.getByTestId('chat-stop').click();
   await expect.poll(() => page.evaluate(() => (window as any).__STEERING_E2E__.stops))
     .toEqual([{ conversationId: 'conv-steering', target: { runId: 'run-conv-steering' } }]);
+});
+
+test('Fast local math can paint while the desktop workspace is being created, and Stop clears it', async ({page}) => {
+  await page.goto('/chat/conv-steering');
+  await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.isTauri = true;
+    const original = w.__TAURI_INTERNALS__.invoke;
+    w.__math={ paints:[], sent:0 };
+    w.__TAURI_INTERNALS__.invoke = async (cmd:string,args:any,options:any) => {
+      if (cmd==='sync_computer_use_panel_cmd') {
+        if (args.actions) w.__math.post=args.actions.onmessage;
+        w.__math.view=args.view;
+        return true;
+      }
+      if(cmd==='fast_local_answer_cmd')return args.text==='七乘六'?'42':null;
+      if(cmd==='fast_pointer_reply_cmd'){w.__math.paints.push(args.text);return;}
+      if(cmd==='create_fast_workspace_cmd'){
+        await new Promise<void>(resolve=>{w.__math.grant=resolve;});
+      }
+      if(cmd==='agent_chat_cmd')w.__math.sent++;
+      return original(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  await page.waitForFunction(()=>!!(window as any).__math.view?.data.canSend);
+  await page.evaluate(()=>{
+    const state=(window as any).__math;
+    state.post({kind:'submit',id:'exact',text:'七乘六',epoch:state.view.data.epoch});
+  });
+  await page.waitForFunction(()=>!!(window as any).__math.grant);
+  await expect.poll(()=>page.evaluate(()=>(window as any).__math.paints.at(-1))).toBe('42');
+  await page.evaluate(()=>{
+    const state=(window as any).__math;
+    state.post({kind:'stop',launchId:'exact',epoch:state.view.data.epoch});
+  });
+  await expect.poll(()=>page.evaluate(()=>(window as any).__math.paints.at(-1))).toBe('');
+  await page.evaluate(()=>(window as any).__math.grant());
+  await expect.poll(()=>page.evaluate(()=>(window as any).__math.sent)).toBe(0);
 });

@@ -496,11 +496,18 @@ test('Fast automatically uses the saved realtime route and accepts uninterrupted
   await expect(panel).toHaveAttribute('data-layout','listening');
   await expect(panel.getByRole('button',{name:'Stop current action'})).toBeVisible();
   await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','Listening');
-  await expect(panel.locator('.cu-avatar .nexa-logo-mark')).toBeVisible();
+  await expect(panel.locator('.cu-avatar .cu-pet')).toBeVisible();
+  expect((await panel.locator('.cu-avatar .cu-pet').boundingBox())!.width).toBe(64);
   await expect(panel.getByRole('button',{name:'Stop recording'})).toBeVisible();
   // Keep the pointer off the sidebar. Its live-observation tooltip would
   // correctly force the subsequent caption away from the intended side.
   await page.mouse.move(540,300);
+  const strip = (await panel.locator('.cu-shell').boundingBox())!;
+  const avatar = (await panel.locator('.cu-avatar').boundingBox())!;
+  expect(strip.width).toBeLessThan(130);
+  expect(strip.height).toBeLessThanOrEqual(35);
+  expect(Math.abs(avatar.x+avatar.width/2-strip.x-strip.width/2)).toBeLessThan(1);
+  expect(avatar.y+avatar.height).toBeLessThanOrEqual(strip.y+1);
   await panel.screenshot({path:info.outputPath('control-listening.png')});
   await page.evaluate(()=>(window as any).__feedback.onmessage({kind:'action',gesture:'press',ok:true}));
   await expect(page.getByTestId('fast-pointer-reply')).toHaveCount(0);
@@ -588,16 +595,16 @@ test('Fast automatically uses the saved realtime route and accepts uninterrupted
   expect((await stream()).filter((x:any)=>x!=='audio')).toEqual(['qwen3.5-omni-flash-realtime',['fast-only','Where is Calendar?'],'stop']);
 });
 
-test('Fast shared agent keeps one microphone session through speech, typed correction and Stop', async ({page}) => {
+async function openSharedControlBar(page: import('@playwright/test').Page) {
   await page.addInitScript({content:RUN_EVENT_FIXTURE_INIT_SCRIPT});
   await page.goto('/chat/conv-voice-dock');
   const fastModel={connectionId:'visual',provider:'deep_seek',providerEndpointId:'text:vision',model:'visual-fixture'};
   const realtime={connectionId:'ears',protocol:'openAiRealtime',model:'voice-fixture'};
   await page.evaluate(({fastModel,realtime}) => {
-    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({fastModel,realtime}));
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({fastModel,realtime,observeForeground:true}));
     const w=window as any;
     const invoke=w.__TAURI_INTERNALS__.invoke;
-    w.__shared={workspaces:[],starts:[],audio:[],typed:[],requests:[],closed:[],stops:[],unexpected:[]};
+    w.__shared={dismissed:[],workspaces:[],starts:[],audio:[],typed:[],requests:[],closed:[],stops:[],unexpected:[]};
     const log=w.__shared;
     w.__TAURI_INTERNALS__.invoke=async(cmd:string,args:any,options:any)=>{
       if(cmd==='create_fast_workspace_cmd')log.workspaces.push(args);
@@ -611,6 +618,7 @@ test('Fast shared agent keeps one microphone session through speech, typed corre
         log.audio.push(options.headers['x-nexa-live-session']);
         return 'listening';
       }
+      if(cmd==='dismiss_fast_voice_offer_cmd'){log.dismissed.push(args.ticket);return true;}
       if(cmd==='fast_voice_text_cmd'){
         log.typed.push(args);
         w.__deliver({kind:'interrupt'});
@@ -619,6 +627,7 @@ test('Fast shared agent keeps one microphone session through speech, typed corre
       }
       if(cmd==='agent_chat_cmd'){
         const n=log.requests.push(args.request);
+        if(w.__holdControlLaunch)await new Promise<void>(resolve=>{w.__releaseControlLaunch=resolve;});
         return {sessionId:args.request.conversationId,runId:'work-'+n,turnId:'turn-'+n,state:'starting'};
       }
       if(cmd==='agent_stop_cmd'){log.stops.push(args.target);return;}
@@ -636,6 +645,139 @@ test('Fast shared agent keeps one microphone session through speech, typed corre
   await expect(meter).toBeVisible();
   await pushAudio();
   await expect.poll(async()=>(await log()).audio).toEqual(['shared-session']);
+  return {panel,meter,log,pushAudio,fastModel,realtime};
+}
+
+test('Fast screen collaboration needs an independent gesture each time and never silently changes a voice-only session',async({page},info)=>{
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(()=>{
+    const w=window as any;
+    const realtime={connectionId:'ears',protocol:'openAiRealtime',model:'video-fixture'};
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({realtime}));
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    const record=w.__directLog={requests:[],closed:[],attempts:0};
+    w.__TAURI_INTERNALS__.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='start_fast_voice_cmd'){
+        record.requests.push(args.request);
+        const live=args.request.liveView===true;
+        if(live && record.attempts++===0)throw new Error('declined');
+        return {id:live?'direct':'ordinary',sampleRate:24000,appName:'Windows desktop',textInput:true,
+          sharedAgent:true,sharing:live};
+      }
+      if(cmd==='fast_voice_audio_cmd')return 'listening';
+      if(cmd==='stop_fast_voice_cmd'){record.closed.push(args.sessionId);return;}
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  const marker=panel.getByTestId('fast-live-sharing');
+  const log=()=>page.evaluate(()=>(window as any).__directLog);
+  const open=async()=>{
+    await panel.locator('.cu-avatar').click({button:'right'});
+    await panel.getByRole('button',{name:'Live screen + voice'}).click();
+  };
+  await open();
+  await expect(panel.getByRole('alert')).toBeVisible();
+  await expect(marker).toHaveCount(0);
+  await expect(panel.getByTestId('computer-use-meter')).toHaveCount(0);
+  await open();
+  await expect(marker).toHaveText('Sharing');
+  await page.mouse.move(67,350);
+  await panel.screenshot({path:info.outputPath('direct-sharing.png')});
+  await panel.getByRole('button',{name:'Stop current action'}).click();
+  await expect(marker).toHaveCount(0);
+  await panel.getByRole('button',{name:'Nexa Mode realtime voice'}).click();
+  await expect(panel.getByTestId('computer-use-meter')).toBeVisible();
+  await expect(marker).toHaveCount(0);
+  expect((await log()).requests.map((v:any)=>v.liveView===true)).toEqual([true,true,false]);
+  expect((await log()).closed).toEqual(['direct']);
+  await panel.getByRole('button',{name:'Stop current action'}).click();
+});
+
+test('Fast hearing a partial question previews a calculation locally and never treats a prefix as a completed request',async({page},info)=>{
+  const {panel,log}=await openSharedControlBar(page);
+  await page.mouse.move(40,330);
+  const deliver=(value:unknown)=>page.evaluate(event=>(window as any).__deliver(event),value);
+  const field=panel.getByRole('textbox');
+  await deliver({kind:'interrupt'});
+  await deliver({kind:'preview',hint:{type:'calculation',value:'2'}});
+  await expect(field).toHaveAttribute('placeholder','Estimate · 2');
+  await panel.screenshot({path:info.outputPath('partial-arithmetic.png')});
+  await deliver({kind:'preview',hint:{type:'calculation',value:'private fixture'}});
+  await expect(panel.getByTestId('fast-voice-preview')).toHaveCount(0);
+  await deliver({kind:'preview',hint:{type:'selection'}});
+  await expect(field).toHaveAttribute('placeholder','Hearing a selection');
+  await deliver({kind:'preview',hint:{type:'cleared'}});
+  await expect(field).toHaveAttribute('placeholder','Listening');
+  await deliver({kind:'interrupt'});
+  await deliver({kind:'command',ticket:'style-only',text:'把回复背景改成绿色'});
+  await expect.poll(async()=>(await log()).dismissed).toEqual(['style-only']);
+  await expect(page.getByTestId('fast-pointer-reply').locator('span')).toHaveCSS('background-color','rgb(83, 228, 140)');
+  expect((await log()).requests).toHaveLength(0);
+  await panel.getByRole('button',{name:'Stop current action'}).click();
+  await deliver({kind:'preview',hint:{type:'calculation',value:'99'}});
+  await expect(panel.getByTestId('fast-voice-preview')).toHaveCount(0);
+  await expect(page.getByTestId('fast-pointer-reply')).toHaveCount(0);
+  expect((await log()).requests).toHaveLength(0);
+});
+
+test('Fast makes the final voice handoff visible before a slow launch returns',async({page},info)=>{
+  const {panel,log}=await openSharedControlBar(page);
+  const count=process.env.NEXA_FAST_TIMING_SAMPLES==='30'?30:2;
+  const timings=await page.evaluate(async n=>{
+    const w=window as any;
+    const bar=document.querySelector('[data-testid="computer-use-panel"]')!;
+    const field=bar.querySelector('textarea')!;
+    const nextFrame=()=>new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+    const until=async (condition:()=>boolean)=>{
+      const start=performance.now();
+      while(!condition()){
+        if(performance.now()-start>8000)throw Error('The control bar did not reach its expected state');
+        await nextFrame();
+      }
+    };
+    w.__holdControlLaunch=true;
+    const data=[];
+    for(let index=1;index<=n;index++){
+      w.__deliver({kind:'interrupt'});
+      w.__deliver({kind:'recognizing',connecting:index===1});
+      if(index===1){
+        await until(()=>field.placeholder==='Connecting…');
+        w.__deliver({kind:'voiceReady'});
+      }
+      await until(()=>field.placeholder==='Recognizing speech');
+      w.__releaseControlLaunch=null;
+      const start=performance.now();
+      w.__deliver({kind:'command',text:'Check the local fixture',ticket:'sample-'+index});
+      await until(()=>field.placeholder==='Got it. Working…' && !field.value && field.getClientRects().length>0);
+      const shown=performance.now();
+      await nextFrame();
+      data.push([index,Math.round(shown-start),Math.round(performance.now()-start)]);
+      // Deliberately keep the launch pending until after the visible feedback.
+      await until(()=>!!w.__releaseControlLaunch);
+      w.__releaseControlLaunch();
+      await nextFrame();await nextFrame();
+      const done=w.__toRunEventFixture('agent://run-event',{
+        conversationId:'fast-control-test',runId:'work-'+index,turnId:'turn-'+index,type:'done',finishReason:'stop',
+        message:{id:'receipt-'+index,conversationId:'fast-control-test',role:'assistant',content:'',toolCalls:[],
+          toolCallId:null,artifacts:null,tokenCount:0,createdAt:new Date().toISOString(),sortOrder:index,thinking:null,imageAttachments:null},
+      });
+      w.__EMIT_TAURI_EVENT__(done.eventName,done.payload);
+      await until(()=>field.placeholder!=='Got it. Working…');
+    }
+    return data;
+  },count);
+  expect((await log()).requests).toHaveLength(count);
+  expect((await log()).starts).toHaveLength(1);
+  const csv=info.outputPath('voice-hand-off.csv');
+  await (await import('node:fs/promises')).writeFile(csv,['sample,feedback_frame_ms,following_frame_ms',...timings.map(row=>row.join(','))].join('\n')+'\n');
+  await info.attach('voice-hand-off.csv',{contentType:'text/csv',path:csv});
+  await panel.getByRole('button',{name:'Stop current action'}).click();
+});
+
+test('Fast shared agent keeps one microphone session through speech, typed correction and Stop', async ({page}) => {
+  const {panel,meter,log,pushAudio,fastModel,realtime}=await openSharedControlBar(page);
   await page.evaluate(()=>{
     const deliver=(window as any).__deliver;
     deliver({kind:'interrupt'});
@@ -678,11 +820,68 @@ test('Fast shared agent keeps one microphone session through speech, typed corre
     deliver({kind:'answer',text:'Stale answer'});
   });
   await expect(page.getByTestId('fast-pointer-reply')).toHaveCount(0);
-  expect(await log()).toMatchObject({workspaces:[expect.objectContaining({
+  const state=await log();
+  expect(state.workspaces[0].voice).not.toHaveProperty('observeForeground');
+  for (const item of state.requests) expect(item.userArtifacts).not.toHaveProperty('computerUseObserveForeground');
+  expect(state).toMatchObject({workspaces:[expect.objectContaining({
     owner:expect.any(String),epoch:expect.any(String),
-    voice:{...realtime,fastModel,observeForeground:true,useModelReasoning:false,instructions:''},
+    voice:{...realtime,fastModel,useModelReasoning:false,instructions:''},
   })],starts:[expect.objectContaining(realtime)],requests:expected,
     closed:['shared-session'],unexpected:[]});
+});
+
+test('Fast terminal failure remains visible with the mic open and clears on a correction', async ({page},info) => {
+  await page.addInitScript({content:RUN_EVENT_FIXTURE_INIT_SCRIPT});
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(()=>{
+    const w=window as any;
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({
+      realtime:{connectionId:'ears',protocol:'openAiRealtime',model:'voice-fixture'}}));
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke=async(cmd:string,args:any,opts:any)=>{
+      if(cmd==='start_fast_voice_cmd'){
+        w.__deliver=args.updates.onmessage;
+        return {id:'shared-session',sampleRate:24000,appName:'Windows desktop',textInput:true,sharedAgent:true};
+      }
+      if(cmd==='fast_voice_audio_cmd')return 'listening';
+      if(cmd==='agent_chat_cmd'){
+        w.__voiceLaunched=true;
+        return {sessionId:args.request.conversationId,runId:'work-1',turnId:'turn-1',state:'starting'};
+      }
+      if(cmd==='stop_fast_voice_cmd')return;
+      return invoke(cmd,args,opts);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  const meter=panel.getByTestId('computer-use-meter');
+  await panel.getByRole('button',{name:'Nexa Mode realtime voice'}).click();
+  await expect(meter).toBeVisible();
+  await page.evaluate(()=>(window as any).__deliver({kind:'recognizing'}));
+  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','Recognizing speech');
+  await page.evaluate(()=>(window as any).__deliver({kind:'command',text:'Check this',ticket:'one',timing:{recognitionMs:210}}));
+  await expect.poll(()=>page.evaluate(()=>(window as any).__voiceLaunched)).toBe(true);
+  await expect(panel.getByTestId('fast-progress')).toContainText('Working');
+  const inject=async(type:string) => page.evaluate((type)=>{
+    const w=window as any;
+    const event=w.__toRunEventFixture('agent://run-event',{
+      conversationId:'fast-control-test',runId:'work-1',turnId:'turn-1',type,
+      ...(type==='error' ? {message:'Fixture task interrupted'} : {delta:'Unverified attempt'}),
+    });
+    w.__EMIT_TAURI_EVENT__(event.eventName,event.payload);
+  },type);
+  await inject('textDelta');
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await expect(page.getByTestId('fast-pointer-reply')).toHaveCount(0);
+  await inject('error');
+  await expect(panel.getByRole('alert')).toContainText('Task interrupted');
+  await expect(panel.getByRole('alert')).not.toContainText('Fixture task interrupted');
+  await expect(meter).toBeVisible();
+  await panel.screenshot({path:info.outputPath('failed-while-listening.png')});
+  await page.evaluate(()=>{(window as any).__deliver({kind:'interrupt'});});
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await panel.locator('.cu-avatar').hover();
+  await panel.getByRole('button',{name:'Stop recording'}).click();
 });
 
 test('Fast changing the control model retires the old workspace, microphone and late offers',async({page})=>{
@@ -724,6 +923,7 @@ test('Fast changing the control model retires the old workspace, microphone and 
   await mic.click();
   await expect.poll(async()=>(await log()).opened).toEqual(['fast-control-1','fast-control-2']);
   await page.evaluate(()=>(window as any).__staleVoice({kind:'command',ticket:'retired',text:'never run'}));
+  await panel.locator('.cu-avatar').hover();
   await panel.getByRole('button',{name:'Stop recording'}).click();
   await expect.poll(async()=>(await log()).stops).toEqual(['voice-1','voice-2']);
   const state=await log();
@@ -770,6 +970,7 @@ test('Fast follows a changed automatic account without reusing a pending handoff
   await mic.click();
   await expect.poll(async()=>(await log()).opened).toEqual(['one','two']);
   await page.evaluate(()=>(window as any).__firstInput({kind:'command',ticket:'expired',text:'must not run'}));
+  await panel.locator('.cu-avatar').hover();
   await panel.getByRole('button',{name:'Stop recording'}).click();
   expect(new Set((await log()).workspaces).size).toBe(2);
   expect((await log()).actions).toBe(0);
@@ -958,6 +1159,7 @@ test('Fast bar keeps playing video speech out of automatic commands and resumes 
   });
   await page.getByTestId('open-computer-use-panel').click();
   const panel = page.getByTestId('computer-use-panel');
+  await panel.locator('.cu-avatar').hover();
   await panel.getByRole('button',{name:'Hands-free dictation'}).click();
   const speak = async (playback:boolean) => {
     await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
@@ -1001,6 +1203,7 @@ test('hands-free dictation waits for its own receipt and stops listening when th
   await page.getByTestId('open-computer-use-panel').click();
   const panel = page.getByTestId('computer-use-panel');
   const starts = () => page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.voiceSpoolStartCalls);
+  await panel.locator('.cu-avatar').hover();
   await panel.getByRole('button',{name:'Hands-free dictation'}).click();
   await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
   await page.evaluate(() => {
@@ -1019,6 +1222,7 @@ test('hands-free dictation waits for its own receipt and stops listening when th
   await expect(panel.getByRole('textbox')).toHaveValue('I will type instead');
   expect(await starts()).toBe(2);
   await panel.getByRole('textbox').fill('');
+  await panel.locator('.cu-avatar').hover();
   await panel.getByRole('button',{name:'Hands-free dictation'}).click();
   await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
   const partial = (text:string, sequence:number) => page.evaluate(({text,sequence}) => {
@@ -1034,6 +1238,7 @@ test('hands-free dictation waits for its own receipt and stops listening when th
   await expect.poll(() => page.evaluate(() => (window as any).__VOICE_CANCEL_CALLS__)).toContain('voice-3');
   await expect(panel.getByRole('button',{name:'Hands-free dictation'})).toBeEnabled();
   await page.evaluate(() => { (window as any).__stopWord = 'Stop.'; });
+  await panel.locator('.cu-avatar').hover();
   await panel.getByRole('button',{name:'Hands-free dictation'}).click();
   await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
   await page.evaluate(() => {
@@ -1067,6 +1272,7 @@ test('Stop during final transcription cannot initiate a replay upload or send a 
   await bar.getByRole('button',{name:'Start voice input'}).click();
   await expect(bar.getByRole('button',{name:'Stop recording'})).toBeEnabled();
   await page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(5));
+  await bar.locator('.cu-avatar').hover();
   await bar.getByRole('button',{name:'Stop recording'}).click();
   await page.waitForFunction(()=>!!(window as any).__finishSpeech);
   await bar.getByRole('button',{name:'Stop current action'}).click();

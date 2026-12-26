@@ -361,6 +361,9 @@ test('Fast realtime selection excludes audio-only and tools-disabled models and 
 test('Fast model selection stays local to the bar and can be reset without touching chat', async ({page}, info) => {
   await page.addInitScript(() => {
     localStorage.setItem('test.computerUseMode','fast');
+    if (!localStorage.getItem('nexa.computerUse.preferences')) {
+      localStorage.setItem('nexa.computerUse.preferences', JSON.stringify({observeForeground:true}));
+    }
     localStorage.setItem('e2e-synced-connections', JSON.stringify([
       {id:'deep',name:'DeepSeek',provider:'deep_seek',providerEndpointId:'text:deepseek',model:'deepseek-v4-pro',apiKey:'fixture-private',baseUrl:null,isDefault:true},
     ]));
@@ -370,10 +373,10 @@ test('Fast model selection stays local to the bar and can be reset without touch
   await expect(picker).toContainText('Use the chat model');
   await selectControl(picker.getByRole('combobox').first(),'deep');
   await selectControl(picker.getByRole('combobox').last(),'deepseek-flash');
-  await page.getByText('Observe the active window first',{exact:true}).click();
+  await expect(page.getByText('Observe the active window first',{exact:true})).toHaveCount(0);
   const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('nexa.computerUse.preferences')!));
   expect((await stored()).fastModel).toEqual({connectionId:'deep',provider:'deep_seek',providerEndpointId:'text:deepseek',model:'deepseek-flash'});
-  expect((await stored()).observeForeground).toBe(false);
+  expect(await stored()).not.toHaveProperty('observeForeground');
   expect(JSON.stringify(await stored())).not.toContain('fixture-private');
   await page.reload();
   await expect(picker).toContainText('deepseek-flash');

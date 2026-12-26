@@ -1,0 +1,14 @@
+series,trial,fixed_request,confirmed_ms,guide_receipt_without_click,target_shift_css_px
+preparation,1,语音输入按钮在哪？,9158,1,-52
+preparation,2,语音输入按钮在哪里？,7129,1,0
+before-space,1,语音输入按钮在哪？,1063,1,-52
+first,1,语音输入按钮在哪？,1342,1,0
+series,1,语音输入按钮在哪？,567,1,0
+series,2,语音输入按钮在哪里？,686,1,0
+series,3,请圈出语音输入按钮。,648,1,0
+series,4,请用箭头指向语音输入按钮，不要点击。,606,1,0
+series,5,语音输入按钮在哪儿？,603,1,0
+series,6,请指出语音输入按钮。,611,1,0
+circle,1,语音输入按钮在哪？,540,1,0
+circle,2,语音输入按钮在哪里？,700,1,0
+circle,3,请圈出语音输入按钮。,502,1,0

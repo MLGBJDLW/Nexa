@@ -49,9 +49,11 @@ test('Fast tab detects private fields before and after capture and refuses their
     const input = document.createElement('input');
     input.value = 'fixture-private-value';
     root.append(input);
-    return ['current-password', 'section-b billing cc-number', 'one-time-code', 'password'].map(kind => {
+    return ['current-password', 'section-b billing cc-number', 'one-time-code', 'password','Card number','验证码'].map(kind => {
+      const labelOnly=kind==='Card number'||kind==='验证码';
+      input.setAttribute('aria-label',labelOnly?kind:'');
       input.type = kind === 'password' ? kind : 'text';
-      input.setAttribute('autocomplete', kind === 'password' ? 'off' : kind);
+      input.setAttribute('autocomplete', kind === 'password' || labelOnly ? 'off' : kind);
       input.hidden = true;
       const hidden = runtime.observe({}, true, true);
       input.hidden = false;
@@ -65,7 +67,7 @@ test('Fast tab detects private fields before and after capture and refuses their
         refused && !JSON.stringify(after).includes(input.value);
     });
   });
-  expect(result).toEqual([true, true, true, true]);
+  expect(result).toEqual([true, true, true, true, true, true]);
   await page.setContent('<iframe sandbox srcdoc="<input autocomplete=cc-number>"></iframe>');
   await page.addScriptTag({content:runtimeSource});
   const regions = await page.evaluate(() => {
