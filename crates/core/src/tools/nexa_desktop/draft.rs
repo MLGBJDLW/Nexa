@@ -16,6 +16,7 @@ pub(in crate::tools) struct DraftGuard {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Decision {
     review: bool,
+    writes: bool,
     protect: bool,
     release: bool,
 }
@@ -88,9 +89,18 @@ impl DraftGuard {
                 && (commit || args["action"] == "click" || (args["submit"] == true && !search)));
         Ok(Decision {
             review,
+            writes: input,
             protect,
-            release: search || submit || (same && commit),
+            release: search || submit || args["submit"] == true || (same && commit),
         })
+    }
+
+    fn begin_input(&mut self, receiver: Option<Receiver>, decision: Decision) {
+        // Even an intended search or combined submission can stop between
+        // inserting text and pressing Enter. Keep only receiver identity.
+        if let Some(id) = receiver.filter(|_| decision.writes) {
+            self.protected.insert(id);
+        }
     }
 
     fn delivered(&mut self, receiver: Option<Receiver>, decision: Decision) {
@@ -112,6 +122,10 @@ pub(crate) struct Proposal {
 }
 
 impl Proposal {
+    pub(crate) fn begin_input(&mut self) {
+        self.guard.begin_input(self.receiver, self.decision);
+    }
+
     pub(crate) fn requires_review(&self) -> bool {
         self.decision.review
     }
@@ -167,6 +181,37 @@ pub(crate) fn prepare(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn interrupted_writes_require_review_and_only_confirmed_delivery_can_release_it() {
+        let editor = Some((51, 12, 123));
+        for (request, write) in [
+            (
+                "write",
+                json!({"action":"type","text":"draft","intent":"draft"}),
+            ),
+            (
+                "search for something",
+                json!({"action":"click","text":"term","submit":true}),
+            ),
+        ] {
+            let mut guard = DraftGuard::default();
+            let decision = guard.check(editor, request, &write).unwrap();
+            let click = json!({"action":"click"});
+            let enter = json!({"action":"press","key_sequence":"enter"});
+            assert!(!guard.check(editor, "", &click).unwrap().review);
+            // Cancellation drops the proposal after begin_input. There is
+            // no completion callback on this path.
+            guard.begin_input(editor, decision);
+            assert!(guard.check(editor, "", &click).unwrap().review);
+            let send = guard.check(editor, "", &enter).unwrap();
+            assert!(send.review);
+            guard.begin_input(editor, send);
+            assert!(guard.check(editor, "", &enter).unwrap().review);
+            guard.delivered(editor, send);
+            assert!(!guard.check(editor, "", &click).unwrap().review);
+        }
+    }
+
     #[test]
     fn nexa_desktop_close_review_tracks_one_turn_and_requires_explicit_approval() {
         let mut gate = DraftGuard::default();

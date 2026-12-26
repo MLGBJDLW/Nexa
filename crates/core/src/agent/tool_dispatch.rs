@@ -1565,7 +1565,7 @@ impl ToolDispatchRuntime<'_> {
                         };
                         let parsed_args = &invocation.arguments;
                         #[cfg(all(windows, feature = "desktop-control"))]
-                        let draft = match crate::tools::nexa_desktop::draft::prepare(
+                        let mut draft = match crate::tools::nexa_desktop::draft::prepare(
                             self.tools, &execution_call.name, execution_conversation_id, execution_turn_id, desktop_prompt, parsed_args,
                         ) {
                             Ok(proposal) => proposal,
@@ -2028,6 +2028,13 @@ impl ToolDispatchRuntime<'_> {
                                 };
                             }
                         }
+                        // Reserve only after all approval and reconciliation
+                        // gates. Dropping a running future can lose its result
+                        // after Windows has already accepted the text.
+                        #[cfg(all(windows, feature = "desktop-control"))]
+                        if let Some(proposal) = draft.as_mut() {
+                            proposal.begin_input();
+                        }
                         let tool_start = std::time::Instant::now();
                         let execute_tool = async {
                             // An in-flight compound gesture may be waiting for
@@ -2219,8 +2226,10 @@ impl ToolDispatchRuntime<'_> {
                             execute_to_outcome.await
                         };
                         #[cfg(all(windows, feature = "desktop-control"))]
-                        if let Some(proposal) = draft {
-                            if matches!(&outcome, ToolExecutionOutcome::Result(_, ToolRunStatus::Completed)) {
+                        if let (Some(proposal), ToolExecutionOutcome::Result(result, ToolRunStatus::Completed)) = (draft, &outcome) {
+                            if !tool_result_requires_action_reconciliation(
+                                "nexa_desktop", result.is_error, result.artifacts.as_ref()
+                            ) {
                                 proposal.delivered();
                             }
                         }
