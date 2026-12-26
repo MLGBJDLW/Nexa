@@ -4,23 +4,52 @@ use super::*;
 use crate::conversation::{ConversationGoal, ConversationGoalStatus};
 use crate::evidence_verifier::VerificationStatus;
 
-pub(super) struct GoalRun {
-    pub(super) goal: ConversationGoal,
-    pub(super) blocked: bool,
+pub(in crate::agent) struct GoalRun {
+    pub(in crate::agent) goal: ConversationGoal,
+    pub(in crate::agent) blocked: bool,
     can_reconcile: bool,
     proposal: Option<String>,
     audit_retry: bool,
 }
 
-pub(super) enum Next {
+pub(in crate::agent) enum Next {
     Continue { status: String, prompt: String },
     Paused(&'static str),
     Finish(String),
     Done,
 }
 
+/// Preserve checkpoint progress and any stricter requirements already in
+/// force while restoring the durable objective to a resumed plan.
+pub(in crate::agent) fn refresh_plan(saved: &mut AgentTaskPlan, current: AgentTaskPlan) {
+    use crate::intelligence::EvidenceMode;
+    saved.objective = current.objective;
+    let next = current.evidence_policy;
+    let policy = &mut saved.evidence_policy;
+    if policy.mode == EvidenceMode::NotRequired || next.mode == EvidenceMode::Required {
+        policy.mode = next.mode;
+    }
+    policy.min_sources = policy.min_sources.max(next.min_sources);
+    policy.require_citations |= next.require_citations;
+    policy.require_verification |= next.require_verification;
+    policy.contradiction_check |= next.contradiction_check;
+    let interaction = &mut saved.interaction_requirements;
+    let new = current.interaction_requirements;
+    interaction.browser_observation |= new.browser_observation;
+    interaction.browser_interaction |= new.browser_interaction;
+    interaction.desktop_interaction |= new.desktop_interaction;
+    if !interaction.requires_desktop_observation() {
+        interaction.desktop_observation = new.desktop_observation;
+    }
+    if new.visual_observation
+        == crate::tool_visibility_policy::VisualObservationRequirement::AfterLastMutation
+    {
+        interaction.visual_observation = new.visual_observation;
+    }
+}
+
 impl GoalRun {
-    pub(super) fn load(
+    pub(in crate::agent) fn load(
         config: &AgentConfig,
         db: &Database,
         conversation: Option<&str>,
@@ -43,11 +72,21 @@ impl GoalRun {
             }))
     }
 
-    pub(super) fn invalidate_proposal(&mut self) {
+    pub(in crate::agent) fn routing_objective(&self, message: &str) -> String {
+        if self.goal.objective.trim() == message.trim() {
+            return message.to_owned();
+        }
+        format!(
+            "{}\n\nCurrent user message:\n{message}",
+            self.goal.objective
+        )
+    }
+
+    pub(in crate::agent) fn invalidate_proposal(&mut self) {
         self.proposal = None;
     }
 
-    pub(super) fn observe(
+    pub(in crate::agent) fn observe(
         &mut self,
         calls: &[crate::llm::ToolCallRequest],
         results: &[tool_dispatch::ToolDispatchSummary],
@@ -83,7 +122,7 @@ impl GoalRun {
         db.record_goal_state(&self.goal, ConversationGoalStatus::Paused, None)
     }
 
-    pub(super) fn reconcile(
+    pub(in crate::agent) fn reconcile(
         &mut self,
         db: &Database,
         can_act: bool,
@@ -102,11 +141,12 @@ impl GoalRun {
             return Ok(Next::Done);
         };
         let mut feedback = String::new();
-        if let Some(evidence) = self.proposal.take() {
+        if let Some(evidence) = self.proposal.as_ref() {
             let audit = audit_final_answer(plan, answer, evidence_signals_from_trace(trace));
             if !answer.trim().is_empty() && audit.overall_status == "passed" {
-                return Ok(Next::Finish(evidence));
+                return Ok(Next::Finish(evidence.clone()));
             }
+            self.proposal = None;
             let checks = audit
                 .checks
                 .iter()

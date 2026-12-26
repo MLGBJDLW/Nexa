@@ -134,12 +134,11 @@ impl Tool for UpdateGoalTool {
         let goal = db.get_conversation_goal(conversation_id)?.ok_or_else(|| {
             CoreError::InvalidInput("There is no goal for this conversation.".into())
         })?;
-        let owner = GOAL_OWNER.try_with(Clone::clone).ok();
+        let owner = GOAL_OWNER.try_with(Clone::clone).ok().flatten();
         if goal.status != ConversationGoalStatus::Active
-            || owner.as_ref().is_some_and(|id| {
-                id.as_ref()
-                    .is_none_or(|(id, generation)| *id != goal.id || *generation != goal.generation)
-            })
+            || owner
+                .as_ref()
+                .is_none_or(|(id, generation)| *id != goal.id || *generation != goal.generation)
             || args.status == ConversationGoalStatus::Paused
         {
             return Err(CoreError::InvalidInput(
@@ -166,7 +165,7 @@ impl Tool for UpdateGoalTool {
                 "Include evidence summarizing the verified results or explaining the specific blocker.".into(),
             ));
         }
-        if owner.is_some() && args.status == ConversationGoalStatus::Complete {
+        if args.status == ConversationGoalStatus::Complete {
             return Ok(ToolResult {
                 call_id: call_id.to_string(),
                 content: "Completion submitted for the final evidence checks. Give the user the verified result now, with required citations and any limitations.".into(),
@@ -215,28 +214,41 @@ mod tests {
                 persona_id: None,
             })
             .unwrap();
-        db.set_conversation_goal(&conversation.id, "Finish the work")
+        let goal = db
+            .set_conversation_goal(&conversation.id, "Finish the work")
             .unwrap();
 
-        let result = UpdateGoalTool
-            .execute(
-                crate::tools::ToolExecutionContext::new(
-                    "call-1",
-                    r#"{"status":"complete","evidence":"All requested checks passed."}"#,
-                    &db,
-                    &[],
-                )
-                .with_conversation_id(Some(&conversation.id)),
+        let request = || {
+            crate::tools::ToolExecutionContext::new(
+                "call-1",
+                r#"{"status":"complete","evidence":"All requested checks passed."}"#,
+                &db,
+                &[],
+            )
+            .with_conversation_id(Some(&conversation.id))
+        };
+        assert!(UpdateGoalTool.execute(request()).await.is_err());
+        assert!(GOAL_OWNER
+            .scope(
+                Some((goal.id.clone(), goal.generation + 1)),
+                UpdateGoalTool.execute(request())
+            )
+            .await
+            .is_err());
+        let result = GOAL_OWNER
+            .scope(
+                Some((goal.id.clone(), goal.generation)),
+                UpdateGoalTool.execute(request()),
             )
             .await
             .unwrap();
-        assert_eq!(result.artifacts.unwrap()["status"], "complete");
+        assert_eq!(result.artifacts.unwrap()["kind"], "goalReview");
         assert_eq!(
             db.get_conversation_goal(&conversation.id)
                 .unwrap()
                 .unwrap()
                 .status,
-            ConversationGoalStatus::Complete
+            ConversationGoalStatus::Active
         );
     }
 }

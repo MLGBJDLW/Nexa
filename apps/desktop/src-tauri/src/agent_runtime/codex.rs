@@ -942,7 +942,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                             nexa_core::agent::context::GenerationMetrics::record(&mut projection.generation, tokens, ms, true);
                         }
                         if !pending.is_empty() || !replies.is_empty() { return Err(protocol_error("Codex completed with unacknowledged work")); }
-                        let input = if let Some((guidance, milestones)) = turn.transcript.completion_repair_status().await? {
+                        let input = if let Some((guidance, milestones)) = turn.transcript.completion_repair_status(&projection.answer).await? {
                             let guidance = match completion_repairs.next(guidance, milestones) {
                                 Ok(guidance) => guidance,
                                 Err(error) => return Err(turn.transcript.completion_recovery_error().await.unwrap_or(error)),

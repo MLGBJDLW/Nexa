@@ -2675,7 +2675,21 @@ impl Database {
             ));
         }
 
-        goal::apply_prompt(&tx, message)?;
+        // A retry replaces the anchor and withdraws its suffix. Retire only
+        // the goal owned by those messages before applying the replacement.
+        // Earlier goals and legacy goals without a known anchor survive.
+        tx.execute(
+            "DELETE FROM conversation_goals WHERE conversation_id=?1 AND EXISTS (
+                SELECT 1 FROM messages WHERE conversation_id=?1
+                AND id=conversation_goals.source_message_id AND (sort_order,id)>=(?2,?3)
+            )",
+            rusqlite::params![
+                &message.conversation_id,
+                anchor_sort_order,
+                retry_from_user_message_id
+            ],
+        )?;
+        goal::apply_prompt_at(&tx, message, retry_from_user_message_id)?;
         // The turn owns the task, its ledger, and checkpoints by cascade.
         tx.execute(
             &format!("DELETE FROM conversation_turns AS t WHERE {SUFFIX}"),
@@ -7389,6 +7403,58 @@ mod tests {
         let messages = db.get_messages(&chat.id).unwrap();
         assert_eq!(messages.len(), 2);
         assert!(messages.iter().all(|msg| msg.id == "a" || msg.id == "b"));
+    }
+
+    #[test]
+    fn retry_goal_uses_the_persisted_anchor_and_retracts_it_with_the_suffix() {
+        let db = Database::open_memory().unwrap();
+        let chat = db
+            .create_conversation(&CreateConversationInput {
+                provider: "open_ai".into(),
+                model: "fixture".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let mut prompt: ConversationMessage = serde_json::from_value(serde_json::json!({
+            "id":"a","conversationId":chat.id,"role":"user","content":"first",
+            "toolCalls":[],"tokenCount":1,"createdAt":"","sortOrder":0,
+        }))
+        .unwrap();
+        db.add_message(&prompt).unwrap();
+        prompt.id = "b".into();
+        db.add_message(&prompt).unwrap();
+        prompt.id = "temporary".into();
+        prompt.artifacts = Some(serde_json::json!({"kind":"goal","objective":"Verify output"}));
+        let retry = |prompt: &ConversationMessage, anchor: &str| {
+            db.retry_agent_turn_and_run(
+                prompt,
+                anchor,
+                "Retry",
+                Some("open_ai"),
+                Some("fixture"),
+                anchor,
+            )
+            .unwrap()
+        };
+        let launch = retry(&prompt, "b");
+        assert_eq!(
+            db.get_conversation_goal(&chat.id)
+                .unwrap()
+                .unwrap()
+                .source_message_id
+                .as_deref(),
+            Some("b")
+        );
+        db.finalize_conversation_turn(&launch.turn_id, "success", None, None)
+            .unwrap();
+        db.finish_agent_task_run(&launch.run_id, "completed", None, None, None)
+            .unwrap();
+        prompt.artifacts = None;
+        retry(&prompt, "a");
+        assert!(db.get_conversation_goal(&chat.id).unwrap().is_none());
     }
 
     #[test]

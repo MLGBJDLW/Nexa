@@ -16,7 +16,7 @@ use super::*;
 use crate::llm::FinishReason;
 
 mod desktop_progress;
-mod goal;
+pub(super) mod goal;
 
 struct ProviderContextLimitRecoveryContext<'a> {
     db: &'a Database,
@@ -733,13 +733,15 @@ impl AgentExecutor {
             result = privacy_lease.scope(Box::pin(turn)) => result,
         };
         if let Some(run) = goal_run {
-            // A recoverable checkpoint keeps ownership of its existing turn.
+            // A checkpoint or pending question keeps ownership of its turn.
+            // Answering a question resumes that turn without a /goal resume.
             // Other failures and user cancellation must not restart the goal
             // on an unrelated message. Never replace the original error.
             if self.cancel_token.is_cancelled()
-                || result
-                    .as_ref()
-                    .is_err_and(|error| error.recovery_checkpoint_reason().is_none())
+                || result.as_ref().is_err_and(|error| {
+                    !matches!(error, CoreError::AwaitingUserInput { .. })
+                        && error.recovery_checkpoint_reason().is_none()
+                })
             {
                 if let Err(error) = run.pause(db) {
                     warn!("Could not pause interrupted goal: {error}");
@@ -898,10 +900,18 @@ impl AgentExecutor {
                 .tools
                 .workspace()
                 .is_some_and(|workspace| !workspace.roots.is_empty());
-        let routing_objective = resumed_execution
-            .as_ref()
-            .and_then(|saved| saved.plan.as_ref())
-            .map(|plan| plan.objective.as_str())
+        let goal_objective = goal_run.as_deref().map(|run| {
+            let text = run.routing_objective(&user_query_text_for_tools);
+            privacy_lease.policy.project_text(&text).into_owned()
+        });
+        let routing_objective = goal_objective
+            .as_deref()
+            .or_else(|| {
+                resumed_execution
+                    .as_ref()
+                    .and_then(|saved| saved.plan.as_ref())
+                    .map(|plan| plan.objective.as_str())
+            })
             .or_else(|| {
                 (self.config.request_kind == AgentRequestKind::SubagentWorker)
                     .then_some(self.config.delegated_task.as_deref())
@@ -935,17 +945,26 @@ impl AgentExecutor {
         let explicit_research =
             !fast_control && route::requests_multi_source_research(routing_objective);
         let mut loop_recorder = TurnLoopRecorder::new(route_plan.kind, self.config.max_iterations);
-        let mut task_plan = resumed_execution
+        let build_plan = || {
+            build_task_plan(TaskPlanningInput::for_requirements(
+                routing_objective,
+                &route_plan.requirements,
+                has_indexed_sources,
+                source_scope.len(),
+            ))
+        };
+        let mut task_plan = match resumed_execution
             .as_ref()
             .and_then(|saved| saved.plan.clone())
-            .unwrap_or_else(|| {
-                build_task_plan(TaskPlanningInput::for_requirements(
-                    routing_objective,
-                    &route_plan.requirements,
-                    has_indexed_sources,
-                    source_scope.len(),
-                ))
-            });
+        {
+            Some(mut saved) => {
+                if goal_run.is_some() {
+                    goal::refresh_plan(&mut saved, build_plan());
+                }
+                saved
+            }
+            None => build_plan(),
+        };
         let orchestration_policy = resolve_orchestration_profile(OrchestrationProfileInput {
             profile: self.config.orchestration_profile,
             custom: self.config.custom_orchestration.clone(),
@@ -1272,7 +1291,7 @@ impl AgentExecutor {
                 effective_context_capacity,
                 max_response_tokens,
             );
-            for name in ["update_goal", "get_goal"] {
+            for name in ["update_goal", "record_verification", "get_goal"] {
                 if tool_defs.iter().any(|tool| tool.name == name) {
                     continue;
                 }
@@ -1554,6 +1573,7 @@ impl AgentExecutor {
         check_delegated_action_recovery!();
         // --- 3c'. Try direct dispatch (skip LLM for simple commands) ---------
         if !fast_control
+            && goal_run.is_none()
             && !self.config.execution_mode.is_plan()
             && turn_budget.tool_rounds_used() == 0
             && turn_budget.can_dispatch_tool_round()

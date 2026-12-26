@@ -859,8 +859,13 @@ export function ChatPage() {
       const contextContent = inputOptions?.userArtifacts && !Array.isArray(inputOptions.userArtifacts)
         ? inputOptions.userArtifacts.llmContextContent
         : null;
+      // Goal admission reads the root artifact, including on Retry. Graph
+      // context can accompany the goal without turning it into a generic send.
       const userArtifacts =
-        graphContext && inputOptions?.userArtifacts
+        graphContext && inputOptions?.userArtifacts && !Array.isArray(inputOptions.userArtifacts)
+          && inputOptions.userArtifacts.kind === 'goal'
+          ? { ...inputOptions.userArtifacts, graphContext }
+          : graphContext && inputOptions?.userArtifacts
           ? {
               kind: 'chatSendContext',
               graphContext,

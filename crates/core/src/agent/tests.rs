@@ -6562,9 +6562,12 @@ async fn test_non_concurrency_safe_tool_creates_execution_barrier() {
 }
 
 #[tokio::test]
-async fn request_user_input_defers_every_later_tool_call() {
+async fn request_user_input_defers_every_later_tool_call_and_resumes_goal() {
     let executions = Arc::new(AtomicUsize::new(0));
     let mut registry = ToolRegistry::new();
+    registry.register(Box::new(
+        crate::tools::conversation_goal_tool::UpdateGoalTool,
+    ));
     registry.register(Box::new(
         crate::tools::request_user_input_tool::RequestUserInputTool,
     ));
@@ -6658,6 +6661,9 @@ async fn request_user_input_defers_every_later_tool_call() {
         Some("mock-model"),
     )
     .unwrap();
+    let goal = db
+        .set_conversation_goal(&conversation.id, "Change the requested scope")
+        .unwrap();
     let (tx, mut rx) = mpsc::channel(64);
 
     let result = executor
@@ -6674,7 +6680,32 @@ async fn request_user_input_defers_every_later_tool_call() {
         )
         .await;
 
-    assert!(matches!(result, Err(CoreError::AwaitingUserInput { .. })));
+    let Err(CoreError::AwaitingUserInput { interaction_id }) = result else {
+        panic!("the question must suspend the turn");
+    };
+    assert!(db.goal_can_dispatch(&goal).unwrap());
+    let request = db.get_interaction_request(&interaction_id).unwrap();
+    let response = crate::interaction::SubmitInteractionResponse {
+        interaction_id,
+        resume_token: request.resume_token,
+        answers: crate::interaction::InteractionAnswers::from([(
+            "scope".into(),
+            vec!["Repo".into()],
+        )]),
+    };
+    let (answer, run) = db.prepare_phone_answer(&response).unwrap();
+    let resumed = db
+        .resume_agent_turn_with_interaction_response(
+            &answer,
+            Some("mock"),
+            Some("mock-model"),
+            &response.interaction_id,
+            &response,
+        )
+        .unwrap();
+    assert_eq!(resumed.turn_id, turn.id);
+    assert_eq!(resumed.run_id, run.id);
+    assert!(db.goal_can_dispatch(&goal).unwrap());
     assert_eq!(executions.load(Ordering::SeqCst), 0);
     let mut deferred = false;
     while let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(10), rx.recv()).await {
@@ -6692,6 +6723,7 @@ async fn request_user_input_defers_every_later_tool_call() {
 #[tokio::test]
 async fn active_goal_continues_until_the_model_explicitly_completes_it() {
     let mut registry = ToolRegistry::new();
+    registry.register(Box::new(crate::tools::list_sources_tool::ListSourcesTool));
     // Force cached-prefix discovery, the normal large desktop registry path.
     registry.register(Box::new(NamedMockTool("tool_search")));
     registry.register(Box::new(DefinitionCountingTool {
@@ -6734,7 +6766,9 @@ async fn active_goal_continues_until_the_model_explicitly_completes_it() {
         .run(
             vec![],
             vec![ContentPart::Text {
-                text: "Begin the goal".to_string(),
+                // Ordinary chat can directly dispatch this prompt. Goals
+                // must still pass through the final evidence checks.
+                text: "list sources".to_string(),
             }],
             &db,
             Some(&conversation.id),

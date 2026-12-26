@@ -16,8 +16,12 @@ impl Transcript {
     }
     pub(super) async fn completion_repair_status(
         &self,
+        answer: &str,
     ) -> Result<Option<(String, Vec<String>)>, CoreError> {
-        self.0.completion_repair_status().await
+        if let Some(repair) = self.0.completion_repair_status().await? {
+            return Ok(Some(repair));
+        }
+        self.0.goal_repair_status(answer).await
     }
     pub(super) fn ensure_delegated_recovery_clear(&self) -> Result<(), CoreError> {
         self.0.ensure_delegated_recovery_clear()

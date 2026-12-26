@@ -169,6 +169,14 @@ pub(super) fn apply_prompt(
     conn: &rusqlite::Connection,
     message: &super::ConversationMessage,
 ) -> Result<(), CoreError> {
+    apply_prompt_at(conn, message, &message.id)
+}
+
+pub(super) fn apply_prompt_at(
+    conn: &rusqlite::Connection,
+    message: &super::ConversationMessage,
+    source_message_id: &str,
+) -> Result<(), CoreError> {
     let Some(goal) = message
         .artifacts
         .as_ref()
@@ -243,7 +251,7 @@ pub(super) fn apply_prompt(
             conn,
             &message.conversation_id,
             goal["objective"].as_str().unwrap_or_default(),
-            Some(&message.id),
+            Some(source_message_id),
             limit,
         ),
         _ => Err(CoreError::InvalidInput("Invalid goal command".into())),

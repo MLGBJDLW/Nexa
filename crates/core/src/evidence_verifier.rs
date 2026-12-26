@@ -193,25 +193,28 @@ pub fn audit_final_answer(
         )),
     ));
 
+    let runtime_gate = signals.runtime_verification;
+    // Explicit checks still count on routes where verification is optional.
+    // Older callers only supplied a recording flag, without an outcome.
+    let recorded = runtime_gate.verification_artifact_status.as_deref();
+    let verification = match recorded {
+        Some("failed") => VerificationStatus::Failed,
+        Some("passed") => VerificationStatus::Passed,
+        Some(_) => VerificationStatus::Pending,
+        None if signals.verification_tool_recorded => VerificationStatus::Passed,
+        None if plan.evidence_policy.require_verification => VerificationStatus::Pending,
+        None => VerificationStatus::Skipped,
+    };
+    let verified = verification == VerificationStatus::Passed;
     checks.push(check(
         "Verification record",
-        if plan.evidence_policy.require_verification {
-            if signals.verification_tool_recorded {
-                VerificationStatus::Passed
-            } else {
-                VerificationStatus::Pending
-            }
-        } else {
-            VerificationStatus::Skipped
-        },
-        Some(if signals.verification_tool_recorded {
-            "The agent recorded an explicit verification artifact.".to_string()
-        } else {
-            "No explicit record_verification tool call was observed.".to_string()
+        verification,
+        Some(match recorded {
+            Some(status) => format!("The latest verification reported {status}."),
+            None if verified => "The agent recorded an explicit verification artifact.".into(),
+            None => "No current record_verification result was observed.".into(),
         }),
     ));
-
-    let runtime_gate = signals.runtime_verification.clone();
     checks.push(check(
         "Runtime completion gate",
         if runtime_gate.required {
@@ -229,7 +232,7 @@ pub fn audit_final_answer(
     checks.push(check(
         "Contradiction check",
         if plan.evidence_policy.contradiction_check {
-            if signals.verification_tool_recorded || explicit_insufficiency {
+            if verified || explicit_insufficiency {
                 VerificationStatus::Passed
             } else {
                 VerificationStatus::Pending
@@ -278,7 +281,7 @@ fn runtime_gate_details(gate: &RuntimeVerificationSignals) -> String {
             format!("Observed {reason}. Latest explicit verification artifact status: {status}.")
         }
         None => {
-            format!("Observed {reason}. No explicit record_verification artifact was observed.")
+            format!("Observed {reason}. Run record_verification after the latest change.")
         }
     }
 }
@@ -408,6 +411,37 @@ mod tests {
 
         assert_ne!(audit.overall_status, "failed");
         assert!(audit.explicit_insufficiency);
+    }
+
+    #[test]
+    fn optional_verification_never_turns_explicit_failures_into_success() {
+        let mut plan = knowledge_plan();
+        plan.evidence_policy.require_verification = false;
+        for status in ["failed", "partial", "pending", "passed"] {
+            let audit = audit_final_answer(
+                &plan,
+                "The retry guard changed. [cite:chunk-1] [cite:chunk-2]",
+                EvidenceSignals {
+                    successful_evidence_tool_calls: 1,
+                    verification_tool_recorded: true,
+                    runtime_verification: RuntimeVerificationSignals {
+                        verification_artifact_status: Some(status.to_string()),
+                        ..Default::default()
+                    },
+                },
+            );
+            assert!(!audit.runtime_gate.required);
+            assert_eq!(
+                audit.overall_status == "passed",
+                status == "passed",
+                "{status}"
+            );
+            assert_eq!(
+                audit.overall_status == "failed",
+                status == "failed",
+                "{status}"
+            );
+        }
     }
 
     #[test]
