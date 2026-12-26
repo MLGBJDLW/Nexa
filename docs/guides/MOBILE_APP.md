@@ -80,6 +80,33 @@ Open Meeting notes from the conversation drawer or the Android Field notes tile.
 
 A paired workspace can show computer projects, conversation source scope, pinned chats and collections. Choose a collection to keep a verified copy on the phone. Offline search uses the local index, and opening a citation checks the saved original. Transferring a conversation copies its transcript into the destination workspace. Continue the new conversation there when ready.
 
+## Nexa Mode on a phone
+
+Choose **This phone** and open **+ → Computer Use → Nexa Mode**. Selecting
+the mode opens a dedicated panel. Use the composer shortcut or the drawer
+to return to it. The device name at the top identifies the execution target.
+The panel keeps the normal chat draft and its Stop button independent.
+
+* Type a request or tap the microphone to start. System dictation needs an
+  installed Android recognition service. With a compatible phone connection
+  you can choose OpenAI Realtime or Qwen Realtime instead. Partial speech
+  can interrupt the previous request. Only a final transcript starts work.
+* Hands-free dictation can listen for another command. Optional automatic
+  readout pauses capture during playback. Stop, closing the panel, an approval
+  prompt or putting Nexa in the background ends listening. Closing the panel
+  also requests cancellation of its own pending command.
+* Spoken and typed questions work without granting screen access. For phone
+  actions, enable accessibility in Android settings. Use **Observe only** to
+  restrict the turn to reading. Input and background work still depend on
+  the grants described below.
+* On a paired computer, enable Nexa Mode in the computer settings too.
+  The peer must offer `chat-fast-v1`. The phone never falls back to an
+  ordinary chat run or overrides the computer’s approval policy. Selecting
+  the computer does not give it permission to operate the phone.
+* **Response timing** shows per-phase sample counts, P50 and P90 from at most
+  50 commands in this app session. Clearing the measurements leaves the
+  conversation history unchanged.
+
 ## Optional phone control
 
 Enable Nexa's accessibility service explicitly in Android settings. The adapter
