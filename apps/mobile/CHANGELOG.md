@@ -2,6 +2,11 @@
 
 ## [0.6.23](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.22...nexa-mobile-v0.6.23) (2026-12-26)
 
+### Highlights
+
+- Set a goal in chat, check progress with `/goal`, pause it, resume from the current objective or clear it. Goal controls stay separate from ordinary follow-up messages.
+- When connected to a compatible desktop, your phone can pause the matching goal and running task together. Local goals can record verification after file changes.
+- Phone settings explain how Nexa Mode handles local screen observations. Desktop and phone share updated model choices and speech limits.
 
 ### Features
 
