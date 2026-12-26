@@ -356,7 +356,9 @@ test('phone settings search reveals matching sections and keeps other groups col
   await expect(modes.getByRole('radio', {name:'Standard'})).toBeChecked();
   await expect(modes).toContainText('tokens');
   await page.screenshot({path:info.outputPath('phone-computer-use.png')});
-  await modes.getByText('Fast', {exact:true}).click();
+  await expect(modes).toContainText('tasks on this phone');
+  await modes.getByText('Nexa Mode', {exact:true}).click();
+  await expect(modes.getByRole('radio', {name:'Nexa Mode',exact:true})).toBeChecked();
   await expect.poll(() => page.evaluate(() => (window as any).__MOBILE_SETTINGS__
     .filter((item: any) => item.command === 'mobile_set_computer_use_mode'))).toEqual([
       {command:'mobile_set_computer_use_mode',args:{mode:'fast'}},

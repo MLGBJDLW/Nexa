@@ -30,6 +30,7 @@
   "computerUseHint": "普通模式在聊天中按需使用电脑。Nexa Mode 使用独立控制栏和实时反馈。",
   "computerUseStandardHint": "逐步核对操作结果，保留更多之前的画面，方便前后比对。",
   "computerUseFastHint": "在独立浮窗里打字或说话，直接操作桌面、打开应用、点击和滚动。",
+  "computerUseFastPhoneHint": "在本机执行任务时使用最新画面，减少保留的历史画面。",
   "computerUseIntentHint": "开麦后直接说出请求，无需唤醒词。Nexa Mode 会结合对话和桌面内容判断你是否在向它发指令。它不能验证说话人身份，在多人环境中可能误判。",
   "computerUseUnderstanding": "已听到，正在理解…",
   "computerUseNoAction": "Live 没有返回操作",

@@ -30,6 +30,7 @@
   "computerUseHint": "Lege fest, wie Nexa mit Apps, Browsertabs oder dem Smartphone arbeitet. Änderungen gelten ab der nächsten Anfrage oder dem nächsten Anruf.",
   "computerUseStandardHint": "Das Ergebnis jeder Aktion prüfen und mehr frühere Ansichten zum Vergleichen behalten.",
   "computerUseFastHint": "Aktiviert die Steuerleiste links unten für direkte Aktionen mit der neuesten Ansicht ohne Anschlussvorschläge.",
+  "computerUseFastPhoneHint": "Für Aufgaben auf diesem Telefon die aktuelle Ansicht verwenden und weniger frühere Ansichten behalten.",
   "computerUseIntentHint": "Bei aktivem Mikrofon kannst du direkt sprechen. Nexa Mode erkennt aus Gespräch und Bildschirm, ob du es ansprichst. Es kann Stimmen verwechseln und die Identität nicht prüfen.",
   "computerUseUnderstanding": "Anfrage wird verarbeitet…",
   "computerUseNoAction": "Live hat keine Aktion zurückgegeben",

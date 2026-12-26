@@ -30,6 +30,7 @@
   "computerUseHint": "アプリ、ブラウザーのタブ、スマートフォンの操作方法を選びます。次のターンまたは通話から適用されます。",
   "computerUseStandardHint": "操作ごとに結果を確認し、比較用に以前の画面を多めに保持します。",
   "computerUseFastHint": "左下の操作バーを有効にします。最新の画面で直接操作し、完了後の提案は表示しません。",
+  "computerUseFastPhoneHint": "この端末での操作には最新の画面を使い、保持する過去の画面を減らします。",
   "computerUseIntentHint": "マイクをオンにしてそのまま話してください。Nexa Mode は会話と画面から自分への依頼かを判断します。話者の本人確認はできず、周囲の声を誤認する場合があります。",
   "computerUseUnderstanding": "依頼を確認中…",
   "computerUseNoAction": "Live から操作が返されませんでした",

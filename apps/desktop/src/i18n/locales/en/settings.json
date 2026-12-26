@@ -30,6 +30,7 @@
   "computerUseHint": "Use computer tools in chat with Standard. Nexa Mode also enables a dedicated control bar.",
   "computerUseStandardHint": "Check the result of each action and keep more previous views for comparison.",
   "computerUseFastHint": "Enable the control bar at the bottom left. It uses the latest view for direct actions and skips chat suggestions.",
+  "computerUseFastPhoneHint": "Use the latest screen for tasks on this phone and keep fewer earlier views.",
   "computerUseIntentHint": "Speak naturally while the mic is on. Nexa Mode uses the conversation and screen to decide when you are talking to it. It cannot verify who is speaking and may misinterpret nearby voices.",
   "computerUseUnderstanding": "Understanding your request…",
   "computerUseNoAction": "No action returned by Live",

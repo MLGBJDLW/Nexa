@@ -30,6 +30,7 @@
   "computerUseHint": "Escolha como o Nexa usa apps, abas do navegador ou o celular. As mudanças valem a partir da próxima solicitação ou chamada.",
   "computerUseStandardHint": "Verifica cada ação e mantém mais telas anteriores para comparação.",
   "computerUseFastHint": "Ative a barra no canto inferior esquerdo para agir na tela atual sem sugestões de acompanhamento.",
+  "computerUseFastPhoneHint": "Use a tela mais recente para tarefas neste celular e mantenha menos telas anteriores.",
   "computerUseIntentHint": "Com o microfone ativo, fale naturalmente. O Nexa Mode usa a conversa e a tela para saber se você está falando com ele. Não verifica identidades e pode confundir vozes próximas.",
   "computerUseUnderstanding": "Interpretando o pedido…",
   "computerUseNoAction": "O Live não retornou nenhuma ação",

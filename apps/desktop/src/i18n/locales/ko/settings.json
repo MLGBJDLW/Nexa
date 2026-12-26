@@ -30,6 +30,7 @@
   "computerUseHint": "Nexa가 앱, 브라우저 탭 또는 휴대전화를 제어하는 방식을 선택하세요. 다음 대화 차례나 통화부터 적용됩니다.",
   "computerUseStandardHint": "동작마다 결과를 확인하고 이전 화면을 더 많이 보관해 비교합니다.",
   "computerUseFastHint": "왼쪽 아래 조작 막대를 켭니다. 최신 화면에서 직접 작업하며 후속 제안을 표시하지 않습니다.",
+  "computerUseFastPhoneHint": "이 휴대전화의 작업에는 최신 화면을 사용하고 이전 화면은 더 적게 보관합니다.",
   "computerUseIntentHint": "마이크를 켠 뒤 바로 말하세요. Fast는 대화와 화면을 보고 자신에게 한 요청인지 판단합니다. 화자의 신원을 확인할 수 없으며 주변의 말을 오인할 수 있습니다.",
   "computerUseUnderstanding": "요청 파악 중…",
   "computerUseNoAction": "Live에서 작업을 반환하지 않았습니다",

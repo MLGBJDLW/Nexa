@@ -30,6 +30,7 @@
   "computerUseHint": "選擇 Nexa 如何操作應用程式、瀏覽器分頁或手機。變更從下一輪對話或下次通話生效。",
   "computerUseStandardHint": "逐步核對操作結果，保留更多先前的畫面，方便比對。",
   "computerUseFastHint": "啟用左下角電腦操作浮窗。根據最新畫面直接操作，完成後不顯示後續建議。",
+  "computerUseFastPhoneHint": "在本機執行任務時使用最新畫面，減少保留的歷史畫面。",
   "computerUseIntentHint": "開啟麥克風後可直接提出請求，不需要喚醒詞。Nexa Mode 會依對話和桌面內容判斷指令是否對它說。它無法驗證說話者身分，多人交談時可能誤判。",
   "computerUseUnderstanding": "已聽到，正在理解…",
   "computerUseNoAction": "Live 沒有傳回操作",
