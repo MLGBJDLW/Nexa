@@ -154,6 +154,12 @@ class PhoneAssistantOverlay(private val service: AccessibilityService) {
             actions.visibility = View.GONE
             screen.open(false)
         }
+        actions.addView(button(R.drawable.ic_nexa_notification, "Nexa Mode").apply {
+            setOnClickListener {
+                actions.visibility = View.GONE
+                service.startActivity(shortcut(service, "fast").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            }
+        })
         actions.addView(button(R.drawable.ic_overlay_capture, service.getString(R.string.overlay_screenshot)).apply { setOnClickListener { screenshot() } })
         actions.addView(button(R.drawable.ic_overlay_translate, service.getString(R.string.overlay_translate)).apply {
             setOnClickListener { actions.visibility = View.GONE; screen.open(true) }
@@ -164,7 +170,7 @@ class PhoneAssistantOverlay(private val service: AccessibilityService) {
             actions.visibility = if (actions.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             if (actions.visibility == View.VISIBLE) {
                 stop.visibility = if (TaskService.localTaskActive || TaskService.remoteHost != null) View.VISIBLE else View.GONE
-                params.y = params.y.coerceAtMost(maxOf(dp(24), service.resources.displayMetrics.heightPixels - dp(240)))
+                params.y = params.y.coerceAtMost(maxOf(dp(24), service.resources.displayMetrics.heightPixels - dp(288)))
                 manager.updateViewLayout(layout, params)
             }
             true

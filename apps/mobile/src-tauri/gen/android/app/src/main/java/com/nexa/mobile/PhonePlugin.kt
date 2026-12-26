@@ -48,6 +48,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     private var preparedListenId: String? = null
     private var captureOwnerId: String? = null
     private var permissionListen: Invoke? = null
+    private var microphonePrompt: Invoke? = null
     private var meetingStart: Invoke? = null
     private var meetingGranted = false
     private val meetingBusy get() = meetingStart != null || MeetingCaptureService.busy
@@ -62,8 +63,37 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     }
     override fun onPause(activity: androidx.appcompat.app.AppCompatActivity) { foreground = false; speech.stop(); if (foregroundOnly) { TaskService.stopRequested.set(true); taskStopped() } }
     override fun onStop(activity: androidx.appcompat.app.AppCompatActivity) {
+        microphonePrompt?.reject("speech_interrupted")
+        microphonePrompt = null
         MeetingCaptureService.visibility(false)
         cancelMeetingStart()
+    }
+
+    // A permission result grants no recording lease. The currently visible
+    // panel must still own the original gesture and start a separate capture.
+    @Command fun microphoneAccess(invoke: Invoke) = activity.runOnUiThread {
+        when {
+            !foreground -> invoke.reject("speech_interrupted")
+            meetingBusy || speech.inputBusy || pendingListen != null || permissionListen != null || microphonePrompt != null ->
+                invoke.reject("speech_busy")
+            hasAudioPermission() -> invoke.resolve(JSObject().apply { put("granted", true) })
+            else -> {
+                microphonePrompt = invoke
+                try {
+                    requestPermissionForAlias("microphone", invoke, "microphoneAccessResult")
+                } catch (_: Exception) {
+                    microphonePrompt = null
+                    invoke.reject("speech_permission")
+                }
+            }
+        }
+    }
+    private fun hasAudioPermission() =
+        ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    @PermissionCallback private fun microphoneAccessResult(invoke: Invoke) {
+        if (microphonePrompt !== invoke) return
+        microphonePrompt = null
+        invoke.resolve(JSObject().apply { put("granted", hasAudioPermission()) })
     }
     override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) { cancelMeetingStart(); cancelPendingSpeech("speech_interrupted"); speech.destroy(); imports.shutdown(); if (instance === this) instance = null }
     private fun cancelPendingSpeech(reason: String) {
@@ -241,15 +271,39 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
             else -> error("Unsupported permission.")
         }; JSObject()
     }
-    @Command fun taskService(invoke: Invoke) {
+    @Command fun holdPhoneGuide(invoke: Invoke) = activity.runOnUiThread {
+        guarded(invoke) {
+            val lease = invoke.getArgs().getString("lease", "").orEmpty()
+            val held = lease.length == 36 && !foregroundOnly && !TaskService.stopRequested.get() &&
+                TaskService.localTaskActive && TaskService.remoteHost == null && TaskService.canShowStatus(activity) &&
+                PhoneAccessibilityService.instance?.holdingGuide() == true
+            if (held) TaskService.guideLease = lease
+            JSObject().apply { put("held",held) }
+        }
+    }
+    @Command fun taskService(invoke: Invoke) = activity.runOnUiThread {
+        val release = invoke.getArgs().getString("releaseGuide", null)
+        if (release != null && !ownsPhoneGuideRelease(release, TaskService.guideLease, TaskService.remoteHost)) {
+            invoke.resolve(JSObject())
+            return@runOnUiThread
+        }
         if (!invoke.getArgs().getBoolean("active")) {
-            if (foregroundOnly) { foregroundOnly = false; invoke.resolve(JSObject()); return }
-            TaskService.stopAndWait(activity, invoke); return
+            if (foregroundOnly) { foregroundOnly = false; invoke.resolve(JSObject()); return@runOnUiThread }
+            TaskService.stopAndWait(activity, invoke); return@runOnUiThread
         }
         guarded(invoke) {
         val intent = Intent(activity,TaskService::class.java)
         if(invoke.getArgs().getBoolean("active")) {
             check(TaskService.remoteHost == null) { "Turn off computer phone control before starting a local phone task." }
+            if (TaskService.guideLease != null) {
+                PhoneAccessibilityService.instance?.dismissCompletedGuide()
+                TaskService.guideLease = null
+                if (!TaskService.canShowStatus(activity)) {
+                    TaskService.localTaskActive = false
+                    activity.stopService(Intent(activity, TaskService::class.java))
+                    error("Task notifications changed. Reopen Nexa Mode before continuing.")
+                }
+            }
             if (!TaskService.canShowStatus(activity)) {
                 check(foreground) { "Open Nexa to run a task without notifications." }
                 TaskService.stopRequested.set(false)
@@ -267,7 +321,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         try {
             if (invoke.getArgs().getString("action") == "status") invoke.resolve(PhoneAccess.status(activity))
             else {
-                check(!foregroundOnly && TaskService.localTaskActive && TaskService.canShowStatus(activity)) { "Enable task notifications before using phone control." }
+                check(!foregroundOnly && TaskService.localTaskActive && TaskService.guideLease == null && TaskService.canShowStatus(activity)) { "Enable task notifications before using phone control." }
                 val service = PhoneAccessibilityService.instance
                 if (service == null) invoke.resolve(PhoneAccess.recovery(activity)) else service.execute(invoke)
             }

@@ -1,0 +1,268 @@
+.mobile-fast {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  padding: 0 0 12px;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+.mobile-fast .mf-target,
+.mobile-fast .mf-activity,
+.mobile-fast .mf-controls,
+.mobile-fast .mf-answer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.mobile-fast .mf-target span {
+  font-weight: 600;
+  min-width: 0;
+}
+.mobile-fast .mf-target small {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+}
+.mobile-fast button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 14px;
+  padding: 8px 12px;
+  color: var(--color-text-primary);
+  background: var(--color-surface-2);
+}
+.mobile-fast button:disabled {
+  opacity: 0.42;
+}
+.mobile-fast .mf-activity {
+  min-height: 38px;
+  font-size: 14px;
+  color: var(--color-accent);
+}
+.mobile-fast .mf-hint {
+  display: inline-flex;
+  align-self: flex-start;
+  line-height: 1.4;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 16px;
+  color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+}
+.mobile-fast .mf-partial,
+.mobile-fast .mf-request {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+.mobile-fast .mf-reply-pending,
+.mobile-fast .mf-answer {
+  min-height: 44px;
+  min-height: max(44px, 2lh);
+}
+.mobile-fast .mf-reply-pending {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.mobile-fast .mf-reply-pending i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-text-secondary);
+  opacity: .48;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mobile-fast .mf-reply-pending i {
+    animation: mf-wait 1s ease-in-out infinite;
+  }
+  .mobile-fast .mf-reply-pending i:nth-child(2) { animation-delay: .12s; }
+  .mobile-fast .mf-reply-pending i:nth-child(3) { animation-delay: .24s; }
+}
+@keyframes mf-wait {
+  0%, 75%, 100% { transform: translateY(0); opacity: .48; }
+  35% { transform: translateY(-2px); opacity: 1; }
+}
+.mobile-fast .mf-answer {
+  align-items: flex-start;
+  white-space: pre-wrap;
+  max-height: 28dvh;
+  overflow: auto;
+}
+.mobile-fast .mf-answer p {
+  flex: 1;
+  min-width: 0;
+}
+.mobile-fast .mf-error {
+  color: var(--color-danger);
+  white-space: pre-wrap;
+}
+.mobile-fast .mf-approval {
+  border: 1px solid var(--color-border);
+  padding: 12px;
+  border-radius: 16px;
+}
+.mobile-fast .mf-approval h3 {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.mobile-fast .mf-approval .mf-package {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  user-select: text;
+}
+.mobile-fast .mf-approval pre {
+  max-height: 18dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+}
+.mobile-fast .mf-approval button {
+  margin: 8px 8px 0 0;
+}
+.mobile-fast form {
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  border-radius: 20px;
+  padding: 12px;
+}
+.mobile-fast textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  min-height: 58px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  font: inherit;
+  font-size: 16px;
+}
+.mobile-fast .mf-controls {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mobile-fast .mf-controls .mf-send,
+.mobile-fast .mf-controls .mf-mic[aria-pressed='true'] {
+  background: var(--color-accent);
+  color: white;
+}
+.mobile-fast .mf-send {
+  margin-inline-start: auto;
+}
+.mobile-fast .mf-controls .mf-stop {
+  color: var(--color-danger);
+  background: var(--color-surface-1);
+}
+.mobile-fast .mf-controls .mf-mic {
+  background: var(--color-surface-1);
+}
+.mobile-app .mobile-fast label {
+  min-height: 44px;
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  color: var(--color-text-primary);
+}
+.mobile-app .mobile-fast .mf-selector {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.mobile-app .mobile-fast .mf-selector select {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  color: var(--color-text-primary);
+}
+.mobile-app .mobile-fast input[type='checkbox'] {
+  appearance: none;
+  flex: none;
+  width: 36px;
+  height: 22px;
+  min-height: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--color-border);
+}
+.mobile-app .mobile-fast input[type='checkbox']::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: white;
+  border-radius: 50%;
+}
+.mobile-app .mobile-fast input[type='checkbox']:checked {
+  background: var(--color-accent);
+}
+.mobile-app .mobile-fast input[type='checkbox']:checked::before {
+  transform: translateX(14px);
+}
+.mobile-app .mobile-fast textarea {
+  padding: 5px;
+  border: 0;
+  background: transparent;
+  border-radius: 4px;
+}
+.mobile-app .mobile-fast .mf-target small {
+  text-align: right;
+}
+.mobile-app .mobile-fast .mf-activity {
+  font-weight: 500;
+  min-height: 32px;
+}
+.mobile-app .mobile-fast .mf-target > button {
+  background: transparent;
+}
+.mobile-app .mobile-fast .mf-request {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mobile-fast details {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+.mobile-fast details summary {
+  padding: 12px 0;
+  cursor: pointer;
+}
+.mobile-fast details table {
+  font-size: 12px;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-fast details td {
+  padding: 4px 2px;
+  text-align: center;
+}
+.mobile-fast details td:first-child {
+  text-align: start;
+}
+@media (forced-colors: active) {
+  .mobile-app .mobile-fast input[type='checkbox'] {
+    appearance: auto;
+  }
+  .mobile-app .mobile-fast input[type='checkbox']::before {
+    content: none;
+  }
+}

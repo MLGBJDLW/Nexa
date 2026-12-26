@@ -1,0 +1,1029 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUp, AudioLines, Mic, Settings2, Square, Volume2, VolumeX } from 'lucide-react';
+import { useTranslation } from '../../i18n';
+import { MobileDialog, type MobileChatPresentation } from './MobileChatShell';
+import type { RemoteChatClient } from './remoteClient';
+import type { AgentRunEvent } from '../../types/conversation';
+import { NativeError, nativeErrorDetail } from './nativeError';
+import { useMobileControlVoice } from './useMobileControlVoice';
+import { measureCommand, type CommandTiming, type SpeechTiming } from '../computerUse/fastTiming';
+import { FastDiagnostics } from '../computerUse/FastDiagnostics';
+import { canPreviewLocalAnswer, MobileControlReply } from '../computerUse/fastReply';
+import { previewLabel, type VoicePreview } from '../computerUse/voicePreview';
+import './mobileFastPanel.css';
+
+type Target = NonNullable<MobileChatPresentation['fastControl']>;
+interface Props {
+  client: RemoteChatClient;
+  target: Target;
+  connectionId?: string | null;
+  modelSelection?: unknown;
+  model?: string | null;
+  approvalMode?: string;
+  micBusy: boolean;
+  settings?: () => void;
+  configure: () => void;
+}
+interface Approval {
+  runId: string;
+  request: {
+    id: string;
+    toolName: string;
+    reason: string;
+    targetValue: string;
+    argumentsPreview: string;
+    choices?: string[];
+  };
+}
+
+function ApprovalScope({ request, local }: { request: Approval['request']; local: boolean }) {
+  const { t } = useTranslation();
+  const details = (
+    <>
+      <p>{request.reason}</p>
+      {request.targetValue && request.targetValue !== '*' && <p>{request.targetValue}</p>}
+      <pre>{request.argumentsPreview}</pre>
+    </>
+  );
+  if (local && request.toolName === 'phone_control' && !request.choices?.length) {
+    try {
+      const args = JSON.parse(request.argumentsPreview);
+      // Summarize only a single explicit launch. Other actions, extra
+      // operands, truncated requests and unrecognized warnings stay visible.
+      if (
+        args?.action === 'open_app' &&
+        args.deviceId === 'local' &&
+        typeof args.packageName === 'string' &&
+        /^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/.test(args.packageName) &&
+        Object.keys(args).length === 3 &&
+        request.targetValue === '*' &&
+        request.reason === 'Phone action: open_app on local in ' + args.packageName
+      ) {
+        return (
+          <>
+            <h3>{t('settings.fastOpenAppCheck')}</h3>
+            <p className="mf-package" dir="ltr">
+              {args.packageName}
+            </p>
+            <details>
+              <summary>{t('settings.fastOperationDetails')}</summary>
+              {details}
+            </details>
+          </>
+        );
+      }
+    } catch {
+      /* Keep the original permission request intact. */
+    }
+  }
+  return (
+    <>
+      <h3>{request.toolName}</h3>
+      {details}
+    </>
+  );
+}
+interface Page {
+  run: { id: string; status: string; finalMessageId?: string; errorMessage?: string } | null;
+  events: AgentRunEvent[];
+  hasMore: boolean;
+  nextSequence?: number;
+  durableHighWater?: number;
+}
+interface Command {
+  timing: CommandTiming;
+  text: string;
+  key: string;
+  spoken: boolean;
+  readOnly: boolean;
+  reasoning: boolean;
+  adaptive: boolean;
+}
+interface Attempt {
+  command: Command;
+  chat?: string;
+  run?: string;
+  revoked: boolean;
+  stopping: boolean;
+  cursor: number;
+  reading: boolean;
+  again: boolean;
+  initialReadRetried?: boolean;
+  preview: MobileControlReply;
+  missingSince?: number;
+}
+type Stage = 'ready' | 'accepted' | 'acting' | 'checking' | 'review' | 'stopping' | 'done' | 'failed';
+const stopped =
+  /^(?:nexa[，,、 ]*)?(?:先停一下|停止|停一下|停下|取消|stop|cancel|暂停操作|ストップ|멈춰|стоп|arrête|para|stopp)[。！.! ]*$/iu;
+const endStates = ['failed', 'cancelled', 'completed', 'paused', 'awaiting_user_input', 'stopped'];
+
+// One conversation per open surface. Voice and keyboard share the same
+// single-flight queue. A late receipt may release only its own attempt.
+export function MobileFastPanel({
+  client,
+  target,
+  connectionId,
+  modelSelection,
+  model,
+  approvalMode,
+  micBusy,
+  settings,
+  configure,
+}: Props) {
+  const { t, locale } = useTranslation();
+  const supported = client.paired.manifest.capabilities?.includes('chat-fast-v1');
+  const canLaunch = !!connectionId && !!supported && !micBusy;
+  const [stage, setStage] = useState<Stage>('ready');
+  const [input, setInput] = useState('');
+  const [heard, setHeard] = useState('');
+  const [request, setRequest] = useState('');
+  const [answer, setAnswer] = useState('');
+  const [preview, setPreview] = useState('');
+  const [recognizing, setRecognizing] = useState(false);
+  const [discarded, setDiscarded] = useState(false);
+  const replyTimer = useRef<CommandTiming | undefined>(undefined);
+  const [error, setError] = useState('');
+  const [listening, setListening] = useState(false);
+  const [requestingMic, setRequestingMic] = useState(false);
+  const access = useRef<AbortController | null>(null);
+  const [speaking, setSpeaking] = useState(false);
+  const [autoRead, setAutoRead] = useState(false);
+  const autoReadEnabled = useRef(false);
+  autoReadEnabled.current = autoRead;
+  const [meter, setMeter] = useState(0);
+  const [continuous, setContinuous] = useState(true);
+  const [reasoning, setReasoning] = useState(false);
+  const [adaptive, setAdaptive] = useState(false);
+  const [readOnly, setReadOnly] = useState(false);
+  const [approval, setApproval] = useState<Approval>();
+  const [responding, setResponding] = useState(false);
+  const alive = useRef(true);
+  const mic = useRef<{ id: string; ending: boolean; interrupted: boolean } | null>(null);
+  const playback = useRef(0);
+  const current = useRef<Attempt | null>(null);
+  const queued = useRef<Command | null>(null);
+  const chat = useRef('');
+  const timer = useRef<number | undefined>(undefined);
+  const speech = client.nativeSpeech;
+  const [hint, setHint] = useState<{source:string; value:VoicePreview}>();
+  useEffect(()=>{
+    const local=speech?.previewControl;
+    if(!local || !listening || !heard || heard.length>200 || document.hidden) {
+      setHint(undefined);
+      return;
+    }
+    let retired=false;
+    // Only the Android-side parser can see an uncommitted syllable. A
+    // correction, final transcript or background transition retires it.
+    const timer=window.setTimeout(()=>{
+      void local(heard).then(value=>{
+        if(!retired && !document.hidden)setHint({source:heard,value});
+      }).catch(()=>{if(!retired)setHint(undefined);});
+    },55);
+    return ()=>{retired=true;window.clearTimeout(timer);};
+  },[heard,listening,speech]);
+  const hintText=listening && heard && hint?.source===heard ? previewLabel(t,hint.value) : undefined;
+  const realtime = useMobileControlVoice({
+    begin: () => {
+      queued.current?.timing.end('interrupted');
+      queued.current = null;
+      setHeard('');
+      setError('');
+      setRecognizing(false);
+      setDiscarded(false);
+      if (current.current) void interrupt(current.current);
+    },
+    recognizing: () => setRecognizing(true),
+    discarded: () => {
+      setHeard('');
+      setRecognizing(false);
+      setDiscarded(true);
+      if (!continuous) endMic();
+    },
+    partial: setHeard,
+    final: (text, restricted, timing) => {
+      setRecognizing(false);
+      setHeard('');
+      if (!continuous) endMic();
+      send(text, true, restricted, timing);
+    },
+    error: (cause) => {
+      endMic();
+      setError(nativeErrorDetail(cause));
+    },
+    stop,
+    level: setMeter,
+  });
+  const active = !!current.current;
+  const valid = (a: Attempt) => alive.current && current.current === a;
+  const dispatch = useRef<() => void>(() => {});
+  const status = {
+    ready: t('settings.computerUseFast'),
+    accepted: t('settings.fastAccepted'),
+    acting: target.local ? t('settings.fastAccepted') : t('chat.computerUseOperating'),
+    checking: t('settings.fastChecking'),
+    review: t('settings.toolApproval'),
+    stopping: t('remote.stop'),
+    done: t('settings.computerUseReplyReady'),
+    failed: t('settings.fastFailed'),
+  }[stage];
+  function endMic() {
+    access.current?.abort();
+    access.current = null;
+    setRequestingMic(false);
+    realtime.stop();
+    const old = mic.current;
+    mic.current = null;
+    if (old) void speech?.cancel(old.id).catch(() => {});
+    setListening(false);
+    setHeard('');
+    setMeter(0);
+    setRecognizing(false);
+  }
+  function quiet() {
+    if (playback.current) void speech?.stop().catch(() => {});
+    playback.current = 0;
+    setSpeaking(false);
+  }
+  function retire(a: Attempt) {
+    if (!valid(a)) return;
+    current.current = null;
+    window.clearTimeout(timer.current);
+    setApproval(undefined);
+    setResponding(false);
+    setStage('ready');
+    dispatch.current();
+  }
+  async function interrupt(a: Attempt) {
+    a.revoked = true;
+    a.command.timing.end('interrupted');
+    if (valid(a)) {
+      setStage('stopping');
+      setApproval(undefined);
+      setPreview('');
+    }
+    if (!a.chat || !a.run || a.stopping) return;
+    a.stopping = true;
+    try {
+      await client.rpc('chat.stop', { conversationId: a.chat, runId: a.run });
+    } catch (cause) {
+      if (valid(a)) {
+        a.stopping = false;
+        queued.current = null;
+        setError(nativeErrorDetail(cause));
+      }
+    }
+    if (valid(a)) void refresh(a);
+  }
+  function stop() {
+    queued.current?.timing.end('interrupted');
+    queued.current = null;
+    endMic();
+    quiet();
+    setPreview('');
+    setDiscarded(false);
+    if (current.current) void interrupt(current.current);
+    else setStage('ready');
+  }
+  function project(a: Attempt, event: AgentRunEvent) {
+    if (!valid(a) || a.revoked || event.runId !== a.run) return;
+    const sentence = a.preview.push(event);
+    if (sentence !== undefined) setPreview(sentence);
+    if (event.kind === 'toolStarted' || event.kind === 'toolPreparing') a.command.timing.mark('firstTool');
+    if (event.kind === 'toolCompleted') {
+      const payload = event.payload as {
+        run?: {
+          isError?: boolean;
+          artifacts?: { data?: { evidence?: { delivery?: string; effectObserved?: boolean } } };
+        };
+      };
+      const evidence = payload?.run?.artifacts?.data?.evidence;
+      if (!payload?.run?.isError && evidence?.delivery === 'delivered') a.command.timing.mark('delivery');
+      if (evidence?.effectObserved) a.command.timing.mark('verification');
+    }
+  }
+  async function refresh(a: Attempt) {
+    if (!valid(a) || !a.chat || !a.run) return;
+    if (a.reading) {
+      a.again = true;
+      return;
+    }
+    window.clearTimeout(timer.current);
+    a.reading = true;
+    try {
+      const page = await client.rpc<Page>('chat.resume', {
+        conversationId: a.chat,
+        runId: a.run,
+        afterSequence: a.cursor,
+      });
+      if (!valid(a)) return;
+      if (!page.run || page.run.id !== a.run) {
+        a.missingSince ??= performance.now();
+        if (performance.now() - a.missingSince > 5000) {
+          setError(t('settings.fastConnectionLost'));
+          endMic();
+          queued.current?.timing.end('interrupted');
+          queued.current = null;
+        }
+        return;
+      }
+      if (a.missingSince !== undefined) {
+        a.missingSince = undefined;
+        setError('');
+      }
+      const run = page.run;
+      const events = (page.events ?? []).filter((e) => e.runId === a.run && e.eventSeq > a.cursor);
+      a.cursor = Math.max(a.cursor, page.nextSequence ?? 0, ...events.map((e) => e.eventSeq));
+      if (page.hasMore && events.length) a.again = true;
+      for (const event of events) project(a, event);
+      if (endStates.includes(run.status)) {
+        a.command.timing.end(
+          run.status === 'completed' ? 'completed' : run.status === 'cancelled' ? 'interrupted' : 'failed',
+        );
+        if (a.revoked) {
+          retire(a);
+          return;
+        }
+        if (run.status === 'completed') {
+          // A complete answer in the matching terminal event can be shown
+          // without another RPC. Never substitute a previous round's answer.
+          const event = events.find((e) => e.kind === 'done')?.payload as
+            | { message?: { id?: string; content?: string }; messageTruncated?: boolean }
+            | undefined;
+          let reply =
+            event?.messageTruncated !== true &&
+            event?.message?.id === run.finalMessageId &&
+            typeof event?.message?.content === 'string'
+              ? event.message.content
+              : '';
+          if (!reply) {
+            const history = await client.rpc<{
+              messages: Array<{ id: string; role: string; content: string }>;
+            }>('chat.read', { conversationId: a.chat });
+            if (!valid(a)) return;
+            if (a.revoked) {
+              retire(a);
+              return;
+            }
+            reply =
+              history.messages.find((item) => item.id === run.finalMessageId && item.role === 'assistant')
+                ?.content || '';
+          }
+          setAnswer(reply);
+          if (reply && a.command.spoken && autoReadEnabled.current && !document.hidden) {
+            const restart = continuous && (!!mic.current || realtime.active());
+            void speak(reply, restart);
+          }
+          setStage('done');
+        } else if (run.status === 'cancelled') setStage('ready');
+        else {
+          setStage('failed');
+          setError(t('settings.fastFailed'));
+        }
+        setPreview('');
+        current.current = null;
+        setApproval(undefined);
+        setResponding(false);
+        return;
+      }
+      if (a.revoked) return;
+      if (run.status === 'waiting_approval' || events.some((e) => e.kind === 'approvalRequested')) {
+        const items = await (client.approvalsFor?.<Approval[]>(a.chat) ??
+          client.rpc<Approval[]>('approvals.list'));
+        if (!valid(a) || a.revoked) return;
+        const pending = items.find((x) => x.runId === a.run);
+        setApproval(pending);
+        if (pending) {
+          endMic();
+          setStage('review');
+          return;
+        }
+      } else setApproval(undefined);
+      if (events.some((e) => e.kind === 'toolCompleted')) setStage('checking');
+      else if (events.some((e) => e.kind === 'toolStarted')) setStage('acting');
+    } catch (cause) {
+      if (valid(a)) {
+        a.missingSince ??= performance.now();
+        if (performance.now() - a.missingSince > 5000) {
+          endMic();
+          queued.current?.timing.end('interrupted');
+          queued.current = null;
+          setError(t('settings.fastConnectionLost'));
+        } else setError(nativeErrorDetail(cause));
+      }
+    } finally {
+      a.reading = false;
+      if (valid(a)) {
+        // Events remain primary. One early fallback covers a local answer
+        // committed in the gap between fastStart and subscription delivery.
+        const initial=!a.initialReadRetried && !a.cursor && !a.missingSince && target.local;
+        const retry=a.again ? 16 : initial ? 170 : 900;
+        if(initial)a.initialReadRetried=true;
+        timer.current = window.setTimeout(() => void refresh(a), retry);
+        a.again = false;
+      }
+    }
+  }
+
+  async function launch(a: Attempt) {
+    const { command } = a;
+    // Only run on this phone, for a complete request in minimum mode.
+    // Writing history, read-aloud and approvals still use the normal run.
+    if (target.local && !command.reasoning && !command.adaptive && canPreviewLocalAnswer(command.text)) {
+      void speech?.exactControlAnswer?.(command.text).then((text) => {
+        if (text && valid(a) && !a.revoked && !document.hidden && a.preview.acceptsLocalAnswer) {
+          setPreview(text);
+        }
+      }).catch(() => {});
+    }
+    try {
+      if (!chat.current) {
+        const created = await client.rpc<{ id: string }>('chat.create', { connectionId, modelSelection });
+        if (!valid(a)) return;
+        if (!created.id) throw new Error(t('settings.fastFailed'));
+        chat.current = created.id;
+      }
+      if (a.revoked) {
+        retire(a);
+        return;
+      }
+      a.chat = chat.current;
+      a.command.timing.mark('queue');
+      const result = await client.rpc<{ runId: string }>('chat.fastStart', {
+        conversationId: a.chat,
+        connectionId,
+        modelSelection,
+        message: a.command.text,
+        idempotencyKey: a.command.key,
+        readOnly: a.command.readOnly,
+        reasoning: a.command.reasoning,
+        adaptive: a.command.adaptive,
+        spoken: a.command.spoken,
+        ...(target.local && { toolApprovalMode: approvalMode ?? 'ask' }),
+      });
+      if (!result.runId) throw new Error(t('settings.fastFailed'));
+      a.run = result.runId;
+      a.command.timing.mark('launch');
+      if (!valid(a) || a.revoked) {
+        await interrupt(a);
+        return;
+      }
+      void refresh(a);
+    } catch (cause) {
+      if (valid(a)) {
+        current.current = null;
+        queued.current = null;
+        endMic();
+        setPreview('');
+        a.command.timing.end('failed');
+        setStage('failed');
+        setError(
+          nativeErrorDetail(cause).includes('Enable Nexa Mode on the paired')
+            ? t('settings.fastHostDisabled')
+            : nativeErrorDetail(cause),
+        );
+      }
+    }
+  }
+  dispatch.current = () => {
+    if (current.current || !queued.current || !alive.current || !canLaunch) return;
+    const command = queued.current;
+    queued.current = null;
+    const a: Attempt = {
+      command,
+      preview: new MobileControlReply(),
+      revoked: false,
+      stopping: false,
+      cursor: 0,
+      reading: false,
+      again: false,
+    };
+    replyTimer.current = command.timing;
+    setPreview('');
+    setDiscarded(false);
+    current.current = a;
+    setStage('accepted');
+    setError('');
+    setAnswer('');
+    setRequest(command.text);
+    void launch(a);
+  };
+  function send(raw: string, spoken = false, restricted = false, timing?: SpeechTiming) {
+    const text = raw.trim();
+    if (!alive.current || !canLaunch || !text || approval) return;
+    if (stopped.test(text)) {
+      stop();
+      return;
+    }
+    if (!spoken) {
+      setInput('');
+      endMic();
+    }
+    quiet();
+    queued.current?.timing.end('interrupted');
+    queued.current = {
+      key: crypto.randomUUID(),
+      text,
+      spoken,
+      readOnly: readOnly || restricted,
+      reasoning,
+      adaptive,
+      timing: measureCommand(target.local ? 'phone' : 'paired', timing),
+    };
+    if (current.current) void interrupt(current.current);
+    else dispatch.current();
+  }
+  const latest = useRef({ send, canLaunch, continuous });
+  latest.current = { send, canLaunch, continuous };
+  async function listen() {
+    if (!speech || mic.current || !alive.current || !latest.current.canLaunch || document.hidden) return;
+    quiet();
+    setListening(true);
+    setError('');
+    setHeard('');
+    setDiscarded(false);
+    const ticket = { id: crypto.randomUUID(), ending: false, interrupted: false };
+    mic.current = ticket;
+    try {
+      await speech.prepare?.(ticket.id);
+      if (mic.current !== ticket) {
+        await speech.cancel(ticket.id);
+        return;
+      }
+      const text = await speech.listen(locale, ticket.id, (event) => {
+        if (mic.current !== ticket) return;
+        if (event.level !== undefined) setMeter(Math.min(1, Math.max(0, event.level)));
+        if (event.text?.trim()) {
+          setHeard(event.text);
+          if (current.current && !ticket.interrupted) {
+            ticket.interrupted = true;
+            queued.current = null;
+            void interrupt(current.current);
+          }
+        }
+      });
+      if (!alive.current || mic.current !== ticket) return;
+      mic.current = null;
+      setHeard('');
+      setMeter(0);
+      setRecognizing(false);
+      if (!text.trim()) {
+        setError(t('settings.computerUseNoTranscript'));
+        setListening(false);
+        return;
+      }
+      if (stopped.test(text.trim())) {
+        stop();
+        return;
+      }
+      latest.current.send(text, true);
+      if (latest.current.continuous && !ticket.ending && !document.hidden) void listen();
+      else setListening(false);
+    } catch (cause) {
+      if (mic.current === ticket) {
+        endMic();
+        setError(nativeErrorDetail(cause));
+      }
+    }
+  }
+  async function toggleMic() {
+    if (realtime.active()) {
+      endMic();
+      return;
+    }
+    if (!mic.current && speech?.requestMicrophone) {
+      if (access.current || document.hidden || !latest.current.canLaunch) return;
+      quiet();
+      setError('');
+      const prompt = new AbortController();
+      access.current = prompt;
+      setRequestingMic(true);
+      try {
+        if (!(await speech.requestMicrophone())) throw new Error('speech_permission');
+        if (prompt.signal.aborted) return;
+        const grantedAt = Date.now();
+        // Some Android versions resolve the native permission callback
+        // before the activity or WebView becomes visible again.
+        if (document.hidden)
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              clearTimeout(timeout);
+              document.removeEventListener('visibilitychange', shown);
+              prompt.signal.removeEventListener('abort', done);
+              resolve();
+            };
+            const shown = () => {
+              if (!document.hidden) done();
+            };
+            const timeout = window.setTimeout(done, 2400);
+            prompt.signal.addEventListener('abort', done, { once: true });
+            document.addEventListener('visibilitychange', shown);
+          });
+        if (prompt.signal.aborted || !alive.current || !latest.current.canLaunch) return;
+        if (document.hidden || Date.now() - grantedAt > 2400) throw new Error('speech_interrupted');
+      } catch (cause) {
+        if (!prompt.signal.aborted && alive.current) setError(nativeErrorDetail(cause));
+        return;
+      } finally {
+        if (access.current === prompt) {
+          access.current = null;
+          setRequestingMic(false);
+        }
+      }
+    }
+    if (realtime.available && !mic.current) {
+      quiet();
+      setListening(true);
+      setHeard('');
+      setError('');
+      await realtime.start();
+      return;
+    }
+    if (!mic.current) {
+      void listen();
+      return;
+    }
+    const ticket = mic.current;
+    if (ticket.ending || !speech?.finish) {
+      endMic();
+      return;
+    }
+    ticket.ending = true;
+    setRecognizing(true);
+    try {
+      await speech.finish(ticket.id);
+    } catch (cause) {
+      if (mic.current === ticket) {
+        endMic();
+        setError(nativeErrorDetail(cause));
+      }
+    }
+  }
+  async function speak(text = answer, restart = false) {
+    if (!speech) return;
+    if (speaking) {
+      quiet();
+      return;
+    }
+    endMic();
+    setSpeaking(true);
+    const id = performance.now();
+    playback.current = id;
+    try {
+      await speech.speak(text, locale);
+    } catch (cause) {
+      if (alive.current && playback.current === id) setError(nativeErrorDetail(cause));
+    } finally {
+      if (alive.current && playback.current === id) {
+        setSpeaking(false);
+        playback.current = 0;
+        if (
+          restart &&
+          autoReadEnabled.current &&
+          latest.current.canLaunch &&
+          latest.current.continuous &&
+          !document.hidden &&
+          !current.current
+        ) {
+          if (realtime.available) {
+            setListening(true);
+            void realtime.start();
+          } else void listen();
+        }
+      }
+    }
+  }
+  async function respond(item: Approval, decision: string) {
+    const a = current.current;
+    if (!a || a.run !== item.runId || a.revoked || responding) return;
+    setResponding(true);
+    try {
+      await client.rpc('approvals.respond', { requestId: item.request.id, decision });
+    } catch (cause) {
+      if (valid(a)) setError(nativeErrorDetail(cause));
+    } finally {
+      if (valid(a)) {
+        setResponding(false);
+        setApproval(undefined);
+        setStage('acting');
+        void refresh(a);
+      }
+    }
+  }
+  useEffect(() => {
+    const timing = replyTimer.current;
+    if (!timing || (!answer && !preview) || document.hidden) return;
+    let id = requestAnimationFrame(() => {
+      id = requestAnimationFrame(() => timing.mark('replyPaint'));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [answer, preview]);
+  useEffect(() => {
+    alive.current = true;
+    const off = client.subscribe((event) => {
+      const a = current.current;
+      if (event.event === 'privacy:revoked' || event.event === 'connections:changed') {
+        stop();
+        chat.current = '';
+        setAnswer('');
+        setRequest('');
+        return;
+      }
+      if (!a) return;
+      if (event.event === 'connection:resync') {
+        void refresh(a);
+        return;
+      }
+      if (
+        event.event === 'agent://run-event' &&
+        event.payload?.conversationId === a.chat &&
+        event.payload?.runEvent?.runId === a.run
+      ) {
+        const update = event.payload.runEvent as AgentRunEvent;
+        project(a, update);
+        // Text arrives incrementally. Avoid a separate history request for every token.
+        if (!['outputDelta', 'outputSnapshot', 'thinking', 'usageUpdated'].includes(update.kind))
+          void refresh(a);
+      }
+    });
+    const visibility = () => {
+      if (document.hidden) {
+        // The OS permission sheet obscures the WebView before it answers.
+        // No microphone is open during that request. Always stop real capture.
+        if (!access.current || mic.current || realtime.active()) endMic();
+        quiet();
+        queued.current?.timing.end('interrupted');
+        queued.current = null;
+      } else if (current.current) void refresh(current.current);
+    };
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      alive.current = false;
+      off();
+      document.removeEventListener('visibilitychange', visibility);
+      window.clearTimeout(timer.current);
+      stop();
+    };
+  }, [client]);
+  useEffect(() => {
+    if (micBusy || !supported) stop();
+  }, [micBusy, supported]);
+  const close = () => {
+    stop();
+    target.close();
+  };
+  return (
+    <MobileDialog title={t('settings.computerUseFast')} onClose={close}>
+      <section className="mobile-fast" data-testid="mobile-fast-panel">
+        <div className="mf-target">
+          <span>{target.label}</span>
+          <small>{model}</small>
+          <button
+            type="button"
+            aria-label={t('settings.computerUse')}
+            onClick={() => {
+              close();
+              settings?.();
+            }}
+          >
+            <Settings2 size={18} />
+          </button>
+        </div>
+        {!supported ? (
+          <p role="alert">{t('settings.computerUsePhoneUpdate')}</p>
+        ) : !connectionId ? (
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              configure();
+            }}
+          >
+            {t('live.selectConnection')}
+          </button>
+        ) : target.local && !target.accessible ? (
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              settings?.();
+            }}
+          >
+            {t('settings.fastPhoneAccess')}
+          </button>
+        ) : (
+          <p className="mobile-section-hint">{t('settings.computerUseSafety')}</p>
+        )}
+        <div className="mf-activity" role="status" aria-live="polite">
+          <AudioLines size={22} style={{ transform: 'scaleY(' + (0.65 + meter) + ')' }} />
+          <strong>
+            {requestingMic
+              ? t('remote.mobilePermissions')
+              : recognizing
+                ? t('settings.fastRecognizing')
+                : discarded
+                  ? t('settings.fastDiscarded')
+                  : listening
+                    ? t('live.listening') + (active ? ' · ' + status : '')
+                    : status}
+          </strong>
+        </div>
+        {request && <p className="mf-request">{request}</p>}
+        {heard && <p className="mf-partial">{heard}</p>}
+        {hintText && !error && !approval && <span role="status" className="mf-hint">{hintText}</span>}
+        {/* Hold one response row before observation. On a short screen the
+            sheet can hit its height limit and move a marked control when
+            the acknowledgement and its speaker button are inserted. */}
+        {target.local && active && !answer && !preview && !approval && !error && (
+          <div className="mf-reply-pending" aria-hidden="true"><i /><i /><i /></div>
+        )}
+        {preview && !answer && !approval && !error && (
+          <div className="mf-answer">
+            <p>{preview}</p>
+          </div>
+        )}
+        {answer && (
+          <div className="mf-answer">
+            <p>{answer}</p>
+            {speech && (
+              <button
+                type="button"
+                onClick={() => void speak()}
+                aria-label={t(speaking ? 'remote.stop' : 'settings.fastReadAnswer')}
+              >
+                {speaking ? <VolumeX size={19} /> : <Volume2 size={19} />}
+              </button>
+            )}
+          </div>
+        )}
+        {error && (
+          <div role="alert" className="mf-error">
+            {[
+              t('settings.fastHostDisabled'),
+              t('settings.fastFailed'),
+              t('settings.computerUseNoTranscript'),
+            ].includes(error) ? (
+              error
+            ) : (
+              <NativeError detail={error} />
+            )}
+            {error.includes('speech_permission') && speech?.openMicrophoneSettings && (
+              <button
+                type="button"
+                onClick={() =>
+                  void speech.openMicrophoneSettings?.().catch((cause) => setError(nativeErrorDetail(cause)))
+                }
+              >
+                {t('remote.mobileAppInfo')}
+              </button>
+            )}
+          </div>
+        )}
+        {approval && (
+          <section className="mf-approval">
+            <ApprovalScope request={approval.request} local={target.local} />
+            {approval.request.choices?.length ? (
+              approval.request.choices.map((label, i) => (
+                <button
+                  type="button"
+                  disabled={responding}
+                  key={i}
+                  onClick={() => void respond(approval, 'select_option:' + i)}
+                >
+                  {label}
+                </button>
+              ))
+            ) : (
+              <button type="button" disabled={responding} onClick={() => void respond(approval, 'allow_once')}>
+                {t('remote.allowOnce')}
+              </button>
+            )}
+            <button type="button" disabled={responding} onClick={() => void respond(approval, 'deny')}>
+              {t('remote.deny')}
+            </button>
+          </section>
+        )}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            send(input);
+          }}
+        >
+          <textarea
+            rows={2}
+            maxLength={4000}
+            autoCapitalize="sentences"
+            aria-label={t('settings.computerUsePrompt')}
+            placeholder={t('settings.computerUsePrompt')}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.shiftKey) {
+                e.preventDefault();
+                send(input);
+              }
+            }}
+          />
+          <div className="mf-controls">
+            {speech && (
+              <button
+                type="button"
+                aria-pressed={listening}
+                aria-busy={requestingMic}
+                className="mf-mic"
+                aria-label={t(listening ? 'voice.stopRecording' : 'remote.voiceInput')}
+                disabled={!canLaunch || !!approval || requestingMic}
+                onClick={() => void toggleMic()}
+              >
+                <Mic size={20} />
+                {t(listening ? 'voice.stopRecording' : 'remote.voiceInput')}
+              </button>
+            )}
+            {(active || listening || requestingMic) && (
+              <button
+                className="mf-stop"
+                type="button"
+                onClick={stop}
+                aria-label={t('settings.computerUseStopPanel')}
+              >
+                <Square size={17} fill="currentColor" />
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={!input.trim() || !canLaunch || !!approval}
+              className="mf-send"
+              aria-label={t('remote.send')}
+            >
+              <ArrowUp size={21} />
+            </button>
+          </div>
+        </form>
+        {!!realtime.routes.length && (
+          <label className="mf-selector">
+            {t('settings.computerUseRealtime')}
+            <select
+              aria-label={t('settings.computerUseRealtime')}
+              disabled={listening || requestingMic}
+              value={realtime.selected}
+              onChange={(e) => realtime.setSelected(e.target.value)}
+            >
+              <option value="">{t('settings.computerUseDictation')}</option>
+              {realtime.routes.map((v) => (
+                <option key={v.connectionId + v.model} value={v.key}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {speech && (
+          <label>
+            <input type="checkbox" checked={continuous} onChange={(e) => setContinuous(e.target.checked)} />
+            {t('settings.computerUseContinuous')}
+          </label>
+        )}
+        {speech && (
+          <label>
+            <input
+              type="checkbox"
+              checked={autoRead}
+              onChange={(e) => {
+                setAutoRead(e.target.checked);
+                if (!e.target.checked) quiet();
+              }}
+            />
+            {t('settings.fastAutoRead')}
+          </label>
+        )}
+        <label>
+          <input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} />
+          {t('settings.fastReadOnly')}
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={!reasoning && !adaptive}
+            onChange={(e) => {
+              setAdaptive(false);
+              setReasoning(!e.target.checked);
+            }}
+          />
+          {t('settings.computerUseMinReasoning')}
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={adaptive}
+            onChange={(e) => {
+              setAdaptive(e.target.checked);
+              setReasoning(false);
+            }}
+          />
+          {t('settings.fastAdaptive')}
+        </label>
+        <FastDiagnostics />
+      </section>
+    </MobileDialog>
+  );
+}

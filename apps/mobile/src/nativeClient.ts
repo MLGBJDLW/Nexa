@@ -5,6 +5,10 @@ import type { ChatConnection } from '../../desktop/src/features/remote/remoteCha
 import type { NativeSpeech, NativeSpeechProgress, RemoteChatClient, PairedRemote, RemoteConnection, RemoteEnvelope } from '../../desktop/src/features/remote/remoteClient';
 
 export const phoneSpeech: NativeSpeech = {
+  exactControlAnswer: text => invoke('mobile_live', { action:'exactControlAnswer',input:{text} }),
+  previewControl: text => invoke('mobile_live', { action:'previewControl',input:{text} }),
+  requestMicrophone: async () => (await invoke<{granted:boolean}>('mobile_permission', { permission:'microphone' })).granted,
+  openMicrophoneSettings: () => invoke('mobile_permission',{permission:'app_info'}),
   prepare: requestId => invoke('mobile_speech', { action: 'prepare', requestId }),
   finish: requestId => invoke('mobile_speech', { action: 'finish', requestId }),
   listen: async (language, requestId, onProgress) => {

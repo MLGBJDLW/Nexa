@@ -17,7 +17,7 @@ private fun token(context: Context): String = synchronized(WorkspaceWidget::clas
     }
 }
 
-private fun shortcut(context: Context, action: String) = Intent(context, MainActivity::class.java)
+internal fun shortcut(context: Context, action: String) = Intent(context, MainActivity::class.java)
     .setAction(PREFIX + action).putExtra("launchToken", token(context))
     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
@@ -25,7 +25,7 @@ internal fun consumeShortcut(context: Context, intent: Intent?): String? {
     val action = intent?.action?.takeIf { it.startsWith(PREFIX) } ?: return null
     intent.action = null
     if (intent.getStringExtra("launchToken") != token(context)) return null
-    return action.removePrefix(PREFIX).takeIf { it in setOf("notes", "voice", "pair", "schedule") }
+    return action.removePrefix(PREFIX).takeIf { it in setOf("notes", "voice", "pair", "schedule", "fast") }
 }
 
 class FieldNotesTile : TileService() {

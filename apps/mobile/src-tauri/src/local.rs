@@ -44,6 +44,14 @@ pub struct LocalSettings {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnOptions {
+    #[serde(default)]
+    pub fast_mode: bool,
+    #[serde(default)]
+    pub spoken: bool,
+    #[serde(default)]
+    pub control_reasoning: bool,
+    #[serde(default)]
+    pub adaptive: bool,
     pub goal: Option<nexa_core::conversation::goal::GoalStart>,
     /// Optional narrowing for image-only overlays; never expands scheduled grants.
     #[serde(default)]
@@ -338,6 +346,27 @@ impl LocalRuntime {
         } else {
             None
         };
+        if options.fast_mode && options.spoken && continuation.is_none() {
+            match nexa_core::live_analysis::voice_input::route_final(
+                &text,
+                conversation_id
+                    .as_deref()
+                    .is_some_and(|id| self.db.recent_fast_selection(id).unwrap_or(false)),
+            ) {
+                Some(true) => options.execution_mode = AgentExecutionMode::Plan,
+                Some(false) => (),
+                None => return Err("No actionable voice instruction.".into()),
+            }
+        }
+        if options.fast_mode
+            && (scheduled.is_some()
+                || !options.attachments.is_empty()
+                || options.goal.is_some()
+                || text.trim().is_empty()
+                || text.chars().count() > 4000)
+        {
+            return Err("Invalid Nexa Mode request.".into());
+        }
         let execution_tools = if let Some(allowed) = &options.allowed_tools {
             Some(match &scheduled_tools {
                 Some(granted) => granted
@@ -460,7 +489,17 @@ impl LocalRuntime {
             return Err("This conversation already has an active task.".into());
         }
         let app_config = self.db.load_app_config().map_err(err)?;
-        if (scheduled_tools.is_some() || continuation.is_some())
+        if options.fast_mode {
+            if !app_config.computer_use_mode.is_fast() {
+                return Err("Nexa Mode is disabled.".into());
+            }
+            if options.tool_approval_mode == ToolApprovalMode::AllowAll
+                && app_config.tool_approval_mode == ToolApprovalMode::Ask
+            {
+                options.tool_approval_mode = ToolApprovalMode::Ask;
+            }
+        }
+        if (options.fast_mode || scheduled_tools.is_some() || continuation.is_some())
             && app_config.tool_approval_mode == ToolApprovalMode::DenyAll
         {
             options.tool_approval_mode = ToolApprovalMode::DenyAll;
@@ -468,9 +507,16 @@ impl LocalRuntime {
         // Retry is admitted after preflight. Only the prefix before its
         // prompt can enter the model request, even for an interrupted reply.
         let retry_prompt = response_message.as_ref().filter(|_| retrying);
-        let mut projection =
+        let mut projection = if options.fast_mode {
+            nexa_core::context_maintenance::load_context_handoff_projection(
+                &self.db,
+                &conversation.id,
+                8192,
+            )
+        } else {
             nexa_core::context_maintenance::load_context_projection(&self.db, &conversation.id)
-                .map_err(err)?;
+        }
+        .map_err(err)?;
         if projection.projected
             && retry_prompt.is_some_and(|prompt| {
                 !projection
@@ -480,6 +526,12 @@ impl LocalRuntime {
             })
         {
             projection.messages = self.db.get_messages(&conversation.id).map_err(err)?;
+        }
+        if options.fast_mode {
+            projection.messages = nexa_core::agent::recent_control_dialogue(
+                projection.messages,
+                retry_prompt.map_or(i64::MAX, |m| m.sort_order),
+            );
         }
         let history = projection
             .messages
@@ -521,6 +573,11 @@ impl LocalRuntime {
                 .get_or_insert_with(|| json!({}))
                 .as_object_mut()
                 .ok_or("The original phone task settings are unavailable.")?;
+            if options.fast_mode {
+                artifacts.insert("kind".into(), json!("fastComputerUse"));
+                artifacts.insert("computerUseFast".into(), json!(true));
+                artifacts.insert("skipPersonalMemory".into(), json!(true));
+            }
             artifacts.insert("phoneScheduledTools".into(), json!(scheduled_tools));
             artifacts.insert(
                 "phoneTurnOptions".into(),
@@ -530,6 +587,7 @@ impl LocalRuntime {
                     "executionMode": options.execution_mode,
                     "toolApprovalMode": options.tool_approval_mode,
                     "allowedTools": options.allowed_tools,
+                    "fastMode":options.fast_mode,"controlReasoning":options.control_reasoning,"adaptive":options.adaptive,
                 }),
             );
         }
@@ -677,10 +735,10 @@ impl LocalRuntime {
         tools.register(Box::new(EditFileTool));
         if let Some(app) = host.app() {
             tools.register(Box::new(
-                nexa_core::tools::phone_control_tool::PhoneControlTool(Arc::new(PhoneHost::new(
-                    app.clone(),
-                    self.control_lane.clone(),
-                ))),
+                nexa_core::tools::phone_control_tool::PhoneControlTool(Arc::new(
+                    PhoneHost::new(app.clone(), self.control_lane.clone())
+                        .for_control(options.fast_mode, &text),
+                )),
             ));
         }
         use nexa_core::tools::context_history_tool::ContextHistoryTool;
@@ -695,7 +753,9 @@ impl LocalRuntime {
                 nexa_core::tools::automation_tool::AutomationTool::phone(),
             ));
         }
-        if app_config.experimental_code_mode {
+        if options.fast_mode {
+            tools = tools.filtered(&["phone_control".into()]);
+        } else if app_config.experimental_code_mode {
             ContextHistoryTool::enable_code_mode(&mut tools);
         }
         let capabilities = assembler.assemble_available_tool_registry(tools);
@@ -772,7 +832,20 @@ impl LocalRuntime {
         {
             config.native_search_plan = Default::default();
         }
-        config.volatile_system_sections.push(format!("You run on the user's Android phone. Files are confined to {}. Only advertise the registered tools. Use computer_use with target.kind=phone and target.device_id=local for Android accessibility. The user must explicitly enable accessibility. Use the current observation and package for targeted input, then verify the result. Ask in chat when more user input is needed.", self.workspace.roots[0]));
+        if options.fast_mode {
+            config.request_kind = nexa_core::agent::AgentRequestKind::FastComputerUse {
+                minimum_reasoning: nexa_core::agent::fast_minimum_reasoning(
+                    &text,
+                    options.control_reasoning,
+                    options.adaptive,
+                ),
+            };
+            config.system_prompt = nexa_core::agent::FAST_PHONE_PROMPT.into();
+            config.volatile_system_sections.clear();
+            config.native_search_plan = Default::default();
+        } else {
+            config.volatile_system_sections.push(format!("You run on the user's Android phone. Files are confined to {}. Only advertise the registered tools. Use computer_use with target.kind=phone and target.device_id=local for Android accessibility. The user must explicitly enable accessibility. Use the current observation and package for targeted input, then verify the result. Ask in chat when more user input is needed.", self.workspace.roots[0]));
+        }
         config
             .volatile_system_sections
             .push(options.tool_approval_mode.prompt_guidance().into());
@@ -815,6 +888,9 @@ impl LocalRuntime {
                     ));
                 }
             }
+        }
+        if options.fast_mode {
+            loaded_skills.clear();
         }
         let mut session = ExecutorAgentSession::new(
             AgentSessionConfig {
@@ -871,10 +947,11 @@ impl LocalRuntime {
                 }
             })
         }));
-        if scheduled_tools.is_some() {
+        if options.fast_mode || scheduled_tools.is_some() {
             session = session.with_source_scope_override(vec![]);
         }
         let launch_result = serde_json::to_value(&launch).map_err(err)?;
+        let guidance = options.fast_mode && nexa_core::nexa_mode::guidance_only(&text);
         let mut turn_input = AgentTurnInput::text(text);
         turn_input.mode = options.execution_mode;
         turn_input.attachments = message
@@ -922,12 +999,47 @@ impl LocalRuntime {
                 }
             }
             drop(session);
+            let completed = runtime.db.get_agent_task_run(&launch.run_id);
             let mut active = runtime.active.lock().await;
-            active.remove(&conversation.id);
-            host.end(channel, !active.values().any(|turn| turn.foreground))
-                .await;
+            let finished = active.remove(&conversation.id);
+            let last = !active.values().any(|turn| turn.foreground);
+            // The result is already committed. Keep only the non-interactive
+            // guide and the OS Stop channel alive briefly. A fresh launch
+            // invalidates this lease before receiving any input authority.
+            let mut keep_display = false;
+            if last
+                && guidance
+                && channel.is_some()
+                && finished
+                    .as_ref()
+                    .is_some_and(|a| a.run_id == launch.run_id && !a.cancel.is_cancelled())
+                && completed.as_ref().is_ok_and(|r| r.status == "completed")
+            {
+                if let Some(app) = host.app().cloned() {
+                    let lease = uuid::Uuid::new_v4().to_string();
+                    keep_display = platform::call(&app, "holdPhoneGuide", json!({"lease":lease}))
+                        .await
+                        .is_ok_and(|value| value["held"] == true);
+                    if keep_display {
+                        let state = runtime.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+                            // Serialize teardown against start, including the
+                            // Android service's asynchronous onDestroy.
+                            let _admission = state.active.lock().await;
+                            let _ = platform::call(
+                                &app,
+                                "taskService",
+                                json!({"active":false,"releaseGuide":lease}),
+                            )
+                            .await;
+                        });
+                    }
+                }
+            }
+            host.end(channel, last && !keep_display).await;
             drop(active);
-            let result = if let Ok(run) = runtime.db.get_agent_task_run(&launch.run_id) {
+            let result = if let Ok(run) = completed {
                 if let Some(id) = &workflow_run {
                     if let Err(error) = runtime.db.transition_workflow_automation_run(
                         id,
@@ -952,6 +1064,9 @@ impl LocalRuntime {
             // Title work must not hold task admission or delay the final answer.
             // The guarded DB update preserves manual titles and prevents a late
             // completion from renaming an already titled conversation.
+            if options.fast_mode {
+                return;
+            }
             if conversation.initial_auto_title_pending && conversation.title.trim().is_empty() {
                 if let Ok(messages) = runtime.db.get_messages(&conversation.id) {
                     if let Some(context) =
