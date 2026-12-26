@@ -4275,7 +4275,23 @@ impl LlmProvider for GoalLifecycleProvider {
                 usage: None,
                 thinking_delta: None,
             }],
-            1 => vec![StreamChunk {
+            1 => {
+                assert!(names.iter().any(|tool| tool.name == "record_verification"));
+                vec![StreamChunk {
+                    delta: String::new(),
+                    tool_call_delta: Some(ToolCallDelta {
+                        id: "verify-goal".to_owned(),
+                        name: Some("record_verification".to_owned()),
+                        arguments_delta: r#"{"checks":[{"name":"Check the source inventory","status":"passed"}]}"#.to_string().into(),
+                        index: Some(0),
+                        thought_signature: None,
+                    }),
+                    finish_reason: Some(FinishReason::Stop),
+                    usage: None,
+                    thinking_delta: None,
+                }]
+            }
+            2 => vec![StreamChunk {
                 delta: String::new(),
                 tool_call_delta: Some(ToolCallDelta {
                     id: "complete-goal".to_string(),
@@ -6724,6 +6740,9 @@ async fn request_user_input_defers_every_later_tool_call_and_resumes_goal() {
 async fn active_goal_continues_until_the_model_explicitly_completes_it() {
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(crate::tools::list_sources_tool::ListSourcesTool));
+    registry.register(Box::new(
+        crate::tools::record_verification_tool::RecordVerificationTool,
+    ));
     // Force cached-prefix discovery, the normal large desktop registry path.
     registry.register(Box::new(NamedMockTool("tool_search")));
     registry.register(Box::new(DefinitionCountingTool {
@@ -6779,7 +6798,8 @@ async fn active_goal_continues_until_the_model_explicitly_completes_it() {
         .await
         .expect("goal run should finish");
 
-    assert_eq!(stream_calls.load(Ordering::SeqCst), 3);
+    // Partial answer, verification record, completion proposal, final answer.
+    assert_eq!(stream_calls.load(Ordering::SeqCst), 4);
     assert!(result.text_content().contains("complete and verified"));
     let goal = db.get_conversation_goal(&conversation.id).unwrap().unwrap();
     assert_eq!(
