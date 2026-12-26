@@ -253,6 +253,13 @@ where
     for (k, v) in &parent {
         let key_str = k.to_string_lossy();
         let key_upper = key_str.to_uppercase();
+        // Git rejects incomplete indexed configuration. The secret filter
+        // removes GIT_CONFIG_KEY_n, so drop its count and paired values too.
+        // Per-process overrides may contain authentication headers. Preserve
+        // the user's system, global and repository configuration files.
+        if key_upper == "GIT_CONFIG_COUNT" || key_upper.starts_with("GIT_CONFIG_VALUE_") {
+            continue;
+        }
         let is_preserve = ENV_PRESERVE.iter().any(|p| key_upper == p.to_uppercase());
         let is_stripped = ENV_STRIP_PATTERNS
             .iter()

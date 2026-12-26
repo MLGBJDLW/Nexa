@@ -54,7 +54,7 @@ impl TerminalText {
 /// An incomplete code point is carried into the next read, never interpreted
 /// as evidence of a different code page.
 #[derive(Default)]
-pub(crate) struct ProcessDecoder {
+pub struct ProcessDecoder {
     pending: Vec<u8>,
     started: bool,
     decoder: Option<Decoder>,
@@ -63,7 +63,7 @@ pub(crate) struct ProcessDecoder {
 
 impl ProcessDecoder {
     /// An empty slice signals EOF and flushes any pending scalar.
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
+    pub fn push(&mut self, bytes: &[u8]) -> String {
         let last = bytes.is_empty();
         self.pending.extend_from_slice(bytes);
         let mut input = self.pending.as_slice();

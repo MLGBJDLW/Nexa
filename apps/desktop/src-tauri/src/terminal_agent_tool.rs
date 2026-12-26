@@ -338,7 +338,10 @@ impl TerminalAgentTool {
                 snapshot.session.shell
             )))?;
 
-        reserve_terminal_activity(&self.active_activities, &snapshot.session.id, call_id)?;
+        // A provider may reuse call IDs across turns. Bind the durable
+        // activity to this execution's unique command marker instead.
+        let activity_id = format!("terminal_{command_id}");
+        reserve_terminal_activity(&self.active_activities, &snapshot.session.id, &activity_id)?;
         let watch =
             match self
                 .state
@@ -346,25 +349,33 @@ impl TerminalAgentTool {
             {
                 Ok(watch) => watch,
                 Err(error) => {
-                    clear_terminal_activity(&self.active_activities, &snapshot.session.id, call_id);
+                    clear_terminal_activity(
+                        &self.active_activities,
+                        &snapshot.session.id,
+                        &activity_id,
+                    );
                     return Err(CoreError::InvalidInput(error));
                 }
             };
         let record = match runtime.start(
             ActivitySpec::new(ActivitySurface::Terminal, "terminal_session")
-                .with_activity_id(call_id)
+                .with_activity_id(&activity_id)
                 .with_session_id(&snapshot.session.id)
                 .with_conversation_id(conversation_id)
                 .with_cwd(&snapshot.session.cwd),
         ) {
             Ok(record) => record,
             Err(error) => {
-                clear_terminal_activity(&self.active_activities, &snapshot.session.id, call_id);
+                clear_terminal_activity(
+                    &self.active_activities,
+                    &snapshot.session.id,
+                    &activity_id,
+                );
                 return Err(error);
             }
         };
         if let Err(error) = runtime.append(
-            call_id,
+            &activity_id,
             ActivityEventKind::CommandStarted,
             serde_json::json!({
                 "commandId": command_id,
@@ -372,11 +383,11 @@ impl TerminalAgentTool {
             }),
         ) {
             let _ = runtime.transition(
-                call_id,
+                &activity_id,
                 ActivityState::Failed,
                 serde_json::json!({ "reason": "command_setup_failed" }),
             );
-            clear_terminal_activity(&self.active_activities, &snapshot.session.id, call_id);
+            clear_terminal_activity(&self.active_activities, &snapshot.session.id, &activity_id);
             return Err(error);
         }
 
@@ -386,7 +397,7 @@ impl TerminalAgentTool {
             self.clone(),
             runtime.clone(),
             snapshot.session.id.clone(),
-            call_id.to_string(),
+            activity_id.clone(),
             command_id.clone(),
             self.state
                 .write_session_async(&snapshot.session.id, conversation_id, &payload),
@@ -398,7 +409,7 @@ impl TerminalAgentTool {
 
         let observation = runtime
             .observe(
-                call_id,
+                &activity_id,
                 record.last_event_seq.saturating_add(1),
                 Duration::from_millis(
                     args.wait_up_to_ms
@@ -716,17 +727,28 @@ fn activity_observation_result(
     command_id: &str,
     observation: nexa_core::activity::ActivityObservation,
 ) -> ToolResult {
+    let terminal = observation.record.state.is_terminal();
+    let next = if terminal {
+        serde_json::Value::Null
+    } else {
+        serde_json::json!({"tool":"terminal_session","arguments":{
+            "action":"observe", "sessionId":observation.record.session_id,
+            "activityId":observation.record.activity_id, "afterSeq":observation.cursor
+        }})
+    };
     ToolResult {
         call_id: call_id.to_string(),
         content: serde_json::to_string_pretty(&observation).unwrap_or_default(),
-        is_error: false,
+        is_error: terminal && observation.record.state != ActivityState::Completed,
         artifacts: Some(serde_json::json!({
             "kind": "terminalActivity",
+            "sessionId": observation.record.session_id,
             "activityId": observation.record.activity_id,
             "commandId": command_id,
             "cursor": observation.cursor,
             "state": observation.record.state,
             "events": observation.events,
+            "nextAction":next,
         })),
     }
 }
@@ -790,7 +812,7 @@ impl Tool for TerminalAgentTool {
                     "minimum": 0,
                     "maximum": MAX_WAIT_UP_TO_MS,
                     "default": DEFAULT_WAIT_UP_TO_MS,
-                    "description": "Bounded observation quantum for run/observe."
+                    "description": "Use 0 with run for an immediate handoff, then use other independent tools. Resume with observe using the returned sessionId, activityId and cursor as afterSeq. A timeout only ends this observation."
                 }
             },
             "additionalProperties": false
@@ -1146,6 +1168,47 @@ mod tests {
         assert!(schema["properties"]["afterSeq"].is_object());
         assert_eq!(schema["properties"]["waitUpToMs"]["maximum"], 2500);
         assert!(schema["properties"].get("idleSecs").is_none());
+    }
+
+    #[tokio::test]
+    async fn terminal_handoff_preserves_the_session_and_reports_failed_exit() {
+        let runtime = ActivityRuntime::new();
+        let record = runtime
+            .start(
+                ActivitySpec::new(ActivitySurface::Terminal, "terminal_session")
+                    .with_session_id("pty")
+                    .with_activity_id("terminal_cmd_1"),
+            )
+            .unwrap();
+        let start = activity_observation_result(
+            "provider-id",
+            "cmd_1",
+            runtime
+                .observe(&record.activity_id, 0, Duration::ZERO)
+                .await
+                .unwrap(),
+        );
+        let args = start.artifacts.unwrap()["nextAction"]["arguments"].clone();
+        assert_eq!(args["sessionId"], "pty");
+        assert_eq!(args["activityId"], record.activity_id);
+        assert_eq!(args["afterSeq"], record.last_event_seq);
+        runtime
+            .transition(
+                &record.activity_id,
+                ActivityState::Failed,
+                serde_json::json!({"exitCode": 7}),
+            )
+            .unwrap();
+        let done = activity_observation_result(
+            "provider-id",
+            "",
+            runtime
+                .observe(&record.activity_id, record.last_event_seq, Duration::ZERO)
+                .await
+                .unwrap(),
+        );
+        assert!(done.is_error);
+        assert!(done.artifacts.unwrap()["nextAction"].is_null());
     }
 
     #[test]
