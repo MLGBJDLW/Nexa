@@ -147,6 +147,9 @@ pub(super) async fn observe(
     let started = std::time::Instant::now();
     let budget = Duration::from_millis(args.wait_up_to_ms.min(60_000));
     let mut observation = match args.wait_for {
+        WaitFor::Completion if budget.is_zero() => {
+            runtime.observe(activity_id, args.after_seq, budget).await?
+        }
         WaitFor::Output => runtime.observe(activity_id, args.after_seq, budget).await?,
         WaitFor::Completion => {
             runtime
@@ -156,7 +159,10 @@ pub(super) async fn observe(
     };
     // Output observation must also discover readiness after a service has
     // detached. Completion waits intentionally remain tied to process exit.
-    let service = if matches!(args.wait_for, WaitFor::Output) && record.owner_tool == "run_shell" {
+    let service = if !budget.is_zero()
+        && matches!(args.wait_for, WaitFor::Output)
+        && record.owner_tool == "run_shell"
+    {
         super::run_shell_tool::observe_managed_service(call_id, activity_id, conversation_id).await
     } else {
         None
@@ -179,10 +185,21 @@ pub(super) async fn observe(
         WaitFor::Output => ("output", 2500),
         WaitFor::Completion => ("completion", 30000),
     };
-    let mut content = serde_json::to_string_pretty(&observation)?;
+    let resumed_process = shell && record.owner_tool == "run_shell";
+    let mut content = if resumed_process {
+        super::run_shell_tool::observation_content(&observation, args.after_seq)
+    } else {
+        serde_json::to_string_pretty(&observation)?
+    };
     if let Some(service) = &service {
         content.push_str("\n\n");
-        content.push_str(&service.content);
+        // The journal already carries this poll's delta. Repeating the entire
+        // service tail here can hide new output behind an old diagnostic.
+        if resumed_process {
+            content.push_str(service.content.lines().next().unwrap_or_default());
+        } else {
+            content.push_str(&service.content);
+        }
         if ready {
             content.push_str(
                 " Use this verified URL for browser work now; do not wait for service exit.",
@@ -192,7 +209,11 @@ pub(super) async fn observe(
     Ok(ToolResult {
         call_id: call_id.to_string(),
         content,
-        is_error: false,
+        // A resumed shell job reports the same failure as a foreground run.
+        // A timed observation of a still-running process is successful.
+        is_error: resumed_process
+            && observation.record.state.is_terminal()
+            && observation.record.state != crate::activity::ActivityState::Completed,
         artifacts: Some(serde_json::json!({
             "kind": "activityObservation",
             "activity": observation,
@@ -303,6 +324,44 @@ mod tests {
             .unwrap()
             .iter()
             .any(|event| event["payload"]["data"] == "Compiling 1/2"));
+    }
+
+    #[tokio::test]
+    async fn shell_resume_joins_split_output_and_propagates_exit_failure() {
+        use crate::activity::ActivityState;
+        let db = Database::open_memory().unwrap();
+        let runtime = ActivityRuntime::new();
+        let activity = runtime
+            .start(ActivitySpec::new(ActivitySurface::Process, "run_shell"))
+            .unwrap();
+        for chunk in ["发生", "错误"] {
+            runtime
+                .append(
+                    &activity.activity_id,
+                    ActivityEventKind::StderrChunk,
+                    serde_json::json!({"data": chunk}),
+                )
+                .unwrap();
+        }
+        runtime
+            .transition(
+                &activity.activity_id,
+                ActivityState::Failed,
+                serde_json::json!({"exitCode": 7}),
+            )
+            .unwrap();
+        let args =
+            serde_json::json!({"activityId": activity.activity_id, "waitUpToMs":0}).to_string();
+        let result = crate::tools::run_shell_tool::RunShellTool
+            .execute(
+                ToolExecutionContext::new("resume", &args, &db, &[])
+                    .with_activity_runtime(&runtime),
+            )
+            .await
+            .unwrap();
+        assert!(result.is_error && result.content.contains("发生错误"));
+        assert!(result.content.contains(r#""exitCode":7"#));
+        assert!(result.artifacts.unwrap()["nextAction"].is_null());
     }
 
     #[tokio::test]

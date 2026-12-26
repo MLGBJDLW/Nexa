@@ -3,7 +3,15 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 pub mod bundled_tools;
+pub mod output;
 pub mod wsl_process;
+
+/// Keep native programs, PowerShell pipelines and redirected streams on the
+/// same encoding. PowerShell 5.1 also assumes ANSI for BOM-less text files.
+/// Scope the read defaults to agent commands and respect explicit -Encoding.
+pub const POWERSHELL_UTF8_IO: &str =
+    "$OutputEncoding=[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); ";
+pub const POWERSHELL_READ_DEFAULTS: &str = "if ($PSVersionTable.PSVersion.Major -lt 6) { $PSDefaultParameterValues=@{}+$PSDefaultParameterValues; $PSDefaultParameterValues['Get-Content:Encoding']='utf8'; $PSDefaultParameterValues['Select-String:Encoding']='utf8' }; ";
 
 /// Read-only system tools and their loaders for isolated Linux and WSL workers.
 pub const WORKER_SYSTEM_PATHS: &[&str] = &[
@@ -312,7 +320,7 @@ impl ShellProfile {
                         "-NoProfile".into(),
                         "-NonInteractive".into(),
                         "-Command".into(),
-                        command.into(),
+                        format!("{POWERSHELL_UTF8_IO}{POWERSHELL_READ_DEFAULTS}if ($PSStyle) {{ $PSStyle.OutputRendering='PlainText' }}; {command}"),
                     ]);
                 }
                 args

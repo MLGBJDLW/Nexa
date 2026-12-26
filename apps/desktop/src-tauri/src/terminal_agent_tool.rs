@@ -473,8 +473,9 @@ use crate::commands::terminal_markers::{drain_shell_markers, ShellMarker};
 
 fn terminal_command_payload(shell_kind: &str, command_id: &str, command: &str) -> Option<String> {
     if matches!(shell_kind, "powershell" | "pwsh") {
+        let defaults = nexa_core::shell_environment::POWERSHELL_READ_DEFAULTS;
         return Some(format!(
-            "& {{ $nexaExit=130; try {{ [Console]::Write(\"$([char]27)]633;B;{command_id}`a\");\r\n{command}\r\n$nexaSucceeded=$?; $nexaExit=if ($nexaSucceeded) {{ 0 }} elseif ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }} }} catch {{ $nexaExit=1; throw }} finally {{ [Console]::Write(\"$([char]27)]633;D;$nexaExit`a\") }} }}\r"
+            "& {{ $nexaExit=130; try {{ [Console]::Write(\"$([char]27)]633;B;{command_id}`a\"); {defaults}\r\n{command}\r\n$nexaSucceeded=$?; $nexaExit=if ($nexaSucceeded) {{ 0 }} elseif ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }} }} catch {{ $nexaExit=1; throw }} finally {{ [Console]::Write(\"$([char]27)]633;D;$nexaExit`a\") }} }}\r"
         ));
     }
     if matches!(shell_kind, "bash" | "wsl" | "zsh" | "sh" | "dash") {
@@ -586,6 +587,7 @@ fn spawn_terminal_activity(
         let _ = dispatched.send(Ok(()));
         let mut cancelled_until = None;
         let mut next_batch = tokio::time::Instant::now();
+        let mut text = nexa_core::shell_environment::output::TerminalText::default();
         loop {
             let changed = if let Some(deadline) = cancelled_until {
                 tokio::select! {
@@ -635,6 +637,7 @@ fn spawn_terminal_activity(
                 Ok(snapshot) if snapshot.output_end > previous => {
                     let delta = terminal_output_delta(&snapshot, previous);
                     if let Some(available_from) = delta.dropped_before_cursor {
+                        text = Default::default();
                         let _ = runtime.append(
                             &activity_id,
                             ActivityEventKind::Progress,
@@ -645,7 +648,7 @@ fn spawn_terminal_activity(
                             }),
                         );
                     }
-                    let visible = strip_terminal_control_sequences(delta.data);
+                    let visible = text.push(delta.data);
                     if !visible.is_empty() {
                         let _ = runtime.append(
                             &activity_id,
@@ -889,34 +892,7 @@ fn tail_chars(input: &str, max_chars: usize) -> String {
 }
 
 fn strip_terminal_control_sequences(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '\u{1b}' {
-            output.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                for control in chars.by_ref() {
-                    if ('@'..='~').contains(&control) {
-                        break;
-                    }
-                }
-            }
-            Some(']') => {
-                let mut previous_escape = false;
-                for control in chars.by_ref() {
-                    if control == '\u{7}' || (previous_escape && control == '\\') {
-                        break;
-                    }
-                    previous_escape = control == '\u{1b}';
-                }
-            }
-            Some(_) | None => {}
-        }
-    }
-    output.replace('\r', "")
+    nexa_core::shell_environment::output::TerminalText::default().push(input)
 }
 
 #[cfg(test)]

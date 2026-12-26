@@ -95,7 +95,7 @@ pub(crate) fn parameters_schema() -> Value {
         "type": "object",
         "properties": {
             "mode":{"type":"string","enum":["auto","sync","async"],"default":"auto",
-                "description":"auto returns short commands directly and keeps long jobs running. sync waits for exit or timeout_secs. async returns a handle immediately. Use activityId alone to resume a job, never repeat the command."},
+                "description":"auto returns short commands directly. sync waits for exit or timeout_secs. async returns a handle after launch, including scripts supplied via stdin. Continue independent work with other tools before waiting."},
             "activityId":{"type":"string","minLength":1,"description":"Resume an existing job in this conversation. Omit command, program, mode and service_action."},
             "afterSeq":{"type":"integer","minimum":0,"description":"Last cursor received. Returns only newer events."},
             "waitFor":{"type":"string","enum":["completion","output"],"description":"Wait for completion (default), or for the next output or service readiness."},
@@ -225,10 +225,9 @@ pub(crate) fn argument_issue(args: &Value) -> Option<String> {
         if !matches!(args["mode"].as_str(), Some("auto" | "sync" | "async"))
             || present("background")
             || present("service_id")
-            || (args["mode"] == "async" && present("stdin"))
             || (args["mode"] == "sync" && present("ready_url"))
         {
-            return Some("Choose mode=auto, sync or async for a new command. Do not mix with legacy background/service options, async stdin or sync ready_url.".into());
+            return Some("Choose mode=auto, sync or async for a new command. Do not mix with legacy background/service options or sync ready_url.".into());
         }
     }
     let service_action = args
@@ -329,7 +328,7 @@ pub(crate) fn expected_format() -> Value {
             "args must be an array of argv strings.",
             "For generated HTML/PPTX specs or large scripts, pass the payload in stdin and use --spec - or a stdin-reading program.",
             "Exact argv is passed unchanged. Prefer stdin or a script file for bulk content that may exceed the target operating system or interpreter command-line limit.",
-            "Use sync for a foreground command or async for a long job. Auto mode manages external processes and waits longer for builds. Continue using run_shell with only activityId, afterSeq and waitFor. Never relaunch to poll. Use verified readyUrl for servers."
+            "Use async for long jobs and continue independent work. Resume with run_shell using activityId and the last cursor as afterSeq. Use waitUpToMs=0 for a snapshot. Never relaunch to poll. Use verified readyUrl for servers."
         ]
     })
 }
@@ -444,7 +443,7 @@ fn html_pptx_sentence() -> &'static str {
 
 fn timeout_sentence() -> String {
     format!(
-        "Output is capped at 64 KB per stream. mode=sync waits for exit with timeout_secs (default {DEFAULT_TIMEOUT_SECS}s), async returns a managed job, and auto detaches if still running. Continue with run_shell(activityId, afterSeq=cursor, waitFor=completion or output), never restart to wait. Stdin and native filesystem commands run synchronously."
+        "Output is capped at 64 KB per stream. Use mode=async for long jobs, then run independent tools. Resume via run_shell(activityId, afterSeq=cursor, waitFor=completion or output). Use waitUpToMs=0 for a snapshot. Never restart to wait. Auto detaches after about 1.5 seconds, including builds. Auto with stdin, native filesystem commands and mode=sync wait for exit with timeout_secs (default {DEFAULT_TIMEOUT_SECS}s)."
     )
 }
 
@@ -458,7 +457,7 @@ fn shell_parameter_description() -> &'static str {
 
 fn timeout_parameter_description() -> String {
     format!(
-        "Timeout in seconds for a finite foreground run (native filesystem operations or commands using stdin). Default {DEFAULT_TIMEOUT_SECS}. External commands without stdin automatically detach if still running. With service_action=wait this is an observation budget (default 10 seconds, maximum 60 seconds); it does not terminate the process."
+        "Timeout in seconds for mode=sync or a foreground stdin script. Default {DEFAULT_TIMEOUT_SECS}. Detached jobs keep running until exit or service_action=stop. With service_action=wait this is an observation budget (default 10 seconds, maximum 60 seconds)."
     )
 }
 

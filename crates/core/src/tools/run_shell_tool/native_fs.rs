@@ -1,9 +1,10 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::super::run_shell_contract::MAX_OUTPUT_BYTES;
 use super::policy::collect_positional_args;
-use super::shell_adapter::{bytes_to_clamped_string, RunShellOutput};
+use super::shell_adapter::{bytes_to_clamped_string, OutputBuffer, RunShellOutput};
 
 pub(super) fn is_native_filesystem_program(program: &str) -> bool {
     matches!(program, "pwd" | "ls" | "cat" | "mkdir" | "cp" | "mv")
@@ -219,20 +220,39 @@ pub(super) fn execute_native_filesystem_inner(
             if positionals.is_empty() {
                 return Err("cat requires at least one file path".to_string());
             }
+            let mut output = OutputBuffer::default();
+            let mut buffer = [0_u8; 8192];
             for raw in positionals {
                 let path = resolve_native_path(cwd, raw);
-                let bytes = std::fs::read(&path)
-                    .map_err(|e| format!("cat: cannot read '{}': {e}", path.display()))?;
-                let (text, truncated) = bytes_to_clamped_string(&bytes, MAX_OUTPUT_BYTES);
-                stdout.push_str(&text);
-                if truncated {
-                    stdout.push_str("\n[... truncated to 64KB]");
-                    break;
+                let failure = |e| format!("cat: cannot read '{}': {e}", path.display());
+                let mut file = std::fs::File::open(&path).map_err(failure)?;
+                let mut decoder = crate::shell_environment::output::ProcessDecoder::default();
+                let mut newline = false;
+                loop {
+                    let read = file.read(&mut buffer).map_err(failure)?;
+                    let text = decoder.push(&buffer[..read]);
+                    if !text.is_empty() {
+                        newline = text.ends_with('\n');
+                        output.append(&text);
+                    }
+                    if read == 0 {
+                        break;
+                    }
                 }
-                if !stdout.ends_with('\n') {
-                    stdout.push('\n');
+                if !newline {
+                    output.append("\n");
                 }
             }
+            let (stdout, truncated_stdout) = output.snapshot();
+            return Ok(RunShellOutput {
+                exit_code: Some(0),
+                stdout,
+                stderr: String::new(),
+                duration_ms: started.elapsed().as_millis(),
+                truncated_stdout,
+                truncated_stderr: false,
+                killed_by_timeout: false,
+            });
         }
         "mkdir" => {
             if positionals.is_empty() {

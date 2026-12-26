@@ -190,16 +190,21 @@ pub(crate) fn tool_timeout_for_call(
                 .saturating_add(5),
         );
     }
-    let observing_shell = tool_name=="run_shell" && parsed_args.get("activityId").is_some();
+    let observing_shell = tool_name == "run_shell" && parsed_args.get("activityId").is_some();
     if tool_name == "activity_observe" || observing_shell {
         let wait_ms = parsed_args
             .get("waitUpToMs")
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(if observing_shell {30_000} else {2_500});
+            .unwrap_or(if observing_shell { 30_000 } else { 2_500 });
         let cap = if parsed_args
             .get("waitFor")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or(if observing_shell {"completion"} else {"output"}) == "completion"
+            .unwrap_or(if observing_shell {
+                "completion"
+            } else {
+                "output"
+            })
+            == "completion"
         {
             60_000
         } else {
@@ -235,9 +240,9 @@ pub(crate) fn tool_timeout_for_call(
             .and_then(|v| v.as_u64())
             .unwrap_or(30);
         if crate::tools::run_shell_tool::uses_managed_background(parsed_args) {
-            // Allow the automatic build/test wait plus cleanup. An explicit
-            // asynchronous launch only needs the normal startup budget.
-            if parsed_args["mode"] != "async" { timeout_secs=timeout_secs.max(25); }
+            // The host owns the job after launch. Cover setup, the short
+            // observation window, optional loopback preflight and pipe flush.
+            timeout_secs = timeout_secs.max(8);
         } else {
             if requested == 0 {
                 return None;
