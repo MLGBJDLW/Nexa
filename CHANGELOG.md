@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.22.29](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.28...nexa-monorepo-v0.22.29) (2026-12-27)
+
+### Highlights
+
+- Nexa Mode can continue working after opening Start, the taskbar or the notification center. It checks which window actually receives a click, even when a transparent utility covers the display.
+- For a supported button, link or checkbox, Nexa can use Windows UI Automation without moving the mouse. It checks the result before continuing and avoids a second click when delivery is uncertain.
+- Ask to return to a running app by name. Nexa can switch directly when one window matches and uses the visible desktop to distinguish multiple windows. Protected targets now get a clear handoff.
+- Longer control requests have room for up to 96 steps, with lower configured limits and separate safeguards against repeated submissions and closes.
+- New model options include Muse Glimmer 1.5 TEE on OpenRouter and Macaron Venti Max and Ultra on Alibaba Cloud's Singapore endpoint. Existing Decisions selections are preserved. New configurations ask for a model when the previous recommendation is retiring.
+
+
+### Features
+
+* **nexa-mode:** prefer native actions and keep Android voice active across apps ([#713](https://github.com/MLGBJDLW/Nexa/issues/713)) ([98355ef](https://github.com/MLGBJDLW/Nexa/commit/98355efbfe1327752b2752714f9ab217f1742e0d))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 98355efbfe1327752b2752714f9ab217f1742e0d -->
+
+### What's Changed
+* chore(catalog): refresh verified TEE routes and ACP pins by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/709
+* feat(nexa-mode): prefer native actions and keep Android voice active across apps by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/713
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.28...nexa-monorepo-v0.22.29
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.28](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.27...nexa-monorepo-v0.22.28) (2026-12-27)
 
 ### Highlights
