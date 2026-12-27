@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.26](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.25...nexa-mobile-v0.6.26) (2026-12-27)
+
+
+### Features
+
+* **nexa-mode:** prefer native actions and keep Android voice active across apps ([#713](https://github.com/MLGBJDLW/Nexa/issues/713)) ([98355ef](https://github.com/MLGBJDLW/Nexa/commit/98355efbfe1327752b2752714f9ab217f1742e0d))
+
 ## [0.6.25](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.24...nexa-mobile-v0.6.25) (2026-12-27)
 
 ### Highlights
