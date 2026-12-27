@@ -40,6 +40,9 @@ export async function renderMobileDuplex() {
   const resync = () => paired ? emit('mobile:remote',{hostId:'fixture', event:'connection:resync',payload:{}}) : emit('mobile:refresh',{});
   let pushControl:((event:any)=>void)|undefined;
   let closedControl=0;
+  const voiceLog: {action:string; id:string; muted?:boolean; sessionId?:string; hostId?:string; connectionId?:string}[]=[];
+  let voice: {id:string; muted:boolean; updates:(state:unknown)=>void}|undefined;
+  let staleStop: (()=>void)|undefined;
   let resolveAccess:((answer:{granted:boolean})=>void)|undefined;
   let recognition: {
     id: string;
@@ -55,6 +58,22 @@ export async function renderMobileDuplex() {
   const fastEvents:Record<string,unknown>[]=[];
   const spoken:string[]=[];
   Object.assign(window, {phoneDuplex:{
+    voiceLog,
+    notificationStop:()=>{
+      const previous=voice;
+      if (!previous) throw new Error('No active voice call');
+      voice=undefined;
+      staleStop=()=>previous.updates({id:previous.id,active:false});
+      staleStop();
+    },
+    staleStop:()=>staleStop?.(),
+    refreshAccounts:(unchanged:boolean)=>emit('mobile:connections',{changed:false,unchanged}),
+    setHidden:(hidden:boolean)=>{
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});
+      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>hidden?'hidden':'visible'});
+      document.dispatchEvent(new Event('visibilitychange'));
+      if (hidden) window.dispatchEvent(new Event('nexa:activityStopped'));
+    },
     controlVoice:(event:unknown)=>pushControl?.(event),
     holdPlayback:()=>{blockPlayback=true;},
     finishPlayback:()=>{releasePlayback?.();releasePlayback=undefined;blockPlayback=false;},
@@ -69,6 +88,7 @@ export async function renderMobileDuplex() {
     say: (text:string, confidence?:number)=>{recognition?.resolve({text,confidence});recognition=undefined;},
     partial: (text:string)=>emit('mobile:dictation',{requestId:recognition?.id,text,level:1}),
     noMatch: ()=>{recognition?.reject('speech_no_match');recognition=undefined;},
+    speechFailure: (code:string)=>{recognition?.reject(code);recognition=undefined;},
     recognitionCount: ()=>recognitionCount,
     listening:()=>!!recognition,spoken,
     changeFast:async(status:string,content?:string)=>{
@@ -139,6 +159,18 @@ export async function renderMobileDuplex() {
   const localMethods:Record<string,string> = { connections:'connections.list',create:'chat.create',list:'chat.list',messages:'chat.read',events:'chat.resume',currentRun:'currentRun',start:'chat.start',retry:'chat.retry',stop:'chat.stop',
     interactions:'interactions.list',respondInteraction:'interactions.respond' };
   mockIPC(async (command, raw) => {
+    if (command === 'mobile_voice_call') {
+      const {action,id,muted,sessionId,hostId,connectionId,updates}=raw as any;
+      voiceLog.push({action,id,muted,sessionId,hostId,connectionId});
+      if (action==='start') {
+        if (voice || document.hidden || !id || !updates) throw new Error('Invalid native voice start');
+        voice={id,muted:false,updates:updates.onmessage};
+      } else if (voice?.id === id) {
+        if (action==='stop') voice=undefined;
+        else if (action==='mute') voice!.muted=muted;
+      }
+      return {id,active:voice?.id===id,muted:voice?.muted};
+    }
     if(command==='mobile_permission' && (raw as any).permission==='microphone'){
       if(location.search.includes('permission-sheet')){
         return new Promise<{granted:boolean}>(resolve=>{resolveAccess=resolve;});
@@ -171,7 +203,11 @@ export async function renderMobileDuplex() {
     }
     const {action,input,method,params} = raw as {action:string;input:Record<string,unknown>;method:string;params:Record<string,unknown>};
     if (command==='mobile_speech' && fast){
-      const arg=raw as {text:string;requestId:string;control?:boolean};
+      const arg=raw as {text:string;requestId:string;control?:boolean;voiceCallId?:string};
+      if (['prepare','listen','speak'].includes(action)) {
+        if (arg.voiceCallId!==voice?.id) throw new Error('Mismatched voice call');
+        if (arg.voiceCallId) voiceLog.push({action,id:arg.voiceCallId});
+      }
       if(action==='listen')return await new Promise<{text:string;confidence?:number}>((resolve,reject)=>{
         if (!arg.control) throw new Error('Nexa Mode requires final-only recognition');
         recognitionCount++;

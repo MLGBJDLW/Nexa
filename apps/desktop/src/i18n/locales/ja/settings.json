@@ -88,6 +88,8 @@
   "fastOpenPhone": "Nexa Mode を開く",
   "fastHostDisabled": "ペアリングしたパソコンで Nexa Mode を有効にしてください。",
   "fastAutoRead": "回答を自動で読み上げる",
+  "fastBackgroundVoice": "バックグラウンドで音声操作を続ける",
+  "fastBackgroundVoiceHint": "マイクをタップすると、アプリを切り替えても Nexa が音声を聞き取り、指示を実行します。通知から停止できます。",
   "computerUseFastPhoneHint": "選択した端末を音声または文字で操作します。Nexa はフォームの送信を含む操作を、手順ごとに確認せずに実行します。「停止」をタップすると中断できます。",
   "noiseProtection": "ノイズ対策が有効です",
   "noiseProtectionHint": "マイクの近くで自然に話してください。短い衝撃音や通知音を抑えますが、話者は識別できません。",

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, AudioLines, Mic, Settings2, Square, Volume2, VolumeX } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { MobileDialog, type MobileChatPresentation } from './MobileChatShell';
-import type { RemoteChatClient } from './remoteClient';
+import type { NativeVoiceCall, RemoteChatClient } from './remoteClient';
 import type { AgentRunEvent } from '../../types/conversation';
 import { NativeError, nativeErrorDetail } from './nativeError';
 import { useMobileControlVoice } from './useMobileControlVoice';
@@ -110,6 +110,7 @@ interface Command {
   text: string;
   key: string;
   spoken: boolean;
+  voiceCallId?: string;
   reasoning: boolean;
   adaptive: boolean;
 }
@@ -125,6 +126,14 @@ interface Attempt {
   initialReadRetried?: boolean;
   preview: MobileControlReply;
   missingSince?: number;
+}
+interface VoiceCall {
+  id: string;
+  api: NativeVoiceCall;
+  active: boolean;
+  realtime: boolean;
+  busyRetries: number;
+  pendingTranscript?: symbol;
 }
 type Stage = 'ready' | 'accepted' | 'review' | 'stopping' | 'done' | 'failed';
 const endStates = ['failed', 'cancelled', 'completed', 'paused', 'awaiting_user_input', 'stopped'];
@@ -144,7 +153,7 @@ export function MobileFastPanel({
 }: Props) {
   const { t, locale } = useTranslation();
   const supported = client.paired.manifest.capabilities?.includes('chat-fast-v1');
-  const canLaunch = !!connectionId && !!supported && !micBusy;
+  const canLaunch = target.enabled && !!connectionId && !!supported && !micBusy;
   const [stage, setStage] = useState<Stage>('ready');
   const [input, setInput] = useState('');
   const [heard, setHeard] = useState('');
@@ -157,6 +166,7 @@ export function MobileFastPanel({
   const [error, setError] = useState('');
   const [listening, setListening] = useState(false);
   const [requestingMic, setRequestingMic] = useState(false);
+  const [startingCall, setStartingCall] = useState(false);
   const access = useRef<AbortController | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const [autoRead, setAutoRead] = useState(false);
@@ -164,6 +174,9 @@ export function MobileFastPanel({
   autoReadEnabled.current = autoRead;
   const [meter, setMeter] = useState(0);
   const [continuous, setContinuous] = useState(true);
+  const backgroundKey = 'nexa.mobile.voiceCall.' + JSON.stringify([client.paired.manifest.serverId, client.paired.device.id]);
+  const [background, setBackground] = useState(() => localStorage.getItem(backgroundKey) === 'true');
+  const call = useRef<VoiceCall | null>(null);
   const [reasoning, setReasoning] = useState(false);
   const [adaptive, setAdaptive] = useState(false);
   const [approval, setApproval] = useState<Approval>();
@@ -171,13 +184,14 @@ export function MobileFastPanel({
   const alive = useRef(true);
   const mic = useRef<{ id: string; ending: boolean; speaking: boolean } | null>(null);
   const retryMic = useRef<number | undefined>(undefined);
-  const playback = useRef(0);
+  const playback = useRef<{ cancelled: boolean } | null>(null);
   const lastPlayback = useRef<{ text: string; ended: number } | null>(null);
   const current = useRef<Attempt | null>(null);
   const queued = useRef<Command | null>(null);
   const chat = useRef('');
   const timer = useRef<number | undefined>(undefined);
   const speech = client.nativeSpeech;
+  const useBackground = !!speech?.voiceCall && target.taskNotifications === true && continuous && background;
   const [hint, setHint] = useState<{source:string; value:VoicePreview}>();
   useEffect(()=>{
     const local=speech?.previewControl;
@@ -216,7 +230,17 @@ export function MobileFastPanel({
       setRecognizing(false);
       setHeard('');
       if (!continuous) endMic();
-      send(text, true, timing);
+      const owner = call.current;
+      if (!owner) send(text, true, timing);
+      else {
+        const ticket = Symbol();
+        owner.pendingTranscript = ticket;
+        void verifyCall(owner).then(ok => {
+          if (owner.pendingTranscript !== ticket) return;
+          owner.pendingTranscript = undefined;
+          if (ok && owner === call.current && !playback.current) latest.current.send(text, true, timing);
+        });
+      }
     },
     error: (cause) => {
       endMic();
@@ -229,26 +253,38 @@ export function MobileFastPanel({
   const valid = (a: Attempt) => alive.current && current.current === a;
   const dispatch = useRef<() => void>(() => {});
   const microphoneStatus = requestingMic ? t('remote.mobilePermissions')
+    : startingCall ? t('settings.fastConnecting')
     : discarded ? t('settings.fastDiscarded')
     : listening ? t('live.listening') : undefined;
-  function endMic() {
+  async function cancelDictation() {
     window.clearTimeout(retryMic.current);
     retryMic.current = undefined;
-    access.current?.abort();
-    access.current = null;
-    setRequestingMic(false);
-    realtime.stop();
     const old = mic.current;
     mic.current = null;
-    if (old) void speech?.cancel(old.id).catch(() => {});
-    setListening(false);
     setHeard('');
     setMeter(0);
     setRecognizing(false);
+    if (old) await speech?.cancel(old.id);
   }
-  function quiet() {
-    if (playback.current) void speech?.stop().catch(() => {});
-    playback.current = 0;
+  function endMic() {
+    const owner = call.current;
+    call.current = null;
+    if (owner) void owner.api.stop(owner.id).catch(() => {});
+    access.current?.abort();
+    access.current = null;
+    setRequestingMic(false);
+    setStartingCall(false);
+    realtime.stop();
+    void cancelDictation().catch(() => {});
+    setListening(false);
+  }
+  function quiet(resumeCall = false) {
+    if (playback.current) {
+      playback.current.cancelled = true;
+      void speech?.stop().catch(() => {});
+      if (resumeCall && call.current?.active) return;
+    }
+    playback.current = null;
     setSpeaking(false);
   }
   function retire(a: Attempt) {
@@ -290,6 +326,53 @@ export function MobileFastPanel({
     setDiscarded(false);
     if (current.current) void interrupt(current.current);
     else setStage('ready');
+  }
+  // A saved preference never starts capture. Only the foreground mic
+  // gesture may create this owner, and every terminal signal revokes it.
+  async function startCall(sessionId?: string) {
+    const api = speech?.voiceCall;
+    if (!api || !alive.current || document.hidden || call.current ||
+        !latest.current.canLaunch || !latest.current.useBackground) return false;
+    const owner: VoiceCall = { id: crypto.randomUUID(), api, active: false, realtime: !!sessionId, busyRetries: 0 };
+    call.current = owner;
+    try {
+      await api.start(owner.id, sessionId, error => {
+        if (call.current !== owner) return;
+        stop();
+        if (error) setError(error);
+      });
+      if (call.current !== owner) {
+        // Stop may have raced native startup before the service existed.
+        await api.stop(owner.id).catch(() => {});
+        return false;
+      }
+      owner.active = true;
+      setStartingCall(false);
+      return true;
+    } catch (cause) {
+      if (call.current === owner) {
+        endMic();
+        setError(nativeErrorDetail(cause));
+      }
+      return false;
+    }
+  }
+  async function verifyCall(owner: VoiceCall) {
+    if (!owner.active || call.current !== owner) return false;
+    const allowed = await owner.api.active(owner.id).catch(cause => {
+      if (call.current === owner) setError(nativeErrorDetail(cause));
+      return false;
+    });
+    if (call.current !== owner) return false;
+    if (!allowed || !latest.current.canLaunch || !latest.current.useBackground) {
+      stop();
+      return false;
+    }
+    return true;
+  }
+  function canListen() {
+    return alive.current && latest.current.canLaunch && (!document.hidden ||
+      (latest.current.useBackground && call.current?.active === true));
   }
   function project(a: Attempt, event: AgentRunEvent) {
     if (!valid(a) || a.revoked || event.runId !== a.run) return;
@@ -383,7 +466,9 @@ export function MobileFastPanel({
           setAnswer(reply);
           // A correction can still be awaiting its final transcript when the
           // previous run finishes. Starting playback would cancel that mic.
-          if (reply && a.command.spoken && autoReadEnabled.current && !document.hidden
+          if (reply && a.command.spoken && autoReadEnabled.current && canListen()
+              && a.command.voiceCallId === call.current?.id
+              && !call.current?.pendingTranscript
               && !mic.current?.speaking && !realtime.hearing()) {
             const restart = latest.current.continuous && (!!mic.current || retryMic.current !== undefined || realtime.active());
             void speak(compactControlReply(reply) || reply, restart);
@@ -547,6 +632,7 @@ export function MobileFastPanel({
       key: crypto.randomUUID(),
       text,
       spoken,
+      voiceCallId: spoken ? call.current?.id : undefined,
       reasoning,
       adaptive,
       timing: measureCommand(target.local ? 'phone' : 'paired', timing),
@@ -555,35 +641,35 @@ export function MobileFastPanel({
     else dispatch.current();
     return true;
   }
-  const latest = useRef({ send, canLaunch, continuous });
-  latest.current = { send, canLaunch, continuous };
+  const latest = useRef({ send, canLaunch, continuous, useBackground });
+  latest.current = { send, canLaunch, continuous, useBackground };
   function ignoredSpeech(text: string) {
     const echo = lastPlayback.current;
     return isControlNoise(text) || !!(echo && performance.now() - echo.ended < 2000 && isPlaybackTail(text, echo.text));
   }
-  function noMatch(ticket: { ending: boolean }) {
+  function waitForDictation(ticket: { ending: boolean }, busyDelay?: number) {
     mic.current = null;
     setHeard('');
     setMeter(0);
     setRecognizing(false);
-    setDiscarded(!current.current);
-    if (ticket.ending || !latest.current.continuous || document.hidden) {
-      setListening(false);
+    setDiscarded(!busyDelay && !current.current);
+    if (ticket.ending || !latest.current.continuous || !canListen()) {
+      endMic();
       return;
     }
     // A system recognizer can end an utterance with NO_MATCH on silence.
-    // Give it time to release the mic. Stop and visibility changes cancel this retry.
+    // Give it time to release the mic. Stop cancels this retry.
     retryMic.current = window.setTimeout(() => {
       retryMic.current = undefined;
-      if (!latest.current.continuous || !latest.current.canLaunch || document.hidden || playback.current) {
-        setListening(false);
+      if (!latest.current.continuous || !canListen() || playback.current) {
+        endMic();
         return;
       }
       void listen();
-    }, 300);
+    }, busyDelay ?? 300);
   }
   async function listen() {
-    if (!speech || mic.current || !alive.current || !latest.current.canLaunch || document.hidden) return;
+    if (!speech || mic.current || !canListen()) return;
     quiet();
     setListening(true);
     setError('');
@@ -591,9 +677,10 @@ export function MobileFastPanel({
     setDiscarded(false);
     const ticket = { id: crypto.randomUUID(), ending: false, speaking: false };
     mic.current = ticket;
+    const owner = call.current;
     try {
-      await speech.prepare?.(ticket.id);
-      if (mic.current !== ticket) {
+      await speech.prepare?.(ticket.id, owner?.id);
+      if (mic.current !== ticket || owner !== call.current || !canListen()) {
         await speech.cancel(ticket.id);
         return;
       }
@@ -605,32 +692,48 @@ export function MobileFastPanel({
           if (isControlStop(event.text, true)) stop();
           else setHeard(event.text);
         }
-      }, 'control');
+      }, 'control', owner?.id);
+      if (mic.current !== ticket) return;
+      if (owner) {
+        ticket.speaking = !!text.trim() && !isControlNoise(text);
+        if (!(await verifyCall(owner))) return;
+        owner.busyRetries = 0;
+      }
       if (!alive.current || mic.current !== ticket) return;
       if (!latest.current.send(text, true)) {
-        if (mic.current === ticket) noMatch(ticket);
+        if (mic.current === ticket) waitForDictation(ticket);
         return;
       }
       mic.current = null;
       setHeard('');
       setMeter(0);
       setRecognizing(false);
-      if (latest.current.continuous && !ticket.ending && !document.hidden) void listen();
-      else setListening(false);
+      if (latest.current.continuous && !ticket.ending && canListen()) void listen();
+      else endMic();
     } catch (cause) {
       if (mic.current === ticket) {
-        if (/\bspeech_no_match\b/.test(nativeErrorDetail(cause))) {
-          noMatch(ticket);
+        const detail = nativeErrorDetail(cause);
+        if (/\bspeech_no_match\b/.test(detail)) {
+          if (owner) owner.busyRetries = 0;
+          waitForDictation(ticket);
+          return;
+        }
+        // Some Android recognizers briefly keep the audio device after
+        // silence or read-aloud. Never retry a partial utterance or a
+        // timeout, permission denial or permanent provider failure.
+        if (owner?.active && !ticket.speaking && /\bspeech_busy\b/.test(detail) && owner.busyRetries < 2) {
+          waitForDictation(ticket, 500 * ++owner.busyRetries);
           return;
         }
         endMic();
-        setError(nativeErrorDetail(cause));
+        setError(detail);
       }
     }
   }
   async function toggleMic() {
-    if (realtime.active() || retryMic.current !== undefined) {
+    if (call.current || realtime.active() || retryMic.current !== undefined) {
       endMic();
+      quiet();
       return;
     }
     if (!mic.current && speech?.requestMicrophone) {
@@ -678,10 +781,16 @@ export function MobileFastPanel({
       setListening(true);
       setHeard('');
       setError('');
-      await realtime.start();
+      setStartingCall(latest.current.useBackground);
+      await realtime.start(latest.current.useBackground ? startCall : undefined);
       return;
     }
     if (!mic.current) {
+      if (latest.current.useBackground) {
+        setListening(true);
+        setStartingCall(true);
+        if (!(await startCall())) return;
+      }
       void listen();
       return;
     }
@@ -703,24 +812,51 @@ export function MobileFastPanel({
   }
   async function speak(text = answer, restart = false) {
     if (!speech) return;
-    if (speaking) {
-      quiet();
+    if (playback.current) {
+      quiet(true);
       return;
     }
-    endMic();
+    const owner = call.current;
+    if (owner && !owner.active) return;
+    if (!owner) endMic();
     setSpeaking(true);
-    const id = performance.now();
-    playback.current = id;
+    const entry = { cancelled: false };
+    playback.current = entry;
     try {
-      await speech.speak(text, locale);
+      if (owner) {
+        // Keep the native service and transcription socket alive across
+        // read-aloud. The speaker must never become an input source.
+        if (owner.realtime) {
+          realtime.mute(true);
+          await owner.api.mute(owner.id, true);
+        } else await cancelDictation();
+        if (!(await verifyCall(owner)) || entry.cancelled || playback.current !== entry) return;
+      }
+      await speech.speak(text, locale, owner?.id);
     } catch (cause) {
-      if (alive.current && playback.current === id) setError(nativeErrorDetail(cause));
+      if (alive.current && playback.current === entry && !entry.cancelled) {
+        if (owner) endMic();
+        setError(nativeErrorDetail(cause));
+      }
     } finally {
-      if (alive.current && playback.current === id) {
+      if (owner?.realtime && playback.current === entry && await verifyCall(owner)) {
+        try {
+          await owner.api.mute(owner.id, false);
+          if (owner === call.current) realtime.mute(false);
+        } catch (cause) {
+          if (owner === call.current) {
+            endMic();
+            setError(nativeErrorDetail(cause));
+          }
+        }
+      }
+      if (alive.current && playback.current === entry) {
         lastPlayback.current = { text: text.slice(-512), ended: performance.now() };
         setSpeaking(false);
-        playback.current = 0;
-        if (
+        playback.current = null;
+        if (owner) {
+          if (!owner.realtime && owner === call.current) void listen();
+        } else if (
           restart &&
           autoReadEnabled.current &&
           latest.current.canLaunch &&
@@ -763,8 +899,14 @@ export function MobileFastPanel({
   }, [answer, preview]);
   useEffect(() => {
     alive.current = true;
+    const offConnection = client.subscribeConnection(({phase}) => {
+      if (phase === 'revoked' || phase === 'closed') stop();
+    });
     const off = client.subscribe((event) => {
       const a = current.current;
+      if (event.event === 'connections:changed' && (target.local
+        ? event.payload?.unchanged === true
+        : event.payload?.manifestOnly === true && client.paired.manifest.capabilities?.includes('chat-fast-v1'))) return;
       if (event.event === 'privacy:revoked' || event.event === 'connections:changed') {
         stop();
         chat.current = '';
@@ -789,28 +931,41 @@ export function MobileFastPanel({
           void refresh(a);
       }
     });
+    const hide = () => {
+      setHint(undefined);
+      if (call.current?.active && latest.current.useBackground && latest.current.canLaunch) return;
+      // The OS permission sheet obscures the WebView before it answers.
+      // Only an already active service may retain capture on another app.
+      if (!access.current || mic.current || realtime.active()) endMic();
+      quiet();
+      queued.current?.timing.end('interrupted');
+      queued.current = null;
+    };
     const visibility = () => {
-      if (document.hidden) {
-        // The OS permission sheet obscures the WebView before it answers.
-        // No microphone is open during that request. Always stop real capture.
-        if (!access.current || mic.current || realtime.active()) endMic();
-        quiet();
-        queued.current?.timing.end('interrupted');
-        queued.current = null;
-      } else if (current.current) void refresh(current.current);
+      if (document.hidden) hide();
+      else {
+        const owner = call.current;
+        if (owner?.active) void verifyCall(owner);
+        if (current.current) void refresh(current.current);
+      }
     };
     document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('nexa:activityStopped', hide);
+    window.addEventListener('pagehide', stop);
     return () => {
       alive.current = false;
       off();
+      offConnection();
       document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('nexa:activityStopped', hide);
+      window.removeEventListener('pagehide', stop);
       window.clearTimeout(timer.current);
       stop();
     };
   }, [client]);
   useEffect(() => {
-    if (micBusy || !supported) stop();
-  }, [micBusy, supported]);
+    if (!canLaunch || (call.current && !useBackground)) stop();
+  }, [canLaunch, useBackground]);
   const close = () => {
     stop();
     target.close();
@@ -1024,9 +1179,34 @@ export function MobileFastPanel({
         )}
         {speech && (
           <label>
-            <input type="checkbox" checked={continuous} onChange={(e) => setContinuous(e.target.checked)} />
+            <input type="checkbox" checked={continuous} onChange={(e) => {
+              if (call.current && !e.target.checked) stop();
+              setContinuous(e.target.checked);
+            }} />
             {t('settings.computerUseContinuous')}
           </label>
+        )}
+        {speech?.voiceCall && continuous && (
+          <div>
+            <label>
+              <input
+                type="checkbox"
+                aria-describedby="mf-background-hint"
+                checked={background && target.taskNotifications === true}
+                disabled={target.taskNotifications !== true || requestingMic || (listening && !background)}
+                onChange={(event) => {
+                  const enabled = event.target.checked;
+                  if (!enabled && call.current) stop();
+                  setBackground(enabled);
+                  localStorage.setItem(backgroundKey, String(enabled));
+                }}
+              />
+              {t('settings.fastBackgroundVoice')}
+            </label>
+            <p id="mf-background-hint" className="mobile-section-hint">
+              {t(target.taskNotifications === true ? 'settings.fastBackgroundVoiceHint' : 'nativeError.notifications')}
+            </p>
+          </div>
         )}
         {speech && (
           <label>
@@ -1035,7 +1215,7 @@ export function MobileFastPanel({
               checked={autoRead}
               onChange={(e) => {
                 setAutoRead(e.target.checked);
-                if (!e.target.checked) quiet();
+                if (!e.target.checked) quiet(true);
               }}
             />
             {t('settings.fastAutoRead')}

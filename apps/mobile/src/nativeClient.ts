@@ -1,24 +1,74 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { cachedModelChoices, type ModelChoices, type TurnModelSelection } from '../../desktop/src/features/models/modelChoices';
 import { isControlStop } from '../../desktop/src/features/computerUse/controlSpeech';
 import type { ChatConnection } from '../../desktop/src/features/remote/remoteChatModel';
-import type { NativeSpeech, NativeSpeechProgress, RemoteChatClient, PairedRemote, RemoteConnection, RemoteEnvelope } from '../../desktop/src/features/remote/remoteClient';
+import type { NativeSpeech, NativeSpeechProgress, NativeVoiceCall, RemoteChatClient, PairedRemote, RemoteConnection, RemoteEnvelope } from '../../desktop/src/features/remote/remoteClient';
+
+interface VoiceCallState { id: string; active: boolean; muted?: boolean; error?: string }
+
+// Bind a background call to one native connection. Neither a remote host
+// nor a transcript may choose or transfer this microphone lease.
+function voiceCalls(target?: () => { hostId: string; connectionId: string }): NativeVoiceCall {
+  const command = (action: string, id: string, fields: Record<string, unknown> = {}) =>
+    invoke<VoiceCallState>('mobile_voice_call', { action, id, ...fields });
+  const active = (state: VoiceCallState, id: string) => state?.id === id && state.active === true;
+  const watchers = new Map<string, UnlistenFn[]>();
+  return {
+    async start(id, sessionId, ended) {
+      // A paired target also uses this phone's transcription account.
+      // The local chat subscribes to these events on its own client.
+      if (target) {
+        const pending: UnlistenFn[] = [];
+        watchers.set(id, pending);
+        for (const name of ['privacy:revoked', 'mobile:connections']) {
+          const off = await listen<{unchanged?:boolean}>(name, ({payload}) => {
+            if (name === 'privacy:revoked' || payload?.unchanged !== true) ended();
+          });
+          if (watchers.get(id) !== pending) {
+            off();
+            throw new Error('speech_interrupted');
+          }
+          pending.push(off);
+        }
+      }
+      const updates = new Channel<VoiceCallState>();
+      updates.onmessage = update => {
+        if (update.id === id && update.active === false) ended(update.error);
+      };
+      const state = await command('start', id, { ...target?.(), ...(sessionId && { sessionId }), updates });
+      if (!active(state, id)) throw new Error(state?.error || 'speech_interrupted');
+    },
+    active: async id => active(await command('status', id), id),
+    async mute(id, muted) {
+      const state = await command('mute', id, { muted });
+      if (!active(state, id) || state.muted !== muted) throw new Error(state?.error || 'speech_interrupted');
+    },
+    async stop(id) {
+      const group = watchers.get(id);
+      watchers.delete(id);
+      group?.forEach(off => void Promise.resolve().then(off).catch(() => {}));
+      await command('stop', id);
+    },
+  };
+}
 
 export const phoneSpeech: NativeSpeech = {
+  voiceCall: voiceCalls(),
   exactControlAnswer: text => invoke('mobile_live', { action:'exactControlAnswer',input:{text} }),
   previewControl: text => invoke('mobile_live', { action:'previewControl',input:{text} }),
   requestMicrophone: async () => (await invoke<{granted:boolean}>('mobile_permission', { permission:'microphone' })).granted,
   openMicrophoneSettings: () => invoke('mobile_permission',{permission:'app_info'}),
-  prepare: requestId => invoke('mobile_speech', { action: 'prepare', requestId }),
+  prepare: (requestId, voiceCallId) => invoke('mobile_speech', { action: 'prepare', requestId, ...(voiceCallId && { voiceCallId }) }),
   finish: requestId => invoke('mobile_speech', { action: 'finish', requestId }),
-  listen: async (language, requestId, onProgress, purpose) => {
+  listen: async (language, requestId, onProgress, purpose, voiceCallId) => {
     const off = requestId && onProgress ? await listen<NativeSpeechProgress & { requestId: string }>('mobile:dictation', ({ payload }) => {
       if (payload.requestId === requestId) onProgress(payload);
     }).catch(() => undefined) : undefined;
     try {
       const result = await invoke<{ text: string; confidence?: number }>('mobile_speech', {
         action: 'listen', language, requestId, ...(purpose === 'control' && { control: true }),
+        ...(voiceCallId && { voiceCallId }),
       });
       // Android engines may omit confidence or use -1 for unknown.
       const score = result.confidence;
@@ -28,7 +78,7 @@ export const phoneSpeech: NativeSpeech = {
     finally { off?.(); }
   },
   cancel: requestId => invoke('mobile_speech', { action: 'cancel', requestId }),
-  speak: (text, language) => invoke('mobile_speech', { action: 'speak', text, language }),
+  speak: (text, language, voiceCallId) => invoke('mobile_speech', { action: 'speak', text, language, ...(voiceCallId && { voiceCallId }) }),
   stop: () => invoke('mobile_speech', { action: 'stop' }),
 };
 
@@ -38,7 +88,10 @@ export class NativeClient implements RemoteChatClient {
   get resumeAvailable() { return this.paired.manifest.capabilities?.includes('chat-continue-v1') ?? false; }
   get archivedDeletionAvailable() { return this.paired.manifest.capabilities?.includes("chat-delete-archived-v1") ?? false; }
   get conversationManagementAvailable() { return this.paired.manifest.capabilities?.includes("chat-management-v1") ?? false; }
-  readonly nativeSpeech = phoneSpeech;
+  readonly nativeSpeech = {
+    ...phoneSpeech,
+    voiceCall: voiceCalls(() => ({ hostId: this.paired.id, connectionId: this.connectionId })),
+  };
   readonly voiceAvailable = false;
   readonly models = cachedModelChoices((connectionId, probe) => this.rpc<ModelChoices>('models.list', { connectionId, ...probe }));
   state: RemoteConnection = { phase: 'connecting', endpoint: null };
@@ -58,7 +111,7 @@ export class NativeClient implements RemoteChatClient {
         if (manifest?.serverId === this.paired.manifest.serverId) {
           this.paired.manifest = manifest;
           this.models.invalidate();
-          this.listeners.forEach(listener => listener({ event: 'connections:changed', payload: {} }));
+          this.listeners.forEach(listener => listener({ event: 'connections:changed', payload: {manifestOnly:true} }));
         }
       }
       if (payload.event === 'connection:state') {

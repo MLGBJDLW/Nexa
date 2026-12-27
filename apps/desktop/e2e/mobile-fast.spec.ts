@@ -171,6 +171,119 @@ test('Nexa Mode shows the exact local package and keeps the full approval inspec
     .toBe(true);
 });
 
+test('opted-in Android dictation keeps one call across apps and one microphone after read-aloud', async ({page})=>{
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone');
+  const open=page.getByTestId('mobile-fast-open');
+  await open.tap({timeout:90000});
+  const panel=page.getByTestId('mobile-fast-panel');
+  const background=panel.getByRole('checkbox',{name:/voice active in the background/i});
+  const listening=()=>page.evaluate(()=>(window as any).phoneDuplex.listening());
+  const log=()=>page.evaluate(()=>(window as any).phoneDuplex.voiceLog as Array<{id:string;action:string}>);
+  await expect(background).not.toBeChecked();
+  await background.check();
+  await panel.getByRole('checkbox',{name:'Read replies automatically'}).check();
+  expect(await log()).toEqual([]);
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(listening).toBe(true);
+  const first=(await log())[0];
+  expect(first.action).toBe('start');
+  expect(first).not.toHaveProperty('hostId',expect.any(String));
+  await page.evaluate(()=>{
+    const app=(window as any).phoneDuplex;
+    app.setHidden(true);
+    app.noMatch();
+  });
+  await expect.poll(listening).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.say('Check the timer'));
+  await expect(panel.locator('.mf-request')).toHaveText('Check the timer');
+  await expect.poll(listening).toBe(true);
+  await page.evaluate(async()=>{
+    const app=(window as any).phoneDuplex;
+    app.holdPlayback();
+    await app.changeFast('completed');
+  });
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.spoken)).toEqual(['The fixture is ready.']);
+  expect(await listening()).toBe(false);
+  await page.evaluate(()=>(window as any).phoneDuplex.finishPlayback());
+  await expect.poll(listening).toBe(true);
+  const starts=()=>page.evaluate(()=>(window as any).phoneDuplex.recognitionCount());
+  expect(await starts()).toBe(4);
+  await page.evaluate(async()=>{
+    const app=(window as any).phoneDuplex;
+    app.setHidden(false);
+    await app.refreshAccounts(true);
+  });
+  await expect.poll(listening).toBe(true);
+  expect(await starts()).toBe(4);
+  expect((await log()).every(v=>v.id===first.id)).toBe(true);
+  expect((await log()).filter(v=>v.action==='start')).toHaveLength(1);
+  await page.evaluate(()=>(window as any).phoneDuplex.speechFailure('speech_busy'));
+  await expect.poll(starts).toBe(5);
+  await page.evaluate(()=>(window as any).phoneDuplex.notificationStop());
+  await expect.poll(listening).toBe(false);
+  await page.keyboard.press('Escape');
+  await open.tap();
+  await expect(background).toBeChecked();
+  expect(await listening()).toBe(false);
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(listening).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.staleStop());
+  expect(await listening()).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.refreshAccounts(false));
+  await expect.poll(listening).toBe(false);
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(listening).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.speechFailure('speech_timeout'));
+  await expect(panel.getByRole('alert')).toBeVisible();
+  await expect(panel.locator('.mf-mic')).toHaveAttribute('aria-pressed','false');
+  expect(await listening()).toBe(false);
+});
+
+test('paired background realtime uses native PCM, mutes its own reply and obeys notification Stop', async ({page})=>{
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=computer');
+  await page.getByTestId('mobile-fast-open').tap({timeout:90000});
+  const panel=page.getByTestId('mobile-fast-panel');
+  await panel.getByRole('checkbox',{name:/voice active in the background/i}).check();
+  await panel.getByRole('checkbox',{name:'Read replies automatically'}).check();
+  await panel.locator('.mf-selector select').selectOption({index:1});
+  const log=()=>page.evaluate(()=>(window as any).phoneDuplex.voiceLog as Array<{id:string;action:string;muted?:boolean}>);
+  const requests=()=>page.evaluate(()=>(window as any).phoneDuplex.actions.filter((v:any)=>v.method==='chat.fastStart'));
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(log).toContainEqual(expect.objectContaining({
+    action:'start',sessionId:'control-mic',hostId:'fixture',connectionId:expect.any(String),
+  }));
+  const utterance=(turn:number,text:string)=>page.evaluate(({turn,text})=>{
+    const push=(window as any).phoneDuplex.controlVoice;
+    push({kind:'begin',turn});
+    push({kind:'final',turn,text});
+  },{turn,text});
+  await page.evaluate(()=>(window as any).phoneDuplex.setHidden(true));
+  await utterance(1,'Check this application');
+  await expect.poll(requests).toHaveLength(1);
+  await page.evaluate(async()=>{
+    const app=(window as any).phoneDuplex;
+    app.holdPlayback();
+    await app.changeFast('completed');
+  });
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.spoken)).toEqual(['The fixture is ready.']);
+  await utterance(2,'This is an echo');
+  await page.evaluate(()=>(window as any).phoneDuplex.finishPlayback());
+  await expect.poll(async()=>(await log()).filter(v=>v.action==='mute').map(v=>v.muted)).toEqual([true,false]);
+  await utterance(3,'Read the next line');
+  await expect.poll(requests).toHaveLength(2);
+  expect((await requests())[1].input.message).toBe('Read the next line');
+  await page.evaluate(()=>(window as any).phoneDuplex.notificationStop());
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.actions.filter((v:any)=>v.method==='chat.stop')))
+    .toEqual([{method:'chat.stop',input:{conversationId:'control',runId:'control-2'}}]);
+  await utterance(4,'Ignore this late transcript');
+  await page.evaluate(()=>(window as any).phoneDuplex.setHidden(false));
+  await expect(panel.locator('.mf-mic')).toHaveAttribute('aria-pressed','false');
+  expect(await requests()).toHaveLength(2);
+  expect(await page.evaluate(()=>(window as any).phoneDuplex.tracks())).toEqual([]);
+  expect(await page.evaluate(()=>(window as any).phoneDuplex.audio())).toBe(0);
+  expect((await log()).filter(v=>v.action==='start')).toHaveLength(1);
+});
+
 test('Nexa Mode uses normal requests and keeps current task restrictions in the original words', async ({page})=>{
   await page.addInitScript(()=>localStorage.setItem('nexa.approval.local-phone','allow_all'));
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone');

@@ -88,6 +88,8 @@
   "fastOpenPhone": "Abrir Nexa Mode",
   "fastHostDisabled": "Ative o Nexa Mode no computador pareado.",
   "fastAutoRead": "Ler respostas automaticamente",
+  "fastBackgroundVoice": "Manter a voz ativa em segundo plano",
+  "fastBackgroundVoiceHint": "Ao tocar no microfone, a Nexa continua ouvindo e atendendo aos seus pedidos mesmo em outros aplicativos. Pare pela notificação.",
   "computerUseFastPhoneHint": "Controle o dispositivo selecionado por voz ou texto. O Nexa pode agir e enviar formulários sem pedir confirmação a cada etapa. Toque em “Parar” para interromper a tarefa.",
   "noiseProtection": "Filtro de ruído ativo",
   "noiseProtectionHint": "Fale naturalmente perto do microfone. O Nexa filtra batidas curtas e sons de alerta, mas não identifica quem fala.",
