@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.28](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.27...nexa-monorepo-v0.22.28) (2026-12-27)
+
+
+### Features
+
+* **computer-use:** unify desktop navigation, voice controls and mobile gestures ([#710](https://github.com/MLGBJDLW/Nexa/issues/710)) ([6afe997](https://github.com/MLGBJDLW/Nexa/commit/6afe9976f0eeae6a2f2071f8ba6c52d738a71542))
+
 ## [0.22.27](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.26...nexa-monorepo-v0.22.27) (2026-12-27)
 
 ### Highlights
