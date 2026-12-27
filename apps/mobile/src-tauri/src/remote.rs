@@ -3,7 +3,7 @@ use crate::platform;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex;
 use tokio_tungstenite::{
     connect_async,
@@ -58,6 +58,26 @@ struct EventConnection {
     audio: Arc<Mutex<Option<tokio::sync::mpsc::Sender<AudioFrame>>>>,
     reconnect: Arc<tokio::sync::Notify>,
     route_changes: tokio::sync::watch::Sender<()>,
+    voice: tokio::sync::watch::Sender<bool>,
+}
+
+/// Keeps only the selected host's existing event subscription alive. It
+/// never changes the separate permission to control this Android device.
+pub(crate) struct VoiceLease {
+    active: tokio::sync::watch::Sender<bool>,
+    closed: CancellationToken,
+}
+
+impl VoiceLease {
+    pub(crate) async fn cancelled(&self) {
+        self.closed.cancelled().await;
+    }
+}
+
+impl Drop for VoiceLease {
+    fn drop(&mut self) {
+        self.active.send_replace(false);
+    }
 }
 
 #[derive(Default)]
@@ -469,6 +489,14 @@ pub async fn rpc(
 ) -> Result<Value, String> {
     // The server retains its typed command allowlist; this bridge has no desktop
     // IPC dispatch and sends only to a freshly identity-checked paired host.
+    // A delayed 401 belongs to this connection, never a replacement call.
+    let connection = app
+        .state::<Arc<RemoteHosts>>()
+        .connections
+        .lock()
+        .await
+        .get(id)
+        .map(|entry| entry.cancel.clone());
     let saved = host(app, id).await?;
     let http = client().await?;
     let endpoint = reachable(&http, &saved).await?;
@@ -496,7 +524,14 @@ pub async fn rpc(
         .map_err(|_| if method == "screen.input" {
             "Screen input delivery is uncertain. Inspect the screen after reconnecting before acting again."
         } else { "The connection changed. Retry to recover the task." })?;
-    if reply.status() == reqwest::StatusCode::UNAUTHORIZED {
+    if reply.status() == reqwest::StatusCode::UNAUTHORIZED
+        && connection
+            .as_ref()
+            .is_none_or(|token| !token.is_cancelled())
+    {
+        if let Some(cancel) = connection {
+            cancel.cancel();
+        }
         emit_revoked(app, id);
     }
     if method == "sync.serviceCredentials"
@@ -523,6 +558,30 @@ fn emit_revoked(app: &AppHandle, id: &str) {
 }
 
 impl RemoteHosts {
+    pub(crate) async fn voice_lease(
+        &self,
+        host: Option<&str>,
+        owner: Option<&str>,
+    ) -> Result<Option<VoiceLease>, String> {
+        let (host, owner) = match (host, owner) {
+            (None, None) => return Ok(None),
+            (Some(host), Some(owner)) if !host.is_empty() && !owner.is_empty() => (host, owner),
+            _ => return Err("speech_interrupted".into()),
+        };
+        let connections = self.connections.lock().await;
+        let entry = connections
+            .get(host)
+            .filter(|entry| entry.owner == owner && !entry.cancel.is_cancelled())
+            .ok_or("speech_interrupted")?;
+        if entry.voice.send_replace(true) {
+            return Err("speech_busy".into());
+        }
+        Ok(Some(VoiceLease {
+            active: entry.voice.clone(),
+            closed: entry.cancel.clone(),
+        }))
+    }
+
     pub async fn watch_route(
         &self,
         host: &str,
@@ -615,12 +674,14 @@ impl RemoteHosts {
         let audio = Arc::new(Mutex::new(None));
         let reconnect = Arc::new(tokio::sync::Notify::new());
         let (route_changes, _) = tokio::sync::watch::channel(());
+        let (voice, mut listening) = tokio::sync::watch::channel(false);
         let entry = EventConnection {
             owner: connection_id,
             cancel: cancel.clone(),
             audio: audio.clone(),
             reconnect: reconnect.clone(),
             route_changes: route_changes.clone(),
+            voice,
         };
         if let Some(previous) = connections.insert(id.clone(), entry) {
             previous.route_changes.send_replace(());
@@ -628,15 +689,21 @@ impl RemoteHosts {
         }
         let mut background = self.background.subscribe();
         tokio::spawn(async move {
+            // Revocation and final socket shutdown also retire the native
+            // recorder. Transient transport reconnects retain the same owner.
+            let _retire = cancel.clone().drop_guard();
             let Ok(http) = client().await else { return };
             let mut failures = 0u32;
             loop {
                 let hidden = *background.borrow_and_update();
-                if hidden && !phone_control_enabled(&app, &id).await {
+                let in_call = *listening.borrow_and_update();
+                if hidden && !in_call && !phone_control_enabled(&app, &id).await {
                     tokio::select! {
                         _ = cancel.cancelled() => break,
-                        result = background.wait_for(|hidden| !hidden) => if result.is_err() { break; }
+                        result = background.changed() => if result.is_err() { break; },
+                        result = listening.changed() => if result.is_err() { break; },
                     }
+                    continue;
                 }
                 let _ = app.emit("mobile:remote", json!({"hostId":id,"event":"connection:state","payload":{"phase":"reconnecting","endpoint":null}}));
                 let attempt = async {
@@ -692,10 +759,16 @@ impl RemoteHosts {
                                 socket.send(Message::Text(packet.to_string().into())).await.map_err(|e|e.to_string())?;
                                 acknowledgments.insert(sequence,frame.reply);
                             },
-                            result = background.changed() => {
-                                let hidden = *background.borrow_and_update();
+                            result = async {
+                                tokio::select! {
+                                    result = background.changed() => result,
+                                    result = listening.changed() => result,
+                                }
+                            } => {
                                 if result.is_err() { return Ok(false); }
-                                if hidden && !phone_control_enabled(&app, &id).await {
+                                let hidden = *background.borrow_and_update();
+                                let in_call = *listening.borrow_and_update();
+                                if hidden && !in_call && !phone_control_enabled(&app, &id).await {
                                     let _ = socket.close(None).await;
                                     return Ok(true);
                                 }
@@ -705,7 +778,7 @@ impl RemoteHosts {
                                 socket.send(Message::Text("ping".into())).await.map_err(|e| e.to_string())?;
                                 if !control_session.is_empty() {
                                     let enabled=phone_control_enabled(&app,&id).await;
-                                    if !enabled && *background.borrow() {
+                                    if !enabled && *background.borrow() && !*listening.borrow() {
                                         let _ = socket.close(None).await;
                                         return Ok(true);
                                     }
@@ -826,6 +899,42 @@ impl RemoteHosts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn background_voice_follows_one_pairing_and_releases_on_stop_or_disconnect() {
+        let hosts = RemoteHosts::default();
+        let (voice, mut watching) = tokio::sync::watch::channel(false);
+        hosts.connections.lock().await.insert(
+            "desktop".into(),
+            EventConnection {
+                owner: "session".into(),
+                cancel: CancellationToken::new(),
+                audio: Default::default(),
+                reconnect: Default::default(),
+                route_changes: Default::default(),
+                voice,
+            },
+        );
+        assert!(hosts.voice_lease(None, None).await.unwrap().is_none());
+        assert!(hosts.voice_lease(Some("desktop"), None).await.is_err());
+        assert!(hosts
+            .voice_lease(Some("desktop"), Some("stale"))
+            .await
+            .is_err());
+        assert!(!*watching.borrow());
+        let start = || hosts.voice_lease(Some("desktop"), Some("session"));
+        let first = start().await.unwrap().unwrap();
+        assert!(*watching.borrow_and_update());
+        assert!(start().await.is_err());
+        drop(first);
+        assert!(!*watching.borrow());
+        let call = start().await.unwrap().unwrap();
+        hosts.close("desktop", Some("session")).await;
+        tokio::time::timeout(Duration::from_secs(1), call.cancelled())
+            .await
+            .unwrap();
+        assert!(start().await.is_err());
+    }
 
     #[test]
     fn phone_control_negotiates_per_connection_and_never_reduces_tap_count() {

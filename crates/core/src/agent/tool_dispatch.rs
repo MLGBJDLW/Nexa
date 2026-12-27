@@ -177,9 +177,23 @@ fn approval_context_failure(
         return crate::tools::structured_tool_error_result_with_side_effect(
             call_id,
             "computer_observation_stale",
-            "The target changed before dispatch. No input was sent.".to_owned(),
+            crate::live_analysis::control_session::STALE_VIEW,
             serde_json::json!({"tool":"computer_use","recovery":"Inspect the current desktop before replanning. Never reuse old coordinates."}),
             true,
+            crate::tools::ToolSideEffect::NotStarted,
+            None,
+        );
+    }
+    if tool_name == "nexa_desktop"
+        && matches!(&error,CoreError::InvalidInput(reason)
+        if reason == crate::live_analysis::control_session::NOT_FOUND)
+    {
+        return crate::tools::structured_tool_error_result_with_side_effect(
+            call_id,
+            crate::live_analysis::control_session::NOT_FOUND,
+            "No single existing window was available to switch to. No input was sent.",
+            serde_json::json!({"tool":"computer_use","recovery":"Inspect the current desktop. Use a visible route only if the user requested it."}),
+            false,
             crate::tools::ToolSideEffect::NotStarted,
             None,
         );
@@ -262,8 +276,16 @@ fn retain_screen_receipt(tool_name: &str, result: &mut crate::tools::ToolResult)
         }
         "phone_control" if root["kind"] == "phoneObservation" => {
             if let Some(view) = root.get_mut("result").and_then(Value::as_object_mut) {
-                if let Some(Value::Array(nodes)) = view.remove("nodes") {
-                    view.insert("nodeCount".into(), nodes.len().into());
+                let mut trimmed = false;
+                for (key, count) in [("nodes", "nodeCount"), ("apps", "appCount")] {
+                    if let Some(payload) = view.remove(key) {
+                        trimmed = true;
+                        if let Value::Array(items) = payload {
+                            view.insert(count.into(), items.len().into());
+                        }
+                    }
+                }
+                if trimmed {
                     result.content = Value::Object(view.clone()).to_string();
                 }
             }
@@ -1487,6 +1509,21 @@ impl ToolDispatchRuntime<'_> {
                             }
                         };
                         let parsed_args = &invocation.arguments;
+                        #[cfg(all(windows, feature = "desktop-control"))]
+                        if self.live_voice && delegated && !workspace_isolation
+                            && execution_call.name == "nexa_desktop" && parsed_args["action"] == "switch_app"
+                        {
+                            if let Err(error) = crate::tools::nexa_desktop::bind_voice_switch(
+                                self.tools, execution_conversation_id, parsed_args,
+                            ).await {
+                                let failed = approval_context_failure(&tc.id, &execution_call.name, error);
+                                return FinishedToolExecution {
+                                    index, call: tc, timeout: tool_timeout,
+                                    outcome: ToolExecutionOutcome::Result(failed, ToolRunStatus::Failed),
+                                    elapsed: Duration::ZERO,
+                                };
+                            }
+                        }
                         #[cfg(all(windows, feature = "desktop-control"))]
                         let mut draft = match crate::tools::nexa_desktop::draft::prepare(
                             self.tools, &execution_call.name, execution_conversation_id, execution_turn_id, desktop_prompt, parsed_args,
@@ -3633,6 +3670,21 @@ mod visual_attachment_tests {
         assert!(step.contains("private"));
         assert!(!serde_json::to_string(&phone).unwrap().contains("private"));
         assert_eq!(phone.artifacts.unwrap()["result"]["actionReceiptId"], "ack");
+        let page = serde_json::json!({"deviceId":"local","apps":[{"label":"private"}],
+            "hasMore":true,"nextOffset":1});
+        let mut list = ToolResult {
+            call_id: "apps".into(),
+            is_error: false,
+            content: page.to_string(),
+            artifacts: Some(serde_json::json!({"kind":"phoneObservation","result":page})),
+        };
+        assert!(list.llm_context_content().contains("private"));
+        retain_screen_receipt("phone_control", &mut list);
+        assert!(!serde_json::to_string(&list).unwrap().contains("private"));
+        let saved = &list.artifacts.unwrap()["result"];
+        assert_eq!(saved["appCount"], 1);
+        assert_eq!(saved["hasMore"], true);
+        assert_eq!(saved["nextOffset"], 1);
     }
 
     #[test]

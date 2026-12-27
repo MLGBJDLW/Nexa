@@ -201,6 +201,9 @@ struct ScreenshotGuard {
     // Set only by the local Fast desktop sampler. Retires with its pixels.
     #[cfg(all(windows, feature = "desktop-control"))]
     desktop: Option<monitors::DesktopMapping>,
+    // Private host decision made before a compound gesture is split.
+    #[cfg(all(windows, feature = "desktop-control"))]
+    prefer_semantic: bool,
     #[cfg(all(windows, feature = "desktop-control"))]
     search_box: Option<platform::start::SearchBox>,
     #[cfg(all(windows, feature = "desktop-control"))]
@@ -238,6 +241,9 @@ struct WindowSnapshot {
     /// Host surfaces may be observed, but never receive computer-control input.
     #[serde(default)]
     observation_only: bool,
+    /// Non-rectangular tool surfaces need native point ownership checks.
+    #[serde(skip)]
+    layered_tool: bool,
     /// Host-observed native ownership proof, never accepted from model JSON.
     /// Its owner snapshot is a shallow identity snapshot without another owner.
     #[serde(skip)]
@@ -592,6 +598,8 @@ fn frame_guard<P: image::Pixel<Subpixel = u8> + 'static>(
         frame_hashes: None,
         #[cfg(all(windows, feature = "desktop-control"))]
         desktop: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        prefer_semantic: false,
         #[cfg(all(windows, feature = "desktop-control"))]
         search_box: None,
         #[cfg(all(windows, feature = "desktop-control"))]

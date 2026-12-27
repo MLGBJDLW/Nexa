@@ -99,6 +99,7 @@ impl RunHost {
         &self,
         token: &CancellationToken,
         first_foreground: bool,
+        control_session: &str,
     ) -> Result<Option<u32>, String> {
         if token.is_cancelled() {
             return Err("Phone job was stopped.".into());
@@ -107,8 +108,17 @@ impl RunHost {
             return Ok(None);
         };
         let stopped = token.clone();
-        let channel = tauri::ipc::Channel::<Value>::new(move |_| {
-            stopped.cancel();
+        let control_session = control_session.to_owned();
+        let channel = tauri::ipc::Channel::<Value>::new(move |input| {
+            // An explicit Stop all has no scope. Dismissing the phone-control
+            // notification only cancels the turn that owns the screen.
+            if input.deserialize::<Value>().is_ok_and(|event| {
+                event
+                    .get("controlSession")
+                    .is_none_or(|id| id == &control_session)
+            }) {
+                stopped.cancel();
+            }
             Ok(())
         });
         platform::call(

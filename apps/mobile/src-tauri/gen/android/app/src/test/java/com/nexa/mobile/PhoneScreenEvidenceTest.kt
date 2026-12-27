@@ -4,11 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PhoneScreenEvidenceTest {
+    @Test fun launcherLabelsAndPackagesCannotShadowEachOtherAcrossPages() {
+        val entries = mutableListOf(Triple("org.example.clock", "Clock", "Main"))
+        repeat(81) { entries.add(Triple("other.$it", "Other $it", "Main")) }
+        entries.add(Triple("org.example.alias", "ORG.EXAMPLE.CLOCK", "Main"))
+        entries.add(Triple("org.example.alone", "org.example.alone", "Main"))
+        val unique = uniquePhoneLaunchers(entries)
+        assertFalse("org.example.clock" in unique)
+        assertFalse("org.example.alias" in unique)
+        assertTrue("org.example.alone" in unique)
+    }
+
     @Test fun fastReadbackStillWaitsForTheOriginalTargetAndAQuietScreen() {
         assertTrue(waitForPhoneReadback(false, true, 180, 120))
         assertTrue(waitForPhoneReadback(true, false, 180, 120))
         assertTrue(waitForPhoneReadback(true, true, 180, 50))
         assertFalse(waitForPhoneReadback(true, true, 180, 120))
+        assertTrue(waitForPhoneReadback(true, true, 350, 250, 220))
+        assertFalse(waitForPhoneReadback(true, true, 800, 250, 650))
+        assertFalse(waitForPhoneReadback(true, true, 1500, 10, 10))
         assertFalse(waitForPhoneReadback(true, false, 1500, 0))
     }
     private val editor = Any()

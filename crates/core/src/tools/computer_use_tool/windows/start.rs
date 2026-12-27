@@ -27,7 +27,7 @@ pub(super) fn allowed_keys(name: &str, keys: &[VIRTUAL_KEY], single: bool) -> bo
     if keys.contains(&VK_LWIN) || keys.contains(&VK_RWIN) {
         return single
             && (keys == [VK_LWIN]
-                || [b'S', b'T', b'N']
+                || b"STN"
                     .iter()
                     .any(|c| keys == [VK_LWIN, VIRTUAL_KEY(u16::from(*c))]));
     }
@@ -72,11 +72,11 @@ fn classify(name: &str, family: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn system_host(w: &WindowSnapshot) -> bool {
+pub(in crate::tools::computer_use_tool) fn system_host(w: &WindowSnapshot) -> bool {
     host_name(&w.app_name) && package(w.pid).is_some_and(|p| classify(&w.app_name, &p).is_some())
 }
 
-fn package(pid: u32) -> Option<String> {
+pub(super) fn package(pid: u32) -> Option<String> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buffer = [0u16; 256];
     let mut len = buffer.len() as u32;

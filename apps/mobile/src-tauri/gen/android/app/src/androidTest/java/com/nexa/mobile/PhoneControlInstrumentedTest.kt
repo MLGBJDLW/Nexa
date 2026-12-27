@@ -3,6 +3,9 @@ package com.nexa.mobile
 import android.app.NotificationManager
 import android.content.Intent
 import android.os.SystemClock
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.tauri.plugin.Invoke
@@ -33,9 +36,17 @@ class PhoneControlInstrumentedTest {
         durationScale(1)
         try {
             instrumentation.runOnMainSync { service.setOverlay(false); overlay = PhoneAssistantOverlay(service); overlay.show() }
-            SystemClock.sleep(200)
             val bounds = android.graphics.Rect()
-            val window = automation.windows.first { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            val attachDeadline = SystemClock.elapsedRealtime() + 3000
+            fun attached() = automation.windows.firstOrNull {
+                it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+            }
+            var found = attached()
+            while (found == null && SystemClock.elapsedRealtime() < attachDeadline) {
+                SystemClock.sleep(40)
+                found = attached()
+            }
+            val window = requireNotNull(found) { "The floating assistant never attached" }
             window.getBoundsInScreen(bounds)
             fun pixels(bitmap: android.graphics.Bitmap): IntArray { val result = IntArray(bounds.width()*bounds.height()); bitmap.getPixels(result,0,bounds.width(),bounds.left,bounds.top,bounds.width(),bounds.height()); bitmap.recycle(); return result }
             val first = pixels(capture("overlay-floating-first.png"))
@@ -69,6 +80,17 @@ class PhoneControlInstrumentedTest {
     }
     @Before fun openFixture() {
         val automation = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        // Replacing a debug APK can leave the emulator binding to a dead
+        // instance. Writing the identical component again cannot rebind it.
+        val enabled = android.provider.Settings.Secure.getString(instrumentation.targetContext.contentResolver,
+            android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        if (PhoneAccessibilityService.instance == null &&
+            enabled?.let { android.content.ComponentName.unflattenFromString(it) } ==
+                android.content.ComponentName(instrumentation.targetContext, PhoneAccessibilityService::class.java)) {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                automation.executeShellCommand("settings delete secure enabled_accessibility_services")
+            ).use { it.readBytes() }
+        }
         for (command in listOf("settings put global window_animation_scale 0", "settings put global transition_animation_scale 0", "settings put global animator_duration_scale 0", "settings put secure enabled_accessibility_services com.nexa.mobile/.PhoneAccessibilityService", "settings put secure accessibility_enabled 1")) {
             android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use { it.readBytes() }
         }
@@ -186,7 +208,8 @@ class PhoneControlInstrumentedTest {
             try {
                 val invoke = Invoke(1, "speech", 1, 2, { id, data -> callbackId = id; payload = data }, "{}", ObjectMapper())
                 PhoneSpeech::class.java.getDeclaredField("listening").apply { isAccessible = true }.set(speech, invoke)
-                PhoneSpeech::class.java.getDeclaredMethod("finishRecognition", String::class.java, String::class.java).apply { isAccessible = true }.invoke(speech, "", null)
+                PhoneSpeech::class.java.getDeclaredMethod("finishRecognition", String::class.java, String::class.java,
+                    Float::class.javaObjectType).apply { isAccessible = true }.invoke(speech, "", null, null)
                 assertEquals("Empty recognition must explain why the microphone stopped: $payload", 2L, callbackId)
                 assertTrue(payload, payload.contains("speech_no_match"))
             } finally { speech.destroy() }
@@ -225,7 +248,7 @@ class PhoneControlInstrumentedTest {
                 // Deliver the channel event while the screenshot is pending.
                 // Leave the emulator's real notification preferences intact.
                 if (interrupt) android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    TaskService.refreshRemoteAccess(service, blocked(TaskService.STATUS_CHANNEL))
+                    TaskService.refreshControlAccess(service, blocked(TaskService.STATUS_CHANNEL))
                 }
             }
             assertTrue(done.await(8,TimeUnit.SECONDS)); return result
@@ -249,7 +272,7 @@ class PhoneControlInstrumentedTest {
             assertFalse(remote("status","computer-a").optBoolean("enabled"))
             assertTrue(remote("execute","computer-a").optBoolean("nativeError"))
             enable()
-            instrumentation.runOnMainSync { TaskService.refreshRemoteAccess(service, blocked(TaskService.CHANNEL)) }
+            instrumentation.runOnMainSync { TaskService.refreshControlAccess(service, blocked(TaskService.CHANNEL)) }
             assertTrue(remote("status","computer-a").optBoolean("enabled"))
             val stopped = remote("execute","computer-a", interrupt = true)
             assertEquals(summary(stopped), "phone_control_cancelled", stopped.optString("code"))
@@ -283,16 +306,15 @@ class PhoneControlInstrumentedTest {
     @Test fun delayedScreenshotTapRevalidatesPixelsAndReturnsNextObservation() {
         val screen = call(JSONObject().put("action", "screenshot"))
         assertFalse(summary(screen), screen.optBoolean("nativeError"))
-        val target = node(screen, "Apply message").getJSONArray("bounds")
-        val image = screen.getJSONObject("image")
-        val x = (target.getDouble(0) + target.getDouble(2)) / 2 * image.getInt("width") / image.getInt("displayWidth")
-        val y = (target.getDouble(1) + target.getDouble(3)) / 2 * image.getInt("height") / image.getInt("displayHeight")
+        val point = node(screen, "Apply message").getJSONArray("tapPoint")
         // Reproduce model/approval latency without a slow wall-clock test.
         instrumentation.runOnMainSync {
             val field = PhoneAccessibilityService::class.java.getDeclaredField("observedAt").apply { isAccessible = true }
             field.setLong(service, SystemClock.elapsedRealtime() - 20_000)
         }
-        val tapped = call(args(screen, "tap").put("x", x).put("y", y))
+        val tapped = call(args(screen, "tap").put("x", point.getInt(0)).put("y", point.getInt(1))
+            .put("nexaFastFeedback", true))
+        assertEquals(summary(tapped), "accessibility_click", tapped.optString("inputMethod"))
         assertFalse(summary(tapped), tapped.optBoolean("nativeError"))
         assertTrue(summary(tapped), tapped.optBoolean("actionAccepted"))
         assertNotEquals(screen.getString("observationId"), tapped.optString("observationId"))
@@ -300,6 +322,24 @@ class PhoneControlInstrumentedTest {
     }
 
     @Test fun explicitDoubleTapUsesTheProjectedPointOfOneScreenshot() {
+        // Android can coalesce View.performClick callbacks under load.
+        // Verify actual target contacts and system double-tap recognition.
+        val contacts = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val doubles = java.util.concurrent.atomic.AtomicInteger()
+        instrumentation.runOnMainSync {
+            val activity = requireNotNull(PhoneControlFixtureActivity.current)
+            val result = activity.findViewById<android.widget.TextView>(1003)
+            val form = result.parent as android.widget.LinearLayout
+            val detector = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent) = true
+                override fun onDoubleTap(e: MotionEvent): Boolean { doubles.incrementAndGet(); return true }
+            })
+            form.getChildAt(form.indexOfChild(result) - 1).setOnTouchListener { _, event ->
+                if (event.actionMasked != MotionEvent.ACTION_MOVE) contacts.add(event.actionMasked)
+                detector.onTouchEvent(event)
+                false
+            }
+        }
         val before = call(JSONObject().put("action","screenshot"))
         val button = node(before,"Apply message")
         val bounds = button.getJSONArray("screenshotBounds")
@@ -312,7 +352,37 @@ class PhoneControlInstrumentedTest {
         assertFalse(result.getBoolean("actionOutcomeUnknown"))
         assertTrue(result.getBoolean("screenChanged"))
         assertEquals("double_tap",result.getString("inputMethod"))
-        assertEquals("Applied 2",node(result,"Applied 2").getString("text"))
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), contacts)
+        assertEquals(1, doubles.get())
+    }
+
+    @Test fun containerWithoutClickActionCannotTapItsSendChild() {
+        val clicks = java.util.concurrent.atomic.AtomicInteger()
+        instrumentation.runOnMainSync {
+            val activity = requireNotNull(PhoneControlFixtureActivity.current)
+            val container = object : android.widget.FrameLayout(activity) {
+                override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(info)
+                    info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+                }
+            }
+            container.contentDescription = "Message panel"
+            container.setOnClickListener { clicks.incrementAndGet() }
+            container.addView(android.widget.Button(activity).apply {
+                text = "Send"
+                setOnClickListener { clicks.incrementAndGet() }
+            }, android.widget.FrameLayout.LayoutParams(-1, -1))
+            activity.setContentView(container)
+        }
+        instrumentation.waitForIdleSync()
+        val before = call(JSONObject().put("action","screenshot"))
+        val panel = node(before, "Message panel")
+        assertTrue(panel.getBoolean("clickable"))
+        assertNotEquals(panel.getInt("nodeId"), node(before, "Send").getInt("clickNodeId"))
+        val reply = call(args(before, "click").put("nodeId", panel.getInt("nodeId")).put("nexaFastFeedback", true))
+        assertFalse(summary(reply), reply.getBoolean("actionPerformed"))
+        assertEquals("phone_action_unavailable", reply.getString("code"))
+        assertEquals(0, clicks.get())
     }
 
     @Test fun captionFindsItsOriginalClickableRowAndScrollContainer() {
@@ -361,12 +431,167 @@ class PhoneControlInstrumentedTest {
         assertEquals(1,count.get())
     }
 
-    @Test fun fastModeNeverLaunchesAPackageDirectly() {
+    @Test fun aShortPaneCanScrollNativelyWithoutSpaceForASwipe() {
+        lateinit var pane: android.widget.ScrollView
+        instrumentation.runOnMainSync {
+            val activity = requireNotNull(PhoneControlFixtureActivity.current)
+            val form = android.widget.FrameLayout(activity)
+            pane = android.widget.ScrollView(activity).apply {
+                contentDescription = "Narrow reader"
+                isVerticalScrollBarEnabled = false
+                addView(android.widget.TextView(activity).apply { text = "Line\n".repeat(80) })
+            }
+            val height = (42 * activity.resources.displayMetrics.density).toInt()
+            form.addView(pane, android.widget.FrameLayout.LayoutParams(-1, height, android.view.Gravity.CENTER))
+            activity.setContentView(form)
+        }
+        instrumentation.waitForIdleSync()
+        val screen = call(JSONObject().put("action", "screenshot"))
+        val point = node(screen,"Narrow reader").getJSONArray("tapPoint")
+        val moved = call(args(screen, "scroll_forward").put("x",point.getInt(0)).put("y",point.getInt(1))
+            .put("nexaFastFeedback",true))
+        assertEquals(summary(moved), "accessibility_scroll", moved.optString("inputMethod"))
+        instrumentation.runOnMainSync { assertTrue(pane.scrollY > 0) }
+    }
+
+    @Test fun missingSemanticAcknowledgementNeverTriggersASecondGesture() {
+        val deliveries = java.util.concurrent.atomic.AtomicInteger()
+        instrumentation.runOnMainSync {
+            val activity = requireNotNull(PhoneControlFixtureActivity.current)
+            activity.setContentView(object : android.widget.Button(activity) {
+                override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean {
+                    if (action != AccessibilityNodeInfo.ACTION_CLICK) return super.performAccessibilityAction(action, arguments)
+                    deliveries.incrementAndGet()
+                    return false
+                }
+            }.apply {
+                text = "Unacknowledged"
+                setOnClickListener { deliveries.incrementAndGet() }
+            })
+        }
+        instrumentation.waitForIdleSync()
+        val screen = call(JSONObject().put("action", "screenshot"))
+        val point = node(screen, "Unacknowledged").getJSONArray("tapPoint")
+        val receipt = call(args(screen,"tap").put("x", point.getInt(0)).put("y", point.getInt(1))
+            .put("nexaFastFeedback", true))
+        assertTrue(summary(receipt), receipt.optBoolean("actionOutcomeUnknown"))
+        assertFalse(receipt.getBoolean("retryable"))
+        assertEquals(1, deliveries.get())
+    }
+
+    @Test fun localNotificationDismissalOnlyRetiresTheScreenOwner() {
+        val automation = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("pm grant com.nexa.mobile android.permission.POST_NOTIFICATIONS")).use { it.readBytes() }
+        val context = instrumentation.targetContext
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val intent = Intent(context, TaskService::class.java)
+        fun status() = manager.activeNotifications.firstOrNull { it.id == TaskService.NOTIFICATION }?.notification
+        fun waitFor(condition: () -> Boolean) {
+            val deadline = SystemClock.elapsedRealtime() + 4_000
+            while (!condition()) {
+                assertTrue("The task notification did not reflect its owner", SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(50)
+            }
+        }
+        try {
+            TaskService.localTaskActive = true
+            context.startForegroundService(intent)
+            waitFor { status() != null }
+            assertNull(status()?.deleteIntent)
+            instrumentation.runOnMainSync { assertTrue(TaskService.claimLocalControl("current")) }
+            waitFor { status()?.deleteIntent != null }
+            requireNotNull(status()?.deleteIntent).send()
+            waitFor { status()?.deleteIntent == null }
+            instrumentation.runOnMainSync {
+                assertTrue(TaskService.localTaskActive)
+                assertFalse(TaskService.stopRequested.get())
+                assertFalse(TaskService.claimLocalControl("current"))
+                assertTrue(TaskService.claimLocalControl("next"))
+                TaskService.releaseLocalControl("current")
+            }
+            waitFor { status()?.deleteIntent != null }
+        } finally { context.stopService(intent) }
+    }
+
+    @Test fun userStartedVoiceCallKeepsNativePcmAcrossHomeAndStopsFromItsNotification() {
+        val automation = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        for (permission in listOf("RECORD_AUDIO", "POST_NOTIFICATIONS")) {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
+                "pm grant com.nexa.mobile android.permission.$permission")).use { it.readBytes() }
+        }
+        val context = instrumentation.targetContext
+        val id = java.util.UUID.randomUUID().toString()
+        lateinit var plugin: PhonePlugin
+        instrumentation.runOnMainSync { plugin = PhonePlugin(requireNotNull(PhoneControlFixtureActivity.current)) }
+        fun command(action: String, muted: Boolean = false): JSONObject {
+            val result = CountDownLatch(1)
+            var response = JSONObject()
+            val args = JSONObject().put("id",id).put("action",action).put("nativePcm",true)
+                .put("sampleRate",24000).put("muted",muted)
+            val invoke = Invoke(1, "voiceCall", 1, 2, { code, data ->
+                response = JSONObject(data).apply { if (code != 1L) put("nativeError", true) }
+                result.countDown()
+            }, args.toString(), ObjectMapper())
+            instrumentation.runOnMainSync { plugin.voiceCall(invoke) }
+            assertTrue(result.await(6, TimeUnit.SECONDS))
+            assertFalse(response.toString(), response.optBoolean("nativeError"))
+            assertEquals(id, response.getString("id"))
+            return response
+        }
+        fun next(sequence: Long): Long {
+            val deadline = SystemClock.elapsedRealtime() + 4000
+            do {
+                val packet = command("read")
+                assertFalse(packet.getBoolean("stopped"))
+                if (packet.optLong("sequence") > sequence && packet.getString("pcm").isNotEmpty()) return packet.getLong("sequence")
+                SystemClock.sleep(40)
+            } while (SystemClock.elapsedRealtime() < deadline)
+            error("No fresh native PCM for the active call")
+        }
+        try {
+            assertFalse(command("start").getBoolean("foregroundOnly"))
+            val first = next(0)
+            assertTrue(call(JSONObject().put("action","home")).optBoolean("actionAccepted"))
+            instrumentation.runOnMainSync { MeetingCaptureService.visibility(false) }
+            val away = next(first + 2)
+            assertTrue(command("mute",true).getBoolean("muted"))
+            assertEquals("", command("read").optString("pcm"))
+            assertFalse(command("mute").getBoolean("muted"))
+            val resumed = next(away)
+            context.startActivity(Intent(context, PhoneControlFixtureActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            instrumentation.runOnMainSync { MeetingCaptureService.visibility(true) }
+            assertTrue(next(resumed) > resumed)
+            val notice = context.getSystemService(NotificationManager::class.java).activeNotifications.single { it.id == 73 }
+            notice.notification.actions.last().actionIntent.send()
+            val deadline = SystemClock.elapsedRealtime() + 3000
+            while (!command("status").getBoolean("stopped")) {
+                assertTrue(SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(40)
+            }
+            assertEquals("", command("read").optString("pcm"))
+        } finally { command("stop") }
+    }
+
+    @Test fun fastModeOpensOnlyTheSelectedLauncherActivityAndVerifiesForeground() {
         val result = call(JSONObject().put("action","open_app").put("packageName","com.nexa.mobile")
             .put("nexaFastFeedback", true))
         assertEquals("phone_action_unavailable",result.optString("code"))
         assertFalse(result.getBoolean("actionPerformed"))
         instrumentation.runOnMainSync { assertTrue(PhoneControlFixtureActivity.current?.hasWindowFocus() == true) }
+        val pkg = "com.android.settings"
+        val listed = call(JSONObject().put("action", "list_apps").put("query", pkg).put("nexaLocalInventory", true))
+        val apps = listed.getJSONArray("apps")
+        val entry = (0 until apps.length()).map { apps.getJSONObject(it) }.single { it.getString("packageName") == pkg }
+        val request = JSONObject().put("action", "open_app").put("packageName", pkg).put("nexaFastFeedback", true)
+        request.put("nexaLauncherName", entry.getString("name").lowercase())
+        assertFalse(call(request.put("nexaLauncherActivity", "Other")).getBoolean("actionPerformed"))
+        request.put("nexaLauncherActivity", entry.getString("launcherActivity"))
+        assertFalse(call(request.put("nexaLauncherName", "other")).getBoolean("actionPerformed"))
+        val opened = call(request.put("nexaLauncherName", entry.getString("name").lowercase()))
+        assertTrue(summary(opened), opened.optBoolean("verified"))
+        assertEquals(pkg, opened.getString("packageName"))
+        assertEquals("package_intent", opened.getString("inputMethod"))
     }
 
     @Test fun interruptCancelsPendingCaptureAndReleasesTheNextRequest() {

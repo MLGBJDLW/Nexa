@@ -4,6 +4,143 @@ use super::*;
 use nexa_core::browser_runtime::ForegroundInputWatch;
 use serde_json::Value;
 
+// Only click the test form. Neither the panel nor any notification is a
+// click target. The second click must be backed by a new, usable frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "interactive, use scripts/test-nexa-desktop.ps1 -ShellOnly Start, Taskbar, Notifications or Background"]
+async fn shell_then_two_clicks_in_a_visible_fixture() {
+    use windows::Win32::{
+        Foundation::{HWND, POINT, RECT},
+        UI::{
+            HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+            WindowsAndMessaging::{
+                GetAncestor, GetPhysicalCursorPos, GetWindowRect, WindowFromPoint, GA_ROOT,
+            },
+        },
+    };
+    let dir = std::path::PathBuf::from(std::env::var_os("NEXA_DESKTOP_FIXTURE").unwrap());
+    let top = fixture_window(&dir, "reference");
+    let key = match std::fs::read_to_string(dir.join("shell")).unwrap().trim() {
+        "Start" => "win",
+        "Taskbar" => "win+t",
+        "Notifications" => "win+n",
+        "Background" => "button",
+        _ => panic!("unknown panel"),
+    };
+    let background = key == "button";
+    let role = if background { "editor" } else { "reference" };
+    let receiver = fixture_window(&dir, role);
+    let cursor = || {
+        let mut pos = POINT::default();
+        unsafe { GetPhysicalCursorPos(&mut pos) }.unwrap();
+        (pos.x, pos.y)
+    };
+    let initial_cursor = cursor();
+    let db = Database::open_memory().unwrap();
+    let activity = ActivityRuntime::with_database(db.clone()).unwrap();
+    let camera = Arc::new(Desktop::default());
+    let tools = default_tool_registry()
+        .with_computer_use_mode(ComputerUseMode::Fast)
+        .with_nexa_desktop(camera.clone(), false);
+    let watch = ForegroundInputWatch::start().unwrap();
+    let mut frame = 0;
+    for step in ["observe", "panel", "first", "second"] {
+        assert!(!watch.changed());
+        let args = match step {
+            "observe" => {
+                assert_active(top);
+                json!({"action":"observe"})
+            }
+            "panel" => {
+                assert_active(top);
+                if background {
+                    continue;
+                }
+                json!({"action":"press","frame":frame,"key_sequence":key})
+            }
+            _ => {
+                assert_eq!(fixture_window(&dir, role), receiver);
+                let (px, py, hit) = unsafe {
+                    let old =
+                        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                    assert!(!old.0.is_null());
+                    let mut r = RECT::default();
+                    let ok = GetWindowRect(HWND(receiver.0 as usize as *mut _), &mut r);
+                    let x = r.left.midpoint(r.right);
+                    let y = r.top.midpoint(r.bottom);
+                    let root = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+                    SetThreadDpiAwarenessContext(old);
+                    ok.unwrap();
+                    (x, y, root.0 as usize as u64)
+                };
+                assert_eq!(hit, receiver.0, "fixture is not exposed, refusing input");
+                let (x, y) = point(&camera.frame_metadata(frame).unwrap(), px, py);
+                let args = json!({"action":"click","frame":frame,"x":x,"y":y,"wait_ms":250});
+                assert!(
+                    camera
+                        .receiver(&args)
+                        .is_some_and(|w| (w.0, w.1) == receiver),
+                    "visible fixture is not the published receiver"
+                );
+                args
+            }
+        };
+        let raw = args.to_string();
+        let result = tools
+            .execute(
+                "computer_use",
+                ToolExecutionContext::new(step, &raw, &db, &[])
+                    .with_conversation_id(Some("fast-control-shell-test"))
+                    .with_activity_runtime(&activity),
+            )
+            .await
+            .unwrap();
+        let output = result.output_channels();
+        let data = output.data.as_ref().unwrap_or(&Value::Null);
+        println!(
+            "{key}/{step}: delivery={} check={} shell={} route={} capture={}",
+            data["evidence"]["delivery"],
+            data["evidence"]["viewCheck"],
+            data["shellTransition"],
+            data["route"],
+            data["captureFailure"]
+        );
+        assert!(!result.is_error, "{step}: {}", result.content);
+        assert_eq!(output.attachments.len(), 1, "no numbered view");
+        let next = data["frame"].as_u64().unwrap();
+        assert!(next > frame && !watch.changed());
+        if step == "panel" {
+            assert_ne!(unsafe { GetForegroundWindow() }.0 as usize as u64, top.0);
+            assert_eq!(data["evidence"]["uncertain"], false);
+        }
+        if matches!(step, "first" | "second") {
+            if background {
+                // Invoke may itself activate the button. It may not
+                // route an action into an unrelated foreground.
+                let root = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) }.0 as usize as u64;
+                assert!(root == top.0 || root == receiver.0);
+                assert_eq!(
+                    cursor(),
+                    initial_cursor,
+                    "UIA must leave the cursor untouched"
+                );
+                assert!(data["pointerDispatch"].is_null());
+                assert_eq!(data["route"], "invoke_pattern");
+            } else {
+                assert_active(top);
+                assert_eq!(data["pointerDispatch"]["buttonDown"], 1);
+                assert_eq!(data["pointerDispatch"]["buttonUp"], 1);
+            }
+            assert_eq!(data["evidence"]["uncertain"], false);
+            assert_eq!(
+                std::fs::read_to_string(dir.join("count")).unwrap(),
+                if step == "first" { "1" } else { "2" }
+            );
+        }
+        frame = next;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "interactive, use scripts/test-nexa-desktop.ps1 -StartOnly"]
 async fn visual_start_and_search_require_three_distinct_images() {

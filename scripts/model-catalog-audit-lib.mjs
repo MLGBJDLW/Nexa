@@ -245,7 +245,17 @@ export function normalizeGoogleCatalog(endpoint, rows) {
     }));
 }
 
-/** Both gateways discover the rest of the chat picker from their live catalog. */
+// A Friendli deprecation notice is advisory. An explicit null withdraws the
+// notice, while an omitted or malformed timestamp gives us no new evidence.
+function friendliDeprecation(value) {
+  if (value === null) return { expiration_date: null };
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value)) return {};
+  const day = value.slice(0, 10);
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(day) ? { expiration_date: day } : {};
+}
+
+/** Gateways discover the rest of the chat picker from their live catalog. */
 export function normalizeGatewayChatCatalog(endpointId, rows) {
   if (endpointId === 'text:vercel-ai-gateway') {
     return rows.filter(row => row.type === 'language' && isChatModelId(row.id ?? '', 'vercel-ai-gateway')).map(row => ({
@@ -266,6 +276,7 @@ export function normalizeGatewayChatCatalog(endpointId, rows) {
   if (endpointId === 'text:friendli') {
     return rows.filter(row => row.mode === 'chat').map(row => ({
       ...row,
+      ...friendliDeprecation(row.deprecation_date),
       top_provider: { max_completion_tokens: row.max_completion_tokens },
       capabilities: {
         toolCalling: row.functionality?.tool_call,

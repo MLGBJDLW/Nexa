@@ -15,7 +15,7 @@ pub(super) fn private_focus(window: &WindowSnapshot) -> Option<bool> {
         GetGUIThreadInfo, GetWindowLongPtrW, GUITHREADINFO, GWL_STYLE,
     };
     let target = hwnd(window.id);
-    if unsafe { GetForegroundWindow() } != target {
+    if foreground_surface() != target {
         return None;
     }
     let mut info = GUITHREADINFO {
@@ -72,7 +72,7 @@ pub(super) fn private_focus(window: &WindowSnapshot) -> Option<bool> {
             .ok()
             .map(|value| value.as_bool())
     });
-    if unsafe { GetForegroundWindow() } != target {
+    if foreground_surface() != target {
         return None;
     }
     sensitive

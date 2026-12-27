@@ -22,6 +22,8 @@ interface Capture {
   session?: string;
   channel: Channel<VoiceEvent>;
   activeTurn: number;
+  native: boolean;
+  muted: boolean;
   beganAt?: number;
   committedAt?: number;
   retired: number;
@@ -90,13 +92,19 @@ export function useMobileControlVoice(callbacks: Handler) {
     capture.current = null;
     owner.channel.onmessage = () => {};
     owner.queue?.close();
-    cancelRecording();
+    if (!owner.native) cancelRecording();
     if (owner.session) void close(owner.session);
   }
-  async function start() {
+  function mute(muted: boolean) {
+    const owner = capture.current;
+    if (!owner?.native) return;
+    owner.muted = muted;
+    if (muted) owner.retired = Math.max(owner.retired, owner.activeTurn);
+  }
+  async function start(startNative?: (sessionId: string) => Promise<boolean>) {
     if (!route || capture.current) return;
     const channel = new Channel<VoiceEvent>();
-    const owner: Capture = { channel, activeTurn: 0, retired: 0 };
+    const owner: Capture = { channel, activeTurn: 0, retired: 0, native: !!startNative, muted: !!startNative };
     capture.current = owner;
     const current = () => capture.current === owner;
     const fail = (cause: unknown) => {
@@ -106,7 +114,11 @@ export function useMobileControlVoice(callbacks: Handler) {
       }
     };
     channel.onmessage = (event) => {
-      if (!current() || event.turn <= owner.retired || document.hidden) return;
+      if (!current() || event.turn <= owner.retired || (document.hidden && !owner.native)) return;
+      if (owner.muted) {
+        owner.retired = event.turn;
+        return;
+      }
       if (event.kind === 'begin') {
         if (event.turn <= owner.activeTurn) return;
         owner.activeTurn = event.turn;
@@ -148,6 +160,18 @@ export function useMobileControlVoice(callbacks: Handler) {
         return;
       }
       owner.session = ready.id;
+      if (startNative) {
+        // Android owns the recorder and feeds this exact transcription
+        // session. Never open a second WebView microphone or replay PCM.
+        const started = await startNative(ready.id);
+        if (current() && !started) fail('speech_interrupted');
+        if (current()) {
+          // Ownership passed to mobile_voice_call, including teardown.
+          owner.session = undefined;
+          owner.muted = false;
+        }
+        return;
+      }
       const frames = (ready.sampleRate * 40) / 1000;
       const queue = new LiveAudioQueue(
         frames * 2,
@@ -180,5 +204,5 @@ export function useMobileControlVoice(callbacks: Handler) {
     const owner = capture.current;
     return !!owner && owner.activeTurn > owner.retired;
   };
-  return { available: !!route, routes, selected, setSelected, start, stop, hearing, active: () => !!capture.current };
+  return { available: !!route, routes, selected, setSelected, start, stop, mute, hearing, active: () => !!capture.current };
 }

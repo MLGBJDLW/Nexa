@@ -24,6 +24,7 @@ const PhoneSettingsSheet = lazy(() => import('./PhoneSettingsSheet'));
 export interface PhoneConnection { id: string; name: string; provider: string; model: string; defaultSelection?: { model: string }; baseUrl: string | null; supportsDeepseekSearch?: boolean; syncedWith?: string[] }
 export interface ConnectionSyncSummary { supported: boolean; checkedAt: string; connections: number; received: number; sent: number; conflicts: number; deviceOnly: number }
 export interface PhoneCapabilities { accessibility: boolean; accessibilityEnabled?: boolean; accessibilityStatus?: 'connected' | 'disconnected' | 'disabled'; notifications: boolean; taskNotifications?: boolean; restrictedSettingsMayApply?: boolean; batteryOptimized?: boolean; backgroundRestricted?: boolean; manufacturer?: string; androidVersion?: number; screenCapture?: boolean; assistantOverlay?: boolean; remoteControlHost?: string }
+export type PhoneSettingsGroup = 'duplex' | 'computer' | 'permissions';
 export interface MobileState { computerUseMode?: 'standard' | 'fast'; experimentalCodeMode?: boolean; appearance?: AppearanceRegistry; version: string; settings: PhoneSettings | null; activeConnectionId?: string | null; connections?: PhoneConnection[]; connectionSync?: Record<string, ConnectionSyncSummary>; hosts: NativeHost[]; capabilities: PhoneCapabilities }
 
 async function resolvePhoneThemeMedia(assetId: string) {
@@ -38,7 +39,7 @@ export function MobileApp() {
   const [setupSkipped, setSetupSkipped] = useState(() => localStorage.getItem('nexa.mobile.setupSkipped') === 'true');
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [shareWorkspace,setShareWorkspace] = useState(false);
-  const [settingsGroup, setSettingsGroup] = useState<'duplex' | 'computer'>();
+  const [settingsGroup, setSettingsGroup] = useState<PhoneSettingsGroup>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [controlTarget, setControlTarget] = useState<string>();
   const [pendingControl,setPendingControl]=useState(false);
@@ -204,8 +205,8 @@ export function MobileApp() {
     setBusy(true); setError('');
     try { await run(); await refresh(); } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); }
   };
-  const showSettings = useCallback((group?: 'duplex' | 'computer') => {
-    if (group === 'computer') void refresh();
+  const showSettings = useCallback((group?: PhoneSettingsGroup) => {
+    if (group === 'computer' || group === 'permissions') void refresh();
     setSettingsGroup(group); setSettingsLoaded(true); setSettingsOpen(true);
   }, [refresh]);
   useEffect(()=>{
@@ -244,6 +245,9 @@ export function MobileApp() {
     onConfigureDuplex: () => showSettings('duplex'), onComputerUse: () => showSettings('computer'), onFiles: openFiles,
     fastControl: {enabled: !!host || state?.computerUseMode==='fast', open: controlTarget===target, local:target==='phone',
       label:host ? hostLabel(host) : targetLabel, accessible: !!state?.capabilities.accessibility,
+      accessibilityEnabled: state?.capabilities.accessibilityEnabled,
+      taskNotifications: !!state?.capabilities.notifications && state.capabilities.taskNotifications !== false,
+      permissions: () => showSettings('permissions'),
       launch:()=>openControl(), close:()=>setControlTarget(undefined)} };
   const revoked = !!client && connection.phase === 'revoked';
   const activeChat = !!state && (target === 'phone' ? !!state.settings || setupSkipped : !!client && !revoked);

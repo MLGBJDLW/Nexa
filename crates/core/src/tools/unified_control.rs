@@ -812,7 +812,7 @@ fn discovery_examples(schema: &Value) -> Vec<String> {
 // action/target envelope instead of listing unrelated adapters' properties.
 pub(super) fn repair_input(schema: &Value, code: &str) -> String {
     if schema["properties"].get("frame").is_some() && schema["properties"].get("target").is_none() {
-        return "Use observe for the current numbered desktop. Use one action per new frame. To open an app press Win once, inspect Start, use a visible icon or locate the exact app in Search. Never run a path, command or a blind Enter. Never replay uncertain input.".into();
+        return "Use observe for the current numbered desktop. Use one action per new frame. Use switch_app when canSwitchExisting is true for the caller's named app. Check foregroundVerified. Only for a new app press Win once, inspect Start, use a visible icon or locate the exact app in Search. Never run a path, command or a blind Enter. Never replay uncertain input.".into();
     }
 
     if matches!(
@@ -891,6 +891,11 @@ fn control_description(
         });
     }
     if kinds.contains("phone") {
+        if fast && actions.contains("open_app") {
+            description.push_str(
+                "Use list_apps and open_app only for a named local launcher entry marked canOpen. ",
+            );
+        }
         description.push_str(if fast {
             "Android: select target.device_id and check status. Use recents to switch, home to find a launcher icon. Inspect the new screen. Use the current observation_id and target.package_name. Click a visible clickNodeId. For taps use screenshot tapPoint pixels (tap_count=2 only for double tap), never display bounds. Scroll via scrollNodeId or screenshot x,y. Verify the new screen before acting. "
         } else {
@@ -989,11 +994,17 @@ pub(crate) fn definition(
                 }, "required":["action","target"], "additionalProperties":false
             }));
         }
+        // The dedicated local Android host verifies a named launcher entry
+        // for this turn. A paired host has no such local launch authority.
+        let local_phone =
+            kind == "phone" && schema["properties"]["deviceId"]["enum"] == json!(["local"]);
         let backend_actions = backend_actions
             .iter()
             .filter_map(Value::as_str)
             .filter(|action| *action != "capture_desktop")
-            .filter(|action| !(mode.is_fast() && kind == "phone" && *action == "open_app"))
+            .filter(|action| {
+                !(mode.is_fast() && kind == "phone" && !local_phone && *action == "open_app")
+            })
             .map(|action| public_action(&backend.name, action))
             .collect::<Vec<_>>();
         if backend_actions.is_empty() {
@@ -1191,6 +1202,10 @@ mod tests {
 
     #[async_trait]
     impl crate::tools::phone_control_tool::PhoneControlHost for RecordingBackend {
+        fn local_only(&self) -> bool {
+            self.name == "local"
+        }
+
         async fn control(
             &self,
             _: &str,
@@ -1468,8 +1483,7 @@ mod tests {
         assert!(local_bytes(&compact) * 5 < local_bytes(&ordinary) * 4);
         strip_hints(&mut ordinary.parameters);
         strip_hints(&mut compact.parameters);
-        // A deliberate capability narrowing: Fast Android must use the
-        // launcher/recents, ordinary paired chat retains package opening.
+        // A paired Fast host must still use visible icons or Recents.
         fn without_package_launch(schema: &mut Value) -> usize {
             match schema {
                 Value::Array(xs) => {
@@ -1484,6 +1498,31 @@ mod tests {
         assert_eq!(without_package_launch(&mut compact.parameters), 0);
         assert!(without_package_launch(&mut ordinary.parameters) > 0);
         assert_eq!(compact.parameters, ordinary.parameters);
+
+        // Exercise the same package boundary as the standalone Android host.
+        let db = Database::open_memory().unwrap();
+        let mut local =
+            ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+        local.register(Box::new(
+            crate::tools::phone_control_tool::PhoneControlTool(Arc::new(RecordingBackend {
+                name: "local",
+                calls: Default::default(),
+            })),
+        ));
+        for enabled in [true, false] {
+            db.set_package_host_package_enabled("desktop-automation", enabled)
+                .unwrap();
+            let assembled = crate::package_host::PackageRuntimeAssembler::database_builtin(&db)
+                .unwrap()
+                .assemble_tool_registry(local.clone())
+                .unwrap();
+            assert_eq!(assembled.tools.contains("phone_control"), enabled);
+            let definition = assembled.tools.definition(TOOL_NAME);
+            assert_eq!(definition.is_some(), enabled);
+            if let Some(mut def) = definition {
+                assert!(without_package_launch(&mut def.parameters) > 0);
+            }
+        }
     }
 
     #[test]

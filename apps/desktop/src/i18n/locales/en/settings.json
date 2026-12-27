@@ -88,6 +88,8 @@
   "fastOpenPhone": "Open Nexa Mode",
   "fastHostDisabled": "Enable Nexa Mode on the paired computer.",
   "fastAutoRead": "Read replies automatically",
+  "fastBackgroundVoice": "Keep voice active in the background",
+  "fastBackgroundVoiceHint": "After you tap the microphone, Nexa can hear and act on requests in other apps. Stop from the notification.",
   "computerUseFastPhoneHint": "Controls the selected device by voice or text. Nexa can act and submit forms without asking at each step. Tap Stop to interrupt.",
   "noiseProtection": "Noise protection is on",
   "noiseProtectionHint": "Speak naturally near the microphone. Nexa filters brief clinks and chimes but cannot identify the speaker.",

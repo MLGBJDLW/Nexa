@@ -88,6 +88,10 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   }
   const glimmer = find({ ...router, model: 'meta/muse-glimmer-1.5' });
   assert.deepEqual(glimmer.descriptor.inputModalities, ['text', 'image', 'video']);
+  const teeGlimmer = find({ ...router, model: 'meta/muse-glimmer-1.5:tee' });
+  assert.deepEqual(teeGlimmer.descriptor.inputModalities, ['text', 'image', 'video']);
+  assert.deepEqual(teeGlimmer.capabilities.reasoning.effortLevels, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(teeGlimmer.capabilities.reasoning.defaultEffort, 'medium');
   assert.equal(find({ provider: 'open_ai', baseUrl: 'https://api.meta.ai/v1', model: glimmer.id }), null);
   const helium = find({ provider: 'open_ai', baseUrl: 'https://zenmux.ai/api/v1', model: 'google/gemini-helium' });
   assert.equal(helium.descriptor.limits.maxOutputTokens, 65_536);
@@ -105,7 +109,7 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
     [router, flash.id, 943_718, true],
     [vercel, flash.id, 1_048_576, false],
     [router, 'tencent/hy4.1-flash', 65_536, false],
-    [vercel, 'tencent/hy4.1-flash', 64_000, true],
+    [vercel, 'tencent/hy4.1-flash', 131_072, true],
   ]) {
     const row = find({ ...endpoint, model });
     assert.equal(row.descriptor.limits.maxOutputTokens, limit);

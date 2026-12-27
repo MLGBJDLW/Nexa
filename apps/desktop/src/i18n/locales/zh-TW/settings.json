@@ -88,6 +88,8 @@
   "fastOpenPhone": "開啟 Nexa Mode",
   "fastHostDisabled": "請在配對電腦上啟用 Nexa Mode。",
   "fastAutoRead": "自動朗讀回覆",
+  "fastBackgroundVoice": "在背景繼續語音",
+  "fastBackgroundVoiceHint": "點按麥克風後，即使切換 App，Nexa 也會繼續聆聽並執行語音指令。可從通知列停止。",
   "computerUseFastPhoneHint": "用語音或文字控制所選裝置。啟用後，Nexa 可直接執行操作，包括送出表單，無須逐步確認。點選「停止」可隨時中斷。",
   "noiseProtection": "已開啟防干擾",
   "noiseProtectionHint": "靠近麥克風正常說話即可。系統會過濾短促碰撞聲和提示音，但無法辨識說話者。",

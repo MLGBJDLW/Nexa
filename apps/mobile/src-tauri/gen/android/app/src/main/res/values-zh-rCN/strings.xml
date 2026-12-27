@@ -1,4 +1,6 @@
 <resources>
+    <string name="voice_call_active">Nexa Mode · 麦克风使用中</string>
+    <string name="voice_call_muted">Nexa Mode · 麦克风已静音</string>
     <string name="meeting_channel">会议麦克风</string>
     <string name="meeting_recording">正在录制会议音频</string>
     <string name="meeting_muted">会议麦克风已静音</string>

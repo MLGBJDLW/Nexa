@@ -34,6 +34,51 @@ fn shell(w: &WindowSnapshot) -> bool {
         )
 }
 
+fn explorer_owner(w: &WindowSnapshot) -> bool {
+    let mut pid = 0;
+    w.app_name.eq_ignore_ascii_case("explorer.exe")
+        && unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) } != 0
+        && pid == w.pid
+}
+
+pub(super) fn system_panel(w: &WindowSnapshot) -> bool {
+    w.app_name.eq_ignore_ascii_case("ShellExperienceHost.exe")
+        && w.window_class == "Windows.UI.Core.CoreWindow"
+        && start::package(w.pid).is_some_and(|family| {
+            family.eq_ignore_ascii_case("Microsoft.Windows.ShellExperienceHost_cw5n1h2txyewy")
+        })
+}
+
+/// Recognition for readback only. A generic CoreWindow or a matching
+/// localized title alone must never count as a shell transition.
+pub(in crate::tools::computer_use_tool) fn surface(w: &WindowSnapshot) -> Option<&'static str> {
+    if w.observation_only || w.minimized || w.dpi == 0 {
+        return None;
+    }
+    let kind = if shell(w) && explorer_owner(w) {
+        "taskbar"
+    } else if matches!(
+        w.window_class.as_str(),
+        "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland"
+    ) && explorer_owner(w)
+    {
+        "tray"
+    } else if system_panel(w) {
+        "shell_panel"
+    } else {
+        return None;
+    };
+    let _dpi = PhysicalPixels::enter().ok()?;
+    let (_, current) = current_window(w).ok()?;
+    capture::ensure_visible(&current).ok()?;
+    (same_capture_geometry(w, &current)
+        && current.focused == w.focused
+        && current.input_epoch == w.input_epoch
+        && !capture::excluded_from_capture(&current)
+        && unsafe { IsWindowEnabled(hwnd(w.id)).as_bool() })
+    .then_some(kind)
+}
+
 fn rect(w: &WindowSnapshot) -> RECT {
     RECT {
         left: w.x,
@@ -75,14 +120,12 @@ fn tray_bounds(w: &WindowSnapshot) -> Option<RECT> {
     }
     capture::ensure_visible(w).ok()?;
     let handle = hwnd(w.id);
-    let mut pid = 0;
     unsafe {
         let ex = GetWindowLongPtrW(handle, GWL_EXSTYLE) as u32;
         if ex & (WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0) != WS_EX_TOPMOST.0
             || !IsWindowEnabled(handle).as_bool()
             || GetAncestor(handle, GA_ROOT) != handle
-            || GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) == 0
-            || pid != w.pid
+            || !explorer_owner(w)
         {
             return None;
         }
@@ -158,6 +201,17 @@ pub(in crate::tools) fn foreground_taskbar_bounds() -> Option<(i32, i32, i32, i3
 
 pub(in crate::tools) fn focused() -> bool {
     foreground_taskbar_bounds().is_some()
+}
+
+/// Only for leaving a verified taskbar. An auto-hide animation can change
+/// the tray bounds during Win+T. Its coordinates must not be reused, but
+/// its identity still establishes where a click in another app began.
+pub(in crate::tools::computer_use_tool) fn departing(w: &WindowSnapshot) -> bool {
+    w.focused
+        && shell(w)
+        && explorer_owner(w)
+        && foreground_receiver() == Some(identity(w))
+        && input_state::shell_idle(w)
 }
 
 #[derive(Debug)]
@@ -276,7 +330,7 @@ pub(in crate::tools::computer_use_tool) fn capture(
         let mut covers = Vec::new();
         let mut blockers = Vec::new();
         for (n, w) in windows.iter().enumerate() {
-            if n >= index && !w.observation_only {
+            if !w.observation_only && (n >= index || (w.layered_tool && w.modal_owner.is_none())) {
                 continue;
             }
             let Some(part) = overlap(r, rect(w)) else {

@@ -40,6 +40,11 @@ export async function renderMobileDuplex() {
   const resync = () => paired ? emit('mobile:remote',{hostId:'fixture', event:'connection:resync',payload:{}}) : emit('mobile:refresh',{});
   let pushControl:((event:any)=>void)|undefined;
   let closedControl=0;
+  const voiceLog: {action:string; id:string; muted?:boolean; sessionId?:string; hostId?:string; connectionId?:string}[]=[];
+  let voice: {id:string; muted:boolean; updates:(state:unknown)=>void}|undefined;
+  let staleStop: (()=>void)|undefined;
+  let holdStop=false;
+  let releaseStop:(()=>void)|undefined;
   let resolveAccess:((answer:{granted:boolean})=>void)|undefined;
   let recognition: {
     id: string;
@@ -55,6 +60,30 @@ export async function renderMobileDuplex() {
   const fastEvents:Record<string,unknown>[]=[];
   const spoken:string[]=[];
   Object.assign(window, {phoneDuplex:{
+    voiceLog,
+    holdNextStop:()=>{holdStop=true;},
+    stopPending:()=>!!releaseStop,
+    expireAndRelease:()=>{
+      // The native owner is gone, but the notification event has yet to arrive.
+      voice=undefined;
+      releaseStop?.();
+      releaseStop=undefined;
+    },
+    notificationStop:()=>{
+      const previous=voice;
+      if (!previous) throw new Error('No active voice call');
+      voice=undefined;
+      staleStop=()=>previous.updates({id:previous.id,active:false});
+      staleStop();
+    },
+    staleStop:()=>staleStop?.(),
+    refreshAccounts:(unchanged:boolean)=>emit('mobile:connections',{changed:false,unchanged}),
+    setHidden:(hidden:boolean)=>{
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});
+      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>hidden?'hidden':'visible'});
+      document.dispatchEvent(new Event('visibilitychange'));
+      if (hidden) window.dispatchEvent(new Event('nexa:activityStopped'));
+    },
     controlVoice:(event:unknown)=>pushControl?.(event),
     holdPlayback:()=>{blockPlayback=true;},
     finishPlayback:()=>{releasePlayback?.();releasePlayback=undefined;blockPlayback=false;},
@@ -69,13 +98,20 @@ export async function renderMobileDuplex() {
     say: (text:string, confidence?:number)=>{recognition?.resolve({text,confidence});recognition=undefined;},
     partial: (text:string)=>emit('mobile:dictation',{requestId:recognition?.id,text,level:1}),
     noMatch: ()=>{recognition?.reject('speech_no_match');recognition=undefined;},
+    speechFailure: (code:string,expired=false)=>{
+      if (expired) voice=undefined;
+      recognition?.reject(code);
+      recognition=undefined;
+    },
     recognitionCount: ()=>recognitionCount,
     listening:()=>!!recognition,spoken,
     changeFast:async(status:string,content?:string)=>{
       if(fastRun){
         fastRun.status=status;
         fastRun.finalMessageId='final-'+fastRun.id;
-        if(content!==undefined)fastEvents.push({runId:fastRun.id,eventSeq:fastEvents.length+1,kind:'done',
+        if(status==='failed') fastEvents.push({runId:fastRun.id,eventSeq:fastEvents.length+1,kind:'error',
+          visibility:'user',payload:{error:content}});
+        else if(content!==undefined)fastEvents.push({runId:fastRun.id,eventSeq:fastEvents.length+1,kind:'done',
           payload:{message:{id:fastRun.finalMessageId,content}}});
       }
       await resync();
@@ -96,7 +132,14 @@ export async function renderMobileDuplex() {
           return {runId:fastRun.id};
         }
         if(method==='chat.stop'){
-          actions.push({method,input});if(fastRun?.id===input.runId)fastRun.status='cancelled';return {};
+          actions.push({method,input});
+          const finish=()=>{if(fastRun?.id===input.runId)fastRun.status='cancelled';};
+          if(holdStop){
+            holdStop=false;
+            return new Promise<void>(resolve=>{releaseStop=()=>{finish();resolve();};});
+          }
+          finish();
+          return {};
         }
       }
       if((method==='approvals'||method==='approvals.list')&&fastRun?.status==='waiting_approval' && location.search.includes('phone-launch')){
@@ -137,6 +180,18 @@ export async function renderMobileDuplex() {
   const localMethods:Record<string,string> = { connections:'connections.list',create:'chat.create',list:'chat.list',messages:'chat.read',events:'chat.resume',currentRun:'currentRun',start:'chat.start',retry:'chat.retry',stop:'chat.stop',
     interactions:'interactions.list',respondInteraction:'interactions.respond' };
   mockIPC(async (command, raw) => {
+    if (command === 'mobile_voice_call') {
+      const {action,id,muted,sessionId,hostId,connectionId,updates}=raw as any;
+      voiceLog.push({action,id,muted,sessionId,hostId,connectionId});
+      if (action==='start') {
+        if (voice || document.hidden || !id || !updates) throw new Error('Invalid native voice start');
+        voice={id,muted:false,updates:updates.onmessage};
+      } else if (voice?.id === id) {
+        if (action==='stop') voice=undefined;
+        else if (action==='mute') voice!.muted=muted;
+      }
+      return {id,active:voice?.id===id,muted:voice?.muted};
+    }
     if(command==='mobile_permission' && (raw as any).permission==='microphone'){
       if(location.search.includes('permission-sheet')){
         return new Promise<{granted:boolean}>(resolve=>{resolveAccess=resolve;});
@@ -169,7 +224,11 @@ export async function renderMobileDuplex() {
     }
     const {action,input,method,params} = raw as {action:string;input:Record<string,unknown>;method:string;params:Record<string,unknown>};
     if (command==='mobile_speech' && fast){
-      const arg=raw as {text:string;requestId:string;control?:boolean};
+      const arg=raw as {text:string;requestId:string;control?:boolean;voiceCallId?:string};
+      if (['prepare','listen','speak'].includes(action)) {
+        if (arg.voiceCallId!==voice?.id) throw new Error('Mismatched voice call');
+        if (arg.voiceCallId) voiceLog.push({action,id:arg.voiceCallId});
+      }
       if(action==='listen')return await new Promise<{text:string;confidence?:number}>((resolve,reject)=>{
         if (!arg.control) throw new Error('Nexa Mode requires final-only recognition');
         recognitionCount++;
@@ -198,6 +257,7 @@ export async function renderMobileDuplex() {
   function Chat({client}:{client?:NativeClient}){
     const [open,setOpen]=useState(false);
     const details={...presentation,...(fast?{fastControl:{enabled:true,open,local:!paired,accessible:true,
+      taskNotifications:!location.search.includes('no-notifications'),
       label:paired?'Office PC':'This phone',launch:()=>setOpen(true),close:()=>setOpen(false)}}:{})};
     return client ? <ComputerChat client={client} presentation={details}/> :
       <LocalChat settings={{providerType:'open_ai',baseUrl:null,model:'text'}} presentation={details}/>;

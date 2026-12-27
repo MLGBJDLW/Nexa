@@ -18,6 +18,7 @@ mod remote;
 mod service_accounts;
 mod speech;
 mod speech_connections;
+mod voice_call;
 mod web_settings;
 mod workspace_files;
 
@@ -913,6 +914,7 @@ async fn mobile_speech(
     speech_runtime: State<'_, speech::SpeechRuntime>,
     action: String,
     request_id: Option<uuid::Uuid>,
+    voice_call_id: Option<uuid::Uuid>,
     control: Option<bool>,
     text: Option<String>,
     language: Option<String>,
@@ -953,6 +955,12 @@ async fn mobile_speech(
         return Err("Load and read a smaller message section.".into());
     }
     let mut args = json!({"action":action,"text":text.unwrap_or_default()});
+    if let Some(id) = voice_call_id {
+        if matches!(action.as_str(), "prepare" | "listen" | "speak") {
+            voice_call::speech_token(id, action != "speak")?;
+            args["voiceCallId"] = json!(id);
+        }
+    }
     if action == "listen" && control == Some(true) {
         args["control"] = json!(true);
     }
@@ -1441,6 +1449,7 @@ pub fn run() {
             live::mobile_live,
             live::mobile_live_audio,
             live::mobile_control_listen,
+            voice_call::mobile_voice_call,
             meeting_asr::mobile_meeting_asr,
             meeting_capture::mobile_meeting,
             mobile_permission,

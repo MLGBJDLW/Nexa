@@ -28,16 +28,23 @@ export interface RemoteConnection {
 }
 /** Chat depends on the transport contract, shared by browser and native hosts. */
 export interface NativeSpeechProgress { level?: number; text?: string; captured?: boolean }
+export interface NativeVoiceCall {
+  start: (id: string, sessionId: string | undefined, ended: (error?: string) => void) => Promise<void>;
+  active: (id: string) => Promise<boolean>;
+  mute: (id: string, muted: boolean) => Promise<void>;
+  stop: (id: string) => Promise<void>;
+}
 export interface NativeSpeech {
+  voiceCall?: NativeVoiceCall;
   exactControlAnswer?: (text: string) => Promise<string | null>;
   previewControl?: (text: string) => Promise<import('../computerUse/voicePreview').VoicePreview>;
   requestMicrophone?: () => Promise<boolean>;
   openMicrophoneSettings?: () => Promise<unknown>;
-  prepare?: (requestId: string) => Promise<unknown>;
-  listen: (language: string, requestId?: string, onProgress?: (event: NativeSpeechProgress) => void, purpose?: 'control') => Promise<string>;
+  prepare?: (requestId: string, voiceCallId?: string) => Promise<unknown>;
+  listen: (language: string, requestId?: string, onProgress?: (event: NativeSpeechProgress) => void, purpose?: 'control', voiceCallId?: string) => Promise<string>;
   cancel: (requestId?: string) => Promise<unknown>;
   finish?: (requestId?: string) => Promise<unknown>;
-  speak: (text: string, language: string) => Promise<unknown>;
+  speak: (text: string, language: string, voiceCallId?: string) => Promise<unknown>;
   stop: () => Promise<unknown>;
 }
 export type RemoteChatClient = Pick<RemoteClient, 'models' | 'paired' | 'state' | 'rpc' | 'subscribe' | 'subscribeConnection' | 'audio' | 'recoverAudio'> & { approvalsFor?: <T>(conversationId: string) => Promise<T>; conversationManagementAvailable?: boolean; archivedDeletionAvailable?: boolean; voiceAvailable?: boolean; composerOptionsAvailable?: boolean; resumeAvailable?: boolean; modelPickerAvailable?: boolean; extendedModesAvailable?: boolean; imagesOnly?: boolean; approvalModeAvailable?: boolean; nativeSpeech?: NativeSpeech; exportFile?: (path: string) => Promise<unknown>; createHtmlPreview?: (html: string) => Promise<import('../preview/filePreviewContext').HtmlPreviewLease> };

@@ -285,7 +285,13 @@ impl StartNavigation {
         self.pending = (step != StartStep::Off).then_some((step, frame));
     }
 
-    fn observed(&mut self, frame: u64, surface: Option<&'static str>, ready: bool) {
+    fn observed(
+        &mut self,
+        frame: u64,
+        surface: Option<&'static str>,
+        ready: bool,
+        app_visible: bool,
+    ) {
         use StartStep::*;
         let Some((step, source)) = self.pending.take() else {
             return;
@@ -296,7 +302,11 @@ impl StartNavigation {
         self.search_revealed = step == SearchKey || (self.search_revealed && step != Win);
         self.surface = surface.filter(|kind| frame > source && matches!(*kind, "start" | "search"));
         self.ready = self.surface == Some("search") && ready;
-        self.active = self.surface.is_some() || matches!(step, Win | SearchKey | Query | Inspect);
+        // A delayed app launch can finish between the result click and
+        // the next look. Only a newer, verified app view ends that wait.
+        self.active = self.surface.is_some()
+            || matches!(step, Win | SearchKey | Query)
+            || (step == Inspect && !(app_visible && frame > source));
         self.typed = self.active && (step == Query || self.typed);
         self.transition = source != 0
             && matches!(
@@ -593,14 +603,18 @@ impl LiveToolBridge for Host {
                     .lock()
                     .is_ok_and(|mut pending| pending.take_request());
                 let view = desktop.readback().await.ok()?;
-                if self.start_navigation.lock().ok()?.pending.is_some() {
+                let pending = self.start_navigation.lock().ok()?.pending;
+                if let Some((step, _)) = pending {
                     let screen = desktop.clone();
                     let frame = view.number;
-                    let (surface, ready) = tokio::task::spawn_blocking(move || {
+                    let (surface, ready, app_visible) = tokio::task::spawn_blocking(move || {
                         let surface = screen.start_surface(frame);
                         (
                             surface,
                             surface == Some("search") && screen.start_search_ready(frame),
+                            step == StartStep::Inspect
+                                && surface.is_none()
+                                && screen.non_shell_foreground(frame),
                         )
                     })
                     .await
@@ -608,7 +622,7 @@ impl LiveToolBridge for Host {
                     self.start_navigation
                         .lock()
                         .ok()?
-                        .observed(frame, surface, ready);
+                        .observed(frame, surface, ready, app_visible);
                 }
                 if probe {
                     self.check().ok()?;
@@ -753,18 +767,21 @@ impl LiveToolBridge for Host {
                 }
                 start = Some((step, frame));
                 let window = screen.receiver(&args).map(|w| w.0);
-                let global = matches!(
-                    args["key_sequence"].as_str(),
-                    Some(
-                        "win"
-                            | "win+s"
-                            | "alt+tab"
-                            | "volume_up"
-                            | "volume_down"
-                            | "volume_mute"
-                            | "media_play_pause"
-                    )
-                );
+                let global = gesture == "switch_app"
+                    || matches!(
+                        args["key_sequence"].as_str(),
+                        Some(
+                            "win"
+                                | "win+s"
+                                | "win+t"
+                                | "win+n"
+                                | "alt+tab"
+                                | "volume_up"
+                                | "volume_down"
+                                | "volume_mute"
+                                | "media_play_pause"
+                        )
+                    );
                 if window.is_none() && !global {
                     self.refresh.notify_one();
                     return Err(control_session::STALE_VIEW.into());
@@ -828,6 +845,7 @@ impl LiveToolBridge for Host {
                 !e.contains(control_session::STALE_VIEW)
                     && !e.contains(control_session::NOT_FOUND)
                     && !e.contains(control_session::NO_EDITOR)
+                    && e.as_str() != control_session::DESKTOP_BLOCKED
             })
             .map(|_| Instant::now());
         result
@@ -851,8 +869,12 @@ impl LiveToolBridge for Host {
                 }
             })
             .map_err(|e| {
-                if e.contains(control_session::STALE_VIEW) {
+                if e == control_session::DESKTOP_BLOCKED {
+                    control_session::DESKTOP_BLOCKED.into()
+                } else if e.contains(control_session::STALE_VIEW) {
                     control_session::STALE_VIEW.into()
+                } else if e.contains(control_session::NOT_FOUND) {
+                    control_session::NOT_FOUND.into()
                 } else if e.contains(control_session::NO_EDITOR) {
                     control_session::NO_EDITOR.into()
                 } else {
@@ -1457,7 +1479,7 @@ mod tests {
         let win = json!({"action":"press","key_sequence":"win","frame":1});
         assert_eq!(nav.plan(&win), Ok(StartStep::Win));
         nav.delivered(StartStep::Win, 1);
-        nav.observed(2, Some("start"), false);
+        nav.observed(2, Some("start"), false, false);
         let mut meta =
             json!({"frame":2,"baselineFrame":1,"inputEpochMatched":true,"sameView":true});
         nav.annotate(2, &mut meta);
@@ -1474,11 +1496,11 @@ mod tests {
         let search = json!({"action":"press","key_sequence":"win+s","frame":2});
         assert_eq!(nav.plan(&search), Ok(StartStep::SearchKey));
         nav.delivered(StartStep::SearchKey, 2);
-        nav.observed(3, Some("search"), false);
+        nav.observed(3, Some("search"), false, false);
         let mut query = json!({"action":"type","text":"Editor","frame":3});
         assert!(nav.plan(&query).is_err());
         nav.delivered(StartStep::Inspect, 3);
-        nav.observed(4, Some("search"), true);
+        nav.observed(4, Some("search"), true, false);
         assert!(nav.plan(&query).is_err());
         query["frame"] = json!(4);
         assert_eq!(nav.plan(&query), Ok(StartStep::Query));
@@ -1491,15 +1513,20 @@ mod tests {
             assert!(nav.plan(&args).is_err(), "{args}");
         }
         nav.delivered(StartStep::Query, 4);
-        nav.observed(5, Some("search"), true);
+        nav.observed(5, Some("search"), true, false);
         query["frame"] = json!(5);
         assert!(nav.plan(&query).is_err());
         let icon = json!({"action":"click","x":300,"y":250,"frame":5});
         assert_eq!(nav.plan(&icon), Ok(StartStep::Probe));
         nav.delivered(StartStep::Probe, 5);
-        nav.observed(6, None, false);
+        nav.observed(6, Some("search"), false, false);
+        nav.delivered(StartStep::Inspect, 6);
+        nav.observed(7, None, false, false);
+        assert!(nav.active);
+        nav.delivered(StartStep::Inspect, 7);
+        nav.observed(8, None, false, true);
         assert_eq!(
-            nav.plan(&json!({"action":"press","key_sequence":"ctrl+l","frame":6})),
+            nav.plan(&json!({"action":"press","key_sequence":"ctrl+l","frame":8})),
             Ok(StartStep::Off)
         );
     }
@@ -1516,12 +1543,12 @@ mod tests {
         ] {
             let mut nav = StartNavigation::default();
             nav.delivered(StartStep::Win, 9);
-            nav.observed(10, Some("start"), false);
+            nav.observed(10, Some("start"), false, false);
             let click = json!({"action":"click","frame":10,"x":60,"y":20});
             let step = nav.plan(&click).unwrap();
             assert_eq!(step, StartStep::StartClick);
             nav.delivered(step, 10);
-            nav.observed(frame, target, true);
+            nav.observed(frame, target, true, false);
             assert_eq!(nav.transition, verified);
             let mut unrelated = json!({"frame":23});
             nav.annotate(23, &mut unrelated);

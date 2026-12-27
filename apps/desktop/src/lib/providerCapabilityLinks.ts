@@ -9,7 +9,7 @@ import { IMAGE_PROVIDER_PRESETS, imageConfigFromPreset } from './imageProviderPr
 import { STT_PROVIDER_PRESETS, defaultSttItem, sttModelsForEndpoint } from './sttProviderPresets';
 import { TTS_PROVIDER_PRESETS, defaultTtsItem, ttsSpeedRange, ttsVoiceForModel } from './ttsProviderPresets';
 import { EMBEDDING_PROVIDER_PRESETS, defaultEmbeddingModel } from './embeddingProviderPresets';
-import { SYSTEM_ONE_PROVIDERS, DEFAULT_SYSTEM_ONE_CONFIG, changeSystemOneProvider } from './systemOneProviders';
+import { SYSTEM_ONE_PROVIDERS, DEFAULT_SYSTEM_ONE_CONFIG, changeSystemOneProvider, systemOneBaseUrl, systemOneConfigured } from './systemOneProviders';
 import { deepSeekSearchProvider } from './webSearchConnections';
 import videos from '../../../../shared/video-provider-presets.json';
 
@@ -43,6 +43,7 @@ export function providerCapabilityLinks(source: AgentConfig, app: AppConfig, emb
     const note = linked ? t('providers.capabilityLinked') : replacing
       ? t('providers.capabilityReplaces', { name: previous.model || previous.provider || '' }) : '';
     routes.push({ id: group + '/' + id, group, label: t(label) + ' · ' + name, linked,
+      disabled: group === 'systemOne' && !model,
       detail: [model || t('providers.capabilityModel'), endpoint, note, extra].filter(Boolean).join(' · '), patch });
   }
   for (const preset of IMAGE_PROVIDER_PRESETS) {
@@ -97,7 +98,8 @@ export function providerCapabilityLinks(source: AgentConfig, app: AppConfig, emb
     if (!endpoint) continue;
     const current = app.systemOne ?? DEFAULT_SYSTEM_ONE_CONFIG;
     const config = changeSystemOneProvider({ ...current, provider: '' }, preset.id, [source]);
-    const model = (current.provider === preset.id && preset.models.some(row => row.id === current.model && row.status !== 'removed') && current.model) || config.model;
+    const model = current.provider === preset.id && systemOneBaseUrl(current) === endpoint && systemOneConfigured(current, true)
+      ? current.model.trim() : config.model;
     add('systemOne', preset.id, preset.name, 'settings.systemOneTitle', endpoint, model,
       current.enabled ? current : undefined, { systemOne: { ...config, ...binding, enabled: true, baseUrl: endpoint, model } });
   }

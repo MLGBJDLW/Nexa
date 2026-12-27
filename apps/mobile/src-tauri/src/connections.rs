@@ -538,6 +538,7 @@ pub async fn synchronize(app: &AppHandle, host_id: &str) -> Result<SyncSummary, 
     // Forgetting a host while its request was in flight must not retain its new credentials.
     let _paired = remote::paired_guard(app, host_id).await?;
     let before = store.connections.len();
+    let previous_active = store.active_id.clone();
     let active_copy = store
         .active_id
         .as_ref()
@@ -598,7 +599,19 @@ pub async fn synchronize(app: &AppHandle, host_id: &str) -> Result<SyncSummary, 
     };
     store.sync.insert(host_id.into(), summary.clone());
     save(app, &store).await?;
-    let _ = app.emit("mobile:connections", json!({"changed":false}));
+    // A resume sync can refresh timestamps alone. Only a positive match
+    // for every record, including credentials, can keep voice running.
+    let unchanged = previous_active == store.active_id
+        && sent.len() == store.connections.len()
+        && store.connections.iter().all(|(id, record)| {
+            record
+                .revision()
+                .is_ok_and(|rev| sent.get(id) == Some(&rev))
+        });
+    let _ = app.emit(
+        "mobile:connections",
+        json!({"changed":false, "unchanged":unchanged}),
+    );
     Ok(summary)
 }
 

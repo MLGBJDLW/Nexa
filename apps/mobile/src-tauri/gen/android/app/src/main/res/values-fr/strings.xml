@@ -1,4 +1,6 @@
 <resources>
+    <string name="voice_call_active">Nexa Mode · Microphone activé</string>
+    <string name="voice_call_muted">Nexa Mode · Microphone coupé</string>
     <string name="meeting_channel">Microphone des réunions</string>
     <string name="meeting_recording">Enregistrement de la réunion</string>
     <string name="meeting_muted">Microphone coupé</string>

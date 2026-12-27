@@ -88,6 +88,8 @@
   "fastOpenPhone": "Nexa Mode öffnen",
   "fastHostDisabled": "Aktiviere Nexa Mode auf dem gekoppelten Computer.",
   "fastAutoRead": "Antworten automatisch vorlesen",
+  "fastBackgroundVoice": "Spracheingabe im Hintergrund fortsetzen",
+  "fastBackgroundVoiceHint": "Wenn du auf das Mikrofon tippst, hört Nexa auch in anderen Apps zu und führt Anweisungen aus. Über die Benachrichtigung kannst du die Spracheingabe stoppen.",
   "computerUseFastPhoneHint": "Steuere das gewählte Gerät per Sprache oder Text. Nexa kann ohne Einzelbestätigung handeln und Formulare absenden. Tippe zum Unterbrechen auf „Stopp“.",
   "noiseProtection": "Geräuschfilter aktiv",
   "noiseProtectionHint": "Sprich in der Nähe des Mikrofons. Nexa filtert kurzes Klirren und Signaltöne, kann aber keine Sprecher identifizieren.",

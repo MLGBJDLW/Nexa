@@ -61,12 +61,25 @@ uses **Ask**. Stop interrupts the current request. It cannot undo delivered
 input. **Deny all**, disabled tools, read-only restrictions, system permissions
 and session sharing controls still apply. Ordinary chat retains its own policy.
 
-### Stage A visual control
+### Desktop and phone actions
 
-On Windows the controller uses a vision model and ordinary OS input.
+Windows first tries a verified UI Automation action for a plain click on a
+supported control in the numbered image. This can operate a visible button in
+another window without moving the mouse. A control can itself take focus or
+open a dialog. If no usable pattern exists, Nexa checks the same target again
+before using the pointer. A missing acknowledgment after invocation never
+causes a second click. Dragging, modified clicks, hovering and clicks needed
+to focus an editor keep their pointer behavior.
+
+On Android the local service can open a uniquely named app from the current
+launcher inventory. It prefers accessible controls and uses screen gestures
+when no suitable action is available. See [phone permissions and verification](MOBILE_APP.md#nexa-mode-on-a-phone).
+
 For a previous window, press Alt+Tab once and inspect the new view. Use
-Ctrl+Tab for browser tabs. For another existing window, inspect the desktop
-or taskbar previews. To open an application, show Start, locate its visible icon or use Windows Search, and click the verified app result. This path cannot launch a process directly, run a command or press Enter blindly on a result.
+Ctrl+Tab for browser tabs. For an explicitly named running application, use
+the verified window switch when offered. If multiple windows match, inspect
+the desktop or taskbar previews. To open a new application, show Start and
+choose its visible icon or a verified app result in Windows Search.
 The [interaction review](NEXA_MODE_VERIFICATION.zh-CN.md) explains focus and
 post-switch checks for both typed and spoken requests.
 Web addresses use the visible browser address bar. The text bar and realtime session share desktop camera and same-window input checks.
@@ -92,7 +105,11 @@ Stop and turn completion discard the candidate.
 Desktop captures bind each monitor to its physical rectangle. Changing the
 display layout invalidates old points even if the outer bounds stay the same.
 Windows checks the input queue, mouse capture, menu owner and process
-integrity before input. A small hand movement during a hover withholds the
+integrity before input. For a layered tool window, its rectangle can include
+transparent pixels. The exact [Windows hit test](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows)
+must agree with the receiver in the captured stack. A protected or elevated
+target requires a handoff. Reopen an elevated app with ordinary permissions
+if appropriate. A small hand movement during a hover withholds the
 click. A key, button or larger movement interrupts the gesture. The model
 can request `wait_for: "change"` on a pointer gesture to wait up to
 `wait_ms` (1,200 ms by default) for new pixels without repeating the action.
@@ -117,7 +134,7 @@ the last pointer destination on the provider image only.
 ### Reading a control receipt
 
 The bar and direct voice routes enforce a per-request sequence of up to
-24 steps. A new user request starts a new sequence. A tab accepts only its
+96 steps. A new user request starts a new sequence. A tab accepts only its
 advertised pointer actions. Desktop-only commands stay unavailable in the tab.
 An unstable tab gets two short observation retries under its original lease.
 Taking control or switching tabs stops the old request.

@@ -38,6 +38,9 @@ pub trait PhoneControlHost: Send + Sync {
 pub struct ControlFence {
     observation: Option<String>,
     submissions: Vec<u64>,
+    submission_bounds: Vec<[i32; 4]>,
+    tap_grid: Option<[f64; 4]>,
+    navigation_pending: bool,
     committed: bool,
     edited: bool,
     sensitive: bool,
@@ -98,10 +101,7 @@ impl ControlFence {
                 "Point only to a node in the current phone observation.".into(),
             ));
         }
-        let input = matches!(
-            args["action"].as_str(),
-            Some("click" | "tap" | "set_text" | "open_app" | "back" | "home" | "recents")
-        );
+        let input = is_phone_mutation(args);
         if self.committed && input {
             return Err(CoreError::InvalidInput("An earlier submission may have been delivered. Check the current state before a new request.".into()));
         }
@@ -109,11 +109,42 @@ impl ControlFence {
             .observation
             .as_deref()
             .is_some_and(|key| args["observationId"] == key);
+        if input
+            && (self.navigation_pending
+                || (!current
+                    && !matches!(
+                        args["action"].as_str(),
+                        Some("home" | "recents" | "open_app")
+                    )))
+        {
+            return Err(CoreError::InvalidInput(
+                "Observe the active phone screen in this turn before acting.".into(),
+            ));
+        }
+        let submission_point = match (args["x"].as_f64(), args["y"].as_f64()) {
+            (Some(x), Some(y)) => {
+                // Match PhoneScreenEvidence.tapPoint in physical display
+                // pixels. An inward-rounded screenshot rectangle can omit
+                // a display pixel that still receives the tap.
+                let [dw, dh, width, height] = self.tap_grid.unwrap_or([1.; 4]);
+                let x = (x * dw / width) as f32;
+                let y = (y * dh / height) as f32;
+                let hits = |p: f32, start: i32, end: i32| {
+                    let range = start as f32..end as f32;
+                    range.contains(&p) || range.contains(&(p + 0.5).floor())
+                };
+                self.submission_bounds
+                    .iter()
+                    .any(|&[l, t, r, b]| hits(x, l, r) && hits(y, t, b))
+            }
+            _ => false,
+        };
         let commit = matches!(args["action"].as_str(), Some("click" | "tap"))
             && ((current
-                && args["nodeId"]
-                    .as_u64()
-                    .is_some_and(|id| self.submissions.contains(&id)))
+                && (submission_point
+                    || args["nodeId"]
+                        .as_u64()
+                        .is_some_and(|id| self.submissions.contains(&id))))
                 || (self.sensitive && (self.edited || args["action"] == "tap")));
         if commit && (self.draft_only || args["tapCount"] == 2) {
             return Err(CoreError::InvalidInput(
@@ -134,26 +165,74 @@ impl ControlFence {
                 self.edited = true;
             }
             if receipt["actionOutcomeUnknown"] == true {
-                self.committed = true;
+                if matches!(op, "open_app" | "home" | "recents") {
+                    self.navigation_pending = true;
+                } else {
+                    self.committed = true;
+                }
             }
         }
         if let Some(key) = receipt["observationId"].as_str() {
+            if matches!(op, "observe" | "screenshot") && receipt["code"].is_null() {
+                self.navigation_pending = false;
+            }
             self.observation = Some(key.to_owned());
-            self.submissions = receipt["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|node| {
-                    node["clickable"] == true
-                        && ["text", "description"].iter().any(|k| {
-                            node[*k].as_str().is_some_and(
-                                crate::live_analysis::control_session::submission_label,
-                            )
-                        })
+            let nodes = receipt["nodes"].as_array().map_or(&[][..], Vec::as_slice);
+            // A button, a label inside its row, and a tap on the same
+            // screenshot control must share one submission reservation.
+            let owner = |node: &Value| {
+                node["clickNodeId"].as_u64().or_else(|| {
+                    node["nodeId"]
+                        .as_u64()
+                        .filter(|_| node["clickable"] == true)
                 })
-                .filter_map(|node| node["nodeId"].as_u64())
-                .take(512)
-                .collect();
+            };
+            let buttons = nodes
+                .iter()
+                .filter(|node| {
+                    ["text", "description"].iter().any(|k| {
+                        node[*k]
+                            .as_str()
+                            .is_some_and(crate::live_analysis::control_session::submission_label)
+                    })
+                })
+                .filter_map(owner)
+                .collect::<std::collections::HashSet<_>>();
+            self.submissions.clear();
+            self.submission_bounds.clear();
+            self.tap_grid = receipt
+                .get("image")
+                .or_else(|| receipt.get("tapGrid"))
+                .and_then(|image| {
+                    let grid = [
+                        image["displayWidth"].as_f64()?,
+                        image["displayHeight"].as_f64()?,
+                        image["width"].as_f64()?,
+                        image["height"].as_f64()?,
+                    ];
+                    grid.iter()
+                        .all(|n| n.is_finite() && *n > 0.)
+                        .then_some(grid)
+                });
+            for node in nodes
+                .iter()
+                .filter(|node| owner(node).is_some_and(|id| buttons.contains(&id)))
+            {
+                if let Some(id) = node["nodeId"].as_u64() {
+                    self.submissions.push(id);
+                }
+                let field = if self.tap_grid.is_some() {
+                    "bounds"
+                } else {
+                    "screenshotBounds"
+                };
+                if let Some(bounds) = node
+                    .get(field)
+                    .and_then(|b| serde_json::from_value::<[i32; 4]>(b.clone()).ok())
+                {
+                    self.submission_bounds.push(bounds);
+                }
+            }
         }
     }
 }
@@ -183,6 +262,60 @@ fn fast_phone_rejects_a_second_submit_even_when_the_node_changes() {
         .reserve(&json!({"action":"tap","observationId":"b","x":0.3,"y":0.2}))
         .is_err());
     assert!(!fence.reserve(&json!({"action":"observe"})).unwrap());
+}
+
+#[test]
+fn fast_phone_navigation_recovers_without_authorizing_old_or_nested_submission_targets() {
+    let mut fence = ControlFence::new("only draft, don't send");
+    fence.finish("home", false, &json!({"actionOutcomeUnknown":true}));
+    assert!(fence.reserve(&json!({"action":"recents"})).is_err());
+    fence.finish(
+        "observe",
+        false,
+        &json!({"observationId":"fresh","nodes":[
+            {"nodeId":1,"clickNodeId":1,"clickable":true,"screenshotBounds":[10,30,60,70]},
+            {"nodeId":2,"clickNodeId":1,"text":"Send"},
+            {"nodeId":3,"clickNodeId":3,"text":"Cancel"}
+        ]}),
+    );
+    for id in [1, 2] {
+        assert!(fence
+            .reserve(&json!({"action":"click","nodeId":id,"observationId":"fresh"}))
+            .is_err());
+    }
+    assert!(fence
+        .reserve(&json!({"action":"click","nodeId":3,"observationId":"old"}))
+        .is_err());
+    assert!(!fence
+        .reserve(&json!({"action":"click","nodeId":3,"observationId":"fresh"}))
+        .unwrap());
+    let mut tap = ControlFence::default();
+    for grid_key in ["image", "tapGrid"] {
+        let mut screen = json!({"observationId":"edges","nodes":[
+            {"nodeId":1,"clickNodeId":1,"text":"Send","bounds":[20,60,103,141],"screenshotBounds":[10,30,51,70]}
+        ]});
+        screen[grid_key] =
+            json!({"displayWidth":1080,"displayHeight":2400,"width":540,"height":1200});
+        tap.finish("screenshot", false, &screen);
+        for x in [9.8, 51., 51.4] {
+            assert!(tap
+                .reserve(&json!({"action":"tap","tapCount":2,"x":x,"y":70,"observationId":"edges"}))
+                .is_err());
+        }
+        assert!(!tap
+            .reserve(&json!({"action":"tap","tapCount":2,"x":52,"y":70,"observationId":"edges"}))
+            .unwrap());
+    }
+    tap.finish(
+        "screenshot",
+        false,
+        &json!({"observationId":"fresh","nodes":[
+            {"nodeId":1,"clickNodeId":1,"text":"Send","screenshotBounds":[10,30,60,70]}
+        ]}),
+    );
+    assert!(tap
+        .reserve(&json!({"action":"tap","tapCount":2,"x":25,"y":43,"observationId":"fresh"}))
+        .is_err());
 }
 
 pub struct PhoneControlTool(pub Arc<dyn PhoneControlHost>);
@@ -278,6 +411,13 @@ pub fn validate_phone_gesture(args: &Value) -> Result<(), CoreError> {
     let point = args.get("x").is_some() || args.get("y").is_some();
     let node = args.get("nodeId").is_some();
     let count = args.get("tapCount");
+    if args.get("offset").is_some_and(|offset| {
+        action != "list_apps" || offset.as_u64().is_none_or(|n| n > i32::MAX as u64)
+    }) {
+        return Err(CoreError::InvalidInput(
+            "Only list_apps accepts a non-negative page offset.".into(),
+        ));
+    }
     if count.is_some_and(|v| !tap || !matches!(v.as_u64(), Some(1 | 2)))
         || (point && (!tap && !scroll || node))
         || (tap && (!point || node))
@@ -503,6 +643,8 @@ impl Tool for PhoneControlTool {
         },"required":["action"]});
         if self.0.local_only() {
             schema["properties"]["deviceId"]["enum"] = json!(["local"]);
+            schema["properties"]["offset"] = json!({"type":"integer","minimum":0,
+                "maximum":i32::MAX,"description":"Only for list_apps. Copy nextOffset with the same query."});
         }
         schema
     }
@@ -538,7 +680,10 @@ impl Tool for PhoneControlTool {
     async fn execute(&self, context: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
         let mut arguments: Value = serde_json::from_str(context.arguments)?;
         validate_phone_gesture(&arguments)?;
-        if context.computer_use_mode().is_fast() && arguments["action"] == "open_app" {
+        if context.computer_use_mode().is_fast()
+            && arguments["action"] == "open_app"
+            && (!self.0.local_only() || arguments["deviceId"] != "local")
+        {
             return Err(CoreError::InvalidInput("Use recents for an existing app or home to find the visible launcher icon. Observe before tapping. No app was launched.".into()));
         }
         let allowed = if self.0.inspect_without_input() {

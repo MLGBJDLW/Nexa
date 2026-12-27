@@ -1574,7 +1574,7 @@
       },
       {"id":"mistralai/mistral-5-nano","name":"Mistral: Mistral 5 Nano","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/mistralai/mistral-5-nano/endpoints","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_logprobs","top_p"]},
       {"id":"mistralai/mistral-5-flash","name":"Mistral: Mistral 5 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/mistralai/mistral-5-flash/endpoints","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_logprobs","top_p"]},
-      {"id":"deepseek/deepseek-v4.1-flash-1214:tee","name":"DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1214:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"]},
+      {"id":"deepseek/deepseek-v4.1-flash-1214:tee","name":"DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-27","documentationRef":"https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1214:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"]},
       {"id":"google/gemini-helium","name":"Google: Gemini Helium","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"documentationRef":"https://openrouter.ai/api/v1/models/google/gemini-helium/endpoints","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["audio","file","image","text","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","max_tokens","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh"],"thinkingBudget":{"enabled":false},"defaultEffort":"medium","defaultEnabled":true,"effortBudgetExclusive":true}},"lastVerifiedAt":"2026-12-20","releaseDate":"2026-12-18"},
       {"id":"~google/gemini-helium-latest","name":"Google: Gemini Helium Latest","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"documentationRef":"https://openrouter.ai/api/v1/models","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["audio","file","image","text","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","max_tokens","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh"],"thinkingBudget":{"enabled":false},"defaultEffort":"medium","defaultEnabled":true,"effortBudgetExclusive":true}},"lastVerifiedAt":"2026-12-20"},
       {
@@ -2294,7 +2294,7 @@
         "status": "active",
         "access": "public",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-27",
         "inputModalities": [
           "text"
         ],
@@ -2312,6 +2312,8 @@
           "reasoning",
           "repetition_penalty",
           "response_format",
+          "seed",
+          "stop",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -2458,7 +2460,7 @@
         "status": "active",
         "access": "public",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-27",
         "inputModalities": [
           "text"
         ],
@@ -2476,6 +2478,8 @@
           "reasoning",
           "repetition_penalty",
           "response_format",
+          "seed",
+          "stop",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -10223,7 +10227,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-09",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/api/v1/models/google/gemma-4-31b-it:tee/endpoints",
         "contextTokens": 131072,
         "maxOutputTokens": 65536,
@@ -10242,6 +10246,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -10554,6 +10559,7 @@
           "frequency_penalty",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "seed",
           "stop",
@@ -10566,7 +10572,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/rekaai/reka-edge",
         "maxOutputTokens": 14745
       },
@@ -15273,6 +15279,7 @@
           "frequency_penalty",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "response_format",
           "seed",
@@ -15285,7 +15292,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/qwen/qwen3-coder-flash",
         "maxOutputTokens": 65536
       },
@@ -18161,6 +18168,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "repetition_penalty",
           "seed",
@@ -18174,7 +18182,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/mistralai/mistral-small-3.1-24b-instruct",
         "maxOutputTokens": 102400
       },
@@ -22877,6 +22885,7 @@
         "supportsTools": true,
         "supportsStructuredOutput": false,
         "supportedParameters": [
+          "frequency_penalty",
           "include_reasoning",
           "logprobs",
           "max_tokens",
@@ -22884,16 +22893,18 @@
           "reasoning",
           "response_format",
           "seed",
+          "stop",
           "temperature",
           "tool_choice",
           "tools",
+          "top_k",
           "top_logprobs",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.7-flash",
-        "maxOutputTokens": 65536,
+        "maxOutputTokens": 131072,
         "capabilities": {
           "vision": true,
           "reasoning": {
@@ -24922,7 +24933,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-27",
         "releaseDate": "2026-10-16",
         "inputModalities": [
           "text"
@@ -24960,7 +24971,6 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
-          "min_p",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -25125,7 +25135,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1017:tee/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
@@ -25142,6 +25152,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -25173,7 +25184,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/~deepseek/deepseek-flash-latest:tee",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
@@ -25190,6 +25201,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -25221,7 +25233,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/api/v1/models/z-ai/glm-5.3-flash:tee/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
@@ -25242,6 +25254,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -25279,7 +25292,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/~z-ai/glm-flash-latest:tee",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
@@ -25300,6 +25313,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -26145,7 +26159,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/api/v1/models/particle-ai/particle-1:free/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
@@ -26165,6 +26179,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -26490,7 +26505,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/tencent/hy4-flash",
         "contextTokens": 1048576,
         "maxOutputTokens": 65536,
@@ -26508,7 +26523,6 @@
           "include_reasoning",
           "logit_bias",
           "logprobs",
-          "max_completion_tokens",
           "max_tokens",
           "min_p",
           "presence_penalty",
@@ -26589,7 +26603,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/api/v1/models/google/gemma-4-26b-a4b-it:tee/endpoints",
         "contextTokens": 262144,
         "maxOutputTokens": 65536,
@@ -26608,6 +26622,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -26638,7 +26653,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-27",
         "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen4-35b-a3b:tee/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 65536,
@@ -26657,6 +26672,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -26958,10 +26974,11 @@
       {"id":"prime-intellect/intellect-4","name":"Prime Intellect: INTELLECT-4","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/prime-intellect/intellect-4/endpoints","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"prime-intellect/intellect-4:free","name":"Prime Intellect: INTELLECT-4 (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/prime-intellect/intellect-4:free/endpoints","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"meta/muse-glimmer-1.5","name":"Meta: Muse Glimmer 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-glimmer-1.5/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logit_bias","max_tokens","min_p","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh"],"defaultEffort":"medium","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
+      {"id":"meta/muse-glimmer-1.5:tee","name":"Meta: Muse Glimmer 1.5 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-27","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-glimmer-1.5:tee/endpoints","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_logprobs","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh"],"defaultEffort":"medium","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true},"videoInput":true}},
       {"id":"anthropic/claude-opus-5.6","name":"Anthropic: Claude Opus 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://openrouter.ai/api/v1/models/anthropic/claude-opus-5.6/endpoints","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","verbosity","reasoning_effort"]},
       {"id":"anthropic/claude-sonnet-5.6","name":"Anthropic: Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://openrouter.ai/api/v1/models/anthropic/claude-sonnet-5.6/endpoints","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","verbosity","reasoning_effort"]},
-      {"id":"moonshotai/kimi-k3.1-pro:tee","name":"MoonshotAI: Kimi K3.1 Pro (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models/moonshotai/kimi-k3.1-pro:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true,"disabledMode":"effort"}}},
-      {"id":"~moonshotai/kimi-pro-latest:tee","name":"MoonshotAI: Kimi Pro Latest (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true,"disabledMode":"effort"}}},
+      {"id":"moonshotai/kimi-k3.1-pro:tee","name":"MoonshotAI: Kimi K3.1 Pro (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-27","documentationRef":"https://openrouter.ai/api/v1/models/moonshotai/kimi-k3.1-pro:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true,"disabledMode":"effort"}}},
+      {"id":"~moonshotai/kimi-pro-latest:tee","name":"MoonshotAI: Kimi Pro Latest (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-27","documentationRef":"https://openrouter.ai/api/v1/models","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true,"disabledMode":"effort"}}},
       {"id":"z-ai/glm-5.3:tee","name":"Z.ai: GLM 5.3 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models/z-ai/glm-5.3:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"~z-ai/glm-latest:tee","name":"Z.ai: GLM Latest (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"subquadratic/subq-savant-1.5","name":"Subquadratic: SubQ Savant 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models/subquadratic/subq-savant-1.5/endpoints","contextTokens":4194304,"maxOutputTokens":32768,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","max_tokens","parallel_tool_calls","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
@@ -27094,7 +27111,7 @@
       {"id":"subquadratic/subq-savant-1.5","name":"SubQ Savant 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://vercel.com/ai-gateway/models/subquadratic/subq-savant-1.5","contextTokens":4194304,"maxOutputTokens":4194304,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","temperature"]},
       {"id":"deepseek/deepseek-v4.1-flash-1214-ultrafast","name":"DeepSeek V4.1 Flash 1214 Ultrafast","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-21","documentationRef":"https://ai-gateway.vercel.sh/v1/models/deepseek/deepseek-v4.1-flash-1214-ultrafast","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","medium","high","max"],"disabledMode":"effort","thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}},
       {"id":"moonshotai/kimi-k3.2-flash","name":"Kimi K3.2 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://ai-gateway.vercel.sh/v1/models/moonshotai/kimi-k3.2-flash","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}},
-      {"id":"tencent/hy4.1-flash","name":"Tencent Hy4.1 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://ai-gateway.vercel.sh/v1/models/tencent/hy4.1-flash","contextTokens":1024000,"maxOutputTokens":64000,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{"mode":"optional","effortLevels":["none","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"disabledMode":"effort"}}}
+      {"id":"tencent/hy4.1-flash","name":"Tencent Hy4.1 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-27","documentationRef":"https://ai-gateway.vercel.sh/v1/models/tencent/hy4.1-flash","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{"mode":"optional","effortLevels":["none","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"disabledMode":"effort"}}}
     ]
   },
   {
@@ -38492,78 +38509,12 @@
         },
         "maxOutputTokens": 1048576
       },
-      {
-        "id": "mindlab/macaron-v1.1-venti-pro",
-        "name": "mindlab/macaron-v1.1-venti-pro",
-        "source": "official",
-        "status": "active",
-        "access": "account_enablement",
-        "productReadiness": "known",
-        "recommended": false,
-        "regions": [
-          "ap-southeast-1"
-        ],
-        "lastVerifiedAt": "2026-11-21",
-        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-pro-by-mindlab",
-        "contextTokens": 1048576,
-        "maxOutputTokens": 131072,
-        "inputModalities": [
-          "text",
-          "image"
-        ],
-        "outputModalities": [
-          "text"
-        ],
-        "supportsTools": true,
-        "supportsStructuredOutput": true,
-        "capabilities": {
-          "vision": true,
-          "promptCache": true,
-          "reasoning": null
-        }
-      },
-      {
-        "id": "mindlab/macaron-v1.1-venti",
-        "name": "mindlab/macaron-v1.1-venti",
-        "source": "official",
-        "status": "active",
-        "productReadiness": "known",
-        "recommended": false,
-        "access": "account_enablement",
-        "regions": [
-          "ap-southeast-1"
-        ],
-        "lastVerifiedAt": "2026-11-18",
-        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/macaron-mindlab"
-      },
-      {
-        "id": "mindlab/macaron-v1.1-coding-venti",
-        "name": "mindlab/macaron-v1.1-coding-venti",
-        "source": "official",
-        "status": "active",
-        "productReadiness": "known",
-        "recommended": false,
-        "access": "account_enablement",
-        "regions": [
-          "ap-southeast-1"
-        ],
-        "lastVerifiedAt": "2026-11-18",
-        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/macaron-mindlab"
-      },
-      {
-        "id": "mindlab/macaron-v1-tall",
-        "name": "mindlab/macaron-v1-tall",
-        "source": "official",
-        "status": "active",
-        "productReadiness": "known",
-        "recommended": false,
-        "access": "account_enablement",
-        "regions": [
-          "ap-southeast-1"
-        ],
-        "lastVerifiedAt": "2026-11-18",
-        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/macaron-mindlab"
-      },
+      {"id":"mindlab/macaron-v1.1-venti-ultra","name":"mindlab/macaron-v1.1-venti-ultra","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","releaseDate":"2026-12-25","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-ultra-by-mindlab","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":131072},"effortBudgetExclusive":true}}},
+      {"id":"mindlab/macaron-v1.1-venti-max","name":"mindlab/macaron-v1.1-venti-max","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","releaseDate":"2026-12-25","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-max-by-mindlab","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":131072},"effortBudgetExclusive":true}}},
+      {"id":"mindlab/macaron-v1.1-venti-pro","name":"mindlab/macaron-v1.1-venti-pro","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-pro-by-mindlab","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":131072},"effortBudgetExclusive":true}}},
+      {"id":"mindlab/macaron-v1.1-venti","name":"mindlab/macaron-v1.1-venti","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-by-mindlab","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":131072},"effortBudgetExclusive":true}}},
+      {"id":"mindlab/macaron-v1.1-coding-venti","name":"mindlab/macaron-v1.1-coding-venti","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-coding-venti-by-mindlab","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":131072},"effortBudgetExclusive":true}}},
+      {"id":"mindlab/macaron-v1-tall","name":"mindlab/macaron-v1-tall","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-tall-by-mindlab","contextTokens":262144,"maxOutputTokens":65536,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":65536},"effortBudgetExclusive":true}}},
       {
         "id": "qwq-plus",
         "name": "QwQ Plus",
@@ -42559,7 +42510,7 @@
       },
       {"id":"zai-org/GLM-5.3","name":"GLM-5.3","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"reasoning":{}}},
       {"id":"zai-org/GLM-5.3-Flash","name":"GLM-5.3-Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
-      {"id":"zai-org/GLM-5.2","name":"GLM-5.2","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"reasoning":{}}},
+      {"id":"zai-org/GLM-5.2","name":"GLM-5.2","source":"official","status":"deprecated","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-27","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"reasoning":{}},"deprecationDate":"2026-12-28"},
       {"id":"google/gemma-4-31B-it","name":"gemma-4-31B-it","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":262144,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{}}},
       {"id":"deepseek-ai/DeepSeek-V4.1-Flash-1214","name":"DeepSeek-V4.1-Flash-1214","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://api.friendli.ai/serverless/v1/models","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":null}}
     ]

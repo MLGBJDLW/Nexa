@@ -36,6 +36,16 @@ class MeetingPcmQueueTest {
         assertEquals(2000L, after.atMs)
         assertArrayEquals(byteArrayOf(3, 3), after.bytes)
         assertNull(queue.read(2101))
+
+        val voice = MeetingPcmQueue(24000, 0)
+        voice.offer(0, 0, byteArrayOf(9, 8))
+        voice.mute(true, discardPending = true)
+        voice.mute(false, discardPending = true)
+        voice.offer(0, 1, byteArrayOf(7, 6))
+        assertNull(voice.read(100))
+        voice.offer(voice.epoch, 100, byteArrayOf(1, 2))
+        voice.stop(discardPending = true)
+        assertNull(voice.read(200))
     }
 
     @Test fun overflowRejectsNewAudioAndLeavesEightSecondsDrainable() {

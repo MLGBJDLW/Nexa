@@ -1711,13 +1711,37 @@ pub fn resolve_reasoning_profile(
                 )
             });
         let beijing_payg = is_alibaba_model_studio_payg_endpoint(provider, base_url);
+        if qwen_payg && !beijing_payg && model.starts_with("mindlab/macaron-") {
+            let Some(reasoning) = catalog_tool_model("alibaba_model_studio", base_url, &model)
+                .and_then(|preset| preset.capabilities.as_ref()?.reasoning.as_ref())
+            else {
+                return ReasoningProfile::unsupported(key);
+            };
+            let (efforts, default, _) = reasoning_effort_policy(reasoning);
+            let mut value = profile(
+                key,
+                "alibaba-macaron-v1",
+                ThinkingModeControl::EnableThinking,
+                ReasoningEffortField::TopLevel,
+                ReasoningEffortMapping::Exact,
+                (&efforts, default),
+                ReasoningBudgetField::ThinkingBudget,
+            );
+            value.max_budget_tokens = reasoning
+                .thinking_budget
+                .as_ref()
+                .and_then(|b| b.max_tokens);
+            value.effort_budget_exclusive = true;
+            value.preserve_reasoning_history = true;
+            value.send_preserve_thinking = true;
+            return value;
+        }
         if (beijing_payg
             && matches!(
                 model.as_str(),
                 "minimax/minimax-m2.7" | "qwen3-coder-flash" | "stepfun/step-3.7-flash"
             ))
             || ((beijing_payg || token_plan) && model == "minimax-m2.5")
-            || (qwen_payg && !beijing_payg && model == "mindlab/macaron-v1.1-venti-pro")
         {
             let mut value = chat_tool_profile(key, "alibaba-catalog-chat-v1");
             value.preserve_reasoning_history = model != "qwen3-coder-flash";

@@ -4,6 +4,17 @@
 
 当前版本采用 Nexa 自有的听音栏和主题样式。最新的跨应用、标签页、语音和视觉定位验证见[本轮验收](NEXA_MODE_VERIFICATION.zh-CN.md)。
 
+## 系统栏和后台控件如何配合
+
+[Windows 客户端分析与实测](https://github.com/MLGBJDLW/Nexa/pull/713)区分了官方说明、公开安装包分析和第三方复刻。Windows 版本的[原始问题报告](https://github.com/openai/codex/issues/70973)显示至少有一条鼠标路径使用 `SendInput`。现有证据不足以判断 Skydive 是否优先调用 UI Automation。Nexa 的下列规则可以独立验证。
+
+- 桌面清单保留各层窗口。遇到可能有透明区域的工具窗，再用 [Windows 原生点位检测](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows)确认接收窗口。权限和遮罩仍需单独核对。
+- 有明确控件的普通单击优先使用 [UI Automation](../../crates/core/src/tools/computer_use_tool/windows/probe.rs)。核对原始点位、进程和控件状态，调用后只回看结果。缺少可用控件时才走指针。对方应用可以自行激活一个子控件。
+- [运行窗口选择](../../crates/core/src/tools/computer_use_tool/running.rs)仅在目标唯一时直接切换。图标还在任务栏而应用已经显示时，通过原请求的应用名和新前台核对结果。未确认的动作不会自动重放。
+- [Android 本机](MOBILE_APP.md#nexa-mode-on-a-phone)优先使用经过核对的启动器入口和无障碍节点。语音连接与手机控制权限分别管理。
+
+用[本机回归脚本](../../scripts/test-nexa-desktop.ps1)的 `-ShellOnly` 分别选择 `Start`、`Taskbar`、`Notifications`、`Background`。前三项只点击露出的临时应用，核对连续两次点击。最后一项核对按钮调用回执和系统鼠标位置。测试需要独占临时窗口焦点，检测到手动输入便停止。
+
 ## 2026 年 12 月 27 日复核
 
 [OpenAI 的技术说明](https://openai.com/index/meet-skydive/)说明 Skydive 在动作执行期间持续向模型传送画面，语音可直接进入模型。其反应速度基准测量从新信息出现到点击的时间。[使用说明](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)还描述了执行中改口、指向与实际操作的区别，以及用户接管方式。公开材料没有披露每次 Windows 应用激活使用的系统接口，也无法确定某次点击来自模型还是宿主。

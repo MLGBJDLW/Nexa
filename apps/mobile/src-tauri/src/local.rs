@@ -622,7 +622,10 @@ impl LocalRuntime {
             .map_err(err)?;
         let token = host.cancel_token();
         let first_foreground = !active.values().any(|turn| turn.foreground);
-        let channel = host.begin(&token, first_foreground).await?;
+        let control_session = uuid::Uuid::new_v4().to_string();
+        let channel = host
+            .begin(&token, first_foreground, &control_session)
+            .await?;
         let persisted = if let Some(Continuation::Answer(input)) = &continuation {
             self.db.resume_agent_turn_with_interaction_response(
                 &message,
@@ -705,7 +708,11 @@ impl LocalRuntime {
         }
         let (steering, receiver) = mpsc::unbounded_channel();
         let mut tools = ToolRegistry::new()
-            .with_computer_use_mode(app_config.computer_use_mode)
+            .with_computer_use_mode(if options.fast_mode {
+                app_config.computer_use_mode
+            } else {
+                nexa_core::app_settings::ComputerUseMode::Standard
+            })
             .with_workspace(Some(self.workspace.clone()))
             .with_web_account_keys(host.web_account_keys());
         tools.register(Box::new(self.skills.clone()));
@@ -737,8 +744,12 @@ impl LocalRuntime {
         if let Some(app) = host.app() {
             tools.register(Box::new(
                 nexa_core::tools::phone_control_tool::PhoneControlTool(Arc::new(
-                    PhoneHost::new(app.clone(), self.control_lane.clone())
-                        .for_control(options.fast_mode, &text),
+                    PhoneHost::new(
+                        app.clone(),
+                        self.control_lane.clone(),
+                        control_session.clone(),
+                    )
+                    .for_control(options.fast_mode, &text),
                 )),
             ));
         }
@@ -1039,6 +1050,16 @@ impl LocalRuntime {
                             .await;
                         });
                     }
+                }
+            }
+            if !last {
+                if let Some(app) = host.app() {
+                    let _ = platform::call(
+                        app,
+                        "releasePhoneControl",
+                        json!({"session":control_session}),
+                    )
+                    .await;
                 }
             }
             host.end(channel, last && !keep_display).await;

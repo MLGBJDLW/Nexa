@@ -262,6 +262,35 @@ fn protected_system_process(app_name: &str) -> bool {
     )
 }
 
+// Some UIA providers activate their child button itself during Invoke.
+// EnumWindows only enumerates the top level. Keep the Win32 focus control
+// for keyboard checks and use its verified root for desktop inventory.
+fn foreground_surface() -> HWND {
+    let active = unsafe { GetForegroundWindow() };
+    if active.0.is_null() {
+        return active;
+    }
+    let root = unsafe { GetAncestor(active, GA_ROOT) };
+    if root == active || root.0.is_null() {
+        return active;
+    }
+    let (mut child_pid, mut root_pid) = (0, 0);
+    let thread = unsafe { GetWindowThreadProcessId(active, Some(&mut child_pid)) };
+    if thread != 0
+        && unsafe { GetWindowThreadProcessId(root, Some(&mut root_pid)) } == thread
+        && child_pid == root_pid
+        && unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsChild(root, active).as_bool()
+                && IsWindowVisible(active).as_bool()
+                && GetForegroundWindow() == active
+        }
+    {
+        root
+    } else {
+        active
+    }
+}
+
 fn snapshot(window: &Window) -> Result<WindowSnapshot, CoreError> {
     let _physical_pixels = PhysicalPixels::enter()?;
     let handle = window.as_raw_hwnd();
@@ -312,8 +341,9 @@ fn snapshot(window: &Window) -> Result<WindowSnapshot, CoreError> {
         height: (rect.bottom - rect.top).max(0) as u32,
         minimized: unsafe { IsIconic(HWND(handle)).as_bool() },
         maximized: unsafe { IsZoomed(HWND(handle)).as_bool() },
-        focused: unsafe { GetForegroundWindow() == HWND(handle) },
+        focused: foreground_surface() == HWND(handle),
         observation_only,
+        layered_tool: false,
         modal_owner: None,
     })
 }
@@ -522,7 +552,7 @@ fn enumerate_windows(desktop: bool) -> Result<Vec<(Window, WindowSnapshot)>, Cor
     }
     let mut inventory = Inventory {
         desktop,
-        foreground: unsafe { GetForegroundWindow() },
+        foreground: foreground_surface(),
         windows: Vec::new(),
     };
     unsafe {
@@ -549,7 +579,7 @@ fn enumerate_windows(desktop: bool) -> Result<Vec<(Window, WindowSnapshot)>, Cor
         if snapshot(&candidate).ok().is_some_and(|w| {
             w.focused
                 && !w.minimized
-                && start::system_host(&w)
+                && (start::system_host(&w) || taskbar::system_panel(&w))
                 && capture::ensure_visible(&w).is_ok()
         }) {
             let mut current = foreground;
@@ -592,9 +622,11 @@ fn enumerate_windows(desktop: bool) -> Result<Vec<(Window, WindowSnapshot)>, Cor
             // windows, palettes and dialogs are part of the desktop too.
             snapshot.observation_only |= protected_system_process(&snapshot.app_name)
                 || capture::excluded_from_capture(&snapshot);
+            let ex = unsafe { GetWindowLongPtrW(hwnd(snapshot.id), GWL_EXSTYLE) } as u32;
+            let layered_tool = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0;
+            snapshot.layered_tool = !snapshot.focused && ex & layered_tool == layered_tool;
             if snapshot.focused {
                 let passthrough = WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0;
-                let ex = unsafe { GetWindowLongPtrW(hwnd(snapshot.id), GWL_EXSTYLE) } as u32;
                 snapshot.observation_only |= ex & passthrough == passthrough;
             }
             snapshot.modal_owner = observed_modal_owner(&snapshot);
@@ -726,7 +758,7 @@ pub(super) fn fast_surfaces() -> Result<Vec<WindowSnapshot>, super::fast_live::T
 }
 
 pub(super) fn inventory_foreground() -> u64 {
-    unsafe { GetForegroundWindow() }.0 as usize as u64
+    foreground_surface().0 as usize as u64
 }
 
 pub(super) fn fast_surfaces_for(
@@ -740,7 +772,7 @@ pub(super) fn fast_surfaces_for(
         .into_iter()
         .map(|(_, w)| w)
         .collect();
-    let after = unsafe { GetForegroundWindow() };
+    let after = foreground_surface();
     // Detect a handoff before the expensive bitmap read and UIA scans.
     // A missing, elevated or cloaked foreground must never be guessed.
     if before.0.is_null() || before != after {
@@ -805,7 +837,7 @@ pub(super) fn screen_protection(window: &WindowSnapshot) -> Option<bool> {
 /// An elevated or protected owner may not have disclosed its snapshot.
 /// Never publish pixels from a foreground missing from this inventory.
 pub(super) fn foreground_matches(windows: &[WindowSnapshot]) -> bool {
-    let active = unsafe { GetForegroundWindow() };
+    let active = foreground_surface();
     let mut focused = windows.iter().filter(|w| w.focused);
     let expected = focused.next().map(|w| hwnd(w.id));
     !active.0.is_null() && expected == Some(active) && focused.next().is_none()
@@ -814,14 +846,14 @@ pub(super) fn foreground_matches(windows: &[WindowSnapshot]) -> bool {
 /// Validate the actual foreground after a system switch without using a
 /// panel hint, window caption or a guessed position in the switcher.
 pub(super) fn foreground_receiver() -> Option<(u64, u32, u64)> {
-    let handle = unsafe { GetForegroundWindow() };
+    let handle = foreground_surface();
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(handle, Some(&mut pid)) };
     if pid == 0 || pid == std::process::id() {
         return None;
     }
     let (started, _, name, _) = process_identity(pid).ok()?;
-    (!protected_system_process(&name) && unsafe { GetForegroundWindow() } == handle).then_some((
+    (!protected_system_process(&name) && foreground_surface() == handle).then_some((
         handle.0 as usize as u64,
         pid,
         started,
@@ -937,13 +969,11 @@ pub(super) fn check_fast_surface(
     if window.input_epoch != current.input_epoch {
         return Err(invalid("User input took over after the frame was sampled."));
     }
-    if !same_capture_geometry(window, &current)
-        || (!navigation && window.title != current.title)
-        || fast_private_window(&current)
-    {
-        return Err(invalid(
-            "The observed desktop surface changed before input.",
-        ));
+    if !same_capture_geometry(window, &current) || (!navigation && window.title != current.title) {
+        return Err(invalid(crate::live_analysis::control_session::STALE_VIEW));
+    }
+    if fast_private_window(&current) {
+        return Err(invalid("The target is protected. No input was sent."));
     }
     if points.is_empty() && !current.focused {
         return Err(invalid("Keyboard focus left the observed desktop window."));
@@ -2287,7 +2317,13 @@ fn invoke_element(
     element: &IUIAutomationElement,
     window: &WindowSnapshot,
     commit_tracker: &ControlCommitTracker,
+    verify: impl FnOnce() -> Result<(), CoreError>,
 ) -> Result<&'static str, ControlFailure> {
+    let commit = || {
+        commit_tracker.progress(crate::observed_interaction::InteractionPhase::Committing);
+        commit_tracker.result_as(PreCommitFailureKind::ObservationStale, verify())?;
+        commit_tracker.result(commit_tracker.mark())
+    };
     // Checkboxes may advertise Invoke as well as Toggle. The semantic
     // toggle avoids the native Invoke proxy's activating click path.
     if let Ok(pattern) =
@@ -2298,10 +2334,10 @@ fn invoke_element(
                 .map_err(|error| platform_error("read UI Automation toggle state", error)),
         )?;
         let route = if let Some(button) = native_child_handle(element, window, "button") {
-            native_checkbox_toggle(button, window, before.0, commit_tracker)?;
+            native_checkbox_toggle(button, window, before.0, commit_tracker, commit)?;
             "native_checkbox_notification"
         } else {
-            commit_tracker.result(commit_tracker.mark())?;
+            commit()?;
             commit_tracker.delivered(
                 unsafe { pattern.Toggle() }
                     .map_err(|error| platform_error("toggle UI Automation element", error)),
@@ -2329,7 +2365,7 @@ fn invoke_element(
     if let Ok(pattern) =
         unsafe { element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
     {
-        commit_tracker.result(commit_tracker.mark())?;
+        commit()?;
         commit_tracker.delivered(
             unsafe { pattern.Invoke() }
                 .map_err(|error| platform_error("invoke UI Automation element", error)),
@@ -2339,7 +2375,7 @@ fn invoke_element(
     if let Ok(pattern) = unsafe {
         element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
     } {
-        commit_tracker.result(commit_tracker.mark())?;
+        commit()?;
         commit_tracker.delivered(
             unsafe { pattern.Select() }
                 .map_err(|error| platform_error("select UI Automation element", error)),
@@ -2355,7 +2391,7 @@ fn invoke_element(
                 .map_err(|error| platform_error("read expand/collapse state", error)),
         )?;
         if state == ExpandCollapseState_Expanded {
-            commit_tracker.result(commit_tracker.mark())?;
+            commit()?;
             commit_tracker.delivered(
                 unsafe { pattern.Collapse() }
                     .map_err(|error| platform_error("collapse UI Automation element", error)),
@@ -2364,7 +2400,7 @@ fn invoke_element(
         }
         if state == ExpandCollapseState_Collapsed || state == ExpandCollapseState_PartiallyExpanded
         {
-            commit_tracker.result(commit_tracker.mark())?;
+            commit()?;
             commit_tracker.delivered(
                 unsafe { pattern.Expand() }
                     .map_err(|error| platform_error("expand UI Automation element", error)),
@@ -2549,6 +2585,7 @@ fn native_checkbox_toggle(
     window: &WindowSnapshot,
     observed_state: i32,
     commit_tracker: &ControlCommitTracker,
+    commit: impl FnOnce() -> Result<(), ControlFailure>,
 ) -> Result<(), ControlFailure> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetDlgCtrlID, GetParent, GetWindowLongW, IsChild, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
@@ -2592,7 +2629,7 @@ fn native_checkbox_toggle(
     // For exact standard checkbox styles, reproduce the documented state
     // transition and the application's actual BN_CLICKED notification.
     // Manual checkbox styles leave the transition to that app handler.
-    commit_tracker.result(commit_tracker.mark())?;
+    commit()?;
     if automatic {
         let next = (state + 1) % if three_state { 3 } else { 2 };
         commit_tracker.delivered(native_checkbox_message(button, BM_SETCHECK, next, 0))?;
@@ -3197,6 +3234,45 @@ fn window_at(point: (i32, i32)) -> HWND {
             y: point.1,
         })
     }
+}
+
+/// Layered tool windows can span a monitor while only a small toast is
+/// clickable. Keep them in the capture and privacy stack. Only pass a
+/// transparent part when the OS independently confirms the exact root
+/// and process of a receiver already present in this numbered view.
+pub(super) fn receiver_at(
+    windows: &[WindowSnapshot],
+    (x, y): (i32, i32),
+) -> Option<&WindowSnapshot> {
+    let mut stack = windows.iter().filter(|w| {
+        x >= w.x && y >= w.y && x.abs_diff(w.x) < w.width && y.abs_diff(w.y) < w.height
+    });
+    let first = stack.next()?;
+    if first.observation_only || !first.layered_tool {
+        return Some(first);
+    }
+    let _dpi = PhysicalPixels::enter().ok()?;
+    let hit = window_at((x, y));
+    let root = unsafe { GetAncestor(hit, GA_ROOT) };
+    let mut pid = 0;
+    if hit.0.is_null()
+        || root.0.is_null()
+        || unsafe { GetWindowThreadProcessId(root, Some(&mut pid)) } == 0
+    {
+        return None;
+    }
+    for w in std::iter::once(first).chain(stack) {
+        if w.observation_only {
+            return None;
+        }
+        if hwnd(w.id) == root {
+            return (pid == w.pid).then_some(w);
+        }
+        if !w.layered_tool || w.focused || w.modal_owner.is_some() {
+            return None;
+        }
+    }
+    None
 }
 
 pub(super) fn ensure_point_targets_window(
@@ -4325,17 +4401,17 @@ fn type_text_checked(
     } else {
         ensure_safe_keyboard_focus(window, false, desktop)?;
     }
-    if desktop && start::host_name(&window.app_name) {
-        if text.chars().any(char::is_control)
+    if desktop
+        && start::host_name(&window.app_name)
+        && (text.chars().any(char::is_control)
             || !search_box.map_or_else(
                 || start::search_editor(window),
                 |field| field.matches(window),
-            )
-        {
-            return Err(invalid(
-                "Windows Search has no verified editable field. No text was sent.",
-            ));
-        }
+            ))
+    {
+        return Err(invalid(
+            "Windows Search has no verified editable field. No text was sent.",
+        ));
     }
     // UIA may have blocked since the outer commit marker. Revalidate the
     // owner, focus, physical input epoch and cancellation immediately before
@@ -4849,6 +4925,7 @@ pub(super) fn control_window(
 
     let coordinate_space =
         before_control_commit(CoordinateSpace::parse(args.coordinate_space.as_deref()))?;
+    let mut point_control = None;
     if desktop.is_some() {
         // Recheck the desktop hit after approval, without activating it.
         let mut points = Vec::new();
@@ -4869,11 +4946,33 @@ pub(super) fn control_window(
             &points,
             streaming_navigation,
         ))?;
+        // Fast proposals describe a visible control, not a required input
+        // device. A foreground-only gesture or explicit background request
+        // cannot opt into this fallback. The flag is internal to the camera.
+        if let [point] = points.as_slice() {
+            if action == ControlAction::Click
+                && commit_tracker.mode.is_fast()
+                && args.element_id.is_none()
+                && args.button.as_deref().unwrap_or("left") == "left"
+                && args.click_count.unwrap_or(1) == 1
+                && args.modifiers.as_ref().is_none_or(Vec::is_empty)
+                && observed
+                    .screenshot_guard
+                    .as_ref()
+                    .is_some_and(|g| g.prefer_semantic)
+            {
+                before_control_commit_as(
+                    PreCommitFailureKind::ObservationStale,
+                    check_target_patches(observed, &current, [*point], first_patch.as_ref()),
+                )?;
+                point_control = probe::PointControl::at(&current, *point);
+            }
+        }
     }
     let mut route = "global_input";
     let mut delivery = "foreground";
 
-    // Background delivery is explicit. Ordinary clicks land on the shared system cursor.
+    // Standard mode requires an explicit background element action.
     let mut effective_action = action;
     let menu_item = args.element_id.as_deref().and_then(|id| {
         observed
@@ -4976,7 +5075,7 @@ pub(super) fn control_window(
                 Some(&live.snapshot),
                 PointerGlyph::Click,
             );
-            route = invoke_element(&live.element, &current, commit_tracker)?;
+            route = invoke_element(&live.element, &current, commit_tracker, || Ok(()))?;
             format!(
                 "Invoked semantic element {element_id} in window {}.",
                 current.id
@@ -5132,6 +5231,20 @@ pub(super) fn control_window(
             }
             status.show_target(target.point, false, PointerGlyph::Idle);
             format!("Moved the cursor inside window {}.", current.id)
+        }
+        ControlAction::Click if point_control.is_some() => {
+            let hit = point_control.expect("verified UIA point");
+            *commit_tracker
+                .pointer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+            delivery = "background";
+            // Once a provider is selected, a changed control, timeout or
+            // ambiguous acknowledgment never triggers a second, physical click.
+            route = invoke_element(&hit.element, &current, commit_tracker, || {
+                hit.verify(&current, observed)
+            })?;
+            format!("Invoked the visible control in window {}.", current.id)
         }
         ControlAction::Click if menu_item.is_some() => {
             let item = menu_item.expect("observed menu item");
@@ -6941,6 +7054,7 @@ $window.ShowDialog() | Out-Null
             maximized: false,
             focused: true,
             observation_only: false,
+            layered_tool: false,
             modal_owner: None,
         };
         let mut rescaled = current.clone();

@@ -773,6 +773,7 @@ fn fast_computer_use_inventory_is_title_free_and_cannot_authorize_clicks() {
         maximized: false,
         focused: false,
         observation_only: false,
+        layered_tool: false,
         modal_owner: None,
     };
     let mut excluded = target.clone();
@@ -834,6 +835,7 @@ async fn window_inventory_pages_filtered_results_and_waits_for_the_requested_pro
         maximized: false,
         focused: false,
         observation_only: false,
+        layered_tool: false,
         modal_owner: None,
     };
     let mut other = target.clone();
@@ -1065,6 +1067,7 @@ fn observation_tokens_are_scoped_to_the_listed_window() {
         maximized: false,
         focused: true,
         observation_only: false,
+        layered_tool: false,
         modal_owner: None,
     };
     let observation_id = remember_observation(
@@ -1115,6 +1118,7 @@ fn approval_preview_is_exact_conversation_scoped_and_hides_typed_text() {
         maximized: false,
         focused: true,
         observation_only: false,
+        layered_tool: false,
         modal_owner: None,
     };
     let observation_id = remember_observation(
@@ -1251,6 +1255,7 @@ fn observation_token_is_single_use_for_control() {
         maximized: false,
         focused: false,
         observation_only: false,
+        layered_tool: false,
         modal_owner: None,
     };
     let observation_id = remember_observation(
@@ -1801,6 +1806,7 @@ fn reusable_grants_bind_verified_process_window_and_task_not_observation_tokens(
                     maximized: false,
                     focused: false,
                     observation_only: false,
+                    layered_tool: false,
                     modal_owner,
                 },
                 image_width: None,
@@ -2261,6 +2267,8 @@ fn target_patch_guard_detects_local_changes_without_rejecting_distant_changes() 
         frame_hashes: None,
         #[cfg(all(windows, feature = "desktop-control"))]
         desktop: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        prefer_semantic: false,
         #[cfg(all(windows, feature = "desktop-control"))]
         search_box: None,
         #[cfg(all(windows, feature = "desktop-control"))]

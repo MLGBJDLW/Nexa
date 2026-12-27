@@ -1,8 +1,13 @@
 # Interactive Windows checkout test. The temporary editor records input
 # receipts locally. It has no network, messaging or browser dependency.
 param([string]$TestBinary, [switch]$CrossAppOnly, [switch]$WaitForStart, [switch]$ObserveOnly, [switch]$Continuous, [switch]$ControllerFollow, [switch]$StartOnly, [switch]$HostStartOnly,
-    [ValidateSet('Normal','Layered','MaskedBackdrop')][string]$Surface='Normal')
+    [ValidateSet('Normal','Layered','MaskedBackdrop')][string]$Surface='Normal',
+    [ValidateSet('Start','Taskbar','Notifications','Background')][string]$ShellOnly)
 $ErrorActionPreference = 'Stop'
+if ($ShellOnly) {
+    if ($WaitForStart -or $StartOnly) { throw 'Run the shell check on its own.' }
+    $StartOnly = $true
+}
 if ($HostStartOnly -and ($StartOnly -or $Continuous -or $ControllerFollow -or $ObserveOnly -or $CrossAppOnly -or $WaitForStart)) {
     throw 'Run the two host foreground checks on their own.'
 }
@@ -111,6 +116,22 @@ class Fixture:Form{
                 };
                 window.Controls.Add(start);
             }
+            bool background=File.Exists("shell") && File.ReadAllText("shell").Trim()=="Background";
+            if (background) window.TopMost=true;
+            if (File.Exists("shell") && reference!=background) {
+                var work=Screen.PrimaryScreen.WorkingArea;
+                window.StartPosition=FormStartPosition.Manual;
+                window.Bounds=new Rectangle(work.Left+20, work.Top+20, 320, 180);
+                int clicks=0;
+                var button=new Button { Dock=DockStyle.Fill, Text="Verify Nexa action", UseVisualStyleBackColor=false };
+                if (background) window.Controls.Add(button);
+                Control target=background ? (Control)button : window;
+                target.Click+=(s,e)=>{
+                    window.BackColor=++clicks==1 ? Color.Green : Color.Blue;
+                    button.BackColor=window.BackColor;
+                    File.WriteAllText("count", clicks.ToString());
+                };
+            }
             window.Shown+=(s,e)=>{
                 window.Activate();
                 if (reference && File.Exists("start-only") && GetForegroundWindow()!=window.Handle)
@@ -208,6 +229,7 @@ try {
     if ($ObserveOnly) { Set-Content -LiteralPath (Join-Path $dir 'observe-only') -Value $Surface -Encoding ascii }
     if ($Continuous) { Set-Content -LiteralPath (Join-Path $dir 'continuous') -Value 1 -Encoding ascii }
     if ($StartOnly) { Set-Content -LiteralPath (Join-Path $dir 'start-only') -Value 1 -Encoding ascii }
+    if ($ShellOnly) { Set-Content -LiteralPath (Join-Path $dir 'shell') -Value $ShellOnly -Encoding ascii }
     if ($WaitForStart) { Set-Content -LiteralPath (Join-Path $dir 'manual') -Value '1' -Encoding ascii }
     Copy-Item -LiteralPath $program -Destination $other
     # Observation starts with the marker in front of the private backdrop.
@@ -220,7 +242,7 @@ try {
             $app = $reference
         } else {
             $options = @{FilePath=$program;WorkingDirectory=$dir;PassThru=$true}
-            if ($CrossAppOnly) { $options.ArgumentList = 'editor' }
+            if ($CrossAppOnly -or $ShellOnly -eq 'Background') { $options.ArgumentList = 'editor' }
             $fixture=Start-Process @options
             $app = $fixture
         }
@@ -263,6 +285,7 @@ try {
         }
         Start-Sleep -Milliseconds 350
         $case='start_flow::visual_start_and_search_require_three_distinct_images'
+        if ($ShellOnly) { $case='start_flow::shell_then_two_clicks_in_a_visible_fixture' }
     } elseif ($ObserveOnly) {
         $case='foreground_fixture_reads_without_model_or_app_input'
     } elseif ($CrossAppOnly) {
@@ -285,6 +308,12 @@ try {
     $env:NEXA_DESKTOP_FIXTURE=$prior
     if ($StartOnly -and (Test-Path -LiteralPath (Join-Path $dir 'start-only'))) {
         Remove-Item -LiteralPath (Join-Path $dir 'start-only')
+    }
+    if ($ShellOnly) {
+        foreach ($file in @('count','shell')) {
+            $path=Join-Path $dir $file
+            if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
+        }
     }
     if ((!$fixture -or $fixture.HasExited) -and (!$reference -or $reference.HasExited) -and (Get-Item -LiteralPath $dir).FullName -eq [IO.Path]::GetFullPath($dir)) {
         foreach ($file in @('name','Form.cs',"$name.exe","Reference$name.exe",'editor','reference','target','receipt','shift-enter','ctrl-click','shift-drag','start-switch','windows','motion-target','measure','trajectory','manual','ready','observe-only','continuous','reference-pid','change','change-target')) {

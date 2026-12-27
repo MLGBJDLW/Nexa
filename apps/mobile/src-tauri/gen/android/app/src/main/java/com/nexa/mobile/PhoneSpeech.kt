@@ -87,7 +87,12 @@ class PhoneSpeech(private val activity: Activity) {
     private fun language(args: JSObject): String = preferences.getString("language", "").orEmpty().ifBlank {
         args.getString("language", "").orEmpty().ifBlank { Locale.getDefault().toLanguageTag() }
     }
-    private val recognitionTimeout = Runnable { finishRecognition(error = "speech_timeout") }
+    private var waitingForSpeech = false
+    private val recognitionTimeout = Runnable {
+        // An idle recognizer can finish one call utterance without failing
+        // the call. Keep engine startup and response timeouts distinct.
+        finishRecognition(error = if (waitingForSpeech) "speech_no_match" else "speech_timeout")
+    }
     private fun resetEngine() {
         engineGeneration++
         initTimeout?.let { main.removeCallbacks(it) }; initTimeout = null
@@ -111,19 +116,23 @@ class PhoneSpeech(private val activity: Activity) {
         startRecognition(invoke, onDevice, progress)
     }
     private fun startRecognition(invoke: Invoke, onDevice: Boolean, progress: DictationProgress?) {
+        waitingForSpeech = false
         try {
             val session = if (onDevice && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(activity) else SpeechRecognizer.createSpeechRecognizer(activity)
             recognizer = session
             var partialText = ""
             fun current() = listening === invoke && recognizer === session
             session.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { if (current()) armRecognitionTimeout() }
-                override fun onBeginningOfSpeech() { if (current()) armRecognitionTimeout() }
+                override fun onReadyForSpeech(params: Bundle?) { if (current()) {
+                    waitingForSpeech = invoke.getArgs().has("voiceCallId")
+                    armRecognitionTimeout()
+                } }
+                override fun onBeginningOfSpeech() { if (current()) { waitingForSpeech = false; armRecognitionTimeout() } }
                 override fun onRmsChanged(rmsdB: Float) { if (current()) progress?.level(rmsdB / 12f) }
                 override fun onBufferReceived(buffer: ByteArray?) {
                     if (current() && buffer != null) progress?.level(PhoneAudioRecorder.pcmLevel(buffer, buffer.size, bigEndian = true))
                 }
-                override fun onEndOfSpeech() { if (current()) armRecognitionTimeout() }
+                override fun onEndOfSpeech() { if (current()) { waitingForSpeech = false; armRecognitionTimeout() } }
                 override fun onError(error: Int) {
                     if (!current()) return
                     // A broken/default network service must not make an
@@ -157,6 +166,7 @@ class PhoneSpeech(private val activity: Activity) {
                 }
                 override fun onPartialResults(partialResults: Bundle?) { if (current()) {
                     partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull { it.isNotBlank() }?.takeIf { it != partialText }?.let {
+                        waitingForSpeech = false
                         partialText = it
                         progress?.send("text", it)
                     }

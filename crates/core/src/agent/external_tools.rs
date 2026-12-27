@@ -468,7 +468,7 @@ mod tests {
     #[cfg(all(windows, feature = "desktop-control"))]
     #[test]
     fn fast_computer_use_shares_the_realtime_limit_without_widening_policy() {
-        for (max, expected) in [(u32::MAX, 24), (48, 24), (5, 5), (0, 0)] {
+        for (max, expected) in [(u32::MAX, 96), (48, 48), (5, 5), (0, 0)] {
             let mut cfg = AgentConfig {
                 max_iterations: max,
                 ..Default::default()
@@ -2671,49 +2671,66 @@ impl ExternalToolSession {
             .as_ref()
             .filter(|_| call.name == "update_goal")
             .map(|run| (run.goal.id.clone(), run.goal.generation));
-        let outcome = crate::tools::conversation_goal_tool::GOAL_OWNER
-            .scope(
-                owner,
-                runtime.dispatch_tool_calls(
-                    ToolDispatchContext {
-                        needs_screen_pixels: *needs_screen_pixels,
-                        delegated_recovery: self.delegated_recovery(),
-                        db: &self.input.db,
-                        tx: &self.input.events,
-                        conversation_id: Some(&self.input.conversation_id),
-                        turn_id: Some(&self.input.turn_id),
-                        source_scope: &self.source_scope,
-                        model,
-                        privacy_cfg: &self.privacy,
-                        route_kind: AgentRouteKind::InteractionOperation,
-                        tool_round_index: *rounds,
-                        execution_batch_id: &execution_batch_id,
-                        tool_defs: &mut definitions,
-                        messages: &mut messages,
-                        persisted_trace_items: trace_items,
-                        task_plan: plan,
-                        loop_recorder: recorder,
-                        loop_guard: guard,
-                        trace: &mut trace,
-                        sort_order: next_sort_order,
-                        pending_action_reconciliation: desktop_progress
+        let dispatch = crate::tools::conversation_goal_tool::GOAL_OWNER.scope(
+            owner,
+            runtime.dispatch_tool_calls(
+                ToolDispatchContext {
+                    needs_screen_pixels: *needs_screen_pixels,
+                    delegated_recovery: self.delegated_recovery(),
+                    db: &self.input.db,
+                    tx: &self.input.events,
+                    conversation_id: Some(&self.input.conversation_id),
+                    turn_id: Some(&self.input.turn_id),
+                    source_scope: &self.source_scope,
+                    model,
+                    privacy_cfg: &self.privacy,
+                    route_kind: AgentRouteKind::InteractionOperation,
+                    tool_round_index: *rounds,
+                    execution_batch_id: &execution_batch_id,
+                    tool_defs: &mut definitions,
+                    messages: &mut messages,
+                    persisted_trace_items: trace_items,
+                    task_plan: plan,
+                    loop_recorder: recorder,
+                    loop_guard: guard,
+                    trace: &mut trace,
+                    sort_order: next_sort_order,
+                    pending_action_reconciliation: desktop_progress
+                        .as_ref()
+                        .is_some_and(|p| p.needs_observation())
+                        || action_reconciliation.blocks_interactive_input()
+                        || desktop_resume_workflow
                             .as_ref()
-                            .is_some_and(|p| p.needs_observation())
-                            || action_reconciliation.blocks_interactive_input()
-                            || desktop_resume_workflow
-                                .as_ref()
-                                .is_some_and(|workflow| workflow.has_pending_local_targets()),
-                        workspace_isolation: false,
-                    },
-                    &batch,
-                    block,
-                    &mut started,
-                    super::tool_dispatch::DispatchOrigin::Model {
-                        child_budget: Some(limit.saturating_sub(*rounds).saturating_sub(1)),
-                    },
-                ),
-            )
-            .await?;
+                            .is_some_and(|workflow| workflow.has_pending_local_targets()),
+                    workspace_isolation: false,
+                },
+                &batch,
+                block,
+                &mut started,
+                super::tool_dispatch::DispatchOrigin::Model {
+                    child_budget: Some(limit.saturating_sub(*rounds).saturating_sub(1)),
+                },
+            ),
+        );
+        #[cfg(all(windows, feature = "desktop-control"))]
+        let dispatch = crate::tools::nexa_desktop::EXPECTED_APP.scope(
+            (self.input.config.nexa_mode_control()
+                && !self.input.config.fast_instruction_only
+                && !self.input.config.execution_mode.is_plan()
+                && self.input.tools.contains("nexa_desktop")
+                && (runtime.live_voice || self.input.native_vision))
+                .then(|| {
+                    super::turn_loop::requested_existing_app(
+                        &self.input.user_prompt,
+                        call.name == "computer_use"
+                            && serde_json::from_str::<serde_json::Value>(&call.arguments)
+                                .is_ok_and(|args| args["action"] == "click"),
+                    )
+                })
+                .flatten(),
+            dispatch,
+        );
+        let outcome = dispatch.await?;
         if let Some(progress) = desktop_progress.as_mut() {
             progress.update(batch.as_slice(), &outcome.summaries, &mut messages);
         }
