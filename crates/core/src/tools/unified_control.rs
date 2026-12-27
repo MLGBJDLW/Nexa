@@ -1202,6 +1202,10 @@ mod tests {
 
     #[async_trait]
     impl crate::tools::phone_control_tool::PhoneControlHost for RecordingBackend {
+        fn local_only(&self) -> bool {
+            self.name == "local"
+        }
+
         async fn control(
             &self,
             _: &str,
@@ -1494,6 +1498,31 @@ mod tests {
         assert_eq!(without_package_launch(&mut compact.parameters), 0);
         assert!(without_package_launch(&mut ordinary.parameters) > 0);
         assert_eq!(compact.parameters, ordinary.parameters);
+
+        // Exercise the same package boundary as the standalone Android host.
+        let db = Database::open_memory().unwrap();
+        let mut local =
+            ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+        local.register(Box::new(
+            crate::tools::phone_control_tool::PhoneControlTool(Arc::new(RecordingBackend {
+                name: "local",
+                calls: Default::default(),
+            })),
+        ));
+        for enabled in [true, false] {
+            db.set_package_host_package_enabled("desktop-automation", enabled)
+                .unwrap();
+            let assembled = crate::package_host::PackageRuntimeAssembler::database_builtin(&db)
+                .unwrap()
+                .assemble_tool_registry(local.clone())
+                .unwrap();
+            assert_eq!(assembled.tools.contains("phone_control"), enabled);
+            let definition = assembled.tools.definition(TOOL_NAME);
+            assert_eq!(definition.is_some(), enabled);
+            if let Some(mut def) = definition {
+                assert!(without_package_launch(&mut def.parameters) > 0);
+            }
+        }
     }
 
     #[test]
