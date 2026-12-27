@@ -2,6 +2,14 @@
 
 ## [0.22.29](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.28...nexa-monorepo-v0.22.29) (2026-12-27)
 
+### Highlights
+
+- Nexa Mode can continue working after opening Start, the taskbar or the notification center. It checks which window actually receives a click, even when a transparent utility covers the display.
+- For a supported button, link or checkbox, Nexa can use Windows UI Automation without moving the mouse. It checks the result before continuing and avoids a second click when delivery is uncertain.
+- Ask to return to a running app by name. Nexa can switch directly when one window matches and uses the visible desktop to distinguish multiple windows. Protected targets now get a clear handoff.
+- Longer control requests have room for up to 96 steps, with lower configured limits and separate safeguards against repeated submissions and closes.
+- New model options include Muse Glimmer 1.5 TEE on OpenRouter and Macaron Venti Max and Ultra on Alibaba Cloud's Singapore endpoint. Existing Decisions selections are preserved. New configurations ask for a model when the previous recommendation is retiring.
+
 
 ### Features
 
