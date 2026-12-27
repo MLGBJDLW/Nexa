@@ -635,7 +635,7 @@ assert.deepEqual(
     ['codebuddy-code', '2.192.0', 'npx', '@tencent-ai/codebuddy-code'],
     ['codex-acp', '2.18.0', 'codex-acp', '@agentclientprotocol/codex-acp'],
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
-    ['qwen-code', '0.31.1', 'qwen', '@qwen-code/qwen-code'],
+    ['qwen-code', '0.32.0', 'qwen', '@qwen-code/qwen-code'],
   ]) {
     const row = agents.find(item => item.registryId === id);
     const pin = pack + '@' + version;
@@ -673,3 +673,19 @@ assert.deepEqual(
 }
 
 process.stdout.write('model catalog audit fixtures passed\n');
+
+// Versioned ACP archives retain all eight Claude desktop platforms and exact pins.
+{
+  const claude = agents.find(row => row.registryId === 'claude-acp');
+  assert.equal(claude.registryVersion, '0.120.1');
+  assert.equal(claude.distribution.npx.package, '@agentclientprotocol/claude-agent-acp@0.120.1');
+  assert.equal(Object.keys(claude.distribution.binary).length, 8);
+  for (const artifact of Object.values(claude.distribution.binary)) {
+    assert.ok(artifact.archive.includes('/v0.120.1/'));
+    assert.match(artifact.sha256, /^[a-f0-9]{64}$/);
+  }
+  const grok = agents.find(row => row.registryId === 'grok-build');
+  assert.equal(grok.registryVersion, '1.0.121');
+  assert.equal(grok.distribution.npx.package, '@xai-official/grok@1.0.121');
+  assert.deepEqual(grok.args, ['--yes', grok.distribution.npx.package, 'agent', 'stdio']);
+}

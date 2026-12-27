@@ -6599,6 +6599,349 @@
         "documentationRef": "https://openrouter.ai/qwen/qwen3.8-27b"
       },
       {
+        "id": "tencent/hy4.1-flash:tee",
+        "name": "Tencent: Hy4.1 flash (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-27",
+        "documentationRef": "https://openrouter.ai/api/v1/models/tencent/hy4.1-flash:tee/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [
+              "none",
+              "high"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEnabled": true,
+            "defaultEffort": "high",
+            "disabledMode": "effort"
+          }
+        }
+      },
+      {
+        "id": "deepseek/deepseek-v3.2:tee",
+        "name": "DeepSeek: DeepSeek V3.2 (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-27",
+        "documentationRef": "https://openrouter.ai/api/v1/models/deepseek/deepseek-v3.2:tee/endpoints",
+        "contextTokens": 163840,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "parallel_tool_calls",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEnabled": false
+          }
+        }
+      },
+      {
+        "id": "mistralai/mistral-nemo:tee",
+        "name": "Mistral: Mistral Nemo (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-27",
+        "documentationRef": "https://openrouter.ai/api/v1/models/mistralai/mistral-nemo:tee/endpoints",
+        "contextTokens": 131072,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "logprobs",
+          "max_tokens",
+          "parallel_tool_calls",
+          "presence_penalty",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": null
+        }
+      },
+      {
+        "id": "openai/gpt-oss-120b:tee",
+        "name": "OpenAI: gpt-oss-120b (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-27",
+        "documentationRef": "https://openrouter.ai/api/v1/models/openai/gpt-oss-120b:tee/endpoints",
+        "contextTokens": 131072,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEnabled": true,
+            "defaultEffort": "medium"
+          }
+        }
+      },
+      {
+        "id": "qwen/qwen3-30b-a3b-instruct-2507:tee",
+        "name": "Qwen: Qwen3 30B A3B Instruct 2507 (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-27",
+        "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen3-30b-a3b-instruct-2507:tee/endpoints",
+        "contextTokens": 262144,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "logprobs",
+          "max_tokens",
+          "parallel_tool_calls",
+          "presence_penalty",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": null
+        }
+      },
+      {
+        "id": "qwen/qwen3-coder-next:tee",
+        "name": "Qwen: Qwen3 Coder Next (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-27",
+        "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen3-coder-next:tee/endpoints",
+        "contextTokens": 262144,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "logprobs",
+          "max_tokens",
+          "parallel_tool_calls",
+          "presence_penalty",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": null
+        }
+      },
+      {
+        "id": "qwen/qwen3-vl-30b-a3b-instruct:tee",
+        "name": "Qwen: Qwen3 VL 30B A3B Instruct (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-27",
+        "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen3-vl-30b-a3b-instruct:tee/endpoints",
+        "contextTokens": 262144,
+        "maxOutputTokens": 16384,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "logprobs",
+          "max_tokens",
+          "parallel_tool_calls",
+          "presence_penalty",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": null
+        }
+      },
+      {
         "id": "qwen/qwen3.8-27b:tee",
         "name": "Qwen: Qwen3.8 27B (TEE)",
         "source": "official",
@@ -35282,11 +35625,11 @@
         "id": "Pro/deepseek-ai/DeepSeek-V3",
         "name": "DeepSeek-V3 (Pro)",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "documentationRef": "https://www.siliconflow.cn/models",
+        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
         "inputModalities": [
           "text"
         ],
@@ -35300,17 +35643,18 @@
         "contextTokens": 163840,
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "lastVerifiedAt": "2026-11-14"
+        "lastVerifiedAt": "2026-12-27",
+        "deprecationDate": "2027-01-08"
       },
       {
         "id": "Pro/deepseek-ai/DeepSeek-R1",
         "name": "DeepSeek-R1 (Pro)",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "documentationRef": "https://www.siliconflow.cn/models",
+        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
         "inputModalities": [
           "text"
         ],
@@ -35324,17 +35668,18 @@
         "contextTokens": 163840,
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "lastVerifiedAt": "2026-11-14"
+        "lastVerifiedAt": "2026-12-27",
+        "deprecationDate": "2027-01-08"
       },
       {
         "id": "Pro/deepseek-ai/DeepSeek-V3.1-Terminus",
         "name": "DeepSeek-V3.1-Terminus (Pro)",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "documentationRef": "https://www.siliconflow.cn/models",
+        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
         "inputModalities": [
           "text"
         ],
@@ -35348,7 +35693,8 @@
         "contextTokens": 163840,
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "lastVerifiedAt": "2026-11-14"
+        "lastVerifiedAt": "2026-12-27",
+        "deprecationDate": "2027-01-08"
       },
       {
         "id": "Qwen/Qwen3-8B",
@@ -35428,11 +35774,11 @@
         "id": "deepseek-ai/DeepSeek-V3.1-Terminus",
         "name": "DeepSeek-V3.1-Terminus",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "documentationRef": "https://www.siliconflow.cn/models",
+        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
         "inputModalities": [
           "text"
         ],
@@ -35446,7 +35792,8 @@
         "contextTokens": 163840,
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "lastVerifiedAt": "2026-11-14"
+        "lastVerifiedAt": "2026-12-27",
+        "deprecationDate": "2027-01-08"
       },
       {
         "id": "Qwen/Qwen3-VL-8B-Instruct",
@@ -35627,11 +35974,11 @@
         "id": "deepseek-ai/DeepSeek-V3",
         "name": "DeepSeek-V3",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "documentationRef": "https://www.siliconflow.cn/models",
+        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
         "inputModalities": [
           "text"
         ],
@@ -35645,17 +35992,18 @@
         "contextTokens": 163840,
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "lastVerifiedAt": "2026-11-14"
+        "lastVerifiedAt": "2026-12-27",
+        "deprecationDate": "2027-01-08"
       },
       {
         "id": "deepseek-ai/DeepSeek-R1",
         "name": "DeepSeek-R1",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "documentationRef": "https://www.siliconflow.cn/models",
+        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
         "inputModalities": [
           "text"
         ],
@@ -35669,7 +36017,8 @@
         "contextTokens": 163840,
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "lastVerifiedAt": "2026-11-14"
+        "lastVerifiedAt": "2026-12-27",
+        "deprecationDate": "2027-01-08"
       },
       {
         "id": "ByteDance-Seed/Seed-OSS-36B-Instruct",
