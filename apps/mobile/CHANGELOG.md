@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.26](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.25...nexa-mobile-v0.6.26) (2026-12-27)
+
+### Highlights
+
+- In Nexa Mode, turn on **Hands-free dictation** and **Keep voice active in the background**, then tap the microphone before switching apps. Turn on **Read replies automatically** to keep talking after a reply. Stop listening from the Android notification.
+- Background voice is optional and remembers your choice for each device. Nexa uses one microphone session and keeps the selected paired computer connected during the call.
+- Ask Nexa to open an installed app by name. On this phone, it checks for a unique launcher match and uses Android accessibility controls for supported taps, text entry and scrolling.
+- Nexa rechecks the screen after the keyboard or a window moves. It protects unsent drafts near the edges of scaled buttons and avoids repeating an action when Android has not confirmed the result.
+
+
+### Features
+
+* **nexa-mode:** prefer native actions and keep Android voice active across apps ([#713](https://github.com/MLGBJDLW/Nexa/issues/713)) ([98355ef](https://github.com/MLGBJDLW/Nexa/commit/98355efbfe1327752b2752714f9ab217f1742e0d))
+
 ## [0.6.25](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.24...nexa-mobile-v0.6.25) (2026-12-27)
 
 ### Highlights
