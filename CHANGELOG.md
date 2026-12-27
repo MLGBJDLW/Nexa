@@ -7,6 +7,16 @@
 
 * **computer-use:** add Pet controls, faster answers and Android voice guidance ([#706](https://github.com/MLGBJDLW/Nexa/issues/706)) ([44a91e7](https://github.com/MLGBJDLW/Nexa/commit/44a91e7941b7ba974f8dc679c297184eab917c53))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 44a91e7941b7ba974f8dc679c297184eab917c53 -->
+
+### What's Changed
+* feat(computer-use): add Pet controls, faster answers and Android voice guidance by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/706
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.26...nexa-monorepo-v0.22.27
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.26](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.25...nexa-monorepo-v0.22.26) (2026-12-26)
 
 ### Highlights
