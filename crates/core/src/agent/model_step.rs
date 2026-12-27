@@ -751,7 +751,9 @@ impl AgentExecutor {
             {
                 match voice.wait(frame, &self.cancel_token, next).await {
                     Ok(signal) => signal,
-                    Err(Some(message)) => ModelStepWaitSignal::Steering(Some(message)),
+                    Err(Some(text)) => {
+                        ModelStepWaitSignal::Steering(Some(AgentSteeringMessage::text(text)))
+                    }
                     Err(None) => {
                         return Err(CoreError::Cancelled("Desktop voice input stopped.".into()))
                     }

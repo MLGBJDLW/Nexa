@@ -1,6 +1,6 @@
 //! A microphone can interrupt an uncommitted model sample. At every other
 //! boundary the host must revoke the turn, including during tool execution.
-use crate::agent::{AgentSteeringMessage, CancellationToken};
+use crate::agent::CancellationToken;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
@@ -55,7 +55,7 @@ impl VoiceCorrection {
         frame: u64,
         cancel: &CancellationToken,
         progress: impl std::future::Future<Output = T>,
-    ) -> Result<T, Option<AgentSteeringMessage>> {
+    ) -> Result<T, Option<String>> {
         let (interrupt, mut request) = oneshot::channel();
         *self.0.lock().unwrap() = Some(Window { frame, interrupt });
         tokio::pin!(progress);
@@ -93,7 +93,7 @@ impl VoiceCorrection {
                 result.ok().and_then(Result::ok),
         };
         match resolution {
-            Some(Resolution::Correction(text)) => Err(Some(AgentSteeringMessage::text(text))),
+            Some(Resolution::Correction(text)) => Err(Some(text)),
             Some(Resolution::BackgroundSound) => match held {
                 Some(value) => Ok(value),
                 None => tokio::select! {
@@ -125,7 +125,7 @@ mod tests {
                 "obsolete action"
             })
             .await;
-        assert_eq!(result.unwrap_err().unwrap().content, "改成周五");
+        assert_eq!(result.unwrap_err().unwrap(), "改成周五");
         assert_eq!(
             correction.wait(18, &cancel, async { 42 }).await.unwrap(),
             42

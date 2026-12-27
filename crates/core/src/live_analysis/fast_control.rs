@@ -763,10 +763,10 @@ pub(super) fn available_on_surface(args: &Value, browser: bool) -> bool {
     if browser {
         return BrowserPointer::from_proposal(args).is_some();
     }
-    match args["action"].as_str() {
-        Some("open_app" | "open_url" | "observe" | "list_windows" | "switch_app") | None => false,
-        _ => true,
-    }
+    !matches!(
+        args["action"].as_str(),
+        Some("open_app" | "open_url" | "observe" | "list_windows" | "switch_app") | None
+    )
 }
 
 pub fn options(bridge: Arc<dyn LiveToolBridge>) -> LiveOptions {
