@@ -1,9 +1,15 @@
 package com.nexa.mobile
 
+// Activity and IME transitions can keep moving a focused editor after the
+// last accessibility content event. Wait here, never relax node identity.
+internal const val PHONE_WINDOW_SETTLE_MS = 480L
+
 /** Fast can finish after an observed update and a quiet screen. A click
  * acknowledgement alone never shortens the normal post-input observation. */
-internal fun waitForPhoneReadback(fast: Boolean, targetUpdated: Boolean, elapsedMs: Long, quietMs: Long): Boolean {
+internal fun waitForPhoneReadback(fast: Boolean, targetUpdated: Boolean, elapsedMs: Long, quietMs: Long,
+                                 windowQuietMs: Long = Long.MAX_VALUE): Boolean {
     if (elapsedMs >= 1500L) return false
+    if (windowQuietMs < PHONE_WINDOW_SETTLE_MS) return true
     return if (fast && targetUpdated) elapsedMs < 120L || quietMs < 90L
     else elapsedMs < 300L || quietMs < 180L
 }

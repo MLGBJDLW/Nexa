@@ -84,7 +84,7 @@ internal fun phoneTaps(x: Float, y: Float, count: Int): List<PhoneStroke> {
     require(count in 1..2 && x.isFinite() && y.isFinite())
     // Independent down/up strokes, in a single OS gesture. Never infer a
     // second tap from a delayed acknowledgement or a lack of screen change.
-    return List(count) { PhoneStroke(x, y, y, it * 140L, 55L) }
+    return List(count) { PhoneStroke(x, y, y, it * 120L, 50L) }
 }
 
 internal fun phoneSwipe(area: TouchBox, forward: Boolean, density: Float,

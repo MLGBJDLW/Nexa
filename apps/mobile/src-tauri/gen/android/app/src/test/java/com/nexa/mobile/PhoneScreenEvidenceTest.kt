@@ -9,6 +9,9 @@ class PhoneScreenEvidenceTest {
         assertTrue(waitForPhoneReadback(true, false, 180, 120))
         assertTrue(waitForPhoneReadback(true, true, 180, 50))
         assertFalse(waitForPhoneReadback(true, true, 180, 120))
+        assertTrue(waitForPhoneReadback(true, true, 350, 250, 220))
+        assertFalse(waitForPhoneReadback(true, true, 800, 250, 650))
+        assertFalse(waitForPhoneReadback(true, true, 1500, 10, 10))
         assertFalse(waitForPhoneReadback(true, false, 1500, 0))
     }
     private val editor = Any()

@@ -50,6 +50,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private var observedEditorSignature: String? = null
     private var lastActionAt = 0L
     private var lastUiEventAt = 0L
+    private var lastWindowEventAt = 0L
     private var lastTargetUpdateAt = 0L
     private var fastFeedback = false
     private var approvalResolvedAt = 0L
@@ -74,6 +75,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (event != null) lastUiEventAt = android.os.SystemClock.elapsedRealtime()
         if (event != null) {
             val windowChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            if (windowChanged || event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) lastWindowEventAt = lastUiEventAt
             val contentChanged = event.eventType in listOf(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
                 AccessibilityEvent.TYPE_VIEW_SCROLLED, AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
                 AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED, AccessibilityEvent.TYPE_VIEW_SELECTED,
@@ -309,7 +311,9 @@ class PhoneAccessibilityService : AccessibilityService() {
             val uiQuietMs = if (guideRead) 70L else 200L
             val settleLimitMs = if (guideRead && now - lastActionAt >= 350) 240L else 1200L
             val approvalSettling = now - approvalResolvedAt < 1000 || (approvalWait?.resolved == true && !foregroundMatchesObservation())
-            if (now-started < 2000 && (approvalSettling || (read && now-started < settleLimitMs && (now-lastActionAt < 350 || now-lastUiEventAt < uiQuietMs)))) {
+            val changing = now-lastActionAt < 350 || now-lastUiEventAt < uiQuietMs ||
+                now-lastWindowEventAt < PHONE_WINDOW_SETTLE_MS
+            if (now-started < 2000 && (approvalSettling || (read && now-started < settleLimitMs && changing))) {
                 main.postDelayed({ ready() }, 60)
             } else {
                 if (read && now - started < 1800) {
@@ -470,6 +474,13 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     private fun keyboardBounds() = windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         .map { Rect().apply { it.getBoundsInScreen(this) } }.filterNot { it.isEmpty }
+    @Suppress("DEPRECATION") private fun editorBounds(): Pair<Int, Rect>? {
+        val focus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+        return try {
+            if (!focus.refresh() || !focus.isEditable || !focus.isFocused || isProtected(focus)) null
+            else focus.windowId to Rect().also { focus.getBoundsInScreen(it) }
+        } finally { focus.recycle() }
+    }
     private fun captureObservation(knownFrameId: String? = null, complete: (Result<PhoneCapture>) -> Unit) {
         val request = activeRequest
         val epoch = cancellationEpoch
@@ -569,17 +580,28 @@ class PhoneAccessibilityService : AccessibilityService() {
                 state.put("message", if (uncertain) "Input may have occurred. Inspect before continuing. Do not replay."
                     else "Android did not accept the gesture. Inspect the target or scroll boundary.")
             }
-            state.put("next", "Inspect this post-action observation and use its new observationId for the next operation. Never repeat an uncertain send.")
+            if (fresh) state.put("next", "Inspect this post-action observation and use its new observationId for the next operation. Never repeat an uncertain send.")
             extra.keys().forEach { key -> state.put(key, extra.get(key)) }
             reply(invoke, state)
         }
+        var previousEditor: Pair<Int, Rect>? = null
         fun settled() {
             if (activeRequest !== invoke) { witness?.recycle(); return }
             val now = android.os.SystemClock.elapsedRealtime()
             val evidence = accepted && (lastTargetUpdateAt > started || extra.optBoolean("textMatched", false))
-            if (waitForPhoneReadback(fastFeedback, evidence, now - started, now - lastUiEventAt)) {
+            if (waitForPhoneReadback(fastFeedback, evidence, now - started, now - lastUiEventAt, now - lastWindowEventAt)) {
                 main.postDelayed({ settled() }, 60)
                 return
+            }
+            // Bounds can move by a few final pixels with no content event.
+            // Sample only the focused editor before exporting the next tree.
+            if (accepted && !pixels && expectedText == null && now - started < 2400) {
+                val bounds = runCatching { editorBounds() }.getOrNull()
+                if (bounds != null && bounds != previousEditor) {
+                    previousEditor = bounds
+                    main.postDelayed({ settled() }, 180)
+                    return
+                }
             }
             if (launchedPackage != null) {
                 // startActivity() returning is not proof Android brought the
