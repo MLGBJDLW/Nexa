@@ -358,6 +358,11 @@ test('OpenRouter restores the Chimera route when Featherless resumes serving it'
 });
 
 test('OpenRouter advertises current parameters on physical and moving routes', () => {
+  for (const id of ['~z-ai/glm-flash-latest:tee', 'z-ai/glm-5.3-flash:tee', 'qwen/qwen3-coder-flash']) {
+    assert.ok(model('openrouter', id).supportedParameters.includes('parallel_tool_calls'), id);
+  }
+  assert.equal(model('openrouter', 'qwen/qwen3.7-flash').maxOutputTokens, 131_072);
+  assert.ok(!model('openrouter', 'tencent/hy4-flash').supportedParameters.includes('max_completion_tokens'));
   for (const id of [
     'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash', 'deepseek/deepseek-v4-flash-0731',
     'z-ai/glm-4.7', '~deepseek/deepseek-v4-flash-latest', 'openrouter/pareto-code',

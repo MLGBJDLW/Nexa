@@ -50,6 +50,17 @@ for (const [endpointId, id, extra, excluded, limits] of [
 assert.ok(isChatModelId('private/model-batch'));
 assert.ok(!isChatModelId('anthropic/claude-sonnet-5.6-batch', 'vercel-ai-gateway'));
 
+const friendliId = 'zai-org/GLM-5.2';
+const friendli = {endpointId: 'text:friendli', models: [{id: friendliId, lifecycle: 'active'}]};
+const friendliNotice = deprecation_date => compareCatalogInventory(friendli, normalizeGatewayChatCatalog(
+  friendli.endpointId, [{id: friendliId, mode: 'chat', deprecation_date}],
+));
+const friendliChange = friendliNotice('2026-12-28T00:00:00Z');
+assert.deepEqual(friendliChange.lifecycleChanged, [{id: friendliId, curated: 'active', discovered: 'deprecated'}]);
+assert.deepEqual(friendliChange.expirationChanged, [{id: friendliId, curated: null, discovered: '2026-12-28'}]);
+assert.deepEqual(friendliNotice('2026-02-30T00:00:00Z').expirationChanged, []);
+assert.deepEqual(friendliNotice(undefined).lifecycleChanged, []);
+
 const endpoint = {
   endpointId: 'text:tenant-a',
   models: [{

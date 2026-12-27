@@ -98,3 +98,45 @@ custom model IDs remain runtime-discovered.
   TEE routes. Base model records, defaults and all other provider presets
   remain identical.
 - No Rust build, authenticated calls, remote CI, merge or release performed.
+
+## Follow-up at 10:38 UTC
+
+The second review validated 2,340 records across all 122 endpoints. All 12
+public probes succeeded. OpenRouter returned 496 rows in the general
+inventory. Other counts in the table above held steady. The shared desktop
+and mobile picker resolved all 1,207 current chat entries and 121 aliases,
+and excluded 450 retired entries across 43 presets. Of the current entries,
+716 declare both vision and tool calling.
+
+- The [Muse Glimmer 1.5 TEE endpoint](https://openrouter.ai/api/v1/models/meta/muse-glimmer-1.5:tee/endpoints)
+  and two [OpenRouter inventories](https://openrouter.ai/api/v1/models) agree
+  on text, image and video input, a 1,048,576-token context, 65,536 maximum
+  output tokens and tool support. This opt-in route has its own limits.
+- Two inventories and every listed backend agreed on parallel tool control
+  for 11 additional routes and three aliases. This lets Fast control
+  explicitly disable parallel calls on those routes. Examples include
+  [DeepSeek 1214 TEE](https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1214:tee/endpoints)
+  and [GLM 5.3 Flash TEE](https://openrouter.ai/api/v1/models/z-ai/glm-5.3-flash:tee/endpoints).
+  [Qwen 3.7 Flash](https://openrouter.ai/api/v1/models/qwen/qwen3.7-flash/endpoints)
+  now permits 131,072 output tokens. [Vercel Hy4.1 Flash](https://ai-gateway.vercel.sh/v1/models/tencent/hy4.1-flash)
+  lists a 1,048,576-token context and 131,072 output tokens. Other gateways
+  retain their own limits. Mixed backend limits and optional parameters
+  remain review items.
+- [Friendli](https://api.friendli.ai/serverless/v1/models) lists a December 28
+  deprecation for GLM-5.2. The audit now reads this UTC timestamp and keeps
+  deprecation separate from confirmed removal. All 49 retired Qiniu models
+  still have retirement notices on their individual pages even though
+  [the general API](https://api.qnaigc.com/v1/models) advertises 45 as available.
+- [Runway](https://docs.dev.runwayml.com/openapi.json) matched 91 operation
+  pairs across 37 models, and [Deepgram](https://api.deepgram.com/v1/models)
+  listed all 14 bundled Nova streaming selections. All 45 supported ACP
+  versions matched the registry. Read-only discovery returned nine visible
+  [Codex models](https://github.com/openai/codex/tree/main/codex-rs/app-server)
+  and 29 enabled [Copilot models](https://github.com/github/copilot-sdk) out
+  of 30. These counts apply only to the accounts checked. The default local
+  ports for Ollama, LM Studio and Strata were offline. No paid inference ran.
+
+Catalog fixtures, six ACP and Runway contracts and 92 desktop provider,
+subscription and media tests passed. The five restricted chat candidates
+above still had no confirmed public backend. Missing free, TEE and account
+listings remain unconfirmed.
