@@ -182,7 +182,7 @@ pub(super) fn include_overlays(windows: &mut Vec<Window>, foreground: HWND) {
     ) else {
         return;
     };
-    if unsafe { GetForegroundWindow() } != foreground {
+    if foreground_surface() != foreground {
         return;
     }
     for (index, window) in extras.into_iter().rev() {

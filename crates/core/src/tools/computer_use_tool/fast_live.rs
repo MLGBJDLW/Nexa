@@ -508,18 +508,10 @@ impl Evidence {
     }
 
     fn at(&self, (x, y): (i32, i32)) -> Option<&WindowSnapshot> {
-        // Do not search through the first covering window for a more
-        // convenient receiver. Windows must independently confirm the hit.
-        let first = self.windows.iter().find(|w| {
-            x >= w.x && y >= w.y && x.abs_diff(w.x) < w.width && y.abs_diff(w.y) < w.height
-        })?;
-        if first.observation_only {
-            return None;
-        }
         if let Some(hits) = self.taskbar_hits.as_ref().filter(|h| h.covers((x, y))) {
             return hits.resolve(&self.windows, self.view, &self.pixels, self.epoch, (x, y));
         }
-        Some(first)
+        platform::receiver_at(&self.windows, (x, y)).filter(|w| !w.observation_only)
     }
 
     fn focused(&self) -> Option<&WindowSnapshot> {
@@ -1659,7 +1651,11 @@ impl Desktop {
         }
     }
 
-    pub(in crate::tools) fn delivered(
+    pub fn delivered(&self, gesture: &str, layered: bool) {
+        self.delivered_with_route(gesture, layered, None);
+    }
+
+    pub(in crate::tools) fn delivered_with_route(
         &self,
         gesture: &str,
         layered: bool,
@@ -2937,7 +2933,7 @@ mod tests {
     #[test]
     fn layered_capture_survives_early_menu_samples_and_expires() {
         let desktop = Desktop::default();
-        desktop.delivered("press", true, None);
+        desktop.delivered("press", true);
         let mut camera = desktop.camera.lock().unwrap();
         assert!(camera.layered());
         assert!(camera.layered());
@@ -3266,7 +3262,7 @@ mod tests {
             .look(&json!({"action":"look","view":"active"}))
             .unwrap();
         assert!(full());
-        desktop.delivered("press", true, None);
+        desktop.delivered("press", true);
         assert!(full());
         desktop
             .look(&json!({"action":"look","view":"active"}))

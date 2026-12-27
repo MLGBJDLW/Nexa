@@ -241,6 +241,9 @@ struct WindowSnapshot {
     /// Host surfaces may be observed, but never receive computer-control input.
     #[serde(default)]
     observation_only: bool,
+    /// Non-rectangular tool surfaces need native point ownership checks.
+    #[serde(skip)]
+    layered_tool: bool,
     /// Host-observed native ownership proof, never accepted from model JSON.
     /// Its owner snapshot is a shallow identity snapshot without another owner.
     #[serde(skip)]

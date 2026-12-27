@@ -39,14 +39,7 @@ pub(super) fn visible(
             pixels
                 .get_pixel_checked(px as u32, py as u32)
                 .is_some_and(|p| p.0[3] == 255)
-                && windows
-                    .iter()
-                    .find(|w| {
-                        x >= w.x
-                            && y >= w.y
-                            && x.abs_diff(w.x) < w.width
-                            && y.abs_diff(w.y) < w.height
-                    })
+                && platform::receiver_at(windows, (x, y))
                     .is_some_and(|w| identity(w) == identity(target) && !w.observation_only)
         })
     })
@@ -103,16 +96,22 @@ impl Action {
                 .filter(|s| s.foreground == identity(window))?
                 .caret
         });
-        let click = click
-            && frame
-                .input_state
-                .is_some_and(|s| s.still_current(&frame.windows, false));
-        let shell = click.then(|| platform::taskbar::surface(window)).flatten();
+        // Explorer can move keyboard focus between its task buttons after
+        // Win+T. This is not an input grant for a different point. Only
+        // recognize a departure to the verified, exposed click receiver.
         let from_shell = click
             && !window.focused
             && frame.visible_foreground().is_some_and(|front| {
-                platform::taskbar::surface(front).is_some() || platform::start::system_host(front)
+                (platform::taskbar::surface(front).is_some() || platform::start::system_host(front))
+                    && platform::foreground_receiver() == Some(identity(front))
+                    && readback::shell_idle(front)
             });
+        let click = click
+            && (from_shell
+                || frame
+                    .input_state
+                    .is_some_and(|s| s.still_current(&frame.windows, false)));
+        let shell = click.then(|| platform::taskbar::surface(window)).flatten();
         Self {
             region: at.and_then(|p| Region::sample(frame, window, p)),
             shell,
@@ -351,6 +350,27 @@ pub(super) fn compare(
             .filter(|action| action.delivered_click)
             .and_then(|action| action.shell);
         facts.shell_transition = shell_transition(before, frame, facts.shell_click_source);
+        if let (Some(action), Some(point), Some(target), Some(after)) = (
+            before.action.filter(|a| a.from_shell && a.delivered_click),
+            before.point,
+            before.target,
+            frame.input_state,
+        ) {
+            if changed
+                && facts.foreground_changed == Some(true)
+                && foreground == Some(target)
+                && after.foreground == target
+                && after.menu == Menu::Closed
+                && after.still_current(&frame.windows, false)
+                && frame.at(point).is_some_and(|w| {
+                    identity(w) == target
+                        && readback::click_hit(point, w, target, action.background_route.is_none())
+                })
+            {
+                facts.click_foreground_observed = true;
+                facts.click_transition = Some("foreground");
+            }
+        }
     }
     let Some((a, b)) = before.input_state.zip(frame.input_state) else {
         return facts;
@@ -386,12 +406,7 @@ pub(super) fn compare(
         return facts;
     }
     facts.click_foreground_observed = facts.foreground_changed == Some(true);
-    // Clicking an exposed pane after Win+T can change the foreground
-    // without repainting the content directly under the cursor. Keep
-    // requiring the original HWND, process instance and native hit.
-    if facts.target_region_changed == Some(true)
-        || (action.from_shell && target == identity(hit) && target == b.foreground)
-    {
+    if facts.click_transition.is_none() && facts.target_region_changed == Some(true) {
         facts.click_transition = Click {
             target,
             hit: identity(hit),

@@ -38,12 +38,29 @@ pub fn queue() -> Option<GUITHREADINFO> {
         ..Default::default()
     };
     unsafe { GetGUIThreadInfo(0, &mut gui) }.ok()?;
-    (!gui.hwndActive.0.is_null() && gui.hwndActive == unsafe { GetForegroundWindow() })
-        .then_some(gui)
+    let active = unsafe { GetForegroundWindow() };
+    let root = foreground_surface();
+    if root.0.is_null()
+        || (gui.hwndActive != active && gui.hwndActive != root)
+        || unsafe { GetForegroundWindow() } != active
+    {
+        return None;
+    }
+    gui.hwndActive = root;
+    Some(gui)
 }
 
 fn in_menu(gui: &GUITHREADINFO) -> bool {
     gui.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0 | GUI_SYSTEMMENUMODE.0) != 0
+}
+
+pub fn shell_idle(w: &WindowSnapshot) -> bool {
+    queue().is_some_and(|gui| {
+        gui.hwndActive == hwnd(w.id)
+            && gui.hwndMenuOwner.0.is_null()
+            && gui.hwndCapture.0.is_null()
+            && !in_menu(&gui)
+    })
 }
 
 fn same_queue(a: &GUITHREADINFO, b: &GUITHREADINFO) -> bool {
@@ -202,7 +219,12 @@ pub fn popup_owner(w: &WindowSnapshot, windows: &[WindowSnapshot]) -> Option<Rec
 
 /// Pure hit testing, without moving the pointer, hiding a badge or
 /// activating a window. Reconfirm the frame's receiver after encoding.
-pub fn click_hit(point: (i32, i32), w: &WindowSnapshot, foreground: Receiver) -> bool {
+pub fn click_hit(
+    point: (i32, i32),
+    w: &WindowSnapshot,
+    foreground: Receiver,
+    require_cursor: bool,
+) -> bool {
     let Ok(_dpi) = PhysicalPixels::enter() else {
         return false;
     };
@@ -210,7 +232,7 @@ pub fn click_hit(point: (i32, i32), w: &WindowSnapshot, foreground: Receiver) ->
     !hit.0.is_null()
         && !w.observation_only
         && !w.minimized
-        && cursor_position().ok() == Some(point)
+        && (!require_cursor || cursor_position().ok() == Some(point))
         && unsafe { GetAncestor(hit, GA_ROOT) } == hwnd(w.id)
         && current_window(w).is_ok_and(|(_, current)| same_capture_geometry(w, &current))
         && foreground_receiver() == Some(foreground)
