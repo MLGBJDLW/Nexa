@@ -203,6 +203,17 @@ pub(in crate::tools) fn focused() -> bool {
     foreground_taskbar_bounds().is_some()
 }
 
+/// Only for leaving a verified taskbar. An auto-hide animation can change
+/// the tray bounds during Win+T. Its coordinates must not be reused, but
+/// its identity still establishes where a click in another app began.
+pub(in crate::tools::computer_use_tool) fn departing(w: &WindowSnapshot) -> bool {
+    w.focused
+        && shell(w)
+        && explorer_owner(w)
+        && foreground_receiver() == Some(identity(w))
+        && input_state::shell_idle(w)
+}
+
 #[derive(Debug)]
 pub(in crate::tools::computer_use_tool) struct Hits {
     epoch: InputEpoch,

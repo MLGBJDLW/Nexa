@@ -102,9 +102,11 @@ impl Action {
         let from_shell = click
             && !window.focused
             && frame.visible_foreground().is_some_and(|front| {
-                (platform::taskbar::surface(front).is_some() || platform::start::system_host(front))
-                    && platform::foreground_receiver() == Some(identity(front))
-                    && readback::shell_idle(front)
+                platform::taskbar::departing(front)
+                    || ((platform::taskbar::surface(front).is_some()
+                        || platform::start::system_host(front))
+                        && platform::foreground_receiver() == Some(identity(front))
+                        && readback::shell_idle(front))
             });
         let shell = click.then(|| platform::taskbar::surface(window)).flatten();
         // A registered control bar deliberately has no exposed input
