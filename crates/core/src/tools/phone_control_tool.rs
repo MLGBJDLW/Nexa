@@ -20,6 +20,11 @@ pub trait PhoneControlHost: Send + Sync {
     fn guidance_only(&self) -> bool {
         false
     }
+    /// A request to describe visible content can require pixels even
+    /// when the user has ruled out all device input and annotations.
+    fn inspect_without_input(&self) -> bool {
+        false
+    }
     async fn control(
         &self,
         call_id: &str,
@@ -38,6 +43,7 @@ pub struct ControlFence {
     sensitive: bool,
     draft_only: bool,
     guide_only: bool,
+    inspect_only: bool,
     steps: u8,
 }
 
@@ -54,6 +60,7 @@ impl ControlFence {
             sensitive,
             draft_only: crate::live_analysis::control_session::draft_only(request),
             guide_only: crate::nexa_mode::guidance_only(request),
+            inspect_only: inspection_requested(request),
             ..Default::default()
         }
     }
@@ -64,6 +71,11 @@ impl ControlFence {
             ));
         }
         self.steps += 1;
+        if self.inspect_only && !inspection_action(args) {
+            return Err(CoreError::InvalidInput(
+                "This request only permits inspecting the current screen.".into(),
+            ));
+        }
         if self.guide_only
             && !matches!(
                 args["action"].as_str(),
@@ -432,6 +444,29 @@ impl Drop for PhoneActionReceipt {
     }
 }
 
+const INSPECTION_ACTIONS: &[&str] = &["list_devices", "status", "observe", "screenshot"];
+
+pub fn inspection_requested(words: &str) -> bool {
+    crate::nexa_mode::observation_only(words)
+        && !crate::nexa_mode::guidance_only(words)
+        && !crate::nexa_mode::answer_only(words)
+}
+
+fn inspection_action(args: &Value) -> bool {
+    args["action"]
+        .as_str()
+        .is_some_and(|op| INSPECTION_ACTIONS.contains(&op))
+        && args.get("deviceId").is_none_or(|id| id == "local")
+        && args.as_object().is_some_and(|fields| {
+            fields.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "action" | "deviceId" | "packageName" | "observationId"
+                )
+            })
+        })
+}
+
 #[async_trait]
 impl Tool for PhoneControlTool {
     fn name(&self) -> &str {
@@ -441,6 +476,13 @@ impl Tool for PhoneControlTool {
         "Control the chosen local or paired Android device. Inspect visible nodes or a current screenshot. Use clickNodeId for a clickable ancestor and scrollNodeId for the scroll container. With a screenshot use its tapPoint or screenshotBounds, never display pixels or the desktop 0–1000 grid. TapCount 2 is one requested double tap. For scroll_forward or scroll_backward supply one node or one screenshot point. After each action check the new package, observation ID, content and focus. Never repeat an uncertain input. For navigation use recents to switch or home to find a visible launcher icon. Sensitive screens remain unavailable."
     }
     fn parameters_schema(&self) -> Value {
+        if self.0.local_only() && self.0.inspect_without_input() {
+            return json!({"type":"object","additionalProperties":false,"properties":{
+                "action":{"type":"string","enum":INSPECTION_ACTIONS},
+                "deviceId":{"type":"string","enum":["local"]},
+                "observationId":{"type":"string"},"packageName":{"type":"string"}
+            },"required":["action"]});
+        }
         if self.0.guidance_only() {
             return json!({"type":"object","additionalProperties":false,"properties":{
                 "action":{"type":"string","enum":["list_devices","status","observe","highlight"]},
@@ -499,7 +541,9 @@ impl Tool for PhoneControlTool {
         if context.computer_use_mode().is_fast() && arguments["action"] == "open_app" {
             return Err(CoreError::InvalidInput("Use recents for an existing app or home to find the visible launcher icon. Observe before tapping. No app was launched.".into()));
         }
-        let allowed = if self.0.guidance_only() {
+        let allowed = if self.0.inspect_without_input() {
+            self.0.local_only() && inspection_action(&arguments)
+        } else if self.0.guidance_only() {
             matches!(
                 arguments["action"].as_str(),
                 Some("list_devices" | "status" | "observe")
@@ -694,6 +738,75 @@ mod tests {
             pending,
             db: db.clone(),
         })
+    }
+
+    #[tokio::test]
+    async fn phone_inspection_can_read_pixels_without_mutation_or_highlight() {
+        struct Inspect;
+        #[async_trait]
+        impl PhoneControlHost for Inspect {
+            fn local_only(&self) -> bool {
+                true
+            }
+            fn inspect_without_input(&self) -> bool {
+                true
+            }
+            async fn control(
+                &self,
+                _: &str,
+                args: Value,
+                _: CancellationToken,
+            ) -> Result<Value, CoreError> {
+                assert_eq!(args["action"], "screenshot");
+                Ok(
+                    json!({"image":{"base64":"eA=="},"packageName":"example.chart","observationId":"one"}),
+                )
+            }
+        }
+        let db = Database::open_memory().unwrap();
+        let tool = PhoneControlTool(Arc::new(Inspect));
+        assert_eq!(
+            tool.parameters_schema()["properties"]["action"]["enum"],
+            json!(INSPECTION_ACTIONS)
+        );
+        for words in [
+            "Only look at the screen and describe the chart",
+            "只看一下图表，不要操作",
+        ] {
+            assert!(inspection_requested(words), "{words}");
+            let mut fence = ControlFence::new(words);
+            let shot =
+                json!({"action":"screenshot","deviceId":"local","packageName":"example.chart"});
+            assert!(!fence.reserve(&shot).unwrap());
+            assert!(tool.is_read_only(&shot));
+            let raw = shot.to_string();
+            let result = tool
+                .execute(ToolExecutionContext::new("shot", &raw, &db, &[]))
+                .await
+                .unwrap();
+            assert!(!result.is_error);
+            assert_eq!(result.output_channels().attachments.len(), 1);
+            for action in [
+                "click",
+                "tap",
+                "set_text",
+                "scroll_forward",
+                "back",
+                "highlight",
+            ] {
+                let input = json!({"action":action,"deviceId":"local"});
+                assert!(fence.reserve(&input).is_err());
+                let raw = input.to_string();
+                assert!(tool
+                    .execute(ToolExecutionContext::new("blocked", &raw, &db, &[]))
+                    .await
+                    .is_err());
+            }
+        }
+        assert!(!inspection_requested("打开浏览器"));
+        assert!(!inspection_action(
+            &json!({"action":"screenshot","deviceId":"other"})
+        ));
     }
 
     #[tokio::test]
