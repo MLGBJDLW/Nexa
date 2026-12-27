@@ -168,7 +168,13 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
                                         node.put("screenshotBounds",org.json.JSONArray(box.edges()))
                                         node.put("tapPoint",org.json.JSONArray(listOf((box.left+box.right)/2,(box.top+box.bottom)/2)))
                                     }
-                                    if (encoded == null) observation.put("unchanged", true)
+                                    if (encoded == null) {
+                                        observation.put("unchanged", true)
+                                        observation.put("tapGrid", JSObject().apply {
+                                            put("width", width); put("height", height)
+                                            put("displayWidth", displayWidth); put("displayHeight", displayHeight)
+                                        })
+                                    }
                                     else observation.put("image", JSObject().apply {
                                         put("base64", encoded); put("mimeType", "image/jpeg"); put("width", width); put("height", height)
                                         put("displayWidth", displayWidth); put("displayHeight", displayHeight); put("coordinateSystem", "screenshot_pixels")

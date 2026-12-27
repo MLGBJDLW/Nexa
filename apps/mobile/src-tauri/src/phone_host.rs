@@ -10,6 +10,7 @@ pub struct PhoneHost {
     fence: Option<tokio::sync::Mutex<LocalControl>>,
     guidance: bool,
     inspect_only: bool,
+    control_session: String,
     app: AppHandle,
     lane: std::sync::Arc<tokio::sync::Mutex<()>>,
     lease: std::sync::Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
@@ -115,8 +116,8 @@ impl LocalControl {
                 ));
             };
             args["nexaLauncherActivity"] = json!(activity);
+            args["nexaLauncherName"] = json!(self.requested_app.take());
             args["nexaFastFeedback"] = json!(true);
-            self.requested_app = None;
         }
         Ok(commit)
     }
@@ -128,9 +129,14 @@ fn rejected(code: &str, message: &str) -> Value {
 }
 
 impl PhoneHost {
-    pub fn new(app: AppHandle, lane: std::sync::Arc<tokio::sync::Mutex<()>>) -> Self {
+    pub fn new(
+        app: AppHandle,
+        lane: std::sync::Arc<tokio::sync::Mutex<()>>,
+        control_session: String,
+    ) -> Self {
         Self {
             app,
+            control_session,
             lane,
             lease: Default::default(),
             fence: None,
@@ -185,6 +191,7 @@ impl PhoneControlHost for PhoneHost {
         for key in [
             "nexaLocalInventory",
             "nexaLauncherActivity",
+            "nexaLauncherName",
             "nexaGuideOnly",
         ] {
             fields.remove(key);
@@ -217,6 +224,7 @@ impl PhoneControlHost for PhoneHost {
         let op = arguments["action"].as_str().unwrap_or_default().to_owned();
         arguments.as_object_mut().unwrap().remove("deviceId");
         arguments["requestId"] = json!(call_id);
+        arguments["nexaControlSession"] = json!(&self.control_session);
         if self.guidance && matches!(op.as_str(), "observe" | "highlight") {
             arguments["nexaGuideOnly"] = json!(true);
         }
@@ -259,6 +267,7 @@ fn launch_requires_a_unique_user_named_app_from_this_turn_and_consumes_it() {
     let mut args = launch();
     assert!(task.prepare(&mut args).is_ok());
     assert_eq!(args["nexaLauncherActivity"], "app.clock.Main");
+    assert_eq!(args["nexaLauncherName"], "clock");
     task.bind_inventory(&mut inventory());
     assert!(task.prepare(&mut launch()).is_err());
     for request in [

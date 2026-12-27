@@ -342,6 +342,22 @@ class PhoneAccessibilityService : AccessibilityService() {
             }
         }
     }
+    // Reading labels for the full launcher inventory can involve hundreds
+    // of binder calls. Only publish or launch on the still-active request.
+    private fun <T> packageOperation(invoke: Invoke, resolve: () -> T, deliver: (T) -> Unit) {
+        nativeWorker.execute {
+            val result = runCatching(resolve)
+            main.post {
+                if (activeRequest !== invoke) return@post
+                try {
+                    if (instance !== this || !controlAllowed()) reply(invoke, cancelled())
+                    else PhoneAccess.screenRecovery(this)?.let { reply(invoke, it) }
+                        ?: deliver(result.getOrThrow())
+                } catch (error: Exception) { finishError(invoke, error) }
+            }
+        }
+    }
+
     private fun executeNow(invoke: Invoke, args: JSObject) {
         try {
             check(instance === this) { "The accessibility service disconnected. Check phone control access." }
@@ -364,39 +380,61 @@ class PhoneAccessibilityService : AccessibilityService() {
                     val query = args.optString("query").trim()
                     val offset = args.optInt("offset", 0)
                     val local = activeRemoteHost == null && args.optBoolean("nexaLocalInventory")
-                    nativeWorker.execute {
-                        val result = runCatching { packageManager.phoneApps(query, offset, local) }
-                        main.post {
-                            if (activeRequest !== invoke) return@post
-                            if (!controlAllowed()) reply(invoke, cancelled())
-                            else PhoneAccess.screenRecovery(this)?.let { reply(invoke, it) }
-                                ?: result.fold({ reply(invoke, it) }, { finishError(invoke, it) })
-                        }
-                    }
+                    packageOperation(invoke, { packageManager.phoneApps(query, offset, local) }) { reply(invoke, it) }
                 }
                 "observe" -> reply(invoke, observe())
                 "open_app" -> {
                     val name = args.getString("packageName")
                     require(name.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")))
-                    val intent = if (fastFeedback) {
-                        require(activeRemoteHost == null && args.has("nexaLauncherActivity")) {
-                            "Select a named app from list_apps or inspect the launcher."
-                        }
-                        packageManager.checkedLauncherIntent(name, args.getString("nexaLauncherActivity"))
-                    } else packageManager.getLaunchIntentForPackage(name) ?: error("This app cannot be opened.")
-                    checkUnlocked()
-                    check(controlAllowed()) { "Phone control stopped." }
-                    startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    completeAction(invoke, true, launchedPackage = name, extra = JSObject().apply {
-                        put("inputMethod", "package_intent")
-                    })
+                    val localLaunch = fastFeedback
+                    val activity = args.optString("nexaLauncherActivity")
+                    val requested = args.optString("nexaLauncherName")
+                    require(!localLaunch || (activeRemoteHost == null && activity.isNotBlank() && requested.isNotBlank())) {
+                        "Select a named app from list_apps or inspect the launcher."
+                    }
+                    packageOperation(invoke, {
+                        if (localLaunch) packageManager.checkedLauncherIntent(name, activity, requested)
+                        else packageManager.getLaunchIntentForPackage(name) ?: error("This app cannot be opened.")
+                    }) { intent ->
+                        if (!attemptInput(invoke,"package_intent") {
+                            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            true
+                        }) return@packageOperation
+                        completeAction(invoke, true, launchedPackage = name, extra = JSObject().apply {
+                            put("inputMethod", "package_intent")
+                        })
+                    }
                 }
-                else -> completeAction(invoke, action(args), extra = JSObject().apply {
-                    put("inputMethod", "global_action")
-                })
+                else -> {
+                    val action = globalAction(args)
+                    if (attemptInput(invoke, "global_action") { performGlobalAction(action) }) {
+                        completeAction(invoke, true, extra = JSObject().apply { put("inputMethod", "global_action") })
+                    }
+                }
             }
         } catch (error: Exception) { finishError(invoke, error) }
     }
+    // Android also returns false when an accessibility callback times out.
+    // Only validation before dispatch may certify that no input was sent.
+    private fun attemptInput(invoke: Invoke, method: String, send: () -> Boolean): Boolean {
+        check(controlAllowed()) { "Phone control stopped." }
+        if (try { send() } catch (_: Exception) { false }) return true
+        invalidate()
+        reply(invoke, JSObject().apply {
+            put("code", "action_outcome_unknown"); put("inputMethod", method)
+            put("actionAccepted", false); put("actionPerformed", true)
+            put("actionOutcomeUnknown", true); put("retryable", false)
+            put("message", "Android did not confirm the action. Inspect the screen and never repeat uncertain input.")
+        })
+        return false
+    }
+
+    private fun performNodeAction(invoke: Invoke, target: Target, action: Int, method: String, pixels: Boolean) {
+        if (attemptInput(invoke, method) { target.node.performAction(action) }) {
+            completeAction(invoke, true, pixels = pixels, extra = JSObject().apply { put("inputMethod", method) })
+        }
+    }
+
     private fun finishError(invoke: Invoke, error: Throwable) {
         if (activeRequest !== invoke) return
         val stale = error is PhoneStale || error is PhoneCaptureChanged
@@ -652,15 +690,13 @@ class PhoneAccessibilityService : AccessibilityService() {
                 .mapNotNull { it.visible }.filter { it.contains(pointX,pointY) }
                 .minByOrNull { it.width.toLong() * it.height }
                 ?: viewport.visible(observedMasks,anchor) ?: throw PhoneStale("The scroll region is covered.")
-            listOf(requireNotNull(phoneSwipe(pane, args.getString("action") == "scroll_forward",density,anchor)) {
-                "The visible pane is too small for a swipe."
-            })
+            phoneSwipe(pane, args.getString("action") == "scroll_forward", density, anchor)?.let { listOf(it) }
         } else phoneTaps(pointX,pointY,count)
         // A swipe may start while the scroll bar is fading. Only the same
         // application, native identities, content revision, geometry, masks
         // and entire contact strip can survive that unrelated repaint. Taps
         // retain the original full-screen identity check.
-        val region = if (scroll) expected.contactRegion(strokes.single(),density) else null
+        val region = if (scroll && strokes != null) expected.contactRegion(strokes.single(),density) else null
         captureObservation { result -> result.fold({ frame ->
             if (activeRequest !== invoke) return@fold
             val samePath = region != null && frame.sameNativeTarget && oldGrid?.matches(frame.grid,region) == true
@@ -679,7 +715,9 @@ class PhoneAccessibilityService : AccessibilityService() {
                 // A requested double tap and a position inside a canvas/editor
                 // have no single-node equivalent. For a projected button
                 // center or one scroll pane prefer its native action.
-                if (fastFeedback && count == 1 && semanticPoint(invoke, args, frame, pointX, pointY, scroll)) return@fold
+                if ((fastFeedback || strokes == null) && count == 1 &&
+                    semanticPoint(invoke, args, frame, pointX, pointY, scroll)) return@fold
+                requireNotNull(strokes) { "The visible pane is too small for a swipe and has no native scroll action." }
                 val method = if (scroll) "swipe" else if (count == 2) "double_tap" else "tap"
                 gesture(invoke,strokes,method,pixels = true)
             } catch (error: Exception) { finishError(invoke, error) }
@@ -711,9 +749,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         checkGestureTarget()
         // Once submitted, even a lost/negative acknowledgement must not
         // cause a second physical tap. Only absence of an action falls back.
-        completeAction(invoke, target.node.performAction(action), pixels = true, extra = JSObject().apply {
-            put("inputMethod", if (scroll) "accessibility_scroll" else "accessibility_click")
-        })
+        performNodeAction(invoke, target, action, if (scroll) "accessibility_scroll" else "accessibility_click", pixels = true)
         return true
     }
 
@@ -790,21 +826,13 @@ class PhoneAccessibilityService : AccessibilityService() {
         val forward = args.getString("action") == "scroll_forward"
         val action = owner.node.semanticAction(scroll, forward)
         if (action == null) {
+            // A container center may land on a distinct child (including
+            // Send). Only an explicit point may pass the tap policy.
+            require(scroll) {
+                "No accessible click action. Inspect a screenshot and request a separate tap on the intended target."
+            }
             require(android.os.Build.VERSION.SDK_INT >= 30) {
                 "This control has no accessible action. A visible gesture requires Android 11 or later."
-            }
-            if (!scroll) {
-                val frame = requireNotNull(screenshotEvidence) {
-                    "No accessible click action. Inspect a screenshot and use a visible tapPoint."
-                }
-                val contact = area.intersect(requireNotNull(target.visible))
-                    ?.scale(frame.imageWidth.toDouble()/frame.displayWidth, frame.imageHeight.toDouble()/frame.displayHeight)
-                    ?: throw PhoneStale("The target is covered.")
-                pixelGesture(invoke, JSObject().apply {
-                    put("action", "tap"); put("observationId", observation); put("packageName", observedPackage)
-                    put("x", (contact.left + contact.right) / 2); put("y", (contact.top + contact.bottom) / 2)
-                }, scroll = false)
-                return
             }
             overlay.suspend()
             main.postDelayed({
@@ -818,9 +846,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         check(controlAllowed() && foregroundMatchesObservation())
         val method = if (scroll) "accessibility_scroll" else "accessibility_click"
-        completeAction(invoke,owner.node.performAction(action),extra = JSObject().apply {
-            put("inputMethod",if (target === owner) method else method+"_ancestor")
-        })
+        performNodeAction(invoke, owner, action, if (target === owner) method else method+"_ancestor", pixels = false)
     }
 
     private fun target(args: JSObject): Target {
@@ -864,8 +890,12 @@ class PhoneAccessibilityService : AccessibilityService() {
             }
         if (target != null) {
             require(target.node.isEditable && !isProtected(target.node)) { "Choose a non-sensitive editable control." }
-            if (target.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) })) {
-                verifyText(invoke, target, text, false); return
+            if (target.node.supports(AccessibilityNodeInfo.ACTION_SET_TEXT)) {
+                val payload = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+                if (attemptInput(invoke, "accessibility_set_text") { target.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, payload) }) {
+                    verifyText(invoke, target, text, false)
+                }
+                return
             }
             if (!target.focused || !target.node.isFocused) throw PhoneStale("Click the editor and inspect the new observation before using native text input.")
         }
@@ -877,9 +907,11 @@ class PhoneAccessibilityService : AccessibilityService() {
             if (!target.node.isFocused) throw PhoneStale("The focused editor changed.")
         }
         val connection = inputMethod?.currentInputConnection ?: throw PhoneStale("The native editor disconnected.")
-        connection.performContextMenuAction(android.R.id.selectAll)
-        connection.commitText(text, 1, null)
-        verifyText(invoke, target, text, true)
+        if (attemptInput(invoke, "native_input_connection") {
+            connection.performContextMenuAction(android.R.id.selectAll)
+            connection.commitText(text, 1, null)
+            true
+        }) verifyText(invoke, target, text, true)
     }
     private fun markTextUnverified(result: JSObject) {
         result.put("textMatched", false)
@@ -913,16 +945,16 @@ class PhoneAccessibilityService : AccessibilityService() {
         main.postDelayed({ check() }, if (fastFeedback && target != null) 60L else 180L)
     }
 
-    private fun action(args: JSObject): Boolean {
+    private fun globalAction(args: JSObject): Int {
         check(!TaskService.stopRequested.get()) { "The task was stopped." }
         val operation = args.getString("action")
         // Home and Recents remain available when the app exposes no UI.
         if (operation !in listOf("home", "recents")) validateTarget(args)
         else checkUnlocked()
         return when (operation) {
-            "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
-            "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
-            "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+            "back" -> GLOBAL_ACTION_BACK
+            "home" -> GLOBAL_ACTION_HOME
+            "recents" -> GLOBAL_ACTION_RECENTS
             else -> error("Unsupported phone action.")
         }
     }

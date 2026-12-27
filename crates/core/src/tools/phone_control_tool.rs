@@ -38,7 +38,8 @@ pub trait PhoneControlHost: Send + Sync {
 pub struct ControlFence {
     observation: Option<String>,
     submissions: Vec<u64>,
-    submission_bounds: Vec<[u32; 4]>,
+    submission_bounds: Vec<[i32; 4]>,
+    tap_grid: Option<[f64; 4]>,
     navigation_pending: bool,
     committed: bool,
     edited: bool,
@@ -121,10 +122,21 @@ impl ControlFence {
             ));
         }
         let submission_point = match (args["x"].as_f64(), args["y"].as_f64()) {
-            (Some(x), Some(y)) => self.submission_bounds.iter().any(|&[l, t, r, b]| {
-                (f64::from(l)..f64::from(r)).contains(&x.round())
-                    && (f64::from(t)..f64::from(b)).contains(&y.round())
-            }),
+            (Some(x), Some(y)) => {
+                // Match PhoneScreenEvidence.tapPoint in physical display
+                // pixels. An inward-rounded screenshot rectangle can omit
+                // a display pixel that still receives the tap.
+                let [dw, dh, width, height] = self.tap_grid.unwrap_or([1.; 4]);
+                let x = (x * dw / width) as f32;
+                let y = (y * dh / height) as f32;
+                let hits = |p: f32, start: i32, end: i32| {
+                    let range = start as f32..end as f32;
+                    range.contains(&p) || range.contains(&(p + 0.5).floor())
+                };
+                self.submission_bounds
+                    .iter()
+                    .any(|&[l, t, r, b]| hits(x, l, r) && hits(y, t, b))
+            }
             _ => false,
         };
         let commit = matches!(args["action"].as_str(), Some("click" | "tap"))
@@ -188,6 +200,20 @@ impl ControlFence {
                 .collect::<std::collections::HashSet<_>>();
             self.submissions.clear();
             self.submission_bounds.clear();
+            self.tap_grid = receipt
+                .get("image")
+                .or_else(|| receipt.get("tapGrid"))
+                .and_then(|image| {
+                    let grid = [
+                        image["displayWidth"].as_f64()?,
+                        image["displayHeight"].as_f64()?,
+                        image["width"].as_f64()?,
+                        image["height"].as_f64()?,
+                    ];
+                    grid.iter()
+                        .all(|n| n.is_finite() && *n > 0.)
+                        .then_some(grid)
+                });
             for node in nodes
                 .iter()
                 .filter(|node| owner(node).is_some_and(|id| buttons.contains(&id)))
@@ -195,9 +221,14 @@ impl ControlFence {
                 if let Some(id) = node["nodeId"].as_u64() {
                     self.submissions.push(id);
                 }
+                let field = if self.tap_grid.is_some() {
+                    "bounds"
+                } else {
+                    "screenshotBounds"
+                };
                 if let Some(bounds) = node
-                    .get("screenshotBounds")
-                    .and_then(|b| serde_json::from_value::<[u32; 4]>(b.clone()).ok())
+                    .get(field)
+                    .and_then(|b| serde_json::from_value::<[i32; 4]>(b.clone()).ok())
                 {
                     self.submission_bounds.push(bounds);
                 }
@@ -259,6 +290,22 @@ fn fast_phone_navigation_recovers_without_authorizing_old_or_nested_submission_t
         .reserve(&json!({"action":"click","nodeId":3,"observationId":"fresh"}))
         .unwrap());
     let mut tap = ControlFence::default();
+    for grid_key in ["image", "tapGrid"] {
+        let mut screen = json!({"observationId":"edges","nodes":[
+            {"nodeId":1,"clickNodeId":1,"text":"Send","bounds":[20,60,103,141],"screenshotBounds":[10,30,51,70]}
+        ]});
+        screen[grid_key] =
+            json!({"displayWidth":1080,"displayHeight":2400,"width":540,"height":1200});
+        tap.finish("screenshot", false, &screen);
+        for x in [9.8, 51., 51.4] {
+            assert!(tap
+                .reserve(&json!({"action":"tap","tapCount":2,"x":x,"y":70,"observationId":"edges"}))
+                .is_err());
+        }
+        assert!(!tap
+            .reserve(&json!({"action":"tap","tapCount":2,"x":52,"y":70,"observationId":"edges"}))
+            .unwrap());
+    }
     tap.finish(
         "screenshot",
         false,

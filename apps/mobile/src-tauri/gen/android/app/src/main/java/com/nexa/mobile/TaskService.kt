@@ -19,6 +19,7 @@ class TaskService : Service() {
         const val STATUS_CHANNEL = "nexa_phone_task_status_v2"
         const val NOTIFICATION = 71
         const val REPLY_NOTIFICATION = 72
+        private const val DISMISS_CONTROL = "com.nexa.mobile.DISMISS_CONTROL"
         fun ensureChannels(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
             // Keep the existing attention channel's user settings. A new low
@@ -46,6 +47,22 @@ class TaskService : Service() {
         // the nonce. Its old timer cannot stop the replacement task.
         @Volatile var guideLease: String? = null
         @Volatile private var activeService: TaskService? = null
+        fun claimLocalControl(session: String): Boolean {
+            val service = activeService ?: return false
+            if (!localTaskActive || remoteHost != null || !service.statusPosted || stopRequested.get()
+                || session.isBlank() || session == service.dismissedControl) return false
+            if (session != service.localControl) {
+                service.localControl = session
+                service.publishStatus()
+            }
+            return true
+        }
+        fun releaseLocalControl(session: String) {
+            val service = activeService ?: return
+            if (service.localControl != session) return
+            service.localControl = null
+            if (localTaskActive && service.statusPosted) service.publishStatus()
+        }
         // Grant changes, notification callbacks and delayed input all run on
         // the main thread. A revoked grant is never restored by an unblock.
         fun refreshControlAccess(context: Context, change: Intent? = null) {
@@ -102,8 +119,19 @@ class TaskService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var controlWakeLock: PowerManager.WakeLock? = null
     private var statusPosted = false
+    private var localControl: String? = null
+    private var dismissedControl: String? = null
     private val statusChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == DISMISS_CONTROL) {
+                val session = intent.getStringExtra("session") ?: return
+                if (session != localControl || remoteHost != null || !localTaskActive) return
+                dismissedControl = session
+                PhoneAccessibilityService.instance?.cancelAllRequests()
+                PhonePlugin.instance?.taskStopped(session)
+                releaseLocalControl(session)
+                return
+            }
             refreshControlAccess(this@TaskService, intent)
         }
     }
@@ -120,6 +148,7 @@ class TaskService : Service() {
         activeService = this
         ensureChannels(this)
         ContextCompat.registerReceiver(this, statusChanges, IntentFilter().apply {
+            addAction(DISMISS_CONTROL)
             addAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED)
             addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -135,6 +164,16 @@ class TaskService : Service() {
                 return START_NOT_STICKY
             }
         }
+        publishStatus()
+        statusPosted = true
+        refreshControlAccess(this)
+        if (stopRequested.get()) { stopSelf(); return START_NOT_STICKY }
+        if (wakeLock == null) {
+            wakeLock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Nexa:PhoneTask").apply { acquire() }
+        }
+        return START_NOT_STICKY
+    }
+    private fun publishStatus() {
         val stop = PendingIntent.getService(this, 1, Intent(this, TaskService::class.java).setAction("stop"), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(this, STATUS_CHANNEL).setSmallIcon(R.drawable.ic_nexa_notification)
@@ -143,6 +182,10 @@ class TaskService : Service() {
                 // versions let users dismiss an ongoing notification.
                 if (remoteHost != null) {
                     setDeleteIntent(stop)
+                } else localControl?.let { session ->
+                    val dismiss = Intent(DISMISS_CONTROL).setPackage(packageName).putExtra("session", session)
+                    setDeleteIntent(PendingIntent.getBroadcast(this@TaskService, 3, dismiss,
+                        PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 }
             }
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
@@ -150,13 +193,6 @@ class TaskService : Service() {
             .setSilent(true).setOnlyAlertOnce(true).setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(open).setOngoing(true).addAction(0,getString(if (remoteHost != null) R.string.task_stop else R.string.task_stop_all),stop).build()
         startForeground(NOTIFICATION, notification)
-        statusPosted = true
-        refreshControlAccess(this)
-        if (stopRequested.get()) { stopSelf(); return START_NOT_STICKY }
-        if (wakeLock == null) {
-            wakeLock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Nexa:PhoneTask").apply { acquire() }
-        }
-        return START_NOT_STICKY
     }
     override fun onDestroy() {
         unregisterReceiver(statusChanges)

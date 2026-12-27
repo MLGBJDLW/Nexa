@@ -27,7 +27,9 @@ import app.tauri.plugin.JSObject
 class PhonePlugin(private val activity: Activity): Plugin(activity) {
     companion object { var instance: PhonePlugin? = null }
     override fun load(webView: android.webkit.WebView) { instance = this }
-    fun taskStopped() { trigger("taskStop",JSObject()) }
+    fun taskStopped(session: String? = null) { trigger("taskStop",JSObject().apply {
+        if (session != null) put("controlSession", session)
+    }) }
     fun overlayRequest(value: JSObject) { trigger("overlayRequest", value) }
     @Command fun overlayTheme(invoke: Invoke) = activity.runOnUiThread {
         OverlayPalette(activity).apply { update(invoke.getArgs()); applySystemBars(activity) }
@@ -317,7 +319,13 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         JSObject()
         }
     }
-    @Command fun phoneControl(invoke: Invoke) {
+    @Command fun releasePhoneControl(invoke: Invoke) = activity.runOnUiThread {
+        guarded(invoke) {
+            TaskService.releaseLocalControl(invoke.getArgs().getString("session"))
+            JSObject()
+        }
+    }
+    @Command fun phoneControl(invoke: Invoke) = activity.runOnUiThread {
         try {
             if (invoke.getArgs().getString("action") == "status") invoke.resolve(PhoneAccess.status(activity))
             else {
@@ -327,14 +335,14 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
                         put("actionPerformed", false); put("retryable", false)
                         put("message", "Enable Task notifications in Phone settings, then start a new task. No screen action was sent.")
                     })
-                    return
+                    return@runOnUiThread
                 }
-                if (!TaskService.localTaskActive || TaskService.guideLease != null || TaskService.stopRequested.get()) {
+                if (TaskService.guideLease != null || !TaskService.claimLocalControl(invoke.getArgs().optString("nexaControlSession"))) {
                     invoke.resolve(JSObject().apply {
                         put("code", "phone_control_cancelled"); put("actionPerformed", false); put("retryable", false)
                         put("message", "This phone task is no longer active. No screen action was sent.")
                     })
-                    return
+                    return@runOnUiThread
                 }
                 val service = PhoneAccessibilityService.instance
                 if (service == null) invoke.resolve(PhoneAccess.recovery(activity)) else service.execute(invoke)

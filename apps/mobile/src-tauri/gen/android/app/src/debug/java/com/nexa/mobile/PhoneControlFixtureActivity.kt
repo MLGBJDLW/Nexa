@@ -19,6 +19,10 @@ class PhoneControlFixtureActivity : Activity() {
         layout.addView(TextView(this).apply { text = "Phone control acceptance"; textSize = 22f })
         layout.addView(EditText(this).apply { hint = "Message"; contentDescription = "Semantic message"; id = 1001 })
         layout.addView(object : EditText(this) {
+            override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(info)
+                info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+            }
             override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
                 if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) return false
                 return super.performAccessibilityAction(action, arguments)
