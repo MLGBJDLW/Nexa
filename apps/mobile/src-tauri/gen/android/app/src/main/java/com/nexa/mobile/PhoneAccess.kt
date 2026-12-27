@@ -47,6 +47,7 @@ object PhoneAccess {
             !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return null
         return JSObject().apply {
             put("code", "screen_locked_or_asleep"); put("requiresUserAction", true); put("retryable", false)
+            put("actionPerformed", false)
             put("message", "Wake and unlock the phone to continue phone control. Accessibility is still connected; no new permission is needed.")
             put("recovery", "Ask the user to wake/unlock the phone, then observe again. Never bypass the lock screen.")
         }
@@ -57,6 +58,7 @@ object PhoneAccess {
         val disconnected = state.getBoolean("accessibilityEnabled")
         return JSObject().apply {
             put("code", if (disconnected) "accessibility_disconnected" else "accessibility_disabled")
+            put("actionPerformed", false)
             put("requiresUserAction", true)
             put("retryable", false)
             put("capabilities", state)

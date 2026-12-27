@@ -321,7 +321,21 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         try {
             if (invoke.getArgs().getString("action") == "status") invoke.resolve(PhoneAccess.status(activity))
             else {
-                check(!foregroundOnly && TaskService.localTaskActive && TaskService.guideLease == null && TaskService.canShowStatus(activity)) { "Enable task notifications before using phone control." }
+                if (foregroundOnly || !TaskService.canShowStatus(activity)) {
+                    invoke.resolve(JSObject().apply {
+                        put("code", "task_notifications_disabled"); put("requiresUserAction", true)
+                        put("actionPerformed", false); put("retryable", false)
+                        put("message", "Enable Task notifications in Phone settings, then start a new task. No screen action was sent.")
+                    })
+                    return
+                }
+                if (!TaskService.localTaskActive || TaskService.guideLease != null || TaskService.stopRequested.get()) {
+                    invoke.resolve(JSObject().apply {
+                        put("code", "phone_control_cancelled"); put("actionPerformed", false); put("retryable", false)
+                        put("message", "This phone task is no longer active. No screen action was sent.")
+                    })
+                    return
+                }
                 val service = PhoneAccessibilityService.instance
                 if (service == null) invoke.resolve(PhoneAccess.recovery(activity)) else service.execute(invoke)
             }

@@ -891,6 +891,11 @@ fn control_description(
         });
     }
     if kinds.contains("phone") {
+        if fast && actions.contains("open_app") {
+            description.push_str(
+                "Use list_apps and open_app only for a named local launcher entry marked canOpen. ",
+            );
+        }
         description.push_str(if fast {
             "Android: select target.device_id and check status. Use recents to switch, home to find a launcher icon. Inspect the new screen. Use the current observation_id and target.package_name. Click a visible clickNodeId. For taps use screenshot tapPoint pixels (tap_count=2 only for double tap), never display bounds. Scroll via scrollNodeId or screenshot x,y. Verify the new screen before acting. "
         } else {
@@ -989,11 +994,17 @@ pub(crate) fn definition(
                 }, "required":["action","target"], "additionalProperties":false
             }));
         }
+        // The dedicated local Android host verifies a named launcher entry
+        // for this turn. A paired host has no such local launch authority.
+        let local_phone =
+            kind == "phone" && schema["properties"]["deviceId"]["enum"] == json!(["local"]);
         let backend_actions = backend_actions
             .iter()
             .filter_map(Value::as_str)
             .filter(|action| *action != "capture_desktop")
-            .filter(|action| !(mode.is_fast() && kind == "phone" && *action == "open_app"))
+            .filter(|action| {
+                !(mode.is_fast() && kind == "phone" && !local_phone && *action == "open_app")
+            })
             .map(|action| public_action(&backend.name, action))
             .collect::<Vec<_>>();
         if backend_actions.is_empty() {
@@ -1468,8 +1479,7 @@ mod tests {
         assert!(local_bytes(&compact) * 5 < local_bytes(&ordinary) * 4);
         strip_hints(&mut ordinary.parameters);
         strip_hints(&mut compact.parameters);
-        // A deliberate capability narrowing: Fast Android must use the
-        // launcher/recents, ordinary paired chat retains package opening.
+        // A paired Fast host must still use visible icons or Recents.
         fn without_package_launch(schema: &mut Value) -> usize {
             match schema {
                 Value::Array(xs) => {

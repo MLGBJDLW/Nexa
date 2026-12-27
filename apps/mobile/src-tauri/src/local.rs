@@ -705,7 +705,11 @@ impl LocalRuntime {
         }
         let (steering, receiver) = mpsc::unbounded_channel();
         let mut tools = ToolRegistry::new()
-            .with_computer_use_mode(app_config.computer_use_mode)
+            .with_computer_use_mode(if options.fast_mode {
+                app_config.computer_use_mode
+            } else {
+                nexa_core::app_settings::ComputerUseMode::Standard
+            })
             .with_workspace(Some(self.workspace.clone()))
             .with_web_account_keys(host.web_account_keys());
         tools.register(Box::new(self.skills.clone()));

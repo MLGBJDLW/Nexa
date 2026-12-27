@@ -186,7 +186,8 @@ class PhoneControlInstrumentedTest {
             try {
                 val invoke = Invoke(1, "speech", 1, 2, { id, data -> callbackId = id; payload = data }, "{}", ObjectMapper())
                 PhoneSpeech::class.java.getDeclaredField("listening").apply { isAccessible = true }.set(speech, invoke)
-                PhoneSpeech::class.java.getDeclaredMethod("finishRecognition", String::class.java, String::class.java).apply { isAccessible = true }.invoke(speech, "", null)
+                PhoneSpeech::class.java.getDeclaredMethod("finishRecognition", String::class.java, String::class.java,
+                    Float::class.javaObjectType).apply { isAccessible = true }.invoke(speech, "", null, null)
                 assertEquals("Empty recognition must explain why the microphone stopped: $payload", 2L, callbackId)
                 assertTrue(payload, payload.contains("speech_no_match"))
             } finally { speech.destroy() }
@@ -283,16 +284,15 @@ class PhoneControlInstrumentedTest {
     @Test fun delayedScreenshotTapRevalidatesPixelsAndReturnsNextObservation() {
         val screen = call(JSONObject().put("action", "screenshot"))
         assertFalse(summary(screen), screen.optBoolean("nativeError"))
-        val target = node(screen, "Apply message").getJSONArray("bounds")
-        val image = screen.getJSONObject("image")
-        val x = (target.getDouble(0) + target.getDouble(2)) / 2 * image.getInt("width") / image.getInt("displayWidth")
-        val y = (target.getDouble(1) + target.getDouble(3)) / 2 * image.getInt("height") / image.getInt("displayHeight")
+        val point = node(screen, "Apply message").getJSONArray("tapPoint")
         // Reproduce model/approval latency without a slow wall-clock test.
         instrumentation.runOnMainSync {
             val field = PhoneAccessibilityService::class.java.getDeclaredField("observedAt").apply { isAccessible = true }
             field.setLong(service, SystemClock.elapsedRealtime() - 20_000)
         }
-        val tapped = call(args(screen, "tap").put("x", x).put("y", y))
+        val tapped = call(args(screen, "tap").put("x", point.getInt(0)).put("y", point.getInt(1))
+            .put("nexaFastFeedback", true))
+        assertEquals(summary(tapped), "accessibility_click", tapped.optString("inputMethod"))
         assertFalse(summary(tapped), tapped.optBoolean("nativeError"))
         assertTrue(summary(tapped), tapped.optBoolean("actionAccepted"))
         assertNotEquals(screen.getString("observationId"), tapped.optString("observationId"))
@@ -361,12 +361,22 @@ class PhoneControlInstrumentedTest {
         assertEquals(1,count.get())
     }
 
-    @Test fun fastModeNeverLaunchesAPackageDirectly() {
+    @Test fun fastModeOpensOnlyTheSelectedLauncherActivityAndVerifiesForeground() {
         val result = call(JSONObject().put("action","open_app").put("packageName","com.nexa.mobile")
             .put("nexaFastFeedback", true))
         assertEquals("phone_action_unavailable",result.optString("code"))
         assertFalse(result.getBoolean("actionPerformed"))
         instrumentation.runOnMainSync { assertTrue(PhoneControlFixtureActivity.current?.hasWindowFocus() == true) }
+        val pkg = "com.android.settings"
+        val listed = call(JSONObject().put("action", "list_apps").put("query", pkg).put("nexaLocalInventory", true))
+        val apps = listed.getJSONArray("apps")
+        val entry = (0 until apps.length()).map { apps.getJSONObject(it) }.single { it.getString("packageName") == pkg }
+        val request = JSONObject().put("action", "open_app").put("packageName", pkg).put("nexaFastFeedback", true)
+        assertFalse(call(request.put("nexaLauncherActivity", "Other")).getBoolean("actionPerformed"))
+        val opened = call(request.put("nexaLauncherActivity", entry.getString("launcherActivity")))
+        assertTrue(summary(opened), opened.optBoolean("verified"))
+        assertEquals(pkg, opened.getString("packageName"))
+        assertEquals("package_intent", opened.getString("inputMethod"))
     }
 
     @Test fun interruptCancelsPendingCaptureAndReleasesTheNextRequest() {

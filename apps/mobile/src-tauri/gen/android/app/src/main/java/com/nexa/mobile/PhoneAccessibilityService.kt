@@ -59,7 +59,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private val capture by lazy { PhoneScreenCapture(this) }
     private val overlay by lazy { PhoneAssistantOverlay(this) }
     private val guide by lazy { PhoneGuide(this) }
-    private val nativeInputWorker = Executors.newSingleThreadExecutor()
+    private val nativeWorker = Executors.newSingleThreadExecutor()
     private var activeRequest: Invoke? = null
     private var activeRequestId: String? = null
     private var activeRemoteHost: String? = null
@@ -100,7 +100,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     override fun onDestroy() {
         activeRequest?.let { reply(it, JSObject().apply { put("code", "control_disconnected"); put("retryable", false); put("message", "Phone control disconnected. Observe after reconnecting; do not repeat an uncertain action.") }) }
-        capture.close(); nativeInputWorker.shutdownNow(); main.removeCallbacksAndMessages(null); overlay.hide(); invalidate()
+        capture.close(); nativeWorker.shutdownNow(); main.removeCallbacksAndMessages(null); overlay.hide(); invalidate()
         if (instance === this) {
             instance = null
             TaskService.refreshRemoteAccess(this)
@@ -182,6 +182,17 @@ class PhoneAccessibilityService : AccessibilityService() {
         supports(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) || supports(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) ||
         supports(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id) ||
         supports(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id)
+    private fun AccessibilityNodeInfo.semanticAction(scroll: Boolean, forward: Boolean): Int? {
+        if (!scroll) return AccessibilityNodeInfo.ACTION_CLICK.takeIf { supports(it) }
+        val primary = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val vertical = if (forward) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+            else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+        return when {
+            supports(primary) -> primary
+            supports(vertical) -> vertical
+            else -> null
+        }
+    }
     @Synchronized fun observe(): JSObject {
         checkUnlocked()
         invalidate()
@@ -345,17 +356,38 @@ class PhoneAccessibilityService : AccessibilityService() {
                 }
                 "set_text" -> setText(invoke, args)
                 "list_apps" -> {
-                    val query = args.getString("query", "").orEmpty().lowercase()
-                    val apps = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-                        .distinctBy { it.activityInfo.packageName }
-                        .map { it.activityInfo.packageName to it.loadLabel(packageManager).toString() }
-                        .filter { query.isEmpty() || it.first.lowercase().contains(query) || it.second.lowercase().contains(query) }
-                        .sortedBy { it.second }
-                    reply(invoke, JSObject().apply { put("apps", JSONArray(apps.take(80).map { (pkg, name) -> JSONObject().put("packageName", pkg).put("name", name) })); put("hasMore", apps.size > 80) })
+                    val query = args.optString("query").trim()
+                    val offset = args.optInt("offset", 0)
+                    val local = activeRemoteHost == null && args.optBoolean("nexaLocalInventory")
+                    nativeWorker.execute {
+                        val result = runCatching { packageManager.phoneApps(query, offset, local) }
+                        main.post {
+                            if (activeRequest !== invoke) return@post
+                            if (!controlAllowed()) reply(invoke, cancelled())
+                            else PhoneAccess.screenRecovery(this)?.let { reply(invoke, it) }
+                                ?: result.fold({ reply(invoke, it) }, { finishError(invoke, it) })
+                        }
+                    }
                 }
                 "observe" -> reply(invoke, observe())
+                "open_app" -> {
+                    val name = args.getString("packageName")
+                    require(name.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")))
+                    val intent = if (fastFeedback) {
+                        require(activeRemoteHost == null && args.has("nexaLauncherActivity")) {
+                            "Select a named app from list_apps or inspect the launcher."
+                        }
+                        packageManager.checkedLauncherIntent(name, args.getString("nexaLauncherActivity"))
+                    } else packageManager.getLaunchIntentForPackage(name) ?: error("This app cannot be opened.")
+                    checkUnlocked()
+                    check(controlAllowed()) { "Phone control stopped." }
+                    startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    completeAction(invoke, true, launchedPackage = name, extra = JSObject().apply {
+                        put("inputMethod", "package_intent")
+                    })
+                }
                 else -> completeAction(invoke, action(args), extra = JSObject().apply {
-                    put("inputMethod", if (args.getString("action") == "open_app") "package_intent" else "global_action")
+                    put("inputMethod", "global_action")
                 })
             }
         } catch (error: Exception) { finishError(invoke, error) }
@@ -418,7 +450,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         @Suppress("DEPRECATION") currentRoot.recycle()
         if (currentPackage != observedPackage || currentWindow != observedWindow || rotation() != observedRotation) throw PhoneStale("The foreground app or display changed.")
         if (approvalWait?.resolved == true) approvalWait = null
-        if (args.getString("action") != "open_app") require(args.getString("packageName") == observedPackage) { "The target package must match the observation." }
+        require(args.getString("packageName") == observedPackage) { "The target package must match the observation." }
     }
     @Suppress("DEPRECATION") private fun captureWindowsSafe(): Boolean {
         if (android.os.Build.VERSION.SDK_INT < 30) return true
@@ -495,7 +527,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     @Suppress("DEPRECATION")
     private fun completeAction(
         invoke: Invoke, accepted: Boolean, pixels: Boolean = false, extra: JSObject = JSObject(),
-        textTarget: Target? = null, expectedText: String? = null, before: Readback = readback()
+        textTarget: Target? = null, expectedText: String? = null, before: Readback = readback(),
+        launchedPackage: String? = null
     ) {
         if (activeRequest !== invoke) return
         lastActionAt = android.os.SystemClock.elapsedRealtime()
@@ -519,7 +552,9 @@ class PhoneAccessibilityService : AccessibilityService() {
             val fresh = state.has("observationId")
             val after = readback()
             val uncertain = extra.optBoolean("actionOutcomeUnknown",false) || (accepted && !fresh)
-            state.put("actionAccepted", accepted); state.put("verified", extra.optBoolean("textMatched", false))
+            state.put("actionAccepted", accepted)
+            state.put("verified", extra.optBoolean("textMatched", false) ||
+                (fresh && launchedPackage != null && state.optString("packageName") == launchedPackage))
             state.put("actionPerformed", accepted || uncertain)
             state.put("actionOutcomeUnknown", uncertain)
             if (fresh) {
@@ -545,7 +580,23 @@ class PhoneAccessibilityService : AccessibilityService() {
                 main.postDelayed({ settled() }, 60)
                 return
             }
-            if (pixels && android.os.Build.VERSION.SDK_INT >= 30) captureObservation { result ->
+            if (launchedPackage != null) {
+                // startActivity() returning is not proof Android brought the
+                // requested app forward. Never return the previous app's tree.
+                val root = activeRoot()
+                val ready = root?.packageName?.toString() == launchedPackage
+                root?.recycle()
+                if (!ready && now - started < 2500 && controlAllowed() && PhoneAccess.screenRecovery(this) == null) {
+                    main.postDelayed({ settled() }, 100)
+                    return
+                }
+                val observed = if (ready && controlAllowed()) runCatching { observe() }.getOrNull() else null
+                if (observed?.optString("packageName") == launchedPackage) finish(observed)
+                else {
+                    invalidate()
+                    finish(JSObject().apply { put("observationPending", true) })
+                }
+            } else if (pixels && android.os.Build.VERSION.SDK_INT >= 30) captureObservation { result ->
                 result.fold({ finish(it.state) }, { finish(try { observe() } catch (_: Exception) { JSObject().apply { put("observationPending", true) } }) })
             } else finish(try { observe() } catch (_: Exception) { JSObject().apply { put("observationPending", true) } })
         }
@@ -602,20 +653,50 @@ class PhoneAccessibilityService : AccessibilityService() {
                 reply(invoke, frame.state); return@fold
             }
             try {
+                // A requested double tap and a position inside a canvas/editor
+                // have no single-node equivalent. For a projected button
+                // center or one scroll pane prefer its native action.
+                if (fastFeedback && count == 1 && semanticPoint(invoke, args, frame, pointX, pointY, scroll)) return@fold
                 val method = if (scroll) "swipe" else if (count == 2) "double_tap" else "tap"
                 gesture(invoke,strokes,method,pixels = true)
             } catch (error: Exception) { finishError(invoke, error) }
         }, { finishError(invoke, it) }) }
     }
 
-    private fun gesture(invoke: Invoke, strokes: List<PhoneStroke>, method: String, pixels: Boolean) {
-        if (activeRequest !== invoke) return
+    private fun checkGestureTarget() {
         checkUnlocked()
         check(controlAllowed() && foregroundMatchesObservation() && observedRotation == rotation() &&
             phoneViewport(observedBounds) == observedViewport && captureWindowsSafe() &&
             keyboardBounds().map { it.touchBox() } == observedMasks && !sensitive && !incompleteTree) {
             "Gesture target changed, is protected, or is no longer visible."
         }
+    }
+
+    private fun semanticPoint(invoke: Invoke, args: JSObject, frame: PhoneCapture, x: Float, y: Float, scroll: Boolean): Boolean {
+        val candidate = nodes.entries.singleOrNull { (id, target) ->
+            target.visible?.contains(x, y) == true && id == (if (scroll) target.scrollOwner else target.clickOwner)
+        } ?: return false
+        val target = candidate.value
+        if (!scroll) {
+            if (target.node.isEditable || !target.node.className.toString().endsWith("Button") &&
+                !target.node.isCheckable) return false
+            val point = frame.state.getJSONArray("nodes").getJSONObject(candidate.key).optJSONArray("tapPoint") ?: return false
+            if (args.getDouble("x") != point.getDouble(0) || args.getDouble("y") != point.getDouble(1)) return false
+        }
+        validateNode(target)
+        val action = target.node.semanticAction(scroll, args.getString("action") == "scroll_forward") ?: return false
+        checkGestureTarget()
+        // Once submitted, even a lost/negative acknowledgement must not
+        // cause a second physical tap. Only absence of an action falls back.
+        completeAction(invoke, target.node.performAction(action), pixels = true, extra = JSObject().apply {
+            put("inputMethod", if (scroll) "accessibility_scroll" else "accessibility_click")
+        })
+        return true
+    }
+
+    private fun gesture(invoke: Invoke, strokes: List<PhoneStroke>, method: String, pixels: Boolean) {
+        if (activeRequest !== invoke) return
+        checkGestureTarget()
         val builder = GestureDescription.Builder()
         for (stroke in strokes) {
             val path = Path().apply {
@@ -684,28 +765,33 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (observedViewport != phoneViewport(observedBounds) ||
             observedMasks != keyboardBounds().map { it.touchBox() }) throw PhoneStale("The visible area changed.")
         val forward = args.getString("action") == "scroll_forward"
-        val action = if (!scroll) AccessibilityNodeInfo.ACTION_CLICK else {
-            val primary = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            val vertical = if (forward) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
-                else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
-            when {
-                owner.node.supports(primary) -> primary
-                owner.node.supports(vertical) -> vertical
-                owner.node.isScrollable && android.os.Build.VERSION.SDK_INT >= 30 -> {
-                    // Unsupported semantic action only. Never repeat a gesture
-                    // after a dispatched action or an ambiguous response.
-                    overlay.suspend()
-                    main.postDelayed({
-                        if (activeRequest !== invoke) return@postDelayed
-                        try {
-                            validateTarget(args); validateNode(owner); validateNode(target)
-                            swipe(invoke,args,area)
-                        } catch (error: Exception) { finishError(invoke,error) }
-                    },80)
-                    return
-                }
-                else -> primary
+        val action = owner.node.semanticAction(scroll, forward)
+        if (action == null) {
+            require(android.os.Build.VERSION.SDK_INT >= 30) {
+                "This control has no accessible action. A visible gesture requires Android 11 or later."
             }
+            if (!scroll) {
+                val frame = requireNotNull(screenshotEvidence) {
+                    "No accessible click action. Inspect a screenshot and use a visible tapPoint."
+                }
+                val contact = area.intersect(requireNotNull(target.visible))
+                    ?.scale(frame.imageWidth.toDouble()/frame.displayWidth, frame.imageHeight.toDouble()/frame.displayHeight)
+                    ?: throw PhoneStale("The target is covered.")
+                pixelGesture(invoke, JSObject().apply {
+                    put("action", "tap"); put("observationId", observation); put("packageName", observedPackage)
+                    put("x", (contact.left + contact.right) / 2); put("y", (contact.top + contact.bottom) / 2)
+                }, scroll = false)
+                return
+            }
+            overlay.suspend()
+            main.postDelayed({
+                if (activeRequest !== invoke) return@postDelayed
+                try {
+                    validateTarget(args); validateNode(owner); validateNode(target)
+                    swipe(invoke,args,area)
+                } catch (error: Exception) { finishError(invoke,error) }
+            },80)
+            return
         }
         check(controlAllowed() && foregroundMatchesObservation())
         val method = if (scroll) "accessibility_scroll" else "accessibility_click"
@@ -793,7 +879,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             if (native && android.os.Build.VERSION.SDK_INT >= 33 && safeNativeEditor()) {
                 val connection = inputMethod?.currentInputConnection
                 // Reading an editor is an IPC round trip. Keep it off the UI thread.
-                nativeInputWorker.execute {
+                nativeWorker.execute {
                     val readback = try { connection?.getSurroundingText(64_000, 64_000, 0) } catch (_: Exception) { null }
                     main.post { if (activeRequest === invoke) finish(foregroundMatchesObservation() && safeNativeEditor() && readback?.offset == 0 && readback.text.toString() == expected) }
                 }
@@ -807,21 +893,13 @@ class PhoneAccessibilityService : AccessibilityService() {
     private fun action(args: JSObject): Boolean {
         check(!TaskService.stopRequested.get()) { "The task was stopped." }
         val operation = args.getString("action")
-        // Home and an explicit app launch do not target any observed control.
-        // They also recover when observe invalidated an unavailable UI tree.
-        if (operation !in listOf("home", "recents", "open_app")) validateTarget(args)
+        // Home and Recents remain available when the app exposes no UI.
+        if (operation !in listOf("home", "recents")) validateTarget(args)
         else checkUnlocked()
         return when (operation) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
             "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
-            "open_app" -> {
-                require(!fastFeedback) { "Use home or recents, inspect the visible app icon and click it." }
-                val name = args.getString("packageName")
-                require(name.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")))
-                val intent = packageManager.getLaunchIntentForPackage(name) ?: error("This app cannot be opened.")
-                startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); true
-            }
             else -> error("Unsupported phone action.")
         }
     }
