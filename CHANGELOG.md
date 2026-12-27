@@ -7,6 +7,17 @@
 
 * **nexa-mode:** prefer native actions and keep Android voice active across apps ([#713](https://github.com/MLGBJDLW/Nexa/issues/713)) ([98355ef](https://github.com/MLGBJDLW/Nexa/commit/98355efbfe1327752b2752714f9ab217f1742e0d))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 98355efbfe1327752b2752714f9ab217f1742e0d -->
+
+### What's Changed
+* chore(catalog): refresh verified TEE routes and ACP pins by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/709
+* feat(nexa-mode): prefer native actions and keep Android voice active across apps by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/713
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.28...nexa-monorepo-v0.22.29
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.28](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.27...nexa-monorepo-v0.22.28) (2026-12-27)
 
 ### Highlights
