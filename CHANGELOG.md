@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.22.28](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.27...nexa-monorepo-v0.22.28) (2026-12-27)
+
+### Highlights
+
+- Nexa Mode follows the visible Windows desktop across app switches. It can restore a minimized window, verify the app in front and use the Start menu when a new launch is needed.
+- Use familiar shortcuts to find text, move between worksheets, navigate folders and switch tabs. Nexa checks the foreground and focus first. If an action did not reach its target, it can inspect the changed screen before choosing a different route.
+- Desktop and paired commands no longer start in a separate read-only mode. Ask for guidance when you want to click yourself, give a correction while Nexa is working or request an unsent draft.
+- Short replies omit internal plans and tool details. Voice controls filter brief background noise, and taskbar and notification clicks use the actual visible target.
+- Choose an orchestration preset while a task is running. Sidebar icons respond to hover and clicks.
+
+
+### Features
+
+* **computer-use:** unify desktop navigation, voice controls and mobile gestures ([#710](https://github.com/MLGBJDLW/Nexa/issues/710)) ([6afe997](https://github.com/MLGBJDLW/Nexa/commit/6afe9976f0eeae6a2f2071f8ba6c52d738a71542))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 6afe9976f0eeae6a2f2071f8ba6c52d738a71542 -->
+
+### What's Changed
+* feat(computer-use): unify desktop navigation, voice controls and mobile gestures by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/710
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.27...nexa-monorepo-v0.22.28
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.27](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.26...nexa-monorepo-v0.22.27) (2026-12-27)
 
 ### Highlights
