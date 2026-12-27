@@ -1,4 +1,7 @@
+import { measureCommand, type CommandTiming } from './fastTiming';
+import { canPreviewLocalAnswer } from './fastReply';
 import { usePointerReply } from './FastPointerReply';
+import { overlayEdit } from './replyAppearance';
 import { useFastVoice, type VoiceCommand } from './useFastVoice';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -10,6 +13,7 @@ import { ComputerUsePanel } from './ComputerUsePanel';
 import { readComputerPreferences, type ComputerPanelAction, type ComputerPanelData } from './panel';
 import { usePanelDictation } from './usePanelDictation';
 import { usePanelWindow } from './usePanelWindow';
+import { panelErrorKey } from './panel';
 import { recentGestures } from './GestureTrail';
 
 interface Props {
@@ -42,6 +46,8 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   const [response, setResponse] = useState<ComputerPanelData['response']>();
   const [transcript, setTranscript] = useState<ComputerPanelData['transcript']>();
   const [notice, setNotice] = useState('');
+  const [recovered,setRecovered]=useState<ComputerPanelData['recovered']>();
+  const recovery=useRef(0);
   useLayoutEffect(()=>{
     const refresh=()=>setPreferences(readComputerPreferences());
     window.addEventListener('nexa:fast-preferences',refresh);
@@ -52,14 +58,42 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   const automatic = useRef<{id: string; text: string; epoch: string; runId?:string} | null>(null);
   const recordingRun = useRef<string | undefined>(undefined);
   const alive = useRef(false);
+  const measuring=useRef<CommandTiming|undefined>(undefined);
+  const present=useRef(false);
+  const [starting,setStarting]=useState(false);
+  const [localReply,setLocalReply]=useState<{key:CommandTiming;scope:string;text:string}>();
+  const retire=()=>{
+    present.current=false;
+    setLocalReply(undefined);
+    measuring.current?.end('interrupted');
+    setStarting(false);
+  };
   const agent = workspace.agentConfig;
   const epoch=workspace.epoch;
   // A tool round can contain an abandoned plan or a failed attempt. Keep it
   // private until the text turn has a final answer. Approval has its own UI.
-  const finalAnswer = workspace.isStreaming || workspace.error || needsReview ? '' : workspace.streamText;
+  const finalAnswer = !present.current || starting || workspace.isStreaming || workspace.error || needsReview ? '' : workspace.streamText;
   const completedInput = !!finalAnswer && workspace.toolCalls.some(call =>
     call.toolName === 'computer_use' && call.status === 'done' && !call.isError && !call.capabilities?.readOnly);
-  const pointer=usePointerReply(owner,epoch,collapsed,finalAnswer,completedInput);
+  const exact=localReply && localReply.key===measuring.current && localReply.scope===epoch &&
+    present.current && !needsReview && (starting || (!workspace.error && !workspace.toolCalls.length && workspace.isStreaming))
+    ? localReply.text : undefined;
+  const pointer=usePointerReply(owner,epoch,collapsed,finalAnswer,completedInput,measuring.current,
+    exact || (!starting && !workspace.error && present.current && !needsReview ? workspace.preview : undefined));
+  function beginReply(text:string,signal:AbortSignal,steering=false){
+    pointer.begin();
+    setLocalReply(undefined);
+    const key=measuring.current;
+    if (!key || !isTauri() || steering || recovered || preferences.instructions.trim() ||
+        preferences.useModelReasoning || preferences.adaptive || !canPreviewLocalAnswer(text))return;
+    // Only a settled input has a measurement key. This does not create
+    // a run, grant tool authority, or acknowledge the pending submission.
+    void invoke<string|null>('fast_local_answer_cmd',{owner,text}).then(value=>{
+      if(value && !signal.aborted && alive.current && present.current && key===measuring.current && !key.finished){
+        setLocalReply({key,scope:epoch,text:value});
+      }
+    }).catch(()=>{});
+  }
   // A failed native panel cannot issue a real microphone gesture. Offer
   // the ordinary dictation button instead, with a fresh explicit click.
   const [nativeUnavailable,setNativeUnavailable]=useState(false);
@@ -78,6 +112,36 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   // Audio and execution are separate lifetimes. Leave the microphone open
   // while an agent works or waits for review. Keep only the newest handoff.
   const [queued,setQueued]=useState<VoiceCommand>();
+  const [guideVisible,setGuideVisible]=useState(false);
+  const lastGuide=useRef('');
+  const guide=workspace.toolCalls.slice().reverse().find(
+    call=>call.status==='done' && !call.isError && recentGestures([call])[0]==='highlight');
+  useLayoutEffect(()=>{
+    if(!guide || lastGuide.current===guide.callId || !present.current)return;
+    lastGuide.current=guide.callId;
+    setGuideVisible(true);
+  },[guide]);
+  useLayoutEffect(()=>{
+    if(!guideVisible)return;
+    const timer=window.setTimeout(()=>setGuideVisible(false),9000);
+    return ()=>window.clearTimeout(timer);
+  },[guideVisible,guide?.callId]);
+  const dismissGuides=useCallback(()=>{
+    setGuideVisible(false);
+    if(isTauri())void invoke('dismiss_computer_use_guides_cmd',{owner,conversationId:workspace.activeId}).catch(()=>{});
+  },[owner,workspace.activeId]);
+  useLayoutEffect(()=>()=>{
+    if(isTauri())void invoke('dismiss_computer_use_guides_cmd',{owner,conversationId:workspace.activeId}).catch(()=>{});
+  },[owner,epoch,workspace.activeId]);
+  function customize(words:string){
+    if(collapsed || needsReview || workspace.isStreaming || launch.current || recovered)return false;
+    const edit=overlayEdit(words);
+    if(!edit)return false;
+    if(edit.type==='clear')dismissGuides();
+    pointer.customize(edit);
+    setNotice('');
+    return true;
+  }
   const voiceLaunch=useRef<AbortController|null>(null);
   const lastTicket=useRef('');
   const voiceEnabled = !!agent && !composerDictating && !collapsed && !!realtime;
@@ -88,9 +152,11 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       if(command)lastTicket.current=command.ticket;
       // An accepted run is stopped at the host on speech onset, even
       // before this event arrives. A launch still crossing IPC needs abort.
+      retire();
+      if(command)measuring.current=measureCommand(command.timing?'voice':'keyboard',command.timing);
       voiceLaunch.current?.abort();
       voiceLaunch.current=null;
-      pointer.clear();
+      pointer.hide();
       setQueued(command);
       setNotice('');
     },
@@ -101,19 +167,31 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     if(!queued || !voice.shared || !voiceEnabled || !voice.running() || !canSend ||
         workspace.isStreaming || launch.current || voiceLaunch.current)return;
     setQueued(undefined);
+    if(customize(queued.text)){
+      voice.dismissOffer(queued.ticket);
+      measuring.current?.end('completed');
+      return;
+    }
+    if(guideVisible)dismissGuides();
     const controller=new AbortController();
     voiceLaunch.current=controller;
+    measuring.current?.mark('queue');
+    present.current=true;setStarting(true);
     activeCommand.current=true;
-    pointer.begin();
+    beginReply(queued.text,controller.signal);
     void submit(queued.text,preferences.instructions,{
       signal:controller.signal,voiceTicket:queued.ticket,fastModel:preferences.fastModel,
-      useModelReasoning:preferences.useModelReasoning,observeForeground:preferences.observeForeground,
+      useModelReasoning:preferences.useModelReasoning,adaptive:preferences.adaptive,
     }).then(accepted=>{
-      if(!accepted && !controller.signal.aborted)throw new Error(t('common.retry'));
-    }).catch(error=>{
+      if(!controller.signal.aborted){
+        measuring.current?.mark('launch');setStarting(false);
+        if(!accepted)throw new Error(t('common.retry'));
+      }
+    }).catch(()=>{
       if(!alive.current || controller.signal.aborted)return;
       pointer.clear();
-      setNotice(error instanceof Error?error.message:String(error));
+      setStarting(false);measuring.current?.end('failed');
+      setNotice(t('settings.fastFailed'));
     }).finally(()=>{
       if(voiceLaunch.current===controller)voiceLaunch.current=null;
     });
@@ -134,7 +212,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     if (continuation.current !== id || micBlocked || !alive.current) return;
     setTranscript({id,text:'',auto:false});
     // A recording cannot stop a replacement task, even in this workspace.
-    void act({kind:'stop', epoch, runId:recordingRun.current, dictationId:id}).catch(error => setNotice(String(error)));
+    void act({kind:'stop', epoch, runId:recordingRun.current, dictationId:id}).catch(error => setNotice(t(panelErrorKey(error))));
   }
   const dictation = usePanelDictation({
     enabled: !realtime && !micBlocked,
@@ -173,12 +251,37 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   }, [dictation.active, handsFree, voice.active, onDictationChange]);
 
   const path = useMemo(() => busy ? recentGestures(workspace.toolCalls) : [], [busy,workspace.toolCalls]);
-  const data: ComputerPanelData = {
+  const last=workspace.toolCalls[workspace.toolCalls.length-1];
+  const uncertain=workspace.toolCalls.some(call=>{
+    const info=call.artifacts as {code?:string;sideEffect?:string;data?:{evidence?:{uncertain?:boolean}}}|undefined;
+    return info?.code==='computer_action_uncertain'||info?.sideEffect==='may_have_occurred'||info?.data?.evidence?.uncertain;
+  });
+  const failed=present.current && !queued && !starting && !workspace.isStreaming && !!workspace.error;
+  useLayoutEffect(()=>{
+    const timing=measuring.current;
+    if(!timing || timing.finished || !present.current)return;
+    timing.count(workspace.toolCalls.length,workspace.toolCalls.filter(call=>call.isError).length);
+    if(last){
+      timing.mark('firstTool');
+      const facts=(last.artifacts as {data?:{evidence?:{delivery?:string;effectObserved?:boolean}}}|undefined)?.data?.evidence;
+      if(last.status==='done'&&!last.isError&&facts?.delivery==='delivered')timing.mark('delivery');
+      if(last.status==='done' && facts?.effectObserved)timing.mark('verification');
+    }
+    if(!workspace.isStreaming && !starting && !queued && !needsReview){
+      timing.end(failed?(uncertain?'uncertain':'failed'):'completed');
+    }
+  },[workspace.isStreaming,workspace.toolCalls,queued,starting,failed,uncertain,needsReview,finalAnswer,last]);
+  const progress:ComputerPanelData['progress']=queued ? (workspace.isStreaming?'draining':'accepted')
+    : voice.inputStage ?? (starting?'accepted':busy && present.current ?
+      last?.status==='done'||last?.isError?'checking':last?.capabilities?.readOnly?'viewing':last?'operating':'accepted'
+      :undefined);
+  const data: ComputerPanelData = {progress,canRecall:workspace.canRecall,recovered,
+    guideVisible,answered:!!finalAnswer&&!uncertain&&!failed&&!queued,
     epoch, workspaceId:workspace.activeId??null, runId: busy ? runId : undefined, plan:false, canSend:voice.shared || (canSend && (!voice.active || !!voice.status?.textInput)), busy, approval: needsReview && (busy || voice.active), path,
     review:workspace.approval??undefined,
-    notice: notice || (!workspace.loading && !agent ? workspace.error || t('chat.noConfigError') :
+    notice: notice || (!workspace.loading && !agent ? t('chat.noConfigError') :
       needsReview && !workspace.approval ? t('settings.toolApproval') :
-      voice.active || workspace.isStreaming ? '' : workspace.error??''),
+      failed ? t(uncertain?'settings.fastCheckPrevious':'settings.fastFailed') : ''),
     response, micBlocked, pet:preferences.pet, continuous: !realtime && !!preferences.continuous, handsFree, realtime:voice.status,
     transcript, dictation: voice.meter ?? (dictation.id ? {id:dictation.id, recording:dictation.recording,
       processing:dictation.processing, levels:dictation.levels} : undefined),
@@ -192,7 +295,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     const pending = launch.current;
     if (!pending || id !== pending.id) return;
     launch.current = null;
-    pending.controller.abort();
+    retire();pending.controller.abort();
     setResponse({id:pending.id, accepted:false});
   }
 
@@ -216,11 +319,21 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       return;
     }
     if (!('epoch' in action)) return;
+    if(action.kind==='recall'){
+      if(action.epoch!==epoch||busy||collapsed||!canSend||voice.active||dictation.active||launch.current)return;
+      const version=++recovery.current;
+      const prior=await workspace.recall().catch(()=>null);
+      if(!alive.current || recovery.current!==version || activeCommand.current || voice.running())return;
+      if(!prior){setNotice(t('common.retry'));return;}
+      const note=[t('settings.fastCheckPrevious'),prior.request,
+        t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)})].join('\n');
+      setRecovered({id:crypto.randomUUID(),text:note});return;
+    }
     if (action.kind==='liveText') {
       let accepted=false;
       if(action.epoch===epoch && !collapsed && (canSend || voice.shared) && voice.running()) {
-        try { pointer.clear();setNotice('');accepted=await voice.sendText(action.captureId,action.text); }
-        catch(error) { if(alive.current)setNotice(String(error)); }
+        try { pointer.hide();setNotice('');accepted=await voice.sendText(action.captureId,action.text); }
+        catch(error) { if(alive.current)setNotice(t(panelErrorKey(error))); }
       }
       if(alive.current)setResponse({id:action.id,accepted});
       return;
@@ -242,16 +355,29 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       // auto-send must never become a normal typed request.
       automatic.current = null;
       if (!dictated) disarm();
+      if(customize(action.text)){
+        const listenAgain = !!dictated && continuation.current === action.recordingId;
+        if(listenAgain)continuation.current=action.id;
+        setResponse({id:action.id,accepted:true,listenAgain});
+        return;
+      }
+      if(guideVisible)dismissGuides();
       launch.current = {id:action.id, controller};
+      if(!busy) {
+        measuring.current=measureCommand(dictated?'dictation':'keyboard');
+        measuring.current.mark('queue');present.current=true;setStarting(true);
+      }
       activeCommand.current = true;
-      pointer.begin();
+      beginReply(action.text,controller.signal,busy);
       setNotice(''); setTranscript(undefined);
       try {
         const accepted = await submit(action.text, busy ? '' : preferences.instructions,
-          {signal:controller.signal, useModelReasoning:preferences.useModelReasoning,
-            fastModel:preferences.fastModel, observeForeground:preferences.observeForeground});
+          {signal:controller.signal,reviewOnly:!!recovered, useModelReasoning:preferences.useModelReasoning,adaptive:preferences.adaptive,
+            fastModel:preferences.fastModel});
         if (!accepted) throw new Error(t('common.retry'));
+        if(!busy && !controller.signal.aborted)measuring.current?.mark('launch');
         if (alive.current && !controller.signal.aborted) {
+          setRecovered(undefined);
           acceptedLaunch.current = {id:action.id, controller};
           const listenAgain = !!dictated && continuation.current === action.recordingId;
           if (listenAgain) continuation.current = action.id;
@@ -260,31 +386,31 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       } catch (error) {
         if (alive.current && !controller.signal.aborted) {
           pointer.clear();
-          if (!busy) activeCommand.current = false;
+          if (!busy) {activeCommand.current = false; measuring.current?.end('failed');}
           disarm();
           setResponse({ id: action.id, accepted:false });
-          setNotice(error instanceof Error ? error.message : String(error));
+          setNotice(t(panelErrorKey(error)));
         }
       } finally {
-        if (launch.current?.id === action.id) launch.current = null;
+        if (launch.current?.id === action.id) {launch.current = null;setStarting(false);}
       }
       return;
     }
     if (action.epoch !== epoch) return;
     switch (action.kind) {
-      case 'collapse': disarm(); voice.stop(); dictation.cancel(); onCollapse(true); break;
+      case 'collapse': dismissGuides();disarm(); voice.stop(); dictation.cancel(); onCollapse(true); break;
       case 'expand': onCollapse(false); break;
-      case 'close': if (!busy && !launch.current) { voice.stop(); dictation.cancel(); onClose(); } break;
+      case 'close': if (!busy && !launch.current) { dismissGuides();voice.stop(); dictation.cancel(); onClose(); } break;
       case 'clear':
         pointer.clear();
         setNotice('');
-        if (isTauri()) await invoke('dismiss_computer_use_guides_cmd', {owner, conversationId:workspace.activeId}).catch(() => {});
+        dismissGuides();
         break;
       case 'startDictation':
         if (realtime) {
           if (!action.after && !action.continuous && !micBlocked && !dictation.active && !launch.current && !voice.running()) {
             disarm(); pointer.clear();setTranscript(undefined);
-            await voice.start(action.id);
+            await voice.start(action.id,action.liveView===true);
           } else setTranscript({id:action.id,text:'',auto:false});
           break;
         }
@@ -316,6 +442,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
         if (dictation.cancel(action.id) || action.id === continuation.current || action.id === automatic.current?.id) disarm();
         break;
       case 'stop': {
+        dismissGuides();
         pointer.clear();
         disarm();
         if (action.dictationId) { voice.stop(action.dictationId); dictation.cancel(action.dictationId); }
@@ -325,7 +452,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
         // must only address the command represented by the clicked view.
         const actual = workspace.activeId ? streamStore.selectStream(workspace.activeId, state => state) : undefined;
         const stopRun = busy && actual === stream && (pending || (action.runId && action.runId === runId));
-        if (stopRun) workspace.stop();
+        if (stopRun) {retire();workspace.stop();}
         break;
       }
     }
@@ -336,9 +463,9 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     return () => { alive.current = false; launch.current?.controller.abort(); voiceLaunch.current?.abort(); };
   }, []);
   useLayoutEffect(() => {
-    setTranscript(undefined); setNotice('');
+    ++recovery.current;setRecovered(undefined);retire();setTranscript(undefined); setNotice('');
   }, [epoch]);
-  const inline = usePanelWindow(owner, collapsed, data, act, setNotice);
+  const inline = usePanelWindow(owner, collapsed, data, act, error=>setNotice(t(panelErrorKey(error))));
   // The composer animates with a CSS transform. Mount the fallback at the
   // document root so the bar stays at the top of the actual viewport.
   return <>

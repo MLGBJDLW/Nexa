@@ -305,13 +305,17 @@ fn top_center(
     area: &PhysicalRect<i32, u32>,
     size: PhysicalSize<u32>,
     scale: f64,
+    interactive: bool,
 ) -> PhysicalPosition<i32> {
+    // The editor and its pet clear the usual tab strip. Passive emergency
+    // Stop stays near the edge without displacing a user-parked controller.
+    let inset = if interactive { 36.0 } else { 12.0 };
     PhysicalPosition::new(
         area.position
             .x
             .saturating_add((area.size.width.saturating_sub(size.width) / 2) as i32),
         area.position.y.saturating_add(
-            ((12.0 * scale).round() as u32).min(area.size.height.saturating_sub(size.height))
+            ((inset * scale).round() as u32).min(area.size.height.saturating_sub(size.height))
                 as i32,
         ),
     )
@@ -373,7 +377,7 @@ fn place_status(
             .zip(old_size)
             .filter(|(_, old)| same_monitor && (panel.is_some() || *old == size))
             .map(|(p, old)| panel::fit_to_screen(area, p, old, size))
-            .unwrap_or_else(|| top_center(area, size, monitor.scale_factor()));
+            .unwrap_or_else(|| top_center(area, size, monitor.scale_factor(), panel.is_some()));
         // Move first. Crossing to a display with a different DPI can change
         // the native frame size even before the next DOM measurement.
         if old_position != Some(position) {
@@ -381,6 +385,15 @@ fn place_status(
         }
         if !same_monitor || old_size != Some(size) {
             let _ = window.set_size(size);
+        }
+        #[cfg(windows)]
+        if !same_monitor || old_size != Some(size) || !visible || panel.is_none() {
+            overlay::fit_pet_region(
+                window,
+                size,
+                monitor.scale_factor(),
+                panel.is_some_and(panel::PanelView::has_pet),
+            );
         }
     }
 }
@@ -757,10 +770,13 @@ mod tests {
             position: PhysicalPosition::new(-2560, 40),
             size: PhysicalSize::new(2560, 1400),
         };
-        let position = top_center(&area, PhysicalSize::new(525, 114), 1.5);
+        let position = top_center(&area, PhysicalSize::new(525, 114), 1.5, false);
         assert_eq!(position, PhysicalPosition::new(-1543, 58));
+        let editor = top_center(&area, PhysicalSize::new(525, 114), 1.5, true);
+        assert_eq!(editor, PhysicalPosition::new(-1543, 94));
+        assert_eq!(top_center(&area, area.size, 2.0, true), area.position);
         assert_eq!(
-            top_center(&area, PhysicalSize::new(3000, 114), 1.0).x,
+            top_center(&area, PhysicalSize::new(3000, 114), 1.0, false).x,
             -2560
         );
     }

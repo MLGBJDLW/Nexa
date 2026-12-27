@@ -17,9 +17,10 @@ export interface FastModelChoice {
 
 export interface PanelLaunch {
   voiceTicket?: string;
+  reviewOnly?: boolean;
   fastModel?: FastModelChoice;
-  observeForeground?: boolean;
   useModelReasoning?: boolean;
+  adaptive?: boolean;
   signal: AbortSignal;
 }
 export type PanelSubmit = (text: string, instructions?: string, launch?: PanelLaunch) => Promise<boolean>;
@@ -28,9 +29,9 @@ export type ComputerPanelCommand =
   | {kind:'liveText'; id:string; captureId:string; text:string}
   | { kind: 'submit'; id: string; text: string; recordingId?: string }
   | { kind: 'stop'; launchId?: string; runId?: string; dictationId?: string }
-  | { kind: 'startDictation'; id:string; continuous?:boolean; after?:string }
+  | { kind: 'startDictation'; id:string; liveView?:boolean; continuous?:boolean; after?:string }
   | { kind: 'finishDictation' | 'cancelDictation'; id: string }
-  | { kind: 'clear' | 'collapse' | 'expand' | 'drag' | 'close' };
+  | { kind: 'recall' | 'clear' | 'collapse' | 'expand' | 'drag' | 'close' };
 
 export type ComputerPanelAction =
   | (ComputerPanelCommand & {epoch: string})
@@ -49,9 +50,14 @@ export interface ComputerPanelData {
   review?:import('../../types/conversation').ApprovalRequest;
   path?: Gesture[];
   notice: string;
+  answered?: boolean;
+  guideVisible?: boolean;
+  canRecall?: boolean;
+  recovered?: {id:string;text:string};
+  progress?: 'accepted'|'viewing'|'checking'|'operating'|'draining'|'recognizing'|'connecting'|'discarded';
   response?: {id: string; accepted: boolean; listenAgain?: boolean};
   micBlocked: boolean;
-  realtime?: {model: string; textInput?: boolean; app?: string; speech?: SpeechStatus; unconfirmed?: boolean};
+  realtime?: {model: string; protocol?: LiveProtocol; hint?: string; sharing?: boolean; textInput?: boolean; app?: string; speech?: SpeechStatus; unconfirmed?: boolean};
   continuous?: boolean;
   handsFree?: boolean;
   dictation?: { id: string; recording: boolean; processing: boolean; levels: number[] };
@@ -69,16 +75,43 @@ export interface ComputerPanelView {
 export const TOGGLE_EVENT = 'nexa:toggle-computer-use';
 export const PANEL_PREFERENCES = 'nexa.computerUse.preferences';
 
+// Host errors can include account names, service URLs and unpublished text.
+// Only a fixed set of recovery messages is suitable for an always-on-top bar.
+export function panelErrorKey(cause: unknown, voice = false) {
+  const detail = cause instanceof Error ? cause.name + ' ' + cause.message : String(cause);
+  if (/uncertain|unconfirmed|may have been delivered|persistence_failed/i.test(detail)) return 'settings.fastCheckPrevious';
+  if (voice && /notallowederror|permission.denied|microphone.permission/i.test(detail)) return 'voice.permissionDenied';
+  if (/missing.*(?:api.key|configuration)|no.*model configured|select a.*model/i.test(detail)) return 'chat.noConfigError';
+  if (/disconnect|connection (?:failed|closed)|network error|timed out/i.test(detail)) return 'settings.fastConnectionLost';
+  return voice ? 'settings.computerUseSpeechSetup' : 'settings.fastFailed';
+}
+
 export interface ComputerPreferences {
   voiceMode?: 'auto' | 'dictate';
   realtime?: FastVoiceChoice;
   fastModel?: FastModelChoice;
-  observeForeground?: boolean;
   useModelReasoning?: boolean;
+  adaptive?: boolean;
+  rapidReply?: boolean;
   autoSend: boolean;
   continuous?: boolean;
   instructions: string;
   pet?: boolean;
+}
+
+// This selector is also checked in Rust against the saved connection and
+// the full request. Pinned control models and custom instructions win.
+export function supportsRapidReply(
+  actor: {provider:string; model:string; baseUrl?:string|null}|undefined|null,
+  settings: ComputerPreferences,
+) {
+  if (actor?.provider!=='qwen' || actor.model!=='qwen4-max' || !actor.baseUrl ||
+      settings.fastModel || settings.useModelReasoning || settings.instructions.trim())return false;
+  try {
+    const url=new URL(actor.baseUrl);
+    return url.origin==='https://token-plan.cn-beijing.maas.aliyuncs.com' &&
+      !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
 }
 
 export function readComputerPreferences(): ComputerPreferences {
@@ -92,10 +125,10 @@ export function readComputerPreferences(): ComputerPreferences {
     const realtime = typeof voice?.connectionId === 'string' && typeof voice.model === 'string' &&
       ['geminiLive','openAiRealtime','qwenRealtime'].includes(voice.protocol)
       ? {connectionId:voice.connectionId, protocol:voice.protocol, model:voice.model} : undefined;
-    return { realtime, voiceMode:value.voiceMode==='dictate'?'dictate':'auto', fastModel, observeForeground:value.observeForeground !== false, useModelReasoning: value.useModelReasoning === true, autoSend: value.autoSend !== false, instructions: typeof value.instructions === 'string' ? value.instructions : '',
+    return { realtime, rapidReply:value.rapidReply!==false, voiceMode:value.voiceMode==='dictate'?'dictate':'auto', fastModel, adaptive:value.adaptive===true, useModelReasoning: value.useModelReasoning === true, autoSend: value.autoSend !== false, instructions: typeof value.instructions === 'string' ? value.instructions : '',
       continuous: value.autoSend !== false && (value.continuous === true || value.autoSend===undefined),
       pet: typeof value.pet === 'boolean' ? value.pet : undefined };
   } catch {
-    return { autoSend:true, continuous:true, observeForeground:true, instructions: '' };
+    return { autoSend:true, continuous:true, instructions: '' };
   }
 }

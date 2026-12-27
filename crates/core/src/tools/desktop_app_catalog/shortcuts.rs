@@ -131,7 +131,7 @@ pub(in crate::tools) const STORE: &str = "Microsoft.WindowsStore_8wekyb3d8bbwe!A
 fn aliases(id: &str) -> &'static [&'static str] {
     match id {
         NOTEPAD => &["notepad", "记事本", "記事本", "windowsnotepad"],
-        CALCULATOR => &["calc", "calculator", "计算器", "計算機"],
+        CALCULATOR => &["calc", "calculator", "计算器", "計算器", "計算機"],
         PAINT => &["mspaint", "paint", "画图", "绘图"],
         TERMINAL => &[
             "terminal",

@@ -7,10 +7,41 @@ use tauri::ipc::{Channel, JavaScriptChannelId};
 mod follow;
 pub(super) const LABEL: &str = "fast-pointer-reply";
 
+#[derive(Clone, serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Ink {
+    Black,
+    White,
+    Red,
+    Green,
+    Blue,
+    Yellow,
+    Purple,
+}
+
+#[derive(Clone, serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum CaptionSize {
+    Small,
+    Large,
+}
+
+#[derive(Clone, serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyLook {
+    ink: Option<Ink>,
+    paper: Option<Ink>,
+    size: Option<CaptionSize>,
+}
+
 #[derive(Clone, Serialize)]
 pub struct Caption {
     revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paint: Option<String>,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    look: Option<ReplyLook>,
     #[cfg(windows)]
     reverse: bool,
 }
@@ -104,6 +135,8 @@ pub fn fast_pointer_reply_cmd(
     webview: Webview,
     owner: String,
     text: String,
+    paint: Option<String>,
+    look: Option<ReplyLook>,
 ) -> Result<(), String> {
     if !owns_view(&webview, "main") {
         return Err("Unexpected reply owner".into());
@@ -123,6 +156,8 @@ pub fn fast_pointer_reply_cmd(
     inner.owner = owner;
     let caption = Caption {
         revision: inner.revision,
+        look,
+        paint: paint.filter(|s| uuid::Uuid::parse_str(s).is_ok()),
         #[cfg(windows)]
         reverse: inner.caption.as_ref().is_some_and(|c| c.reverse),
         text: text

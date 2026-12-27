@@ -389,7 +389,12 @@ impl WorkflowIr {
             .iter_mut()
             .find(|gate| gate.kind == VerificationGateKind::DesktopOverview)
         {
-            gate.required = tools.get("computer_observe").is_some_and(|tool| {
+            gate.required = tools.get("nexa_desktop").is_some_and(|tool| {
+                tool.parameters_schema()
+                    .pointer("/properties/view/enum")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|views| views.iter().any(|view| view == "desktop"))
+            }) || tools.get("computer_observe").is_some_and(|tool| {
                 tool.parameters_schema()
                     .pointer("/properties/action/enum")
                     .and_then(serde_json::Value::as_array)
@@ -404,6 +409,92 @@ impl WorkflowIr {
                 }.into());
             }
         }
+    }
+
+    /// The prompt may require a desktop observation even though a Fast bar
+    /// has only a numbered-frame adapter. Consume that adapter's *own* host
+    /// receipt, without releasing any pending ordinary window or closure.
+    pub(crate) fn observe_fast_desktop(
+        &mut self,
+        arguments: &str,
+        error: bool,
+        artifacts: Option<&serde_json::Value>,
+    ) {
+        use crate::live_analysis::control_session::{matched_view, REUSED};
+        use serde_json::Value;
+        if !self.checkpoint.desktop_observation_targets.is_empty()
+            || !self.checkpoint.imported_desktop_recovery_ids.is_empty()
+            || self.checkpoint.desktop_closure_target.is_some()
+            || !self.checkpoint.desktop_opened_dialogs.is_empty()
+        {
+            return;
+        }
+        let Ok(args) = serde_json::from_str::<Value>(arguments) else {
+            return;
+        };
+        let Some(action) = args["action"].as_str() else {
+            return;
+        };
+        if matches!(action, "list_windows" | "highlight") {
+            return;
+        }
+        let data = artifacts
+            .and_then(|a| a.get("data"))
+            .unwrap_or(&Value::Null);
+        let evidence = &data["evidence"];
+        let frame = data["frame"].as_u64().filter(|n| *n > 0);
+        let observed = !error && frame.is_some() && data["captureMs"].is_u64();
+        if matches!(action, "observe" | "look") {
+            if observed && data["status"] == "inspection" && evidence["delivery"] == "not_sent" {
+                if data["fullDesktop"] == true {
+                    self.record_gate(
+                        "desktop-overview",
+                        true,
+                        "The control bar returned a fresh full-desktop view.",
+                    );
+                }
+                // A different, unrelated inspection cannot turn an unresolved
+                // input into a verified effect.
+                if !self.verification_gates.iter().any(|g| {
+                    g.kind == VerificationGateKind::DesktopObservation && g.passed == Some(false)
+                }) {
+                    self.record_gate(
+                        "desktop-observation",
+                        true,
+                        "The control bar returned a fresh numbered desktop view.",
+                    );
+                }
+            }
+            return;
+        }
+        if evidence["delivery"] == "not_sent"
+            || artifacts.is_some_and(|a| a["sideEffect"] == "not_started")
+        {
+            return;
+        }
+        let status = data["status"].as_str().unwrap_or_default();
+        let switched = matches!(status, REUSED | "window_switched");
+        let bound = observed
+            && evidence["delivery"] == "delivered"
+            && evidence["effectObserved"] == true
+            && evidence["uncertain"] == false
+            && data["inputEpochMatched"] == true
+            && frame.is_some_and(|n| matched_view(status, n, data))
+            && if switched {
+                evidence["effectVerified"] == true
+                    && ((status == REUSED && action == "open_app")
+                        || (status == "window_switched"
+                            && crate::live_analysis::control_session::switches_window(&args)))
+            } else {
+                args["frame"].is_u64()
+                    && data["sourceFrame"] == args["frame"]
+                    && data["baselineFrame"] == args["frame"]
+            };
+        self.record_gate("desktop-observation",bound,if bound{
+            "The post-input view is bound to the Fast action, receiver and physical input epoch."
+        }else{
+            "The Fast action has no matching post-input evidence. Stop without repeating it."
+        });
     }
 
     /// A scoped worker cannot satisfy a prompt-derived shared-surface check.
@@ -5250,6 +5341,60 @@ mod tests {
                 "read-only browser action `{action}` must not invalidate a fresh observation"
             );
         }
+    }
+
+    #[test]
+    fn fast_desktop_workflow_requires_correlated_evidence_and_keeps_ordinary_targets() {
+        use serde_json::json;
+        let plan = interaction_plan("Capture this app window, click Save, then verify it");
+        let make = || compile_workflow_ir(&plan, &balanced_profile(), false).unwrap();
+        let args = r#"{"action":"click","frame":20,"x":40,"y":64}"#;
+        let receipt = json!({"data":{"frame":21,"sourceFrame":20,"baselineFrame":20,
+            "captureMs":16,"sameReceiver":true,"inputEpochMatched":true,"status":"input_delivered",
+            "evidence":{"delivery":"delivered","effectObserved":true,"uncertain":false}}});
+        let mut state = make();
+        assert!(!state.completion_allowed());
+        state.observe_fast_desktop(args, false, Some(&receipt));
+        assert!(state.completion_allowed());
+        for field in [
+            "frame",
+            "baselineFrame",
+            "inputEpochMatched",
+            "sourceFrame",
+            "sameReceiver",
+            "captureMs",
+        ] {
+            let mut invalid = receipt.clone();
+            invalid["data"][field] = serde_json::Value::Null;
+            let mut state = make();
+            state.observe_fast_desktop(args, false, Some(&invalid));
+            state.observe_fast_desktop(r#"{"action":"observe"}"#,false,Some(&json!({"data":{
+                "frame":22,"captureMs":16,"status":"inspection","evidence":{"delivery":"not_sent"}
+            }})));
+            assert!(!state.completion_allowed(), "{field}");
+        }
+        let mut switched = json!({"data":{"frame":8,"captureMs":22,"status":"window_activated",
+            "inputEpochMatched":true,"foregroundVerified":true,
+            "evidence":{"delivery":"delivered","effectObserved":true,"effectVerified":true,"uncertain":false}}});
+        let open = r#"{"action":"open_app","app":"Calculator"}"#;
+        let mut state = make();
+        state.observe_fast_desktop(open, false, Some(&switched));
+        assert!(state.completion_allowed());
+        switched["data"]["foregroundVerified"] = json!(false);
+        state.observe_fast_desktop(open, false, Some(&switched));
+        assert!(!state.completion_allowed());
+        let mut state = make();
+        state.observe_tool_result_with_arguments(
+            "control-a",
+            "computer_control",
+            Some(r#"{"action":"invoke","window_id":42,"observation_id":"before-a"}"#),
+            false,
+            Some(&json!({"artifacts":{"kind":"computerControl"},
+                "data":{"windowId":42,"inputDelivered":true,"targetVerified":true}})),
+            "Sent in A.",
+        );
+        state.observe_fast_desktop(args, false, Some(&receipt));
+        assert!(!state.completion_allowed());
     }
 
     #[test]

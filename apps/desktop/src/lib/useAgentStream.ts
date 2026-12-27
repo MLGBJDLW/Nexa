@@ -75,6 +75,7 @@ function stopPendingLaunch(conversationId: string, owner: StreamState, launch: P
 
 function transcript(state: StreamState | undefined) {
   return {
+    fastAnswerOnly:state?.fastAnswerOnly===true,
     streamText: state?.streamText ?? '',
     streamRounds: state?.streamRounds ?? EMPTY_ROUNDS,
     traceEvents: state?.traceEvents ?? EMPTY_TRACE_EVENTS,

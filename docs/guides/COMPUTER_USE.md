@@ -12,7 +12,11 @@ Open **Settings → Computer Use** on the device running the task.
 | Bottom-left control bar | Hidden | Type, dictate or select an independent realtime voice model on Windows. |
 | Screen and voice | Available separately from chat. | Remains separate from the control bar. |
 
-Nexa Mode belongs to the desktop layout. Its shortcut, tray, pet, sidebar and
+On Android, [Nexa Mode on a phone](MOBILE_APP.md#nexa-mode-on-a-phone) can
+target the phone itself or a compatible paired computer. Check the device
+name on the panel before speaking.
+
+On desktop the shortcut, tray, pet, sidebar and
 settings button all open the same controller over the current page. Opening
 it never navigates to Chat. A command sent from the normal Chat composer
 still belongs to that chat, with its original project, approvals and Stop.
@@ -39,6 +43,10 @@ their own inference. Image requests can use tokens and plan quota quickly.
 ## Use the floating bar
 
 Enable **Nexa Mode** to open the bar from the lower left, tray or desktop pet.
+The bar defaults to the selected pet even when the standalone pet window is
+off. Drag the character to reposition the bar. Click to expand or focus the
+editor. Right-click the character or press Shift+F10 while it has focus to
+pet it, change the selected pack or open the standalone companion.
 You can assign a system shortcut under **Computer Use**. Drag the Nexa mark
 or the selected pet to move the bar. Opening it starts no capture or microphone.
 Enter sends a command and Shift+Enter adds a line. The bar preserves the
@@ -197,22 +205,16 @@ started utterance for review and suppresses a hands-free continuation.
 The meter reads levels only. It cannot identify speakers or prevent a
 separate nearby device from being picked up. The playback guard applies to automatic dictation only on Windows. Browser microphone echo cancellation is requested on all systems.
 
-**Observe the active window first** applies to typed and dictated Nexa Mode
-requests outside a realtime session. It does not lock the session to an app.
-When you send a command, Nexa can request the current external app directly
-and include the approved observation with the first model request. Opening
-the bar by shortcut from the target app preserves its window identity briefly
-while you type. The shortcut itself captures no pixels. If no precise target
-is available, the model can select from the window list. Disable this option
-when your commands often concern other apps. Plan, denied tools and resumed
-work do not initiate this automatic observation.
+For typed, dictated and shared-agent commands, sending a request does
+not automatically take a screenshot. The control model requests a view
+when needed, under the existing approval policy. On Windows the bar can
+remember which app had focus so the keyboard can return to it. That focus
+hint grants no permission to capture or interact with the window.
 
-On Windows, these requests start with a small, title-free list of visible windows
-when available. The list can identify a window for observation. A click
-still needs an approved current view. A native vision route can work directly
-from that image. A text-only route can use the accessibility tree. Each
-input gets a fresh target check and a readback. On a moving surface the
-latest post-action image can be returned before motion stops.
+When available and allowed, a title-free list of visible windows can identify
+a target for observation. Input still needs an approved current view and a
+fresh target check. The host returns a readback after an action. On moving
+surfaces the image may arrive before motion stops.
 
 During a browser action the Nexa pointer can take the place of the page
 cursor. Taking over, losing visibility, cancellation and a timeout release

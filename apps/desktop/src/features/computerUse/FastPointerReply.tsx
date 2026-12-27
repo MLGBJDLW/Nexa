@@ -1,11 +1,12 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { adjustLook, replyLookStyle, type ReplyLook, type OverlayEdit } from './replyAppearance';
 import './fastPointerReply.css';
 
 // Windows supplies orientation changes from the compositor-paced native worker.
-type Caption = {revision:number; text:string; reverse?:boolean};
-const lifetime = (text:string)=>Math.min(18000,Math.max(3200,1600+Array.from(text).length*110));
+type Caption = {revision:number; text:string; look?:ReplyLook; reverse?:boolean; paint?:string};
+const lifetime = (text:string)=>Math.min(18000,Math.max(5500,1600+Array.from(text).length*110));
 
 // Never render markdown, tool payloads or follow-up controls on the desktop.
 export function shortReply(raw:string) {
@@ -26,7 +27,7 @@ const segmenter = Segmenter ? new Segmenter(undefined,{granularity:'grapheme'}) 
 
 // Retain the visible prefix as tokens arrive. A corrected or interrupted
 // answer drops its superseded suffix before the browser can paint it.
-function TypedReply({text}:{text:string}) {
+function TypedReply({text,look}:{text:string;look?:ReplyLook}) {
   const units = useMemo(()=>segmenter ? Array.from(segmenter.segment(text),s=>s.segment) : Array.from(text),[text]);
   const current = useRef<string[]>([]);
   const lastAdvance = useRef(0);
@@ -38,14 +39,14 @@ function TypedReply({text}:{text:string}) {
     // A token can arrive every frame. Restarting the delay on each React
     // commit would freeze the text until the provider stopped streaming.
     if(!count || count!==current.current.length)lastAdvance.current=performance.now();
-    count=reduced ? units.length : Math.min(units.length,Math.max(1,count));
+    count=reduced || units.length<=6 ? units.length : Math.min(units.length,Math.max(3,count));
     const paint=()=>{
       current.current=units.slice(0,count);
       setLength(count);
     };
     let frame=0;
     function tick(now:number){
-      const interval=Math.min(25,1400/Math.max(1,units.length-count));
+      const interval=Math.min(16,540/Math.max(1,units.length-count));
       const step=Math.floor((now-lastAdvance.current)/interval);
       if(step>0){
         lastAdvance.current+=step*interval;
@@ -59,14 +60,14 @@ function TypedReply({text}:{text:string}) {
     tick(performance.now());
     return ()=>cancelAnimationFrame(frame);
   },[units]);
-  return <span dir="auto" data-remainder={units.slice(length).join('')} aria-label={text}>
+  return <span dir="auto" style={replyLookStyle(look)} data-remainder={units.slice(length).join('')} aria-label={text}>
     {units.slice(0,length).map((part,i)=><b key={i+part}>{part}</b>)}
   </span>;
 }
 
-function Bubble({text,reverse}:{text:string;reverse:boolean}) {
+function Bubble({text,reverse,look}:{text:string;reverse:boolean;look?:ReplyLook}) {
   return <div className="fast-reply-line" data-reverse={reverse} role="status" data-testid="fast-pointer-reply">
-    <i aria-hidden="true"/><TypedReply text={text}/>
+    <i aria-hidden="true" style={{backgroundColor:replyLookStyle(look)?.background}}/><TypedReply text={text} look={look}/>
   </div>;
 }
 
@@ -88,6 +89,15 @@ export function FastPointerReplyPage() {
   const revision=caption?.revision;
   const text=caption?.text;
   const nativeFollow=caption?.reverse!==undefined;
+  useEffect(()=>{
+    if(!caption?.paint||typeof BroadcastChannel==='undefined')return;
+    const id=caption.paint;
+    const frame=requestAnimationFrame(()=>{
+      const channel=new BroadcastChannel('nexa:bar-paint');
+      channel.postMessage(id);channel.close();
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[caption?.paint]);
   useLayoutEffect(()=>{
     const element=root.current;
     if(!element||!text||revision===undefined)return;
@@ -113,7 +123,7 @@ export function FastPointerReplyPage() {
     return ()=>{stopped=true;window.clearTimeout(dismiss);window.cancelAnimationFrame(frame);};
   },[revision,text,nativeFollow]);
   return caption ? <div className="fast-reply-measure" ref={root}>
-    <Bubble text={caption.text} reverse={caption.reverse??reverse}/>
+    <Bubble text={caption.text} look={caption.look} reverse={caption.reverse??reverse}/>
   </div> : null;
 }
 
@@ -153,7 +163,7 @@ function InlineReply({caption}:{caption:Caption}) {
     window.addEventListener('resize',update);
     return ()=>{window.cancelAnimationFrame(raf);window.removeEventListener('pointermove',move);window.removeEventListener('resize',update);};
   },[caption]);
-  return <div ref={ref} className="fast-reply-measure fast-reply-inline"><Bubble text={caption.text} reverse={reverse}/></div>;
+  return <div ref={ref} className="fast-reply-measure fast-reply-inline"><Bubble text={caption.text} look={caption.look} reverse={reverse}/></div>;
 }
 let lastPoint:{x:number;y:number}|undefined;
 
@@ -166,23 +176,41 @@ function receiptOnly(answer:string) {
     || /^已经?(?:完成|执行|点击|打开|关闭|恢复|切换|切回)了?(?:(?:当前|上一个|新建的)?(?:窗口|标签页|浏览器))?$/u.test(text);
 }
 
-export function usePointerReply(owner:string,epoch:string,collapsed:boolean,answer:string,completedInput:boolean) {
+export function usePointerReply(owner:string,epoch:string,collapsed:boolean,answer:string,completedInput:boolean,measurement?:import('./fastTiming').CommandTiming,preview?:string) {
   const [inline,setInline]=useState<Caption|null>(null);
   const serial=useRef(0);
   const last=useRef('');
-  const show=useCallback((raw:string)=>{
+  const visible=useRef<{text:string;until:number}|undefined>(undefined);
+  const look=useRef<ReplyLook>({});
+  const show=useCallback((raw:string,measure?:import('./fastTiming').CommandTiming,refresh=false)=>{
     const text=shortReply(raw);
-    if(last.current===text)return;
+    if(!refresh && last.current===text)return;
     last.current=text;
+    if(text)visible.current={text,until:performance.now()+lifetime(text)};
     const revision=++serial.current;
     if(isTauri()){
-      void invoke('fast_pointer_reply_cmd',{owner,text}).catch(()=>{});
-    }else setInline(text?{revision,text}:null);
+      void invoke('fast_pointer_reply_cmd',{owner,text,look:look.current,paint:text?measure?.painting():undefined}).catch(()=>{});
+    }else {setInline(text?{revision,text,look:look.current}:null);if(text&&measure)requestAnimationFrame(()=>requestAnimationFrame(()=>measure.mark('replyPaint')));}
   },[owner]);
   const tracking=useRef(false);
-  const begin=()=>{show('');tracking.current=true;};
-  const clear=useCallback(()=>{tracking.current=false;show('');},[show]);
-  useLayoutEffect(()=>{if(collapsed)clear();return clear;},[clear,epoch,collapsed]);
+  const provisional=useRef(false);
+  const hide=useCallback(()=>{tracking.current=false;provisional.current=false;show('');},[show]);
+  const clear=useCallback(()=>{visible.current=undefined;hide();},[hide]);
+  const begin=()=>{clear();tracking.current=true;};
+  const customize=(edit:OverlayEdit)=>{
+    if(edit.type==='clear'){clear();return;}
+    const current=visible.current;
+    tracking.current=false;
+    look.current=adjustLook(look.current,edit);
+    // Never resurrect an expired or explicitly dismissed reply. A fresh
+    // neutral sample previews the chosen style for future replies instead.
+    show(current && current.until>performance.now()?current.text:'Nexa',undefined,true);
+  };
+  useLayoutEffect(()=>{
+    look.current={};
+    if(collapsed)clear();
+    return clear;
+  },[clear,epoch,collapsed]);
   useEffect(()=>{
     if(!inline)return;
     const timer=window.setTimeout(()=>setInline(null),lifetime(inline.text));
@@ -195,9 +223,17 @@ export function usePointerReply(owner:string,epoch:string,collapsed:boolean,answ
     return ()=>window.removeEventListener('pointermove',track);
   },[]);
   useLayoutEffect(()=>{
-    if(!tracking.current || collapsed || !answer.trim())return;
+    if(!tracking.current || collapsed)return;
+    if(!answer.trim()){
+      if(preview && !receiptOnly(preview)){
+        provisional.current=true;show(preview,measurement);
+      }else if(!preview && provisional.current){provisional.current=false;visible.current=undefined;show('');}
+      return;
+    }
+    provisional.current=false;
     tracking.current=false;
-    if(!completedInput || !receiptOnly(answer))show(answer);
-  },[answer,collapsed,completedInput,show]);
-  return {show,begin,clear,element:inline&&createPortal(<InlineReply caption={inline}/>,document.body)};
+    if(!completedInput || !receiptOnly(answer))show(answer,measurement);
+    else clear();
+  },[answer,collapsed,completedInput,show,measurement,preview,clear]);
+  return {show,begin,clear,hide,customize,element:inline&&createPortal(<InlineReply caption={inline}/>,document.body)};
 }

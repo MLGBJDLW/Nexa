@@ -680,6 +680,7 @@ pub(super) fn fast_private_window(window: &WindowSnapshot) -> bool {
     protected_system_process(&window.app_name)
         || capture::excluded_from_capture(window)
         || (window.focused && editor::private_focus(window))
+        || editor::protected_form(window)
 }
 
 /// An elevated or protected owner may not have disclosed its snapshot.
@@ -1488,6 +1489,105 @@ fn visit_controls(
         }
     }
     Ok(true)
+}
+
+// Query only the name and bounds of an exact foreground button. No
+// editable values, patterns, window text export, or generated input. An
+// incomplete walk cannot establish uniqueness, even after one hit.
+pub(super) fn named_button_center(
+    window: &WindowSnapshot,
+    label: &str,
+    valid: impl Fn() -> bool,
+) -> Option<(i32, i32)> {
+    if !valid()
+        || !window.focused
+        || window.minimized
+        || window.observation_only
+        || fast_private_window(window)
+    {
+        return None;
+    }
+    let _physical = PhysicalPixels::enter().ok()?;
+    check_fast_surface(window, &[], false).ok()?;
+    let _apartment = ComApartment::initialize().ok()?;
+    let automation = create_automation().ok()?;
+    let request = unsafe { automation.CreateCacheRequest() }.ok()?;
+    for property in [
+        UIA_ControlTypePropertyId,
+        UIA_IsOffscreenPropertyId,
+        UIA_IsPasswordPropertyId,
+        UIA_IsEnabledPropertyId,
+        UIA_NamePropertyId,
+        UIA_BoundingRectanglePropertyId,
+    ] {
+        unsafe { request.AddProperty(property) }.ok()?;
+    }
+    unsafe { request.SetTreeScope(TreeScope_Element) }.ok()?;
+    let root = unsafe { automation.ElementFromHandle(hwnd(window.id)) }.ok()?;
+    if !valid() {
+        return None;
+    }
+    let mut hit = None;
+    let complete = visit_controls(&automation, &root, &request, 192, |node| {
+        if !valid() {
+            return Err(invalid("Local guide lookup expired."));
+        }
+        let unavailable = || invalid("The button cannot be verified.");
+        if unsafe { node.CachedControlType() }.map_err(|_| unavailable())?
+            != UIA_ButtonControlTypeId
+            || unsafe { node.CachedIsOffscreen() }
+                .map_err(|_| unavailable())?
+                .as_bool()
+            || unsafe { node.CachedIsPassword() }
+                .map_err(|_| unavailable())?
+                .as_bool()
+        {
+            return Ok(());
+        }
+        let name = unsafe { node.CachedName() }.map_err(|_| unavailable())?;
+        if name.len() > 64 || !name.to_string().trim().eq_ignore_ascii_case(label) {
+            return Ok(());
+        }
+        if hit.is_some()
+            || !unsafe { node.CachedIsEnabled() }
+                .map_err(|_| unavailable())?
+                .as_bool()
+        {
+            return Err(unavailable());
+        }
+        let rect = unsafe { node.CachedBoundingRectangle() }.map_err(|_| unavailable())?;
+        let (w, h) = (
+            rect.right.saturating_sub(rect.left),
+            rect.bottom.saturating_sub(rect.top),
+        );
+        if !(12..=900).contains(&w)
+            || !(12..=300).contains(&h)
+            || rect.left < window.x
+            || rect.top < window.y
+            || rect.right > window.x.saturating_add_unsigned(window.width)
+            || rect.bottom > window.y.saturating_add_unsigned(window.height)
+        {
+            return Err(unavailable());
+        }
+        hit = Some((node.clone(), rect.left + w / 2, rect.top + h / 2));
+        Ok(())
+    })
+    .ok()?;
+    if !valid() || !complete {
+        return None;
+    }
+    let (expected, x, y) = hit?;
+    let at =
+        unsafe { automation.ElementFromPoint(windows::Win32::Foundation::POINT { x, y }) }.ok()?;
+    if !unsafe { automation.CompareElements(&expected, &at) }
+        .ok()?
+        .as_bool()
+        || !valid()
+    {
+        return None;
+    }
+    check_fast_surface(window, &[(x, y)], false).ok()?;
+    Some((x, y))
 }
 
 fn text_context_target<'a>(
@@ -3092,13 +3192,23 @@ fn highlight_window(
             invalid("Password fields cannot receive guide labels."),
         ));
     }
-    tracker.result_as(
-        PreCommitFailureKind::TargetOccluded,
-        ensure_point_targets_window(target.point, current),
-    )?;
+    let guard = observed
+        .screenshot_guard
+        .as_ref()
+        .filter(|g| g.desktop.is_some());
+    let mut points = vec![target.point];
+    if let Some(g) = guard {
+        points.extend_from_slice(&g.guide_points);
+    }
+    for &point in &points {
+        tracker.result_as(
+            PreCommitFailureKind::TargetOccluded,
+            ensure_point_targets_window(point, current),
+        )?;
+    }
     tracker.result_as(
         PreCommitFailureKind::ObservationStale,
-        ensure_target_patches_fresh(observed, current, [target.point]),
+        ensure_target_patches_fresh(observed, current, points.iter().copied()),
     )?;
     if let Some(live) = &target.live {
         tracker.result_as(
@@ -3134,6 +3244,47 @@ fn highlight_window(
             invalid("A visible highlight could not be drawn."),
         )
     };
+    if guard.is_some() && tracker.mode.is_fast() {
+        // Only the host can mint this guard from the numbered surface.
+        // The drawing owns no input handles, no image and no task queue.
+        let owner = current.clone();
+        let foreground = unsafe { GetForegroundWindow() }.0 as usize;
+        let epoch = super::super::computer_input::discrete_epoch();
+        let escape = super::super::computer_input::escape_epoch();
+        let stopped = tracker.guide_stopped.clone();
+        let watch = points.clone();
+        let current_target = move || {
+            !stopped.load(std::sync::atomic::Ordering::Acquire)
+                && super::super::computer_input::escape_epoch() == escape
+                && super::super::computer_input::discrete_epoch() == epoch
+                && unsafe { GetForegroundWindow() }.0 as usize == foreground
+                && current_window(&owner).is_ok_and(|(_, now)| same_capture_surface(&owner, &now))
+                && watch
+                    .iter()
+                    .all(|&p| unsafe { GetAncestor(window_at(p), GA_ROOT) } == hwnd(owner.id))
+        };
+        use super::super::computer_pointer_feedback::fast_guides;
+        let result = fast_guides::show(
+            fast_guides::GuideSurface {
+                target: current.id,
+                bounds,
+                scale: current.dpi.clamp(96, 768) as f64 / 96.,
+            },
+            points,
+            args.highlight_style.unwrap_or(super::HighlightStyle::Arrow),
+            args.guide_label.as_ref().map(|s| s.as_str().to_owned()),
+            guard.and_then(|g| g.guide_ink),
+            current_target,
+        )
+        .ok_or_else(unavailable)?;
+        if let Err(cause) = tracker.ensure_running() {
+            tracker
+                .guide_stopped
+                .store(true, std::sync::atomic::Ordering::Release);
+            return Err(tracker.failure(cause));
+        }
+        return Ok(result);
+    }
     let element = target.live.as_ref().map(|live| {
         let area = live.snapshot.screen_bounds;
         (area.x, area.y, area.width, area.height)
@@ -3885,9 +4036,9 @@ impl Drop for DragModifiers<'_> {
 
 fn drag_mouse(
     [from, to]: [(i32, i32); 2],
+    path: Option<&super::ScreenshotGuard>,
     window: &WindowSnapshot,
-    from_live: Option<&LiveElement>,
-    to_live: Option<&LiveElement>,
+    [from_live, to_live]: [Option<&LiveElement>; 2],
     modifiers: &[super::ClickModifier],
     duration_ms: u64,
     tracker: &ControlCommitTracker,
@@ -3907,8 +4058,28 @@ fn drag_mouse(
     send_mouse_button(MouseButton::Left, true, tracker)?;
     let mut movement_error = None;
     let mut previous = from;
-    let frames = duration_ms.div_ceil(16).clamp(7, 188);
+    let mut hold = path.map_or(0, |p| p.hold_ms.min(600));
+    while hold > 0 {
+        if let Err(error) = tracker
+            .ensure_running()
+            .and_then(|_| ensure_cursor_at(from, "drag hold"))
+            .and_then(|_| ensure_point_targets_window(from, window))
+        {
+            movement_error = Some(error);
+            break;
+        }
+        let step = hold.min(12);
+        thread::sleep(Duration::from_millis(step));
+        hold -= step;
+    }
+    let route = path.map_or(&[][..], |p| p.route.as_slice());
+    let segments = route.len() as u64 + 1;
+    let per_segment = duration_ms.div_ceil(16 * segments).clamp(4, 188);
+    let frames = per_segment * segments;
     for frame in 1..=frames {
+        if movement_error.is_some() {
+            break;
+        }
         if let Err(error) = tracker.ensure_running() {
             movement_error = Some(error);
             break;
@@ -3928,10 +4099,17 @@ fn drag_mouse(
             )));
             break;
         }
-        let progress = frame as f64 / frames as f64;
-        let eased = 1.0 - (1.0 - progress).powi(3);
-        let x = from.0 as f64 + (to.0 - from.0) as f64 * eased;
-        let y = from.1 as f64 + (to.1 - from.1) as f64 * eased;
+        let segment = ((frame - 1) / per_segment) as usize;
+        let a = if segment == 0 {
+            from
+        } else {
+            route[segment - 1]
+        };
+        let b = route.get(segment).copied().unwrap_or(to);
+        let progress = ((frame - 1) % per_segment + 1) as f64 / per_segment as f64;
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        let x = a.0 as f64 + (b.0 as f64 - a.0 as f64) * eased;
+        let y = a.1 as f64 + (b.1 as f64 - a.1 as f64) * eased;
         let next = (x.round() as i32, y.round() as i32);
         if let Err(error) = ensure_point_targets_window(next, window) {
             movement_error = Some(CoreError::Internal(format!(
@@ -4726,7 +4904,12 @@ pub(super) fn control_window(
                 check_target_patches(
                     observed,
                     &current,
-                    [from.point, to.point],
+                    [from.point, to.point].into_iter().chain(
+                        observed
+                            .screenshot_guard
+                            .iter()
+                            .flat_map(|g| g.route.iter().copied()),
+                    ),
                     first_patch.take(),
                 ),
             )?;
@@ -4751,12 +4934,24 @@ pub(super) fn control_window(
                 PreCommitFailureKind::ObservationStale,
                 ensure_target_patches_fresh(observed, &current, pixel_targets),
             )?;
+            if let Some(path) = observed
+                .screenshot_guard
+                .as_ref()
+                .filter(|g| !g.route.is_empty())
+            {
+                for p in &path.route {
+                    commit_tracker.result_as(
+                        PreCommitFailureKind::TargetOccluded,
+                        ensure_point_targets_window(*p, &current),
+                    )?;
+                }
+            }
             status.show_target(from.point, false, PointerGlyph::Drag { held: true });
             commit_tracker.result(drag_mouse(
                 [from.point, to.point],
+                observed.screenshot_guard.as_ref(),
                 &current,
-                from.live.as_ref(),
-                to.live.as_ref(),
+                [from.live.as_ref(), to.live.as_ref()],
                 args.modifiers.as_deref().unwrap_or_default(),
                 args.drag_duration_ms.unwrap_or(400),
                 commit_tracker,
@@ -4992,7 +5187,7 @@ pub(super) fn control_window(
     let mut samples = PostActionSamples::default();
     let owner_became_disabled =
         || owner_was_enabled && !unsafe { IsWindowEnabled(hwnd(current.id)) }.as_bool();
-    // The highlight has already disappeared. It cannot mutate the app, so
+    // A guide has no input effects. Fast overlays are capture-excluded, so
     // take a single fresh observation without waiting for an app response.
     while desktop.is_none()
         && action != ControlAction::Highlight
@@ -5114,12 +5309,12 @@ pub(super) fn control_window(
     let after_hash = capture
         .as_ref()
         .map(|capture| capture.screenshot_hash().to_hex().to_string());
-    let effect = if desktop.is_some() && !window_closed {
-        "delivered_pending_visual_check"
-    } else if guide_dismissed {
+    let effect = if guide_dismissed {
         "highlight_dismissed"
     } else if action == ControlAction::Highlight {
         "highlighted"
+    } else if desktop.is_some() && !window_closed {
+        "delivered_pending_visual_check"
     } else if modal_child.is_some() {
         "modal_child_handoff"
     } else if modal_owner_handoff.is_some() {

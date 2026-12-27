@@ -174,11 +174,10 @@ runs separate audio, frame and event tasks. The default Live backend is
 Gemini Live 1. The client checks for changed frames, picks the newest one
 when a send slot opens and handles speech interruptions during tool work.
 
-Nexa can now select an independent Nexa Mode model. With foreground observation
-enabled, a host-owned read runs through the regular dispatcher and consumes
-one tool round. The provider gets the approved image as current step evidence.
-The original action and redacted receipt stay in the audit trail. Normal
-capture approval, cancellation and input bounds remain in force.
+Nexa can select an independent Nexa Mode model. The December 24 test
+build optionally attached an approved, host-initiated view to the first
+model request. This historical comparison includes that earlier behavior.
+The current bar leaves screen requests to the control model.
 
 A follow-up test used three Chinese fixtures in headless Chromium. Timing
 ran from Enter in the Nexa bar to a trusted click at the intended target.

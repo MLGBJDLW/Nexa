@@ -24,7 +24,7 @@ export function ComputerUseSettingsTab({ config, connections, busy, onSave, chat
         className="mt-3 inline-flex min-h-10 items-center gap-2 rounded-lg bg-accent px-4 text-sm font-medium text-white hover:opacity-90">
         <ComputerUseGlyph fast={fast}/>{t('settings.computerUseOpen')}
       </button>
-      <ComputerUsePreferences connections={connections} petEnabled={!!config.companion?.enabled}/>
+      <ComputerUsePreferences connections={connections}/>
     </>}
     <div className="mt-4 border-y border-border py-3">
       <Link to="/settings?tab=appearance&surface=tool-approvals" className="flex items-center gap-2 rounded-md text-sm font-medium text-text-primary hover:text-accent">

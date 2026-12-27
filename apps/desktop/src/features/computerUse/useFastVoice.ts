@@ -4,8 +4,10 @@ import { useTranslation } from '../../i18n';
 import { LiveAudioQueue } from '../live/liveAudioQueue';
 import { useVoiceRecorder } from '../voice/useVoiceRecorder';
 import type { FastVoiceChoice, SpeechStatus } from './panel';
+import { panelErrorKey } from './panel';
 import { useMicrophoneDevices } from '../voice/useMicrophoneDevices';
 import { captureMeter } from './voiceMeter';
+import { previewLabel, type VoicePreview } from './voicePreview';
 
 type InputStatus = 'listening' | 'unconfirmed';
 const recoveryWindow = 800;
@@ -18,16 +20,17 @@ interface Capture {
   meter:ReturnType<typeof captureMeter>;
   textInput?:boolean;
   sharedAgent?:boolean;
+  sharing?:boolean;
   hasAnswer?:boolean;
   warned?:boolean;
   warningTimer?:number;
   warning?:SpeechStatus;
   delayTimer?:number;
 }
-export interface VoiceCommand {kind:'command'; ticket:string; text:string}
-type Feedback = VoiceCommand | {kind:'interrupt'} | {kind:'speech';state:SpeechStatus} | {kind:'answer';text:string} | {kind:'action';ok:boolean}
+export interface VoiceCommand {kind:'command'; ticket:string; text:string; timing?:import('./fastTiming').SpeechTiming}
+type Feedback = VoiceCommand | {kind:'preview';hint:VoicePreview} | {kind:'recognizing';connecting?:boolean} | {kind:'voiceReady'} | {kind:'discarded'} | {kind:'interrupt'} | {kind:'speech';state:SpeechStatus} | {kind:'answer';text:string} | {kind:'action';ok:boolean}
   | {kind:'frameReady'|'screenDelayed'};
-interface Ready { id:string; sampleRate:number; appName:string; textInput?:boolean; sharedAgent?:boolean }
+interface Ready { id:string; sampleRate:number; appName:string; textInput?:boolean; sharedAgent?:boolean; sharing?:boolean }
 
 function close(sessionId:string) {
   void invoke('stop_fast_voice_cmd',{sessionId}).catch(() => {});
@@ -47,9 +50,21 @@ export function useFastVoice(options:{
   const active = useRef<Capture | null>(null);
   const input=useRef(options.onInput);
   input.current=options.onInput;
-  const [view,setView] = useState<{id:string;app?:string;textInput?:boolean}>();
+  const [view,setView] = useState<{id:string;app?:string;textInput?:boolean;sharing?:boolean}>();
   const [status,setStatus] = useState<InputStatus>('listening');
   const [speech,setSpeech] = useState<SpeechStatus>();
+  const [hint,setHint] = useState<string>();
+  useEffect(()=>{
+    if(!hint) return;
+    const timer=window.setTimeout(()=>setHint(undefined),5000);
+    return ()=>window.clearTimeout(timer);
+  },[hint]);
+  const [inputStage,setInputStage]=useState<'connecting'|'recognizing'|'discarded'>();
+  useEffect(()=>{
+    if(!inputStage)return;
+    const timeout=window.setTimeout(()=>setInputStage(undefined),inputStage==='discarded'?2000:15500);
+    return ()=>window.clearTimeout(timeout);
+  },[inputStage]);
   const [delayed,setDelayed] = useState(false);
   useEffect(()=>{
     if (!speech) return;
@@ -67,6 +82,8 @@ export function useFastVoice(options:{
     if(capture.updates) capture.updates.onmessage=()=>{};
     if(capture.sharedAgent)input.current();
     setSpeech(undefined);
+    setHint(undefined);
+    setInputStage(undefined);
     setDelayed(false);
     options.reply("");
     capture.queue?.close();
@@ -82,7 +99,7 @@ export function useFastVoice(options:{
     return active.current?.meter.fallback(analyser);
   },[analyser,view?.app]);
 
-  async function start(id:string) {
+  async function start(id:string,liveView=false) {
     const {choice,owner,enabled,ensureConversation,onError}=options;
     if (!enabled || !choice || active.current) return;
     const capture:Capture={id,abort:new AbortController(),meter:captureMeter(setLevels)};
@@ -108,7 +125,25 @@ export function useFastVoice(options:{
     };
     updates.onmessage=event=>{
       if (active.current!==capture) return;
+      if(event.kind==='preview'){
+        // This event cannot call onInput, display arbitrary ASR text, or
+        // submit to the executor. Always drop it with this capture.
+        if((!capture.sharedAgent && !capture.sharing) || !event.hint) return;
+        setHint(previewLabel(t,event.hint));
+        return;
+      }
+      if(event.kind==='voiceReady'){
+        setInputStage(previous=>previous==='connecting'?'recognizing':previous);
+        return;
+      }
+      if(event.kind==='recognizing'||event.kind==='discarded'){
+        if(event.kind==='discarded')setHint(undefined);
+        if(capture.sharedAgent)setInputStage(event.kind==='recognizing'&&event.connecting?'connecting':event.kind);
+        return;
+      }
       if(event.kind==='interrupt'||event.kind==='command'){
+        setHint(undefined);
+        setInputStage(undefined);
         if(!capture.sharedAgent)return;
         clearWarning();
         capture.hasAnswer=false;
@@ -137,6 +172,7 @@ export function useFastVoice(options:{
         return;
       }
       if(event.kind==='answer') {
+        setHint(undefined);
         clearWarning();
         capture.hasAnswer=!!event.text.trim();
         if(!capture.hasAnswer) {
@@ -145,7 +181,7 @@ export function useFastVoice(options:{
           setStatus('listening');
         }
         options.reply(event.text);
-      } else if(event.kind==='action' && event.ok) clearWarning();
+      } else if(event.kind==='action' && event.ok){ setHint(undefined);clearWarning(); }
     };
     active.current=capture;
     setStatus('listening');
@@ -153,19 +189,24 @@ export function useFastVoice(options:{
     setLevels(Array(35).fill(0));
     onError('');
     const fail=(cause:unknown)=>{
-      if (active.current===capture && stop(id)) onError(cause instanceof Error ? cause.message : String(cause));
+      if (active.current===capture && stop(id)) onError(t(panelErrorKey(cause,true)));
     };
     try {
       const conversationId=await ensureConversation(capture.abort.signal);
       if (active.current!==capture) return;
       const instructions=options.instructions.trim();
       const ready=await invoke<Ready>('start_fast_voice_cmd',{request:{
-        ...choice,owner,conversationId,captureId:id,...(instructions ? {instructions} : {}),
+        ...choice,owner,conversationId,captureId:id,...(liveView ? {liveView:true} : {}),...(instructions ? {instructions} : {}),
       },updates});
       if (active.current!==capture) { close(ready.id); return; }
+      if(liveView && !ready.sharing){
+        close(ready.id);
+        throw new Error('The direct session was not approved');
+      }
       capture.session=ready.id;
       capture.textInput=ready.textInput;
       capture.sharedAgent=ready.sharedAgent;
+      capture.sharing=ready.sharing;
       // 40 ms packets. Discard the remaining queue on stop, never flush old speech.
       const frames=ready.sampleRate*40/1000;
       const queue=new LiveAudioQueue(frames*2,async pcm=>{
@@ -190,8 +231,13 @@ export function useFastVoice(options:{
         onCaptureIssue:()=>fail(t('settings.computerUseSpeechSetup')),
         onCaptureStateChange:state=>{if (state==='interrupted') fail(t('settings.computerUseSpeechSetup'));},
       });
-      if (active.current===capture) setView({id,app:ready.appName,textInput:ready.textInput});
+      if (active.current===capture) setView({id,app:ready.appName,textInput:ready.textInput,sharing:ready.sharing});
     } catch(error) { fail(error); }
+  }
+  function dismissOffer(ticket:string){
+    const capture=active.current;
+    if(capture?.sharedAgent && capture.session)
+      void invoke('dismiss_fast_voice_offer_cmd',{sessionId:capture.session,ticket}).catch(()=>{});
   }
   async function sendText(id:string,text:string) {
     const capture=active.current;
@@ -200,7 +246,7 @@ export function useFastVoice(options:{
     return active.current===capture;
   }
   const warning: SpeechStatus | undefined = delayed ? 'screenDelayed' : speech;
-  return {start,stop,sendText,active:!!view, running:()=>!!active.current, shared:!!active.current?.sharedAgent,
-    status:options.choice ? {model:options.choice.model,speech:warning,app:view?.app,textInput:view?.textInput,unconfirmed:!!view && status==='unconfirmed'} : undefined,
+  return {start,stop,sendText,dismissOffer,inputStage,active:!!view, running:()=>!!active.current, shared:!!active.current?.sharedAgent,
+    status:options.choice ? {model:options.choice.model,protocol:options.choice.protocol,hint,sharing:view?.sharing,speech:warning,app:view?.app,textInput:view?.textInput,unconfirmed:!!view && status==='unconfirmed'} : undefined,
     meter:view ? {id:view.id,recording:!!view.app,processing:!view.app,levels} : undefined};
 }

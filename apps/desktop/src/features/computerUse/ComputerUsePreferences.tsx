@@ -1,3 +1,4 @@
+import { FastDiagnostics } from './FastDiagnostics';
 import { automaticVoice, fastVoiceModels } from './voiceRoute';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useEffect, useId, useState } from 'react';
@@ -9,7 +10,7 @@ import { desktopLiveTransport } from '../live/desktopLiveTransport';
 import type { ModelChoice } from '../models/modelChoices';
 import { SettingsToggle } from '../../components/settings/SettingsToggle';
 import { COMPUTER_USE_SHORTCUT_KEY, formatPaletteShortcut, readComputerShortcut, shortcutFromEvent, usePaletteShortcut, validComputerShortcut } from '../../lib/shortcuts';
-import { PANEL_PREFERENCES, readComputerPreferences, type ComputerPreferences, type FastVoiceChoice } from './panel';
+import { PANEL_PREFERENCES, supportsRapidReply, readComputerPreferences, type ComputerPreferences, type FastVoiceChoice } from './panel';
 
 export function ComputerShortcutSetting() {
   const {t} = useTranslation();
@@ -58,7 +59,7 @@ export function ComputerShortcutSetting() {
   </div>;
 }
 
-export function ComputerUsePreferences({petEnabled, connections}: {petEnabled: boolean; connections: AgentConfig[]}) {
+export function ComputerUsePreferences({connections}: {connections: AgentConfig[]}) {
   const {t} = useTranslation();
   const [prefs, setPrefs] = useState(readComputerPreferences);
   const [error, setError] = useState('');
@@ -125,14 +126,16 @@ export function ComputerUsePreferences({petEnabled, connections}: {petEnabled: b
         </NexaSelect>}
       </div>
     </div>
-    <div className="flex items-start justify-between gap-4">
-      <div>
-        <label htmlFor={id+'-foreground'} className="text-sm font-medium">{t('settings.computerUseForeground')}</label>
-        <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseForegroundHint')}</p>
+    {supportsRapidReply(connections.find(c=>c.isDefault),prefs) && (
+      <div className="flex items-start justify-between gap-4" data-testid="fast-rapid-reply">
+        <div>
+          <label htmlFor={id+'-rapid'} className="text-sm font-medium">{t('settings.fastRapidReply')}</label>
+          <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.fastRapidReplyHint')}</p>
+        </div>
+        <SettingsToggle id={id+'-rapid'} label={t('settings.fastRapidReply')}
+          checked={prefs.rapidReply!==false} onChange={rapidReply=>save({rapidReply})}/>
       </div>
-      <SettingsToggle id={id+'-foreground'} label={t('settings.computerUseForeground')}
-        checked={!!prefs.observeForeground} onChange={observeForeground => save({observeForeground})}/>
-    </div>
+    )}
     {(!!voices.length || prefs.realtime) && <div data-testid="fast-voice-picker">
       <label htmlFor={id+'-realtime'} className="text-sm font-medium">{t('settings.computerUseRealtime')}</label>
       <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseRealtimeHint')}</p>
@@ -148,16 +151,26 @@ export function ComputerUsePreferences({petEnabled, connections}: {petEnabled: b
       </NexaSelect>
       {!useDictation && <p className="mt-2 text-xs leading-5 text-text-secondary" data-testid="fast-voice-intent">
         {t('settings.computerUseIntentHint')}
+        <span className="mt-1 block">{t('settings.fastLiveHow')}</span>
       </p>}
     </div>}
     <ComputerShortcutSetting/>
+    <FastDiagnostics/>
     <div className="flex items-start justify-between gap-4">
       <div>
         <label htmlFor={id+'-reasoning'} className="text-sm font-medium">{t('settings.computerUseMinReasoning')}</label>
         <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseMinReasoningHint')}</p>
       </div>
       <SettingsToggle id={id+'-reasoning'} label={t('settings.computerUseMinReasoning')}
-        checked={!prefs.useModelReasoning} onChange={minimum => save({useModelReasoning:!minimum})}/>
+        checked={!prefs.useModelReasoning && !prefs.adaptive} onChange={minimum => save({useModelReasoning:!minimum,adaptive:false})}/>
+    </div>
+    <div className="flex items-start justify-between gap-4">
+      <div>
+        <label htmlFor={id+'-adaptive'} className="text-sm font-medium">{t('settings.fastAdaptive')}</label>
+        <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.fastAdaptiveHint')}</p>
+      </div>
+      <SettingsToggle id={id+'-adaptive'} label={t('settings.fastAdaptive')} checked={!!prefs.adaptive}
+        onChange={adaptive=>save({adaptive,useModelReasoning:false})}/>
     </div>
     <div className="flex items-start justify-between gap-4">
       <div>
@@ -165,7 +178,7 @@ export function ComputerUsePreferences({petEnabled, connections}: {petEnabled: b
         <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUsePetHint')}</p>
       </div>
       <SettingsToggle id={id+'-pet'} label={t('settings.computerUsePet')}
-        checked={prefs.pet ?? petEnabled} onChange={pet => save({pet})}/>
+        checked={prefs.pet !== false} onChange={pet => save({pet})}/>
     </div>
     {useDictation && <><div className="flex items-start justify-between gap-4">
       <div>

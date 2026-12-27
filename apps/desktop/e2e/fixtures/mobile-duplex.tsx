@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC } from '@tauri-apps/api/mocks';
 import { createRoot } from 'react-dom/client';
@@ -10,6 +11,7 @@ import '../../../mobile/src/mobile.css';
 // Exercise each shipping Android component, including its transport. Only Tauri IPC is replaced.
 export async function renderMobileDuplex() {
   const paired = new URLSearchParams(location.search).get('target') === 'computer';
+  const fast = new URLSearchParams(location.search).has('fast');
   const workspace = new URLSearchParams(location.search).has('workspace');
   let sequence = 1;
   const serverId = paired ? 'desktop' : 'local-phone';
@@ -36,13 +38,60 @@ export async function renderMobileDuplex() {
   localStorage.setItem('nexa-locale','en');
   localStorage.setItem('nexa.remote.chat.' + serverId, chat.id);
   const resync = () => paired ? emit('mobile:remote',{hostId:'fixture', event:'connection:resync',payload:{}}) : emit('mobile:refresh',{});
+  let pushControl:((event:any)=>void)|undefined;
+  let closedControl=0;
+  let resolveAccess:((answer:{granted:boolean})=>void)|undefined;
+  let recognition: ((value:{text:string})=>void)|undefined;
+  let fastRun: {id:string;status:string;finalMessageId?:string}|null=null;
+  let fastCount=0;
+  let blockPlayback=false;
+  let lateLocal: ((result:string)=>void)|undefined;
+  let releasePlayback:(()=>void)|undefined;
+  const fastEvents:Record<string,unknown>[]=[];
+  const spoken:string[]=[];
   Object.assign(window, {phoneDuplex:{
+    controlVoice:(event:unknown)=>pushControl?.(event),
+    holdPlayback:()=>{blockPlayback=true;},
+    finishPlayback:()=>{releasePlayback?.();releasePlayback=undefined;blockPlayback=false;},
+    controlEvent: async(kind:string,payload:unknown)=>{
+      fastEvents.push({runId:fastRun?.id,eventSeq:fastEvents.length+1,kind,payload});
+      await resync();
+    },
+    finishLocal:()=>lateLocal?.('84'),
+    closedControl:()=>closedControl,
+    permissionPending:()=>!!resolveAccess,
+    answerPermission:(granted:boolean)=>{resolveAccess?.({granted});resolveAccess=undefined;},
+    say: (text:string)=>{recognition?.({text});recognition=undefined;},
+    listening:()=>!!recognition,spoken,
+    changeFast:async(status:string)=>{if(fastRun){fastRun.status=status;fastRun.finalMessageId='final-'+fastRun.id;}await resync();},
     actions, audio:() => audio, tracks:() => tracks.map(track => track.readyState),
     requestTask: () => emit('mobile:live',{sessionId:live.id,sequence:++sequence,type:'delegations',pending:[{id:'d:fixture',prompt:'Prepare the field notes'}]}),
     setRun: async (status:string, checkpoint:boolean) => {runStatus=status;verified=checkpoint;await resync();},
   }});
   function rpc(method:string, input:Record<string,unknown>) {
     const run = runStatus ? {id:'run',status:runStatus,retryable:runStatus === 'paused',retryRevision:'turn:8:paused::'} : null;
+    if(fast){
+      if(method==='chat.create'){actions.push({method,input});return {...chat,id:'control'};}
+      if(input?.conversationId==='control'){
+        if(method==='chat.resume')return {run:fastRun,events:fastEvents,hasMore:false,nextSequence:fastEvents.length};
+        if(method==='chat.read')return {messages:[{role:'assistant',id:fastRun?.finalMessageId,content:'The fixture is ready.'}]};
+        if(method==='chat.fastStart'||method==='chat.start'){
+          actions.push({method,input});fastEvents.length=0;fastRun={id:'control-'+(++fastCount),status:'running'};
+          return {runId:fastRun.id};
+        }
+        if(method==='chat.stop'){
+          actions.push({method,input});if(fastRun?.id===input.runId)fastRun.status='cancelled';return {};
+        }
+      }
+      if((method==='approvals'||method==='approvals.list')&&fastRun?.status==='waiting_approval' && location.search.includes('phone-launch')){
+        const args={action:'open_app',deviceId:'local',packageName:'org.example.timer'};
+        return [{runId:fastRun.id,request:{id:'approval-one',toolName:'phone_control',targetValue:'*',
+          reason:'Phone action: open_app on local in '+args.packageName,argumentsPreview:JSON.stringify(args)}}];
+      }
+      if(method==='approvals'||method==='approvals.list')return fastRun?.status==='waiting_approval'?
+        [{runId:fastRun.id,request:{id:'approval-one',toolName:'computer_use',reason:'Review one click',argumentsPreview:'Fixture'}}]:[];
+      if(method==='approve'||method==='approvals.respond'){actions.push({method,input});if(fastRun)fastRun.status='running';return {};}
+    }
     switch (method) {
       case 'connections.list': return [account];
       case 'chat.list': return {items:[chat],nextCursor:null};
@@ -69,9 +118,32 @@ export async function renderMobileDuplex() {
       default: return [];
     }
   }
-  const localMethods:Record<string,string> = { connections:'connections.list',list:'chat.list',messages:'chat.read',events:'chat.resume',currentRun:'currentRun',start:'chat.start',retry:'chat.retry',stop:'chat.stop',
+  const localMethods:Record<string,string> = { connections:'connections.list',create:'chat.create',list:'chat.list',messages:'chat.read',events:'chat.resume',currentRun:'currentRun',start:'chat.start',retry:'chat.retry',stop:'chat.stop',
     interactions:'interactions.list',respondInteraction:'interactions.respond' };
   mockIPC(async (command, raw) => {
+    if(command==='mobile_permission' && (raw as any).permission==='microphone'){
+      if(location.search.includes('permission-sheet')){
+        return new Promise<{granted:boolean}>(resolve=>{resolveAccess=resolve;});
+      }
+      return {granted:true};
+    }
+    if(command==='mobile_control_listen'){
+      const {updates}=raw as any;
+      pushControl=updates.onmessage;
+      return {id:'control-mic',sampleRate:24000};
+    }
+    if(command==='mobile_live' && (raw as any).action==='exactControlAnswer'){
+      const question=(raw as any).input.text;
+      actions.push({method:'exactControlAnswer',input:{question}});
+      if(question==='七乘十二')return new Promise<string>(done=>{lateLocal=done;});
+      return question==='六乘七'?'42':null;
+    }
+    if(command==='mobile_live' && (raw as any).action==='previewControl'){
+      return (raw as any).input.text==='七加五' ? {type:'calculation',value:'12'} : {type:'cleared'};
+    }
+    if(command==='mobile_live' && (raw as any).action==='stopControl'){
+      closedControl++;return null;
+    }
     if (command === 'mobile_live_audio') {
       const packet = JSON.parse(JSON.stringify(raw)) as {sessionId?:string;pcm?:string};
       if (!packet.sessionId || typeof packet.pcm !== 'string' || !atob(packet.pcm).length) {
@@ -80,6 +152,17 @@ export async function renderMobileDuplex() {
       audio++;return null;
     }
     const {action,input,method,params} = raw as {action:string;input:Record<string,unknown>;method:string;params:Record<string,unknown>};
+    if (command==='mobile_speech' && fast){
+      const arg=raw as {text:string;requestId:string};
+      if(action==='listen')return await new Promise<{text:string}>(resolve=>{recognition=resolve;});
+      if(action==='cancel'){recognition?.({text:''});recognition=undefined;}
+      if(action==='speak'){
+        spoken.push(arg.text);
+        if(blockPlayback)await new Promise<void>(resolve=>{releasePlayback=resolve;});
+      }
+      if(action==='stop'){releasePlayback?.();releasePlayback=undefined;}
+      return null;
+    }
     if (command === 'mobile_remote') {
       if (action === 'audio') {audio++;return null;}
       if (action === 'rpc') return rpc(method, (method === 'live.start' ? params.request : params) as Record<string,unknown>);
@@ -92,13 +175,20 @@ export async function renderMobileDuplex() {
   host.className = 'mobile-app';
   const presentation = {heading:'Nexa',caption:'',drawerFooter:null,onConfigure:()=>{},onFiles:()=>{},
     onComputerUse:()=>actions.push({method:'settings.computerUse',input:{}})};
+  function Chat({client}:{client?:NativeClient}){
+    const [open,setOpen]=useState(false);
+    const details={...presentation,...(fast?{fastControl:{enabled:true,open,local:!paired,accessible:true,
+      label:paired?'Office PC':'This phone',launch:()=>setOpen(true),close:()=>setOpen(false)}}:{})};
+    return client ? <ComputerChat client={client} presentation={details}/> :
+      <LocalChat settings={{providerType:'open_ai',baseUrl:null,model:'text'}} presentation={details}/>;
+  }
   if (paired) {
     const client = new NativeClient({id:'fixture',endpoint:'https://fixture.test',token:'fixture',device:{id:'phone',name:'Phone'},
-      manifest:{serverId,endpoints:[],reconnectGraceSeconds:0,capabilities:['chat-duplex-v1','chat-duplex-default-v1','chat-steering-v1','chat-stop-run-v1','chat-continue-v1','interaction-retry-v1']}});
+      manifest:{serverId,endpoints:[],reconnectGraceSeconds:0,capabilities:[...(fast&&!location.search.includes('legacy')?['chat-fast-v1']:[]),'chat-duplex-v1','chat-duplex-default-v1','chat-steering-v1','chat-stop-run-v1','chat-continue-v1','interaction-retry-v1']}});
     await client.start();
     await emit('mobile:remote',{hostId:'fixture',event:'connection:state',payload:{phase:'connected',endpoint:'https://fixture.test'}});
-    createRoot(host).render(<I18nProvider><ComputerChat client={client} presentation={presentation}/></I18nProvider>);
+    createRoot(host).render(<I18nProvider><Chat client={client}/></I18nProvider>);
   } else {
-    createRoot(host).render(<I18nProvider><LocalChat settings={{providerType:'open_ai',baseUrl:null,model:'text'}} presentation={presentation}/></I18nProvider>);
+    createRoot(host).render(<I18nProvider><Chat/></I18nProvider>);
   }
 }

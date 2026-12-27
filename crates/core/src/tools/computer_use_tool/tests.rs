@@ -777,30 +777,13 @@ fn fast_computer_use_inventory_is_title_free_and_cannot_authorize_clicks() {
     };
     let mut excluded = target.clone();
     excluded.observation_only = true;
-    assert!(compact_inventory("fast-empty", vec![excluded.clone()], Some(42)).is_none());
-    assert!(
-        compact_inventory("fast-inactive", vec![target.clone()], None)
-            .unwrap()
-            .first_read
-            .is_none()
-    );
-    assert!(
-        compact_inventory("fast-other", vec![target.clone()], Some(43))
-            .unwrap()
-            .first_read
-            .is_none()
-    );
-    let initial = compact_inventory("fast-test", vec![excluded, target], Some(42)).unwrap();
-    let call = initial.first_read.unwrap();
-    let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap();
-    assert_eq!(args["action"], "observe");
-    assert_eq!(args["target"]["window_id"], 42);
-    let inventory = initial.context;
+    assert!(compact_inventory("fast-empty", vec![excluded.clone()]).is_none());
+    let inventory = compact_inventory("fast-test", vec![excluded, target]).unwrap();
     assert!(!inventory.contains("RÉSUMÉ"));
     let view: serde_json::Value = serde_json::from_str(&inventory).unwrap();
     assert_eq!(view["visibleWindows"].as_array().unwrap().len(), 1);
     let id = view["observation_id"].as_str().unwrap();
-    assert_eq!(args["observation_id"], id);
+    assert_eq!(view["visibleWindows"][0]["window_id"], 42);
     assert!(observed_window(Some("fast-elsewhere"), id, 42).is_err());
     let window = observed_window(Some("fast-test"), id, 42).unwrap();
     assert!(window.screenshot_signature.is_none() && window.screenshot_guard.is_none());
@@ -2257,6 +2240,14 @@ fn target_patch_guard_detects_local_changes_without_rejecting_distant_changes() 
         frame_hashes: None,
         #[cfg(all(windows, feature = "desktop-control"))]
         desktop: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        route: Vec::new(),
+        #[cfg(all(windows, feature = "desktop-control"))]
+        guide_points: Vec::new(),
+        #[cfg(all(windows, feature = "desktop-control"))]
+        guide_ink: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        hold_ms: 0,
     };
     let mut target_changed = expected.clone();
     for y in 12..20 {

@@ -87,6 +87,8 @@ pub trait LiveToolBridge: Send + Sync {
     fn fast_answer(&self, _text: &str) {}
     /// Synchronous input edge. Do not block or re-enter the capture manager.
     fn voice_input(&self, _event: super::voice_input::Event) {}
+    /// Local, uncommitted preview only. This is never an action or a ticket.
+    fn voice_preview(&self, _turn: u64, _preview: &super::voice_input::Preview) {}
     /// Optional transcription model for this very same realtime account.
     /// It never changes the connection or the configured visual executor.
     fn input_recognizer(&self) -> Option<&str> {
@@ -115,6 +117,11 @@ pub trait LiveToolBridge: Send + Sync {
         None
     }
     /// Ephemeral host geometry/timing for an already published frame only.
+    /// Local duplicate prevention only. Never sent to a provider.
+    fn voice_committed(&self, _turn: u64) {}
+    fn control_field_key(&self, _args: &Value) -> Option<blake3::Hash> {
+        None
+    }
     fn control_view_metadata(&self, _frame: u64) -> Option<Value> {
         None
     }

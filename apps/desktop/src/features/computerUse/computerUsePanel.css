@@ -1,6 +1,11 @@
 /* Native and inline surfaces share Nexa's semantic colors. Overlay surfaces
  * stay opaque so a transparent custom theme cannot expose text underneath. */
 .cu-launcher { color: var(--color-text-secondary); }
+.cu-launcher-pet {
+  width: min(38px, calc(38px * var(--cu-ratio, 1)));
+  pointer-events:none;
+  image-rendering:pixelated;
+}
 .cu-launcher:is(:hover, :focus-visible, [aria-expanded=true]) {
   color: color-mix(in srgb, var(--color-accent) 78%, var(--color-text-primary));
   background: var(--overlay-item-hover);
@@ -10,13 +15,12 @@
 }
 
 .cu-panel {
-  --cu-width: 334px;
   --cu-surface: var(--theme-opaque-surface-1, var(--color-surface-1));
   --cu-accent: color-mix(in srgb, var(--color-accent) 74%, var(--color-text-primary));
   --cu-line: color-mix(in srgb, var(--color-text-secondary) 22%, var(--color-border));
   --cu-edge: var(--cu-line);
-  --cu-radius: clamp(9px, var(--radius-lg), 18px);
-  --cu-key-radius: clamp(5px, var(--radius-md), 10px);
+  --cu-radius: 23px;
+  --cu-key-radius: 50%;
   font: inherit;
   font-size: 14px;
   line-height: 1.45;
@@ -26,41 +30,65 @@
   isolation: isolate;
   overflow-wrap: anywhere;
 }
-.cu-panel[data-layout=expanded] { --cu-width: 412px; }
-.cu-panel[data-layout=review] { --cu-width: 496px; }
-.cu-panel[data-layout=listening] { --cu-width: 260px; }
-.cu-panel[data-collapsed=true] { --cu-width: 284px; }
 .cu-panel[data-inline] {
   position: fixed;
   z-index: 48;
+  pointer-events: none;
   width: min(var(--cu-width), 100vw);
-  max-height: calc(100dvh - 64px - env(safe-area-inset-top));
+  max-height: calc(100dvh - 78px - env(safe-area-inset-top));
   overflow: auto;
   scrollbar-width: none;
-  top: max(38px, env(safe-area-inset-top));
+  top: max(min(62px, 12dvh), env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
 }
 .cu-panel:not([data-inline]) { max-height: 430px; overflow-y: auto; scrollbar-width: thin; }
 .cu-shell {
-  container-type: inline-size;
   position: relative;
+  isolation: isolate;
+  pointer-events: auto;
+  container-type: inline-size;
   border-radius: var(--cu-radius);
-  background-color: var(--cu-surface);
-  background-image: radial-gradient(ellipse 92px 64px at 15px 50%, color-mix(in srgb, var(--color-accent) 8%, transparent), transparent);
-  box-shadow: var(--shadow-md), inset 0 0 0 1px var(--cu-edge);
+}
+.cu-panel[data-detail=true] .cu-shell { --cu-radius: 18px; }
+.cu-skin {
+  position: absolute;
+  pointer-events: none;
+  inset: -8px;
+  border-radius: inherit;
+  overflow: clip;
+  z-index: -1;
+}
+.cu-glass {
+  position: absolute;
+  inset: 8px;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--cu-accent) 6%, var(--cu-surface)), var(--cu-surface));
+  box-shadow: 0 2px 8px #0002, 0 1px 3px #0001, inset 0 0 0 1px var(--cu-edge),
+    inset 0 2px 1px color-mix(in srgb, white 18%, transparent);
+  border-radius: inherit;
 }
 .cu-panel[data-busy=true] .cu-shell,
-.cu-shell:hover { --cu-edge: color-mix(in srgb, var(--color-accent) 44%, var(--cu-line)); }
-.cu-shell:has(textarea:focus-visible) { --cu-edge: var(--color-accent); }
+.cu-shell:hover { --cu-edge: color-mix(in srgb, var(--color-accent) 36%, var(--cu-line)); }
+.cu-shell:has(textarea:focus-visible) { --cu-edge: color-mix(in srgb, var(--color-accent) 84%, var(--cu-line)); }
+.cu-shell:has(textarea:focus-visible) .cu-glass {
+  background: linear-gradient(115deg, color-mix(in srgb, var(--color-accent) 14%, var(--cu-surface)),
+    color-mix(in srgb, var(--color-accent) 6%, var(--cu-surface)));
+  box-shadow: 0 2px 8px #0002, inset 0 0 0 1.5px var(--cu-edge), inset 0 2px 1px #fff4;
+}
 .cu-bar {
   display: flex;
   align-items: center;
-  gap: 4px;
-  min-height: 46px;
-  padding: 7px;
+  gap: 3px;
+  min-height: 44px;
+  padding: 6px 7px 6px 17px;
 }
-.cu-panel[data-collapsed=true] .cu-bar { min-height: 50px; }
+.cu-panel[data-pet=false] .cu-bar { padding-inline-start: 6px; }
+.cu-panel[data-compact=true] .cu-bar, .cu-panel[data-collapsed=true] .cu-bar {
+  min-height: 32px;
+  padding-block: 4px;
+  padding-inline-end: 5px;
+  padding-inline-start: 13px;
+}
 .cu-panel :is(.cu-button, .cu-summary) {
   color: var(--color-text-secondary);
   display: inline-flex;
@@ -88,29 +116,141 @@
 .cu-panel .cu-record:is(:hover, :focus-visible) > svg:first-child { display: none; }
 .cu-panel .cu-record:is(:hover, :focus-visible) .cu-mic-off { display: block; }
 .cu-panel .cu-stop {
-  color: color-mix(in srgb, var(--color-danger) 80%, var(--color-text-primary));
-  background-color: color-mix(in srgb, var(--color-danger) 10%, var(--cu-surface));
+  color: var(--cu-surface);
+  background: var(--color-text-primary);
+  box-shadow: 0 1px 2px #0002;
 }
-.cu-panel .cu-button.cu-stop:is(:hover, :focus-visible):not(:disabled) {
-  background-color: color-mix(in srgb, var(--color-danger) 24%, var(--cu-surface));
-  color: color-mix(in srgb, var(--color-danger) 65%, var(--color-text-primary));
+.cu-panel:is([data-compact=true],[data-collapsed=true]) .cu-bar .cu-button { width: 24px; height: 24px; }
+.cu-panel:is([data-compact=true],[data-collapsed=true]) .cu-stop svg { width: 10px; height: 10px; }
+.cu-panel .cu-button.cu-stop:is(:hover,:focus-visible):not(:disabled) {
+  background-color: var(--color-danger);
+  color: white;
+}
+.cu-perch {
+  display: flex;
+  position: relative;
+  z-index: 1;
+  align-items: center;
+  justify-content: center;
+  height: 54px;
+  width: min(126px, 100%);
+  margin-inline: auto;
+  pointer-events: auto;
+}
+.cu-perch .cu-avatar {
+  pointer-events: auto;
+  height: 54px;
+  flex-basis: 64px;
+  margin: 0;
+  isolation: isolate;
+  background: none;
+}
+.cu-perch .cu-character { inset: 1px 0 -1px; }
+.cu-perch .cu-avatar::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 5px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--cu-accent) 42%, transparent), transparent 70%);
+  opacity: .32;
+  pointer-events: none;
+}
+.cu-panel[data-voice=true] .cu-perch .cu-character { inset: 1px 0 -1px; }
+.cu-perch .cu-avatar::before {
+  opacity: calc(.5 + var(--cu-voice) * .5);
+  transform: scale(calc(1.2 + var(--cu-voice) * .58));
+}
+.cu-perch .cu-button {
+  width: 24px;
+  height: 24px;
+  position: absolute;
+  bottom: 7px;
+  inset-inline-start: calc(50% - 58px);
+  color: var(--color-text-primary);
+  opacity: 0;
+  pointer-events: none;
+  background: var(--cu-surface);
+  box-shadow: 0 1px 4px #0002, inset 0 0 0 1px var(--cu-line);
+}
+.cu-perch .cu-minimize { inset-inline-start: calc(50% + 34px); }
+.cu-perch .cu-button svg { height: 14px; width: 14px; }
+.cu-panel:is(:hover, :has(.cu-avatar:focus-visible), :has(.cu-perch .cu-button:focus-visible))
+  .cu-perch .cu-button, .cu-perch .cu-button:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.cu-panel .cu-perch .cu-button:is(:hover, :focus-visible):not(:disabled) { background: var(--cu-surface); }
+@media (hover: none) {
+  .cu-perch .cu-button { opacity: 1; pointer-events: auto; }
 }
 .cu-avatar {
   display: grid;
   place-items: center;
   position: relative;
-  flex: 0 0 32px;
-  height: 32px;
+  flex: 0 0 54px;
+  height: 44px;
+  color: inherit;
+  border: 0;
+  padding: 0;
+  background: none;
   margin-right: 4px;
   touch-action: none;
   user-select: none;
   cursor: grab;
   border-radius: var(--cu-key-radius);
 }
-.cu-avatar:hover { background-color: var(--overlay-item-hover); }
+.cu-bar .cu-avatar:hover { background-color: var(--overlay-item-hover); }
 .cu-avatar:active { cursor: grabbing; }
-.cu-avatar:has(.cu-pet) { flex-basis: 36px; }
-.cu-pet { width: 38px; max-height: 38px; image-rendering: pixelated; position: absolute; }
+/* Both bundled sprite sheets have a native 64-pixel cell. Keep the
+   drawing independent of the grip so loading a pack cannot move Send. */
+.cu-avatar:focus-visible { outline: 2px solid var(--cu-accent); outline-offset: 1px; }
+.cu-avatar:has(.cu-orbit) { flex-basis: 36px; }
+.cu-panel[data-pet=false][data-compact=true] .cu-bar .cu-avatar { height: 36px; }
+.cu-character { display:grid; place-items:center; position:absolute; inset:-2px 0 2px; pointer-events:none; }
+.cu-pet { width: min(64px, calc(64px * var(--cu-ratio, 1))); max-height: 64px; position: absolute;
+  pointer-events: none; image-rendering: pixelated; }
+.cu-pet-actions {
+  display:flex;
+  position: relative;
+  pointer-events:auto;
+  flex-wrap:wrap;
+  align-items:center;
+  gap: 4px;
+  margin: 5px auto 0;
+  padding: 5px;
+  width: fit-content;
+  max-width: 100%;
+  background: var(--cu-surface);
+  box-shadow: 0 2px 8px #0002, inset 0 0 0 1px var(--cu-line);
+  border-radius: 14px;
+}
+.cu-pet-actions button { display:flex; align-items:center; gap:4px; padding:6px; min-height:30px;
+  font-size:12px; color:var(--color-text-primary); border-radius:9px; cursor:pointer; }
+.cu-pet-actions button:is(:focus-visible,:hover) { background:var(--overlay-item-hover);color:var(--cu-accent); }
+.cu-pet-actions button:last-of-type { margin-inline-start:auto; }
+.cu-pet-actions .cu-share-action { color: var(--cu-accent); }
+.cu-pet-actions button:disabled { opacity:.6; cursor:default; }
+.cu-sharing {
+  display: inline-flex;
+  flex: 0 0 auto;
+  max-width: 96px;
+  gap: 4px;
+  align-items:center;
+  padding:3px 6px;
+  margin-inline-end: 3px;
+  border-radius: 13px;
+  font-size: 11px;
+  font-weight: 650;
+  background-color: var(--color-text-primary);
+  color:var(--cu-surface);
+}
+.cu-sharing svg { flex-shrink:0; }
+.cu-sharing span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+@container (max-width: 158px) {
+  .cu-sharing span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+}
+.cu-pet-actions [role=alert] { color:var(--color-danger);font-size:12px; }
 .cu-orbit { pointer-events: none; }
 .cu-avatar .nexa-logo-mark {
   --nexa-logo-cutout: var(--cu-surface);
@@ -129,6 +269,7 @@
   outline: none;
   border: 0;
   min-width: 0;
+  width: 100%;
   min-height: 22px;
   max-height: 96px;
   flex: 1;
@@ -161,21 +302,40 @@
   border-radius: var(--radius-full);
 }
 /* Keep the central, most recent PCM history visible. A flat mic stays flat. */
-.cu-meter[data-compact=true] { inset: 0 2px 0 auto; width: 32px; gap: 1px; }
+.cu-meter[data-compact=true] { inset: 0 2px 0 auto; width: 22px; gap: 1px; opacity:clamp(0,calc(var(--cu-voice) * 6),1); }
 .cu-meter[data-compact=true] i:nth-child(-n+12),
 .cu-meter[data-compact=true] i:nth-child(n+24) { display: none; }
-.cu-meter[data-compact=true] + textarea { padding-right: 40px; }
-.cu-panel[data-layout=listening] .cu-bar { gap: 3px; }
-.cu-panel[data-layout=listening] .cu-avatar { margin-right: 2px; }
-.cu-panel[data-layout=listening] textarea {
+.cu-meter[data-compact=true] + textarea { padding-right: 26px; }
+/* A quiet input has no fake waveform. Two bands beside the Pet use
+   actual samples on either side of the analyser's center peak. */
+.cu-perch .cu-meter[data-compact=true] {
+  direction: ltr;
+  inset: 17px auto auto 50%;
+  width: 108px;
+  height: 26px;
+  transform: translateX(-50%);
+  justify-content: center;
+  gap: 2px;
+  filter: drop-shadow(0 0 1px var(--cu-surface));
+}
+.cu-perch .cu-meter[data-compact=true] i {
+  flex: 0 0 2px;
+  max-height: 24px;
+  display: block;
+}
+.cu-perch .cu-meter[data-compact=true] i:nth-child(18) { margin-right: 64px; }
+.cu-perch .cu-meter[data-compact=true] i:nth-child(-n+12),
+.cu-perch .cu-meter[data-compact=true] i:nth-child(n+24) { display: none; }
+.cu-panel:is(:hover, :has(.cu-perch :focus-visible)) .cu-perch .cu-meter { opacity: 0; }
+.cu-panel[data-compact=true] textarea {
   font-size: 13px;
   font-weight: 550;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.cu-panel[data-layout=listening] textarea::placeholder { color: var(--color-text-primary); }
-.cu-panel[data-layout=listening] textarea:hover::placeholder { color: var(--cu-accent); }
+.cu-panel[data-compact=true] textarea::placeholder { color: var(--color-text-primary); }
+.cu-panel[data-compact=true] textarea:hover::placeholder { color: var(--cu-accent); }
 .cu-panel .cu-summary {
   flex: 1;
   min-width: 0;
@@ -218,7 +378,36 @@
   .cu-panel :is(.cu-button, .cu-avatar, .cu-summary) {
     transition: color var(--motion-duration-fast), background-color var(--motion-duration-fast), transform var(--motion-duration-instant);
   }
-  .cu-shell { transition: box-shadow var(--motion-duration-fast); }
+  .cu-panel[data-reduced=false] .cu-perch .cu-button {
+    transition: opacity 140ms ease-out, transform 180ms ease-out;
+  }
+  .cu-panel[data-reduced=false] .cu-perch .cu-character { inset: 1px 0 -1px; }
+.cu-perch .cu-avatar::before {
+    transition: transform 95ms ease-out, opacity 95ms ease-out;
+  }
+  .cu-panel[data-reduced=false] .cu-perch .cu-character {
+    transform-origin: 50% 87%;
+    transition: transform 110ms ease-out;
+    animation: cu-arrive 290ms cubic-bezier(.2,.8,.26,1.3);
+  }
+  .cu-panel[data-reduced=false][data-voice=true] .cu-character {
+    transform: translateY(calc(-3px * var(--cu-voice)));
+  }
+  .cu-panel[data-reduced=false] .cu-perch .cu-avatar:active .cu-character { transform: translateY(1px) scale(.96); }
+  .cu-panel[data-reduced=false] .cu-pet-actions, .cu-panel[data-reduced=false] .cu-stop svg {
+    animation: cu-pop 160ms ease-out;
+  }
+  .cu-panel[data-reduced=false][data-busy=true]:not([data-voice=true]) .cu-avatar::before {
+    animation: cu-pulse 1350ms ease-in-out infinite alternate;
+  }
+  @keyframes cu-arrive {
+    from { transform: translateY(5px); opacity: .55; }
+    65% { transform: translateY(-3px); }
+    to { transform: translateY(0); opacity: 1; }
+  }
+  @keyframes cu-pop { from { transform: translateY(-2px) scale(.87); opacity: .5; } }
+  @keyframes cu-pulse { to { opacity: .86; transform: scale(1.4); } }
+
   .cu-panel[data-busy=true] .nexa-logo-orbit {
     stroke-dasharray: 14 8;
     animation: cu-orbit-flow calc(5s * var(--theme-duration-scale)) linear infinite;
@@ -226,18 +415,15 @@
   .cu-meter i { transition: height var(--motion-duration-instant) ease-out; }
   @keyframes cu-orbit-flow { to { stroke-dashoffset: -88; } }
 }
-@container (max-width: 229px) {
-  .cu-bar { padding-inline: 4px; gap: 1px; }
-  .cu-panel[data-layout=listening] .cu-minimize { display: none; }
-  .cu-meter[data-compact=true] { width: 26px; }
-  .cu-meter[data-compact=true] + textarea { padding-right: 32px; }
+@container (max-width: 240px) {
+  .cu-bar { gap: 2px; }
+  .cu-panel[data-pet=false] .cu-bar .cu-avatar { flex-basis: 32px; }
 }
-@container (max-width: 183px) {
-  .cu-panel[data-layout=listening] .cu-record { display: none; }
-  .cu-meter[data-compact=true] { display: none; }
-  .cu-meter[data-compact=true] + textarea { padding-right: 0; }
+@container (max-width: 185px) {
+  .cu-bar .cu-recall { display: none; }
 }
 @media (forced-colors: active) {
   .cu-shell, .cu-button { border: 1px solid CanvasText; }
+  .cu-panel .cu-stop { color: HighlightText; background-color: Highlight; }
   .cu-meter i { background: CanvasText; }
 }

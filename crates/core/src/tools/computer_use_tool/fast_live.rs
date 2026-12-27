@@ -1,11 +1,14 @@
 //! A Fast session observes the composed Windows desktop. Only a single
 //! action binds a window, using the frame the caller actually saw.
 use super::fast_frame::{adapt, encode_marked};
+mod label;
+mod speech_view;
 use super::*;
 use crate::agent::fast_window_action::{bind, PointUnits};
 use crate::tools::computer_input::{physical_epoch, InputEpoch};
 use image::{buffer::ConvertBuffer, RgbaImage};
 use serde_json::{json, Value};
+pub use speech_view::SpeechView;
 
 const MAX_AGE: Duration = Duration::from_secs(6);
 const TEXT_MAX_AGE: Duration = Duration::from_secs(24);
@@ -22,13 +25,16 @@ struct Evidence {
     started: Instant,
     review_credit: Duration,
     capture_ms: u64,
+    reused_encoding: bool,
     epoch: InputEpoch,
     redacted: bool,
     displays: DisplayRects,
     topology: u64,
     comparison: Option<Comparison>,
+    foreground_verified: bool,
     fingerprint: blake3::Hash,
     marker: Option<(i32, i32)>,
+    guide_ink: Option<[u8; 3]>,
     layered: bool,
     // Actions retain a bounded sample after releasing the frame lock. Never
     // copy a whole desktop bitmap or its encoded image for a keyboard chord.
@@ -120,6 +126,7 @@ enum Framing {
     #[default]
     Active,
     Full,
+    App((u64, u32, u64)),
     Detail(i32, i32),
     Aim(i32, i32),
     Pointer(i32, i32),
@@ -191,7 +198,11 @@ impl WindowSwitch<'_> {
         self.commit(receiver, physical)
     }
 
-    fn commit(mut self, receiver: (u64, u32, u64), physical: InputEpoch) -> bool {
+    pub(in crate::tools) fn commit(
+        mut self,
+        receiver: (u64, u32, u64),
+        physical: InputEpoch,
+    ) -> bool {
         if physical_epoch() != physical {
             return false;
         }
@@ -266,6 +277,7 @@ pub struct Desktop {
     sampled: tokio::sync::watch::Sender<()>,
     before_input: Mutex<Option<Baseline>>,
     sampling: Mutex<()>,
+    speech_view: speech_view::Pending,
     layout: Mutex<Option<(u64, DisplayRects)>>,
 }
 
@@ -348,16 +360,19 @@ impl Evidence {
         let comparison = self.comparison;
         json!({
             "backend":"desktop_gdi", "frame":self.number, "captureMs":self.capture_ms,
+            "reusedEncoding": self.reused_encoding,
             "ageMs":self.started.elapsed().as_millis() as u64,
             "image":{"width":v.image_width,"height":v.image_height+band,"band":band},
             "view":{"x":v.x,"y":v.y,"width":v.width,"height":v.height},
             "desktop":{"x":d.x,"y":d.y,"width":d.width,"height":d.height},
             "displays":self.displays.iter().enumerate().map(|(i,r)|json!({"index":i,
                 "x":r[0],"y":r[1],"width":r[2],"height":r[3]})).collect::<Vec<_>>(),
-            "redacted":self.redacted, "baselineFrame":comparison.map(|c|c.baseline),
+            "redacted":self.redacted,"foregroundVerified":self.foreground_verified, "baselineFrame":comparison.map(|c|c.baseline),
             "sameView":comparison.map(|c|c.same_view),
             "sameReceiver":comparison.and_then(|c|c.same_receiver),
-            "inputEpochMatched":comparison.and_then(|c|c.input_epoch_matched)
+            // A verified switch already compared the exact receiver and
+            // physical input epoch even if the old view was never captured.
+            "inputEpochMatched":if self.foreground_verified {Some(true)} else {comparison.and_then(|c|c.input_epoch_matched)}
         })
     }
     fn browser_receiver(&self, class: &str, path_hash: &str) -> Option<&WindowSnapshot> {
@@ -540,6 +555,7 @@ impl Default for Desktop {
             frames: Mutex::default(),
             before_input: Mutex::default(),
             sampling: Mutex::default(),
+            speech_view: Mutex::default(),
             layout: Mutex::default(),
             next: AtomicU64::new(100 + (uuid::Uuid::new_v4().as_u128() % 800) as u64),
             invalid_through: AtomicU64::new(0),
@@ -660,7 +676,7 @@ impl Desktop {
     pub fn review(self: &Arc<Self>, args: &Value) -> Result<Option<FrameReview>, String> {
         if matches!(
             args["action"].as_str(),
-            Some("open_app" | "open_url" | "observe")
+            Some("open_app" | "open_url" | "observe" | "list_windows")
         ) || crate::live_analysis::fast_control::absolute_look(args)
         {
             return Ok(None);
@@ -696,19 +712,20 @@ impl Desktop {
             .sampling
             .try_lock()
             .map_err(|_| "Desktop sampler is busy")?;
-        self.sample_locked()
+        self.sample_locked(None)
     }
 
     /// Text requests own the sampler through publication. A later request
     /// cannot pair its number with JPEG bytes from an earlier capture.
     pub(in crate::tools) fn sample_text_view(
         &self,
+        turn: Option<&str>,
     ) -> Result<crate::live_analysis::control_session::View, String> {
         let _single = self
             .sampling
             .try_lock()
             .map_err(|_| "Desktop sampler is busy")?;
-        let (jpeg, _) = self.sample_locked()?;
+        let (jpeg, _) = self.sample_locked(turn)?;
         let (number, changed) = self.publish_text_view().ok_or(STALE)?;
         Ok(crate::live_analysis::control_session::View {
             number,
@@ -765,7 +782,7 @@ impl Desktop {
         layouts
     }
 
-    fn sample_locked(&self) -> Result<(String, bool), String> {
+    fn sample_locked(&self, turn: Option<&str>) -> Result<(String, bool), String> {
         // Reserve before reading any window state. A transition can invalidate
         // this frame while the compositor or encoder is still working.
         let number = self.next.fetch_add(1, AtomicOrdering::Relaxed);
@@ -779,6 +796,13 @@ impl Desktop {
         };
         let center = match mode {
             Framing::Full => None,
+            Framing::App(owner) => {
+                let w = windows
+                    .iter()
+                    .find(|w| identity(w) == owner && !w.minimized && !w.observation_only)
+                    .ok_or(STALE)?;
+                Some((w.x + w.width as i32 / 2, w.y + w.height as i32 / 2))
+            }
             Framing::Detail(x, y) | Framing::Aim(x, y) | Framing::Pointer(x, y) => Some((x, y)),
             Framing::Active => cross
                 .or_else(|| {
@@ -802,6 +826,14 @@ impl Desktop {
             &mut pixels,
             platform::fast_private_window,
         );
+        if let Framing::App(owner) = mode {
+            if !windows
+                .iter()
+                .any(|w| identity(w) == owner && !w.observation_only && !w.minimized)
+            {
+                return Err("The selected app is no longer available for observation.".into());
+            }
+        }
         if !platform::foreground_matches(&windows) {
             // Never pair a newly focused application's pixels with the
             // previous owner's privacy masks or published input grants.
@@ -846,8 +878,43 @@ impl Desktop {
             _ if view == mapping => "FULL",
             _ => "ACTIVE",
         };
-        let (data, _) = encode_marked(&pixels.convert(), number, label, marker)?;
         let displays = self.displays(capture.topology);
+        let mut frame = Evidence {
+            published: false,
+            reviewing: false,
+            number,
+            started,
+            review_credit: Duration::ZERO,
+            capture_ms: 0,
+            reused_encoding: false,
+            redacted,
+            displays,
+            topology: capture.topology,
+            epoch,
+            comparison: None,
+            foreground_verified: false,
+            fingerprint,
+            marker,
+            guide_ink: None,
+            layered,
+            mapping,
+            pixels: Arc::new(pixels),
+            windows,
+            jpeg: Arc::default(),
+            view,
+        };
+        let warmed = turn.filter(|_| mode == Framing::Active).and_then(|turn| {
+            let stage = self.speech_view.lock().ok()?.upgrade()?;
+            stage.take(turn, &frame)
+        });
+        frame.reused_encoding = warmed.is_some();
+        frame.jpeg = if let Some(data) = warmed {
+            data
+        } else {
+            Arc::new(encode_marked(&frame.pixels.as_ref().convert(), number, label, marker)?.0)
+        };
+        frame.capture_ms = started.elapsed().as_millis() as u64;
+        let data = frame.jpeg.as_ref().clone();
         let mut frames = self.frames.lock().unwrap();
         // Intermediate local samples must not evict frames the model is
         // still using. Retain the latest plus bounded published history.
@@ -857,27 +924,7 @@ impl Desktop {
         if let Some(last) = frames.back_mut() {
             last.jpeg = Arc::default();
         }
-        frames.push_back(Evidence {
-            published: false,
-            reviewing: false,
-            number,
-            started,
-            review_credit: Duration::ZERO,
-            capture_ms: started.elapsed().as_millis() as u64,
-            redacted,
-            displays,
-            topology: capture.topology,
-            epoch,
-            comparison: None,
-            fingerprint,
-            marker,
-            layered,
-            mapping,
-            pixels: Arc::new(pixels),
-            windows,
-            jpeg: Arc::new(data.clone()),
-            view,
-        });
+        frames.push_back(frame);
         while frames.len() > 4 {
             let i = usize::from(frames[0].reviewing);
             frames.remove(i);
@@ -953,14 +1000,14 @@ impl Desktop {
             self.discard_previous();
             return None;
         }
-        if text
-            && camera
-                .switched_to
-                .take()
-                .is_some_and(|to| !to.verified(last))
-        {
-            self.discard_previous();
-            return None;
+        if text {
+            if let Some(to) = camera.switched_to.take() {
+                if !to.verified(last) {
+                    self.discard_previous();
+                    return None;
+                }
+                last.foreground_verified = true;
+            }
         }
         let mut pending = self.before_input.lock().ok()?;
         if text || pending.is_none() {
@@ -990,6 +1037,27 @@ impl Desktop {
     }
 
     /// A look changes only the camera. Its next frame has its own mapping.
+    pub(in crate::tools) fn select_app(
+        &self,
+        scope: &str,
+        token: &str,
+        id: u64,
+    ) -> Result<(), CoreError> {
+        let window = observed_window(Some(scope), token, id)?;
+        if window.screenshot_guard.is_some()
+            || window.snapshot.observation_only
+            || window.snapshot.minimized
+        {
+            return Err(CoreError::InvalidInput(STALE.into()));
+        }
+        let frames = self.frames.lock().unwrap();
+        let mut camera = self.camera.lock().unwrap();
+        camera.mode = Framing::App(identity(&window.snapshot));
+        camera.cross = None;
+        self.invalidate(&frames);
+        Ok(())
+    }
+
     pub fn look(&self, args: &Value) -> Result<(), String> {
         let frames = self.frames.lock().unwrap();
         let mode = match args["view"].as_str().unwrap_or("detail") {
@@ -1132,6 +1200,7 @@ impl Desktop {
             if switched_to.is_some_and(|to| !to.verified(frame)) {
                 return Err("Foreground changed during switch verification.".into());
             }
+            frame.foreground_verified = switched_to.is_some();
             read.accepted = true;
             frame.published = true;
             self.camera.lock().unwrap().cross = None;
@@ -1145,6 +1214,18 @@ impl Desktop {
 
     /// Resolve a proposal without consuming it. The same receiver must
     /// still own the foreground after a focus handoff or a compound input.
+    pub fn field_key(&self, args: &Value) -> Option<blake3::Hash> {
+        if !args["text"].is_string() {
+            return None;
+        }
+        let point = if args["action"] == "click" {
+            Some(self.desktop_point(args)?)
+        } else {
+            None
+        };
+        super::editor_identity(self.receiver(args)?, point)
+    }
+
     pub fn receiver(&self, args: &Value) -> Option<(u64, u32, u64)> {
         self.with_receiver(args, |w| (w.id, w.pid, w.process_started_at_100ns))
     }
@@ -1220,7 +1301,17 @@ impl Desktop {
         })?;
         let mut point = args.clone();
         for key in [
-            "intent", "submit", "more", "hover_ms", "wait_ms", "wait_for",
+            "intent",
+            "submit",
+            "more",
+            "hover_ms",
+            "wait_ms",
+            "wait_for",
+            "hold_ms",
+            "waypoints",
+            "points",
+            "guide_label",
+            "confirm_ms",
         ] {
             point.as_object_mut()?.remove(key);
         }
@@ -1289,6 +1380,45 @@ impl Desktop {
             .is_ok_and(|(x, y)| x.abs_diff(origin.0) <= 2 && y.abs_diff(origin.1) <= 2)
     }
 
+    /// Only a bounded patch around the last authorized wheel point.
+    /// Local hashes never grant input and never enter the conversation.
+    pub(in crate::tools) fn motion_probe(
+        &self,
+    ) -> Option<impl Fn() -> Option<blake3::Hash> + Send + 'static> {
+        let frames = self.frames.lock().ok()?;
+        let base = (*self.before_input.lock().ok()?)?;
+        let (x, y) = base.point?;
+        let frame = frames.iter().find(|f| f.number == base.number)?;
+        let w = frame.at((x, y))?;
+        let mut mapping = frame.capture_mapping();
+        let v = &mut mapping.view;
+        let left = (x.saturating_sub(88)).max(w.x).max(v.x);
+        let top = (y.saturating_sub(88)).max(w.y).max(v.y);
+        let right = (x.saturating_add(88))
+            .min(w.x.saturating_add(w.width as i32))
+            .min(v.x.saturating_add(v.width));
+        let bottom = (y.saturating_add(88))
+            .min(w.y.saturating_add(w.height as i32))
+            .min(v.y.saturating_add(v.height));
+        if right - left < 12 || bottom - top < 12 {
+            return None;
+        }
+        v.x = left;
+        v.y = top;
+        v.width = right - left;
+        v.height = bottom - top;
+        v.image_width = v.width.min(88);
+        v.image_height = v.height.min(88);
+        let input = base.dispatch_epoch?;
+        let foreground = platform::foreground_receiver()?;
+        Some(move || {
+            if input != physical_epoch() || platform::foreground_receiver() != Some(foreground) {
+                return None;
+            }
+            Some(blake3::hash(mapping.read().ok()?.as_raw()))
+        })
+    }
+
     pub(in crate::tools) fn pixels_changed_since_delivery(&self) -> bool {
         let frames = self.frames.lock().unwrap();
         let Some(frame) = frames
@@ -1331,12 +1461,64 @@ impl Desktop {
             }
             frame
         };
+        let mut guide_points = Vec::new();
+        let mut guide_label = None;
+        if args["action"] == "highlight" {
+            if !crate::live_analysis::fast_control::valid_proposal(&args) {
+                return Err("Invalid visual guide".into());
+            }
+            if let Some(extra) = args["points"].as_array() {
+                for pt in extra {
+                    let mut marker =
+                        json!({"action":"highlight","frame":number,"x":pt[0],"y":pt[1]});
+                    adapt(&mut marker, frame.view.image_height as u32)?;
+                    guide_points.push(frame.point(&marker, "x", "y")?);
+                }
+            }
+            let o = args.as_object_mut().ok_or(STALE)?;
+            o.remove("points");
+            guide_label = o.remove("guide_label");
+            o.entry("highlight_style").or_insert_with(|| json!("arrow"));
+        }
+        let mut route = Vec::new();
+        let hold = args["hold_ms"].as_u64().unwrap_or(0);
+        if args.get("waypoints").is_some() || args.get("hold_ms").is_some() {
+            if args["action"] != "drag"
+                || !crate::live_analysis::fast_control::valid_proposal(&args)
+            {
+                return Err("Invalid drag path".into());
+            }
+            if let Some(points) = args["waypoints"].as_array() {
+                for p in points {
+                    let mut step = json!({"action":"move","frame":number,"x":p[0],"y":p[1]});
+                    adapt(&mut step, frame.view.image_height as u32)?;
+                    route.push(frame.point(&step, "x", "y")?);
+                }
+            }
+            let o = args.as_object_mut().ok_or(STALE)?;
+            o.remove("waypoints");
+            o.remove("hold_ms");
+        }
+        adapt(&mut args, frame.view.image_height as u32)?;
+        let (window, mut points) = frame.resolve(&mut args)?;
+        if let Some(label) = guide_label {
+            args["guide_label"] = label;
+        }
+        for &point in &guide_points {
+            if frame.at(point) != Some(window) || points.contains(&point) {
+                return Err("Guide points must be distinct and in one visible window.".into());
+            }
+            points.push(point);
+        }
+        if route.iter().any(|p| frame.at(*p) != Some(window)) {
+            return Err("Drag path left the approved receiver.".into());
+        }
+        // Resolve the single receiver entirely inside the published frame
+        // before touching native state. Recheck topology before sampling.
         let _physical = platform::PhysicalPixels::enter().map_err(|e| e.to_string())?;
         if !frame.capture_mapping().current() {
             return Err(STALE.into());
         }
-        adapt(&mut args, frame.view.image_height as u32)?;
-        let (window, points) = frame.resolve(&mut args)?;
         frame.verify_slow_sample(Some(window))?;
         let target = json!({"kind":"window","window_id":window.id});
         let mut action: Value = serde_json::from_str(
@@ -1355,7 +1537,13 @@ impl Desktop {
                 .as_str()
                 .is_some_and(|k| platform::navigation_chord(k) || k.eq_ignore_ascii_case("ctrl+v"));
         platform::check_fast_surface(window, &points, navigation).map_err(|e| e.to_string())?;
-        let observed = frame.observation(window)?;
+        let mut observed = frame.observation(window)?;
+        if let Some(guard) = observed.screenshot_guard.as_mut() {
+            guard.guide_points = guide_points;
+            guard.guide_ink = frame.guide_ink;
+            guard.route = route;
+            guard.hold_ms = hold;
+        }
         let token = store_observation(Some(scope), vec![observed], Some(frame.effective_start()))
             .map_err(|e| e.to_string())?;
         if action["action"] != "highlight" {
@@ -1426,7 +1614,18 @@ mod tests {
     use super::super::fast_frame::{browser_y, encode, BAND};
     use super::*;
 
-    fn desktop_frame() -> Evidence {
+    #[test]
+    fn fast_guide_points_reject_app_crossing_before_any_screen_read() {
+        let camera = Desktop::default();
+        camera.frames.lock().unwrap().push_back(desktop_frame());
+        let args = json!({"action":"highlight","x":95,"y":430,"frame":400,"points":[[710,600]]});
+        let error = camera.action("fixture", args).unwrap_err();
+        assert!(error.contains("one visible window"), "{error}");
+        assert!(camera.published_fingerprint(Some(400)).is_some());
+        assert!(camera.before_input.lock().unwrap().is_none());
+    }
+
+    pub(super) fn desktop_frame() -> Evidence {
         let window = |id: u64, x: i32| {
             serde_json::from_value(json!({
             "id":id,"pid":7,"processStartedAt100ns":123,"executablePathHash":"fixture",
@@ -1441,13 +1640,16 @@ mod tests {
             started: Instant::now(),
             review_credit: Duration::ZERO,
             capture_ms: 21,
+            reused_encoding: false,
             epoch: InputEpoch::default(),
             redacted: false,
             displays: Arc::new(vec![[-1000, -50, 1000, 500], [0, -50, 1000, 500]]),
             topology: 0,
             comparison: None,
+            foreground_verified: false,
             fingerprint: blake3::hash(&[]),
             marker: None,
+            guide_ink: None,
             layered: false,
             jpeg: Arc::default(),
             mapping: ScreenMapping {

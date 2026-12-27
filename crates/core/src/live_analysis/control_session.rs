@@ -27,6 +27,82 @@ pub const OPENED: &str = "launch_requested";
 pub const REUSED: &str = "window_activated";
 pub const INSPECTED: &str = "Inspection only. No input was sent.";
 pub const HIGHLIGHTED: &str = "Guide shown. No input was sent.";
+pub const BUTTON_SUBMITTED: &str =
+    "A submission button was activated. Verify its effect. Never press it again.";
+/// Untrusted UI labels can add a restriction but can never authorize input.
+pub fn submission_label(label: &str) -> bool {
+    let key: String = label
+        .chars()
+        .take(96)
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    matches!(
+        key.as_str(),
+        "send"
+            | "sendmessage"
+            | "submit"
+            | "post"
+            | "pay"
+            | "paynow"
+            | "purchase"
+            | "confirmpurchase"
+            | "placeorder"
+            | "buy"
+            | "publish"
+            | "sendnow"
+            | "发送"
+            | "发送消息"
+            | "發送"
+            | "送出"
+            | "提交"
+            | "支付"
+            | "付款"
+            | "确认付款"
+            | "发布"
+            | "下单"
+            | "立即付款"
+            | "立即支付"
+            | "確認付款"
+            | "送信"
+            | "支払う"
+            | "보내기"
+            | "senden"
+            | "pagar"
+            | "enviar"
+            | "envoyer"
+            | "отправить"
+    )
+}
+/// Recognized button names can only narrow a proposal. A bare plus or
+/// unrecognized icon is never interpreted as evidence of a close.
+pub fn close_label(label: &str) -> bool {
+    let key = label.trim().to_lowercase();
+    matches!(
+        key.as_str(),
+        "close"
+            | "close tab"
+            | "close window"
+            | "close this tab"
+            | "关闭"
+            | "关掉"
+            | "关闭标签页"
+            | "关闭窗口"
+            | "关闭此标签页"
+            | "關閉"
+            | "閉じる"
+            | "×"
+            | "✕"
+            | "✖"
+            | "❌"
+            | "schließen"
+            | "cerrar"
+            | "fermer"
+    ) || ["close tab ", "close window ", "关闭标签页 ", "关闭窗口 "]
+        .iter()
+        .any(|start| key.starts_with(start))
+}
+
 pub const SUBMITTED: &str =
     "Text verified and Enter delivered once. Inspect the resulting view. Do not submit again.";
 pub const NO_EDITOR: &str = "focus_not_confirmed";
@@ -35,6 +111,24 @@ pub const TAB_SENT: &str = "Tab shortcut delivered. Check the active tab and vis
 
 /// A host can attest to delivery and individual postconditions. A pixel
 /// difference never attests to the user's goal, or even to a tab change.
+/// Only a matched readback can attest to an effect. Browser adapters
+/// bind their readback to the tab, desktop input also needs receiver and
+/// input-generation evidence. Switching deliberately changes receivers.
+pub(crate) fn matched_view(status: &str, frame: u64, meta: &Value) -> bool {
+    if meta["frame"].as_u64() != Some(frame) {
+        return false;
+    }
+    if meta["backend"] == "browser" {
+        return meta["sameReceiver"] == true;
+    }
+    if status == REUSED || status == "window_switched" {
+        return meta["inputEpochMatched"] != false && meta["foregroundVerified"] == true;
+    }
+    meta["sameReceiver"] == true
+        && meta["inputEpochMatched"] == true
+        && meta["baselineFrame"].as_u64().is_some_and(|n| n < frame)
+}
+
 pub(crate) fn evidence(status: &str, fresh: bool, click: bool) -> Value {
     let delivery = match status {
         "inspection" | "guide_shown" | NOT_FOUND | "stale_no_input" | TAB_LOST => "not_sent",
@@ -74,13 +168,13 @@ pub(crate) fn receipt_status(
         Ok(INSPECTED) => "inspection",
         Ok(HOVER_WITHHELD) => "hover_withheld",
         Ok(HIGHLIGHTED) => "guide_shown",
-        Ok(SUBMITTED) => "submitted",
+        Ok(SUBMITTED | BUTTON_SUBMITTED) => "submitted",
         Ok(SWITCHED) => "window_switched",
         Ok(TAB_SENT) => "tab_shortcut_delivered",
         Ok(OPENED) => OPENED,
         Ok(REUSED) => REUSED,
         Ok(NOT_FOUND) | Err(NOT_FOUND) => NOT_FOUND,
-        Ok(_) if has_text && enter => "submitted",
+        Ok(_) if enter || intent == Some(EditIntent::Submit) => "submitted",
         Ok(_) if has_text && intent.is_none() => "field_filled",
         Ok(_) => "input_delivered",
         Err(NO_EDITOR) => NO_EDITOR,
@@ -122,6 +216,9 @@ pub fn sensitive_action(words: &str, args: &serde_json::Value) -> bool {
         .to_ascii_lowercase()
         .replace(' ', "");
     if args["intent"] == "submit"
+        || args["intent"] == "local_save"
+        || args["intent"] == "close"
+        || args["button"] == "middle"
         || matches!(
             key.as_str(),
             "shift+delete" | "shift+del" | "ctrl+enter" | "ctrl+shift+enter" | "alt+f4" | "alt+s"
@@ -152,7 +249,7 @@ pub fn sensitive_action(words: &str, args: &serde_json::Value) -> bool {
     {
         return false;
     }
-    sensitive_words(words)
+    sensitive_words(words) || (args["action"] == "click" && asks_for_new_tab_after_close(words))
 }
 
 pub(crate) fn sensitive_words(words: &str) -> bool {
@@ -236,12 +333,24 @@ pub(crate) struct Sequence {
     previous: Option<blake3::Hash>,
     withheld: Option<blake3::Hash>,
     submitted: bool,
-    filled: Option<blake3::Hash>,
+    local_writes: Vec<blake3::Hash>,
+    // Only host-confirmed focus changes open a new field. Never use a
+    // model-supplied ID or a change of coordinates as that proof.
+    filled: Vec<(blake3::Hash, Option<blake3::Hash>)>,
+    field: Option<blake3::Hash>,
+    closing: bool,
+    // A new tab in an explicit close-then-create task is a *different*
+    // operation. Allow at most one following navigation click, subject to
+    // independent button checks and approval, never another close.
+    create_requested: bool,
+    closed_at: Option<(u64, u64)>,
+    sending: bool,
+    pending: Option<u8>,
     pub request_response: bool,
     pub active: bool,
 }
 
-pub(super) struct Step {
+pub(crate) struct Step {
     pub epoch: u64,
     pub index: u8,
     pub gesture: String,
@@ -255,61 +364,113 @@ pub(super) struct Step {
     prior: Vec<&'static str>,
     text: Option<blake3::Hash>,
     enter: bool,
+    local_write: bool,
+    closing: bool,
+    clicked_at: Option<(u64, u64)>,
     pub started: Instant,
     pub execution_ms: Option<u64>,
 }
 
-pub(crate) fn closes_tab(args: &Value) -> bool {
-    args["action"] == "press"
-        && matches!(
-            args["key_sequence"]
-                .as_str()
-                .map(|s| s.to_ascii_lowercase().replace(' ', ""))
-                .as_deref(),
-            Some("ctrl+w" | "control+w" | "ctrl+f4" | "control+f4")
-        )
+fn chord(args: &Value) -> String {
+    args["key_sequence"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .split('+')
+        .map(|k| match k.trim() {
+            "control" => "ctrl",
+            "option" => "alt",
+            "return" => "enter",
+            k => k,
+        })
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
-// A page change after Ctrl+W is expected. It is never a reason to close
-// the newly exposed page as well. A new request resets this bound.
-pub(crate) fn close_limit(words: &str) -> u8 {
-    // Whole utterances only. Never take a count from a quotation, a
-    // negation, a range, a model proposal or the content of a page.
+pub(crate) fn closes_tab(args: &Value) -> bool {
+    (args["action"] == "press"
+        && matches!(
+            chord(args).as_str(),
+            "ctrl+w" | "ctrl+f4" | "alt+f4" | "ctrl+shift+w"
+        ))
+        || (args["action"] == "click" && (args["intent"] == "close" || args["button"] == "middle"))
+}
+
+pub(crate) fn submission(args: &Value) -> bool {
+    args["submit"] == true
+        || args["intent"] == "submit"
+        || (args["action"] == "press"
+            && (chord(args).split('+').any(|s| s == "enter") || chord(args) == "alt+s"))
+}
+
+// Counts may narrow a sequence, never grant permission to close anything.
+// Require a complete affirmative request. Quoted instructions, ranges,
+// background text and model arguments cannot increase the default.
+fn close_request(words: &str) -> Option<u8> {
     static COUNT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"(?ix)^(?:",
-            r"(?:please\s+)?close\s+(?:the\s+)?(?:(?:next|last)\s+)?([2-8]|two|three|four|five|six|seven|eight)\s+tabs",
-            r"|(?:请|麻烦)?(?:帮我)?(?:",
-            r"(?:关掉|关闭)\s*(?:后面|最后|前面)?(?:的)?(?:那|这)?\s*([2-8二两三四五六七八])\s*个(?:标签页|页签|标签)",
-            r"|把(?:后面|最后|前面)?(?:的)?(?:那|这)?\s*([2-8二两三四五六七八])\s*个(?:标签页|页签|标签)(?:全|都)?(?:关掉|关闭)",
-            r"))[。.!！]?$"
+            r"(?:please\s+)?close\s+(?:the\s+)?(?:(?:next|last|first)\s+)?([1-9]|1[0-9]|2[0-4]|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:tabs?|windows?)(?:\s+please)?",
+            r"|(?:请|麻烦)?(?:你)?(?:帮我)?(?:",
+            r"(?:关掉|关闭|关)\s*(?:后面|最后|前面|前|后)?(?:的)?(?:那|这)?\s*([1-9]|1[0-9]|2[0-4]|[一二两三四五六七八九十]{1,3})\s*个?(?:标签页|页签|标签|窗口)",
+            r"|把(?:后面|最后|前面|前|后)?(?:的)?(?:那|这)?\s*([1-9]|1[0-9]|2[0-4]|[一二两三四五六七八九十]{1,3})\s*个?(?:标签页|页签|标签|窗口)(?:全|都)?(?:关掉|关闭|关)",
+            r")(?:吧|一下)?)[。.!！]?$"
         )).expect("fixed close-count grammar")
     });
-    match COUNT
-        .captures(words.trim())
-        .and_then(|m| {
-            m.iter()
-                .skip(1)
-                .flatten()
-                .next()
-                .map(|v| v.as_str().to_ascii_lowercase())
-        })
-        .as_deref()
-    {
-        Some("2" | "two" | "二" | "两") => 2,
-        Some("3" | "three" | "三") => 3,
-        Some("4" | "four" | "四") => 4,
-        Some("5" | "five" | "五") => 5,
-        Some("6" | "six" | "六") => 6,
-        Some("7" | "seven" | "七") => 7,
-        Some("8" | "eight" | "八") => 8,
-        _ => 1,
-    }
+    let digits = COUNT
+        .captures(words.trim())?
+        .iter()
+        .skip(1)
+        .flatten()
+        .next()?
+        .as_str()
+        .to_ascii_lowercase();
+    let unit = |s: &str| match s {
+        "one" | "一" => Some(1),
+        "two" | "二" | "两" => Some(2),
+        "three" | "三" => Some(3),
+        "four" | "四" => Some(4),
+        "five" | "五" => Some(5),
+        "six" | "六" => Some(6),
+        "seven" | "七" => Some(7),
+        "eight" | "八" => Some(8),
+        "nine" | "九" => Some(9),
+        "ten" => Some(10),
+        _ => None,
+    };
+    let count = if let Some((a, b)) = digits.split_once('十') {
+        (match a {
+            "" => 1,
+            "二" => 2,
+            _ => return None,
+        }) * 10
+            + if b.is_empty() { 0 } else { unit(b)? }
+    } else {
+        unit(&digits).or_else(|| digits.parse::<u8>().ok())?
+    };
+    (1..=LIMIT).contains(&count).then_some(count)
+}
+
+pub(crate) fn asks_for_new_tab_after_close(words: &str) -> bool {
+    static NEXT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?:关掉|关闭|close\b)[^。！？.!?\n]{0,120}",
+            r"(?:(?:然后|接着|再|之后)\s*(?:新建|创建|打开)\s*(?:一个)?(?:新|空白)?(?:标签页?|页签)",
+            r"|\b(?:and(?:\s+then)?|then)\s+(?:open|create|add)\s+(?:a\s+)?(?:new\s+)?(?:blank\s+)?tab\b)"
+        )).expect("fixed close and create grammar")
+    });
+    NEXT.is_match(words)
+}
+
+pub(crate) fn close_limit(words: &str) -> u8 {
+    close_request(words).unwrap_or(1)
 }
 
 /// Only allowlisted action facts, never text, coordinates, titles or links.
 pub(crate) fn operation(args: &Value) -> &'static str {
     match args["action"].as_str() {
+        Some("click") if closes_tab(args) => "close",
+        Some("click") if args["intent"] == "submit" => "submit",
         Some("click") if args["submit"] == true => "click + type + enter",
         Some("click") if args["text"].is_string() => "click + type",
         Some("type") if args["submit"] == true => "type + enter",
@@ -347,6 +508,7 @@ pub(crate) fn signature(args: &Value) -> blake3::Hash {
         fields.remove("hover_ms");
         fields.remove("wait_ms");
         fields.remove("wait_for");
+        fields.remove("confirm_ms");
         if fields.get("button").is_some_and(|b| b == "left") {
             fields.remove("button");
         }
@@ -381,19 +543,69 @@ pub(crate) fn switches_window(args: &Value) -> bool {
 
 impl Sequence {
     pub(crate) fn for_request(words: &str) -> Self {
-        Self {
-            allowed_closes: close_limit(words),
-            ..Self::default()
+        let mut sequence = Self::default();
+        sequence.bind_request(words);
+        sequence
+    }
+
+    fn bind_request(&mut self, words: &str) {
+        self.allowed_closes = close_limit(words);
+        self.closing = close_request(words).is_some()
+            || ["关闭", "关掉", "close tab", "close the", "close window"]
+                .iter()
+                .any(|s| words.to_lowercase().contains(s));
+        self.create_requested = self.closing && asks_for_new_tab_after_close(words);
+        self.sending = sensitive_words(words) || submission_label(words);
+    }
+
+    fn commits(&self, args: &Value) -> bool {
+        submission(args)
+            || (self.sending && args["intent"] == "local_save")
+            || (self.sending
+                && args["action"] == "click"
+                && !args["text"].is_string()
+                && !self.filled.is_empty()
+                && args["intent"].is_null())
+    }
+
+    fn closes(&self, args: &Value) -> bool {
+        if closes_tab(args) {
+            return true;
         }
+        if !self.closing || args["action"] != "click" {
+            return false;
+        }
+        let new_tab = self.closed_at.is_some_and(|(x, y)| {
+            self.create_requested
+                && args["intent"].is_null()
+                && args["text"].is_null()
+                && args["button"].as_str().unwrap_or("left") == "left"
+                && args["click_count"].as_u64().unwrap_or(1) == 1
+                && (args["x"].as_u64().is_some_and(|px| x.abs_diff(px) > 24)
+                    || args["y"].as_u64().is_some_and(|py| y.abs_diff(py) > 24))
+        });
+        !new_tab && (self.closes > 0 || !args["text"].is_string())
+    }
+
+    pub(crate) fn focus(&mut self, field: Option<blake3::Hash>) {
+        self.field = field;
     }
 
     pub(crate) fn remaining(&self) -> u8 {
         LIMIT.saturating_sub(self.count)
     }
 
-    // A relayed microphone request runs in the typed agent loop. Feed
-    // its host receipts through the same transition as a socket request.
-    pub(crate) fn record_desktop(&mut self, mut args: Value, data: &Value) -> bool {
+    /// The reservation is taken before approval and dispatch. Only that
+    /// exact attempt can advance. A refusal still consumes the step.
+    pub(crate) fn finish_desktop(&mut self, step: &Step, data: &Value, failed: bool) -> bool {
+        if step.epoch != self.epoch || self.pending != Some(step.index) {
+            return false;
+        }
+        if failed && data["status"] != "stale_no_input" {
+            self.pending = None;
+            self.rejected = self.rejected.saturating_add(1);
+            return self.remaining() > 0 && self.rejected < 3;
+        }
         if data["elapsedMs"]
             .as_u64()
             .is_some_and(|ms| Duration::from_millis(ms) > STEP_BUDGET)
@@ -401,20 +613,24 @@ impl Sequence {
             return false;
         }
         let Some(number) = data["frame"].as_u64() else {
-            return false;
+            self.pending = None;
+            return matches!(step.gesture.as_str(), "highlight" | "list_windows")
+                && self.remaining() > 0;
         };
         let outcome = match data["status"].as_str() {
             Some("inspection") => INSPECTED,
             Some("hover_withheld") => HOVER_WITHHELD,
             Some("window_switched") if data["evidence"]["effectVerified"] == true => SWITCHED,
+            Some("window_activated") => REUSED,
             Some("tab_shortcut_delivered") => TAB_SENT,
             Some("submitted") => SUBMITTED,
+            Some("guide_shown") => HIGHLIGHTED,
+            Some("stale_no_input") => STALE_VIEW,
             Some(NOT_FOUND) => NOT_FOUND,
             _ => "delivered",
         };
-        let step = self.begin("computer_use", &mut args, &mut None);
-        let result = if outcome == NOT_FOUND {
-            Err(NOT_FOUND.into())
+        let result = if matches!(outcome, NOT_FOUND | STALE_VIEW) {
+            Err(outcome.into())
         } else {
             Ok(outcome.into())
         };
@@ -423,7 +639,7 @@ impl Sequence {
             jpeg: String::new(),
             changed: data["screenChanged"] == true,
         };
-        self.advance(&step, &result, &view)
+        self.advance(step, &result, &view)
     }
 
     pub fn stale_frame(&self, args: &Value) -> Option<u64> {
@@ -440,6 +656,7 @@ impl Sequence {
 
     pub fn accepts(&self, name: &str, args: &Value) -> bool {
         if name != "computer_use"
+            || self.pending.is_some()
             || self.count >= LIMIT
             || !super::fast_control::valid_proposal(args)
         {
@@ -447,7 +664,7 @@ impl Sequence {
         }
         let launch = matches!(args["action"].as_str(), Some("open_app" | "open_url"));
         if !launch
-            && args["action"] != "observe"
+            && !matches!(args["action"].as_str(), Some("observe" | "list_windows"))
             && !super::fast_control::absolute_look(args)
             && self
                 .minimum_frame
@@ -466,29 +683,46 @@ impl Sequence {
         if self.switch_unconfirmed && switches_window(args) {
             return false;
         }
-        if self.submitted && matches!(args["key_sequence"].as_str(), Some("enter" | "return")) {
+        // After a commit allow observation and scrolling, never a second
+        // send via another chord, text payload or a slightly shifted click.
+        if self.submitted
+            && !matches!(
+                args["action"].as_str(),
+                Some("observe" | "look" | "list_windows" | "highlight" | "scroll")
+            )
+        {
             return false;
         }
-        if self.filled.is_some_and(|old| {
-            args["text"]
-                .as_str()
-                .is_some_and(|s| blake3::hash(s.as_bytes()) == old)
+        if args["text"].as_str().is_some_and(|s| {
+            let hash = blake3::hash(s.as_bytes());
+            self.filled.iter().any(|(old, field)| {
+                *old == hash && (field.is_none() || self.field.is_none() || *field == self.field)
+            })
         }) {
             return false;
         }
-        if closes_tab(args) && self.closes >= self.allowed_closes.max(1) {
+        if self.closes(args)
+            && (self.closes >= self.allowed_closes.max(1)
+                || args["click_count"].as_u64().unwrap_or(1) > 1)
+        {
+            return false;
+        }
+        if self.commits(args) && args["click_count"].as_u64().unwrap_or(1) > 1 {
             return false;
         }
         // Never replay submissions, typed text or a launch request.
         let shape = signature(args);
+        if self.local_writes.contains(&shape) {
+            return false;
+        }
         if self.withheld == Some(shape) {
             return false;
         }
         if self.previous == Some(shape)
             && (launch
-                || args.get("text").is_some()
+                || (args.get("text").is_some() && self.field.is_none())
                 || args["submit"] == true
-                || args["action"] == "type"
+                || (args["action"] == "type" && self.field.is_none())
                 || args["intent"] == "submit"
                 || (!self.last_changed
                     && (self.repeats >= 3
@@ -502,14 +736,14 @@ impl Sequence {
         true
     }
 
-    pub(super) fn begin(
+    pub(crate) fn begin(
         &mut self,
         _name: &str,
         args: &mut Value,
         speech: &mut Option<(String, String)>,
     ) -> Step {
         if self.count == 0 && self.allowed_closes == 0 {
-            self.allowed_closes = speech.as_ref().map_or(1, |(_, words)| close_limit(words));
+            self.bind_request(speech.as_ref().map_or("", |(_, words)| words));
         }
         let shape = signature(args);
         self.repeats = if !self.last_changed && self.previous == Some(shape) {
@@ -519,6 +753,7 @@ impl Sequence {
         };
         self.previous = Some(shape);
         self.count += 1;
+        self.pending = Some(self.count);
         self.active = false;
         self.request_response = false;
         // Omission means inspect the outcome. A sentence is never split or
@@ -537,8 +772,14 @@ impl Sequence {
         }
         Step {
             text: args["text"].as_str().map(|s| blake3::hash(s.as_bytes())),
-            enter: args["submit"] == true
-                || matches!(args["key_sequence"].as_str(), Some("enter" | "return")),
+            enter: self.commits(args),
+            local_write: args["intent"] == "local_save",
+            closing: self.closes(args),
+            clicked_at: if args["action"] == "click" {
+                args["x"].as_u64().zip(args["y"].as_u64())
+            } else {
+                None
+            },
             epoch: self.epoch,
             index: self.count,
             gesture: args["action"].as_str().unwrap_or_default().into(),
@@ -574,6 +815,7 @@ impl Sequence {
         let missed = outcome.as_ref().is_err_and(|e| e == NO_EDITOR);
         if self.epoch != step.epoch
             || step.index != self.count
+            || self.pending != Some(step.index)
             || self.count >= LIMIT
             || step.started.elapsed() > STEP_BUDGET
             || !step.fresh(view)
@@ -581,6 +823,7 @@ impl Sequence {
         {
             return false;
         }
+        self.pending = None;
         let switched = step.window_switch && outcome.as_deref().ok() == Some(SWITCHED);
         self.last_changed = (view.changed || switched) && !stale;
         if stale && outcome.as_deref().err().is_some_and(|e| e != NOT_FOUND) {
@@ -591,11 +834,25 @@ impl Sequence {
                 self.toggled_media = false;
             }
         }
-        if let Some(text) = step.text.filter(|_| outcome.is_ok()) {
-            self.submitted = outcome.as_deref().ok() == Some(SUBMITTED) || step.enter;
-            self.filled = Some(text);
-        } else if step.enter && outcome.is_ok() && self.filled.is_some() {
-            self.submitted = true;
+        if outcome.is_ok()
+            && !matches!(
+                outcome.as_deref(),
+                Ok(HOVER_WITHHELD | INSPECTED | NOT_FOUND)
+            )
+        {
+            self.submitted |=
+                step.enter || matches!(outcome.as_deref(), Ok(SUBMITTED | BUTTON_SUBMITTED));
+            if step.local_write {
+                // A label is untrusted. A save on an unchanged surface
+                // cannot open a retry opportunity, even at another point.
+                self.submitted |= !view.changed;
+                if let Some(key) = self.previous {
+                    self.local_writes.push(key);
+                }
+            }
+            if let Some(text) = step.text {
+                self.filled.push((text, self.field));
+            }
         }
         if outcome.as_deref().ok() == Some(HOVER_WITHHELD) {
             self.withheld = self.previous;
@@ -604,8 +861,14 @@ impl Sequence {
             if step.window_switch {
                 self.switch_unconfirmed = !switched;
             }
-            if step.operation == "ctrl+w" {
-                self.closes = if outcome.as_deref().ok() == Some(TAB_SENT) && view.changed {
+            self.closed_at = None;
+            if step.closing {
+                if self.create_requested && view.changed {
+                    self.closed_at = step.clicked_at;
+                }
+                self.closes = if view.changed
+                    && (outcome.as_deref().ok() == Some(TAB_SENT) || step.gesture == "click")
+                {
                     self.closes.saturating_add(1)
                 } else {
                     self.allowed_closes
@@ -699,7 +962,7 @@ impl Step {
         } else if status == "hover_withheld" {
             "Only the pointer moved. The click was withheld. Do not replay it. Inspect the new view and wait if the user is in control."
         } else if status == "submitted" {
-            "Enter was delivered once. Check the resulting view. Do not repeat the input."
+            "One submission was delivered. Check the resulting view. Do not repeat the input."
         } else if status == "focus_not_confirmed" {
             "Focus was not confirmed. No text or Enter was sent. Inspect the new image. Correct the aim or use a different visible route."
         } else if status == "field_filled" {
@@ -735,7 +998,10 @@ impl Step {
             "readbackMs":self.execution_ms.map(|t|(self.started.elapsed().as_millis() as u64).saturating_sub(t)),
             "nextFrame":view.map(|v|v.number),"screenChanged":view.map(|v|v.changed),
             "stepsRemaining":if advance {LIMIT-self.index}else{0},"next":next});
-        result["evidence"] = evidence(status, view.is_some(), self.gesture == "click");
+        let observed = view
+            .zip(metadata.as_ref())
+            .is_some_and(|(v, m)| matched_view(status, v.number, m));
+        result["evidence"] = evidence(status, observed, self.gesture == "click");
         if let Some(reason) = tab_reason {
             result["reason"] = json!(reason);
         }
@@ -780,6 +1046,197 @@ pub(super) fn supports_steps(protocol: NativeLiveProtocol) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fast_button_receipt_fences_shifted_click_and_second_submission() {
+        let mut seq = Sequence::for_request("send it once");
+        let mut args = json!({"action":"click","frame":31,"x":320,"y":150});
+        let step = seq.begin("computer_use", &mut args, &mut None);
+        assert!(seq.advance(
+            &step,
+            &Ok(BUTTON_SUBMITTED.into()),
+            &View {
+                number: 32,
+                changed: true,
+                jpeg: String::new()
+            }
+        ));
+        assert!(!seq.accepts(
+            "computer_use",
+            &json!({"action":"click","frame":32,"x":322,"y":150})
+        ));
+        assert!(!seq.accepts(
+            "computer_use",
+            &json!({"action":"type","text":"other","submit":true,"frame":32})
+        ));
+        assert!(submission_label(" Pay now "));
+        assert!(!submission_label("View payments"));
+    }
+
+    #[test]
+    fn fast_commit_is_latched_across_all_encodings_and_views() {
+        let attempts = [
+            json!({"action":"type","text":"abc","submit":true,"frame":7}),
+            json!({"action":"click","text":"xyz","submit":true,"frame":7,"x":6,"y":8}),
+            json!({"action":"click","intent":"submit","frame":7,"x":8,"y":10}),
+            json!({"action":"press","key_sequence":"enter","frame":7}),
+            json!({"action":"press","key_sequence":"ctrl+enter","frame":7}),
+        ];
+        for first in &attempts {
+            let mut s = Sequence::for_request("Send once");
+            assert!(s.accepts("computer_use", first), "{first}");
+            let step = s.begin("computer_use", &mut first.clone(), &mut None);
+            assert!(!s.accepts("computer_use", first));
+            assert!(s.finish_desktop(&step, &json!({"status":"input_delivered","frame":8}), false));
+            assert!(!s.finish_desktop(&step, &json!({"frame":9}), false));
+            let look = s.begin("computer_use", &mut json!({"action":"observe"}), &mut None);
+            assert!(s.finish_desktop(&look, &json!({"status":"inspection","frame":9}), false));
+            for mut next in attempts.clone() {
+                next["frame"] = json!(9);
+                assert!(!s.accepts("computer_use", &next), "{first} then {next}");
+            }
+            assert!(!s.accepts(
+                "computer_use",
+                &json!({"action":"click","frame":9,"x":9,"y":10})
+            ));
+        }
+    }
+
+    #[test]
+    fn fast_local_save_needs_review_and_never_downgrades_a_commit() {
+        let mut save = json!({"action":"click","intent":"local_save","frame":80,"x":110,"y":665});
+        assert!(sensitive_action("save locally", &save));
+        for (request, changed, other) in [
+            ("save locally", true, true),
+            ("save locally", false, false),
+            ("发送消息", true, false),
+        ] {
+            let mut s = Sequence::for_request(request);
+            assert!(s.accepts("computer_use", &save));
+            let step = s.begin("computer_use", &mut save, &mut None);
+            assert!(s.finish_desktop(
+                &step,
+                &json!({"status":"input_delivered","frame":81,"screenChanged":changed}),
+                false
+            ));
+            assert!(!s.accepts(
+                "computer_use",
+                &json!({"action":"click","frame":81,"x":110,"y":665,"confirm_ms":2500})
+            ));
+            assert_eq!(
+                s.accepts(
+                    "computer_use",
+                    &json!({"action":"click","frame":81,"x":600,"y":810,"intent":"local_save"})
+                ),
+                other
+            );
+        }
+        for (key, v) in [
+            ("click_count", json!(2)),
+            ("button", json!("middle")),
+            ("modifiers", json!(["ctrl"])),
+            ("text", json!("x")),
+            ("submit", json!(true)),
+        ] {
+            let mut bad = save.clone();
+            bad[key] = v;
+            assert!(!Sequence::for_request("save").accepts("computer_use", &bad));
+        }
+    }
+
+    #[test]
+    fn fast_close_then_new_tab_is_distinct_and_bounded() {
+        let mut s =
+            Sequence::for_request("用鼠标关掉旧稿这个标签，再新建一个空白标签。保留其他标签。");
+        assert!(asks_for_new_tab_after_close(
+            "Close the old tab and then open a new tab."
+        ));
+        assert!(!asks_for_new_tab_after_close("关闭当前标签，不要再关闭。"));
+        let mut a = json!({"action":"click","intent":"close","x":500,"y":100,"frame":1});
+        let step = s.begin("computer_use", &mut a, &mut None);
+        assert!(s.finish_desktop(
+            &step,
+            &json!({"status":"input_delivered","frame":2,"screenChanged":true}),
+            false
+        ));
+        for bad in [
+            json!({"action":"click","x":504,"y":103,"frame":2}),
+            json!({"action":"click","x":625,"y":100,"intent":"close","frame":2}),
+            json!({"action":"click","x":625,"y":100,"button":"middle","frame":2}),
+            json!({"action":"click","x":625,"y":100,"click_count":2,"frame":2}),
+            json!({"action":"press","key_sequence":"ctrl+w","frame":2}),
+        ] {
+            assert!(!s.accepts("computer_use", &bad));
+        }
+        let mut new_tab = json!({"action":"click","x":625,"y":100,"frame":2});
+        assert!(s.accepts("computer_use", &new_tab));
+        let add = s.begin("computer_use", &mut new_tab, &mut None);
+        assert!(s.finish_desktop(
+            &add,
+            &json!({"status":"input_delivered","frame":3,"screenChanged":true}),
+            false
+        ));
+        assert!(!s.accepts(
+            "computer_use",
+            &json!({"action":"click","x":700,"y":100,"frame":3})
+        ));
+        assert!(close_label("×") && close_label("Close tab Old") && !close_label("＋"));
+    }
+
+    #[test]
+    fn fast_close_and_field_limits_are_target_aware() {
+        assert_eq!(close_limit("麻烦你帮我关闭最后十二个标签页。"), 12);
+        assert_eq!(close_limit("不要关闭十二个标签页"), 1);
+        assert_eq!(close_limit("关闭二十五个标签页"), 1);
+        let mut s = Sequence::for_request("close the tab");
+        let mut a = json!({"action":"click","intent":"close","x":1,"y":1,"frame":42});
+        assert!(s.accepts("computer_use", &a));
+        let step = s.begin("computer_use", &mut a, &mut None);
+        assert!(s.finish_desktop(
+            &step,
+            &json!({"status":"input_delivered","frame":43,"screenChanged":true}),
+            false
+        ));
+        assert!(!s.accepts(
+            "computer_use",
+            &json!({"action":"press","frame":43,"key_sequence":"alt+f4"})
+        ));
+        assert!(!s.accepts(
+            "computer_use",
+            &json!({"action":"click","frame":43,"x":2,"y":1})
+        ));
+        s.reset();
+        s.focus(Some(blake3::hash(b"first")));
+        let mut edit = json!({"action":"type","text":"fixture","frame":44});
+        let step = s.begin("computer_use", &mut edit, &mut None);
+        assert!(s.finish_desktop(&step, &json!({"status":"field_filled","frame":45}), false));
+        edit["frame"] = json!(45);
+        assert!(!s.accepts("computer_use", &edit));
+        s.focus(Some(blake3::hash(b"second")));
+        assert!(s.accepts("computer_use", &edit));
+    }
+
+    #[test]
+    fn fast_effect_needs_receiver_epoch_and_correlated_frame() {
+        let mut meta =
+            json!({"baselineFrame":1,"frame":2,"sameReceiver":true,"inputEpochMatched":true});
+        assert!(matched_view("input_delivered", 2, &meta));
+        assert!(!matched_view("input_delivered", 3, &meta));
+        for key in ["sameReceiver", "inputEpochMatched"] {
+            meta[key] = json!(false);
+            let proof = evidence(
+                "input_delivered",
+                matched_view("input_delivered", 2, &meta),
+                true,
+            );
+            assert_eq!(proof["effectObserved"], false);
+            assert_eq!(proof["uncertain"], true);
+            meta[key] = json!(true);
+        }
+        assert!(!matched_view("window_switched", 2, &meta));
+        meta["foregroundVerified"] = json!(true);
+        assert!(matched_view("window_switched", 2, &meta));
+    }
+
     #[test]
     fn fast_tab_sequence_requires_fresh_views_and_exhausts_the_request_budget() {
         for protocol in [
@@ -845,7 +1302,7 @@ mod tests {
             .unwrap();
             assert!(report.get("observation").is_none());
             assert_eq!(report["evidence"]["effectVerified"], false);
-            assert_eq!(report["evidence"]["effectObserved"], true);
+            assert_eq!(report["evidence"]["effectObserved"], false);
             let lost: Value =
                 serde_json::from_str(&step.receipt(&sent, None, false, None)).unwrap();
             assert_eq!(lost["evidence"]["delivery"], "delivered");
@@ -1000,8 +1457,17 @@ mod tests {
                         "computer_use",
                         &json!({"frame":2,"action":"press","key_sequence":chord})
                     ),
-                    changed
+                    changed && chord != "enter"
                 );
+                if chord == "enter" {
+                    // Even a changed view cannot authorize a second commit.
+                    assert!(seq.accepts("computer_use", &json!({"action":"look","view":"active"})));
+                    assert!(!seq.accepts(
+                        "computer_use",
+                        &json!({"action":"click","frame":2,"x":1,"y":1})
+                    ));
+                    seq.reset();
+                }
                 let mut utterance = Some(("same".to_owned(), "继续".to_owned()));
                 let mut app = json!({"action":"open_app","app":"Editor"});
                 assert!(seq.accepts("computer_use", &app));

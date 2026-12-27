@@ -186,7 +186,6 @@ async fn check_control_turn(panel: bool) {
         registry.register(Box::new(NamedMockTool("web_search")));
         config.request_kind = AgentRequestKind::FastComputerUse {
             minimum_reasoning: true,
-            observe_foreground: false,
         };
         config.provider_type = Some(ProviderType::Qwen);
         config.model = Some("qwen4-max".into());
@@ -261,7 +260,6 @@ fn fast_panel_uses_visual_control_and_does_not_expose_a_second_execution_route()
         AgentConfig {
             request_kind: AgentRequestKind::FastComputerUse {
                 minimum_reasoning: true,
-                observe_foreground: true,
             },
             ..Default::default()
         },
@@ -282,9 +280,192 @@ fn fast_panel_uses_visual_control_and_does_not_expose_a_second_execution_route()
 
 #[cfg(all(windows, feature = "desktop-control"))]
 #[tokio::test]
-async fn fast_computer_use_typed_request_observes_before_model_and_never_injects_input() {
-    // A direct-sounding request still needs a visual decision. The first
-    // model sample deliberately asks to inspect again, then stops.
+async fn fast_literal_open_requires_approval_before_input_and_never_calls_a_planner_or_replays() {
+    check_literal_open(1).await;
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[tokio::test]
+#[ignore = "local controller timing series, no application launch or external provider"]
+async fn fast_literal_open_local_timing_series() {
+    check_literal_open(30).await;
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+async fn check_literal_open(samples: usize) {
+    use crate::tools::computer_use_tool::fast_live::Desktop;
+    use std::time::Instant;
+    struct Apps(
+        Arc<AtomicUsize>,
+        bool,
+        Arc<Mutex<Option<Instant>>>,
+        Arc<Desktop>,
+    );
+    #[async_trait]
+    impl Tool for Apps {
+        fn name(&self) -> &str {
+            "nexa_desktop"
+        }
+        fn description(&self) -> &str {
+            "Isolated app chooser"
+        }
+        // Native review binds even a frameless launch to a session id.
+        // This fixture never samples the desktop or dispatches OS input.
+        fn desktop_camera(&self, _scope: &str) -> Option<Arc<Desktop>> {
+            Some(self.3.clone())
+        }
+        fn ownership_selector(&self) -> &str {
+            "computer_control"
+        }
+        fn requires_confirmation(&self, _: &Value) -> bool {
+            true
+        }
+        fn parameters_schema(&self) -> Value {
+            use crate::live_analysis::fast_control;
+            fast_control::desktop_definition(fast_control::definition(), true, true).parameters
+        }
+        fn is_read_only(&self, _: &Value) -> bool {
+            false
+        }
+        async fn execute(
+            &self,
+            call: crate::tools::ToolExecutionContext<'_>,
+        ) -> Result<ToolResult, CoreError> {
+            let args: Value = serde_json::from_str(call.arguments).unwrap();
+            assert_eq!(args, json!({"action":"open_app","app":"计算器"}));
+            *self.2.lock().unwrap() = Some(Instant::now());
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let mut output = ToolOutput::text("Window activated in isolated fixture");
+            output.data = Some(
+                json!({"status":"window_activated","frame":11,"screenChanged":true,"captureMs":5,
+                "inputEpochMatched":self.1,"foregroundVerified":self.1,
+                "evidence":{"delivery":"delivered","effectObserved":self.1,"effectVerified":self.1,"uncertain":!self.1}}),
+            );
+            Ok(ToolResult::from_output(call.call_id, false, output))
+        }
+    }
+    let db = Database::open_memory().unwrap();
+    for index in 0..samples + 2 {
+        let allow = index != samples;
+        let verified = index < samples;
+        let delivered = Arc::new(Mutex::new(None));
+        let actions = Arc::new(AtomicUsize::new(0));
+        let approvals = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let mut registry =
+            ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+        registry.register(Box::new(Apps(
+            actions.clone(),
+            verified,
+            delivered.clone(),
+            Arc::default(),
+        )));
+        let before = requests.clone();
+        let count = approvals.clone();
+        let executor = AgentExecutor::new(
+            Box::new(super::ToolSurfaceCapturingProvider {
+                tool_names: requests.clone(),
+                latest_user_texts: Default::default(),
+            }),
+            registry,
+            AgentConfig {
+                system_prompt: FAST_COMPUTER_USE_PROMPT.into(),
+                model: Some("mock-model".into()),
+                native_vision: Some(true),
+                max_iterations: 5,
+                require_tool_confirmation: true,
+                tool_approval_mode: ToolApprovalMode::Ask,
+                request_kind: AgentRequestKind::FastComputerUse {
+                    minimum_reasoning: true,
+                },
+                ..Default::default()
+            },
+        )
+        .with_approval_callback(Arc::new(move |_| {
+            // A literal request must reach approval before any model request.
+            assert!(before.lock().unwrap().is_empty());
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if allow {
+                    ApprovalDecision::AllowOnce
+                } else {
+                    ApprovalDecision::Deny
+                }
+            })
+        }));
+        let conversation = db
+            .create_conversation(&CreateConversationInput {
+                provider: "fixture".into(),
+                model: "mock-model".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let (tx, mut rx) = mpsc::channel(256);
+        let started = Instant::now();
+        let outcome = executor
+            .run(
+                vec![],
+                vec![ContentPart::Text {
+                    text: "打开计算器".into(),
+                }],
+                &db,
+                Some(&conversation.id),
+                None,
+                tx,
+                0,
+            )
+            .await;
+        let mut receipts = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            if let AgentEvent::ToolRunCompleted { run } = item {
+                receipts.push((
+                    run.status,
+                    run.is_error,
+                    run.artifacts.as_ref().map(|a| a["code"].clone()),
+                    run.artifacts.as_ref().map(|a| a["data"]["status"].clone()),
+                ));
+            }
+        }
+        assert_eq!(
+            approvals.load(Ordering::SeqCst),
+            1,
+            "approval missing for {index}: {receipts:?}"
+        );
+        assert_eq!(
+            actions.load(Ordering::SeqCst),
+            usize::from(allow),
+            "wrong dispatch count for {index}: {receipts:?}"
+        );
+        if verified {
+            let result =
+                outcome.unwrap_or_else(|e| panic!("isolated launch failed {e:?}, {receipts:?}"));
+            assert!(result.text_content().contains("切换到目标应用"));
+            if samples > 1 {
+                println!(
+                    "bar_fixture index={index} dispatch_us={} end_us={}",
+                    delivered
+                        .lock()
+                        .unwrap()
+                        .unwrap()
+                        .duration_since(started)
+                        .as_micros(),
+                    started.elapsed().as_micros()
+                );
+            }
+        } else if let Ok(message) = outcome {
+            assert!(!message.text_content().contains("切换到目标应用"));
+        }
+        let calls = requests.lock().unwrap();
+        assert!(calls.is_empty());
+    }
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[tokio::test]
+async fn fast_computer_use_only_observes_when_the_model_requests_it() {
     struct Screen(Arc<Mutex<Vec<Value>>>);
 
     #[async_trait]
@@ -308,7 +489,6 @@ async fn fast_computer_use_typed_request_observes_before_model_and_never_injects
         ) -> Result<ToolResult, CoreError> {
             let args: Value = serde_json::from_str(call.arguments).unwrap();
             let frame = match args["action"].as_str() {
-                Some("observe") => 87,
                 Some("look") => 88,
                 _ => panic!("unexpected desktop input"),
             };
@@ -359,7 +539,6 @@ async fn fast_computer_use_typed_request_observes_before_model_and_never_injects
             tool_approval_mode: ToolApprovalMode::AllowAll,
             request_kind: AgentRequestKind::FastComputerUse {
                 minimum_reasoning: true,
-                observe_foreground: true,
             },
             ..Default::default()
         },
@@ -391,33 +570,332 @@ async fn fast_computer_use_typed_request_observes_before_model_and_never_injects
         )
         .await
         .unwrap();
-    assert_eq!(
-        *actions.lock().unwrap(),
-        [json!({"action":"observe"}), inspect]
-    );
+    assert_eq!(*actions.lock().unwrap(), [inspect]);
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests[0]
         .iter()
         .any(|(role, text)| *role == Role::User && text == request));
     assert!(requests[0].iter().all(|(role, _)| *role != Role::Tool));
-    for (sample, frame) in requests.iter().zip([87, 88]) {
-        assert!(sample
-            .iter()
-            .any(|(_, text)| text.contains(&format!("FRAME {frame}"))));
-        assert!(sample
-            .iter()
-            .any(|(_, text)| text.contains(&format!("desktop-{frame}.png"))));
-    }
+    assert!(requests[0]
+        .iter()
+        .all(|(_, text)| !text.contains("FRAME 88")));
+    assert!(requests[1]
+        .iter()
+        .any(|(_, text)| text.contains("FRAME 88")));
+    assert!(requests[1]
+        .iter()
+        .any(|(_, text)| text.contains("desktop-88.png")));
     let receipts: Vec<_> = db
         .get_messages(&conversation.id)
         .unwrap()
         .into_iter()
         .filter(|m| m.role == Role::Tool)
         .collect();
-    assert_eq!(receipts.len(), 2);
-    assert_eq!(receipts[1].tool_call_id.as_deref(), Some("model_inspect"));
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].tool_call_id.as_deref(), Some("model_inspect"));
     assert!(!serde_json::to_string(&receipts)
         .unwrap()
         .contains("iVBORw0K"));
+}
+
+#[tokio::test]
+async fn fast_local_replies_use_normal_transcript_but_no_network_or_input() {
+    use super::ToolSurfaceCapturingProvider;
+    let db = Database::open_memory().unwrap();
+    for (text, expected, system) in [
+        ("一加一等于几", "2", FAST_COMPUTER_USE_PROMPT),
+        ("4.5小时等于多少分钟？", "270分钟", FAST_PHONE_PROMPT),
+        ("(7+5)*9", "108", FAST_COMPUTER_USE_PROMPT),
+    ] {
+        let samples = Arc::new(Mutex::new(Vec::new()));
+        let executor = AgentExecutor::new(
+            Box::new(ToolSurfaceCapturingProvider {
+                tool_names: samples.clone(),
+                latest_user_texts: Default::default(),
+            }),
+            ToolRegistry::new(),
+            AgentConfig {
+                model: Some("mock-model".into()),
+                system_prompt: system.into(),
+                request_kind: AgentRequestKind::FastComputerUse {
+                    minimum_reasoning: true,
+                },
+                ..Default::default()
+            },
+        );
+        let conversation = db
+            .create_conversation(&CreateConversationInput {
+                provider: "fixture".into(),
+                model: "mock-model".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let (tx, mut rx) = mpsc::channel(256);
+        let result = executor
+            .run(
+                Vec::new(),
+                vec![ContentPart::Text { text: text.into() }],
+                &db,
+                Some(&conversation.id),
+                None,
+                tx,
+                0,
+            )
+            .await
+            .unwrap();
+        assert!(samples.lock().unwrap().is_empty());
+        assert_eq!(result.text_content(), expected);
+        let mut reply = String::new();
+        while let Ok(e) = rx.try_recv() {
+            match e {
+                AgentEvent::TextDelta { delta } => reply.push_str(&delta),
+                AgentEvent::ToolRunStarted { .. } => panic!("Unexpected tool"),
+                _ => {}
+            }
+        }
+        assert_eq!(reply, expected);
+        assert_eq!(
+            db.get_messages(&conversation.id)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.role == Role::Assistant && m.content == expected)
+                .count(),
+            1
+        );
+    }
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[tokio::test]
+async fn fast_visible_request_goes_to_observe_approval_before_model_and_never_bypasses_denial() {
+    use crate::tools::computer_use_tool::fast_live::Desktop;
+    struct Screen(Arc<AtomicUsize>, Arc<Desktop>);
+    #[async_trait]
+    impl Tool for Screen {
+        fn name(&self) -> &str {
+            "nexa_desktop"
+        }
+        fn description(&self) -> &str {
+            "Isolated view"
+        }
+        fn ownership_selector(&self) -> &str {
+            "computer_control"
+        }
+        fn parameters_schema(&self) -> Value {
+            use crate::live_analysis::fast_control;
+            fast_control::desktop_definition(fast_control::definition(), false, true).parameters
+        }
+        fn is_read_only(&self, args: &Value) -> bool {
+            args["action"] == "observe"
+        }
+        fn requires_confirmation(&self, _: &Value) -> bool {
+            true
+        }
+        fn desktop_camera(&self, _: &str) -> Option<Arc<Desktop>> {
+            Some(self.1.clone())
+        }
+        async fn execute(
+            &self,
+            ctx: crate::tools::ToolExecutionContext<'_>,
+        ) -> Result<ToolResult, CoreError> {
+            let arguments: Value = serde_json::from_str(ctx.arguments).unwrap();
+            assert_eq!(arguments, json!({"action":"observe"}));
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let mut output = ToolOutput::text("Observed test image");
+            output.llm_content = "FRAME 5".to_owned();
+            output.data = Some(json!({"frame":5,"status":"inspection","screenChanged":true}));
+            Ok(ToolResult::from_output(ctx.call_id, false, output))
+        }
+    }
+    let db = Database::open_memory().unwrap();
+    for approved in [true, false] {
+        let actions = Arc::new(AtomicUsize::new(0));
+        let approvals = Arc::new(AtomicUsize::new(0));
+        let count = approvals.clone();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let before = requests.clone();
+        let mut registry =
+            ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+        registry.register(Box::new(Screen(actions.clone(), Arc::default())));
+        let executor = AgentExecutor::new(
+            Box::new(super::ToolSurfaceCapturingProvider {
+                tool_names: requests.clone(),
+                latest_user_texts: Default::default(),
+            }),
+            registry,
+            AgentConfig {
+                model: Some("mock-model".into()),
+                system_prompt: FAST_COMPUTER_USE_PROMPT.into(),
+                native_vision: Some(true),
+                max_iterations: 4,
+                require_tool_confirmation: true,
+                tool_approval_mode: ToolApprovalMode::Ask,
+                request_kind: AgentRequestKind::FastComputerUse {
+                    minimum_reasoning: true,
+                },
+                ..Default::default()
+            },
+        )
+        .with_approval_callback(Arc::new(move |_| {
+            assert!(before.lock().unwrap().is_empty());
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if approved {
+                    ApprovalDecision::AllowOnce
+                } else {
+                    ApprovalDecision::Deny
+                }
+            })
+        }));
+        let conversation = db
+            .create_conversation(&CreateConversationInput {
+                provider: "fixture".into(),
+                model: "mock-model".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let (tx, _rx) = mpsc::channel(256);
+        let _ = executor
+            .run(
+                Vec::new(),
+                vec![ContentPart::Text {
+                    text: "看一下当前窗口，有什么？".into(),
+                }],
+                &db,
+                Some(&conversation.id),
+                None,
+                tx,
+                0,
+            )
+            .await;
+        assert_eq!(approvals.load(Ordering::SeqCst), 1);
+        assert_eq!(actions.load(Ordering::SeqCst), usize::from(approved));
+        if approved {
+            assert!(!requests.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn fast_brief_answer_has_no_control_adapters_even_for_malformed_requests() {
+    let executor = AgentExecutor::new(
+        Box::new(TextModel(AtomicUsize::new(0))),
+        crate::tools::default_tool_registry(),
+        AgentConfig {
+            request_kind: AgentRequestKind::FastAnswer,
+            ..Default::default()
+        },
+    );
+    assert!(executor.tools.definitions().is_empty());
+    for name in [
+        "computer_use",
+        "nexa_desktop",
+        "computer_control",
+        "computer_observe",
+        "phone_control",
+        "run_shell",
+    ] {
+        assert!(!executor.tools.contains(name));
+    }
+}
+
+#[tokio::test]
+async fn fast_phone_button_routes_through_real_observation_and_highlight_without_model_or_tap() {
+    use crate::tools::phone_control_tool::{PhoneControlHost, PhoneControlTool};
+    struct Device(Arc<AtomicUsize>);
+    #[async_trait]
+    impl PhoneControlHost for Device {
+        fn guidance_only(&self) -> bool {
+            true
+        }
+        async fn control(
+            &self,
+            _: &str,
+            args: Value,
+            _: tokio_util::sync::CancellationToken,
+        ) -> Result<Value, CoreError> {
+            assert_eq!(args["deviceId"], "local");
+            match self.0.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    assert_eq!(args["action"], "observe");
+                    Ok(
+                        json!({"observationId":"local-13","packageName":"org.example","nodes":[
+                       {"class":"android.widget.Button","nodeId":2,"text":"导出","clickable":true,"editable":false},
+                       {"class":"android.widget.Button","nodeId":3,"text":"导出全部","clickable":true,"editable":false}],
+                       "truncated":false,"containsSensitiveFields":false}),
+                    )
+                }
+                1 => {
+                    assert_eq!(args["action"], "highlight");
+                    assert_eq!(args["observationId"], "local-13");
+                    assert_eq!(args["packageName"], "org.example");
+                    assert_eq!(args["nodeId"], 2);
+                    assert_eq!(args["highlightStyle"], "arrow");
+                    Ok(
+                        json!({"guideShown":true,"observationId":"local-13","packageName":"org.example","highlightStyle":"arrow","actionPerformed":false}),
+                    )
+                }
+                _ => panic!("unexpected phone input"),
+            }
+        }
+    }
+    let db = Database::open_memory().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let mut tools =
+        ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+    tools.register(Box::new(PhoneControlTool(Arc::new(Device(calls.clone())))));
+    let executor = AgentExecutor::new(
+        Box::new(super::ToolSurfaceCapturingProvider {
+            tool_names: requests.clone(),
+            latest_user_texts: Default::default(),
+        }),
+        tools,
+        AgentConfig {
+            model: Some("mock-model".into()),
+            system_prompt: FAST_PHONE_PROMPT.into(),
+            native_vision: Some(false),
+            request_kind: AgentRequestKind::FastComputerUse {
+                minimum_reasoning: true,
+            },
+            tool_approval_mode: ToolApprovalMode::Ask,
+            max_iterations: 5,
+            ..Default::default()
+        },
+    );
+    let conv = db
+        .create_conversation(&CreateConversationInput {
+            provider: "fixture".into(),
+            model: "mock-model".into(),
+            system_prompt: None,
+            collection_context: None,
+            project_id: None,
+            persona_id: None,
+        })
+        .unwrap();
+    let (send, _rx) = mpsc::channel(256);
+    let result = executor
+        .run(
+            Vec::new(),
+            vec![ContentPart::Text {
+                text: "导出按钮在哪？".into(),
+            }],
+            &db,
+            Some(&conv.id),
+            None,
+            send,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "{}", result.text_content());
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(result.text_content(), "已标出按钮，没有点击。");
 }

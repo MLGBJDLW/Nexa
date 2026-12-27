@@ -656,6 +656,11 @@ fn validate_provider_url(input: &str) -> Result<(), String> {
 
 #[tauri::command]
 async fn mobile_permission(app: AppHandle, permission: String) -> Result<Value, String> {
+    if permission == "microphone" {
+        // Resolve permission before opening either capture transport. Android
+        // temporarily hides the webview while its permission sheet is up.
+        return platform::call(&app, "microphoneAccess", json!({})).await;
+    }
     if !matches!(
         permission.as_str(),
         "notifications" | "accessibility" | "app_info" | "battery"
@@ -1431,6 +1436,7 @@ pub fn run() {
             mobile_local,
             live::mobile_live,
             live::mobile_live_audio,
+            live::mobile_control_listen,
             meeting_asr::mobile_meeting_asr,
             meeting_capture::mobile_meeting,
             mobile_permission,

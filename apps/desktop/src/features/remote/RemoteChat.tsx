@@ -52,6 +52,7 @@ import { recoveredDeltaSuffix, utf8ByteLength } from '../../lib/streaming/blockT
 import { isRoutineScratchpad } from '../../lib/streaming/toolStatus';
 import { interactionOperation, isInteractionTool } from '../../lib/streaming/interactionPresentation';
 import { ComputerUseGlyph } from '../../components/ComputerUseGlyph';
+import { MobileFastPanel } from './MobileFastPanel';
 
 // Older hosts expose only the transport name, which cannot identify an OpenAI-compatible gateway.
 function iconRoute(connection: Connection) {
@@ -1663,6 +1664,10 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       className={mobile ? "native-chat" : "mx-auto flex w-full max-w-3xl flex-1 flex-col gap-5 p-4 pb-8"}
       data-testid="remote-chat"
     >
+      {mobile?.fastControl?.open && <MobileFastPanel key={JSON.stringify([serverId,connectionId,generationModel])}
+        client={client} target={mobile.fastControl} connectionId={connectionId} modelSelection={modelSelection}
+        model={generationModel} micBusy={dictating || duplexActive || !!inactive}
+        approvalMode={composerSettings.toolApprovalMode} settings={mobile.onComputerUse} configure={mobile.onConfigure}/>}
       {mobile ? <><MobileChatHeader center={mobile.heading} onMenu={() => setDrawerOpen(true)} onNew={() => void create()} disabled={sending || !connections.length}/>
         {conversationId && client.paired.device.capabilities?.includes('portable-workspace-v1') && client.paired.manifest.capabilities?.includes('portable-workspace-v1') && <PairedChatScope key={conversationId} client={client} id={conversationId} onPin={pinned=>setConversations(items=>items.map(item=>item.id===conversationId?{...item,pinned}:item))}/>}
         <MobileDialog open={drawerOpen} side title={t('remote.conversation')} onClose={() => setDrawerOpen(false)}>{!historySearchAvailable && newDrawerChat}
@@ -1923,8 +1928,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
               disabled={!canAttach} extendedModes={client.extendedModesAvailable !== false && !(mobile && hasFleet)}
               imagesOnly={client.imagesOnly} commands={mobile && <>
                 {mobile.onComputerUse && <button className="mobile-command-action" type="button" aria-haspopup="dialog" onClick={() => {
-                  setOptionsOpen(false); mobile.onComputerUse?.();
-                }}><ComputerUseGlyph size={17}/>{t('settings.computerUse')}</button>}
+                  setOptionsOpen(false); if(mobile.fastControl?.enabled) mobile.fastControl.launch(); else mobile.onComputerUse?.();
+                }}><ComputerUseGlyph size={17}/>{t(mobile.fastControl?.enabled?'settings.computerUseFast':'settings.computerUse')}</button>}
                 {!running && <button className="mobile-command-action" type="button" onClick={() => {
                   setOptionsOpen(false); setDraft(current => current || '/'); composerInput.current?.focus();
                 }} disabled={!!draft}><Slash size={17}/>{t('nav.commandPalette')}</button>}
@@ -1965,6 +1970,9 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
               <ListChecks size={19}/>
             </button>}
           </>}
+            {mobile?.fastControl?.enabled && !optionsOpen && !hasDraft && !dictating && !duplexActive && !running &&
+              <button className="mobile-icon-button" type="button" aria-label={t('settings.fastOpenPhone')} data-testid="mobile-fast-open"
+                aria-haspopup="dialog" onClick={mobile.fastControl.launch}><ComputerUseGlyph size={18}/></button>}
           {client.approvalModeAvailable && (!mobile || client.composerOptionsAvailable === false ||
             (!optionsOpen && composerSettings.toolApprovalMode && composerSettings.toolApprovalMode !== 'ask')) && approvalPicker}
           <DuplexMicrophone>{client.nativeSpeech && <NativeDictationInput controls={dictationControls} key={conversationId} speech={client.nativeSpeech} disabled={sending || duplexActive} onBusy={setDictating} onEvent={event => {

@@ -9,6 +9,11 @@ use serde_json::json;
 struct Gate {
     turn: u64,
     hearing: bool,
+    began: Option<Instant>,
+    sealed: Option<Instant>,
+    ready: Option<Instant>,
+    first_connection_ms: Option<u64>,
+    revoke_ms: u64,
     closed: bool,
     offered: Option<Offer>,
     running: Option<Running>,
@@ -43,8 +48,11 @@ impl Policy {
         if let Some(model) = &p.fast_model {
             expected["computerUseModel"] = model.clone();
         }
-        if p.observe_foreground {
-            expected["computerUseObserveForeground"] = json!(true);
+        if p.rapid_reply {
+            expected["computerUseRapidReply"] = json!(true);
+        }
+        if p.adaptive {
+            expected["computerUseAdaptive"] = json!(true);
         }
         if p.use_model_reasoning {
             expected["computerUseModelReasoning"] = json!(true);
@@ -63,6 +71,14 @@ impl Policy {
 }
 
 impl Gate {
+    fn connected(&mut self, started: Instant, now: Instant) -> bool {
+        if self.closed || self.ready.is_some() {
+            return false;
+        }
+        self.ready = Some(now);
+        self.first_connection_ms = Some(now.saturating_duration_since(started).as_millis() as u64);
+        true
+    }
     fn revoke(&mut self, conversation: &str) {
         self.offered = None;
         if let Some(active) = self.running.take() {
@@ -77,7 +93,11 @@ impl Gate {
         if self.closed || turn <= self.turn {
             return false;
         }
+        let now = Instant::now();
         self.revoke(conversation);
+        self.revoke_ms = now.elapsed().as_millis() as u64;
+        self.began = Some(now);
+        self.sealed = None;
         self.turn = turn;
         self.hearing = true;
         true
@@ -85,7 +105,22 @@ impl Gate {
 
     fn offer(&mut self, text: String, read_only: bool) -> serde_json::Value {
         let ticket = uuid::Uuid::new_v4().to_string();
-        let event = json!({"kind":"command","ticket":ticket,"text":text});
+        let mut event = json!({"kind":"command","ticket":ticket,"text":text});
+        if self.hearing {
+            if let (Some(begin), Some(sealed)) = (self.began, self.sealed) {
+                event["timing"] = json!({"speechMs":sealed.saturating_duration_since(begin).as_millis() as u64,
+                    "recognitionMs":sealed.elapsed().as_millis() as u64,"revokeMs":self.revoke_ms});
+                if let Some(ms) = self.first_connection_ms.take() {
+                    event["timing"]["voiceConnectMs"] = json!(ms);
+                    // This interval is already inside recognitionMs. Recording
+                    // can begin before the speech socket becomes ready.
+                    if let Some(ready) = self.ready {
+                        event["timing"]["connectionOverlapMs"] =
+                            json!(ready.saturating_duration_since(sealed).as_millis() as u64);
+                    }
+                }
+            }
+        }
         self.hearing = false;
         self.offered = Some(Offer {
             ticket,
@@ -94,6 +129,21 @@ impl Gate {
             at: Instant::now(),
         });
         event
+    }
+
+    fn dismiss(&mut self, ticket: &str) -> bool {
+        // Presentation-only voice commands must retire their unclaimed
+        // ticket without interrupting any newer speech or bound turn.
+        if self.closed
+            || !self
+                .offered
+                .as_ref()
+                .is_some_and(|o| o.ticket == ticket && !o.text.is_empty())
+        {
+            return false;
+        }
+        self.offered = None;
+        true
     }
 
     fn claim(&mut self, ticket: &str, message: &str) -> Option<bool> {
@@ -106,6 +156,10 @@ impl Gate {
         {
             return None;
         }
+        log::debug!(
+            "Nexa Mode accepted handoff in {} ms",
+            offer.at.elapsed().as_millis()
+        );
         offer.text.clear();
         Some(offer.read_only)
     }
@@ -120,6 +174,9 @@ pub(super) struct Listener {
     permission: ToolApprovalMode,
     recognizer: Option<String>,
     policy: Policy,
+    pub(super) live_view: bool,
+    #[cfg(windows)]
+    preparation: Option<Arc<nexa_core::tools::computer_use_tool::fast_live::SpeechView>>,
     pub(super) mic: Arc<Mutex<Microphone>>,
     gate: Mutex<Gate>,
 }
@@ -133,12 +190,20 @@ impl Listener {
         updates: tauri::ipc::Channel<serde_json::Value>,
         permission: ToolApprovalMode,
         recognizer: Option<String>,
+        live_view: bool,
         policy: Policy,
     ) -> Self {
         Self {
             app,
             owner,
             capture,
+            live_view,
+            #[cfg(windows)]
+            preparation: if live_view {
+                nexa_core::tools::computer_use_tool::fast_live::SpeechView::open(&conversation)
+            } else {
+                None
+            },
             conversation,
             updates,
             permission,
@@ -175,12 +240,22 @@ impl Listener {
         if !self.permitted() {
             return Err(ENDED.into());
         }
-        if self.permission == ToolApprovalMode::Ask {
+        if self.live_view || self.permission == ToolApprovalMode::Ask {
             use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
             let (tx, rx) = tokio::sync::oneshot::channel();
-            self.app.dialog().message(format!("Allow {model} to transcribe microphone audio until you stop listening? The configured control bar agent receives the transcript and handles screen access and actions under your existing permissions."))
-                .title("Nexa Mode").buttons(MessageDialogButtons::OkCancel)
-                .show(move |allow| { let _=tx.send(allow); });
+            let consent = if self.live_view {
+                format!("允许本次「边说边看」使用麦克风和屏幕吗？语音由 {model} 转写。说话时 Nexa 会在本机临时准备当前显示器的画面，可能包含其他应用。只有操作模型获准观察后才会接收画面。切换应用时会重新检查。使用模型会消耗额度。按停止即可结束。\n\nAllow microphone transcription by {model} and local preparation of the active display during speech? Only the selected visual model can receive authorized screen images. Usage counts against your model allowance. Stop ends the session.")
+            } else {
+                format!("Allow {model} to transcribe microphone audio until you stop listening? The configured control bar agent receives the transcript and handles screen access and actions under your existing permissions.")
+            };
+            self.app
+                .dialog()
+                .message(consent)
+                .title("Nexa Mode")
+                .buttons(MessageDialogButtons::OkCancel)
+                .show(move |allow| {
+                    let _ = tx.send(allow);
+                });
             if !rx.await.unwrap_or(false) || !self.permitted() {
                 return Err(ENDED.into());
             }
@@ -191,9 +266,12 @@ impl Listener {
         self: &Arc<Self>,
         manager: &LiveSessionManager,
         id: &str,
+        started: Instant,
     ) -> Result<(), String> {
-        let started = Instant::now();
+        let mut connected = false;
         let mut checked = Instant::now();
+        #[cfg(windows)]
+        let mut last_sample: Option<Instant> = None;
         loop {
             let (_, phase) = manager.input_state(OWNER, id)?;
             if phase.is_terminal() || phase == LivePhase::Stopping {
@@ -201,6 +279,12 @@ impl Listener {
             }
             if !self.visible() {
                 return Err(ENDED.into());
+            }
+            if !connected && phase == LivePhase::Listening {
+                connected = true;
+                if self.gate.lock().unwrap().connected(started, Instant::now()) {
+                    let _ = self.updates.send(json!({"kind":"voiceReady"}));
+                }
             }
             {
                 let mic = self.mic.lock().unwrap();
@@ -220,13 +304,61 @@ impl Listener {
                 }
                 checked = Instant::now();
             }
+            #[cfg(windows)]
+            if let Some(buffer) = &self.preparation {
+                buffer.expire();
+                let turn = {
+                    let gate = self.gate.lock().unwrap();
+                    (gate.hearing && !gate.closed).then_some(gate.turn)
+                };
+                if let Some(turn) = turn.filter(|_| {
+                    last_sample.is_none_or(|t| t.elapsed() >= Duration::from_millis(360))
+                }) {
+                    last_sample = Some(Instant::now());
+                    let listener = self.clone();
+                    let buffer = buffer.clone();
+                    // A slow compositor can never delay capture cancellation,
+                    // the websocket or the agent. No queue of stale frames.
+                    let result = tokio::time::timeout(
+                        Duration::from_millis(1800),
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if !listener.mic.lock().unwrap().current() || !listener.permitted() {
+                                return false;
+                            }
+                            if !listener.gate.lock().unwrap().hearing {
+                                return true;
+                            }
+                            let sampled = buffer.prepare(turn);
+                            if !listener.visible() || !listener.mic.lock().unwrap().current() {
+                                buffer.clear();
+                                return false;
+                            }
+                            if sampled {
+                                let _ = listener.updates.send(json!({"kind":"frameReady"}));
+                            }
+                            true
+                        }),
+                    )
+                    .await;
+                    if !matches!(result, Ok(Ok(true))) {
+                        return Err(ENDED.into());
+                    }
+                }
+            }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
     }
     pub(super) fn close(&self) {
         let mut gate = self.gate.lock().unwrap();
+        #[cfg(windows)]
+        if let Some(buffer) = &self.preparation {
+            buffer.clear();
+        }
         gate.closed = true;
         gate.revoke(&self.conversation);
+    }
+    pub(super) fn dismiss_offer(&self, ticket: &str) -> bool {
+        self.gate.lock().unwrap().dismiss(ticket)
     }
     pub(super) fn typed(&self, cutoff: u64, text: String) -> Result<(), String> {
         let text = text.trim();
@@ -239,6 +371,11 @@ impl Listener {
         }
         gate.revoke(&self.conversation);
         gate.turn = cutoff;
+        #[cfg(windows)]
+        if let Some(buffer) = &self.preparation {
+            buffer.clear();
+        }
+        gate.hearing = false;
         let update = gate.offer(text.into(), false);
         self.updates.send(update).map_err(|_| ENDED.to_string())
     }
@@ -255,8 +392,24 @@ impl LiveToolBridge for Listener {
     async fn execute(&self, _: &str, _: &str, _: serde_json::Value) -> Result<String, String> {
         Err("The microphone has no tools.".into())
     }
+    fn voice_committed(&self, turn: u64) {
+        let mut gate = self.gate.lock().unwrap();
+        if !gate.closed && gate.hearing && gate.turn == turn && gate.sealed.is_none() {
+            gate.sealed = Some(Instant::now());
+            let _ = self
+                .updates
+                .send(json!({"kind":"recognizing","connecting":gate.ready.is_none()}));
+        }
+    }
+    fn voice_preview(&self, turn: u64, preview: &nexa_core::live_analysis::voice_input::Preview) {
+        let gate = self.gate.lock().unwrap();
+        if !gate.closed && gate.hearing && gate.turn == turn {
+            let _ = self.updates.send(json!({"kind":"preview","hint":preview}));
+        }
+    }
     fn voice_input(&self, event: Event) {
-        if matches!(event, Event::Partial { .. }) {
+        if let Event::Partial { turn, text } = &event {
+            self.voice_preview(*turn, &nexa_core::live_analysis::voice_input::preview(text));
             return;
         }
         let mut gate = self.gate.lock().unwrap();
@@ -265,6 +418,10 @@ impl LiveToolBridge for Listener {
         }
         let update = match event {
             Event::Begin { turn } if gate.begin(&self.conversation, turn) => {
+                #[cfg(windows)]
+                if let Some(buffer) = &self.preparation {
+                    buffer.begin(turn);
+                }
                 json!({"kind":"interrupt"})
             }
             Event::Final {
@@ -277,11 +434,21 @@ impl LiveToolBridge for Listener {
                 }
                 gate.offer(text, read_only)
             }
-            Event::Stop { turn } | Event::Discarded { turn }
-                if gate.turn == turn && gate.hearing =>
-            {
+            Event::Stop { turn } if gate.turn == turn && gate.hearing => {
+                #[cfg(windows)]
+                if let Some(buffer) = &self.preparation {
+                    buffer.clear();
+                }
                 gate.hearing = false;
                 json!({"kind":"interrupt"})
+            }
+            Event::Discarded { turn } if gate.turn == turn && gate.hearing => {
+                #[cfg(windows)]
+                if let Some(buffer) = &self.preparation {
+                    buffer.clear();
+                }
+                gate.hearing = false;
+                json!({"kind":"discarded"})
             }
             _ => return,
         };
@@ -344,6 +511,10 @@ impl Claim {
             && self.listener.visible()
             && self.listener.mic.lock().unwrap().current()
         {
+            #[cfg(windows)]
+            if let Some(buffer) = &self.listener.preparation {
+                buffer.bind(gate.turn, turn);
+            }
             gate.running = Some(Running {
                 turn: turn.into(),
                 cancel,
@@ -376,7 +547,7 @@ mod tests {
         let actor = blake3::hash(b"control route");
         let profile = serde_json::from_value(json!({
             "connectionId":"mic","protocol":"openAiRealtime","model":"voice",
-            "instructions":"private","observeForeground":true,"useModelReasoning":false,
+            "instructions":"private","useModelReasoning":false,
             "fastModel":{"connectionId":"control","provider":"fixture","model":"visual"}
         }))
         .unwrap();
@@ -386,7 +557,7 @@ mod tests {
             disclosed: "filtered".into(),
         };
         let input = json!({"kind":"fastComputerUse","computerUseFast":true,"skipPersonalMemory":true,
-            "computerUseInstructions":"private","computerUseObserveForeground":true,
+            "computerUseInstructions":"private",
             "computerUseModel":{"connectionId":"control","provider":"fixture","model":"visual"}});
         let mut valid = input.clone();
         assert!(policy.check(actor, &mut valid).is_ok());
@@ -398,7 +569,9 @@ mod tests {
             ("computerUseModel", json!({"connectionId":"other"})),
             ("computerUseInstructions", json!("replace")),
             ("computerUseModelReasoning", json!(true)),
-            ("computerUseObserveForeground", json!(false)),
+            ("computerUseAdaptive", json!(true)),
+            ("computerUseRapidReply", json!(true)),
+            ("computerUseObserveForeground", json!(true)),
             ("skipPersonalMemory", json!(false)),
             (
                 nexa_core::conversation::LLM_CONTEXT_CONTENT_ARTIFACT_KEY,
@@ -410,6 +583,43 @@ mod tests {
             assert!(policy.check(actor, &mut changed).is_err());
         }
     }
+    #[test]
+    fn fast_voice_local_edit_only_consumes_the_matching_pending_ticket() {
+        let mut g = Gate::default();
+        let offered = g.offer("make the reply red".into(), true);
+        let ticket = offered["ticket"].as_str().unwrap();
+        assert!(!g.dismiss("wrong"));
+        assert!(g.dismiss(ticket));
+        assert!(g.claim(ticket, "make the reply red").is_none());
+        let newer = g.offer("a new question".into(), true);
+        let next = newer["ticket"].as_str().unwrap();
+        assert!(!g.dismiss(ticket));
+        assert_eq!(g.claim(next, "a new question"), Some(true));
+        assert!(!g.dismiss(next));
+    }
+
+    #[test]
+    fn fast_voice_connection_overlaps_only_the_first_spoken_request() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        assert!(gate.begin("fixture", 1));
+        gate.began = Some(now - Duration::from_millis(1200));
+        gate.sealed = Some(now - Duration::from_millis(400));
+        assert!(gate.connected(
+            now - Duration::from_millis(1500),
+            now - Duration::from_millis(100)
+        ));
+        let first = gate.offer("hello".into(), true);
+        assert_eq!(first["timing"]["voiceConnectMs"], 1400);
+        assert_eq!(first["timing"]["connectionOverlapMs"], 300);
+        assert!(!gate.connected(now, now));
+        assert!(gate.begin("fixture", 2));
+        gate.sealed = Some(Instant::now());
+        let hot = gate.offer("next".into(), true);
+        assert!(hot["timing"].get("voiceConnectMs").is_none());
+        assert!(hot["timing"].get("connectionOverlapMs").is_none());
+    }
+
     #[test]
     fn handoff_is_bound_to_exact_words_once_and_cannot_outlive_a_correction() {
         let mut gate = Gate::default();

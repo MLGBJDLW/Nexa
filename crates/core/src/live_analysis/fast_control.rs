@@ -32,7 +32,7 @@ pub fn definition() -> ToolDefinition {
             "action":{"type":"string","enum":["click","scroll","press","type","drag","highlight","move"]},
             "frame":{"type":"integer"}, "x":{"type":"integer"},"y":{"type":"integer"},
             "view":{"type":"string","enum":["active","desktop","detail","aim","pointer"],"description":"Only for look. desktop: all screens. active: current screen. detail: clean 2x crop. aim: 2x crop with a blue proposed point. pointer: 2x around the actual mouse. No mouse input."},
-            "intent":{"type":"string","enum":["draft","append","revise","submit"],"description":"Optional message editing purpose. Omit for ordinary navigation and search. This is not authorization."},
+            "intent":{"type":"string","enum":["draft","append","revise","submit","close"],"description":"Use submit for Send, Pay, Publish or form submission, close for a close button. Omit for ordinary navigation, search and local document saves. Never authorizes input."},
             "to_x":{"type":"integer"},"to_y":{"type":"integer"},
             "scroll_y":{"type":"integer","minimum":-20,"maximum":20,"description":"Wheel steps, not pixels. Positive scrolls down to later content, negative scrolls up. Aim inside the scrolling region."},
             "scroll_x":{"type":"integer","minimum":-20,"maximum":20,"description":"Wheel steps, not pixels. Positive scrolls right, negative scrolls left. Omit for vertical scrolling."},
@@ -46,6 +46,9 @@ pub fn definition() -> ToolDefinition {
 // marked required. A single ordered point is its more reliable wire format.
 pub(super) fn wire_definition(protocol: NativeLiveProtocol) -> ToolDefinition {
     let mut tool = definition();
+    if protocol == NativeLiveProtocol::OpenAiRealtime {
+        tool.description="Use the latest supplied FRAME immediately. For a visible target send action, frame, x, y. For directions use highlight. For selection use click. Use integer x and y between 0 and 1000 normalized over the full image. Never send nulls. Only look for an unreadable or missing target.".into();
+    }
     if protocol == NativeLiveProtocol::QwenRealtime {
         tool.description="For a spoken action, copy the number printed after FRAME at the top left. Put the target center in point as [x,y], each from 0 to 1000 across the full image. Top left [0,0], bottom right [1000,1000]. Drag ends at to_x,to_y. Scroll in wheel steps, positive is down. For press and type only, point is [0,0].".into();
         let fields = tool.parameters["properties"].as_object_mut().unwrap();
@@ -61,14 +64,37 @@ pub(super) fn wire_definition(protocol: NativeLiveProtocol) -> ToolDefinition {
 /// actions are projected only when the matching host capability is available.
 pub fn desktop_definition(mut tool: ToolDefinition, openings: bool, typed: bool) -> ToolDefinition {
     let fields = &mut tool.parameters["properties"];
+    if let Some(intent) = fields.get_mut("intent") {
+        intent["enum"] = json!(["draft", "append", "revise", "submit", "close", "local_save"]);
+        intent["description"]=json!("Click intent: local_save for an explicitly local document save or local sync (including a distinct local recovery control), submit for external sends, forms, pay or publish, close for Close. Omit on other navigation. These hints can require additional review and never grant permission.");
+    }
     fields["wait_ms"] = json!({"type":"integer","minimum":0,"maximum":1200,"description":"Optional bounded wait for UI settling before the next image. Only look, observe, move, click, drag or scroll. Never repeats the input."});
-    fields["wait_for"] = json!({"type":"string","enum":["change"],"description":"After a pointer gesture, wait up to wait_ms (default 1200) for new pixels. A change is not proof of success. No replay."});
+    fields["wait_for"] = json!({"type":"string","enum":["change","stable"],"description":"After a pointer action wait for changed pixels or for the target region to settle. Scroll automatically checks stability. Never replay."});
     fields["hover_ms"] = json!({"type":"integer","minimum":40,"maximum":600,"description":"Only for a plain left click, without text. Move to the point, hover for this time, inspect the same surface, then click once only if unchanged."});
     fields["modifiers"] = json!({"type":"array","items":{"type":"string","enum":["ctrl","shift","alt"]},"minItems":1,"maxItems":3,"uniqueItems":true,"description":"Only for click or drag. Held for this gesture only. Do not combine with text."});
-    fields["highlight_style"] = json!({"type":"string","enum":["ring","box","arrow"],"description":"Only for highlight. Points without clicking or moving the cursor."});
+    fields["highlight_style"] = json!({"type":"string","enum":["ring","box","arrow"],"description":"Only for highlight. Prefer arrow for pointing, ring for circling, box for outlining. Never moves the cursor."});
+    fields["waypoints"] = json!({"type":"array","minItems":1,"maxItems":6,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":1000}},"description":"Ordered [x,y] points strictly inside the same drag receiver."});
+    fields["hold_ms"] = json!({"type":"integer","minimum":40,"maximum":600,"description":"Only drag. Hold the left button before moving. Release is automatic."});
+    fields["confirm_ms"] = json!({"type":"integer","minimum":1000,"maximum":60000,"description":"Require one explicit human approval for this input, with this deadline. Timeout cancels it."});
     let mut actions = vec!["look"];
+    if fields.get("point").is_none() {
+        actions.push("sequence");
+        fields["commands"] = json!({"type":"array","minItems":2,"maxItems":3,"items":{"type":"object","properties":{
+            "action":{"type":"string","enum":["click","type","press","move","hold","drag","release"]},
+            "key":{"type":"string","enum":["left","ctrl","shift","alt"]},
+            "x":{"type":"integer"},"y":{"type":"integer"},"to_x":{"type":"integer"},"to_y":{"type":"integer"},
+            "text":{"type":"string"},"intent":{"type":"string"},"key_sequence":{"type":"string"},
+            "wait_ms":{"type":"integer"},"duration_ms":{"type":"integer"}
+        },"required":["action"]},"description":"One frame on sequence. Only click(x,y) + type(text) [+ press(enter) for requested search], move(x,y) + click at the same point, or hold(key) + drag + release(same key)."});
+    }
+    if fields.get("point").is_none() {
+        fields["points"] = json!({"type":"array","minItems":1,"maxItems":2,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":1000}},"description":"Highlight only. Up to two additional [x,y] targets in this same visible window, besides x,y. Arrows are numbered. No input is sent. Omit guide_label."});
+    }
     if typed {
-        actions.push("observe");
+        fields["guide_label"] = json!({"type":"string","minLength":1,"maxLength":40,"description":"Only for a single highlight and only if a public label is requested. Plain, non-private guidance. No screen text, links, codes, credentials or approval requests. Requires a separate review."});
+        actions.extend(["observe", "list_windows"]);
+        fields["window_id"] = json!({"type":"integer","description":"Optional on observe only. Choose the display containing this visible app from list_windows. Use with inventory_id. Does not focus it."});
+        fields["inventory_id"] = json!({"type":"string","description":"Only on observe, the observation_id from list_windows. Never for input."});
     }
     if openings {
         actions.extend(["open_app", "open_url"]);
@@ -89,8 +115,8 @@ pub fn desktop_definition(mut tool: ToolDefinition, openings: bool, typed: bool)
     } else {
         "x,y"
     };
-    if !typed && fields.get("point").is_some() {
-        // Omni otherwise drops the frame from nearly every press or click.
+    if !typed {
+        // Require the actual image number on the live socket.
         // Launch and overview operations accept and discard the extra ID.
         fields["frame"]["description"] =
             json!("Always copy FRAME from the supplied image, including for look and open.");
@@ -98,7 +124,7 @@ pub fn desktop_definition(mut tool: ToolDefinition, openings: bool, typed: bool)
     } else {
         tool.parameters["required"] = json!(["action"]);
     }
-    tool.description.push_str(&format!(" For click you may include text to focus a field and type there. Use look for a fresh view. Detail and aim require center {center}."));
+    tool.description.push_str(&format!(" For click you may include text to focus a field and type there. Use look only for missing detail or a changed view. Detail and aim require center {center}."));
     if openings {
         tool.description.push_str(" Use open_app(app) only when launch is intended. Use open_url(url) for explicit web addresses.");
     }
@@ -161,6 +187,28 @@ impl SentView {
 }
 
 pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> Option<Value> {
+    if protocol == NativeLiveProtocol::OpenAiRealtime {
+        let fields = args.as_object_mut()?;
+        // A numeric ID in canonical decimal text is lossless. Never guess
+        // an omitted frame, stretch coordinates or drop a second operand.
+        for key in ["frame", "x", "y", "to_x", "to_y"] {
+            if let Some(value) = fields.get_mut(key) {
+                if let Some(s) = value.as_str() {
+                    let n = s.parse::<u64>().ok()?;
+                    if n.to_string() != s {
+                        return None;
+                    }
+                    *value = json!(n);
+                }
+            }
+        }
+    }
+    if args["action"] == "sequence" {
+        if protocol == NativeLiveProtocol::QwenRealtime {
+            return None;
+        }
+        super::fast_sequence::compile(&mut args).ok()?;
+    }
     if protocol == NativeLiveProtocol::QwenRealtime {
         // Omni sometimes copies the field name into the action enum on a
         // follow-up. Change only that enum. The original key, optional point,
@@ -236,6 +284,12 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
     let point = |field: &str| args[field].as_u64().is_some_and(|n| n <= 1000);
     let pointer = matches!(action, "click" | "drag" | "move" | "scroll" | "highlight")
         || (action == "look" && !absolute_look(args));
+    if action == "list_windows" {
+        return fields.len() == 1;
+    }
+    if fields.contains_key("inventory_id") != fields.contains_key("window_id") {
+        return false;
+    }
     if !launch && !absolute_look(args) && action != "observe" && args["frame"].as_u64().is_none() {
         return false;
     }
@@ -248,7 +302,7 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
             "frame" => v.is_u64(),
             "more" => v.is_boolean(),
             "wait_for" => {
-                v == "change"
+                (v == "change" || v == "stable")
                     && matches!(action, "move" | "click" | "drag" | "scroll")
                     && !fields.contains_key("text")
                     && !fields.contains_key("submit")
@@ -258,6 +312,25 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
                     action,
                     "look" | "observe" | "move" | "click" | "drag" | "scroll"
                 ) && v.as_u64().is_some_and(|ms| ms <= 1200)
+            }
+            "waypoints" => {
+                action == "drag"
+                    && v.as_array().is_some_and(|points| {
+                        (1..=6).contains(&points.len())
+                            && points.iter().all(|p| {
+                                p.as_array().is_some_and(|a| {
+                                    a.len() == 2
+                                        && a.iter().all(|n| n.as_u64().is_some_and(|v| v <= 1000))
+                                })
+                            })
+                    })
+            }
+            "hold_ms" => action == "drag" && v.as_u64().is_some_and(|ms| (40..=600).contains(&ms)),
+            "confirm_ms" => {
+                matches!(
+                    action,
+                    "press" | "type" | "click" | "drag" | "move" | "scroll"
+                ) && v.as_u64().is_some_and(|ms| (1000..=60000).contains(&ms))
             }
             "hover_ms" => {
                 action == "click"
@@ -275,6 +348,10 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
                         Some("detail" | "aim" | "pointer" | "active" | "desktop")
                     )
             }
+            "inventory_id" => {
+                action == "observe" && v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 120)
+            }
+            "window_id" => action == "observe" && v.as_u64().is_some_and(|n| n > 0),
             "x" | "y" => pointer && point(k),
             "to_x" | "to_y" => action == "drag" && point(k),
             "scroll_x" | "scroll_y" => {
@@ -293,7 +370,15 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
             }
             "intent" => {
                 matches!(action, "click" | "type" | "press")
-                    && super::control_session::EditIntent::read(args).is_some()
+                    && (super::control_session::EditIntent::read(args).is_some()
+                        || (action == "click" && v == "close" && !fields.contains_key("text"))
+                        || (action == "click"
+                            && v == "local_save"
+                            && !fields.contains_key("text")
+                            && !fields.contains_key("modifiers")
+                            && fields.get("button").is_none_or(|b| b == "left")))
+                    && (!matches!(v.as_str(), Some("close" | "submit" | "local_save"))
+                        || fields.get("click_count").is_none_or(|n| n == 1))
                     && !(v == "submit" && fields.contains_key("text"))
             }
             "submit" => {
@@ -317,6 +402,29 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
                 action == "press"
                     && v.as_str().is_some_and(|s| {
                         crate::tools::computer_use_tool::validate_shortcut_chord(s, false).is_ok()
+                    })
+            }
+            "points" => {
+                action == "highlight"
+                    && v.as_array().is_some_and(|extra| {
+                        (1..=2).contains(&extra.len())
+                            && extra.iter().enumerate().all(|(i, p)| {
+                                p.as_array().is_some_and(|pair| {
+                                    pair.len() == 2
+                                        && pair
+                                            .iter()
+                                            .all(|n| n.as_u64().is_some_and(|n| n <= 1000))
+                                        && (pair[0] != args["x"] || pair[1] != args["y"])
+                                        && !extra[..i].contains(p)
+                                })
+                            })
+                    })
+            }
+            "guide_label" => {
+                action == "highlight"
+                    && !fields.contains_key("points")
+                    && v.as_str().is_some_and(|s| {
+                        crate::tools::computer_use_tool::GuideLabel::try_from(s.to_owned()).is_ok()
                     })
             }
             "highlight_style" => {
@@ -399,7 +507,7 @@ pub(crate) fn proposal_error(args: &Value, browser: bool, wire_point: bool, repa
             ),
             "scroll" => (
                 "invalid_scroll",
-                format!("frame, {point} inside the scrolling area, nonzero wheel steps in -20..20. Positive scroll_y goes down, positive scroll_x goes right."),
+                format!("Use the latest frame and {point} inside the scroll pane. scroll_y must be nonzero integer wheel steps, e.g. 4 down or -4 up, never pixels. Range -20..20. Use scroll_x for horizontal."),
             ),
             "press" | "key_sequence" => (
                 "invalid_chord",
@@ -442,14 +550,17 @@ pub(super) fn available_on_surface(args: &Value, browser: bool, openings: bool) 
             .as_str()
             .is_some_and(|a| browser_actions().contains(&a))
             && args.as_object().is_some_and(|fields| {
-                fields
-                    .keys()
-                    .all(|k| matches!(k.as_str(), "frame" | "action" | "x" | "y" | "more"))
+                fields.keys().all(|k| {
+                    matches!(k.as_str(), "frame" | "action" | "x" | "y" | "more")
+                        || (k == "intent"
+                            && args["action"] == "click"
+                            && matches!(args["intent"].as_str(), Some("submit" | "close")))
+                })
             });
     }
     match args["action"].as_str() {
         Some("open_app" | "open_url") => openings,
-        Some("observe") | None => false,
+        Some("observe" | "list_windows") | None => false,
         _ => true,
     }
 }
@@ -831,12 +942,17 @@ impl Floor {
         // Only an actual answer, a clarification or a terminal blocker
         // belongs in the overlay. Do not classify action verbs or retries.
         if !super::fast_speech::question(words)
+            && !crate::nexa_mode::answer_only(words)
             && !(self.can_act(words) && (raw.starts_with("[REPLY]") || text.ends_with(['?', '？'])))
         {
             return None;
         }
         self.last_shown = text.to_owned();
         Some(&self.last_shown)
+    }
+
+    pub(super) fn accepts_local_preview(&self) -> bool {
+        self.open && !self.consumed && !self.superseded && !self.typed
     }
 
     pub fn can_act(&self, words: &str) -> bool {
@@ -984,6 +1100,34 @@ impl Floor {
         true
     }
 
+    pub fn authorize_action(&mut self, request: Option<&(String, String)>, args: &Value) -> bool {
+        if let Some((_, text)) = request {
+            if crate::nexa_mode::desktop_intent(text) == crate::nexa_mode::DesktopIntent::Guide {
+                if !matches!(args["action"].as_str(), Some("highlight" | "look"))
+                    || self.consumed
+                    || self.superseded
+                    || self
+                        .started
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
+                    || crate::nexa_mode::answer_only(text)
+                {
+                    return false;
+                }
+                if !self.typed
+                    && (!matches!(
+                        super::fast_speech::classify(text),
+                        super::fast_speech::Intent::Other
+                    ) || !(self.can_act(text) || super::fast_speech::question(text)))
+                {
+                    return false;
+                }
+                self.consumed = true;
+                return true;
+            }
+        }
+        self.authorize(request)
+    }
+
     pub fn authorize(&mut self, request: Option<&(String, String)>) -> bool {
         if self.consumed
             || !self
@@ -995,6 +1139,9 @@ impl Floor {
         let Some((_, text)) = request else {
             return false;
         };
+        if crate::nexa_mode::answer_only(text) {
+            return false;
+        }
         if self.typed {
             self.consumed = !text.trim().is_empty();
             return self.consumed;
@@ -1027,7 +1174,18 @@ fn needs_final_words(event: &NativeEvent) -> bool {
     };
     matches!(
         args["action"].as_str(),
-        Some("press" | "key_sequence" | "click" | "type" | "drag" | "open_app" | "open_url")
+        Some(
+            "press"
+                | "key_sequence"
+                | "click"
+                | "move"
+                | "type"
+                | "drag"
+                | "scroll"
+                | "sequence"
+                | "open_app"
+                | "open_url"
+        )
     ) || args["text"].is_string()
         || args["submit"] == true
         || args["intent"] == "submit"
@@ -1068,6 +1226,15 @@ mod tests {
         assert!(!available_on_surface(&view, true, false));
         view["wait_ms"] = json!(1201);
         assert!(!valid_proposal(&view));
+        for intent in ["close", "submit", "draft"] {
+            let click = json!({"action":"click","frame":2,"x":5,"y":10,"intent":intent});
+            assert_eq!(available_on_surface(&click, true, false), intent != "draft");
+            assert!(!available_on_surface(
+                &json!({"action":"highlight","frame":2,"x":5,"y":10,"intent":intent}),
+                true,
+                false
+            ));
+        }
         let bad = json!({"action":"click","frame":2,"x":1,"text":"private","target":"https://private.invalid"});
         let report = proposal_error(&bad, false, false, true);
         assert_eq!(report["reason"], "invalid_pointer");
@@ -1101,6 +1268,53 @@ mod tests {
             f.start();
             assert!(!f.can_act(word));
         }
+    }
+
+    #[test]
+    fn fast_openai_decimal_ids_are_lossless_and_never_invent_a_frame() {
+        let normalize = |a| canonical_args(NativeLiveProtocol::OpenAiRealtime, a);
+        assert_eq!(
+            normalize(json!({"action":"click","x":"25","y":380,"frame":"412"})),
+            Some(json!({"action":"click","x":25,"y":380,"frame":412}))
+        );
+        for v in [
+            json!("04"),
+            json!("4.3"),
+            json!("FRAME 4"),
+            json!("-1"),
+            Value::Null,
+        ] {
+            assert!(normalize(json!({"action":"click","x":25,"y":380,"frame":v})).is_none());
+        }
+        assert!(normalize(json!({"action":"click","x":25,"y":380})).is_none());
+        assert!(normalize(json!({"action":"click","x":"1001","y":380,"frame":"4"})).is_none());
+        let live = desktop_definition(
+            wire_definition(NativeLiveProtocol::OpenAiRealtime),
+            false,
+            false,
+        );
+        assert_eq!(live.parameters["required"], json!(["action", "frame"]));
+    }
+
+    #[test]
+    fn fast_direct_guidance_can_point_but_not_click_or_edit() {
+        let request = ("spoken".to_owned(), "请用箭头指向这个按钮".to_owned());
+        let mut floor = Floor::default();
+        floor.start();
+        for action in [
+            "click", "press", "type", "move", "scroll", "drag", "open_app",
+        ] {
+            assert!(
+                !floor.authorize_action(Some(&request), &json!({"action": action})),
+                "{action}"
+            );
+        }
+        assert!(floor.authorize_action(Some(&request), &json!({"action":"highlight"})));
+        assert!(!floor.authorize_action(Some(&request), &json!({"action":"highlight"})));
+        floor.start();
+        floor.typed = true;
+        assert!(!floor.authorize_action(Some(&request), &json!({"action":"click"})));
+        assert!(floor.authorize_action(Some(&request), &json!({"action":"look"})));
     }
 
     #[test]

@@ -40,6 +40,9 @@ export function MobileApp() {
   const [shareWorkspace,setShareWorkspace] = useState(false);
   const [settingsGroup, setSettingsGroup] = useState<'duplex' | 'computer'>();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [controlTarget, setControlTarget] = useState<string>();
+  const [pendingControl,setPendingControl]=useState(false);
+  useEffect(()=>{ setControlTarget(value=>value===target?value:undefined); },[target]);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [targetsOpen, setTargetsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -50,14 +53,14 @@ export function MobileApp() {
   const [sharePending, setSharePending] = useState(false);
   const [overlayDraft, setOverlayDraft] = useState('');
   const consumeOverlayDraft = useCallback(() => setOverlayDraft(''), []);
-  const notificationRequest = useRef<Promise<(NonNullable<MobileChatPresentation['notificationTarget']> & {meeting?: boolean; draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule'}) | null> | null>(null);
+  const notificationRequest = useRef<Promise<(NonNullable<MobileChatPresentation['notificationTarget']> & {meeting?: boolean; draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule' | 'fast'}) | null> | null>(null);
   const onNotificationHandled = useCallback(() => setNotificationTarget(null), []);
   useEffect(() => {
     let active = true;
     const consume = async () => {
       if (document.visibilityState === 'hidden') return;
       // StrictMode can replace this effect while the native, consuming call is in flight.
-      const request = notificationRequest.current ??= invoke<NonNullable<MobileChatPresentation['notificationTarget']> & {meeting?: boolean; draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule'}>('mobile_notification_target').catch(() => null);
+      const request = notificationRequest.current ??= invoke<NonNullable<MobileChatPresentation['notificationTarget']> & {meeting?: boolean; draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule' | 'fast'}>('mobile_notification_target').catch(() => null);
       const destination = await request;
       if (!active || notificationRequest.current !== request) return;
       notificationRequest.current = null;
@@ -68,6 +71,7 @@ export function MobileApp() {
       }
       if (destination?.shortcut) {
         if (destination.shortcut === 'pair') { setTarget('pair'); scanShortcut.current = true; }
+        else if(destination.shortcut==='fast'){setTarget('phone');setSetupSkipped(true);setPendingControl(true);}
         else { setTarget('phone'); setSetupSkipped(true); setQuickAction(destination.shortcut); }
         setSettingsOpen(false); setTargetsOpen(false); setDrawerOpen(false); setFilesOpen(false);
         return;
@@ -204,6 +208,12 @@ export function MobileApp() {
     if (group === 'computer') void refresh();
     setSettingsGroup(group); setSettingsLoaded(true); setSettingsOpen(true);
   }, [refresh]);
+  useEffect(()=>{
+    if(!pendingControl||!state||target!=='phone')return;
+    setPendingControl(false);
+    if(state.computerUseMode==='fast')setControlTarget('phone');
+    else showSettings('computer');
+  },[pendingControl,state,target,showSettings]);
   const openSettings = useCallback(() => showSettings(), [showSettings]);
   const openFiles = useCallback(() => setFilesOpen(true), []);
   const targetLabel = target === 'phone' ? t('remote.mobilePhone') : t('remote.mobileComputer');
@@ -220,12 +230,21 @@ export function MobileApp() {
       </small>
     </span>
   </button>;
-  const drawerFooter = <><button onClick={() => setWorkspaceOpen(true)}><FolderOpen size={18}/>{t('remote.workingSets')}</button><button onClick={() => setTargetsOpen(true)}><Smartphone size={18}/>{t('remote.mobileTarget')}</button><button onClick={openFiles}><FolderOpen size={18}/>{t('remote.mobileFiles')}</button><button onClick={openSettings}><Settings size={18}/>{t('remote.mobileSettings')}</button></>;
+  const openControl = (afterEnable=false) => {
+    if (!afterEnable && target === 'phone' && state?.computerUseMode !== 'fast') { showSettings('computer'); return; }
+    setSettingsOpen(false);
+    if (target === 'phone') setSetupSkipped(true);
+    setControlTarget(target);
+  };
+  const drawerFooter = <>{(state?.computerUseMode==='fast' || host) && <button onClick={()=>openControl()}><Radio size={18}/>{t('settings.computerUseFast')}</button>}<button onClick={() => setWorkspaceOpen(true)}><FolderOpen size={18}/>{t('remote.workingSets')}</button><button onClick={() => setTargetsOpen(true)}><Smartphone size={18}/>{t('remote.mobileTarget')}</button><button onClick={openFiles}><FolderOpen size={18}/>{t('remote.mobileFiles')}</button><button onClick={openSettings}><Settings size={18}/>{t('remote.mobileSettings')}</button></>;
   const projectStore = useMemo(() => client && sharesWorkspace(client.paired) ? desktopProjects(client) : phoneChatProjects(target === 'phone' ? null : target), [target,client]);
   const presentation: MobileChatPresentation = { heading, drawerFooter, projectStore, saveCapture: (relativePath,content,photo) => invoke('mobile_files', {action:photo?'savePhoto':'saveNote',relativePath,content}),
     readCapturePhoto: target === 'phone' ? undefined : (relativePath,expectedHash) => invoke('mobile_files',{action:'data',relativePath,expectedHash}),
     quickAction, onQuickActionHandled: () => setQuickAction(null), notificationTarget:target==='phone'?notificationTarget:null, onNotificationHandled, caption: target === 'phone' ? t('remote.mobileLocalBoundary') : t('remote.mobileRemoteBoundary'), onConfigure: openSettings,
-    onConfigureDuplex: () => showSettings('duplex'), onComputerUse: () => showSettings('computer'), onFiles: openFiles };
+    onConfigureDuplex: () => showSettings('duplex'), onComputerUse: () => showSettings('computer'), onFiles: openFiles,
+    fastControl: {enabled: !!host || state?.computerUseMode==='fast', open: controlTarget===target, local:target==='phone',
+      label:host ? hostLabel(host) : targetLabel, accessible: !!state?.capabilities.accessibility,
+      launch:()=>openControl(), close:()=>setControlTarget(undefined)} };
   const revoked = !!client && connection.phase === 'revoked';
   const activeChat = !!state && (target === 'phone' ? !!state.settings || setupSkipped : !!client && !revoked);
   const skipSetup = () => { localStorage.setItem('nexa.mobile.setupSkipped', 'true'); setSetupSkipped(true); setTarget('phone'); };
@@ -266,7 +285,7 @@ export function MobileApp() {
       <button onClick={() => { setTarget('pair'); setTargetsOpen(false); }}><Plus size={21}/><span>{t('remote.addDevice')}</span><ArrowRight size={17}/></button>
     </div></MobileDialog>
     {workspaceOpen && <WorkspaceSheet hosts={state?.hosts ?? []} initialHost={target} onClose={()=>setWorkspaceOpen(false)}/>}
-    {settingsLoaded && state && <Suspense fallback={null}><PhoneSettingsSheet open={settingsOpen} initialGroup={settingsGroup} state={{ ...state, connectionSync: { ...state.connectionSync, ...syncResults } }} host={host} syncBusy={syncBusy} syncErrors={syncErrors} onSync={id => syncConnections(id)} onClose={() => setSettingsOpen(false)} onChanged={refresh} onForgot={() => { setTarget('phone'); void refresh(); }}/></Suspense>}
+    {settingsLoaded && state && <Suspense fallback={null}><PhoneSettingsSheet open={settingsOpen} initialGroup={settingsGroup} onOpenControl={openControl} state={{ ...state, connectionSync: { ...state.connectionSync, ...syncResults } }} host={host} syncBusy={syncBusy} syncErrors={syncErrors} onSync={id => syncConnections(id)} onClose={() => setSettingsOpen(false)} onChanged={refresh} onForgot={() => { setTarget('phone'); void refresh(); }}/></Suspense>}
     <MobileDialog open={sharePending} title={t('remote.mobileFiles')} onClose={() => setSharePending(false)}>
       <button className="mobile-primary" disabled={busy} onClick={() => void action(async () => {
         await invoke('mobile_files', {action:'receive'}); setSharePending(false); setFilesOpen(true);

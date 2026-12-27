@@ -29,6 +29,10 @@ export interface RemoteConnection {
 /** Chat depends on the transport contract, shared by browser and native hosts. */
 export interface NativeSpeechProgress { level?: number; text?: string; captured?: boolean }
 export interface NativeSpeech {
+  exactControlAnswer?: (text: string) => Promise<string | null>;
+  previewControl?: (text: string) => Promise<import('../computerUse/voicePreview').VoicePreview>;
+  requestMicrophone?: () => Promise<boolean>;
+  openMicrophoneSettings?: () => Promise<unknown>;
   prepare?: (requestId: string) => Promise<unknown>;
   listen: (language: string, requestId?: string, onProgress?: (event: NativeSpeechProgress) => void) => Promise<string>;
   cancel: (requestId?: string) => Promise<unknown>;

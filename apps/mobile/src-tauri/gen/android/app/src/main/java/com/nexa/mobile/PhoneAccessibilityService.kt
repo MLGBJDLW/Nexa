@@ -47,6 +47,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private val capture by lazy { PhoneScreenCapture(this) }
     private val overlay by lazy { PhoneAssistantOverlay(this) }
+    private val guide by lazy { PhoneGuide(this) }
     private val nativeInputWorker = Executors.newSingleThreadExecutor()
     private var activeRequest: Invoke? = null
     private var activeRequestId: String? = null
@@ -146,6 +147,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (shade) performGlobalAction(if (android.os.Build.VERSION.SDK_INT >= 31) GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE else GLOBAL_ACTION_BACK)
     }
     @Suppress("DEPRECATION") private fun invalidate() {
+        guide.dismiss()
         nodes.values.forEach { it.node.recycle() }
         nodes.clear()
         observation = ""
@@ -153,7 +155,10 @@ class PhoneAccessibilityService : AccessibilityService() {
         observedEditor = null
         observedEditorSignature = null
     }
-    private fun isProtected(node: AccessibilityNodeInfo) = node.isPassword || (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
+    private fun isProtected(node: AccessibilityNodeInfo): Boolean {
+        if (node.isPassword || (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)) return true
+        return protectedField(node.inputType, node.isEditable, node.viewIdResourceName, node.hintText, node.contentDescription)
+    }
     private fun signature(node: AccessibilityNodeInfo): String {
         val bounds = Rect(); node.getBoundsInScreen(bounds)
         val protected = android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive
@@ -173,7 +178,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         val result = JSONArray(); var visited = 0; var truncated = false
         fun walk(node: AccessibilityNodeInfo, depth: Int) {
             if (visited++ >= 512 || depth > 40) { truncated = true; return }
-            if (node.isPassword || (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)) { sensitive = true; return }
+            if (isProtected(node)) { sensitive = true; return }
             if (node.isVisibleToUser && !node.isPassword) {
                 val id = nodes.size
                 val bounds = Rect(); node.getBoundsInScreen(bounds)
@@ -214,6 +219,10 @@ class PhoneAccessibilityService : AccessibilityService() {
         overlay.finishControl(); overlay.restore()
         invoke.resolve(if (host == null || TaskService.remoteEnabled(this, host)) value else cancelled())
     }
+    fun holdingGuide(): Boolean = activeRequest == null && activeRemoteHost == null && guide.showing()
+    fun dismissCompletedGuide() {
+        if (activeRequest == null && !overlayCapturing) invalidate() else guide.dismiss()
+    }
     fun cancelAllRequests() {
         fun cancel() {
             cancellationEpoch++
@@ -223,6 +232,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (Looper.myLooper() == Looper.getMainLooper()) cancel() else main.post { cancel() }
     }
     fun cancelRequest(id: String, remoteHost: String? = null) = main.post {
+        if (remoteHost == null) guide.dismiss(id)
         if (activeRequestId == id && activeRemoteHost == remoteHost) activeRequest?.let { request ->
             reply(request, JSObject().apply { put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true); put("message", "Phone operation cancelled. Observe before continuing; never repeat an uncertain send.") })
             overlay.stopControl(); invalidate(); capture.cancelPending()
@@ -238,8 +248,15 @@ class PhoneAccessibilityService : AccessibilityService() {
             // SystemUI can expose the underlying root before its dismissal
             // animation stops intercepting gestures. Settle explicit approvals
             // before dispatching input, without replaying the input itself.
+            // A local guide cannot inject input. Do not wait for every
+            // animated status update, but keep the post-input and approval
+            // fences. The actual node is still refreshed before drawing.
+            val guideRead = remoteHost == null && arguments.getString("action") == "observe" &&
+                arguments.optBoolean("nexaGuideOnly", false)
+            val uiQuietMs = if (guideRead) 70L else 200L
+            val settleLimitMs = if (guideRead && now - lastActionAt >= 350) 240L else 1200L
             val approvalSettling = now - approvalResolvedAt < 1000 || (approvalWait?.resolved == true && !foregroundMatchesObservation())
-            if (now-started < 2000 && (approvalSettling || (read && now-started < 1200 && (now-lastActionAt < 350 || now-lastUiEventAt < 200)))) {
+            if (now-started < 2000 && (approvalSettling || (read && now-started < settleLimitMs && (now-lastActionAt < 350 || now-lastUiEventAt < uiQuietMs)))) {
                 main.postDelayed({ ready() }, 60)
             } else {
                 if (read && now - started < 1800) {
@@ -259,10 +276,11 @@ class PhoneAccessibilityService : AccessibilityService() {
             else if (activeRequest != null || overlayCapturing) invoke.resolve(JSObject().apply { put("code", "control_busy"); put("retryable", true); put("actionPerformed", false); put("message", "Another phone operation is still finishing. Wait for its result before acting.") })
             else {
                 activeRequest = invoke
+                guide.dismiss()
                 activeRequestId = requestId
                 activeRemoteHost = remoteHost
                 fastFeedback = arguments.optBoolean("nexaFastFeedback", false)
-                overlay.beginControl(arguments.getString("action") !in listOf("observe", "screenshot", "list_apps"))
+                overlay.beginControl(arguments.getString("action") !in listOf("observe", "screenshot", "list_apps", "highlight"))
                 ready()
             }
         }
@@ -276,6 +294,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             TaskService.keepControlScreenOn()
             when (args.getString("action")) {
                 "screenshot" -> captureObservation(args.optString("knownFrameId")) { result -> result.fold({ reply(invoke, it.state) }, { finishError(invoke, it) }) }
+                "highlight" -> showGuide(invoke, args)
                 "tap" -> tap(invoke, args)
                 "set_text" -> setText(invoke, args)
                 "list_apps" -> {
@@ -302,6 +321,45 @@ class PhoneAccessibilityService : AccessibilityService() {
         state.put("recovery", if (state.has("observationId")) "Inspect this new observation and use its observationId and nodes. For coordinates, capture a new screenshot. No input was sent." else "The accessible UI is unavailable. You may use home or open_app without observationId to recover, then observe. Do not repeat click, text or send actions without fresh evidence. If the screen remains unreadable, ask the user to continue manually.")
         reply(invoke, state)
     }
+    private fun showGuide(invoke: Invoke, args: JSObject) {
+        require(activeRemoteHost == null && args.optBoolean("nexaGuideOnly", false)) {
+            "A guide is available only for a local guidance request."
+        }
+        validateTarget(args)
+        val id = activeRequestId ?: error("Missing guide request.")
+        val key = observation
+        val candidate = target(args)
+        val bounds = Rect().also { candidate.node.getBoundsInScreen(it) }
+        val shape = args.optString("highlightStyle", "arrow")
+        fun valid(): Boolean {
+            if (instance !== this || key != observation || !controlAllowed() || !TaskService.canShowStatus(this) ||
+                !eligibleForPhoneGuide(observedPackage, sensitive,
+                    android.os.SystemClock.elapsedRealtime() - observedAt) ||
+                PhoneAccess.screenRecovery(this) != null || !foregroundMatchesObservation() ||
+                !captureWindowsSafe() || keyboardBounds().any { Rect.intersects(it, bounds) }) return false
+            validateNode(candidate)
+            return candidate.node.windowId == observedWindow &&
+                candidate.node.packageName?.toString() == observedPackage &&
+                observedRotation == rotation() && observedBounds.contains(bounds.centerX(),bounds.centerY())
+        }
+        if (!valid()) throw PhoneStale("The guide target is no longer available.")
+        guide.point(id, bounds, Rect(observedBounds), shape, ::valid) { drawn ->
+            if (activeRequest !== invoke) return@point
+            if (!drawn) {
+                finishError(invoke, PhoneStale("The guide could not be shown on this surface."))
+            } else {
+                reply(invoke, JSObject().apply {
+                    put("observationId", key)
+                    put("packageName", observedPackage)
+                    put("guideShown", true)
+                    put("highlightStyle", shape)
+                    put("actionPerformed", false)
+                    put("message", "Temporary guide shown. No input was sent.")
+                })
+            }
+        }
+    }
+
     private fun validateTarget(args: JSObject) {
         checkUnlocked()
         check(!TaskService.stopRequested.get()) { "The task was stopped." }
@@ -321,7 +379,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (!area.intersect(metrics.bounds.left + insets.left, metrics.bounds.top + insets.top,
                 metrics.bounds.right - insets.right, metrics.bounds.bottom - insets.bottom)) return false
         return windows.none { window ->
-            if (window.id == observedWindow) false else {
+            if (window.id == observedWindow || guide.owns(window.id)) false else {
                 val bounds = Rect(); window.getBoundsInScreen(bounds)
                 val ownOverlay = if (window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
                     val root = window.root

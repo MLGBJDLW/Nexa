@@ -154,6 +154,16 @@ pub(crate) fn prepare(
         .and_then(|t| t.desktop_camera(scope))
         .ok_or_else(|| invalid("Desktop session unavailable."))?;
     let receiver = camera.receiver(args);
+    if args["action"] == "click" {
+        if let Some(intent) = camera
+            .desktop_point(args)
+            .and_then(super::computer_use_tool::button_intent)
+        {
+            if args["intent"] != intent {
+                return Err(invalid(format!("This control requires intent={intent} and an explicit one-time review. No input was sent.")));
+            }
+        }
+    }
     if receiver.is_none() && args["action"] != "press" {
         return Err(invalid(control_session::STALE_VIEW));
     }
@@ -166,6 +176,7 @@ pub(crate) fn prepare(
         .try_lock_owned()
         .map_err(|_| invalid("An earlier desktop input is still pending."))?;
     let mut decision = guard.check(receiver, words, args)?;
+    decision.review |= args.get("confirm_ms").is_some();
     if control_session::closes_tab(args) {
         decision.review |= guard.review_close(turn, words)?;
     }

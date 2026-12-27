@@ -159,8 +159,8 @@ function PhoneDuplexSettings({ activeId, onConfigure }: { activeId?: string | nu
     error={error} savedNotice={saved ? t('live.duplexSaved') : undefined} onEdit={() => setSaved(false)} onUse={save} onConfigure={onConfigure}/>;
 }
 
-export default function PhoneSettingsSheet({ open, initialGroup, state, host, syncBusy, syncErrors, onSync, onClose, onChanged, onForgot }: {
-  open: boolean; initialGroup?: 'duplex' | 'computer'; state: MobileState; host?: NativeHost; syncBusy: Record<string, boolean>; syncErrors: Record<string, string>;
+export default function PhoneSettingsSheet({ open, initialGroup, onOpenControl, state, host, syncBusy, syncErrors, onSync, onClose, onChanged, onForgot }: {
+  open: boolean; initialGroup?: 'duplex' | 'computer'; onOpenControl?:(afterEnable?:boolean)=>void; state: MobileState; host?: NativeHost; syncBusy: Record<string, boolean>; syncErrors: Record<string, string>;
   onSync: (id: string) => Promise<ConnectionSyncSummary>; onClose: () => void; onChanged: () => Promise<void>; onForgot: () => void;
 }) {
   const { t, locale, setLocale, availableLocales } = useTranslation();
@@ -390,10 +390,14 @@ export default function PhoneSettingsSheet({ open, initialGroup, state, host, sy
         {host && <strong className="block text-sm">{t('remote.mobilePhone')}</strong>}
         <p className="mobile-section-hint">{t('settings.computerUsePhone')}</p>
         <ComputerUseModePicker phone mode={state.computerUseMode} disabled={busy}
+          onOpenFast={()=>onOpenControl?.()}
           onChange={mode => void action(async () => {
             await invoke('mobile_set_computer_use_mode', { mode });
             window.dispatchEvent(new Event('nexa:computer-use-changed'));
+            if(mode==='fast' && !host)onOpenControl?.(true);
           })}/>
+        {onOpenControl && (host || state.computerUseMode==='fast') && <button className="mobile-primary" type="button" disabled={busy}
+          data-testid="mobile-fast-settings-open" onClick={()=>onOpenControl?.()}><ComputerUseGlyph size={18}/>{t('settings.fastOpenPhone')}</button>}
       </div>)}
       {group('duplex', open && matches('duplex') && isExpanded('duplex') && <PhoneDuplexSettings activeId={state.activeConnectionId} onConfigure={protocol => {
         loadRecord(undefined, choices.find(item => item.id === duplexProviders[protocol].preset));

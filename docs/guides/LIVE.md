@@ -130,6 +130,11 @@ with its Stop button or press Escape twice while the chat has focus.
 
 ### Nexa Mode voice control
 
+On Android, open the [Nexa Mode panel](MOBILE_APP.md#nexa-mode-on-a-phone)
+on the chosen device. System dictation and a compatible phone realtime
+connection can each supply final utterances. Reading a reply pauses capture
+to avoid feeding playback into the next command.
+
 The [Nexa Mode bar](COMPUTER_USE.md#realtime-control) has its
 own microphone setting. Automatic mode inherits the saved compatible
 duplex selection. On Windows, OpenAI Realtime and Qwen Realtime connections

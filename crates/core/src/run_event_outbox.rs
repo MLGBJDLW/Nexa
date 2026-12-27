@@ -1498,7 +1498,7 @@ impl AgentRunEventOutboxActorContext {
             &self.run_id,
             Some(turn_id),
             terminal_sequence,
-            "The response stream could not be stored safely. Retry this message.",
+            "The response stream could not be stored safely. Check for completed actions before continuing.",
             "failed",
             Some(&serde_json::json!({ "reason": failure_reason })),
         );
@@ -1512,6 +1512,13 @@ impl AgentRunEventOutboxActorContext {
         self.completion
             .send_replace(AgentRunEventOutboxOutcome::Failed(failure));
     }
+}
+
+// Retry only a short writer contention failure. commit_run_event_batch is a
+// single transaction. The retry never includes model or tool execution.
+fn journal_busy(error: &CoreError) -> bool {
+    matches!(error, CoreError::Database(err) if matches!(err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)))
 }
 
 async fn commit_and_deliver(
@@ -1537,13 +1544,40 @@ async fn commit_and_deliver(
     let snapshots = if let Some(last) = durable_events.last() {
         let durable_high_water = last.event_seq;
         let durable_run_id = run_id.to_string();
-        let snapshots = database
-            .write_control(move |database| {
-                AgentTaskRuntime::new(database)
-                    .commit_run_event_batch(&durable_run_id, &durable_events)
-            })
-            .await?
-            .value;
+        let durable_events = Arc::new(durable_events);
+        let started = std::time::Instant::now();
+        let mut attempt = 0;
+        let snapshots = loop {
+            let batch = durable_events.clone();
+            let key = durable_run_id.clone();
+            let result = database
+                .write_control(move |database| {
+                    AgentTaskRuntime::new(database).commit_run_event_batch(&key, &batch)
+                })
+                .await;
+            match result {
+                Ok(committed) => break committed.value,
+                Err(error)
+                    if attempt < 2
+                        && journal_busy(&error)
+                        && started.elapsed() < Duration::from_millis(120) =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(12 * attempt)).await;
+                }
+                Err(error) => {
+                    let category = match &error {
+                        CoreError::Database(e) => format!("{:?}", e.sqlite_error_code()),
+                        CoreError::Conflict(_) => "closed".into(),
+                        CoreError::InvalidInput(_) => "contract".into(),
+                        _ => "other".into(),
+                    };
+                    tracing::warn!(%category, attempt, durable_high_water, previous = *durable_sequence,
+                        batch_size = durable_events.len(), "Failed to commit run events");
+                    return Err(error);
+                }
+            }
+        };
         *durable_sequence = durable_high_water;
         snapshots
     } else {
@@ -1557,6 +1591,20 @@ async fn commit_and_deliver(
         delivery.deliver_task_run_snapshot(conversation_id, snapshot);
     }
     Ok(())
+}
+
+#[test]
+fn fast_journal_never_retries_conflicts_or_constraints() {
+    let db_error = |code| {
+        CoreError::Database(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    };
+    assert!(journal_busy(&db_error(rusqlite::ffi::SQLITE_BUSY)));
+    assert!(journal_busy(&db_error(rusqlite::ffi::SQLITE_LOCKED)));
+    assert!(!journal_busy(&db_error(rusqlite::ffi::SQLITE_CONSTRAINT)));
+    assert!(!journal_busy(&CoreError::Conflict("closed".into())));
 }
 
 /// Compact only adjacent, offset-contiguous canonical fragments in one commit.

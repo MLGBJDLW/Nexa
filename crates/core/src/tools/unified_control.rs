@@ -271,11 +271,12 @@ fn route_call_impl(
         && (body.contains_key("frame")
             || matches!(
                 action.as_str(),
-                "open_app" | "open_url" | "observe" | "look"
+                "open_app" | "open_url" | "observe" | "look" | "list_windows"
             ))
     {
         body.insert("action".into(), Value::String(action));
         let mut arguments = Value::Object(body);
+        crate::live_analysis::fast_sequence::compile(&mut arguments)?;
         normalize_desktop_launch(&mut arguments)?;
         return Ok(Some(RoutedControlCall {
             target_kind: "desktop".into(),
@@ -377,8 +378,31 @@ fn route_call_impl(
             }
             let observed_input = matches!(
                 action.as_str(),
-                "tap" | "click" | "set_text" | "scroll_forward" | "scroll_backward" | "back"
+                "tap"
+                    | "click"
+                    | "set_text"
+                    | "scroll_forward"
+                    | "scroll_backward"
+                    | "back"
+                    | "highlight"
             );
+            if action == "highlight"
+                && (device != Some("local")
+                    || body
+                        .get("node_id")
+                        .and_then(Value::as_u64)
+                        .is_none_or(|n| n >= 512)
+                    || body.keys().any(|k| {
+                        !matches!(
+                            k.as_str(),
+                            "action" | "node_id" | "observation_id" | "highlight_style"
+                        )
+                    }))
+            {
+                return Err(
+                    "A phone guide requires one visible local node and no input fields.".into(),
+                );
+            }
             if (observed_input || action == "open_app") && package.is_none() {
                 return Err("This phone action requires target.package_name from the observed app or app inventory.".into());
             }

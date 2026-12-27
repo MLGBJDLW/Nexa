@@ -1,0 +1,8 @@
+sample,source,explicit_text_only,end_to_asr_ms,setup_ms,first_text_ms,executor_ms,tools,correct,agent_ok
+1,text,0,,823,2150,2200,0,1,1
+2,text,1,,592,1135,1185,0,1,1
+3,text,1,,580,1172,1220,0,1,1
+4,text,0,,538,967,1046,0,1,1
+5,text,0,,580,1111,1178,0,1,1
+6,text,1,,548,990,1094,0,1,1
+7,fixed_voice,0,7847,873,1640,1787,0,1,1

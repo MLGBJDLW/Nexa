@@ -614,6 +614,10 @@ async fn authenticated_phone_routes_keep_origin_scope_and_revocation_on_real_soc
         422
     );
     assert_eq!(rpc(json!({"method":"chat.start","params":{"conversationId":"chat","connectionId":"model","message":"hello","idempotencyKey":"bad"}})).send().await.unwrap().status(),400);
+    let invalid = json!({"method":"chat.fastStart","params":{"conversationId":"chat","connectionId":"model","message":"hello","idempotencyKey":"bad"}});
+    assert_eq!(rpc(invalid).send().await.unwrap().status(), 400);
+    let override_policy = json!({"method":"chat.fastStart","params":{"conversationId":"chat","connectionId":"model","message":"hello","idempotencyKey":uuid::Uuid::new_v4().to_string(),"toolApprovalMode":"allow_all"}});
+    assert_eq!(rpc(override_policy).send().await.unwrap().status(), 422);
     assert_eq!(host.calls.load(Ordering::SeqCst), 0);
     let voice = rpc(preference.clone()).send().await.unwrap();
     assert_eq!(voice.status(), 200);

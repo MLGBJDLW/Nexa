@@ -277,58 +277,7 @@ fn apply_computer_use_instructions(prompt: &str, artifacts: &mut Option<serde_js
     fields.insert(CONTEXT.into(), context.into());
 }
 
-/// Keep only a short, contiguous stretch of this bar's visible dialogue.
-/// Tool payloads, prior preference envelopes, media and old authorization
-/// must never become the input of a new task.
-pub(super) fn recent_panel_dialogue(
-    history: Vec<ConversationMessage>,
-    before: i64,
-) -> Vec<ConversationMessage> {
-    let mut recent = Vec::new();
-    let mut turns = 0;
-    let mut accepted = 0;
-    for mut message in history.into_iter().rev().filter(|m| m.sort_order < before) {
-        match message.role {
-            Role::User => {
-                let kind = message.artifacts.as_ref().and_then(|a| a["kind"].as_str());
-                if kind == Some("steering") {
-                    continue;
-                }
-                let voice = kind == Some("liveToolRequest")
-                    && message.id.starts_with("duplex:")
-                    && message.conversation_id.starts_with("fast-control-")
-                    && message
-                        .artifacts
-                        .as_ref()
-                        .is_some_and(|a| a["nexaMode"] == true);
-                if (!voice && kind != Some("fastComputerUse")) || turns == 5 {
-                    break;
-                }
-                turns += 1;
-            }
-            Role::Assistant if message.tool_calls.is_empty() && message.tool_call_id.is_none() => {}
-            _ => continue,
-        }
-        if message.content.trim().is_empty() {
-            continue;
-        }
-        message.artifacts = None;
-        message.image_attachments = None;
-        message.thinking = None;
-        message.tool_calls.clear();
-        message.tool_call_id = None;
-        message.content = message.content.chars().take(480).collect();
-        message.token_count = 0;
-        let user = message.role == Role::User;
-        recent.push(message);
-        if user {
-            accepted = recent.len();
-        }
-    }
-    recent.truncate(accepted);
-    recent.reverse();
-    recent
-}
+pub(super) use nexa_core::agent::recent_control_dialogue as recent_panel_dialogue;
 
 fn launch_model_route<'a>(
     config: &'a DbAgentConfig,
@@ -478,6 +427,43 @@ fn selected_config(saved: &DbAgentConfig, model: &str) -> Result<DbAgentConfig, 
         choice.service_tier = None;
     }
     choice.apply(saved).map_err(|e| e.to_string())
+}
+
+// Only the account/model pair measured on this endpoint is eligible for
+// automatic brief answers. Keep explicit control models, custom prompts,
+// reasoning requests and every visual task on their original actor.
+const FAST_FACT_MODEL: &str = "qwen4-35b-a3b";
+
+fn quick_fact_is_eligible(
+    provider: &str,
+    endpoint: Option<&str>,
+    model: &str,
+    text: &str,
+    attributes: &serde_json::Value,
+) -> bool {
+    provider == "qwen"
+        && model == "qwen4-max"
+        && attributes["kind"] == "fastComputerUse"
+        && attributes["computerUseFast"] == true
+        && attributes["computerUseRapidReply"] == true
+        && attributes.get("computerUseModel").is_none()
+        && attributes.get("computerUseInstructions").is_none()
+        && attributes
+            .get(nexa_core::conversation::LLM_CONTEXT_CONTENT_ARTIFACT_KEY)
+            .is_none()
+        && attributes["computerUseModelReasoning"] != true
+        && nexa_core::nexa_mode::simple_fact_question(text)
+        && endpoint
+            .and_then(|url| url::Url::parse(url).ok())
+            .is_some_and(|url| {
+                url.scheme() == "https"
+                    && url.host_str() == Some("token-plan.cn-beijing.maas.aliyuncs.com")
+                    && url.port().is_none()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
 }
 
 /// Pin the same resolved provider, API endpoint and inference options that
@@ -798,6 +784,39 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     } else {
         select_agent_config_for_conversation(&state.db, &conv, agent_config_id.as_deref())?
     };
+    // Validate the primary actor first. The microphone lease separately pins
+    // the automatic-answer preference. The alternate model is a host constant:
+    // the renderer cannot supply a model, account, URL or approval for it.
+    let quick_fact = agent_config_override_is_authoritative
+        && conversation_id.starts_with("fast-control-")
+        && conv.project_id.is_none()
+        && conv.persona_id.is_none()
+        && attachments.is_none()
+        && persona_id.is_none()
+        && skill_ids.as_ref().is_none_or(|ids| ids.is_empty())
+        && vision_turn_override.is_none()
+        && !execution_mode.is_plan()
+        && !force_workspace_isolation
+        && !collaboration_mode.is_moa()
+        && !power_mode.is_nexus()
+        && task_orchestrator_run_id.is_none()
+        && retry_from_message_id.is_none()
+        && resume_checkpoint_id.is_none()
+        && user_artifacts.as_ref().is_some_and(|a| {
+            quick_fact_is_eligible(
+                &db_config.provider,
+                db_config.base_url.as_deref(),
+                &db_config.model,
+                &message,
+                a,
+            )
+        });
+    let primary_actor = quick_fact.then(|| voice_actor_stamp(&db_config));
+    let db_config = if quick_fact {
+        selected_config(&db_config, FAST_FACT_MODEL)?
+    } else {
+        db_config
+    };
     // Reject known runtime incompatibilities before Retry can replace a
     // paused task, its checkpoint and any subsequent conversation turns.
     let runtime_kind = crate::agent_runtime::AgentRuntimeKind::from_provider(&db_config.provider);
@@ -973,7 +992,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 &conversation_id,
                 &message,
                 ticket.as_str().ok_or("Invalid microphone handoff")?,
-                voice_actor_stamp(&db_config),
+                primary_actor.unwrap_or_else(|| voice_actor_stamp(&db_config)),
                 user_artifacts.as_mut().ok_or("Missing control request")?,
             )?)
         }
@@ -985,12 +1004,15 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     } else {
         execution_mode
     };
-    let observe_foreground = user_artifacts.as_ref().is_some_and(|data| {
-        data["kind"] == "fastComputerUse" && data["computerUseObserveForeground"] == true
-    });
-    let minimum_reasoning = !user_artifacts
-        .as_ref()
-        .is_some_and(|data| data["computerUseModelReasoning"] == true);
+    let minimum_reasoning = nexa_core::agent::fast_minimum_reasoning(
+        &message,
+        user_artifacts
+            .as_ref()
+            .is_some_and(|data| data["computerUseModelReasoning"] == true),
+        user_artifacts
+            .as_ref()
+            .is_some_and(|data| data["computerUseAdaptive"] == true),
+    );
     let review_requested = user_artifacts
         .as_mut()
         .and_then(serde_json::Value::as_object_mut)
@@ -1418,7 +1440,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
 
             let mut app_cfg = db.load_app_config().unwrap_or_default();
             let fast_control = panel_request && app_cfg.computer_use_mode.is_fast();
-            if _voice_claim.is_some() && !fast_control {
+            if panel_request && !fast_control {
                 return Err("Nexa Mode was disabled during voice input.".into());
             }
             if fast_control || db.turn_skips_personal_memory(&turn_id).unwrap_or(true) {
@@ -1609,25 +1631,34 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 }
             };
             let history_started = Instant::now();
-            let history_conversation_id = conv_id.clone();
-            let projection = db_executor
-                .read(move |database| {
-                    if fast_control {
-                        nexa_core::context_maintenance::load_context_handoff_projection(
-                            database, &history_conversation_id, 8192,
-                        )
-                    } else {
-                        nexa_core::context_maintenance::load_context_projection(
-                            database, &history_conversation_id,
-                        )
-                    }
-                })
-                .await
-                .map_err(|error| error.to_string())?
-                .value;
-            let mut history = projection.messages;
-            if fast_control {
-                history=super::panel_dialogue::merge(&conv_id,history,user_message_sort_order);
+            // A standalone FastAnswer cannot use history. Do not load
+            // earlier screen/tool material only to discard it immediately.
+            let mut history = if quick_fact {
+                Vec::new()
+            } else {
+                let history_conversation_id = conv_id.clone();
+                db_executor
+                    .read(move |database| {
+                        if fast_control {
+                            nexa_core::context_maintenance::load_context_handoff_projection(
+                                database, &history_conversation_id, 8192,
+                            )
+                        } else {
+                            nexa_core::context_maintenance::load_context_projection(
+                                database, &history_conversation_id,
+                            )
+                        }
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .value.messages
+            };
+            if fast_control && !quick_fact {
+                history=if conv_id.starts_with("fast-control-"){
+                    super::panel_dialogue::merge(&conv_id,history,user_message_sort_order)
+                }else{
+                    recent_panel_dialogue(history,user_message_sort_order)
+                };
             }
             let history = history.into_iter()
                 .filter(|entry| {
@@ -1657,8 +1688,10 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             } else { None };
             let desktop_turn_config =
                 build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
-                    request_kind: if fast_control {
-                        nexa_core::agent::AgentRequestKind::FastComputerUse { minimum_reasoning, observe_foreground }
+                    request_kind: if quick_fact && fast_control {
+                        nexa_core::agent::AgentRequestKind::FastAnswer
+                    } else if fast_control {
+                        nexa_core::agent::AgentRequestKind::FastComputerUse { minimum_reasoning }
                     } else {
                         nexa_core::agent::AgentRequestKind::MainAgentStep
                     },
@@ -2278,6 +2311,27 @@ mod initialization_error_tests {
             nexa_core::conversation::conversation_message_llm_context_content(&prompt),
             "Edited\n\nComputer Use preferences from the user\nConfirm before sharing."
         );
+    }
+
+    #[test]
+    fn fast_brief_model_cannot_receive_a_screen_or_switch_accounts() {
+        let a = serde_json::json!({"kind":"fastComputerUse","computerUseFast":true,"computerUseRapidReply":true});
+        let url = "https://token-plan.cn-beijing.maas.aliyuncs.com/v1";
+        let eligible = |s: &str, endpoint: &str, v: &serde_json::Value| {
+            super::quick_fact_is_eligible("qwen", Some(endpoint), "qwen4-max", s, v)
+        };
+        assert!(eligible("什么是光合作用？", url, &a));
+        assert!(!eligible("点一下右边的按钮", url, &a));
+        assert!(!eligible("什么是光合作用？", "https://example.org/v1", &a));
+        for k in [
+            "computerUseModel",
+            "computerUseInstructions",
+            "computerUseModelReasoning",
+        ] {
+            let mut blocked = a.clone();
+            blocked[k] = true.into();
+            assert!(!eligible("什么是光合作用？", url, &blocked));
+        }
     }
 
     #[test]

@@ -146,7 +146,7 @@ fn valid_class(exe: &str, class: &str) -> bool {
     )
 }
 
-enum Match<'a> {
+pub(in crate::tools) enum Match<'a> {
     Installed {
         class: Option<&'a str>,
         hash: String,
@@ -157,12 +157,21 @@ enum Match<'a> {
 }
 
 impl<'a> Match<'a> {
-    fn installed(app: &'a InstalledApplication) -> Self {
+    pub(in crate::tools) fn installed(app: &'a InstalledApplication) -> Self {
         Self::Installed {
             class: app.browser_class(),
             hash: app.path_hash(),
             package: app.system_package(),
         }
+    }
+
+    // A foreground change alone is not evidence that the requested app
+    // opened. Reuse the package, path and class checks from activation.
+    pub(in crate::tools) fn foreground(&self) -> Option<(u64, u32, u64)> {
+        let window = unsafe { GetForegroundWindow() };
+        let (id, _) = self.identify(window)?;
+        let receiver = (id.handle, id.pid, id.started);
+        (super::foreground_receiver() == Some(receiver)).then_some(receiver)
     }
 
     fn identify(&self, window: HWND) -> Option<(Identity, String)> {

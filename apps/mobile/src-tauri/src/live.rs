@@ -218,6 +218,73 @@ pub(crate) async fn start(
     Ok(snapshot)
 }
 
+/// Phone microphone only. A fresh IPC channel belongs to one panel.
+struct ControlMicrophone(tauri::ipc::Channel<Value>);
+
+#[async_trait::async_trait]
+impl LiveToolBridge for ControlMicrophone {
+    fn definitions(&self) -> Vec<nexa_core::llm::ToolDefinition> {
+        Vec::new()
+    }
+    async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+        Err("No control tools are available on the microphone route.".into())
+    }
+    fn voice_committed(&self, turn: u64) {
+        let _ = self.0.send(json!({"kind":"recognizing","turn":turn}));
+    }
+    fn voice_input(&self, event: voice_input::Event) {
+        use voice_input::Event::*;
+        let update = match event {
+            Begin { turn } => json!({"kind":"begin","turn":turn}),
+            Stop { turn } => json!({"kind":"stop","turn":turn}),
+            Discarded { turn } => json!({"kind":"discarded","turn":turn}),
+            Partial { turn, text } => json!({"kind":"partial","turn":turn,"text":text}),
+            Final {
+                turn,
+                text,
+                read_only,
+            } => json!({"kind":"final","turn":turn,"text":text,"readOnly":read_only}),
+        };
+        let _ = self.0.send(update);
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn mobile_control_listen(
+    app: AppHandle,
+    manager: State<'_, LiveSessionManager>,
+    connection_id: String,
+    protocol: NativeLiveProtocol,
+    model: String,
+    updates: tauri::ipc::Channel<Value>,
+) -> Result<Value, String> {
+    let saved = selected(&app, &connection_id, None).await?;
+    let cfg = connections::provider_config(&saved)?;
+    if !voice_input::supported(protocol, &model)
+        || !NativeLiveProtocol::duplex_catalog(
+            cfg.provider_type,
+            saved.base_url.as_deref(),
+            !saved.api_key.trim().is_empty(),
+        )
+        .get(&protocol)
+        .is_some_and(|models| models.contains(&model.as_str()))
+    {
+        return Err("Choose an available realtime transcription model.".into());
+    }
+    let route = LiveRoute::Native(NativeLiveConfig {
+        protocol,
+        model,
+        base_url: protocol.connection_endpoint(saved.base_url.as_deref(), None)?,
+        api_key: saved.api_key,
+    });
+    let handle = manager.start(
+        OWNER,
+        route,
+        voice_input::options(Arc::new(ControlMicrophone(updates))),
+    )?;
+    Ok(json!({"id":handle.id,"sampleRate":protocol.sample_rate()}))
+}
+
 #[tauri::command]
 pub(crate) fn mobile_live_audio(
     manager: State<'_, LiveSessionManager>,
@@ -241,6 +308,18 @@ pub(crate) async fn mobile_live(
     input: Value,
 ) -> Result<Value, String> {
     let text = |key: &str| input[key].as_str().ok_or_else(|| format!("Missing {key}"));
+    // Optional on-device preview for system dictation and realtime
+    // partials. This branch cannot open a device, consult history, or
+    // send anything to the paired host or to a model.
+    // A committed utterance can be solved locally while its normal run
+    // is persisted. The same parser must accept the entire utterance.
+    if action == "exactControlAnswer" {
+        return Ok(json!(nexa_core::nexa_mode::quick_reply(text("text")?)));
+    }
+    if action == "previewControl" {
+        let words = text("text")?;
+        return Ok(json!(voice_input::preview(words)));
+    }
     let state = runtime.get(&app).await?;
     match action.as_str() {
         "connections" => {
@@ -295,6 +374,12 @@ pub(crate) async fn mobile_live(
                     input["playbackOverrun"].as_bool().unwrap_or_default(),
                 )
                 .map(|()| Value::Null)
+        }
+        "stopControl" => {
+            let session = text("sessionId")?;
+            manager.interrupt_voice_input(OWNER, session)?;
+            manager.stop(OWNER, session).await?;
+            Ok(Value::Null)
         }
         "stop" => {
             let snapshot = manager

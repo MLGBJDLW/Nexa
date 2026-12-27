@@ -42,6 +42,9 @@ class TaskService : Service() {
         val stopRequested = AtomicBoolean(false)
         @Volatile var remoteHost: String? = null
         @Volatile var localTaskActive = false
+        // Display-only grace after a successful guide. New work replaces
+        // the nonce. Its old timer cannot stop the replacement task.
+        @Volatile var guideLease: String? = null
         @Volatile private var activeService: TaskService? = null
         // Grant changes, notification callbacks and delayed input all run on
         // the main thread. A revoked grant is never restored by an unblock.
@@ -65,6 +68,7 @@ class TaskService : Service() {
         fun requestStop(context: Context) {
             val running = !stopRequested.getAndSet(true) || remoteHost != null || localTaskActive
             activeService?.statusPosted = false
+            guideLease = null
             remoteHost = null
             localTaskActive = false
             if (running) {

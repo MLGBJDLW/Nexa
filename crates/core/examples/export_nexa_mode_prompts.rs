@@ -1,7 +1,6 @@
 //! Export the exact bundled controller instructions without opening the
 //! user's database, loading preferences or contacting a model provider.
-#[path = "../src/nexa_mode.rs"]
-mod nexa_mode;
+use nexa_core::nexa_mode;
 
 use std::io::Write;
 use std::path::PathBuf;
