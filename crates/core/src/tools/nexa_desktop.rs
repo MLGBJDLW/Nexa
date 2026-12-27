@@ -36,6 +36,8 @@ tokio::task_local! {
     // The host can finish these exact local proposals from its own receipt
     // or verified guide probe. Never spend the shared UIA slot on a summary.
     pub(crate) static LOCAL_RECEIPT: bool;
+    pub(crate) static CHECK_SHORTCUT: bool;
+    pub(crate) static RECOVERY_VIEW: bool;
 }
 
 fn stale_before_input(artifacts: &Value) -> bool {
@@ -52,7 +54,8 @@ async fn observation(
     // An overview, app switch and ordinary gesture read back pixels only.
     // A deliberate single-monitor inspection may add bounded UIA hints.
     if LOCAL_RECEIPT.try_with(|local| *local).unwrap_or(false)
-        || !requests_control_hints(ctx.arguments)
+        || !(requests_control_hints(ctx.arguments)
+            || RECOVERY_VIEW.try_with(|v| *v).unwrap_or(false))
     {
         return (!stopped(ctx))
             .then(|| camera.frame_metadata(number))
@@ -206,6 +209,7 @@ fn attach_observation(output: &mut ToolOutput, meta: &Value, jpeg: String) {
             "activationPath",
             "startKeySent",
             "taskbarFocused",
+            "shortcutContext",
             "startDismissed",
             "requestedAppState",
             "requestedAppVisible",
@@ -911,6 +915,26 @@ impl SessionTool {
                         return Err(invalid("Control cancelled."));
                     }
                     start_receipt(&mut meta, args, surface, ready);
+                    if CHECK_SHORTCUT.try_with(|v| *v).unwrap_or(false)
+                        && surface.is_none()
+                        && matches!(args["action"].as_str(), Some("observe" | "switch_app"))
+                    {
+                        let desktop = camera.clone();
+                        let context = tokio::time::timeout(
+                            Duration::from_millis(220),
+                            tokio::task::spawn_blocking(move || desktop.shortcut_context(n)),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten();
+                        if stopped(ctx) {
+                            return Err(invalid("Control cancelled."));
+                        }
+                        if let Some(context) = context {
+                            meta["shortcutContext"] = json!(context);
+                        }
+                    }
                     if (status == control_session::INSPECTED
                         && matches!(args["action"].as_str(), Some("look" | "observe"))
                         || args["action"] == "press"

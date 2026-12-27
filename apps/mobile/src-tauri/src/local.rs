@@ -347,24 +347,17 @@ impl LocalRuntime {
             None
         };
         if options.fast_mode && continuation.is_none() {
-            let read_only = if options.spoken {
+            if options.spoken {
                 nexa_core::live_analysis::voice_input::route_final(
                     &text,
                     conversation_id
                         .as_deref()
                         .is_some_and(|id| self.db.recent_fast_selection(id).unwrap_or(false)),
                 )
-                .ok_or("No actionable voice instruction.")?
-            } else {
-                false
-            };
-            // A fresh request may narrow the selected mode, never expand
-            // an explicit Plan selection or a saved continuation's scope.
-            options.execution_mode = nexa_core::nexa_mode::control_execution_mode(
-                options.execution_mode,
-                &text,
-                read_only,
-            );
+                .ok_or("No actionable voice instruction.")?;
+            }
+            // New Nexa Mode requests never inherit the ordinary chat plan.
+            options.execution_mode = AgentExecutionMode::Normal;
         }
         if options.fast_mode
             && (scheduled.is_some()
@@ -848,6 +841,7 @@ impl LocalRuntime {
                     options.adaptive,
                 ),
             };
+            config.fast_instruction_only = nexa_core::nexa_mode::restrict_gestures(&text);
             config.system_prompt = nexa_core::agent::FAST_PHONE_PROMPT.into();
             config.volatile_system_sections.clear();
             config.native_search_plan = Default::default();

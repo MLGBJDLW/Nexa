@@ -38,7 +38,6 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   const [notice, setNotice] = useState('');
   const [recovered,setRecovered]=useState<ComputerPanelData['recovered']>();
   const recovery=useRef(0);
-  const dismissedRecovery=useRef<string | undefined>(undefined);
   useLayoutEffect(()=>{
     const refresh=()=>setPreferences(readComputerPreferences());
     window.addEventListener('nexa:fast-preferences',refresh);
@@ -75,7 +74,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     pointer.begin();
     setLocalReply(undefined);
     const key=measuring.current;
-    if (!key || !isTauri() || steering || recovered || preferences.instructions.trim() ||
+    if (!key || !isTauri() || steering || preferences.instructions.trim() ||
         preferences.useModelReasoning || preferences.adaptive || !canPreviewLocalAnswer(text))return;
     // Only a settled input has a measurement key. This does not create
     // a run, grant tool authority, or acknowledge the pending submission.
@@ -125,7 +124,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     if(isTauri())void invoke('dismiss_computer_use_guides_cmd',{owner,conversationId:workspace.activeId}).catch(()=>{});
   },[owner,epoch,workspace.activeId]);
   function customize(words:string){
-    if(collapsed || needsReview || workspace.isStreaming || launch.current || recovered)return false;
+    if(collapsed || needsReview || workspace.isStreaming || launch.current)return false;
     const edit=overlayEdit(words);
     if(!edit)return false;
     if(edit.type==='clear')dismissGuides();
@@ -160,9 +159,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       setNotice('');
     },
     enabled:voiceEnabled,onError:setNotice});
-  // Live input bypasses the review-only draft submission. Keep text
-  // dictation available, but don't forward a checkpoint to a live actor.
-  const micBlocked = choosing || (realtime ? !!recovered || !voiceEnabled || (!voice.active && (!canSend || busy))
+  const micBlocked = choosing || (realtime ? !voiceEnabled || (!voice.active && (!canSend || busy))
     : composerDictating || !canSend || collapsed);
   useLayoutEffect(()=>{
     if(!queued || !voice.shared || !voiceEnabled || !voice.running() || !canSend ||
@@ -325,8 +322,6 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     if (!('epoch' in action)) return;
     if(action.kind==='clear' && action.recoveryId){
       if(action.epoch===epoch && action.recoveryId===recovered?.id){
-        // The next submission can arrive over IPC before React rerenders.
-        dismissedRecovery.current=action.recoveryId;
         setRecovered(undefined);
       }
       return;
@@ -337,8 +332,13 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       const prior=await workspace.recall().catch(()=>null);
       if(!alive.current || recovery.current!==version || activeCommand.current || voice.running())return;
       if(!prior){setNotice(t('common.retry'));return;}
-      const note=[t('settings.fastCheckPrevious'),prior.request,
-        t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)})].join('\n');
+      // The history button only fills an editable draft. Keep the previous
+      // request quoted, without a tool call, ticket or execution grant.
+      const note=[
+        t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)}),
+        ...(prior.uncertain ? [t('settings.fastCheckPrevious')] : []),
+        JSON.stringify(prior.request),
+      ].join('\n');
       setRecovered({id:crypto.randomUUID(),text:note});return;
     }
     if (action.kind==='liveText') {
@@ -384,7 +384,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       setNotice(''); setTranscript(undefined);
       try {
         const accepted = await submit(action.text, busy ? '' : preferences.instructions,
-          {signal:controller.signal,reviewOnly:!!recovered && dismissedRecovery.current!==recovered.id, useModelReasoning:preferences.useModelReasoning,adaptive:preferences.adaptive,
+          {signal:controller.signal,useModelReasoning:preferences.useModelReasoning,adaptive:preferences.adaptive,
             fastModel:preferences.fastModel});
         if (!accepted) throw new Error(t('common.retry'));
         if(!busy && !controller.signal.aborted)measuring.current?.mark('launch');

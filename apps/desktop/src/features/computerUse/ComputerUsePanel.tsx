@@ -121,7 +121,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     if(!prior||prior.id===lastRecall.current||collapsed)return;
     lastRecall.current=prior.id;
     // A checkpoint can finish loading after the user started another
-    // command. Never attach review mode to that unrelated draft.
+    // command. Never overwrite that draft or send the previous request.
     if(draft.trim() || pending || dictation || startingMic) act({kind:'clear',recoveryId:prior.id});
     else setDraft(prior.text);
   },[data.recovered,collapsed,draft,pending,dictation,startingMic,act]);
@@ -213,11 +213,11 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     startMic(!draft);
   }, [act, data.micBlocked, data.realtime, startMic, startingMic, collapsed, dictation, pending, draft]);
   const startLiveView = useCallback(()=>{
-    if(!data.realtime || data.micBlocked || data.approval || data.plan || active || collapsed || !!draft.trim())return;
+    if(!data.realtime || data.micBlocked || data.approval || active || collapsed || !!draft.trim())return;
     editor.current?.blur();
     setEditingVoice(false);
     startMic(true,undefined,true);
-  },[data.realtime,data.micBlocked,data.approval,data.plan,active,collapsed,draft,startMic]);
+  },[data.realtime,data.micBlocked,data.approval,active,collapsed,draft,startMic]);
   const escape = useRef(-Infinity);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -281,7 +281,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     : nativeControl || data.path?.length ? 'runningTool' : data.busy || pending || data.progress==='recognizing' ? 'thinking' : dictation ? 'waitingForUser' : 'idle';
   const shareHelp = [t('settings.fastLiveScope'),data.realtime?.model,'Ctrl+Shift+D'].filter(Boolean).join(' · ');
   const pet=usePanelAvatar(data.pet,pose,!!data.answered,close=>data.realtime && !active && !collapsed &&
-    !draft.trim() && !data.approval && !data.plan && (
+    !draft.trim() && !data.approval && (
       <button type="button" className="cu-share-action" aria-description={shareHelp} disabled={data.micBlocked}
         onClick={()=>{close();startLiveView();}}>
         <MonitorPlay size={15}/>{t('settings.fastLiveView')}
@@ -291,7 +291,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     !data.review && !data.approval && !data.notice && !error && working);
   const voiceHint = listening && !working && !discarded && data.realtime?.hint;
   const shortStatus = voiceHint || (discarded ? status : listening ? t('live.listening') : '');
-  const baseWidth = panelWidth(layout, draft, collapsed ? 'Nexa' : shortStatus, collapsed, pet.open, compact, pet.enabled, active, !!data.plan || !!data.recovered);
+  const baseWidth = panelWidth(layout, draft, collapsed ? 'Nexa' : shortStatus, collapsed, pet.open, compact, pet.enabled, active);
   const sharing = !!data.realtime?.sharing && !!dictation && !collapsed;
   const canClear = !!(data.guideVisible || data.path?.includes('highlight'));
   const width = Math.min(530, baseWidth + (canClear && compact && !collapsed ? 30 : 0) + (sharing ? 93 : 0));
@@ -422,7 +422,6 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
             {compact && working && activity}
           </div>
           {data.canRecall && !draft && !active && button(t('settings.fastContinue'),<History size={16}/>,()=>act({kind:'recall'}),!ready,'cu-recall')}
-          {(data.plan || data.recovered) && <span className="cu-plan">{t('chat.planLabel')}</span>}
           {(!pet.enabled || !compact) && mic}
           {draft.trim() && button(t('chat.send'), pending ? <Loader2 size={17} className="animate-spin"/> : <ArrowUp size={18} strokeWidth={2.4}/>,
             () => void send(draft), !ready, 'cu-send')}

@@ -670,7 +670,6 @@ mod tests {
 
     #[test]
     fn fast_voice_polite_commands_and_corrections_do_not_become_plan_turns() {
-        use crate::agent::AgentExecutionMode::{Normal, Plan};
         for words in [
             "能打开我们的taskbar吗?",
             "没有一个已经打开过的chrome,看有没有找到。",
@@ -686,16 +685,7 @@ mod tests {
         ] {
             let read_only = route_final(words, false).expect("recognized request");
             assert!(!read_only, "{words}");
-            assert_eq!(
-                crate::nexa_mode::control_execution_mode(Normal, words, read_only),
-                Normal,
-                "{words}"
-            );
-            assert_eq!(
-                crate::nexa_mode::control_execution_mode(Plan, words, read_only),
-                Plan,
-                "{words}"
-            );
+            assert!(!crate::nexa_mode::restrict_gestures(words), "{words}");
         }
         for words in [
             "只看一下当前窗口",

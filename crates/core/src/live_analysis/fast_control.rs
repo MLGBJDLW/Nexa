@@ -33,7 +33,7 @@ pub fn definition() -> ToolDefinition {
         parameters: json!({"type":"object","properties":{
             "action":{"type":"string","enum":["click","scroll","press","type","drag","highlight","move"]},
             "frame":{"type":"integer"}, "x":{"type":"integer"},"y":{"type":"integer"},
-            "view":{"type":"string","enum":["active","desktop","detail","aim","pointer"],"description":"Only for look. desktop: all screens. active: current screen. detail: clean 2x crop. aim: 2x crop with a blue proposed point. pointer: 2x around the actual mouse. No mouse input."},
+            "view":{"type":"string","enum":["active","desktop","detail","aim","pointer"],"description":"Only for look. desktop and active: full visible desktop. detail: clean 2x crop. aim: 2x crop with a blue proposed point. pointer: 2x around the actual mouse. No mouse input."},
             "intent":{"type":"string","enum":["draft","append","revise","submit","close"],"description":"Use submit for Send, Pay, Publish or form submission, close for a close button. Omit for ordinary navigation, search and local document saves. Never authorizes input."},
             "to_x":{"type":"integer"},"to_y":{"type":"integer"},
             "scroll_y":{"type":"integer","minimum":-20,"maximum":20,"description":"Wheel steps, not pixels. Positive scrolls down to later content, negative scrolls up. Aim inside the scrolling region."},

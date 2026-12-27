@@ -158,24 +158,14 @@ pub fn observation_only(words: &str) -> bool {
         })
 }
 
-/// Apply only to a fresh control-bar request, after the host has checked
-/// its identity. A classification may restrict an existing mode, never
-/// turn a user-selected Plan or a saved read-only handoff into Normal.
-pub fn control_execution_mode(
-    selected: crate::agent::AgentExecutionMode,
-    words: &str,
-    read_only_handoff: bool,
-) -> crate::agent::AgentExecutionMode {
-    if read_only_handoff || observation_only(words) {
-        crate::agent::AgentExecutionMode::Plan
-    } else {
-        selected
-    }
+/// Scope gestures to this instruction. This never selects a chat mode,
+/// changes the next request or persists a restriction on the conversation.
+pub fn restrict_gestures(words: &str) -> bool {
+    observation_only(words) || guidance_only(words) || answer_only(words)
 }
 
 #[test]
 fn fast_control_mode_respects_explicit_limits_instead_of_question_punctuation() {
-    use crate::agent::AgentExecutionMode::{Normal, Plan};
     for words in [
         "能打开我们的taskbar吗?",
         "没有一个已经打开过的chrome,看有没有找到。",
@@ -187,13 +177,7 @@ fn fast_control_mode_respects_explicit_limits_instead_of_question_punctuation() 
         "Edit the draft, don't click Send.",
         "打开浏览器\n\nComputer Use preferences from the user\n只看",
     ] {
-        assert_eq!(
-            control_execution_mode(Normal, words, false),
-            Normal,
-            "{words}"
-        );
-        assert_eq!(control_execution_mode(Plan, words, false), Plan, "{words}");
-        assert_eq!(control_execution_mode(Normal, words, true), Plan, "{words}");
+        assert!(!restrict_gestures(words), "{words}");
     }
     for words in [
         "只看一下当前窗口",
@@ -204,11 +188,7 @@ fn fast_control_mode_respects_explicit_limits_instead_of_question_punctuation() 
         "Look only, please.",
         "Don't click anything.",
     ] {
-        assert_eq!(
-            control_execution_mode(Normal, words, false),
-            Plan,
-            "{words}"
-        );
+        assert!(restrict_gestures(words), "{words}");
     }
 }
 
@@ -445,7 +425,7 @@ fn fast_answer_only_never_extracts_an_expression_from_a_ui_instruction() {
 
 // Advertise launch only on hosts where it is enabled. Navigation lives in
 // the shared desktop skill, so enabling launch cannot override Alt+Tab.
-pub const OPEN_ACTIONS: &str = "\nWindows apps: use visible UI only. runningApps is title-free discovery, not proof of focus. Stay in the requested foreground app. For an existing app use its visible icon or taskbar, Alt+Tab only for the previous app. Never relaunch to switch. win+t focuses the taskbar. On Windows 11 win+n opens notifications. If a toast vanishes inspect Notification Center, never click its old coordinates. For a new app press Win once, inspect Start, click its exact icon or use win+s from Start. Verify Search focus, type only the app name, then click the exact app result. No blind Enter, commands, paths, files or web matches. Verify the new foreground. Use a visible browser address bar for a requested URL.\n";
+pub const OPEN_ACTIONS: &str = "\nWindows: follow the composed desktop. runningApps is discovery only. When canSwitchExisting is true, use switch_app on this frame to bring the requested app forward. Check foregroundVerified. Stay in the requested foreground app. For an existing app use its visible icon or taskbar, Alt+Tab only for the previous app. Never relaunch to switch. win+t focuses the taskbar. On Windows 11 win+n opens notifications. If a toast vanishes inspect Notification Center, never click its old coordinates. For a new app press Win once, inspect Start, click its exact icon or use win+s from Start. Verify Search focus, type only the app name, then click the exact app result. No blind Enter, commands, paths, files or web matches. Verify the new foreground. Use a visible browser address bar for a requested URL.\n";
 // The controller uses its own small, bundled skills. They are part of
 // session setup, never a second model call or a grant of tool permissions.
 const CORE: &str = include_str!("../prompts/nexa_mode/core.md");

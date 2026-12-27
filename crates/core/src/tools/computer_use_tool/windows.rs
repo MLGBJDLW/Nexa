@@ -954,6 +954,32 @@ pub(super) fn check_fast_surface(
     Ok(())
 }
 
+/// Read-only shortcut hints require the real keyboard owner, never the
+/// control bar's remembered target or an active dialog/tool window.
+pub(super) fn shortcut_focus(window: &WindowSnapshot, focus: u64) -> bool {
+    let Some(gui) = input_state::queue() else {
+        return false;
+    };
+    let target = hwnd(window.id);
+    let mut pid = 0;
+    focus != 0
+        && gui.hwndActive == target
+        && gui.hwndFocus == hwnd(focus)
+        && gui.hwndCapture.0.is_null()
+        && gui.hwndMenuOwner.0.is_null()
+        && gui.hwndMoveSize.0.is_null()
+        && browser::eligible(target)
+        && unsafe {
+            IsWindowEnabled(target).as_bool()
+                && IsWindowEnabled(gui.hwndFocus).as_bool()
+                && IsWindowVisible(gui.hwndFocus).as_bool()
+                && GetAncestor(gui.hwndFocus, GA_ROOT) == target
+                && GetWindowThreadProcessId(gui.hwndFocus, Some(&mut pid)) != 0
+                && pid == window.pid
+                && GetWindow(target, GW_ENABLEDPOPUP).is_ok_and(|p| p == target)
+        }
+}
+
 pub(super) fn focused_control_target(windows: &[WindowSnapshot]) -> Option<u64> {
     let front = unsafe { GetForegroundWindow() }.0 as usize as u64;
     let slot = PANEL_FOCUS.lock().ok()?;

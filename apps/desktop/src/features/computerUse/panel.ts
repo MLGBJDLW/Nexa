@@ -17,7 +17,6 @@ export interface FastModelChoice {
 
 export interface PanelLaunch {
   voiceTicket?: string;
-  reviewOnly?: boolean;
   fastModel?: FastModelChoice;
   useModelReasoning?: boolean;
   adaptive?: boolean;
@@ -47,7 +46,8 @@ export interface ComputerPanelData {
   // Host run identity is for correlating the native Stop only. The panel
   // action still carries the independent renderer's stream token above.
   controlRunId?: string;
-  plan: boolean;
+  // Compatibility field checked by the native panel's capture handshake.
+  plan: false;
   busy: boolean;
   canSend: boolean;
   approval: boolean;

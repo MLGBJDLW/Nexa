@@ -26,7 +26,7 @@ impl PhoneHost {
     }
     pub fn for_control(mut self, enabled: bool, request: &str) -> Self {
         if enabled {
-            self.guidance = nexa_core::nexa_mode::guidance_only(request);
+            self.guidance = nexa_core::nexa_mode::restrict_gestures(request);
             self.fence = Some(tokio::sync::Mutex::new(ControlFence::new(request)));
         }
         self

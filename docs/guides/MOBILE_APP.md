@@ -89,7 +89,8 @@ The panel keeps the normal chat draft and its Stop button independent.
 
 **Nexa Mode can control the selected device without prompting for each action,
 including sends and form submissions.** The execution host enforces **Deny all**,
-disabled tools and read-only mode. System access must be enabled separately.
+disabled tools and explicit instructions such as “just show me where to tap.”
+System access must be enabled separately.
 Use **Stop** to interrupt the task. Input already sent can still take effect.
 
 * Type a request or tap the microphone to start. System dictation needs an
@@ -101,8 +102,9 @@ Use **Stop** to interrupt the task. Input already sent can still take effect.
   prompt or putting Nexa in the background ends listening. Closing the panel
   also requests cancellation of its own pending command.
 * Spoken and typed questions work without granting screen access. For phone
-  actions, enable accessibility in Android settings. Use **Observe only** to
-  restrict the turn to reading. Input and background work still depend on
+  actions, enable accessibility in Android settings. Ask for guidance without
+  tapping when you want to perform a step yourself. Nexa Mode has no separate
+  read-only setting. Input and background work still depend on
   the grants described below.
 * On a paired computer, enable Nexa Mode in the computer settings too.
   The peer must offer `chat-fast-v1`. The phone never falls back to an

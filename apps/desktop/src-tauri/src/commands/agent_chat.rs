@@ -1049,12 +1049,17 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         Some(_) => return Err("Voice handoff requires an active control bar.".into()),
         None => None,
     };
+    // Nexa Mode always starts in normal execution. A legacy device may
+    // still pass an observation-only constraint for this one request.
+    let limited_gestures = panel_request
+        && (nexa_core::nexa_mode::restrict_gestures(&message)
+            || user_artifacts
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|m| m.remove("pairedObservationOnly"))
+                .is_some_and(|v| v == true));
     let execution_mode = if panel_request {
-        nexa_core::nexa_mode::control_execution_mode(
-            execution_mode,
-            &message,
-            voice_claim.as_ref().is_some_and(|c| c.read_only),
-        )
+        AgentExecutionMode::Normal
     } else {
         execution_mode
     };
@@ -1822,7 +1827,8 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 }
                 backend => backend,
             };
-            if fast_control && !quick_fact && !execution_mode.is_plan() {
+            executor_config.fast_instruction_only=fast_control && limited_gestures;
+            if fast_control && !quick_fact && !limited_gestures && !execution_mode.is_plan() {
                 executor_config.voice_correction =
                     _voice_claim.as_ref().map(|claim| claim.correction.clone());
             }

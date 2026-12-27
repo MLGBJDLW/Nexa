@@ -644,6 +644,7 @@ pub async fn build_desktop_agent_turn_config(
 
     let executor_config = AgentConfig {
         voice_correction: None,
+        fast_instruction_only: false,
         native_vision: None,
         native_image_policy: None,
         max_iterations: orchestration_policy.max_iterations,

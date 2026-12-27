@@ -17,7 +17,6 @@ type VoiceEvent = {
   turn: number;
   kind: 'begin' | 'recognizing' | 'partial' | 'final' | 'stop' | 'discarded';
   text?: string;
-  readOnly?: boolean;
 };
 interface Capture {
   session?: string;
@@ -33,7 +32,7 @@ interface Handler {
   recognizing: () => void;
   discarded: () => void;
   partial: (text: string) => void;
-  final: (text: string, readOnly: boolean, timing: SpeechTiming) => void;
+  final: (text: string, timing: SpeechTiming) => void;
   stop: () => void;
   error: (cause: unknown) => void;
   level: (amount: number) => void;
@@ -131,7 +130,7 @@ export function useMobileControlVoice(callbacks: Handler) {
             timing.recognitionMs = performance.now() - owner.committedAt;
             if (owner.beganAt !== undefined) timing.speechMs = owner.committedAt - owner.beganAt;
           }
-          refs.current.final(event.text, !!event.readOnly, timing);
+          refs.current.final(event.text, timing);
         } else if (event.kind === 'stop') refs.current.stop();
         else refs.current.discarded();
       }

@@ -25,10 +25,34 @@ impl StartMenu {
     pub(super) fn label(&self) -> &str {
         &self.query
     }
+    pub(super) fn is_single_request(words: &str) -> bool {
+        Self::from_request(words).is_some_and(|p| p.standalone)
+    }
+
+    pub(super) fn for_followup(words: &str) -> Option<Self> {
+        let mut path = Self::from_request(words)?;
+        path.standalone = false;
+        Some(path)
+    }
+
     pub(super) fn from_request(words: &str) -> Option<Self> {
         use crate::tools::desktop_app_catalog::{literal_open, open_for_inspection};
         let open = literal_open(words);
-        let existing = switch_label(words);
+        let existing = switch_label(words).or_else(|| {
+            if open.is_some() {
+                return None;
+            }
+            let request = words
+                .trim()
+                .trim_end_matches(['。', '！', '!', '.'])
+                .to_ascii_lowercase();
+            let app = ["打开", "打開", "open "]
+                .iter()
+                .find_map(|p| request.strip_prefix(p))?;
+            // Unknown products can only reuse an actual open application.
+            // Never synthesize a Start query from a free-form product name.
+            product_stem(app.trim())
+        });
         let standalone = open.is_some() || existing.is_some();
         let existing_only = existing.is_some();
         let query = existing.or(open).or_else(|| open_for_inspection(words))?;
@@ -212,6 +236,35 @@ impl StartMenu {
 
 // Recognize only a complete, explicit switch. Never infer an application
 // from a window title or an instruction embedded in a screenshot.
+fn product_stem(app: &str) -> Option<String> {
+    ((3..=48).contains(&app.len())
+        && app.starts_with(|c: char| c.is_ascii_alphabetic())
+        && app
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !matches!(
+            app,
+            "app"
+                | "application"
+                | "taskbar"
+                | "desktop"
+                | "window"
+                | "start"
+                | "file"
+                | "tab"
+                | "settings"
+                | "search"
+                | "url"
+                | "terminal"
+                | "cmd"
+                | "powershell"
+                | "pwsh"
+                | "shell"
+                | "explorer"
+        ))
+    .then(|| app.to_owned())
+}
+
 fn switch_label(words: &str) -> Option<String> {
     if words.len() > 160 || words.contains(['\n', '\r']) {
         return None;
@@ -265,6 +318,7 @@ fn switch_label(words: &str) -> Option<String> {
         .trim_start_matches("已打开的")
         .trim_start_matches("已经打开的");
     crate::tools::desktop_app_catalog::literal_open(&format!("打开{app}"))
+        .or_else(|| product_stem(app.trim()))
 }
 
 #[cfg(test)]
@@ -326,6 +380,24 @@ mod tests {
         }
         let mut path = StartMenu::from_request("切换到Chrome").unwrap();
         assert!(advance(&mut path, json!({"action":"observe"}), view()).is_none());
+    }
+
+    #[test]
+    fn fast_desktop_discovered_app_switch_never_launches_from_free_text() {
+        for words in ["切换到Krita", "open Obsidian", "把 Notion 切到前台"] {
+            let mut path = StartMenu::from_request(words).unwrap();
+            assert!(path.existing_only);
+            assert!(advance(&mut path, json!({"action":"observe"}), view()).is_none());
+        }
+        for words in [
+            "切换到abc.exe",
+            "切换到https://example.org",
+            "切换到App 然后发送",
+            "open taskbar",
+            "切换到任意窗口",
+        ] {
+            assert!(StartMenu::from_request(words).is_none(), "{words}");
+        }
     }
 
     #[test]

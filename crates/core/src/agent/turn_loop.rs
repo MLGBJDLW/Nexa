@@ -21,6 +21,7 @@ pub(super) mod desktop_progress;
 pub(super) mod goal;
 mod local_guide;
 mod local_navigation;
+mod shortcuts;
 mod start_menu;
 
 struct ProviderContextLimitRecoveryContext<'a> {
@@ -1405,7 +1406,7 @@ impl AgentExecutor {
             && !is_execution_resume
             && self.config.tool_approval_mode != crate::approval::ToolApprovalMode::DenyAll;
         #[cfg(all(windows, feature = "desktop-control"))]
-        if fast_entry && !self.cancel_token.is_cancelled() {
+        if fast_entry && !self.config.fast_instruction_only && !self.cancel_token.is_cancelled() {
             // Giving the external editor its keyboard focus back is not a
             // selection lock. Other applications stay available on screen.
             let _ = tokio::task::spawn_blocking(
@@ -1459,6 +1460,28 @@ impl AgentExecutor {
             }))
         .then(|| start_menu::StartMenu::from_request(&user_query_text_for_tools))
         .flatten();
+        // A literal navigation action may follow a verified app switch.
+        // Never derive the operation from a window title or model output.
+        let allow_local_action = cfg!(all(windows, feature = "desktop-control"))
+            && desktop_bar
+            && !self.config.fast_instruction_only
+            && !answer_only_bar
+            && !is_execution_resume
+            && desktop_intent != crate::nexa_mode::DesktopIntent::Guide
+            && self.config.native_vision == Some(true)
+            && goal_run.is_none()
+            && workspace_isolation.is_none()
+            && !action_reconciliation.blocks_interactive_input()
+            && turn_budget.tool_rounds_used() == 0
+            && matches!(user_parts.as_slice(), [ContentPart::Text { .. }]);
+        let mut shortcut = allow_local_action
+            .then(|| shortcuts::Shortcut::parse(&user_query_text_for_tools))
+            .flatten();
+        if let Some(chain) = shortcut.as_ref().and_then(|s| s.switch()) {
+            start_menu = Some(chain);
+        }
+        let named_click =
+            allow_local_action && local_guide::navigation_button(&user_query_text_for_tools);
         let visual_open = start_menu.is_some();
         #[cfg(all(windows, feature = "desktop-control"))]
         let mut app_check = start_menu.as_ref().map(|menu| menu.label().to_owned());
@@ -1501,6 +1524,8 @@ impl AgentExecutor {
                 }));
         let mut requested_view = phone_view
             || visual_open
+            || shortcut.is_some()
+            || named_click
             || local_navigation.is_some()
             || (fresh_fast_request
                 && fast_entry
@@ -2156,6 +2181,7 @@ impl AgentExecutor {
                 pending_controller_reply = None;
                 pending_marker = None;
                 start_menu = None;
+                shortcut = None;
                 #[cfg(all(windows, feature = "desktop-control"))]
                 {
                     app_check = None;
@@ -4055,6 +4081,11 @@ impl AgentExecutor {
             #[cfg(all(windows, feature = "desktop-control"))]
             let dispatch =
                 crate::tools::nexa_desktop::EXPECTED_APP.scope(app_check.clone(), dispatch);
+            #[cfg(all(windows, feature = "desktop-control"))]
+            let dispatch =
+                crate::tools::nexa_desktop::CHECK_SHORTCUT.scope(shortcut.is_some(), dispatch);
+            #[cfg(all(windows, feature = "desktop-control"))]
+            let dispatch = crate::tools::nexa_desktop::RECOVERY_VIEW.scope(followup_view, dispatch);
             let dispatch_outcome = match crate::tools::conversation_goal_tool::GOAL_OWNER
                 .scope(owner, dispatch)
                 .await
@@ -4145,13 +4176,46 @@ impl AgentExecutor {
                     )
                 };
             }
+            if pending_marker.is_none()
+                && pending_controller_reply.is_none()
+                && !followup_view
+                && steering_texts.is_empty()
+                && !self.cancel_token.is_cancelled()
+                && (controller_view || marker.is_some())
+            {
+                if let Some(route) = shortcut.take() {
+                    pending_marker = route.propose(&tool_calls, &dispatch_summaries);
+                } else if named_click && controller_view {
+                    let scope = self
+                        .tool_scope
+                        .as_ref()
+                        .map(|s| s.0.as_str())
+                        .or(conversation_id);
+                    pending_marker = tokio::select! {
+                        biased;
+                        _=self.cancel_token.cancelled()=>None,
+                        proposal=local_guide::propose_click(&user_query_text_for_tools,&tool_calls,&dispatch_summaries,&self.tools,scope)=>proposal,
+                    };
+                }
+            }
             if fast_control && self.tools.contains("nexa_desktop") {
                 if let Some(reason) = desktop_progress::view_failure_reply(
                     &user_query_text_for_tools,
                     &tool_calls,
                     &dispatch_summaries,
                 ) {
-                    pending_controller_reply = Some(reason);
+                    if visual_bar
+                        && steering_texts.is_empty()
+                        && !self.cancel_token.is_cancelled()
+                        && desktop_progress.recover_shortcut(&tool_calls, &dispatch_summaries)
+                    {
+                        pending_marker = None;
+                        pending_controller_reply = None;
+                        shortcut = None;
+                        start_menu = None;
+                    } else {
+                        pending_controller_reply = Some(reason);
+                    }
                 }
             }
             if let Some(run) = goal_run.as_deref_mut() {

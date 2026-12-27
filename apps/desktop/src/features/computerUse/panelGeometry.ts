@@ -15,7 +15,7 @@ function lineWidth(text: string, size: number) {
 }
 
 export function panelWidth(layout: PanelLayout, draft: string, status: string, collapsed: boolean,
-  menu: boolean, compact: boolean, pet: boolean, active: boolean, plan: boolean) {
+  menu: boolean, compact: boolean, pet: boolean, active: boolean) {
   if (layout === 'review' && !collapsed) return 496;
   if (menu) return 364;
   const grip = pet ? 0 : 44;
@@ -25,7 +25,7 @@ export function panelWidth(layout: PanelLayout, draft: string, status: string, c
     // the status and Stop in the pill. Keep the side buttons in bounds.
     return Math.min(340, Math.max(122, lineWidth(status, 13) + 66) + (pet ? 0 : 98));
   }
-  const controls = 115 + grip + (active ? 34 : 0) + (plan ? 54 : 0);
+  const controls = 115 + grip + (active ? 34 : 0);
   if (layout === 'expanded') return Math.min(530, Math.max(412, lineWidth(draft, 14) + controls));
   return Math.min(530, Math.max(293, lineWidth(draft, 14) + controls));
 }

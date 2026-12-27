@@ -423,8 +423,15 @@ pub(crate) fn explicit_send(words: &str) -> bool {
     SEND.is_match(words.trim())
 }
 
+fn lookup_request_text(words: &str) -> &str {
+    words
+        .split("\n\nComputer Use preferences from the user\n")
+        .next()
+        .unwrap_or(words)
+}
+
 pub(crate) fn lookup_requested(words: &str) -> bool {
-    let words = words.to_lowercase();
+    let words = lookup_request_text(words).to_lowercase();
     [
         "搜",
         "查找",
@@ -448,6 +455,7 @@ pub(crate) fn lookup_requested(words: &str) -> bool {
 }
 
 fn lookup_and_return(words: &str) -> bool {
+    let words = lookup_request_text(words);
     let lower = words.to_lowercase();
     lookup_requested(words)
         && (draft_only(words)
@@ -467,6 +475,95 @@ fn lookup_and_return(words: &str) -> bool {
             ]
             .iter()
             .any(|s| lower.contains(s)))
+}
+
+// A model-supplied "more" flag or an application name alone is not evidence
+// that the user requested work beyond a browser query. Keep only a digest
+// for an explicit address, with case-sensitive path and query preserved.
+#[derive(Clone, Copy)]
+enum BrowserFollowup {
+    Search,
+    Address(blake3::Hash),
+}
+
+impl BrowserFollowup {
+    fn requested(words: &str) -> Option<Self> {
+        let request = lookup_request_text(words);
+        if sensitive_words(request) || submission_label(request) {
+            return None;
+        }
+        static QUERY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"(?i)(?:https?://|www\.)[^\s"'<>，。！？；、]+|搜|查找|查一下|查查|查询|查詢|检索|檢索|\b(?:search|find|look\s+up)\s+"#)
+                .expect("browser navigation in user request")
+        });
+        let query = QUERY.find(request)?;
+        let rest = request[query.end()..].to_lowercase();
+        if ![
+            "然后",
+            "然後",
+            "接着",
+            "接著",
+            "再点",
+            "再點",
+            "再打开",
+            "再打開",
+            "点开",
+            "點開",
+            "点击",
+            "點擊",
+            "点一下",
+            "點一下",
+            "打开第",
+            "打開第",
+            "第一条",
+            "第一條",
+            "第一个结果",
+            "第一個結果",
+            "并打开",
+            "並打開",
+            "并查看",
+            "並查看",
+            "ctrl+f",
+            "ctrl+tab",
+            "then ",
+            "and open ",
+            "and click ",
+            "and select ",
+            "and inspect ",
+            "and read ",
+            "and check ",
+            "first result",
+        ]
+        .iter()
+        .any(|phrase| rest.contains(phrase))
+        {
+            return None;
+        }
+        let token = query.as_str().trim_end_matches(['.', ',', ';']);
+        if token.contains("://") || token.to_ascii_lowercase().starts_with("www.") {
+            Some(Self::Address(blake3::hash(token.as_bytes())))
+        } else {
+            Some(Self::Search)
+        }
+    }
+
+    fn matches(self, text: &str) -> bool {
+        match self {
+            Self::Search => true,
+            Self::Address(digest) => digest == blake3::hash(text.as_bytes()),
+        }
+    }
+}
+
+/// Only the desktop adapter can verify that this shape targeted the
+/// focused browser search field and that its exact query was present.
+pub(crate) fn combined_query(args: &Value) -> bool {
+    args["submit"] == true
+        && args["intent"].is_null()
+        && matches!(args["action"].as_str(), Some("type" | "click"))
+        && args["text"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty() && !text.chars().any(char::is_control))
 }
 
 pub fn draft_input(args: &Value) -> bool {
@@ -517,6 +614,7 @@ pub(crate) struct Sequence {
     sending: bool,
     draft_only: bool,
     return_after_lookup: bool,
+    browser_followup: Option<BrowserFollowup>,
     searched: bool,
     pending: Option<u8>,
     pub request_response: bool,
@@ -733,6 +831,7 @@ impl Sequence {
         self.create_requested = self.closing && asks_for_new_tab_after_close(words);
         self.draft_only = draft_only(words);
         self.return_after_lookup = lookup_and_return(words);
+        self.browser_followup = BrowserFollowup::requested(words);
         self.sending = !self.draft_only && (sensitive_words(words) || submission_label(words));
     }
 
@@ -743,11 +842,13 @@ impl Sequence {
     }
 
     fn lookup(&self, args: &Value) -> bool {
-        self.return_after_lookup
-            && args["submit"] == true
-            && args["intent"].is_null()
-            && args["text"].as_str().is_some_and(|text| !text.is_empty())
-            && matches!(args["action"].as_str(), Some("click" | "type"))
+        combined_query(args)
+            && (self.return_after_lookup
+                || (!self.draft_only
+                    && !self.sending
+                    && self.browser_followup.is_some_and(|task| {
+                        args["text"].as_str().is_some_and(|text| task.matches(text))
+                    })))
     }
 
     fn commits(&self, args: &Value) -> bool {
@@ -806,6 +907,9 @@ impl Sequence {
         }
         self.return_after_lookup |=
             lookup_and_return(words) || (self.draft_only && lookup_requested(words));
+        if let Some(next) = BrowserFollowup::requested(words) {
+            self.browser_followup = Some(next);
+        }
     }
 
     pub(crate) fn can_refine(&self) -> bool {
@@ -845,7 +949,20 @@ impl Sequence {
             Some("window_switched") if data["evidence"]["effectVerified"] == true => SWITCHED,
             Some("window_activated") => REUSED,
             Some("tab_shortcut_delivered") => TAB_SENT,
-            Some("submitted") if data["browserSearchVerified"] == true => SUBMITTED,
+            Some("submitted")
+                if data["browserSearchVerified"] == true
+                    && data["inputEpochMatched"] != false
+                    && data["sameReceiver"] != false
+                    && data["evidence"]["uncertain"] != true
+                    && data.get("sourceFrame").is_none_or(|n| n.as_u64() == step.frame)
+                    // A compound click/type/Enter takes a new image before
+                    // Enter. Its readback baseline may follow the source.
+                    && data.get("baselineFrame").is_none_or(|n| {
+                        n.as_u64().zip(step.frame).is_some_and(|(base, source)| source <= base && base < number)
+                    }) =>
+            {
+                SUBMITTED
+            }
             Some("submitted") => BUTTON_SUBMITTED,
             Some("guide_shown") => HIGHLIGHTED,
             Some("stale_no_input") => STALE_VIEW,
@@ -1203,7 +1320,7 @@ impl Step {
         } else if status == "hover_withheld" {
             "Only the pointer moved. The click was withheld. Do not replay it. Inspect the new view and wait if the user is in control."
         } else if self.lookup && result.as_deref() == Ok(SUBMITTED) {
-            "The browser verified the query and delivered Enter once. Inspect the result, then return to the original window and verify the draft before editing. Do not repeat the query or send the draft."
+            "The browser verified the query and delivered Enter once. Check the new result page. Continue only the requested next step on fresh visible evidence. If returning to a draft, verify its original window and leave it unsent. Do not repeat the query or press Enter again."
         } else if status == "submitted" {
             "One submission was delivered. Check the resulting view. Do not repeat the input."
         } else if status == "focus_not_confirmed" {
@@ -1333,6 +1450,177 @@ mod tests {
             assert!(explicit_send(words), "{words}");
             assert!(!draft_only(words));
         }
+    }
+
+    #[test]
+    fn fast_verified_browser_query_can_continue_navigation_but_never_repeat_enter() {
+        for words in [
+            "打开 Chrome 搜索本地天气，然后点击第一个结果",
+            "用 Chrome 搜索天氣，再點第一個結果。",
+            "Open https://example.org then click the guide.",
+            "Search for a manual and open the first result",
+        ] {
+            let mut seq = Sequence::for_request(words);
+            let text = if words.contains("https://") {
+                "https://example.org"
+            } else {
+                "fixture"
+            };
+            let mut query = json!({"action":"type","frame":46,"text":text,"submit":true});
+            assert!(seq.accepts("computer_use", &query), "{words}");
+            let step = seq.begin("computer_use", &mut query, &mut None);
+            let verified = json!({"frame":47,"sourceFrame":46,"baselineFrame":46,
+                "status":"submitted","browserSearchVerified":true,"screenChanged":true,
+                "sameReceiver":true,"inputEpochMatched":true,"evidence":{"uncertain":false}});
+            assert!(seq.finish_desktop(&step, &verified, false));
+            assert!(!seq.finish_desktop(&step, &verified, false));
+            assert!(seq.can_refine(), "{words}");
+            for args in [
+                json!({"action":"press","frame":47,"key_sequence":"ctrl+f"}),
+                json!({"action":"press","frame":47,"key_sequence":"ctrl+tab"}),
+                json!({"action":"click","frame":47,"x":150,"y":300}),
+            ] {
+                assert!(seq.accepts("computer_use", &args), "{words} {args}");
+            }
+            for args in [
+                json!({"action":"click","frame":46,"x":150,"y":300}),
+                json!({"action":"press","frame":47,"key_sequence":"enter"}),
+                json!({"action":"press","frame":47,"key_sequence":"ctrl+return"}),
+                json!({"action":"click","frame":47,"x":150,"y":300,"intent":"submit"}),
+                json!({"action":"type","frame":47,"text":"another query","submit":true}),
+            ] {
+                assert!(!seq.accepts("computer_use", &args), "{words} {args}");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_browser_lookup_preserves_source_and_last_compound_step() {
+        let words = "Open https://example.org/Case then click the guide";
+        for (text, baseline, allowed) in [
+            ("https://example.org/Case", 48, true),
+            ("https://example.org/case", 48, false),
+            ("https://example.org/Case", 45, false),
+            ("https://example.org/Case", 49, false),
+        ] {
+            let mut seq = Sequence::for_request(words);
+            let mut args =
+                json!({"action":"click","x":123,"y":456,"frame":46,"text":text,"submit":true});
+            let step = seq.begin("computer_use", &mut args, &mut None);
+            let proof = json!({
+                "status":"submitted","browserSearchVerified":true,"sourceFrame":46,
+                "baselineFrame":baseline,"frame":49,"sameReceiver":true,"inputEpochMatched":true,
+                "evidence":{"uncertain":false}
+            });
+            assert!(seq.finish_desktop(&step, &proof, false));
+            assert_eq!(seq.can_refine(), allowed, "baseline={baseline}, {text}");
+        }
+    }
+
+    #[test]
+    fn fast_lookup_needs_the_host_receipt_and_the_original_users_followup() {
+        let task = "Chrome 搜索测试，接着点开第一个结果";
+        let combined = json!({"action":"type","frame":10,"text":"test","submit":true});
+        let proof = json!({"status":"submitted","frame":11,"browserSearchVerified":true});
+        for (words, mut args, receipt) in [
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11}),
+            ),
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11,"browserSearchVerified":false}),
+            ),
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11,"browserSearchVerified":true,"sameReceiver":false}),
+            ),
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11,"browserSearchVerified":true,"sourceFrame":9}),
+            ),
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11,"browserSearchVerified":true,"inputEpochMatched":false}),
+            ),
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11,"browserSearchVerified":true,"evidence":{"uncertain":true}}),
+            ),
+            (
+                task,
+                json!({"action":"press","key_sequence":"enter","frame":10}),
+                proof.clone(),
+            ),
+            (
+                task,
+                json!({"action":"click","intent":"submit","x":4,"y":20,"frame":10}),
+                proof.clone(),
+            ),
+            ("Send this email.", combined.clone(), proof.clone()),
+            (
+                "Open https://example.org/Case then click the guide",
+                combined.clone(),
+                proof.clone(),
+            ),
+            (
+                "Open Google Chrome then click the guide",
+                combined.clone(),
+                proof.clone(),
+            ),
+            ("搜索商品，然后提交订单", combined.clone(), proof.clone()),
+            (
+                "查找商品\n\nComputer Use preferences from the user\nthen click the first result",
+                combined.clone(),
+                proof.clone(),
+            ),
+        ] {
+            let mut seq = Sequence::for_request(words);
+            let step = seq.begin("computer_use", &mut args, &mut None);
+            assert!(seq.finish_desktop(&step, &receipt, false));
+            assert!(!seq.can_refine(), "{words} {receipt}");
+            assert!(!seq.accepts(
+                "computer_use",
+                &json!({"action":"click","frame":11,"x":1,"y":2})
+            ));
+        }
+    }
+
+    #[test]
+    fn fast_browser_search_after_focus_miss_needs_fresh_evidence_and_a_distinct_route() {
+        let mut seq = Sequence::for_request("在 Chrome 搜索测试，然后打开第一个结果");
+        let mut query = json!({"action":"type","frame":20,"text":"test","submit":true});
+        let step = seq.begin("computer_use", &mut query, &mut None);
+        let view = |number| View {
+            number,
+            jpeg: String::new(),
+            changed: true,
+        };
+        assert!(seq.advance(&step, &Err(NO_EDITOR.into()), &view(21)));
+        assert!(!seq.accepts("computer_use", &query));
+        let mut focus = json!({"action":"press","frame":21,"key_sequence":"ctrl+l"});
+        assert!(seq.accepts("computer_use", &focus));
+        let step = seq.begin("computer_use", &mut focus, &mut None);
+        assert!(seq.advance(&step, &Ok("delivered".into()), &view(22)));
+        query["frame"] = json!(22);
+        assert!(seq.accepts("computer_use", &query));
+        let step = seq.begin("computer_use", &mut query, &mut None);
+        assert!(seq.advance(&step, &Ok(SUBMITTED.into()), &view(23)));
+        assert!(seq.accepts(
+            "computer_use",
+            &json!({"action":"click","x":33,"y":88,"frame":23})
+        ));
+        seq.refine_request("改为草稿，不要发送");
+        assert!(!seq.accepts(
+            "computer_use",
+            &json!({"action":"press","key_sequence":"enter","frame":23})
+        ));
     }
 
     #[test]

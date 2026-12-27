@@ -110,7 +110,6 @@ interface Command {
   text: string;
   key: string;
   spoken: boolean;
-  readOnly: boolean;
   reasoning: boolean;
   adaptive: boolean;
 }
@@ -167,7 +166,6 @@ export function MobileFastPanel({
   const [continuous, setContinuous] = useState(true);
   const [reasoning, setReasoning] = useState(false);
   const [adaptive, setAdaptive] = useState(false);
-  const [readOnly, setReadOnly] = useState(false);
   const [approval, setApproval] = useState<Approval>();
   const [responding, setResponding] = useState(false);
   const alive = useRef(true);
@@ -214,11 +212,11 @@ export function MobileFastPanel({
       if (!continuous) endMic();
     },
     partial: (text) => isControlStop(text, true) ? stop() : setHeard(text),
-    final: (text, restricted, timing) => {
+    final: (text, timing) => {
       setRecognizing(false);
       setHeard('');
       if (!continuous) endMic();
-      send(text, true, restricted, timing);
+      send(text, true, timing);
     },
     error: (cause) => {
       endMic();
@@ -469,7 +467,9 @@ export function MobileFastPanel({
         modelSelection,
         message: a.command.text,
         idempotencyKey: a.command.key,
-        readOnly: a.command.readOnly,
+        // Older paired clients require this field. The user's current
+        // wording still determines which device actions are appropriate.
+        readOnly: false,
         reasoning: a.command.reasoning,
         adaptive: a.command.adaptive,
         spoken: a.command.spoken,
@@ -522,7 +522,7 @@ export function MobileFastPanel({
     setRequest(command.text);
     void launch(a);
   };
-  function send(raw: string, spoken = false, restricted = false, timing?: SpeechTiming) {
+  function send(raw: string, spoken = false, timing?: SpeechTiming) {
     const text = raw.trim();
     if (!alive.current || !canLaunch || !text || approval) return false;
     if (isControlStop(text)) {
@@ -543,7 +543,6 @@ export function MobileFastPanel({
       key: crypto.randomUUID(),
       text,
       spoken,
-      readOnly: readOnly || restricted,
       reasoning,
       adaptive,
       timing: measureCommand(target.local ? 'phone' : 'paired', timing),
@@ -1029,10 +1028,6 @@ export function MobileFastPanel({
             {t('settings.fastAutoRead')}
           </label>
         )}
-        <label>
-          <input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} />
-          {t('settings.fastReadOnly')}
-        </label>
         <label>
           <input
             type="checkbox"

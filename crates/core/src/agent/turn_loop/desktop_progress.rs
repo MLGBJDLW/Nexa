@@ -475,6 +475,47 @@ impl DesktopProgress {
         })
     }
 
+    // One fresh observation after a proven pre-dispatch race. Give the
+    // visual actor the new state, not another copy of the withheld chord.
+    pub(super) fn recover_shortcut(
+        &mut self,
+        calls: &[ToolCallRequest],
+        results: &[ToolDispatchSummary],
+    ) -> bool {
+        let ([call], [receipt]) = (calls, results) else {
+            return false;
+        };
+        let request = crate::tools::unified_control::effective_request(call);
+        let Some(meta) = receipt.artifacts.as_ref() else {
+            return false;
+        };
+        let data = &meta["data"];
+        if self.sequence.is_none()
+            || self.input_stopped()
+            || self.needs_observation()
+            || self.checks_used != 0
+            || self.guide_only
+            || !receipt.is_error
+            || call.id != receipt.call_id
+            || request.name != "nexa_desktop"
+            || !gesture(&request.arguments).is_some_and(|a| a["action"] == "press")
+            || meta["sideEffect"] != "not_started"
+            || data["status"] != "shortcut_withheld"
+            || meta["code"] != data["shortcutFailure"]
+            || data["evidence"]["delivery"] != "not_sent"
+            || data["evidence"]["uncertain"] != false
+            || !matches!(
+                meta["code"].as_str(),
+                Some("desktop_shortcut_stale" | "desktop_shortcut_focus_changed")
+            )
+        {
+            return false;
+        }
+        self.pending_check = true;
+        self.checks_used += 1;
+        true
+    }
+
     pub(super) fn take_check(&mut self) -> bool {
         std::mem::take(&mut self.pending_check)
     }
@@ -813,7 +854,9 @@ impl DesktopProgress {
             ) {
                 self.observe_after = Some(args["frame"].as_u64().unwrap_or_default());
                 "effect uncertain"
-            } else if stale {
+            } else if stale
+                || receipt.is_error && data.is_some_and(|d| d["status"] == "shortcut_withheld")
+            {
                 "stale before input"
             } else if replacement {
                 "reobserved"
@@ -830,7 +873,7 @@ impl DesktopProgress {
                     let evidence = &d["evidence"];
                     matches!(
                         (kind, d["status"].as_str()),
-                        ("open_app", Some("window_activated"))
+                        ("open_app" | "switch_app", Some("window_activated"))
                             | ("alt+tab", Some("window_switched"))
                     ) && evidence["delivery"] == "delivered"
                         && evidence["effectObserved"] == true
@@ -895,6 +938,16 @@ impl DesktopProgress {
             "No more input. Report only verified progress. If the result is unclear name the last action and what could not be confirmed."
         } else if self.needs_observation() {
             "Input may have occurred. Only observe the current desktop. Reconcile the effect before any further input."
+        } else if status == "observed"
+            && self
+                .recent
+                .iter()
+                .rev()
+                .skip(1)
+                .take(2)
+                .any(|(_, s)| matches!(*s, "unchanged" | "stale before input" | "click withheld"))
+        {
+            "A previous route missed. Use the fresh desktop and any visible target hints to choose a different route: focus the right app or pane, use its Find command or inspect a visible menu. Never retry old coordinates or repeat an edit, submission or toggle."
         } else if status == "visible transition" {
             "A verified menu, popup or window transition followed the click. Use the new frame to locate the next visible item. Do not repeat the previous click. Verify focus before typing."
         } else if status == "unchanged" {
@@ -1180,6 +1233,34 @@ mod tests {
             "computer_use",
             &json!({"action":"press","key_sequence":"enter","frame":42})
         ));
+    }
+
+    #[test]
+    fn fast_desktop_missed_shortcut_can_refresh_once_without_resending() {
+        let calls = [request(
+            &json!({"action":"press","frame":42,"key_sequence":"win"}),
+        )];
+        for (code, may_observe) in [
+            ("desktop_shortcut_stale", true),
+            ("desktop_shortcut_focus_changed", true),
+            ("desktop_shortcut_takeover", false),
+            ("desktop_shortcut_restricted", false),
+            ("desktop_shortcut_busy", false),
+        ] {
+            let mut state = DesktopProgress::for_request(true, "打开任务栏");
+            let results = [ToolDispatchSummary {
+                call_id: calls[0].id.clone(),
+                content: String::new(),
+                is_error: true,
+                artifacts: Some(
+                    json!({"code":code,"sideEffect":"not_started","data":{"status":"shortcut_withheld",
+                "shortcutFailure":code,"evidence":{"delivery":"not_sent","uncertain":false}}}),
+                ),
+            }];
+            assert_eq!(state.recover_shortcut(&calls, &results), may_observe);
+            assert_eq!(state.take_check(), may_observe);
+            assert!(!state.recover_shortcut(&calls, &results));
+        }
     }
 
     #[test]

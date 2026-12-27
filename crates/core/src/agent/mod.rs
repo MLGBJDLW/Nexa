@@ -379,6 +379,9 @@ pub struct AgentConfig {
     /// A native, turn-local microphone binding. Never restored from history.
     #[serde(skip)]
     pub voice_correction: Option<crate::nexa_mode::VoiceCorrection>,
+    /// The current instruction explicitly requests guidance without input.
+    #[serde(skip)]
+    pub fast_instruction_only: bool,
     /// Host-owned task intent for a delegated worker. Handoff packets contain
     /// tool names and parent context that must not create child completion gates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -535,7 +538,9 @@ impl AgentConfig {
     }
 
     pub fn tool_approval_guidance(&self) -> &'static str {
-        if self.request_kind.is_fast_computer_use() && self.execution_mode.is_plan() {
+        if self.request_kind.is_fast_computer_use() && self.fast_instruction_only {
+            "Follow the user's instruction for this turn. Explain or inspect as requested. Point only if asked. Do not click, type, submit or switch apps. Answer briefly without discussing modes."
+        } else if self.request_kind.is_fast_computer_use() && self.execution_mode.is_plan() {
             read_only_prompt_section(self.request_kind)
         } else if self.request_kind == AgentRequestKind::FastAnswer {
             "Answer the caller's question directly and briefly. This turn has no device tools."
@@ -569,13 +574,13 @@ impl ToolRegistry {
         }
         #[cfg(all(windows, feature = "desktop-control"))]
         let tools = if self.contains("nexa_desktop") {
-            if config.execution_mode.is_plan() {
+            if config.fast_instruction_only || config.execution_mode.is_plan() {
                 self.filtered(&[])
             } else {
                 self.filtered(&["nexa_desktop".into()])
             }
         } else if self.contains("computer_observe") {
-            if config.execution_mode.is_plan() {
+            if config.fast_instruction_only || config.execution_mode.is_plan() {
                 self.with_guidance_desktop()
             } else {
                 self.with_text_desktop()
@@ -690,6 +695,7 @@ impl Default for AgentConfig {
             native_search_plan: crate::llm::native_search::NativeSearchPlan::default(),
             request_kind: AgentRequestKind::MainAgentStep,
             voice_correction: None,
+            fast_instruction_only: false,
             delegated_task: None,
             summarization_model: None,
             summarization_provider_type: None,
@@ -794,11 +800,11 @@ pub fn build_system_prompt(conversation_prompt: Option<&str>, dynamic_sections: 
     prompt
 }
 
-/// The bar uses a read-only tool surface for voice questions and guides.
+/// Legacy saved plan turns retain their original input limits on resume.
 /// Only ordinary planning sessions ask for an implementation plan.
 pub fn read_only_prompt_section(kind: AgentRequestKind) -> &'static str {
     if kind.is_fast_computer_use() {
-        "Use read-only inspection for this turn. Answer the actual question directly in the caller's language, usually in one short sentence. Inspect an authorized view when needed. For guidance point once without clicking or typing. Do not change state. Explain an actual blocker only if relevant. Omit mode announcements, plans, tool details, markup and progress reports."
+        "Follow this request without changing anything. Answer the actual question directly in the caller's language, usually in one short sentence. Inspect an authorized view when needed. For guidance point once without clicking or typing. Do not change state. Explain an actual blocker only if relevant. Omit mode announcements, plans, tool details, markup and progress reports."
     } else {
         plan_mode_prompt_section()
     }
@@ -818,7 +824,7 @@ fn fast_desktop_read_only_questions_do_not_request_a_project_plan() {
             ..Default::default()
         };
         let prompt = read_only_prompt_section(request_kind);
-        assert!(prompt.contains("read-only"));
+        assert!(prompt.contains("without changing anything") && !prompt.contains("read-only"));
         assert!(!prompt.contains("proposed_plan"));
         assert_eq!(config.tool_approval_guidance(), prompt);
     }

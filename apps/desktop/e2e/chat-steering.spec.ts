@@ -1121,7 +1121,7 @@ test('Fast answer-only stream can show a complete sentence and Stop retires it',
   await expect(reply).toHaveCount(0);
 });
 
-test('Fast recovery only fills a new read-only review draft without replaying an input', async({page})=>{
+test('Fast recovery only fills a draft and requires a fresh normal request without replay', async({page})=>{
   await page.addInitScript(()=>{
     localStorage.setItem(JSON.stringify(['nexa.control.previous','cfg-steering','gpt-4.1']),'fast-control-prior');
     localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({adaptive:true}));
@@ -1146,16 +1146,22 @@ test('Fast recovery only fills a new read-only review draft without replaying an
   await panel.getByRole('button',{name:'Continue previous task'}).click();
   const field=panel.getByRole('textbox');
   await expect(field).toHaveValue(/Previous fixture task/);
+  await expect(field).toHaveValue(/Check without repeating/);
+  await expect(field).toHaveValue(/"Previous fixture task"/);
   expect(await page.evaluate(()=>(window as any).__checkpointData)).toMatchObject({workspace:'fast-control-prior',model:'gpt-4.1',connectionId:'cfg-steering'});
   expect(await page.evaluate(()=>(window as any).__checkpointCalls)).toEqual([]);
   await field.press('End');
   await field.pressSequentially(' Verify the current screen.');
-  await expect(panel.locator('.cu-plan')).toBeVisible();
+  await expect(panel.locator('.cu-plan')).toHaveCount(0);
   await field.press('Enter');
   await expect.poll(()=>page.evaluate(()=>(window as any).__checkpointCalls)).toHaveLength(1);
-  expect(await page.evaluate(()=>(window as any).__checkpointCalls[0])).toMatchObject({
-    conversationId:'fast-control-test',executionMode:'plan',userArtifacts:{computerUseFast:true,computerUseAdaptive:true}
+  const fresh=await page.evaluate(()=>(window as any).__checkpointCalls[0]);
+  expect(fresh).toMatchObject({
+    conversationId:'fast-control-test',executionMode:'normal',userArtifacts:{computerUseFast:true,computerUseAdaptive:true}
   });
+  expect(fresh.userArtifacts).not.toHaveProperty('computerUseTicket');
+  expect(fresh.resumeCheckpointId).toBeFalsy();
+  expect(fresh.retryFromMessageId).toBeFalsy();
 });
 
 for (const late of [false,true]) {

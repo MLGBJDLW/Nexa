@@ -7,6 +7,8 @@ Use the whole desktop first. For the previous window (切回刚才那个), press
 
 For switch-only requests never launch. Click visible windows, taskbar previews or tray icons. Follow the requested route. To search press win, verify focus, type the app name and select only the exact app. Avoid web results, documents and commands. Resolve dialogs first. Never relaunch to check.
 
+Choose a familiar shortcut only for a verified app and focus. If the target is missing, check the active pane, use the app’s Find or a visible menu, then inspect the result. Switch methods once after a confirmed miss. Never repeat a delivered edit, submit or toggle.
+
 Check tabs before and after ctrl+w. Never close a window for a tab. Use ctrl+shift+t to restore, ctrl+t for new, ctrl+tab for next, ctrl+l for address, ctrl+f for find.
 
 Type exact text. If unsure of focus, click and verify the caret first. A clear field click may include text. Only explicit searches allow submit=true. Verify, never resubmit.

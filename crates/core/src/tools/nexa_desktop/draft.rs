@@ -113,7 +113,7 @@ impl DraftGuard {
             && target.browser
             && intent.is_none()
             && control_session::lookup_requested(words);
-        let browser_query = lookup && input && args["submit"] == true;
+        let browser_query = lookup && control_session::combined_query(args);
         let click = args["action"] == "click";
         if restricted {
             if control_session::submission(args) && !browser_query {
@@ -426,6 +426,19 @@ mod tests {
         };
         assert!(guard.check(browser, words, &query).is_err());
         assert!(guard.check_target(chat, words, &query, verified()).is_err());
+        for invalid in [
+            json!({"action":"type","text":"\n","submit":true}),
+            json!({"action":"type","text":"   ","submit":true}),
+            json!({"action":"type","text":"price","submit":true,"intent":"submit"}),
+            json!({"action":"click","intent":"submit"}),
+        ] {
+            assert!(
+                guard
+                    .check_target(browser, words, &invalid, verified())
+                    .is_err(),
+                "{invalid}"
+            );
+        }
         let enter = json!({"action":"press","key_sequence":"enter"});
         assert!(guard
             .check_target(browser, words, &enter, verified())

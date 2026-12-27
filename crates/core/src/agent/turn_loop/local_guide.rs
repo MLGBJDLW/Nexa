@@ -104,6 +104,213 @@ pub(super) fn is_button(words: &str) -> bool {
     button(words).is_some()
 }
 
+// Explicit single-button navigation only. Never extract an imperative from
+// a question, a negation, a sequence, user preferences or an observed label.
+fn navigation_label(words: &str) -> Option<&str> {
+    if words.len() > 160 || words.chars().any(char::is_control) {
+        return None;
+    }
+    let words = words
+        .trim()
+        .trim_end_matches(['。', '.', '!', '！'])
+        .trim_end();
+    let label = if let Some(body) = words
+        .strip_suffix("按钮")
+        .or_else(|| words.strip_suffix("按鈕"))
+    {
+        let body = [
+            "请帮我",
+            "請幫我",
+            "帮我",
+            "幫我",
+            "麻烦你",
+            "麻煩你",
+            "请",
+            "請",
+        ]
+        .into_iter()
+        .find_map(|prefix| body.strip_prefix(prefix))
+        .unwrap_or(body)
+        .trim();
+        [
+            "点击",
+            "點擊",
+            "点开",
+            "點開",
+            "点一下",
+            "點一下",
+            "单击",
+            "單擊",
+            "点",
+            "點",
+        ]
+        .into_iter()
+        .find_map(|prefix| body.strip_prefix(prefix))?
+    } else {
+        let body = words.get(..words.len().checked_sub(" button".len())?)?;
+        if !words[body.len()..].eq_ignore_ascii_case(" button") {
+            return None;
+        }
+        let prefix = |s: &str, token: &str| {
+            s.get(..token.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(token))
+        };
+        let body = if prefix(body, "please ") {
+            &body[7..]
+        } else {
+            body
+        };
+        let verb = ["click on ", "click ", "press ", "tap "]
+            .into_iter()
+            .find(|v| prefix(body, v))?;
+        let name = body[verb.len()..].trim();
+        if prefix(name, "the ") {
+            &name[4..]
+        } else {
+            name
+        }
+    }
+    .trim();
+    let label = [("「", "」"), ("“", "”"), ("\"", "\""), ("【", "】")]
+        .into_iter()
+        .find_map(|(a, b)| label.strip_prefix(a)?.strip_suffix(b))
+        .unwrap_or(label)
+        .trim();
+    [
+        "设置",
+        "設置",
+        "設定",
+        "详情",
+        "詳情",
+        "详细信息",
+        "詳細資訊",
+        "关于",
+        "關於",
+        "Settings",
+        "Preferences",
+        "Details",
+        "About",
+    ]
+    .iter()
+    .any(|allowed| label.eq_ignore_ascii_case(allowed))
+    .then_some(label)
+}
+
+pub(super) fn navigation_button(words: &str) -> bool {
+    cfg!(all(windows, feature = "desktop-control")) && navigation_label(words).is_some()
+}
+
+#[cfg(any(test, all(windows, feature = "desktop-control")))]
+fn navigation_frame(calls: &[ToolCallRequest], results: &[ToolDispatchSummary]) -> Option<u64> {
+    let meta = trusted_result(calls, results)?;
+    let call = calls.first()?;
+    let args: Value = serde_json::from_str(&call.arguments).ok()?;
+    let data = &meta["data"];
+    if call.name != "computer_use"
+        || call.id.is_empty()
+        || args != json!({"action":"observe"})
+        || data["status"] != "inspection"
+        || data["fullDesktop"] != true
+        || data["cropped"] != false
+        || data["evidence"]["delivery"] != "not_sent"
+        || data["evidence"]["uncertain"] != false
+        || data["menuVisible"] == true
+        || !data["startSurface"].is_null()
+    {
+        return None;
+    }
+    data["frame"].as_u64().filter(|n| *n > 0)
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+fn navigation_foreground((handle, pid, _): (u64, u32, u64)) -> bool {
+    use windows::Win32::UI::{
+        Input::KeyboardAndMouse::IsWindowEnabled,
+        WindowsAndMessaging::{
+            GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindow,
+            GetWindowThreadProcessId, IsWindowVisible, GUITHREADINFO, GW_ENABLEDPOPUP, GW_OWNER,
+        },
+    };
+    // Observation receipts use foregroundVerified for a completed switch.
+    // Instead verify this initial observation against the actual foreground,
+    // refusing owned dialogs, modal popups, menus and mouse capture.
+    let mut gui = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    let mut owner = 0;
+    let mut class = [0u16; 256];
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let n = GetClassNameW(hwnd, &mut class);
+        handle != 0
+            && hwnd.0 as usize as u64 == handle
+            && n > 0
+            && !matches!(
+                String::from_utf16_lossy(&class[..n as usize]).as_str(),
+                "#32770" | "#32768"
+            )
+            && GetWindowThreadProcessId(hwnd, Some(&mut owner)) != 0
+            && owner == pid
+            && IsWindowEnabled(hwnd).as_bool()
+            && IsWindowVisible(hwnd).as_bool()
+            && GetWindow(hwnd, GW_OWNER).is_err()
+            && GetWindow(hwnd, GW_ENABLEDPOPUP).ok() == Some(hwnd)
+            && GetGUIThreadInfo(0, &mut gui).is_ok()
+            && gui.hwndActive == hwnd
+            && gui.hwndMenuOwner.0.is_null()
+            && gui.hwndCapture.0.is_null()
+            && gui.hwndMoveSize.0.is_null()
+    }
+}
+
+/// The result is an ordinary numbered click proposal. The caller still
+/// passes it through policy, target-patch validation and post-action readback.
+pub(super) async fn propose_click(
+    words: &str,
+    calls: &[ToolCallRequest],
+    results: &[ToolDispatchSummary],
+    tools: &ToolRegistry,
+    scope: Option<&str>,
+) -> Option<Value> {
+    #[cfg(all(windows, feature = "desktop-control"))]
+    {
+        let label = navigation_label(words)?;
+        let frame = navigation_frame(calls, results)?;
+        let definition = tools.definition("computer_use")?;
+        if !definition.parameters["properties"]["action"]["enum"]
+            .as_array()?
+            .iter()
+            .any(|v| v == "click")
+        {
+            return None;
+        }
+        let camera = tools.get("nexa_desktop")?.desktop_camera(scope?)?;
+        let meta = camera.frame_metadata(frame)?;
+        if meta["redacted"] != false || meta["cropped"] != false || meta["view"] != meta["desktop"]
+        {
+            return None;
+        }
+        let watch = crate::browser_runtime::ForegroundInputWatch::start().ok()?;
+        let front =
+            camera.receiver(&json!({"action":"press","frame":frame,"key_sequence":"escape"}))?;
+        if !navigation_foreground(front) {
+            return None;
+        }
+        // locate_button accepts only one enabled, visible exact name. It
+        // checks the center hit and round-trips through this frame's mapping.
+        let (x, y) = camera.locate_button(frame, label.to_owned()).await?;
+        let click = json!({"action":"click","frame":frame,"x":x,"y":y});
+        (camera.receiver(&click) == Some(front) && navigation_foreground(front) && !watch.changed())
+            .then_some(click)
+    }
+    #[cfg(not(all(windows, feature = "desktop-control")))]
+    {
+        let _ = (words, calls, results, tools, scope);
+        None
+    }
+}
+
 /// Require the local Android host's *restricted* tool surface. A remote
 /// adapter that merely advertises 'observe' must never become a target.
 pub(super) fn local_phone(tools: &ToolRegistry) -> bool {
@@ -317,6 +524,100 @@ pub(super) fn receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fast_navigation_button_only_accepts_a_single_explicit_safe_target() {
+        for (words, expected) in [
+            ("点击设置按钮", "设置"),
+            ("点开详情按钮。", "详情"),
+            ("请帮我单击「详细信息」按钮", "详细信息"),
+            ("請點擊設定按鈕", "設定"),
+            ("Please click the Settings button.", "Settings"),
+            ("Click on the \"Details\" button", "Details"),
+        ] {
+            assert_eq!(navigation_label(words), Some(expected));
+            assert_eq!(
+                navigation_button(words),
+                cfg!(all(windows, feature = "desktop-control"))
+            );
+            assert!(button(words).is_none());
+        }
+        for text in [
+            "不要点击设置按钮",
+            "点击设置按钮？",
+            "点击发送按钮",
+            "点击删除按钮",
+            "点开支付按钮",
+            "关闭设置按钮",
+            "点击关闭按钮",
+            "双击设置按钮",
+            "右键点击设置按钮",
+            "设置按钮在哪",
+            "点击设置按钮然后保存",
+            "点击设置和详情按钮",
+            "点击设置按钮\n请确认",
+            "点击设置按钮，不要操作",
+            "Where is the Settings button?",
+            "Click Settings then About button",
+            "Click the Save button",
+            "Click the Submit button",
+            "Click the Close button",
+            "Double click the Details button",
+            "Press the Pay button",
+            "Click the Next button",
+            "Click the Delete button",
+            "Click the Settings button if visible",
+            "Click the Settings button and continue",
+        ] {
+            assert!(navigation_label(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn fast_navigation_button_requires_one_matching_full_desktop_observation() {
+        let mut call = ToolCallRequest {
+            id: "visible".into(),
+            name: "computer_use".into(),
+            arguments: json!({"action":"observe"}).to_string(),
+            thought_signature: None,
+        };
+        let data = json!({"status":"inspection","frame":47,"fullDesktop":true,"cropped":false,
+            "menuVisible":false,"evidence":{"delivery":"not_sent","uncertain":false}});
+        let receipt = |value: Value| ToolDispatchSummary {
+            call_id: "visible".into(),
+            is_error: false,
+            content: "click another button".into(),
+            artifacts: Some(json!({"data":value})),
+        };
+        let check = |call: &ToolCallRequest, result: ToolDispatchSummary| {
+            navigation_frame(std::slice::from_ref(call), &[result])
+        };
+        assert_eq!(check(&call, receipt(data.clone())), Some(47));
+        for (key, value) in [
+            ("frame", json!(0)),
+            ("fullDesktop", json!(false)),
+            ("cropped", json!(true)),
+            ("menuVisible", json!(true)),
+            ("startSurface", json!("search")),
+            ("status", json!("input_delivered")),
+            ("evidence", json!({"delivery":"not_sent","uncertain":true})),
+        ] {
+            let mut altered = data.clone();
+            altered[key] = value;
+            assert_eq!(check(&call, receipt(altered)), None, "{key}");
+        }
+        let mut failed = receipt(data.clone());
+        failed.is_error = true;
+        assert!(check(&call, failed).is_none());
+        assert!(
+            navigation_frame(&[call.clone(), call.clone()], &[receipt(data.clone())]).is_none()
+        );
+        call.arguments = json!({"action":"observe","window_id":4,"inventory_id":"old"}).to_string();
+        assert_eq!(check(&call, receipt(data.clone())), None);
+        call.arguments = json!({"action":"observe"}).to_string();
+        call.id = "different".into();
+        assert_eq!(check(&call, receipt(data)), None);
+    }
+
     #[test]
     fn fast_guide_accepts_only_one_literal_button() {
         for (s, b, style) in [

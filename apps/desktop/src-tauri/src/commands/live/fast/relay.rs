@@ -694,7 +694,6 @@ impl LiveToolBridge for Listener {
 pub(crate) struct Claim {
     listener: Arc<Listener>,
     ticket: String,
-    pub(crate) read_only: bool,
     pub(crate) correction: VoiceCorrection,
 }
 
@@ -721,7 +720,7 @@ pub(crate) fn claim_command(
         return Err(ENDED.into());
     }
     listener.policy.check(actor, artifacts)?;
-    let read_only = listener
+    listener
         .gate
         .lock()
         .unwrap()
@@ -731,7 +730,6 @@ pub(crate) fn claim_command(
         correction: VoiceCorrection::default(),
         listener,
         ticket: ticket.into(),
-        read_only,
     })
 }
 
@@ -780,15 +778,14 @@ mod tests {
     use super::*;
     #[test]
     fn fast_voice_handoff_preserves_control_requests_and_explicit_limits() {
-        use nexa_core::agent::AgentExecutionMode::{Normal, Plan};
         for (words, expected) in [
-            ("能打开我们的taskbar吗?", Normal),
-            ("没有一个已经打开过的chrome,看有没有找到。", Normal),
-            ("能打開我們的 taskbar 嗎？", Normal),
-            ("不對，換成第二個。", Normal),
-            ("只看一下这个窗口", Plan),
-            ("請不要操作手機", Plan),
-            ("用箭头指向设置按钮", Plan),
+            ("能打开我们的taskbar吗?", false),
+            ("没有一个已经打开过的chrome,看有没有找到。", false),
+            ("能打開我們的 taskbar 嗎？", false),
+            ("不對，換成第二個。", false),
+            ("只看一下这个窗口", true),
+            ("請不要操作手機", true),
+            ("用箭头指向设置按钮", true),
         ] {
             let mut gate = Gate::default();
             let read_only =
@@ -796,8 +793,9 @@ mod tests {
             let offer = gate.offer(words.into(), read_only);
             let ticket = offer["ticket"].as_str().unwrap();
             let handed_off = gate.claim(ticket, words).unwrap();
+            assert_eq!(handed_off, expected, "{words}");
             assert_eq!(
-                nexa_core::nexa_mode::control_execution_mode(Normal, words, handed_off),
+                nexa_core::nexa_mode::restrict_gestures(words),
                 expected,
                 "{words}"
             );

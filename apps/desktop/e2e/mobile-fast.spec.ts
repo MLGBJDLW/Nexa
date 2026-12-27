@@ -170,13 +170,12 @@ test('Nexa Mode shows the exact local package and keeps the full approval inspec
     .toBe(true);
 });
 
-test('Nexa Mode keeps local Allow all separate from an explicit observe-only request', async ({page})=>{
+test('Nexa Mode uses normal requests and keeps current task restrictions in the original words', async ({page})=>{
   await page.addInitScript(()=>localStorage.setItem('nexa.approval.local-phone','allow_all'));
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone');
   await page.getByTestId('mobile-fast-open').tap();
   const panel=page.getByTestId('mobile-fast-panel');
-  const readOnly=panel.getByRole('checkbox',{name:'Observe only'});
-  await expect(readOnly).not.toBeChecked();
+  await expect(panel.getByRole('checkbox',{name:'Observe only'})).toHaveCount(0);
   const modes=()=>page.evaluate(()=>(window as any).phoneDuplex.actions.filter((v:any)=>v.method==='chat.start')
     .map((v:any)=>[v.input.options.executionMode,v.input.options.toolApprovalMode]));
   await panel.getByRole('textbox').fill('Open the test app');
@@ -184,10 +183,11 @@ test('Nexa Mode keeps local Allow all separate from an explicit observe-only req
   await expect.poll(modes).toEqual([['normal','allow_all']]);
   await page.evaluate(()=>(window as any).phoneDuplex.changeFast('completed'));
   await expect(panel.locator('.mf-answer')).toBeVisible();
-  await readOnly.check();
-  await panel.getByRole('textbox').fill('Read the visible title');
+  await panel.getByRole('textbox').fill('只看当前标题，不要点击');
   await panel.locator('.mf-send').tap();
-  await expect.poll(modes).toEqual([['normal','allow_all'],['plan','allow_all']]);
+  await expect.poll(modes).toEqual([['normal','allow_all'],['normal','allow_all']]);
+  expect(await page.evaluate(()=>(window as any).phoneDuplex.actions.filter((v:any)=>v.method==='chat.start').at(-1).input.message))
+    .toBe('只看当前标题，不要点击');
 });
 
 test('Nexa Mode never silently downgrades an older paired device', async ({ page }) => {
@@ -239,7 +239,7 @@ test('phone realtime accepts only the current final transcript and retires its c
   await expect.poll(launches).toHaveLength(1);
   expect((await launches())[0].input).toMatchObject({
     message: 'What is here?',
-    options: { executionMode: 'plan', spoken: true, fastMode: true },
+    options: { executionMode: 'normal', spoken: true, fastMode: true },
   });
   await page.evaluate(() => {
     const push = (window as any).phoneDuplex.controlVoice;

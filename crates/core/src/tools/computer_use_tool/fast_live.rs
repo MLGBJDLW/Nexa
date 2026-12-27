@@ -1,6 +1,7 @@
 //! A Fast session observes the composed Windows desktop. Only a single
 //! action binds a window, using the frame the caller actually saw.
 use super::fast_frame::{adapt, encode_marked};
+mod app_context;
 mod continuous;
 mod effects;
 mod label;

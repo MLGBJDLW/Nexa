@@ -117,18 +117,18 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
     }
     await stream.send({
       conversationId:id,message,agentConfigId:agentConfig.id,modelSelection:modelSelectionForConfig(agentConfig),
-      executionMode:launch.reviewOnly?'plan':'normal',powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced',
+      executionMode:'normal',powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced',
       userArtifacts:{
         kind:'fastComputerUse',computerUseFast:true,skipPersonalMemory:true,
         ...(launch.voiceTicket && {computerUseTicket:launch.voiceTicket}),
         ...(launch.fastModel && {computerUseModel:launch.fastModel}),
         ...(launch.useModelReasoning && {computerUseModelReasoning:true}),
         ...(launch.adaptive && {computerUseAdaptive:true}),
-        ...(rapid && !launch.reviewOnly && {computerUseRapidReply:true}),
+        ...(rapid && {computerUseRapidReply:true}),
         ...(instructions?.trim() && {computerUseInstructions:instructions.trim()}),
       },
     },{propagateErrors:true,signal:launch.signal});
-    if(!launch.signal.aborted && currentEpoch.current===epoch && id.startsWith('fast-control-') && !launch.reviewOnly){
+    if(!launch.signal.aborted && currentEpoch.current===epoch && id.startsWith('fast-control-')){
       try{localStorage.setItem(slot,id);}catch{/* Recovery is optional. */}
     }
     return !launch.signal.aborted;
