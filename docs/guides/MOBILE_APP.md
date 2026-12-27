@@ -97,10 +97,21 @@ Use **Stop** to interrupt the task. Input already sent can still take effect.
   installed Android recognition service. With a compatible phone connection
   you can choose OpenAI Realtime or Qwen Realtime instead. Partial speech
   can interrupt the previous request. Only a final transcript starts work.
-* Hands-free dictation can listen for another command. Optional automatic
-  readout pauses capture during playback. Stop, closing the panel, an approval
-  prompt or putting Nexa in the background ends listening. Closing the panel
-  also requests cancellation of its own pending command.
+* To talk while using another app, allow **Task notifications** and microphone
+  access. In the Nexa Mode panel, enable **Hands-free dictation** and **Keep
+  voice active in the background**, then tap the microphone while Nexa is
+  visible. Wait for the listening notification before switching apps. Enable
+  **Read replies automatically** to hear replies and continue after playback.
+* Background voice is off by default. The preference belongs to the selected
+  device. A new call always requires a user start. Use the notification to
+  stop listening or return to the panel. Closing the panel also requests
+  cancellation of its own pending command. Without an active background call,
+  switching apps ends listening.
+* [Android requires a microphone foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone)
+  for background recording. Nexa shares its recorder with meetings, so only
+  one recording can own the microphone at a time. A permission change, force
+  stop or device battery restrictions can end a call. Only the selected paired
+  computer keeps a voice subscription. Voice never enables reverse phone control.
 * Spoken and typed questions work without granting screen access. For phone
   actions, enable **Phone control access** and **Task notifications** in
   Phone settings. Keep the screen unlocked. Ask for guidance without

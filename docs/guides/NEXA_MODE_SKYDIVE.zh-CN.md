@@ -4,69 +4,16 @@
 
 当前版本采用 Nexa 自有的听音栏和主题样式。最新的跨应用、标签页、语音和视觉定位验证见[本轮验收](NEXA_MODE_VERIFICATION.zh-CN.md)。
 
-## Windows 版 Skydive 用什么操作电脑
+## 系统栏和后台控件如何配合
 
-**两份原版安装包分析和用户报告表明，Windows 版至少有一条鼠标输入路径使用了 `SendInput`。**现有资料不足以判定某次打开应用究竟经过开始菜单、快捷键、窗口激活还是程序启动接口，也不足以判定 Windows 版是否常规读取 UI Automation（UIA）控件树。任务栏闪现、指针静止或窗口前置都不足以区分这些路径。[Windows 包检查](https://github.com/polymathicneo/Skyfall/blob/1997d615543ff092257c6817c01dd88aa9389107/ARCHITECTURE.md#L3-L22) · [计算器对照实验](https://github.com/openai/codex/issues/70243) · [鼠标调用栈报告](https://github.com/openai/codex/issues/70973)
+[Windows 客户端分析与实测](https://github.com/MLGBJDLW/Nexa/pull/713)区分了官方说明、公开安装包分析和第三方复刻。Windows 版本的[原始问题报告](https://github.com/openai/codex/issues/70973)显示至少有一条鼠标路径使用 `SendInput`。现有证据不足以判断 Skydive 是否优先调用 UI Automation。Nexa 的下列规则可以独立验证。
 
-截至 2026 年 12 月 27 日，本节按 OpenAI 的产品名 **Skydive** 检索，也检索了 SkyDive、SkyDrive 等写法。范围包括官方文档、中英文技术文章、GitHub 源码和原始故障记录。下文标出样本版本、观察方法和证据边界。此次只读公开资料，未检查本机的商业客户端、连接私有服务或独立复现报告中的故障。公开检索无法保证覆盖未索引、已删除或只在封闭社区发布的资料。
+- 桌面清单保留各层窗口。遇到可能有透明区域的工具窗，再用 [Windows 原生点位检测](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows)确认接收窗口。权限和遮罩仍需单独核对。
+- 有明确控件的普通单击优先使用 [UI Automation](../../crates/core/src/tools/computer_use_tool/windows/probe.rs)。核对原始点位、进程和控件状态，调用后只回看结果。缺少可用控件时才走指针。对方应用可以自行激活一个子控件。
+- [运行窗口选择](../../crates/core/src/tools/computer_use_tool/running.rs)仅在目标唯一时直接切换。图标还在任务栏而应用已经显示时，通过原请求的应用名和新前台核对结果。未确认的动作不会自动重放。
+- [Android 本机](MOBILE_APP.md#nexa-mode-on-a-phone)优先使用经过核对的启动器入口和无障碍节点。语音连接与手机控制权限分别管理。
 
-### 官方披露的交互边界
-
-* [发布说明](https://openai.com/index/meet-skydive/)于 12 月 18 日补充 Windows 版。执行动作时仍可向模型传送桌面视频，语音直接以音频词元流进入模型。这里的全双工指用户仍能说话、模型仍能看画面、客户端仍能执行或接受修正。它不要求助手同时朗读回复，也没有给出 Windows 的固定采集帧率或模型实际消费帧率。
-* [帮助中心](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)区分了告诉用户“在哪里”和受托实际点击，说明只看用户此刻能看到的内容。点击速度与模型速度可以分别调整。[系统卡第 10.1、10.4 节](https://deploymentsafety.openai.com/gpt-6-1-terra/skydive)说明使用 GPT-6.1 Terra，第一层快速检查会把可疑内容或动作交给第二层推理，允许在执行前干预。这些说明没有公开第三方应用的专用操作接口。
-* **改口、手动接管、停止分开处理。** [ChatGPT Learn 的 Windows 说明](https://learn.chatgpt.com/docs/features/skydive)列出默认唤起键 Ctrl+Shift+Space。执行中可继续说或打字修正，移动鼠标或在其他应用打字可暂时接管，停手后助手可能恢复。要结束当前任务，可点 Stop，或在 Skydive 文本框外一秒内按两次 Esc。帮助中心把双 Esc 的说明放在 Mac 段落，Learn 另有明确的 Windows 条件。Nexa 的实际按键和时限以[本项目指南](NEXA_MODE.zh-CN.md)为准。
-
-### Windows 原版客户端的证据
-
-| 来源与方法 | 实际记录 | 对结论的限制 |
-| --- | --- | --- |
-| [FrankieBot 的西语静态分析](https://github.com/FrankieBot/AirPilot-Windows-10-11/blob/7c685443a5058f66af0545ed40ffa9b91b10e248/docs/Skydive-Analisis.md#L3-L32)，Windows x64 包 `26.1215.4371.0` | 作者检查了 PE 导入导出表、资源、字符串和桌面宿主。列出独立的 `Skydive.exe`、Swift 与 WinUI 组件、`SkydiveRTC.dll`、宿主和控制栏通信，以及坐标、滚动、键盘、前台变更、按下和松开未确认、绘制层排除等诊断线索 | 作者明确没有执行目标程序。控制栏与宿主之间的本机通信不能说明外部应用如何被操作。库或错误文本也不能确定某一步执行了哪个分支 |
-| [polymathicneo 的英文清单与进程检查](https://github.com/polymathicneo/Skyfall/blob/1997d615543ff092257c6817c01dd88aa9389107/ARCHITECTURE.md#L3-L22)，Windows x64 包 `26.1218.6710.0` | 另一版本也看到了 ChatGPT 和 Skydive 进程、RTC 库、Swift 与 WinUI 组件，以及波形、停止提示和光标相关 XAML。清单声明了麦克风、图形捕获和 `uiAccess` 等能力 | 清单只能说明声明过能力。报告后半的测试运行在作者的 Skyfall 上，不能算作原版测试 |
-| [录屏授权 #69440](https://github.com/openai/codex/issues/69440) 与 [UIAccess 启动错误 #69338](https://github.com/openai/codex/issues/69338) | 前者报告进程已有 `TokenUIAccess = 1`，仍卡在录屏确认，程序含 GraphicsCaptureAccess 相关引用。后者在设置前就出现 UIAccess 错误 | [UIAccess 涉及进程与权限边界](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview)。[UIA 控件模式](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-controlpatternsoverview)才描述按钮调用、滚动等语义。两份记录均不能证明遍历控件、调用 Invoke 或接受了录屏授权 |
-| [计算器 #70243](https://github.com/openai/codex/issues/70243) 与 [内核转储 #70973](https://github.com/openai/codex/issues/70973) | 一位用户两次对照发现，后台游戏运行时计算器点 8 报 SendInput 插入 0 个事件，而按键 8 和截图仍可用。另一位在 `26.1218.6710.0` 报告同一 Skydive 线程有嵌套的 `NtUserSendInput` 栈段及低级鼠标钩子回调 | 这是 Windows 鼠标输入路径的直接线索。外层栈由报告者重建，重入导致死锁是其解释。触发条件和其他输入路径未获官方确认 |
-| [显示器切换的 ETW 跟踪](https://github.com/openai/codex/issues/69354#issuecomment-7864667165)、[同一作者的复测](https://github.com/openai/codex/issues/69354#issuecomment-7997143215)与[另一台单显卡机器 #70112](https://github.com/openai/codex/issues/70112) | 一台机器换屏后记录到 Skydive 进程的 DXGI 不支持错误，后续版本在改变显示配置后未再出现相同提示，但未跑完整任务。另一台只观察到等待超时 | 同样的连接失败提示可能伴随不同事件。[DXGI 获取帧文档](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutputduplication-acquirenextframe)说明等待期间没有新帧也会超时。不能断定所有失败都与显卡有关，或只使用一种采集 API |
-| [连接初期 #69350](https://github.com/openai/codex/issues/69350) 与 [已建立媒体连接的文字任务 #70402](https://github.com/openai/codex/issues/70402) | 前者收到 STUN 应答后就断开，后者报告 ICE、DTLS 协商完成，看到数据通道活动，但捕获到的 89 个视频包都只有填充，界面仍在等待 | 后者明确漏抓了部分包，也无法判断数据通道是否另传静态图。连通、首张可用图、服务端响应、动作派发要分别计时，不能从一次失败推导正常帧率或消息格式 |
-| [输入与接管 #69305](https://github.com/openai/codex/issues/69305)、[疑似误暂停 #69324](https://github.com/openai/codex/issues/69324)、[停止后重开失败 #69482](https://github.com/openai/codex/issues/69482) | 用户分别报告投递未确认且偶发右键菜单、无人主动操作时被要求停鼠标、点停止后指针恢复但旧进程仍在 | 这些是复测用例。无法据此确定内部去抖阈值，或保证停止后进程已经退出 |
-| [浮层样式 #69516](https://github.com/openai/codex/issues/69516)、[微软拼音候选遮挡 #69449](https://github.com/openai/codex/issues/69449)与[跨屏标注 #69315](https://github.com/openai/codex/issues/69315) | 报告者测到一个置顶且带 NOACTIVATE 的 WinUI 宿主窗口。另有控制条换行挡住输入法候选、多屏标注返回主屏时崩溃的记录 | 需分别验收可见区域、鼠标穿透、键盘焦点、中文输入法和换屏。一个窗口的样式不代表全部浮层 |
-
-### macOS 公开逆向能补充什么
-
-多份报告检查了相同或相邻版本。相同字段被多次发现，能提高对字段存在的把握，仍然无法替代 Windows 调用跟踪。
-
-* [Valen Team 中文原文](https://valen-team.github.io/zh-Hans/blogs/open-skydive-duplex/)的[原始索引](https://valen-team.github.io/zh-Hans/blogs/open-skydive-duplex/research-evidence.json)注明样本是 macOS ARM64 `26.1213.1002518`，没有运行会话或测量服务端。音频、视频、动作更新各有状态。动作队列条目同时记录观察、指令修订和停止条件，因而能表达两种独立失效情形。按钮移位时坐标过期，用户说“只圈出来”时即使按钮原地不动，旧点击也已过期。
-* [ClementineY 的两版 Swift 类型对照](https://github.com/ClementineY/inside-skydive/blob/901ad54aff1953bc4c314eccd126003457d1c4b2/README.md#L3-L24)在 `1002518`、`1002552` 都追到帧遥测、动作更新、执行队列和回复进度。采集时间在遥测中必填，在动作更新中可缺省，不能据此声称每条命令都绑定唯一帧。[输入与恢复分析](https://github.com/ClementineY/inside-skydive/blob/901ad54aff1953bc4c314eccd126003457d1c4b2/research/03-execution-and-review/01-command-dispatch-and-recovery.md#L34-L90)还区分了控制栏输入与桌面输入、按住的键和按钮、打断及新画面要求。
-* [ramitbuilds 的报告](https://github.com/ramitbuilds/OpenSkydive/blob/1be394819f53693a6f982275ba86314ddcdc4bcd/docs/REVERSE_ENGINEERING.md#L28-L45)是在 Windows 上离线分析 **Mac 安装包**。[模块表](https://github.com/ramitbuilds/OpenSkydive/blob/1be394819f53693a6f982275ba86314ddcdc4bcd/docs/REVERSE_ENGINEERING.md#L118-L124)、[philipclark 的独立报告](https://github.com/philipclark/freefall/blob/1801a8a42d38b13322cd34540abdaf48d80ba4a5/docs/REVERSE_ENGINEERING_DOSSIER.md#L100-L134)和 [aezizhu 的样本记录](https://github.com/aezizhu/skydive-reverse-engineering/blob/d870b52e50976a9e073eae93f80d83fefcc98086/README.md#L1-L27)给出屏幕采集、辅助功能、指针输入、绘制和焦点管理线索。Mac 的 AX 相关能力无法证明默认上传整棵树，也不能推出 Windows 一定调用 UIA。
-* [aninstein 的较新 Mac 样本](https://github.com/aninstein/openskydive/blob/a65ad808e335c25f39f8d62ebb4866340a5d673f/docs/references/skydive/original.md#L3-L64)追踪了 `26.1217.1002610` 的取帧调度、切屏等待、指令版本比较和静音恢复时的音频时间检查。主动请求新观察与视频编码器生成关键帧是两个概念。[chutewire 的静态证据对照](https://github.com/krazyjakee/chutewire/blob/5004745c90a57fdf7d57dca29c901b936ef23cef/docs/skydive.md#L45-L54)还区分了开始、增量、就绪、取消和本地模拟。只看到一段增量不能当作完整操作已获准执行。
-
-### 开源实现与实测的适用范围
-
-这些项目提供可读源码或可复查的测试方法。它们的选择、时间和限制只属于各自的实现。
-
-| 问题 | 一手实现或实验 | 可借鉴的做法 |
-| --- | --- | --- |
-| 能否在后台无感操作任意控件 | [Mars-CRM-Agent 在 Windows 11 上的对照实验](https://github.com/Mars-CRM-Agent/OpenSkydive/blob/dac57c2c23b6e66ac24be075059be0a57a4368f5/docs/windows-input-spike.md#L1-L40)在自建或自行打开的测试窗口中比较 Win32、计算器、记事本、资源管理器和 Electron。所测 UIA 读取没有切前台，部分控件模式调用成功却改变了焦点，窗口消息的效果因应用而异。另见[控件读取](https://github.com/Mars-CRM-Agent/OpenSkydive/blob/dac57c2c23b6e66ac24be075059be0a57a4368f5/native-win/src/win/uia.rs#L55-L118)和[真实输入路径](https://github.com/Mars-CRM-Agent/OpenSkydive/blob/dac57c2c23b6e66ac24be075059be0a57a4368f5/native-win/src/input/send.rs#L20-L58) | 分别验证控件可读、动作可用、目标获得焦点、用户焦点是否保留。不能承诺通用的后台点击 |
-| 视觉和控件树如何配合 | 微软 UFO 的[混合定位说明](https://github.com/microsoft/UFO/blob/eae3c0a8d168c47cb10df0652e293e092eda1078/documents/docs/ufo2/core_features/control_detection/hybrid_detection.md#L1-L34)及[合并代码](https://github.com/microsoft/UFO/blob/eae3c0a8d168c47cb10df0652e293e092eda1078/ufo/automator/ui_control/screenshot.py#L1223-L1275)保留 UIA 候选，用视觉检测补充自绘区域，按边界重叠去重 | 同一位置的标签、父行和按钮可能重叠。去重只减少候选，最终仍要检查窗口、遮挡、实际语义和可操作性 |
-| 边说边做能否提前首击 | [Valen 的合成语音回放](https://valen-team.github.io/zh-Hans/blogs/open-skydive-duplex/)以最后有声包为零点，长句示例中本地识别加 DeepSeek Vision 的首击为 −1848 毫秒，等待正式转写的 Gemini Live 路径为 +791 毫秒。[回放说明](https://github.com/Valen-Team/open-skydive/blob/c5a4c35ff475cd6fea41da5fc1286d2b33d654bc/docs/performance.md#L265-L286)和[增量处理](https://github.com/Valen-Team/open-skydive/blob/c5a4c35ff475cd6fea41da5fc1286d2b33d654bc/desktop/incremental.mjs#L106-L150)还说明了改口与预览 | 两个数字各取一次脚本确认的回放，不能用来比较模型平均速度。可先准备定位，待指令明确再执行。把“点搜索，改成帮助”作为测试，旧目标应收到零次点击 |
-| 打断打字后如何恢复 | Valen 的 [Windows 输入实现](https://github.com/Valen-Team/open-skydive/blob/c5a4c35ff475cd6fea41da5fc1286d2b33d654bc/desktop/windows.mjs#L340-L374)检查焦点、发送数量和部分失败后的释放。[可选的输入核对](https://github.com/Valen-Team/open-skydive/blob/c5a4c35ff475cd6fea41da5fc1286d2b33d654bc/docs/windows-input-verifier.md#L5-L17)只覆盖特定单次输入，不适用于实时会话和敏感草稿 | 已完整写入就不重打。仅在同一输入框、已写入精确前缀、光标在末尾、用户确认后才补余下文字。其余情况保持暂停，不重放点击和提交 |
-| 跨平台动作如何落地 | MiniSkydive 分别使用 [Windows 虚拟桌面坐标与输入](https://github.com/MiG-NJU/MiniSkydive/blob/ea8252910bd03098c0fe0563aabea74e0f2f65fd/src/skydive_agent/actions/windows_executor.py#L1038-L1124)和 [Android 手势回调与节点输入](https://github.com/MiG-NJU/MiniSkydive/blob/ea8252910bd03098c0fe0563aabea74e0f2f65fd/android/app/src/main/java/ai/miniskydive/app/service/MiniSkydiveAccessibilityService.kt#L212-L254) | 共用意图、动作编号和结果格式，坐标映射与执行器按平台实现。手势完成后仍要检查业务结果 |
-| 如何辨认第三方观察工具 | [SkydiveSpeechWindows 的窗口筛选](https://github.com/xuc225404-cell/SkydiveSpeechWindows/blob/edc39a4174763dff5ae758bc3ed3b1890e579021/target.h#L15-L34)与[中文说明](https://github.com/xuc225404-cell/SkydiveSpeechWindows/blob/edc39a4174763dff5ae758bc3ed3b1890e579021/README.md#L65-L69)针对可见的 Skydive 回复层做 OCR。[NVDA Bridge](https://github.com/sinabahram/nvda-skydive-bridge/blob/3a43f884613a69a692d93de876cbaf1da312634a/README.md#L51-L75)则让助手向专门的前台输入框写入带序号的回复 | 读出 Skydive 界面与 Skydive 读取其他应用是相反的方向。外部工具能朗读回复，不证明原版用 OCR 识别桌面或提供语音合成接口 |
-
-模型层还有另一条可对照的研究路线。[Skydive-Neo 论文第 3 节](https://arxiv.org/html/2612.36607v1#S3)把音频、截图和动作交错建模。它适合研究句中停顿、改口和连续观察，无法用来解释闭源模型的内部结构。下文的 [Freefall 对照](#freefall-能解释哪些现象)另列出规划提示与 Windows 实际可执行范围的区别。
-
-### 对 Nexa 的工程建议与验收
-
-下列项目用于设计和复测，不代表所有建议均已实现。要验证“后台 API 打开了应用”，先区分几种机制。读取焦点只是在观察。[Invoke](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationinvokepattern-invoke)可直接请求控件执行动作，[ShellExecuteW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutew)可向系统请求打开对象，[Nexa 的开始菜单流程](../../crates/core/src/agent/turn_loop/start_menu.rs)则通过用户能看见的界面选择。几种操作可能产生相同画面。建议逐步记录执行方式、窗口和动作编号，分别核对实际接收者和最终效果。
-
-1. **看见目标。** 在已授权画面内把图像像素映射回对应显示器，保留原点、缩放、采集时刻和窗口身份。[Windows 捕获范围](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture)可以是窗口或显示器，[绝对鼠标坐标](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput)还要区分主屏与整个虚拟桌面。验证左侧负坐标副屏、不同缩放和切屏后首帧。自有浮层可请求[排除出捕获](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)，仍需实测遮挡与遮罩。
-2. **确定接收者。** 对不明确的可见目标，参考[本机控件探测](../../crates/core/src/tools/computer_use_tool/windows/probe.rs)和 [ElementFromPointBuildCache](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomation-elementfrompointbuildcache)核对位置。查询放在[独立的 COM 工作线程](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)。[激活窗口可能被系统拒绝](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow)，[切换中读取焦点可能暂时无效](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getguithreadinfo)。打字前用[本机输入状态](../../crates/core/src/tools/computer_use_tool/windows/input_state.rs)核对前台及实际编辑区，不能只比进程名。
-3. **分清投递与效果。** [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)返回插入输入流的事件数，且受 UIPI 限制，返回值和错误码无法单独确认是否被 UIPI 拦截。核对请求数、已插入数和新画面中的目标变化。出现错误菜单、焦点转移、只写入半句或连接断开时，将结果记为待核实，先读回原目标再决定下一步。
-4. **让停止独立生效。** [微软的低级鼠标钩子建议](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc)要求尽快返回，把工作移交其他线程。停止不应等待模型、截图、UIA 或网络。拦住新输入，撤销未派发动作，释放本任务持有的按键和鼠标按钮，丢弃迟到的旧回复。开始新任务或恢复时重查授权、接收窗口、用户最新要求及新帧。不要把停止解释成撤销已经发生的外部效果。
-
-**Android 的对应检查。** 本项目的[取景](../../apps/mobile/src-tauri/gen/android/app/src/main/java/com/nexa/mobile/PhoneScreenCapture.kt)调用无障碍截图接口，[手机控制服务](../../apps/mobile/src-tauri/gen/android/app/src/main/java/com/nexa/mobile/PhoneAccessibilityService.kt)处理节点动作、手势回调和中断。以下是 Android 平台的适配依据，未据此推定存在官方 Skydive 安卓客户端。
-
-* [节点刷新和屏幕边界](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo)可用于确认原节点是否仍在视图树。滚动、旋转、换应用后重查窗口、节点和坐标。参考 [Appium 的失效元素处理](https://github.com/appium/appium-uiautomator2-server/blob/56bf27a222b9aa242e6a40cf87825b78b443b7be/app/src/main/java/io/appium/uiautomator2/model/ElementsCache.java#L69-L129)，匹配不唯一或新元素身份不同就中止复用。
-* [派发新手势](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#dispatchGesture(android.accessibilityservice.GestureDescription,android.accessibilityservice.AccessibilityService.GestureResultCallback,android.os.Handler))会取消正在进行的手势，包括用户的手势。用户接管时停止排队，分别处理[完成和取消回调](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService.GestureResultCallback)，再核对新画面。遇到[安全窗口限制](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE)应交还用户。
-* 若另行使用 [MediaProjection](https://developer.android.com/media/grow/media-projection)连续采集，每次会话须取得同意。尺寸改变时重建坐标映射，收到 `onStop` 后释放资源并让待执行动作失效。若经 Google Play 分发，还须核对[无障碍 API 政策](https://support.google.com/googleplay/android-developer/answer/10964491?hl=en)。通用助手不能仅凭语音交互自称合资格的无障碍工具。政策限制用该接口自主发起、规划和执行决策，另行规定了确定性脚本和经验证无障碍工具的适用范围。
+用[本机回归脚本](../../scripts/test-nexa-desktop.ps1)的 `-ShellOnly` 分别选择 `Start`、`Taskbar`、`Notifications`、`Background`。前三项只点击露出的临时应用，核对连续两次点击。最后一项核对按钮调用回执和系统鼠标位置。测试需要独占临时窗口焦点，检测到手动输入便停止。
 
 ## 2026 年 12 月 27 日复核
 
