@@ -513,6 +513,66 @@ class PhoneControlInstrumentedTest {
         } finally { context.stopService(intent) }
     }
 
+    @Test fun userStartedVoiceCallKeepsNativePcmAcrossHomeAndStopsFromItsNotification() {
+        val automation = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        for (permission in listOf("RECORD_AUDIO", "POST_NOTIFICATIONS")) {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
+                "pm grant com.nexa.mobile android.permission.$permission")).use { it.readBytes() }
+        }
+        val context = instrumentation.targetContext
+        val id = java.util.UUID.randomUUID().toString()
+        lateinit var plugin: PhonePlugin
+        instrumentation.runOnMainSync { plugin = PhonePlugin(requireNotNull(PhoneControlFixtureActivity.current)) }
+        fun command(action: String, muted: Boolean = false): JSONObject {
+            val result = CountDownLatch(1)
+            var response = JSONObject()
+            val args = JSONObject().put("id",id).put("action",action).put("nativePcm",true)
+                .put("sampleRate",24000).put("muted",muted)
+            val invoke = Invoke(1, "voiceCall", 1, 2, { code, data ->
+                response = JSONObject(data).apply { if (code != 1L) put("nativeError", true) }
+                result.countDown()
+            }, args.toString(), ObjectMapper())
+            instrumentation.runOnMainSync { plugin.voiceCall(invoke) }
+            assertTrue(result.await(6, TimeUnit.SECONDS))
+            assertFalse(response.toString(), response.optBoolean("nativeError"))
+            assertEquals(id, response.getString("id"))
+            return response
+        }
+        fun next(sequence: Long): Long {
+            val deadline = SystemClock.elapsedRealtime() + 4000
+            do {
+                val packet = command("read")
+                assertFalse(packet.getBoolean("stopped"))
+                if (packet.optLong("sequence") > sequence && packet.getString("pcm").isNotEmpty()) return packet.getLong("sequence")
+                SystemClock.sleep(40)
+            } while (SystemClock.elapsedRealtime() < deadline)
+            error("No fresh native PCM for the active call")
+        }
+        try {
+            assertFalse(command("start").getBoolean("foregroundOnly"))
+            val first = next(0)
+            assertTrue(call(JSONObject().put("action","home")).optBoolean("actionAccepted"))
+            instrumentation.runOnMainSync { MeetingCaptureService.visibility(false) }
+            val away = next(first + 2)
+            assertTrue(command("mute",true).getBoolean("muted"))
+            assertEquals("", command("read").optString("pcm"))
+            assertFalse(command("mute").getBoolean("muted"))
+            val resumed = next(away)
+            context.startActivity(Intent(context, PhoneControlFixtureActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            instrumentation.runOnMainSync { MeetingCaptureService.visibility(true) }
+            assertTrue(next(resumed) > resumed)
+            val notice = context.getSystemService(NotificationManager::class.java).activeNotifications.single { it.id == 73 }
+            notice.notification.actions.last().actionIntent.send()
+            val deadline = SystemClock.elapsedRealtime() + 3000
+            while (!command("status").getBoolean("stopped")) {
+                assertTrue(SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(40)
+            }
+            assertEquals("", command("read").optString("pcm"))
+        } finally { command("stop") }
+    }
+
     @Test fun fastModeOpensOnlyTheSelectedLauncherActivityAndVerifiesForeground() {
         val result = call(JSONObject().put("action","open_app").put("packageName","com.nexa.mobile")
             .put("nexaFastFeedback", true))

@@ -20,13 +20,17 @@ internal class MeetingPcmQueue(val rate: Int, now: Long) {
     @Volatile var stopping = false
         private set
 
-    @Synchronized fun mute(value: Boolean) {
+    @Synchronized fun mute(value: Boolean, discardPending: Boolean = false) {
         if (stopping || value == muted) return
         muted = value
         epoch++
+        if (discardPending) pending.clear()
     }
 
-    @Synchronized fun stop() { stopping = true }
+    @Synchronized fun stop(discardPending: Boolean = false) {
+        stopping = true
+        if (discardPending) { epoch++; pending.clear() }
+    }
 
     // Discard any packet spanning a mute boundary, even after a rapid unmute.
     // Overflow ends capture explicitly and leaves the entire prefix drainable.

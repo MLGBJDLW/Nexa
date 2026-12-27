@@ -1,4 +1,6 @@
 <resources>
+    <string name="voice_call_active">Nexa Mode · Mikrofon an</string>
+    <string name="voice_call_muted">Nexa Mode · Mikrofon stummgeschaltet</string>
     <string name="meeting_channel">Besprechungsmikrofon</string>
     <string name="meeting_recording">Besprechung wird aufgenommen</string>
     <string name="meeting_muted">Mikrofon stummgeschaltet</string>

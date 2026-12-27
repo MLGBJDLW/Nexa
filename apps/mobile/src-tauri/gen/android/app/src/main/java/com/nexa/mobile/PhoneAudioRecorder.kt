@@ -14,7 +14,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Bounded foreground recording for the user's configured transcription API. */
+/** Bounded utterances for the user's configured transcription API. */
 class PhoneAudioRecorder {
     companion object {
         const val SAMPLE_RATE = 16_000
@@ -58,18 +58,28 @@ class PhoneAudioRecorder {
             recorder.startRecording()
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             val current = Session(invoke, recorder); session = current
+            val handsFree = invoke.getArgs().has("voiceCallId") && invoke.getArgs().optBoolean("control")
             worker.execute {
                 var audio: ByteArray? = null; var failure: String? = null
                 try {
                     val bytes = ByteArrayOutputStream()
                     val buffer = ByteArray(4096)
+                    var voicedBytes = 0
+                    var quietBytes = 0
                     while (!current.stop.get() && bytes.size() < MAX_BYTES) {
                         val count = current.recorder.read(buffer, 0, minOf(buffer.size, MAX_BYTES - bytes.size()))
                         if (count > 0) {
                             bytes.write(buffer, 0, count)
-                            if (onLevel != null) {
+                            if (onLevel != null || handsFree) {
                                 val level = pcmLevel(buffer, count)
-                                main.post { if (session === current && !current.stop.get()) onLevel(level) }
+                                if (onLevel != null) main.post { if (session === current && !current.stop.get()) onLevel(level) }
+                                // End a phrase without a foreground release
+                                // button. Rust still rejects noise before ASR.
+                                if (handsFree) {
+                                    if (level > .25f) { voicedBytes += count; quietBytes = 0 }
+                                    else quietBytes += count
+                                    if (voicedBytes >= SAMPLE_RATE / 5 && quietBytes >= SAMPLE_RATE * 2) break
+                                }
                             }
                         }
                         else if (!current.stop.get()) error("Microphone read failed")

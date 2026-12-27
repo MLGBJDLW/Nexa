@@ -52,6 +52,8 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     private var permissionListen: Invoke? = null
     private var microphonePrompt: Invoke? = null
     private var meetingStart: Invoke? = null
+    private var voiceCallId: String? = null
+    private var retiredVoiceCallId: String? = null
     private var meetingGranted = false
     private val meetingBusy get() = meetingStart != null || MeetingCaptureService.busy
     override fun onResume(activity: androidx.appcompat.app.AppCompatActivity) {
@@ -63,7 +65,11 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         activity.getSystemService(NotificationManager::class.java).cancel(TaskService.REPLY_NOTIFICATION)
         pendingListen?.let { pendingListen = null; speech.listen(it) }
     }
-    override fun onPause(activity: androidx.appcompat.app.AppCompatActivity) { foreground = false; speech.stop(); if (foregroundOnly) { TaskService.stopRequested.set(true); taskStopped() } }
+    override fun onPause(activity: androidx.appcompat.app.AppCompatActivity) {
+        foreground = false
+        if (!MeetingCaptureService.ownsVoice(voiceCallId, input = false)) speech.stop()
+        if (foregroundOnly) { TaskService.stopRequested.set(true); taskStopped() }
+    }
     override fun onStop(activity: androidx.appcompat.app.AppCompatActivity) {
         microphonePrompt?.reject("speech_interrupted")
         microphonePrompt = null
@@ -97,29 +103,81 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         microphonePrompt = null
         invoke.resolve(JSObject().apply { put("granted", hasAudioPermission()) })
     }
-    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) { cancelMeetingStart(); cancelPendingSpeech("speech_interrupted"); speech.destroy(); imports.shutdown(); if (instance === this) instance = null }
+    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) {
+        if (instance === this) { MeetingCaptureService.cancelVoice(); instance = null }
+        cancelMeetingStart(); cancelPendingSpeech("speech_interrupted"); speech.destroy(); imports.shutdown()
+    }
+    fun muteVoiceCall(id: String) {
+        if (voiceCallId != id) return
+        preparedListenId = null
+        captureOwnerId = null
+        cancelPendingSpeech("speech_interrupted")
+        speech.cancelListening()
+    }
+    fun finishVoiceCall(id: String) {
+        if (voiceCallId != id) return
+        muteVoiceCall(id)
+        voiceCallId = null
+        speech.stop()
+    }
+    @Command fun voiceCall(invoke: Invoke) = activity.runOnUiThread {
+        val args = invoke.getArgs()
+        if (args.getString("action") != "start") {
+            if (args.getString("action") == "stop") retiredVoiceCallId = args.getString("id")
+            MeetingCaptureService.command(activity, invoke, voice = true)
+            return@runOnUiThread
+        }
+        when {
+            retiredVoiceCallId == args.getString("id") || !foreground ||
+                activity.isFinishing || activity.isDestroyed -> invoke.reject("speech_interrupted")
+            !hasAudioPermission() -> invoke.reject("speech_permission")
+            !TaskService.canShowStatus(activity) -> invoke.reject("Enable task notifications before starting a background voice call.")
+            meetingBusy || speech.inputBusy || pendingListen != null || permissionListen != null ||
+                microphonePrompt != null -> invoke.reject("speech_busy")
+            else -> try {
+                preparedListenId = null
+                speech.stopSpeech()
+                MeetingCaptureService.start(activity, invoke, voice = true)
+                voiceCallId = args.getString("id")
+            } catch (_: Exception) { invoke.reject("speech_interrupted") }
+        }
+    }
     private fun cancelPendingSpeech(reason: String) {
         pendingListen?.reject(reason); pendingListen = null
         permissionListen?.reject(reason); permissionListen = null
     }
     @Command fun speech(invoke: Invoke) = activity.runOnUiThread {
-        val requestId = invoke.getArgs().optString("requestId").takeUnless { it.isEmpty() || it == "null" }
-        when (invoke.getArgs().getString("action")) {
+        val args = invoke.getArgs()
+        val requestId = args.optString("requestId").takeUnless { it.isEmpty() || it == "null" }
+        val action = args.getString("action")
+        val call = args.optString("voiceCallId").takeUnless { it.isEmpty() || it == "null" }
+        val recording = action == "prepare" || action == "listen"
+        val ownsCall = call != null && call == voiceCallId && MeetingCaptureService.ownsVoice(call, recording)
+        if ((call != null && !ownsCall) || (ownsCall && action == "listen" && !args.optBoolean("control"))) {
+            invoke.reject("speech_interrupted")
+            return@runOnUiThread
+        }
+        if (MeetingCaptureService.inCall && !ownsCall && (recording || action in listOf("play", "speak", "configure"))) {
+            invoke.reject("speech_busy")
+            return@runOnUiThread
+        }
+        when (action) {
             "prepare" -> when {
                 requestId == null -> invoke.reject("speech_failed")
-                meetingBusy || speech.inputBusy || pendingListen != null || permissionListen != null -> invoke.reject("speech_busy")
+                (meetingBusy && !ownsCall) || speech.inputBusy || pendingListen != null || permissionListen != null -> invoke.reject("speech_busy")
                 else -> { preparedListenId = requestId; invoke.resolve(JSObject()) }
             }
             // A release/cancel can arrive while Rust is resolving a cloud key.
             // Revoking the prepared ID prevents that delayed listen from opening the mic.
             "listen" -> when {
                 requestId != null && preparedListenId != requestId -> invoke.reject("speech_cancelled")
-                meetingBusy || speech.inputBusy || pendingListen != null || permissionListen != null -> invoke.reject("speech_busy")
+                (meetingBusy && !ownsCall) || speech.inputBusy || pendingListen != null || permissionListen != null -> invoke.reject("speech_busy")
                 else -> {
                     preparedListenId = null; captureOwnerId = requestId
-                    if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                        if (foreground) speech.listen(invoke) else invoke.reject("speech_interrupted")
-                    } else { permissionListen = invoke; requestPermissionForAlias("microphone", invoke, "microphoneGranted") }
+                    if (hasAudioPermission()) {
+                        if (foreground || ownsCall) speech.listen(invoke) else invoke.reject("speech_interrupted")
+                    } else if (ownsCall || !foreground) invoke.reject("speech_permission")
+                    else { permissionListen = invoke; requestPermissionForAlias("microphone", invoke, "microphoneGranted") }
                 }
             }
             "cancel", "finish" -> {
@@ -131,8 +189,8 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
                 }
                 invoke.resolve(JSObject())
             }
-            "speak" -> if (foreground) speech.speak(invoke) else invoke.reject("speech_interrupted")
-            "play" -> if (foreground) speech.play(invoke) else invoke.reject("speech_interrupted")
+            "speak" -> if (foreground || ownsCall) speech.speak(invoke) else invoke.reject("speech_interrupted")
+            "play" -> if (foreground || ownsCall) speech.play(invoke) else invoke.reject("speech_interrupted")
             "stop" -> { speech.stopSpeech(); invoke.resolve(JSObject()) }
             "status" -> guarded(invoke) { speech.status() }
             "configure" -> guarded(invoke) { speech.configure(invoke.getArgs()) }

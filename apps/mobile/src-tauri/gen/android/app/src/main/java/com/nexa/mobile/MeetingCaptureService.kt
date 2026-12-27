@@ -3,7 +3,9 @@ package com.nexa.mobile
 import android.Manifest
 import android.app.*
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
@@ -26,7 +28,7 @@ import kotlin.concurrent.thread
 /** User-started capture only. Activity pause, WebView timers and network
  * availability do not own the recorder. Rust seals every drained local chunk. */
 class MeetingCaptureService : Service() {
-    private class Session(val id: String, rate: Int, var opening: Invoke?) {
+    private class Session(val id: String, rate: Int, var opening: Invoke?, val voice: Boolean, val nativePcm: Boolean) {
         val token: String = UUID.randomUUID().toString()
         val origin = elapsedRealtime()
         // Deep sleep while muted must not look like a stalled consumer.
@@ -40,7 +42,16 @@ class MeetingCaptureService : Service() {
             preview.stop()
         }
         var stopped = false
+        val stopWaiters = mutableListOf<Invoke>()
         var error: String? = null
+        fun stopCapture() {
+            cancelPreview()
+            queue.stop(discardPending = voice)
+            if (voice) {
+                PhonePlugin.instance?.finishVoiceCall(id)
+                if (!nativePcm) running?.finish(this, null)
+            }
+        }
         fun controlId(action: String?) = if (action == "stop") token else "$token-${queue.epoch}"
 
         fun reply(read: Boolean = false) = JSObject().apply {
@@ -48,7 +59,7 @@ class MeetingCaptureService : Service() {
             put("sampleRate", queue.rate)
             put("muted", queue.muted)
             put("foregroundOnly", foregroundOnly)
-            put("stopped", stopped)
+            put("stopped", stopped || (voice && queue.stopping))
             error?.let { put("error", it) }
             if (read) {
                 val packet = queue.read(uptimeMillis())
@@ -74,6 +85,12 @@ class MeetingCaptureService : Service() {
         private var running: MeetingCaptureService? = null
         private var visible = false
         val busy: Boolean get() = session?.stopped == false
+        val inCall: Boolean get() = session?.let { it.voice && !it.stopped && !it.queue.stopping } == true
+        fun ownsVoice(id: String?, input: Boolean) = session?.let {
+            it.id == id && it.voice && it.opening == null && !it.stopped && !it.queue.stopping &&
+                (!input || (!it.nativePcm && !it.queue.muted))
+        } == true
+        fun cancelVoice() { session?.takeIf { it.voice && !it.stopped }?.stopCapture() }
 
         fun visibility(available: Boolean) {
             visible = available
@@ -83,11 +100,11 @@ class MeetingCaptureService : Service() {
             }
         }
 
-        fun start(activity: Activity, invoke: Invoke) {
+        fun start(activity: Activity, invoke: Invoke, voice: Boolean = false) {
             check(!busy) { activity.getString(R.string.meeting_busy) }
             val args = invoke.getArgs()
             val id = args.getString("id").also { require(it.isNotBlank()) }
-            val current = Session(id, args.getInt("sampleRate"), invoke)
+            val current = Session(id, args.getInt("sampleRate"), invoke, voice, !voice || args.optBoolean("nativePcm"))
             visible = true
             session = current
             try {
@@ -99,11 +116,14 @@ class MeetingCaptureService : Service() {
             }
         }
 
-        fun command(context: Context, invoke: Invoke) {
+        fun command(context: Context, invoke: Invoke, voice: Boolean = false) {
             val args = invoke.getArgs()
-            val current = session?.takeIf { it.id == args.getString("id") }
+            val current = session?.takeIf { it.voice == voice && it.id == args.getString("id") }
                 ?: return invoke.reject(context.getString(R.string.meeting_ended))
             val action = args.getString("action")
+            if (voice && action !in listOf("read", "status", "mute", "stop")) return invoke.reject("speech_interrupted")
+            // The final transcript must not race a closed microphone grant.
+            if (voice && action == "status" && !current.queue.stopping) running?.checkVisibility()
             when (action) {
                 "mute" -> {
                     if (args.opt("muted") !is Boolean) return invoke.reject(context.getString(R.string.meeting_interrupted))
@@ -122,7 +142,14 @@ class MeetingCaptureService : Service() {
                     }
                 }
                 "previewStop" -> if (current.previewId == args.getString("token")) current.cancelPreview()
-                "stop" -> { current.cancelPreview(); current.queue.stop() }
+                "stop" -> {
+                    if (voice && !current.stopped) {
+                        current.stopWaiters.add(invoke)
+                        current.stopCapture()
+                        return
+                    }
+                    current.stopCapture()
+                }
                 "status", "read" -> Unit
                 else -> return invoke.reject(context.getString(R.string.meeting_ended))
             }
@@ -133,6 +160,25 @@ class MeetingCaptureService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var owner: Session? = null
     private var wake: PowerManager.WakeLock? = null
+    private val permissionChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val current = owner?.takeIf { it.voice } ?: return
+            val revoked = intent.getBooleanExtra(NotificationManager.EXTRA_BLOCKED_STATE, false) &&
+                (intent.action == NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED ||
+                    intent.getStringExtra(NotificationManager.EXTRA_NOTIFICATION_CHANNEL_ID) == TaskService.STATUS_CHANNEL)
+            if (revoked) {
+                current.error = "speech_interrupted"
+                current.stopCapture()
+            } else checkVisibility()
+        }
+    }
+    override fun onCreate() {
+        super.onCreate()
+        ContextCompat.registerReceiver(this, permissionChanges, IntentFilter().apply {
+            addAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED)
+            addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -147,18 +193,28 @@ class MeetingCaptureService : Service() {
                 .setAuthenticationRequired(command == "resume").build()
         }
         val muted = current.queue.muted
-        return NotificationCompat.Builder(this, CHANNEL)
+        val stop = action("stop", R.string.task_stop)
+        val title = when {
+            current.voice -> if (muted) R.string.voice_call_muted else R.string.voice_call_active
+            else -> if (muted) R.string.meeting_muted else R.string.meeting_recording
+        }
+        val open = Intent(this, MainActivity::class.java)
+        if (!current.voice) open.action = OPEN
+        return NotificationCompat.Builder(this, if (current.voice) TaskService.STATUS_CHANNEL else CHANNEL)
             .setSmallIcon(R.drawable.ic_nexa_notification)
-            .setContentTitle(getString(if (muted) R.string.meeting_muted else R.string.meeting_recording))
-            .setContentIntent(PendingIntent.getActivity(this, NOTICE, Intent(this, MainActivity::class.java).setAction(OPEN),
+            .setContentTitle(getString(title))
+            .setContentIntent(PendingIntent.getActivity(this, NOTICE, open,
                 PendingIntent.FLAG_IMMUTABLE))
             .setWhen(System.currentTimeMillis() - (elapsedRealtime() - current.origin))
             .setUsesChronometer(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOnlyAlertOnce(true).setOngoing(true)
-            .addAction(if (muted) action("resume", R.string.meeting_resume) else action("mute", R.string.meeting_mute))
-            .addAction(action("stop", R.string.task_stop))
+            .apply {
+                if (current.voice) setDeleteIntent(stop.actionIntent)
+                else addAction(if (muted) action("resume", R.string.meeting_resume) else action("mute", R.string.meeting_mute))
+            }
+            .addAction(stop)
             .build()
     }
 
@@ -167,7 +223,8 @@ class MeetingCaptureService : Service() {
         // Notification actions and app commands run on the same looper.
         // Release playback synchronously before AudioRecord can reopen.
         current.cancelPreview()
-        current.queue.mute(value)
+        current.queue.mute(value, discardPending = current.voice)
+        if (current.voice && value) PhonePlugin.instance?.muteVoiceCall(current.id)
         if (value) {
             releaseWakeLock()
             current.opening?.resolve(current.reply())
@@ -180,6 +237,15 @@ class MeetingCaptureService : Service() {
 
     private fun checkVisibility() {
         val current = owner ?: return
+        if (current.voice) {
+            if (!TaskService.canShowStatus(this) ||
+                ContextCompat.checkSelfPermission(this,Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
+                getSystemService(AudioManager::class.java).isMicrophoneMute) {
+                current.error = "speech_interrupted"
+                current.stopCapture()
+            }
+            return
+        }
         val manager = getSystemService(NotificationManager::class.java)
         current.foregroundOnly = !manager.areNotificationsEnabled() ||
             manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE
@@ -200,7 +266,7 @@ class MeetingCaptureService : Service() {
                 when (intent.action) {
                     "mute" -> mute(current, true)
                     "resume" -> if (!getSystemService(KeyguardManager::class.java).isDeviceLocked) mute(current, false)
-                    "stop" -> { current.cancelPreview(); current.queue.stop() }
+                    "stop" -> current.stopCapture()
                 }
             }
             return START_NOT_STICKY
@@ -209,16 +275,27 @@ class MeetingCaptureService : Service() {
         running = this
         owner = current
         try {
-            getSystemService(NotificationManager::class.java).createNotificationChannel(
+            if (current.voice) {
+                check(visible && !current.queue.stopping && TaskService.canShowStatus(this))
+            } else getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, getString(R.string.meeting_channel), NotificationManager.IMPORTANCE_LOW)
                     .apply { setSound(null, null); setShowBadge(false) })
             val type = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
             ServiceCompat.startForeground(this, NOTICE, notification(current), type)
             checkVisibility()
+            if (current.queue.stopping) { finish(current, null); return START_NOT_STICKY }
             wake = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Nexa:MeetingCapture")
                 .apply { setReferenceCounted(false) }
             supervise()
+            // System recognition and cloud dictation already own the
+            // recorder. Keep the same visible microphone service and Stop
+            // lifecycle, without opening a second AudioRecord.
+            if (!current.nativePcm) {
+                current.opening?.resolve(current.reply())
+                current.opening = null
+                return START_NOT_STICKY
+            }
             thread(name = "NexaMeetingAudio") {
                 val failure = try { capture(current) }
                 catch (_: SecurityException) { R.string.meeting_permission }
@@ -233,9 +310,10 @@ class MeetingCaptureService : Service() {
         val current = owner ?: return
         if (current.queue.stopping) return
         checkVisibility()
+        if (current.queue.stopping) return
         if (current.queue.expired(uptimeMillis())) {
             current.error = getString(R.string.meeting_slow)
-            current.queue.stop()
+            current.stopCapture()
             return
         }
         // Never keep a display awake. Bound the partial lock even if the
@@ -319,7 +397,8 @@ class MeetingCaptureService : Service() {
     private fun finish(current: Session, failure: Int?) {
         if (owner !== current) return
         if (failure != null && current.error == null) current.error = getString(failure)
-        current.queue.stop()
+        current.queue.stop(discardPending = current.voice)
+        if (current.voice) PhonePlugin.instance?.finishVoiceCall(current.id)
         current.cancelPreview()
         current.stopped = true
         current.opening?.reject(current.error ?: getString(R.string.meeting_ended))
@@ -331,9 +410,12 @@ class MeetingCaptureService : Service() {
         running = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        current.stopWaiters.forEach { it.resolve(current.reply()) }
+        current.stopWaiters.clear()
     }
 
     override fun onDestroy() {
+        unregisterReceiver(permissionChanges)
         owner?.let { finish(it, R.string.meeting_interrupted) }
         super.onDestroy()
     }

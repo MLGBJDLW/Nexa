@@ -12,6 +12,14 @@ use tokio_util::sync::CancellationToken;
 use crate::platform;
 
 pub const SAVED_KEY: &str = "__NEXA_SAVED_KEY__";
+
+fn operation_token(args: &Value, input: bool) -> Result<CancellationToken, String> {
+    let Some(id) = args.get("voiceCallId") else {
+        return Ok(CancellationToken::new());
+    };
+    let id = serde_json::from_value(id.clone()).map_err(|_| "speech_interrupted")?;
+    crate::voice_call::speech_token(id, input)
+}
 pub fn apply_input_language(
     config: &mut SpeechToTextConfig,
     saved: Option<&str>,
@@ -90,7 +98,7 @@ impl SpeechRuntime {
         request_id: Option<uuid::Uuid>,
     ) -> Result<Value, String> {
         let id = request_id.unwrap_or_else(uuid::Uuid::new_v4);
-        let token = CancellationToken::new();
+        let token = operation_token(&args, true)?;
         {
             let mut slot = self.input.lock().await;
             if slot.is_some() {
@@ -154,7 +162,7 @@ impl SpeechRuntime {
         epoch: u64,
     ) -> Result<Value, String> {
         let id = uuid::Uuid::new_v4();
-        let token = CancellationToken::new();
+        let token = operation_token(&args, false)?;
         {
             let mut slot = self.output.lock().await;
             if self.output_epoch() != epoch {
@@ -173,7 +181,8 @@ impl SpeechRuntime {
                 let audio = tokio::time::timeout(std::time::Duration::from_secs(90), nexa_core::tools::text_to_speech_tool::synthesize_speech_audio(&config, text, None, None, None)).await
                     .map_err(|_| "speech_timeout")?.map_err(|_| "speech_cloud_failed")?;
                 if audio.bytes.len() > 8 * 1024 * 1024 { return Err("speech_failed".into()); }
-                platform::call(app, "speech", json!({"action":"play","audioBase64":base64::engine::general_purpose::STANDARD.encode(audio.bytes),"mimeType":audio.media_type})).await
+                platform::call(app, "speech", json!({"action":"play","voiceCallId":args["voiceCallId"],
+                    "audioBase64":base64::engine::general_purpose::STANDARD.encode(audio.bytes),"mimeType":audio.media_type})).await
             } => result,
         };
         let mut slot = self.output.lock().await;
