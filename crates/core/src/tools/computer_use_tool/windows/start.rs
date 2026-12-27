@@ -27,7 +27,7 @@ pub(super) fn allowed_keys(name: &str, keys: &[VIRTUAL_KEY], single: bool) -> bo
     if keys.contains(&VK_LWIN) || keys.contains(&VK_RWIN) {
         return single
             && (keys == [VK_LWIN]
-                || [b'S', b'T', b'N']
+                || b"STN"
                     .iter()
                     .any(|c| keys == [VK_LWIN, VIRTUAL_KEY(u16::from(*c))]));
     }

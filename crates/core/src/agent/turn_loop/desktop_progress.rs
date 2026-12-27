@@ -99,15 +99,9 @@ pub(super) fn view_failure_reply(
         gesture(&call.arguments)?["action"].as_str(),
         Some("observe" | "look")
     );
-    let (zh, en) = if receipt.is_error
-        && !inspect
-        && meta["sideEffect"] == "not_started"
-        && data["status"] == "input_withheld"
-        && data["evidence"]["delivery"] == "not_sent"
-        && data["evidence"]["uncertain"] == false
-        && meta["code"] == data["inputFailure"]
-    {
-        match meta["code"].as_str()? {
+    let withheld = crate::live_analysis::control_session::withheld_input_code(meta);
+    let (zh, en) = if let Some(reason) = withheld.filter(|_| receipt.is_error && !inspect) {
+        match reason {
             "desktop_target_elevated" => (
                 "目标窗口以更高权限运行，未发送输入。请手动操作或用普通权限重新打开它。",
                 "The target has higher privileges. No input was sent. Take over or reopen the target with ordinary permissions.",

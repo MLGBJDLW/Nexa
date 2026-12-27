@@ -4401,17 +4401,17 @@ fn type_text_checked(
     } else {
         ensure_safe_keyboard_focus(window, false, desktop)?;
     }
-    if desktop && start::host_name(&window.app_name) {
-        if text.chars().any(char::is_control)
+    if desktop
+        && start::host_name(&window.app_name)
+        && (text.chars().any(char::is_control)
             || !search_box.map_or_else(
                 || start::search_editor(window),
                 |field| field.matches(window),
-            )
-        {
-            return Err(invalid(
-                "Windows Search has no verified editable field. No text was sent.",
-            ));
-        }
+            ))
+    {
+        return Err(invalid(
+            "Windows Search has no verified editable field. No text was sent.",
+        ));
     }
     // UIA may have blocked since the outer commit marker. Revalidate the
     // owner, focus, physical input epoch and cancellation immediately before

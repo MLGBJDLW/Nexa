@@ -25,11 +25,17 @@ mod shortcuts;
 mod start_menu;
 
 #[cfg(all(windows, feature = "desktop-control"))]
-pub(super) fn requested_existing_app(words: &str) -> Option<String> {
+pub(super) fn requested_existing_app(words: &str, icon_click: bool) -> Option<String> {
     if crate::nexa_mode::restrict_gestures(words) {
         return None;
     }
-    start_menu::StartMenu::from_request(words).map(|menu| menu.label().to_owned())
+    start_menu::StartMenu::from_request(words)
+        .map(|menu| menu.label().to_owned())
+        .or_else(|| {
+            icon_click
+                .then(|| start_menu::icon_destination(words))
+                .flatten()
+        })
 }
 
 struct ProviderContextLimitRecoveryContext<'a> {

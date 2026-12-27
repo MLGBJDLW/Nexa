@@ -74,7 +74,7 @@ pub(super) fn failed(
         );
         if let Some(meta) = &mut result.artifacts {
             meta["data"] = json!({"status":"input_withheld","inputFailure":code,
-                "evidence":control_session::evidence("stale_no_input",false,false)});
+                "evidence":control_session::evidence(control_session::DESKTOP_BLOCKED,false,false)});
         }
         return Ok(result);
     }

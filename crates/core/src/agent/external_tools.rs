@@ -2719,7 +2719,14 @@ impl ExternalToolSession {
                 && !self.input.config.execution_mode.is_plan()
                 && self.input.tools.contains("nexa_desktop")
                 && (runtime.live_voice || self.input.native_vision))
-                .then(|| super::turn_loop::requested_existing_app(&self.input.user_prompt))
+                .then(|| {
+                    super::turn_loop::requested_existing_app(
+                        &self.input.user_prompt,
+                        call.name == "computer_use"
+                            && serde_json::from_str::<serde_json::Value>(&call.arguments)
+                                .is_ok_and(|args| args["action"] == "click"),
+                    )
+                })
                 .flatten(),
             dispatch,
         );

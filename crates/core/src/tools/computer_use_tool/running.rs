@@ -64,9 +64,8 @@ fn summary(
     data
 }
 
-// A switch is not a lookup by title. Do not silently choose between
-// unrelated installations, browser profiles with different processes or
-// two minimized windows. Stay on the visual path when ambiguous.
+// One process may own several documents or browser profiles. Only an
+// already focused match or a single background window is unambiguous.
 fn candidate<'a>(windows: &'a [WindowSnapshot], requested: &str) -> Option<&'a WindowSnapshot> {
     let mut found = windows.iter().filter(|w| {
         !w.observation_only
@@ -78,14 +77,13 @@ fn candidate<'a>(windows: &'a [WindowSnapshot], requested: &str) -> Option<&'a W
                 || w.window_class == "Chrome_WidgetWin_1")
     });
     let first = found.next()?;
-    if found.any(|w| {
-        w.executable_path_hash != first.executable_path_hash
-            || w.session_id != first.session_id
-            || (!first.focused && (first.pid != w.pid || first.minimized && w.minimized))
-    }) {
-        return None;
+    if first.focused {
+        return Some(first);
     }
-    Some(first)
+    let Some(second) = found.next() else {
+        return Some(first);
+    };
+    std::iter::once(second).chain(found).find(|w| w.focused)
 }
 
 pub(in crate::tools) async fn inventory(
@@ -141,6 +139,13 @@ mod tests {
         let mut ambiguous = w.clone();
         ambiguous.push(ambiguous[1].clone());
         assert!(candidate(&ambiguous, "chrome").is_none());
+        ambiguous[3].id = 4;
+        ambiguous[3].minimized = false;
+        assert!(candidate(&ambiguous, "chrome").is_none());
+        ambiguous[1].minimized = false;
+        assert!(candidate(&ambiguous, "chrome").is_none());
+        ambiguous[3].focused = true;
+        assert_eq!(candidate(&ambiguous, "chrome").map(|w| w.id), Some(4));
         let mut barred = window(4, "hidden.exe", false);
         barred.observation_only = true;
         w.push(barred);

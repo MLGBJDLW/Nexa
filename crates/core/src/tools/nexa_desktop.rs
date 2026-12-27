@@ -626,6 +626,38 @@ pub(crate) fn authorization_target(name: &str) -> String {
         .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string())
 }
 
+/// Both visual transports use the same readback. A label alone can
+/// never select a window or prove that an application was activated.
+pub(in crate::tools) async fn verified_icon_destination(
+    camera: &Desktop,
+    frame: u64,
+    source: u64,
+    meta: &Value,
+    app: String,
+) -> bool {
+    if source == 0
+        || source >= frame
+        || meta["baselineFrame"] != source
+        || meta["frame"] != frame
+        || meta["foregroundChanged"] != true
+        || meta["inputEpochMatched"] != true
+        || meta["sameView"] != true
+        || !camera.non_shell_foreground(frame)
+    {
+        return false;
+    }
+    let Some(displayed) = camera.inventory_foreground(frame) else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || {
+        destination(&app).ok().and_then(|a| a.visible_receiver()) == Some(displayed)
+    })
+    .await
+    .unwrap_or(false)
+        && camera.inventory_foreground(frame) == Some(displayed)
+        && camera.non_shell_foreground(frame)
+}
+
 type ForegroundBounds = (usize, i32, i32, i32, i32);
 
 fn foreground_bounds() -> Option<ForegroundBounds> {
@@ -1048,26 +1080,21 @@ impl SessionTool {
                     if standalone_click(args)
                         && kind == "input_delivered"
                         && surface.is_none()
-                        && meta["foregroundChanged"] == true
-                        && meta["inputEpochMatched"] == true
-                        && meta["sameView"] == true
-                        && meta["baselineFrame"] == args["frame"]
                         && (START_SOURCE.try_with(|s| s.is_some()).unwrap_or(false)
                             || matches!(
                                 meta["shellClickSource"].as_str(),
                                 Some("taskbar" | "tray" | "shell_panel")
                             ))
-                        && camera.non_shell_foreground(n)
                     {
                         if let Some(app) = EXPECTED_APP.try_with(Clone::clone).ok().flatten() {
-                            let displayed = camera.inventory_foreground(n);
-                            let verified = tokio::task::spawn_blocking(move || {
-                                displayed.is_some()
-                                    && destination(&app).ok().and_then(|a| a.visible_receiver())
-                                        == displayed
-                            })
-                            .await
-                            .unwrap_or(false);
+                            let verified = verified_icon_destination(
+                                camera,
+                                n,
+                                args["frame"].as_u64().unwrap_or(0),
+                                &meta,
+                                app,
+                            )
+                            .await;
                             if stopped(ctx) || super::computer_input::physical_epoch() != epoch {
                                 return Err(invalid(
                                     "Control interrupted during visible application switch.",
@@ -1635,13 +1662,15 @@ impl SessionTool {
                     });
                 switch = Some((source, camera.begin_switch()));
             }
-            if i == 0 && !open_start && part["action"] == "press" && expected.is_none() {
-                if camera
+            if i == 0
+                && !open_start
+                && part["action"] == "press"
+                && expected.is_none()
+                && camera
                     .global_key_if_unfocused(&part, || !stopped(&ctx), attempted)
                     .map_err(invalid)?
-                {
-                    break;
-                }
+            {
+                break;
             }
             // The browser window is not the editor. A click in empty page
             // space can leave the same HWND focused without entering a field.
@@ -1850,7 +1879,11 @@ impl SessionTool {
                     "alt" | "shift+f10" | "menu"
                 )
             });
-        let shell_click = camera.delivered_with_route(gesture, menu, background);
+        let icon = (self.streaming && standalone_click(&args))
+            .then(|| EXPECTED_APP.try_with(Clone::clone).ok().flatten())
+            .flatten()
+            .map(|label| (label, start_source.is_some()));
+        let shell_click = camera.delivered_with_route(gesture, menu, background, icon);
         let floor = if shell_panel_key(&args) {
             200
         } else if start_key(&args).is_some() {

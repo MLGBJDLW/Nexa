@@ -120,6 +120,7 @@ struct Baseline {
 #[derive(Clone, Copy)]
 struct Comparison {
     baseline: u64,
+    icon_verified: bool,
     same_view: bool,
     same_receiver: Option<bool>,
     input_epoch_matched: Option<bool>,
@@ -137,7 +138,10 @@ impl Baseline {
             fingerprint: f.fingerprint,
             view: f.view,
             topology: f.topology,
-            foreground: f.visible_foreground().map(identity),
+            foreground: f
+                .visible_foreground()
+                .or_else(|| f.control_bar_foreground())
+                .map(identity),
             input_state: f.input_state,
             action: None,
             shell_key: None,
@@ -183,6 +187,7 @@ impl Baseline {
         }
         frame.comparison = Some(Comparison {
             baseline: self.number,
+            icon_verified: false,
             same_view,
             same_receiver,
             effects,
@@ -228,6 +233,8 @@ struct Camera {
     layered_until: Option<Instant>,
     switching: bool,
     switched_to: Option<SwitchTarget>,
+    // Single-use, user-named app evidence for a streaming shell click.
+    pending_icon: Option<(u64, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -471,6 +478,10 @@ impl Evidence {
             meta["delivery"] = json!("background");
             meta["route"] = json!(route);
         }
+        if comparison.is_some_and(|c| c.icon_verified) {
+            meta["activationPath"] = json!("visible_icon");
+            meta["appForegroundVerified"] = json!(true);
+        }
         meta
     }
     fn browser_receiver(&self, class: &str, path_hash: &str) -> Option<&WindowSnapshot> {
@@ -485,6 +496,12 @@ impl Evidence {
     // in this image. Do not use the panel's remembered focus.
     fn visible_foreground(&self) -> Option<&WindowSnapshot> {
         Self::foreground_in_view(&self.windows, self.view)
+    }
+
+    fn control_bar_foreground(&self) -> Option<&WindowSnapshot> {
+        self.own_start_panel("win").filter(|w| {
+            platform::start::registered_bar(w) && platform::inventory_foreground() == w.id
+        })
     }
 
     fn foreground_in_view(
@@ -909,11 +926,15 @@ impl Desktop {
         Some(f.metadata())
     }
 
-    pub(in crate::tools) fn non_shell_foreground(&self, frame: u64) -> bool {
+    /// Confirm an ordinary foreground after an earlier Start/Search view.
+    /// An unrecognized or retired image alone cannot end navigation mode.
+    pub fn non_shell_foreground(&self, frame: u64) -> bool {
         let frames = self.frames.lock().unwrap();
         frames.back().is_some_and(|f| {
             f.number == frame
                 && f.published
+                && !f.reviewing
+                && f.effective_start().elapsed() < self.max_age
                 && f.epoch == physical_epoch()
                 && frame > self.invalid_through.load(AtomicOrdering::Acquire)
                 && f.visible_foreground().is_some_and(|w| {
@@ -1652,7 +1673,7 @@ impl Desktop {
     }
 
     pub fn delivered(&self, gesture: &str, layered: bool) {
-        self.delivered_with_route(gesture, layered, None);
+        self.delivered_with_route(gesture, layered, None, None);
     }
 
     pub(in crate::tools) fn delivered_with_route(
@@ -1660,6 +1681,7 @@ impl Desktop {
         gesture: &str,
         layered: bool,
         background: Option<&'static str>,
+        icon: Option<(String, bool)>,
     ) -> bool {
         let point = if background.is_none() && matches!(gesture, "click" | "drag" | "move") {
             platform::PhysicalPixels::enter()
@@ -1671,6 +1693,7 @@ impl Desktop {
         let _frames = self.frames.lock().unwrap();
         let mut cam = self.camera.lock().unwrap();
         let mut shell_click = false;
+        cam.pending_icon = None;
         if let Some(before) = self.before_input.lock().unwrap().as_mut() {
             if let Some(action) = before.action.as_mut() {
                 // UI Automation never sent a pointer. Keep the original
@@ -1682,6 +1705,11 @@ impl Desktop {
                     && (background.is_some() || point == before.point)
                     && before.dispatch_epoch == Some(physical_epoch());
                 shell_click = action.delivered_click && action.shell.is_some();
+                if let Some((name, start)) = icon {
+                    if action.delivered_click && (shell_click || start) {
+                        cam.pending_icon = Some((before.number, name));
+                    }
+                }
             }
         }
         // Do not let a sample begun during the gesture become its result.
@@ -1698,7 +1726,7 @@ impl Desktop {
     /// from a tool task, or accept a sample that started before delivery.
     pub async fn readback(&self) -> Result<crate::live_analysis::control_session::View, String> {
         let mut updates = self.sampled.subscribe();
-        let (settle_menu, switched_to, before, after, fence) = {
+        let (settle_menu, switched_to, before, after, fence, icon) = {
             let _frames = self.frames.lock().unwrap();
             let mut camera = self.camera.lock().unwrap();
             if camera.switching {
@@ -1712,6 +1740,7 @@ impl Desktop {
                 self.before_input.lock().unwrap().take(),
                 Instant::now(),
                 self.invalid_through.load(AtomicOrdering::Acquire),
+                camera.pending_icon.take(),
             )
         };
         let mut read = Readback {
@@ -1722,7 +1751,7 @@ impl Desktop {
         // An expired readback cannot be classified as pre-dispatch staleness.
         let deadline =
             tokio::time::Instant::now() + crate::live_analysis::control_session::READBACK_BUDGET;
-        loop {
+        let view = loop {
             if tokio::time::Instant::now() >= deadline
                 || !matches!(
                     tokio::time::timeout_at(deadline, updates.changed()).await,
@@ -1758,15 +1787,49 @@ impl Desktop {
                 return Err("Foreground changed during switch verification.".into());
             }
             frame.foreground_verified = switched_to.is_some();
-            read.accepted = true;
             frame.published = true;
             self.camera.lock().unwrap().cross = None;
-            return Ok(crate::live_analysis::control_session::View {
+            break crate::live_analysis::control_session::View {
                 number: frame.number,
                 jpeg: frame.jpeg.as_ref().clone(),
                 changed,
-            });
+            };
+        };
+        // No frame locks across the installation lookup. The same deadline
+        // and input epoch still own this one post-click observation.
+        if let Some((source, name)) = icon {
+            if let Some(meta) = self.frame_metadata(view.number) {
+                let verified = tokio::time::timeout_at(
+                    deadline,
+                    crate::tools::nexa_desktop::verified_icon_destination(
+                        self,
+                        view.number,
+                        source,
+                        &meta,
+                        name,
+                    ),
+                )
+                .await
+                .unwrap_or(false);
+                if verified {
+                    let mut frames = self.frames.lock().unwrap();
+                    if let Some(c) = frames
+                        .iter_mut()
+                        .find(|f| {
+                            f.number == view.number
+                                && f.epoch == physical_epoch()
+                                && self.invalid_through.load(AtomicOrdering::Acquire) == fence
+                        })
+                        .and_then(|f| f.comparison.as_mut())
+                        .filter(|c| c.baseline == source)
+                    {
+                        c.icon_verified = true;
+                    }
+                }
+            }
         }
+        read.accepted = true;
+        Ok(view)
     }
 
     /// Resolve a proposal without consuming it. The same receiver must

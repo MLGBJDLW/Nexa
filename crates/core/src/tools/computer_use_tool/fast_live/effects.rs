@@ -106,12 +106,19 @@ impl Action {
                     && platform::foreground_receiver() == Some(identity(front))
                     && readback::shell_idle(front)
             });
+        let shell = click.then(|| platform::taskbar::surface(window)).flatten();
+        // A registered control bar deliberately has no exposed input
+        // state. It may be the source of a taskbar click, never its target.
+        let from_bar = shell == Some("taskbar")
+            && frame
+                .control_bar_foreground()
+                .is_some_and(readback::shell_idle);
         let click = click
             && (from_shell
+                || from_bar
                 || frame
                     .input_state
                     .is_some_and(|s| s.still_current(&frame.windows, false)));
-        let shell = click.then(|| platform::taskbar::surface(window)).flatten();
         Self {
             region: at.and_then(|p| Region::sample(frame, window, p)),
             shell,

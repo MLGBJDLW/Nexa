@@ -22,21 +22,25 @@ pub const DESKTOP_BLOCKED: &str = "desktop_input_withheld";
 
 /// Only a host receipt from before the first input may attest to a
 /// permission refusal. Never infer this from an app or provider message.
-pub fn desktop_refusal(meta: &Value) -> bool {
+pub(crate) fn withheld_input_code(meta: &Value) -> Option<&str> {
     let data = &meta["data"];
-    meta["sideEffect"] == "not_started"
+    (meta["sideEffect"] == "not_started"
         && data["status"] == "input_withheld"
         && data["evidence"]["delivery"] == "not_sent"
         && data["evidence"]["uncertain"] == false
-        && data["inputFailure"] == meta["code"]
-        && matches!(
-            meta["code"].as_str(),
-            Some(
-                "desktop_target_elevated"
-                    | "desktop_integrity_unavailable"
-                    | "desktop_target_protected"
-            )
+        && data["inputFailure"] == meta["code"])
+        .then_some(meta["code"].as_str()?)
+}
+
+pub fn desktop_refusal(meta: &Value) -> bool {
+    matches!(
+        withheld_input_code(meta),
+        Some(
+            "desktop_target_elevated"
+                | "desktop_integrity_unavailable"
+                | "desktop_target_protected"
         )
+    )
 }
 
 fn can_reobserve(error: &str) -> bool {
