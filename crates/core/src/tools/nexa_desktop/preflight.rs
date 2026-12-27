@@ -172,6 +172,10 @@ mod tests {
                     .unwrap()
                     .artifacts
                     .unwrap();
+                assert_eq!(
+                    control_session::desktop_refusal(&meta),
+                    !attempted && code.starts_with("desktop_")
+                );
                 if attempted {
                     assert_eq!(meta["code"], "computer_action_uncertain");
                     assert_eq!(meta["sideEffect"], "may_have_occurred");

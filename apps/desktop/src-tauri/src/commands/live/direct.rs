@@ -518,6 +518,15 @@ impl VoiceDirect {
                 .execute(call)
                 .await
                 .map_err(|_| "The host tool could not complete".to_string())?;
+            if output.result.is_error
+                && output
+                    .result
+                    .artifacts
+                    .as_ref()
+                    .is_some_and(nexa_core::live_analysis::control_session::desktop_refusal)
+            {
+                return Err(nexa_core::live_analysis::control_session::DESKTOP_BLOCKED.to_owned());
+            }
             let receipt = live_tool_text_result(turn.ledger.db.clone(), output.result).await;
             if receipt
                 .as_ref()

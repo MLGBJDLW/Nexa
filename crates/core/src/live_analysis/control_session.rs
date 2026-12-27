@@ -18,6 +18,26 @@ pub const TAB_STALE: &str = "browser_stale_no_input";
 pub const TAB_UNAVAILABLE: &str = "browser_target_unavailable";
 pub const TAB_INVALID: &str = "browser_invalid_point";
 pub const TAB_LOST: &str = "browser_owner_changed";
+pub const DESKTOP_BLOCKED: &str = "desktop_input_withheld";
+
+/// Only a host receipt from before the first input may attest to a
+/// permission refusal. Never infer this from an app or provider message.
+pub fn desktop_refusal(meta: &Value) -> bool {
+    let data = &meta["data"];
+    meta["sideEffect"] == "not_started"
+        && data["status"] == "input_withheld"
+        && data["evidence"]["delivery"] == "not_sent"
+        && data["evidence"]["uncertain"] == false
+        && data["inputFailure"] == meta["code"]
+        && matches!(
+            meta["code"].as_str(),
+            Some(
+                "desktop_target_elevated"
+                    | "desktop_integrity_unavailable"
+                    | "desktop_target_protected"
+            )
+        )
+}
 
 fn can_reobserve(error: &str) -> bool {
     matches!(
@@ -134,7 +154,8 @@ pub(crate) fn matched_view(status: &str, frame: u64, meta: &Value) -> bool {
 
 pub(crate) fn evidence(status: &str, fresh: bool, click: bool) -> Value {
     let delivery = match status {
-        "inspection" | "guide_shown" | NOT_FOUND | "stale_no_input" | TAB_LOST => "not_sent",
+        "inspection" | "guide_shown" | NOT_FOUND | "stale_no_input" | TAB_LOST
+        | DESKTOP_BLOCKED => "not_sent",
         "hover_withheld" => "partial",
         NO_EDITOR if click => "partial",
         NO_EDITOR => "not_sent",
@@ -283,6 +304,7 @@ pub(crate) fn receipt_status(
         Ok(_) => "input_delivered",
         Err(NO_EDITOR) => NO_EDITOR,
         Err(TAB_LOST) => TAB_LOST,
+        Err(DESKTOP_BLOCKED) => DESKTOP_BLOCKED,
         Err(reason) if can_reobserve(reason) => "stale_no_input",
         Err(_) => "unconfirmed",
     }
@@ -1336,9 +1358,9 @@ impl Step {
             self.intent,
         );
         let draft_written = result.is_ok() && self.draft_input;
-        let next = if view.is_none()
-            && self.needs_view(result)
-            && result.as_deref() != Ok(HIGHLIGHTED)
+        let next = if status == DESKTOP_BLOCKED {
+            "Windows could not authorize the target. No input was sent. Stop and ask the user to take over or reopen the app with ordinary permissions."
+        } else if view.is_none() && self.needs_view(result) && result.as_deref() != Ok(HIGHLIGHTED)
         {
             "No fresh view is available. Stop. Do not claim success or repeat any part of this input."
         } else if !advance {

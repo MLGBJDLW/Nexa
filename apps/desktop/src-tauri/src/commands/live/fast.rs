@@ -753,18 +753,21 @@ impl LiveToolBridge for Host {
                 }
                 start = Some((step, frame));
                 let window = screen.receiver(&args).map(|w| w.0);
-                let global = matches!(
-                    args["key_sequence"].as_str(),
-                    Some(
-                        "win"
-                            | "win+s"
-                            | "alt+tab"
-                            | "volume_up"
-                            | "volume_down"
-                            | "volume_mute"
-                            | "media_play_pause"
-                    )
-                );
+                let global = gesture == "switch_app"
+                    || matches!(
+                        args["key_sequence"].as_str(),
+                        Some(
+                            "win"
+                                | "win+s"
+                                | "win+t"
+                                | "win+n"
+                                | "alt+tab"
+                                | "volume_up"
+                                | "volume_down"
+                                | "volume_mute"
+                                | "media_play_pause"
+                        )
+                    );
                 if window.is_none() && !global {
                     self.refresh.notify_one();
                     return Err(control_session::STALE_VIEW.into());
@@ -828,6 +831,7 @@ impl LiveToolBridge for Host {
                 !e.contains(control_session::STALE_VIEW)
                     && !e.contains(control_session::NOT_FOUND)
                     && !e.contains(control_session::NO_EDITOR)
+                    && e.as_str() != control_session::DESKTOP_BLOCKED
             })
             .map(|_| Instant::now());
         result
@@ -851,8 +855,12 @@ impl LiveToolBridge for Host {
                 }
             })
             .map_err(|e| {
-                if e.contains(control_session::STALE_VIEW) {
+                if e == control_session::DESKTOP_BLOCKED {
+                    control_session::DESKTOP_BLOCKED.into()
+                } else if e.contains(control_session::STALE_VIEW) {
                     control_session::STALE_VIEW.into()
+                } else if e.contains(control_session::NOT_FOUND) {
+                    control_session::NOT_FOUND.into()
                 } else if e.contains(control_session::NO_EDITOR) {
                     control_session::NO_EDITOR.into()
                 } else {
