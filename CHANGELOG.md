@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.27](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.26...nexa-monorepo-v0.22.27) (2026-12-27)
+
+
+### Features
+
+* **computer-use:** add Pet controls, faster answers and Android voice guidance ([#706](https://github.com/MLGBJDLW/Nexa/issues/706)) ([44a91e7](https://github.com/MLGBJDLW/Nexa/commit/44a91e7941b7ba974f8dc679c297184eab917c53))
+
 ## [0.22.26](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.25...nexa-monorepo-v0.22.26) (2026-12-26)
 
 ### Highlights
