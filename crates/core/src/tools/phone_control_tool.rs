@@ -785,7 +785,16 @@ mod tests {
                 .await
                 .unwrap();
             assert!(!result.is_error);
-            assert_eq!(result.output_channels().attachments.len(), 1);
+            // Dispatch extracts this ephemeral list independently before
+            // serializing the phone receipt. It is not a full ToolOutput.
+            let mut artifacts = result.artifacts.unwrap();
+            let images: Vec<crate::tools::ToolOutputAttachment> =
+                serde_json::from_value(artifacts["toolOutput"]["attachments"].take()).unwrap();
+            assert_eq!(images.len(), 1);
+            assert_eq!(images[0].mime_type, "image/jpeg");
+            assert_eq!(images[0].data["base64"], "eA==");
+            assert!(!artifacts.to_string().contains("eA=="));
+            assert!(!result.content.contains("eA=="));
             for action in [
                 "click",
                 "tap",
