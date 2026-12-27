@@ -316,3 +316,58 @@ test('OpenRouter preserves retired Nova and Ling variants independently', () => 
   assert.equal(ling?.replacementModelId, undefined);
   assert.equal(find('inclusionai/ling-3.0-flash-vl:free')?.status, 'removed');
 });
+
+test('SiliconFlow January 8 DeepSeek retirement notice is advisory and mainland-only', () => {
+  const mainland = models('siliconflow');
+  const ids = ['DeepSeek-R1', 'DeepSeek-V3', 'DeepSeek-V3.1-Terminus'];
+  const expected = ids.flatMap(name => [
+    `deepseek-ai/${name}`, `Pro/deepseek-ai/${name}`,
+  ]);
+  assert.deepEqual(
+    mainland.filter(row => row.deprecationDate === '2027-01-08').map(row => row.id).sort(),
+    expected.toSorted(),
+  );
+  for (const id of expected) {
+    const row = model('siliconflow', id);
+    assert.equal(row.status, 'deprecated', id);
+    assert.equal(row.recommended, false, id);
+    assert.equal(row.replacementModelId, undefined, id);
+    assert.equal(row.documentationRef, 'https://docs.siliconflow.cn/docs/release-notes/overview');
+  }
+  for (const name of ids) {
+    const row = model('siliconflow-international', `deepseek-ai/${name}`);
+    assert.equal(row.status, 'active');
+    assert.equal(row.deprecationDate, undefined);
+  }
+  const current = model('siliconflow', 'deepseek-ai/DeepSeek-V4.1-Flash');
+  assert.equal(current.status, 'active');
+  assert.equal(current.recommended, true);
+  assert.equal(current.deprecationDate, undefined);
+});
+
+test('new OpenRouter TEE contracts remain explicit paid selections separate from base models', () => {
+  for (const [id, context, output, vision, parallel] of [
+    ['tencent/hy4.1-flash', 1048576, 65536, true, false],
+    ['deepseek/deepseek-v3.2', 163840, 65536, false, true],
+    ['mistralai/mistral-nemo', 131072, 65536, false, true],
+    ['openai/gpt-oss-120b', 131072, 65536, false, false],
+    ['qwen/qwen3-30b-a3b-instruct-2507', 262144, 65536, false, true],
+    ['qwen/qwen3-coder-next', 262144, 65536, false, true],
+    ['qwen/qwen3-vl-30b-a3b-instruct', 262144, 16384, true, true],
+  ]) {
+    const row = model('openrouter', id + ':tee');
+    assert.equal(row.status, 'active', id);
+    assert.equal(row.recommended, false, id);
+    assert.equal(row.contextTokens, context, id);
+    assert.equal(row.maxOutputTokens, output, id);
+    assert.equal(row.capabilities.vision, vision, id);
+    assert.equal(row.supportsTools, true, id);
+    assert.equal(row.supportsStructuredOutput, true, id);
+    assert.equal(row.supportedParameters.includes('parallel_tool_calls'), parallel, id);
+    assert.equal(row.replacementModelId, undefined, id);
+  }
+  assert.deepEqual(model('openrouter', 'tencent/hy4.1-flash:tee').capabilities.reasoning.effortLevels, ['none', 'high']);
+  assert.equal(model('openrouter', 'deepseek/deepseek-v3.2:tee').capabilities.reasoning.defaultEnabled, false);
+  assert.equal(model('openrouter', 'openai/gpt-oss-120b:tee').capabilities.reasoning.mode, 'always');
+  assert.equal(model('openrouter', 'openai/gpt-6.2-cyber'), undefined);
+});
