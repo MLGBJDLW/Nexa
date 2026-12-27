@@ -208,11 +208,15 @@ test('aggregators keep complete routed metadata and independent regional model a
 
 test('Macaron models require the Singapore cloud account', () => {
   for (const id of ['mindlab/macaron-v1.1-venti', 'mindlab/macaron-v1.1-coding-venti',
-    'mindlab/macaron-v1-tall', 'mindlab/macaron-v1.1-venti-pro']) {
+    'mindlab/macaron-v1-tall', 'mindlab/macaron-v1.1-venti-pro',
+    'mindlab/macaron-v1.1-venti-max', 'mindlab/macaron-v1.1-venti-ultra']) {
     const row = model('qwen-cloud-intl', id);
     assert.deepEqual(row.regions, ['ap-southeast-1']);
     assert.equal(row.access, 'account_enablement');
     assert.equal(row.recommended, false);
+    assert.deepEqual(row.capabilities.reasoning.effortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
+    assert.equal(row.capabilities.reasoning.thinkingBudget.maxTokens, row.maxOutputTokens);
+    assert.equal(row.inputModalities.includes('video'), /-(max|ultra)$/.test(id));
     assert.ok(providers.filter(p => p.id !== 'qwen-cloud-intl').every(p => !p.models.some(m => m.id === id)), id);
   }
   const pro = model('qwen-cloud-intl', 'mindlab/macaron-v1.1-venti-pro');

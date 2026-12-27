@@ -1177,6 +1177,7 @@ fn build_request_body_with_config(
             | "baichuan-chat-tools-v1"
             | "ark-character-chat-v1"
             | "alibaba-catalog-chat-v1"
+            | "alibaba-macaron-v1"
             | "zenmux-m4-highspeed-chat-v1"
             | "baseten-glm54-chat-v1"
             | "verda-glm54-chat-v1"
@@ -5952,6 +5953,50 @@ mod tests {
                     assert!(body.get(field).is_none(), "{base}: {field}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn macaron_singapore_uses_effort_or_budget_and_preserves_tool_history() {
+        let config = endpoint_config(
+            ProviderType::AlibabaModelStudio,
+            "https://workspace123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        );
+        for (model, limit) in [
+            ("mindlab/macaron-v1.1-venti-ultra", 131_072),
+            ("mindlab/macaron-v1.1-venti-max", 131_072),
+            ("mindlab/macaron-v1-tall", 65_536),
+        ] {
+            let mut request = endpoint_reasoning_request(model);
+            request.reasoning_effort = Some(ReasoningEffort::XHigh);
+            request.thinking_budget = Some(200_000);
+            request.tools = Some(vec![ToolDefinition {
+                name: "inspect".into(),
+                description: "Inspect".into(),
+                parameters: serde_json::json!({"type":"object"}),
+            }]);
+            let mut prior = Message::text(Role::Assistant, "Review");
+            prior.reasoning_content = Some("Saved evidence".into());
+            request.messages.push(prior);
+            let body = build_request_body_with_config(&request, true, Some(&config));
+            assert_eq!(body.reasoning_effort.as_deref(), Some("xhigh"));
+            assert_eq!(body.thinking_budget, None);
+            assert_eq!(body.preserve_thinking, Some(true));
+            assert_eq!(
+                body.messages[1].reasoning_content.as_deref(),
+                Some("Saved evidence")
+            );
+            assert_eq!(body.parallel_tool_calls, None);
+            assert_eq!(body.tool_stream, None);
+            request.reasoning_effort = None;
+            let budget = build_request_body_with_config(&request, false, Some(&config));
+            assert_eq!(budget.thinking_budget, Some(limit));
+            request.reasoning_enabled = Some(false);
+            let off = build_request_body_with_config(&request, true, Some(&config));
+            assert_eq!(off.enable_thinking, Some(false));
+            assert_eq!(off.thinking_budget, None);
+            assert_eq!(off.preserve_thinking, None);
+            assert_eq!(off.messages[1].reasoning_content, None);
         }
     }
 

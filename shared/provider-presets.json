@@ -38509,78 +38509,12 @@
         },
         "maxOutputTokens": 1048576
       },
-      {
-        "id": "mindlab/macaron-v1.1-venti-pro",
-        "name": "mindlab/macaron-v1.1-venti-pro",
-        "source": "official",
-        "status": "active",
-        "access": "account_enablement",
-        "productReadiness": "known",
-        "recommended": false,
-        "regions": [
-          "ap-southeast-1"
-        ],
-        "lastVerifiedAt": "2026-11-21",
-        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-pro-by-mindlab",
-        "contextTokens": 1048576,
-        "maxOutputTokens": 131072,
-        "inputModalities": [
-          "text",
-          "image"
-        ],
-        "outputModalities": [
-          "text"
-        ],
-        "supportsTools": true,
-        "supportsStructuredOutput": true,
-        "capabilities": {
-          "vision": true,
-          "promptCache": true,
-          "reasoning": null
-        }
-      },
-      {
-        "id": "mindlab/macaron-v1.1-venti",
-        "name": "mindlab/macaron-v1.1-venti",
-        "source": "official",
-        "status": "active",
-        "productReadiness": "known",
-        "recommended": false,
-        "access": "account_enablement",
-        "regions": [
-          "ap-southeast-1"
-        ],
-        "lastVerifiedAt": "2026-11-18",
-        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/macaron-mindlab"
-      },
-      {
-        "id": "mindlab/macaron-v1.1-coding-venti",
-        "name": "mindlab/macaron-v1.1-coding-venti",
-        "source": "official",
-        "status": "active",
-        "productReadiness": "known",
-        "recommended": false,
-        "access": "account_enablement",
-        "regions": [
-          "ap-southeast-1"
-        ],
-        "lastVerifiedAt": "2026-11-18",
-        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/macaron-mindlab"
-      },
-      {
-        "id": "mindlab/macaron-v1-tall",
-        "name": "mindlab/macaron-v1-tall",
-        "source": "official",
-        "status": "active",
-        "productReadiness": "known",
-        "recommended": false,
-        "access": "account_enablement",
-        "regions": [
-          "ap-southeast-1"
-        ],
-        "lastVerifiedAt": "2026-11-18",
-        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/macaron-mindlab"
-      },
+      {"id":"mindlab/macaron-v1.1-venti-ultra","name":"mindlab/macaron-v1.1-venti-ultra","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","releaseDate":"2026-12-25","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-ultra-by-mindlab","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":131072},"effortBudgetExclusive":true}}},
+      {"id":"mindlab/macaron-v1.1-venti-max","name":"mindlab/macaron-v1.1-venti-max","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","releaseDate":"2026-12-25","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-max-by-mindlab","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":131072},"effortBudgetExclusive":true}}},
+      {"id":"mindlab/macaron-v1.1-venti-pro","name":"mindlab/macaron-v1.1-venti-pro","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-pro-by-mindlab","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":131072},"effortBudgetExclusive":true}}},
+      {"id":"mindlab/macaron-v1.1-venti","name":"mindlab/macaron-v1.1-venti","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-by-mindlab","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":131072},"effortBudgetExclusive":true}}},
+      {"id":"mindlab/macaron-v1.1-coding-venti","name":"mindlab/macaron-v1.1-coding-venti","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-coding-venti-by-mindlab","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":131072},"effortBudgetExclusive":true}}},
+      {"id":"mindlab/macaron-v1-tall","name":"mindlab/macaron-v1-tall","source":"official","status":"active","access":"account_enablement","productReadiness":"known","recommended":false,"regions":["ap-southeast-1"],"lastVerifiedAt":"2026-12-27","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/macaron-v1-tall-by-mindlab","contextTokens":262144,"maxOutputTokens":65536,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"promptCache":true,"reasoning":{"mode":"optional","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":true,"maxTokens":65536},"effortBudgetExclusive":true}}},
       {
         "id": "qwq-plus",
         "name": "QwQ Plus",

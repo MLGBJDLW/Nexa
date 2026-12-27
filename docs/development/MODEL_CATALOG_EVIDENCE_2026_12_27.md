@@ -150,3 +150,20 @@ lists its standard sibling at twice the input price. The free variant uses
 a separate route. New OpenRouter Decisions configurations therefore ask for
 a model. Existing selections stay intact and the settings panel shows the
 deprecation date. The same check prevents bulk linking an empty selection.
+
+### Singapore and embedding follow-up
+
+The [December 25 release notes](https://www.alibabacloud.com/help/en/model-studio/newly-released-models)
+add [Macaron Venti Max](https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-max-by-mindlab)
+and [Ultra](https://www.alibabacloud.com/help/en/model-studio/macaron-v1-1-venti-ultra-by-mindlab).
+Both require Singapore activation, accept images and video and support
+tools. The [six-model contract](https://www.alibabacloud.com/help/en/model-studio/macaron-mindlab)
+uses top-level effort, optional thinking and historical reasoning replay.
+Nexa omits parallel and streaming tool parameters on these routes.
+The final picker check resolved 1,209 current chat entries and 121 aliases,
+with 719 supporting both vision and tools. Static coverage reached 2,342
+entries on 122 endpoints.
+
+For [Qwen3 Embedding 8B](https://openrouter.ai/api/v1/models/qwen/qwen3-embedding-8b/endpoints),
+all three serving backends and the [embedding inventory](https://openrouter.ai/api/v1/embeddings/models)
+agree on a 32,768-token input ceiling. Dimensions and other services stay unchanged.
