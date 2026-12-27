@@ -948,7 +948,7 @@ pub(super) async fn run_socket(
                                     } else if turns.calls.len() >= 16 {
                                         Some("Too many pending voice tools; wait for their results".into())
                                     } else if !args.is_object() || args.to_string().len() > 32 * 1024
-                                        || (fast && !super::fast_control::available_on_surface(&args, bridge.browser_surface())) {
+                                        || (fast && ((!steps && args["action"] == "switch_app") || !super::fast_control::available_on_surface(&args, bridge.browser_surface()))) {
                                         if fast {
                                             repair = floor.repair_proposal(speech.as_ref().map(|(_,text)|text.as_str()));
                                             if !repair {bridge.fast_status(super::fast_control::SpeechStatus::InvalidAction);}
@@ -1149,11 +1149,19 @@ pub(super) async fn run_socket(
                         // A successful OS call alone cannot authorize another
                         // input into an unrelated window. Keep the fresh image
                         // for review, end the action lease on unbound changes.
-                        let lost_receiver = step.gesture=="click" && result.is_ok() &&
-                            metadata.as_ref().zip(view.as_ref()).is_some_and(|(m,v)|
+                        let lost_receiver = result.is_ok() && match step.gesture.as_str() {
+                            "click" => metadata.as_ref().zip(view.as_ref()).is_some_and(|(m,v)|
                                 m["backend"]=="desktop_gdi" &&
                                 super::control_session::readback_evidence(
-                                    "input_delivered",step.frame,v,m,true)["uncertain"]==true);
+                                    "input_delivered",step.frame,v,m,true)["uncertain"]==true),
+                            "switch_app" => !metadata.as_ref().zip(view.as_ref()).is_some_and(|(m,v)|
+                                result.as_deref() == Ok(super::control_session::REUSED)
+                                    && m["backend"] == "desktop_gdi"
+                                    && m["inputEpochMatched"] == true
+                                    && m["baselineFrame"].as_u64() == step.frame
+                                    && super::control_session::matched_view(super::control_session::REUSED,v.number,m)),
+                            _ => false,
+                        };
                         let advance=current && !floor.superseded && !lost_receiver && turns.request_id.is_some()
                             && view.as_ref().is_some_and(|v|floor.resume_after(&step,&result,v));
                         session.entry(&format!("tool:{id}"), "notice", &step.diagnostic(&result,view.as_ref(),advance),false,true);

@@ -812,7 +812,7 @@ fn discovery_examples(schema: &Value) -> Vec<String> {
 // action/target envelope instead of listing unrelated adapters' properties.
 pub(super) fn repair_input(schema: &Value, code: &str) -> String {
     if schema["properties"].get("frame").is_some() && schema["properties"].get("target").is_none() {
-        return "Use observe for the current numbered desktop. Use one action per new frame. To open an app press Win once, inspect Start, use a visible icon or locate the exact app in Search. Never run a path, command or a blind Enter. Never replay uncertain input.".into();
+        return "Use observe for the current numbered desktop. Use one action per new frame. Use switch_app when canSwitchExisting is true for the caller's named app. Check foregroundVerified. Only for a new app press Win once, inspect Start, use a visible icon or locate the exact app in Search. Never run a path, command or a blind Enter. Never replay uncertain input.".into();
     }
 
     if matches!(

@@ -24,6 +24,14 @@ mod local_navigation;
 mod shortcuts;
 mod start_menu;
 
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(super) fn requested_existing_app(words: &str) -> Option<String> {
+    if crate::nexa_mode::restrict_gestures(words) {
+        return None;
+    }
+    start_menu::StartMenu::from_request(words).map(|menu| menu.label().to_owned())
+}
+
 struct ProviderContextLimitRecoveryContext<'a> {
     db: &'a Database,
     tx: &'a mpsc::Sender<AgentEvent>,
@@ -1485,6 +1493,12 @@ impl AgentExecutor {
         let visual_open = start_menu.is_some();
         #[cfg(all(windows, feature = "desktop-control"))]
         let mut app_check = start_menu.as_ref().map(|menu| menu.label().to_owned());
+        // An explicit taskbar route can identify the expected result of a
+        // click. It must not authorize a different local switch sequence.
+        #[cfg(all(windows, feature = "desktop-control"))]
+        let mut icon_check = allow_local_action
+            .then(|| start_menu::icon_destination(&user_query_text_for_tools))
+            .flatten();
         let return_then_inspect = visual_bar
             .then(|| local_navigation::Navigation::return_then_inspect(&user_query_text_for_tools))
             .flatten();
@@ -2185,6 +2199,7 @@ impl AgentExecutor {
                 #[cfg(all(windows, feature = "desktop-control"))]
                 {
                     app_check = None;
+                    icon_check = None;
                 }
                 if let Some(run) = goal_run.as_deref_mut() {
                     run.invalidate_proposal();
@@ -4079,8 +4094,17 @@ impl AgentExecutor {
                 dispatch,
             );
             #[cfg(all(windows, feature = "desktop-control"))]
-            let dispatch =
-                crate::tools::nexa_desktop::EXPECTED_APP.scope(app_check.clone(), dispatch);
+            let dispatch = crate::tools::nexa_desktop::EXPECTED_APP.scope(
+                app_check.clone().or_else(|| {
+                    let icon = icon_check.as_ref()?;
+                    let [call] = tool_calls.as_slice() else {
+                        return None;
+                    };
+                    let args: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
+                    (args["action"] == "click").then(|| icon.clone())
+                }),
+                dispatch,
+            );
             #[cfg(all(windows, feature = "desktop-control"))]
             let dispatch =
                 crate::tools::nexa_desktop::CHECK_SHORTCUT.scope(shortcut.is_some(), dispatch);

@@ -4,7 +4,10 @@ use super::NativeLiveProtocol;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
-pub const LIMIT: u8 = 24;
+// Reads, focus changes and corrections also consume a turn. Leave room
+// for a multi-window task without increasing the destructive-action cap.
+pub const LIMIT: u8 = 96;
+const MAX_CLOSES: u8 = 24;
 const STEP_BUDGET: Duration = Duration::from_secs(30);
 pub const READBACK_BUDGET: Duration = Duration::from_millis(2400);
 pub(super) const CONTROL_VIEW_TIMEOUT: Duration =
@@ -171,47 +174,54 @@ pub(crate) fn readback_evidence(
 ) -> Value {
     let matched = matched_view(status, view.number, meta)
         && meta["startKeySent"] != true
-        && !(click && status == "input_delivered" && meta["foregroundChanged"] == true);
-    let transition = click
-        && status == "input_delivered"
+        && !(click
+            && status == "input_delivered"
+            && (meta["foregroundChanged"] == true
+                || (!meta["shellClickSource"].is_null() && meta["foregroundChanged"] != false)));
+    let correlated = status == "input_delivered"
         && meta["backend"] == "desktop_gdi"
         && meta["sameView"] == true
         && meta["frame"].as_u64() == Some(view.number)
         && source.is_some_and(|n| n > 0 && n < view.number && meta["baselineFrame"] == n)
-        && meta["inputEpochMatched"] == true
+        && meta["inputEpochMatched"] == true;
+    let transition = click
+        && correlated
         && meta["clickTransitionVerified"] == true
         && matches!(
             meta["clickTransition"].as_str(),
             Some("menu" | "menu_closed" | "popup" | "popup_closed" | "foreground")
         );
-    let start = status == "input_delivered"
-        && meta["backend"] == "desktop_gdi"
+    let start = correlated
         && meta["startTransitionVerified"] == true
-        && meta["inputEpochMatched"] == true
-        && meta["sameView"] == true
-        && matches!(meta["startSurface"].as_str(), Some("start" | "search"))
-        && meta["frame"] == view.number
-        && source.is_some_and(|n| n > 0 && n < view.number && meta["baselineFrame"] == n);
+        && matches!(meta["startSurface"].as_str(), Some("start" | "search"));
     let app = click
-        && status == "input_delivered"
-        && meta["backend"] == "desktop_gdi"
+        && correlated
         && meta["activationPath"] == "visible_icon"
         && meta["appForegroundVerified"] == true
-        && meta["foregroundChanged"] == true
-        && meta["inputEpochMatched"] == true
-        && meta["sameView"] == true
-        && meta["frame"] == view.number
-        && source.is_some_and(|n| n > 0 && n < view.number && meta["baselineFrame"] == n);
-    let shell_navigation = status == "input_delivered"
-        && meta["backend"] == "desktop_gdi"
-        && (meta["startDismissed"] == true || meta["taskbarFocused"] == true)
-        && meta["inputEpochMatched"] == true
-        && meta["sameView"] == true
-        && meta["frame"] == view.number
-        && source.is_some_and(|n| n > 0 && n < view.number && meta["baselineFrame"] == n);
+        && meta["foregroundChanged"] == true;
+    // Both transports consume the same host-derived transition. A label
+    // read from the screen, a cursor marker or a changed hash cannot
+    // establish either end of a handoff between shell processes.
+    let shell = correlated
+        && match (
+            click,
+            meta["shellClickSource"].as_str(),
+            meta["shellTransition"].as_str(),
+        ) {
+            (
+                true,
+                Some("taskbar"),
+                Some("taskbar" | "tray" | "shell_panel" | "start" | "search"),
+            )
+            | (true, Some("tray" | "shell_panel"), Some("taskbar")) => view.changed,
+            (false, None, Some("taskbar" | "shell_panel")) => true,
+            _ => false,
+        };
+    let shell_navigation =
+        correlated && !click && (meta["startDismissed"] == true || meta["taskbarFocused"] == true);
     let mut proof = evidence(
         status,
-        matched || transition || start || app || shell_navigation,
+        matched || transition || start || app || shell_navigation || shell,
         click,
     );
     if !matches!(proof["delivery"].as_str(), Some("delivered" | "partial")) {
@@ -227,6 +237,8 @@ pub(crate) fn readback_evidence(
         } else {
             "taskbar_focused"
         }
+    } else if shell {
+        "shell_transition"
     } else if transition {
         meta["clickTransition"].as_str().unwrap_or("transition")
     } else if !matched {
@@ -720,7 +732,7 @@ fn close_request(words: &str) -> Option<u8> {
     } else {
         unit(&digits).or_else(|| digits.parse::<u8>().ok())?
     };
-    (1..=LIMIT).contains(&count).then_some(count)
+    (1..=MAX_CLOSES).contains(&count).then_some(count)
 }
 
 pub(crate) fn asks_for_new_tab_after_close(words: &str) -> bool {
@@ -932,10 +944,14 @@ impl Sequence {
             self.rejected = self.rejected.saturating_add(1);
             return self.remaining() > 0 && self.rejected < 3;
         }
-        if data["elapsedMs"]
+        // The adapter measures from dispatch, after any human review.
+        // The original frame still needs its own independent freshness,
+        // ownership and input-epoch checks before the action can run.
+        let elapsed = data["elapsedMs"]
             .as_u64()
-            .is_some_and(|ms| Duration::from_millis(ms) > STEP_BUDGET)
-        {
+            .map(Duration::from_millis)
+            .unwrap_or_else(|| step.started.elapsed());
+        if elapsed > STEP_BUDGET {
             return false;
         }
         let Some(number) = data["frame"].as_u64() else {
@@ -979,7 +995,7 @@ impl Sequence {
             jpeg: String::new(),
             changed: data["screenChanged"] == true,
         };
-        self.advance(step, &result, &view)
+        self.advance_timed(step, &result, &view, elapsed)
     }
 
     #[cfg(all(windows, feature = "desktop-control"))]
@@ -1159,6 +1175,16 @@ impl Sequence {
         outcome: &Result<String, String>,
         view: &View,
     ) -> bool {
+        self.advance_timed(step, outcome, view, step.started.elapsed())
+    }
+
+    fn advance_timed(
+        &mut self,
+        step: &Step,
+        outcome: &Result<String, String>,
+        view: &View,
+        elapsed: Duration,
+    ) -> bool {
         let stale = outcome.as_deref().err().is_some_and(|e| can_reobserve(e));
         let inspect = outcome.as_deref().ok() == Some(INSPECTED);
         // An unlabelled edit is not a completed task. Inspect its result
@@ -1169,7 +1195,7 @@ impl Sequence {
             || step.index != self.count
             || self.pending != Some(step.index)
             || self.count >= LIMIT
-            || step.started.elapsed() > STEP_BUDGET
+            || elapsed > STEP_BUDGET
             || !step.fresh(view)
             || (!stale && !missed && (outcome.is_err() || !(step.more || inspect || check_field)))
         {
@@ -1910,6 +1936,58 @@ mod tests {
     }
 
     #[test]
+    fn fast_desktop_taskbar_handoff_requires_matching_shell_and_input_evidence() {
+        let view = View {
+            number: 43,
+            changed: true,
+            jpeg: String::new(),
+        };
+        let mut meta = json!({"backend":"desktop_gdi","frame":43,"baselineFrame":42,
+            "sameView":true,"inputEpochMatched":true,"sameReceiver":true,"foregroundChanged":true,
+            "shellClickSource":"taskbar","shellTransition":"tray"});
+        let check = |m: &Value| readback_evidence("input_delivered", Some(42), &view, m, true);
+        for panel in ["tray", "shell_panel", "start", "search"] {
+            meta["shellTransition"] = json!(panel);
+            let proof = check(&meta);
+            assert_eq!(proof["viewCheck"], "shell_transition");
+            assert_eq!(proof["uncertain"], false);
+            assert_eq!(proof["effectVerified"], false);
+        }
+        for field in [
+            "shellClickSource",
+            "shellTransition",
+            "inputEpochMatched",
+            "baselineFrame",
+            "sameView",
+        ] {
+            let mut missing = meta.clone();
+            missing[field] = Value::Null;
+            assert_eq!(check(&missing)["uncertain"], true, "{field}");
+        }
+        meta["shellTransition"] = json!("unrelated_app");
+        assert_eq!(check(&meta)["uncertain"], true);
+        meta["shellTransition"] = json!("shell_panel");
+        meta["sameReceiver"] = json!(false);
+        meta["shellClickSource"] = Value::Null;
+        let keyed = readback_evidence("input_delivered", Some(42), &view, &meta, false);
+        assert_eq!(keyed["viewCheck"], "shell_transition");
+        assert_eq!(check(&meta)["uncertain"], true);
+    }
+
+    #[test]
+    fn fast_desktop_review_wait_is_separate_from_the_native_step_deadline() {
+        for (elapsed, advances) in [(Some(350), true), (Some(31_000), false), (None, false)] {
+            let mut sequence = Sequence::for_request("Click the taskbar icon");
+            let mut click = json!({"action":"click","frame":14,"x":500,"y":990});
+            let mut step = sequence.begin("computer_use", &mut click, &mut None);
+            step.started -= Duration::from_secs(45);
+            let data = json!({"status":"input_delivered","elapsedMs":elapsed,"frame":15,"screenChanged":true});
+            assert_eq!(sequence.finish_desktop(&step, &data, false), advances);
+            assert!(!sequence.accepts("computer_use", &click));
+        }
+    }
+
+    #[test]
     fn fast_tab_sequence_requires_fresh_views_and_exhausts_the_request_budget() {
         for protocol in [
             NativeLiveProtocol::GeminiLive,
@@ -1937,7 +2015,7 @@ mod tests {
         }
         assert!(!sequence.accepts(
             "computer_use",
-            &json!({"frame":25,"action":"click","x":50,"y":60})
+            &json!({"frame":LIMIT+1,"action":"click","x":50,"y":60})
         ));
         sequence.reset();
         let mut args = json!({"frame":50,"action":"click","x":10,"y":55,"hover_ms":600});

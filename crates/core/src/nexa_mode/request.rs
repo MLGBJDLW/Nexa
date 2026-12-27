@@ -634,11 +634,17 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
     }
     if has(&[
         "任务栏",
+        "任務欄",
+        "系统栏",
+        "系統欄",
         "系统托盘",
+        "系統托盤",
         "通知区域",
+        "通知中心",
         "开始菜单",
         "taskbar",
         "system tray",
+        "notification center",
         "start menu",
     ]) && [
         "从", "在", "点", "打开", "看看", "用", "通过", "click ", "open ", "use ", "look at ",

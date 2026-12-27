@@ -82,7 +82,7 @@ pub fn desktop_definition(
     fields["highlight_style"] = json!({"type":"string","enum":["ring","box","arrow"],"description":"Only for highlight. Prefer arrow for pointing, ring for circling, box for outlining. Never moves the cursor."});
     fields["waypoints"] = json!({"type":"array","minItems":1,"maxItems":6,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":1000}},"description":"Ordered [x,y] points strictly inside the same drag receiver."});
     fields["hold_ms"] = json!({"type":"integer","minimum":40,"maximum":600,"description":"Only drag. Hold the left button before moving. Release is automatic."});
-    let mut actions = vec!["look"];
+    let mut actions = vec!["look", "switch_app"];
     if fields.get("point").is_none() {
         actions.push("sequence");
         fields["commands"] = json!({"type":"array","minItems":2,"maxItems":3,"items":{"type":"object","properties":{
@@ -98,7 +98,7 @@ pub fn desktop_definition(
     }
     if typed {
         fields["guide_label"] = json!({"type":"string","minLength":1,"maxLength":40,"description":"Only for a single highlight and only if a public label is requested. Plain, non-private guidance. No screen text, links, codes, credentials or approval requests."});
-        actions.extend(["observe", "list_windows", "switch_app"]);
+        actions.extend(["observe", "list_windows"]);
         fields["window_id"] = json!({"type":"integer","description":"Legacy inventory hint only. Observation always shows the composed desktop. Never use to capture a background window."});
         fields["inventory_id"] = json!({"type":"string","description":"Only on observe, the observation_id from list_windows. Never for input."});
     }
@@ -110,6 +110,8 @@ pub fn desktop_definition(
     if typed {
         fields["view"]["description"] = json!("Desktop and active always show the full visible desktop, including menus and taskbar. Detail, aim and pointer are temporary magnifiers.");
         tool.description.push_str(" switch_app takes only frame, only when canSwitchExisting is true for the user-named existing window. It cannot start applications. Never press Win to switch to an existing window.");
+    } else {
+        tool.description.push_str(" For an explicit request to open a named existing app, try switch_app with frame before using the pointer. Only the caller can name it. No app or path argument. It cannot launch anything.");
     }
     fields["key_sequence"]["description"] = json!("One chord on press. win opens Start, win+t focuses the taskbar, win+n opens notifications on Windows 11. Inspect the next FRAME. On visible Start, press win+s or click its search field. Use ctrl+l only in a verified browser. Other navigation: alt+tab, ctrl+tab, ctrl+t, ctrl+w, alt+left, escape.");
     fields["frame"]["description"] =
@@ -128,7 +130,7 @@ pub fn desktop_definition(
         tool.parameters["required"] = json!(["action"]);
     }
     tool.description.push_str(&format!(" For click you may include text to focus a field and type there. Use look only for missing detail or a changed view. Detail and aim require center {center}."));
-    tool.description.push_str(" For a requested click use click. Reserve highlight for showing where. Use an existing window first. Prefer a visible taskbar icon or alt+tab for the previous app. Only for a new launch press win once, then inspect the fresh FRAME. Click a matching visible pinned icon or open Start search. Only on verified Search type the app name alone, without submit. Inspect the next FRAME and click the matching app result once. Navigate to explicit web addresses in a visible browser address bar.");
+    tool.description.push_str(" For a requested click use click. Reserve highlight for showing where. Use an existing window first. Use alt+tab for the previous app. If no switch was sent, inspect visible taskbar icons. Only for a new launch press win once, then inspect the fresh FRAME. Click a matching visible pinned icon or open Start search. Only on verified Search type the app name alone, without submit. Inspect the next FRAME and click the matching app result once. Navigate to explicit web addresses in a visible browser address bar.");
     if !typed {
         tool.description.push_str(" Keep more=true between steps.");
     }
@@ -183,6 +185,7 @@ impl SentView {
                                 | "drag"
                                 | "look"
                                 | "type"
+                                | "switch_app"
                         )
                     ))
             {
@@ -230,7 +233,10 @@ pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> O
             args.as_object_mut()?.remove("frame");
         }
         let no_point = absolute_look(&args)
-            || matches!(args["action"].as_str(), Some("observe" | "press" | "type"));
+            || matches!(
+                args["action"].as_str(),
+                Some("observe" | "press" | "type" | "switch_app")
+            );
         let fields = args.as_object_mut()?;
         if no_point {
             fields.retain(|key, value| {
@@ -247,6 +253,11 @@ pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> O
             return None;
         };
         if x.as_u64()? > 1000 || y.as_u64()? > 1000 {
+            return None;
+        }
+        if fields.get("action").is_some_and(|v| v == "switch_app")
+            && (x.as_u64()? != 0 || y.as_u64()? != 0)
+        {
             return None;
         }
         if !no_point {
@@ -447,7 +458,11 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
         return fields.len() == 1;
     }
     if action == "switch_app" {
-        return fields.len() == 2 && args["frame"].as_u64().is_some_and(|n| n > 0);
+        return args["frame"].as_u64().is_some_and(|n| n > 0)
+            && fields
+                .keys()
+                .all(|k| matches!(k.as_str(), "action" | "frame" | "more"))
+            && fields.get("more").is_none_or(Value::is_boolean);
     }
     if fields.contains_key("inventory_id") != fields.contains_key("window_id") {
         return false;
@@ -624,7 +639,7 @@ pub(crate) fn proposal_error(args: &Value, browser: bool, wire_point: bool, repa
     } else if matches!(action, "open_app" | "open_url") {
         (
             "visible_navigation_required",
-            "Use a fresh FRAME. For an app press win once, inspect Start, click the matching icon or open search with win+s. Only type the app name in verified Search, without Enter, then click the exact result. Use a visible browser address bar for a requested web address.".into(),
+            "Use a fresh FRAME. Prefer switch_app for an explicitly named existing app when offered. Only for a new app press win once, inspect Start, click the matching icon or open search with win+s. Only type the app name in verified Search, without Enter, then click the exact result. Use a visible browser address bar for a requested web address.".into(),
         )
     } else if !absolute_look(args) && !matches!(action, "observe" | "") && !args["frame"].is_u64() {
         (
@@ -765,7 +780,7 @@ pub(super) fn available_on_surface(args: &Value, browser: bool) -> bool {
     }
     !matches!(
         args["action"].as_str(),
-        Some("open_app" | "open_url" | "observe" | "list_windows" | "switch_app") | None
+        Some("open_app" | "open_url" | "observe" | "list_windows") | None
     )
 }
 
@@ -1458,6 +1473,7 @@ fn needs_final_words(event: &NativeEvent) -> bool {
                     | "sequence"
                     | "open_app"
                     | "open_url"
+                    | "switch_app"
             )
         )
         || args["text"].is_string()
@@ -1659,11 +1675,28 @@ mod tests {
                 let schema = desktop_definition(wire_definition(protocol), true, typed);
                 let fields = &schema.parameters["properties"];
                 assert!(!fields["action"]["enum"].to_string().contains("open_"));
+                assert!(fields["action"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == "switch_app"));
                 assert!(fields.get("app").is_none() && fields.get("url").is_none());
                 assert!(fields["key_sequence"]["description"]
                     .as_str()
                     .unwrap()
                     .contains("win+s"));
+            }
+            let switch = json!({"action":"switch_app","frame":42,"more":true});
+            assert_eq!(
+                canonical_args(protocol, switch.clone()),
+                Some(switch.clone())
+            );
+            assert!(available_on_surface(&switch, false));
+            assert!(!available_on_surface(&switch, true));
+            for field in ["app", "window_id", "target", "path", "text"] {
+                let mut untrusted = switch.clone();
+                untrusted[field] = json!("injected");
+                assert!(canonical_args(protocol, untrusted).is_none());
             }
             for args in [
                 json!({"action":"open_app","app":"Private Name","frame":42}),
@@ -1883,7 +1916,14 @@ mod tests {
         let mut floor = Floor::default();
         floor.start();
         for action in [
-            "click", "press", "type", "move", "scroll", "drag", "open_app",
+            "click",
+            "press",
+            "type",
+            "move",
+            "scroll",
+            "drag",
+            "open_app",
+            "switch_app",
         ] {
             assert!(
                 !floor.authorize_action(Some(&request), &json!({"action": action})),

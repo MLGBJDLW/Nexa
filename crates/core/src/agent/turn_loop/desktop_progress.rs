@@ -100,6 +100,30 @@ pub(super) fn view_failure_reply(
         Some("observe" | "look")
     );
     let (zh, en) = if receipt.is_error
+        && !inspect
+        && meta["sideEffect"] == "not_started"
+        && data["status"] == "input_withheld"
+        && data["evidence"]["delivery"] == "not_sent"
+        && data["evidence"]["uncertain"] == false
+        && meta["code"] == data["inputFailure"]
+    {
+        match meta["code"].as_str()? {
+            "desktop_target_elevated" => (
+                "目标窗口以更高权限运行，未发送输入。请手动操作或用普通权限重新打开它。",
+                "The target has higher privileges. No input was sent. Take over or reopen the target with ordinary permissions.",
+            ),
+            "desktop_integrity_unavailable" => (
+                "Windows 无法核验目标窗口的权限，未发送输入。请手动接管。",
+                "Windows could not verify the target's permissions. No input was sent. Please take over.",
+            ),
+            "desktop_target_protected" => (
+                "目标窗口受保护，未发送输入。请手动接管。",
+                "The target is protected. No input was sent. Please take over.",
+            ),
+            "computer_user_takeover" => ("检测到键鼠操作，已交还控制。", "Input detected. Control returned to you."),
+            _ => return None,
+        }
+    } else if receipt.is_error
         && meta["sideEffect"] == "not_started"
         && data["status"] == "shortcut_withheld"
         && data["evidence"]["delivery"] == "not_sent"
@@ -340,6 +364,7 @@ pub(in crate::agent) struct DesktopProgress {
     invalid: Option<(String, String)>,
     invalid_count: u8,
     guide_only: bool,
+    pointer_delivered: bool,
 }
 
 impl DesktopProgress {
@@ -531,13 +556,14 @@ impl DesktopProgress {
     ) -> Option<LoopGuardIntervention> {
         self.pending = None;
         self.invalid = None;
-        if self.stale_clicks >= CLICK_FAILURE_LIMIT
-            && !self.needs_observation()
-            && !calls.is_empty()
-        {
+        if self.input_stopped() && !self.needs_observation() && !calls.is_empty() {
             return Some(LoopGuardIntervention {
                 action: LoopGuardAction::StopLoop,
-                reason: "Three clicks were withheld before dispatch. Do not request another input or inspection.".into(),
+                reason: if self.stale_clicks >= CLICK_FAILURE_LIMIT {
+                    "Three clicks were withheld before dispatch. Do not request another input or inspection."
+                } else {
+                    "Control stopped. Wait for a new user request."
+                }.into(),
                 prompt: String::new(),
             });
         }
@@ -565,7 +591,16 @@ impl DesktopProgress {
             && args.get("frame").is_none()
             && matches!(
                 args["action"].as_str(),
-                Some("click" | "move" | "drag" | "highlight" | "scroll" | "type" | "press")
+                Some(
+                    "click"
+                        | "move"
+                        | "drag"
+                        | "highlight"
+                        | "scroll"
+                        | "type"
+                        | "press"
+                        | "switch_app"
+                )
             );
         if call.name != "nexa_desktop" && !missing_binding {
             return None;
@@ -585,7 +620,12 @@ impl DesktopProgress {
                     prompt: String::new(),
                 });
             }
-            if !self.guide_only && !self.stopped && self.observe_after.is_none() && !inspect {
+            if !self.guide_only
+                && !self.stopped
+                && self.observe_after.is_none()
+                && !inspect
+                && !self.pointer_delivered
+            {
                 if let Some(hint) = self
                     .request
                     .as_deref()
@@ -746,6 +786,26 @@ impl DesktopProgress {
             let artifacts = receipt.artifacts.as_ref();
             let data = artifacts.and_then(|a| a.get("data"));
             let outcome = input_outcome(&args, receipt);
+            if receipt.is_error
+                && artifacts.is_some_and(|a| {
+                    a["sideEffect"] == "not_started"
+                        && matches!(
+                            a["code"].as_str(),
+                            Some(
+                                "desktop_target_elevated"
+                                    | "desktop_integrity_unavailable"
+                                    | "desktop_target_protected"
+                                    | "computer_user_takeover"
+                                    | "computer_control_cancelled"
+                                    | "desktop_shortcut_takeover"
+                                    | "desktop_shortcut_cancelled"
+                            )
+                        )
+                })
+            {
+                self.stopped = true;
+                self.pending_check = false;
+            }
             let replacement =
                 outcome != InputOutcome::DeliveredOrUncertain && replacement_view(&args, receipt);
             let frame = data.and_then(|d| d["frame"].as_u64()).filter(|&n| {
@@ -800,6 +860,14 @@ impl DesktopProgress {
                 InputOutcome::NoDecision => {}
             }
             let view_check = data.and_then(|d| d["evidence"]["viewCheck"].as_str());
+            // A request starting with "right-click" describes the first
+            // gesture. Its menu item usually needs an ordinary left click.
+            self.pointer_delivered |= !receipt.is_error
+                && frame.is_some()
+                && matches!(kind, "click" | "scroll")
+                && data.is_some_and(|d| {
+                    d["evidence"]["delivery"] == "delivered" && d["evidence"]["uncertain"] == false
+                });
             let changed_receiver = kind == "click"
                 && frame.is_some()
                 && !receipt.is_error
@@ -808,7 +876,7 @@ impl DesktopProgress {
                         && d["clickForegroundObserved"] == true
                         && d["evidence"]["uncertain"] == true
                 });
-            if self.stale_clicks >= CLICK_FAILURE_LIMIT {
+            if self.input_stopped() {
                 self.pending_check = false;
             } else if self.checks_used < 2
                 && !matches!(kind, "look" | "observe" | "list_windows")
@@ -895,7 +963,17 @@ impl DesktopProgress {
                 "foreground verified"
             } else if matches!(
                 view_check,
-                Some("menu" | "menu_closed" | "popup" | "popup_closed" | "foreground")
+                Some(
+                    "menu"
+                        | "menu_closed"
+                        | "popup"
+                        | "popup_closed"
+                        | "foreground"
+                        | "shell_transition"
+                        | "taskbar_focused"
+                        | "start_visible"
+                        | "visible_app_foreground"
+                )
             ) {
                 "visible transition"
             } else if view_check == Some("no_visible_change") {
@@ -905,6 +983,11 @@ impl DesktopProgress {
             } else {
                 "delivered"
             };
+            if matches!(status, "visible transition" | "foreground verified") {
+                // A confirmed handoff starts a different interaction. Do
+                // not spend its recovery reads on an earlier window.
+                self.checks_used = 0;
+            }
             if let Some(sequence) = &mut self.sequence {
                 if let Some((id, step)) = self.reservation.take() {
                     let data = data.unwrap_or(&Value::Null);
@@ -949,7 +1032,7 @@ impl DesktopProgress {
         {
             "A previous route missed. Use the fresh desktop and any visible target hints to choose a different route: focus the right app or pane, use its Find command or inspect a visible menu. Never retry old coordinates or repeat an edit, submission or toggle."
         } else if status == "visible transition" {
-            "A verified menu, popup or window transition followed the click. Use the new frame to locate the next visible item. Do not repeat the previous click. Verify focus before typing."
+            "A verified menu, panel or window transition followed the input. Use the new frame for the next visible target. Do not repeat the gesture. Verify focus before typing."
         } else if status == "unchanged" {
             "Input was delivered but no visible effect was confirmed. Recheck focus, selection and open menus. Use a different route if still needed. Never repeat a toggle, text or send."
         } else if status == "stale before input" {
@@ -1024,6 +1107,7 @@ impl DesktopProgress {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live_analysis::control_session::LIMIT;
     use crate::llm::{PromptLifetime, Role};
 
     #[test]
@@ -1052,7 +1136,7 @@ mod tests {
     fn fast_desktop_replay_correlated_menu_continues_but_unrelated_window_stays_fenced() {
         let click = json!({"action":"click","button":"right","x":155,"y":420,"frame":303});
         for (trusted, expected) in [(true, false), (false, true)] {
-            let mut state = DesktopProgress::for_request(true, "在菜单中选择粘贴");
+            let mut state = DesktopProgress::for_request(true, "右键打开菜单再选择粘贴");
             let mut messages = vec![];
             assert!(state
                 .before_dispatch(&[request(&click)], |_| None)
@@ -1288,6 +1372,33 @@ mod tests {
         );
         receipt.artifacts.as_mut().unwrap()["sideEffect"] = json!("may_have_occurred");
         assert!(reply(&receipt).is_none());
+    }
+
+    #[test]
+    fn fast_desktop_integrity_refusal_reports_the_blocker_and_stops() {
+        let click = json!({"action":"click","frame":48,"x":41,"y":171});
+        let calls = [request(&click)];
+        let mut progress = DesktopProgress::for_request(true, "点击图标");
+        assert!(progress.before_dispatch(&calls, |_| None).is_none());
+        let mut results = [ToolDispatchSummary {
+            call_id: calls[0].id.clone(),
+            is_error: true,
+            content: String::new(),
+            artifacts: Some(
+                json!({"code":"desktop_target_elevated","sideEffect":"not_started",
+                "data":{"status":"input_withheld","inputFailure":"desktop_target_elevated",
+                "evidence":{"delivery":"not_sent","uncertain":false}}}),
+            ),
+        }];
+        assert!(view_failure_reply("点击图标", &calls, &results)
+            .unwrap()
+            .contains("更高权限"));
+        progress.update(&calls, &results, &mut vec![]);
+        assert!(progress.answer_only());
+        assert!(!progress.take_check());
+        assert!(progress.before_dispatch(&calls, |_| None).is_some());
+        results[0].artifacts.as_mut().unwrap()["sideEffect"] = json!("may_have_occurred");
+        assert!(view_failure_reply("点击图标", &calls, &results).is_none());
     }
 
     #[test]
@@ -1556,7 +1667,7 @@ mod tests {
         assert!(state
             .before_dispatch(&[request(&click)], |_| None)
             .is_some());
-        assert_eq!(state.sequence.as_ref().unwrap().remaining(), 23);
+        assert_eq!(state.sequence.as_ref().unwrap().remaining(), LIMIT - 1);
         for field in [
             "sourceFrame",
             "baselineFrame",
@@ -1776,7 +1887,7 @@ mod tests {
             assert_eq!(state.correction_frame(), Some(8));
             assert_eq!(messages.len(), 1);
             let text = messages[0].text_content();
-            assert!(text.contains(r#""stepsRemaining":23"#));
+            assert!(text.contains(&format!(r#""stepsRemaining":{}"#, LIMIT - 1)));
             assert!(text.contains(r#""verifiedForeground":[["alt+tab",8]]"#));
         }
         let old = json!({"action":"click","frame":7,"x":55,"y":80});
@@ -1796,7 +1907,7 @@ mod tests {
         );
         state.user_steered(&mut messages);
         assert_eq!(state.verified.len(), 1);
-        assert_eq!(state.sequence.as_ref().unwrap().remaining(), 22);
+        assert_eq!(state.sequence.as_ref().unwrap().remaining(), LIMIT - 2);
     }
 
     #[test]
@@ -1829,7 +1940,7 @@ mod tests {
             true,
             json!({"code":"loop_guard_blocked","sideEffect":"not_started"}),
         );
-        assert_eq!(state.sequence.as_ref().unwrap().remaining(), 23);
+        assert_eq!(state.sequence.as_ref().unwrap().remaining(), LIMIT - 1);
         assert!(messages
             .last()
             .unwrap()

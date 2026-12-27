@@ -1850,7 +1850,7 @@ impl SessionTool {
                     "alt" | "shift+f10" | "menu"
                 )
             });
-        let shell_click = camera.delivered(gesture, menu, background);
+        let shell_click = camera.delivered_with_route(gesture, menu, background);
         let floor = if shell_panel_key(&args) {
             200
         } else if start_key(&args).is_some() {
@@ -1989,6 +1989,7 @@ mod tests {
         let wait =
             json!({"action":"click","frame":9,"x":400,"y":500,"wait_for":"change","wait_ms":700});
         assert!(fast_control::valid_proposal(&wait));
+        assert!(standalone_click(&wait));
         assert_eq!(
             inputs(&wait).unwrap(),
             vec![json!({"action":"click","frame":9,"x":400,"y":500})]
@@ -1996,6 +1997,7 @@ mod tests {
         let action =
             json!({"action":"click","frame":9,"x":401,"y":550,"wait_ms":130,"hover_ms":90});
         assert!(fast_control::valid_proposal(&action));
+        assert!(!standalone_click(&action));
         assert_eq!(
             inputs(&action).unwrap(),
             vec![
@@ -2015,6 +2017,32 @@ mod tests {
             bad[k] = v;
             assert!(!fast_control::valid_proposal(&bad), "{k}");
             assert!(inputs(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn fast_desktop_background_click_needs_the_exact_verified_delivery() {
+        let click = json!({"action":"click","frame":13,"x":402,"y":275});
+        for (key, value) in [
+            ("button", json!("right")),
+            ("click_count", json!(2)),
+            ("modifiers", json!(["shift"])),
+            ("text", json!("draft")),
+            ("hover_ms", json!(100)),
+            ("intent", json!("submit")),
+        ] {
+            let mut args = click.clone();
+            args[key] = value;
+            assert!(!standalone_click(&args), "{key}");
+        }
+        let data = json!({"route":"invoke_pattern","delivery":"background","inputDelivered":true,
+            "targetVerified":true,"windowId":41});
+        assert_eq!(background_click(&data, 41).unwrap(), "invoke_pattern");
+        assert!(background_click(&data, 42).is_err());
+        for key in ["inputDelivered", "targetVerified", "route", "delivery"] {
+            let mut unconfirmed = data.clone();
+            unconfirmed[key] = Value::Null;
+            assert!(background_click(&unconfirmed, 41).is_err());
         }
     }
 

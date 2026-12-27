@@ -265,6 +265,28 @@ fn product_stem(app: &str) -> Option<String> {
     .then(|| app.to_owned())
 }
 
+/// Identity evidence for the result of a visible icon click only. Never
+/// turn the app name into keystrokes, a launch or a switch proposal.
+#[cfg(any(test, all(windows, feature = "desktop-control")))]
+pub(super) fn icon_destination(words: &str) -> Option<String> {
+    if words.len() > 320 || words.contains(['\n', '\r', '"', '“', '”', '「', '」', '？', '?'])
+    {
+        return None;
+    }
+    static ROUTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?ix)^(?:请帮我|請幫我|帮我|幫我|请|請|please\s+)?\s*(?:",
+            r"(?:从|從|通过|在)(?:任务栏|任務欄|系统栏|系統欄|系统托盘|系統托盤)(?:上|里|裡)?\s*(?:打开|打開|点击|點擊|点开|點開)\s*(.+?)",
+            r"|(?:点击|點擊|点开|點開|打开|打開)(?:任务栏|任務欄|系统栏|系統欄|系统托盘|系統托盤)(?:上|里|裡)?的?\s*(.+?)",
+            r"|(?:click|open)\s+(?:the\s+)?(.+?)(?:\s+icon)?\s+(?:on|from|in)\s+(?:the\s+)?(?:taskbar|system\s+tray)",
+            r")(?:图标|圖示)?(?:[，,]|然后|然後|\s+and\s+|\s+then\s+|[。.!！]?$)"
+        )).expect("fixed taskbar icon request")
+    });
+    let parts = ROUTE.captures(words.trim())?;
+    let app = parts.iter().skip(1).flatten().next()?.as_str().trim();
+    crate::tools::desktop_app_catalog::literal_open(&format!("打开{app}"))
+}
+
 fn switch_label(words: &str) -> Option<String> {
     if words.len() > 160 || words.contains(['\n', '\r']) {
         return None;
@@ -324,6 +346,35 @@ fn switch_label(words: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_desktop_taskbar_identity_is_readback_only_and_never_an_implicit_switch() {
+        for (words, expected) in [
+            ("点击任务栏上的 Chrome 图标，然后看一下页面", "chrome"),
+            ("从系统托盘打开微信", "微信"),
+            (
+                "Open Notepad from the taskbar and check the file",
+                "notepad",
+            ),
+            ("Click the Chrome icon on the taskbar", "chrome"),
+        ] {
+            assert_eq!(
+                icon_destination(words).as_deref(),
+                Some(expected),
+                "{words}"
+            );
+            assert!(StartMenu::from_request(words).is_none(), "{words}");
+        }
+        for words in [
+            "不要点击任务栏上的 Chrome",
+            "点击任务栏上的未知程序",
+            "从系统栏打开 cmd.exe",
+            "Click the icon on the taskbar",
+            "从系统栏打开微信或QQ",
+        ] {
+            assert!(icon_destination(words).is_none(), "{words}");
+        }
+    }
     fn advance(path: &mut StartMenu, args: Value, d: Value) -> Option<Value> {
         let call = ToolCallRequest {
             id: "call".into(),
