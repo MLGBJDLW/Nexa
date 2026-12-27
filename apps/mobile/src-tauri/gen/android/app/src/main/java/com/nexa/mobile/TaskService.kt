@@ -48,21 +48,24 @@ class TaskService : Service() {
         @Volatile private var activeService: TaskService? = null
         // Grant changes, notification callbacks and delayed input all run on
         // the main thread. A revoked grant is never restored by an unblock.
-        fun refreshRemoteAccess(context: Context, change: Intent? = null) {
-            if (remoteHost == null) return
+        fun refreshControlAccess(context: Context, change: Intent? = null) {
+            if (remoteHost == null && !localTaskActive) return
             // A block followed by a quick unblock may already read as enabled
             // by the time Android delivers the first broadcast. Stop anyway.
             val blocked = change != null && change.getBooleanExtra(NotificationManager.EXTRA_BLOCKED_STATE, false) &&
                 (change.action == NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED ||
                     (change.action == NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED &&
                         change.getStringExtra(NotificationManager.EXTRA_NOTIFICATION_CHANNEL_ID) == STATUS_CHANNEL))
-            if (!blocked && !stopRequested.get() && PhoneAccessibilityService.instance != null && canShowStatus(context)) return
+            // Local question answering does not need accessibility. Tasks
+            // holding a background lease still need a reachable Stop action.
+            if (!blocked && !stopRequested.get() && (remoteHost == null || PhoneAccessibilityService.instance != null)
+                && canShowStatus(context)) return
             requestStop(context)
             context.stopService(Intent(context, TaskService::class.java))
         }
         fun remoteEnabled(context: Context, host: String): Boolean {
             if (remoteHost != host) return false
-            refreshRemoteAccess(context)
+            refreshControlAccess(context)
             return remoteHost == host && activeService?.statusPosted == true
         }
         fun requestStop(context: Context) {
@@ -101,7 +104,7 @@ class TaskService : Service() {
     private var statusPosted = false
     private val statusChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            refreshRemoteAccess(this@TaskService, intent)
+            refreshControlAccess(this@TaskService, intent)
         }
     }
     @Suppress("DEPRECATION") private fun holdControlScreen() {
@@ -139,16 +142,16 @@ class TaskService : Service() {
                 // Android can defer foreground notifications, and newer
                 // versions let users dismiss an ongoing notification.
                 if (remoteHost != null) {
-                    setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                     setDeleteIntent(stop)
                 }
             }
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentTitle(getString(R.string.task_running)).setContentText(getString(if (remoteHost != null) R.string.phone_remote_control else R.string.task_progress))
             .setSilent(true).setOnlyAlertOnce(true).setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(open).setOngoing(true).addAction(0,getString(if (remoteHost != null) R.string.task_stop else R.string.task_stop_all),stop).build()
         startForeground(NOTIFICATION, notification)
         statusPosted = true
-        refreshRemoteAccess(this)
+        refreshControlAccess(this)
         if (stopRequested.get()) { stopSelf(); return START_NOT_STICKY }
         if (wakeLock == null) {
             wakeLock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Nexa:PhoneTask").apply { acquire() }

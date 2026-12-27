@@ -392,7 +392,11 @@ export function MobileFastPanel({
         } else if (run.status === 'cancelled') setStage('ready');
         else {
           setStage('failed');
-          setError(t('settings.fastFailed'));
+          // The Android executor's generic run label may hide a specific
+          // recovery instruction, e.g. a missing local model context limit.
+          const failure = target.local && events.find(e => e.kind === 'error' && e.visibility === 'user');
+          const detail = failure && !Array.isArray(failure.payload) && failure.payload?.error;
+          setError(typeof detail === 'string' && detail.trim() ? detail : run.errorMessage || t('settings.fastFailed'));
         }
         setPreview('');
         current.current = null;
@@ -840,15 +844,24 @@ export function MobileFastPanel({
           >
             {t('live.selectConnection')}
           </button>
-        ) : target.local && !target.accessible ? (
+        ) : target.local && (!target.accessible || target.taskNotifications === false) ? (
           <button
             type="button"
             onClick={() => {
               close();
-              settings?.();
+              (target.permissions ?? settings)?.();
             }}
           >
-            {t('settings.fastPhoneAccess')}
+            <span>
+              {!target.accessible && (
+                <span className="block">
+                  {t(target.accessibilityEnabled ? 'remote.mobileAccessDisconnected' : 'settings.fastPhoneAccess')}
+                </span>
+              )}
+              {target.taskNotifications === false && (
+                <span className="block">{t('remote.mobileNotifications')} · {t('remote.disabled')}</span>
+              )}
+            </span>
           </button>
         ) : (
           <p className="mobile-section-hint">{t('settings.computerUseSafety')}</p>

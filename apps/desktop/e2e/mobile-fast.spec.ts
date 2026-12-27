@@ -105,9 +105,10 @@ for (const target of ['phone', 'computer']) {
 test('Nexa Mode survives the Android permission sheet without opening audio in the background', async ({
   page,
 }) => {
-  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone&permission-sheet');
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone&permission-sheet&no-notifications');
   await page.getByTestId('mobile-fast-open').tap({ timeout: 90000 });
   const bar = page.getByTestId('mobile-fast-panel');
+  await expect(bar.getByRole('button', { name: /Task notifications/ })).toBeVisible();
   const listen = () => page.evaluate(() => (window as any).phoneDuplex.listening());
   const hide = async (hidden: boolean) =>
     page.evaluate((hidden) => {
@@ -188,6 +189,8 @@ test('Nexa Mode uses normal requests and keeps current task restrictions in the 
   await expect.poll(modes).toEqual([['normal','allow_all'],['normal','allow_all']]);
   expect(await page.evaluate(()=>(window as any).phoneDuplex.actions.filter((v:any)=>v.method==='chat.start').at(-1).input.message))
     .toBe('只看当前标题，不要点击');
+  await page.evaluate(()=>(window as any).phoneDuplex.changeFast('failed','Enable task notifications before using phone control.'));
+  await expect(panel.getByRole('alert')).toContainText('Enable task notifications on the phone');
 });
 
 test('Nexa Mode never silently downgrades an older paired device', async ({ page }) => {

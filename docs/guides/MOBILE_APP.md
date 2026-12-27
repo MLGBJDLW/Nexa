@@ -102,7 +102,8 @@ Use **Stop** to interrupt the task. Input already sent can still take effect.
   prompt or putting Nexa in the background ends listening. Closing the panel
   also requests cancellation of its own pending command.
 * Spoken and typed questions work without granting screen access. For phone
-  actions, enable accessibility in Android settings. Ask for guidance without
+  actions, enable **Phone control access** and **Task notifications** in
+  Phone settings. Keep the screen unlocked. Ask for guidance without
   tapping when you want to perform a step yourself. Nexa Mode has no separate
   read-only setting. Input and background work still depend on
   the grants described below.
@@ -116,9 +117,19 @@ Use **Stop** to interrupt the task. Input already sent can still take effect.
 
 ## Optional phone control
 
-In Nexa Mode, use Recents to switch apps or Home to find a launcher
-icon. Inspect the visible screen after each step. Direct package launch
-remains available in ordinary phone control only. On Android 11 and
+On **This phone**, say “Open Settings” using the name shown in your app
+drawer. Nexa Mode searches the installed launcher entries with `list_apps`.
+Only a single matching entry explicitly named in this request can return
+`canOpen`. The host rechecks its exported activity before `open_app` and
+verifies the foreground package afterwards. This selection expires after one
+use or another search. Use the same query and `nextOffset` as `offset` to
+read another page. For ambiguous names, apps already in Recents and paired
+Nexa Mode sessions, inspect the visible icon on Home or in Recents.
+
+The accessibility service prefers the app's click, text and scroll actions.
+It can also recognize a single projected button center or scroll pane in a
+fresh screenshot. A missing action can use a checked gesture. A delayed
+acknowledgement never triggers a second tap. On Android 11 and
 later, a screenshot tap uses the returned image's pixel grid. A node's
 display bounds may be larger than the screenshot. Use its `tapPoint` or
 `screenshotBounds` for a pixel gesture. Use `clickNodeId` to activate

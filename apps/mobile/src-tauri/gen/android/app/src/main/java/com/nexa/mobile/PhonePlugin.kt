@@ -54,7 +54,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     private val meetingBusy get() = meetingStart != null || MeetingCaptureService.busy
     override fun onResume(activity: androidx.appcompat.app.AppCompatActivity) {
         foreground = true
-        TaskService.refreshRemoteAccess(activity)
+        TaskService.refreshControlAccess(activity)
         MeetingCaptureService.visibility(true)
         if (meetingGranted) meetingStart?.let { openMeeting(it) }
         // Discard the single, unscoped reply posted by older app versions.
@@ -253,7 +253,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     }
     @Command fun capabilities(invoke: Invoke) = activity.runOnUiThread {
         guarded(invoke) {
-            TaskService.refreshRemoteAccess(activity)
+            TaskService.refreshControlAccess(activity)
             PhoneAccess.status(activity)
         }
     }

@@ -75,7 +75,9 @@ export async function renderMobileDuplex() {
       if(fastRun){
         fastRun.status=status;
         fastRun.finalMessageId='final-'+fastRun.id;
-        if(content!==undefined)fastEvents.push({runId:fastRun.id,eventSeq:fastEvents.length+1,kind:'done',
+        if(status==='failed') fastEvents.push({runId:fastRun.id,eventSeq:fastEvents.length+1,kind:'error',
+          visibility:'user',payload:{error:content}});
+        else if(content!==undefined)fastEvents.push({runId:fastRun.id,eventSeq:fastEvents.length+1,kind:'done',
           payload:{message:{id:fastRun.finalMessageId,content}}});
       }
       await resync();
@@ -198,6 +200,7 @@ export async function renderMobileDuplex() {
   function Chat({client}:{client?:NativeClient}){
     const [open,setOpen]=useState(false);
     const details={...presentation,...(fast?{fastControl:{enabled:true,open,local:!paired,accessible:true,
+      taskNotifications:!location.search.includes('no-notifications'),
       label:paired?'Office PC':'This phone',launch:()=>setOpen(true),close:()=>setOpen(false)}}:{})};
     return client ? <ComputerChat client={client} presentation={details}/> :
       <LocalChat settings={{providerType:'open_ai',baseUrl:null,model:'text'}} presentation={details}/>;

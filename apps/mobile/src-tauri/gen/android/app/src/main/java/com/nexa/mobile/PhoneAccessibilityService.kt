@@ -103,7 +103,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         capture.close(); nativeWorker.shutdownNow(); main.removeCallbacksAndMessages(null); overlay.hide(); invalidate()
         if (instance === this) {
             instance = null
-            TaskService.refreshRemoteAccess(this)
+            TaskService.refreshControlAccess(this)
         }
         super.onDestroy()
     }
@@ -257,7 +257,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
     }
     private fun controlAllowed(): Boolean = !TaskService.stopRequested.get() &&
-        (activeRemoteHost?.let { TaskService.remoteEnabled(this, it) } ?: true)
+        (activeRemoteHost?.let { TaskService.remoteEnabled(this, it) }
+            ?: (!TaskService.localTaskActive || TaskService.canShowStatus(this)))
     private fun cancelled() = JSObject().apply {
         put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true)
         put("message", "Phone control stopped. Observe before continuing; never repeat an uncertain send.")

@@ -13,7 +13,7 @@ import { hasVisibleContributorDisclosure, selectImplicitDefault } from '../../de
 import { MobileDialog } from '../../desktop/src/features/remote/MobileChatShell';
 import { ProviderIcon } from '../../desktop/src/lib/providerIcons';
 import { NexaCombobox } from '../../desktop/src/components/ui/overlay/Combobox';
-import type { ConnectionSyncSummary, MobileState, PhoneConnection } from './MobileApp';
+import type { ConnectionSyncSummary, MobileState, PhoneConnection, PhoneSettingsGroup } from './MobileApp';
 import { hostLabel, local, setPhoneDefault, type NativeHost } from './nativeClient';
 import { PhoneCapabilityLink } from './PhoneCapabilityLink';
 import { PhoneWebSettings } from './PhoneWebSettings';
@@ -160,7 +160,7 @@ function PhoneDuplexSettings({ activeId, onConfigure }: { activeId?: string | nu
 }
 
 export default function PhoneSettingsSheet({ open, initialGroup, onOpenControl, state, host, syncBusy, syncErrors, onSync, onClose, onChanged, onForgot }: {
-  open: boolean; initialGroup?: 'duplex' | 'computer'; onOpenControl?:(afterEnable?:boolean)=>void; state: MobileState; host?: NativeHost; syncBusy: Record<string, boolean>; syncErrors: Record<string, string>;
+  open: boolean; initialGroup?: PhoneSettingsGroup; onOpenControl?:(afterEnable?:boolean)=>void; state: MobileState; host?: NativeHost; syncBusy: Record<string, boolean>; syncErrors: Record<string, string>;
   onSync: (id: string) => Promise<ConnectionSyncSummary>; onClose: () => void; onChanged: () => Promise<void>; onForgot: () => void;
 }) {
   const { t, locale, setLocale, availableLocales } = useTranslation();

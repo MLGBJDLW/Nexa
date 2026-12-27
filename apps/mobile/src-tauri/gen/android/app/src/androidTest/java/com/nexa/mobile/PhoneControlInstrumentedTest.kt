@@ -69,6 +69,17 @@ class PhoneControlInstrumentedTest {
     }
     @Before fun openFixture() {
         val automation = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        // Replacing a debug APK can leave the emulator binding to a dead
+        // instance. Writing the identical component again cannot rebind it.
+        val enabled = android.provider.Settings.Secure.getString(instrumentation.targetContext.contentResolver,
+            android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        if (PhoneAccessibilityService.instance == null &&
+            enabled?.let { android.content.ComponentName.unflattenFromString(it) } ==
+                android.content.ComponentName(instrumentation.targetContext, PhoneAccessibilityService::class.java)) {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                automation.executeShellCommand("settings delete secure enabled_accessibility_services")
+            ).use { it.readBytes() }
+        }
         for (command in listOf("settings put global window_animation_scale 0", "settings put global transition_animation_scale 0", "settings put global animator_duration_scale 0", "settings put secure enabled_accessibility_services com.nexa.mobile/.PhoneAccessibilityService", "settings put secure accessibility_enabled 1")) {
             android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use { it.readBytes() }
         }
@@ -226,7 +237,7 @@ class PhoneControlInstrumentedTest {
                 // Deliver the channel event while the screenshot is pending.
                 // Leave the emulator's real notification preferences intact.
                 if (interrupt) android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    TaskService.refreshRemoteAccess(service, blocked(TaskService.STATUS_CHANNEL))
+                    TaskService.refreshControlAccess(service, blocked(TaskService.STATUS_CHANNEL))
                 }
             }
             assertTrue(done.await(8,TimeUnit.SECONDS)); return result
@@ -250,7 +261,7 @@ class PhoneControlInstrumentedTest {
             assertFalse(remote("status","computer-a").optBoolean("enabled"))
             assertTrue(remote("execute","computer-a").optBoolean("nativeError"))
             enable()
-            instrumentation.runOnMainSync { TaskService.refreshRemoteAccess(service, blocked(TaskService.CHANNEL)) }
+            instrumentation.runOnMainSync { TaskService.refreshControlAccess(service, blocked(TaskService.CHANNEL)) }
             assertTrue(remote("status","computer-a").optBoolean("enabled"))
             val stopped = remote("execute","computer-a", interrupt = true)
             assertEquals(summary(stopped), "phone_control_cancelled", stopped.optString("code"))
