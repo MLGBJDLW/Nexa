@@ -2,6 +2,14 @@
 
 ## [0.22.28](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.27...nexa-monorepo-v0.22.28) (2026-12-27)
 
+### Highlights
+
+- Nexa Mode follows the visible Windows desktop across app switches. It can restore a minimized window, verify the app in front and use the Start menu when a new launch is needed.
+- Use familiar shortcuts to find text, move between worksheets, navigate folders and switch tabs. Nexa checks the foreground and focus first. If an action did not reach its target, it can inspect the changed screen before choosing a different route.
+- Desktop and paired commands no longer start in a separate read-only mode. Ask for guidance when you want to click yourself, give a correction while Nexa is working or request an unsent draft.
+- Short replies omit internal plans and tool details. Voice controls filter brief background noise, and taskbar and notification clicks use the actual visible target.
+- Choose an orchestration preset while a task is running. Sidebar icons respond to hover and clicks.
+
 
 ### Features
 
