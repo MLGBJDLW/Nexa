@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.24](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.23...nexa-mobile-v0.6.24) (2026-12-27)
+
+
+### Features
+
+* **computer-use:** add Pet controls, faster answers and Android voice guidance ([#706](https://github.com/MLGBJDLW/Nexa/issues/706)) ([44a91e7](https://github.com/MLGBJDLW/Nexa/commit/44a91e7941b7ba974f8dc679c297184eab917c53))
+
 ## [0.6.23](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.22...nexa-mobile-v0.6.23) (2026-12-26)
 
 ### Highlights
