@@ -287,6 +287,16 @@ pub(crate) async fn mobile_control_listen(
     Ok(json!({"id":handle.id,"sampleRate":protocol.sample_rate()}))
 }
 
+pub(crate) fn voice_call_rate(
+    manager: &LiveSessionManager,
+    session_id: &str,
+) -> Result<u32, String> {
+    match manager.voice_input_sample_rate(OWNER, session_id)? {
+        rate @ (16_000 | 24_000) => Ok(rate),
+        _ => Err("Unsupported voice input sample rate".into()),
+    }
+}
+
 #[tauri::command]
 pub(crate) fn mobile_live_audio(
     manager: State<'_, LiveSessionManager>,
@@ -294,6 +304,9 @@ pub(crate) fn mobile_live_audio(
     pcm: String,
 ) -> Result<(), String> {
     // Android WebView uses Tauri's JSON postMessage transport for command bodies.
+    if crate::voice_call::owns_realtime(&session_id) {
+        return Err("Native capture already owns this voice input".into());
+    }
     if pcm.len() > MAX_AUDIO_BYTES.div_ceil(3) * 4 {
         return Err("Live audio packet exceeds the PCM limit".into());
     }

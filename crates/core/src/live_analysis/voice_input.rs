@@ -382,6 +382,21 @@ impl Capture {
 }
 
 impl LiveSessionManager {
+    /// Bind a native recorder only to a live input-only control session.
+    /// Ordinary calls, meetings and screen sharing have their own audio owners.
+    pub fn voice_input_sample_rate(&self, owner: &str, id: &str) -> Result<u32, String> {
+        let session = self.session(owner, id)?;
+        let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if session.microphone.is_none()
+            || session.cancel.is_cancelled()
+            || state.phase.is_terminal()
+            || state.phase == LivePhase::Stopping
+        {
+            return Err("Voice input session unavailable".into());
+        }
+        Ok(state.sample_rate)
+    }
+
     /// A typed correction or Stop revokes the current syllable, queued PCM,
     /// in-flight ASR and its tail, but does not close the microphone.
     pub fn interrupt_voice_input(&self, owner: &str, id: &str) -> Result<u64, String> {
@@ -829,6 +844,11 @@ mod tests {
                 )
                 .unwrap();
             let id = &sess.id;
+            assert_eq!(
+                manager.voice_input_sample_rate("mic", id).unwrap(),
+                protocol.sample_rate()
+            );
+            assert!(manager.voice_input_sample_rate("other", id).is_err());
             let (mut tx, rx) = server.unwrap().split();
             let mut rx =
                 rx.map(|m| serde_json::from_str::<Value>(m.unwrap().to_text().unwrap()).unwrap());
@@ -886,6 +906,7 @@ mod tests {
                 assert!(manager.snapshot("mic",id).unwrap().entries.is_empty());
             }).await.unwrap();
             manager.stop("mic", id).await.unwrap();
+            assert!(manager.voice_input_sample_rate("mic", id).is_err());
         }
     }
 
