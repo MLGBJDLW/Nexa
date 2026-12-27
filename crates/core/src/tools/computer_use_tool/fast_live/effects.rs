@@ -61,6 +61,9 @@ pub(super) struct Facts {
     pub target_region_changed: Option<bool>,
     pub click_transition: Option<&'static str>,
     pub click_foreground_observed: bool,
+    pub shell_click_source: Option<&'static str>,
+    pub shell_transition: Option<&'static str>,
+    pub background_route: Option<&'static str>,
 }
 
 pub(super) fn menu_visible(state: Option<State>) -> Option<bool> {
@@ -80,6 +83,9 @@ pub(super) fn selection_active(state: Option<State>) -> Option<bool> {
 pub(super) struct Action {
     region: Option<Region>,
     owner: Option<Receiver>,
+    pub shell: Option<&'static str>,
+    pub background_route: Option<&'static str>,
+    from_shell: bool,
     pub click: bool,
     pub delivered_click: bool,
 }
@@ -101,8 +107,17 @@ impl Action {
             && frame
                 .input_state
                 .is_some_and(|s| s.still_current(&frame.windows, false));
+        let shell = click.then(|| platform::taskbar::surface(window)).flatten();
+        let from_shell = click
+            && !window.focused
+            && frame.visible_foreground().is_some_and(|front| {
+                platform::taskbar::surface(front).is_some() || platform::start::system_host(front)
+            });
         Self {
             region: at.and_then(|p| Region::sample(frame, window, p)),
+            shell,
+            background_route: None,
+            from_shell,
             owner: if click {
                 readback::popup_owner(window, &frame.windows)
             } else {
@@ -111,6 +126,41 @@ impl Action {
             click,
             delivered_click: false,
         }
+    }
+}
+
+// A taskbar click can open a flyout away from the pointer. The post-click
+// hit then still belongs to Explorer. Verify the new OS foreground itself
+// rather than treating a changed desktop or a matching title as proof.
+fn shell_transition(
+    before: &Baseline,
+    frame: &Evidence,
+    source: Option<&str>,
+) -> Option<&'static str> {
+    if source.is_none() && !matches!(before.shell_key, Some("win+n" | "win+t")) {
+        return None;
+    }
+    let front = frame.visible_foreground()?;
+    let state = frame.input_state?;
+    if state.foreground != identity(front)
+        || state.menu != Menu::Closed
+        || !state.still_current(&frame.windows, false)
+        || platform::foreground_receiver() != Some(identity(front))
+        || !visible(&frame.windows, frame.view, &frame.pixels, front)
+    {
+        return None;
+    }
+    let destination = platform::taskbar::surface(front).or_else(|| {
+        (source == Some("taskbar"))
+            .then(|| platform::start::inspect(front, state.focus?, false))
+            .flatten()
+    })?;
+    match (before.shell_key, source, destination) {
+        (Some("win+t"), None, "taskbar")
+        | (Some("win+n"), None, "shell_panel")
+        | (None, Some("taskbar"), "start" | "search" | "taskbar" | "tray" | "shell_panel")
+        | (None, Some("tray" | "shell_panel"), "taskbar") => Some(destination),
+        _ => None,
     }
 }
 
@@ -289,10 +339,18 @@ pub(super) fn compare(
     let foreground = frame.visible_foreground().map(identity);
     let mut facts = Facts {
         foreground_changed: before.foreground.zip(foreground).map(|(a, b)| a != b),
+        background_route: before.action.and_then(|a| a.background_route),
         ..Default::default()
     };
     if same_view {
         facts.target_region_changed = before.action.and_then(|a| a.region?.changed(frame));
+    }
+    if same_view && before.dispatch_epoch.is_some_and(InputEpoch::is_monitored) {
+        facts.shell_click_source = before
+            .action
+            .filter(|action| action.delivered_click)
+            .and_then(|action| action.shell);
+        facts.shell_transition = shell_transition(before, frame, facts.shell_click_source);
     }
     let Some((a, b)) = before.input_state.zip(frame.input_state) else {
         return facts;
@@ -322,11 +380,18 @@ pub(super) fn compare(
     let Some(hit) = frame.at(point) else {
         return facts;
     };
-    if !readback::click_hit(point, hit, b.foreground) || !b.still_current(&frame.windows, false) {
+    if !readback::click_hit(point, hit, b.foreground, action.background_route.is_none())
+        || !b.still_current(&frame.windows, false)
+    {
         return facts;
     }
     facts.click_foreground_observed = facts.foreground_changed == Some(true);
-    if facts.target_region_changed == Some(true) {
+    // Clicking an exposed pane after Win+T can change the foreground
+    // without repainting the content directly under the cursor. Keep
+    // requiring the original HWND, process instance and native hit.
+    if facts.target_region_changed == Some(true)
+        || (action.from_shell && target == identity(hit) && target == b.foreground)
+    {
         facts.click_transition = Click {
             target,
             hit: identity(hit),

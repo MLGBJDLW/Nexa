@@ -23,7 +23,7 @@ const TEXT_MAX_AGE: Duration = Duration::from_secs(24);
 const MENU_VISIBILITY: Duration = Duration::from_millis(900);
 type DisplayRects = Arc<Vec<[i32; 4]>>;
 type ResolvedTarget<'a> = (&'a WindowSnapshot, Vec<(i32, i32)>);
-const STALE: &str = "The desktop changed. Wait for a fresh frame before acting.";
+use crate::live_analysis::control_session::STALE_VIEW as STALE;
 
 /// Host facts only. A declined capture, a moving foreground, and a failure
 /// after delivery have different recovery rules. Do not pass native errors
@@ -111,6 +111,7 @@ struct Baseline {
     foreground: Option<(u64, u32, u64)>,
     input_state: Option<readback::State>,
     action: Option<effects::Action>,
+    shell_key: Option<&'static str>,
     target: Option<(u64, u32, u64)>,
     point: Option<(i32, i32)>,
     dispatch_epoch: Option<InputEpoch>,
@@ -139,6 +140,7 @@ impl Baseline {
             foreground: f.visible_foreground().map(identity),
             input_state: f.input_state,
             action: None,
+            shell_key: None,
             target: f
                 .windows
                 .iter()
@@ -174,7 +176,7 @@ impl Baseline {
         let same_view = self.view == frame.view && self.topology == frame.topology;
         let changed = same_view && frame.fingerprint != self.fingerprint;
         let effects = effects::compare(&self, frame, same_view, changed);
-        if self.action.is_some_and(|a| a.delivered_click)
+        if (self.action.is_some_and(|a| a.delivered_click) || effects.shell_transition.is_some())
             && self.dispatch_epoch != Some(physical_epoch())
         {
             return Err("Input changed during click verification. Do not replay.");
@@ -433,7 +435,7 @@ impl Evidence {
         let band = super::fast_frame::BAND as i32;
         let comparison = self.comparison;
         let facts = comparison.map(|c| c.effects).unwrap_or_default();
-        json!({
+        let mut meta = json!({
             "backend":"desktop_gdi", "frame":self.number, "captureMs":self.capture_ms,
             "inventoryRetried":self.inventory_retried,
             "privacyRetried":self.privacy_retried,
@@ -459,10 +461,17 @@ impl Evidence {
             "clickTransitionVerified":facts.click_transition.is_some(),
             "clickTransition":facts.click_transition,
             "clickForegroundObserved":facts.click_foreground_observed,
+            "shellClickSource":facts.shell_click_source,
+            "shellTransition":facts.shell_transition,
             // A verified switch already compared the exact receiver and
             // physical input epoch even if the old view was never captured.
             "inputEpochMatched":if self.foreground_verified {Some(true)} else {comparison.and_then(|c|c.input_epoch_matched)}
-        })
+        });
+        if let Some(route) = facts.background_route {
+            meta["delivery"] = json!("background");
+            meta["route"] = json!(route);
+        }
+        meta
     }
     fn browser_receiver(&self, class: &str, path_hash: &str) -> Option<&WindowSnapshot> {
         self.visible_foreground().filter(|w| {
@@ -917,10 +926,27 @@ impl Desktop {
                 && frame > self.invalid_through.load(AtomicOrdering::Acquire)
                 && f.visible_foreground().is_some_and(|w| {
                     !platform::start::host_name(&w.app_name)
+                        && platform::taskbar::surface(w).is_none()
                         && platform::foreground_receiver() == Some(identity(w))
                         && effects::visible(&f.windows, f.view, &f.pixels, w)
                 })
         })
+    }
+
+    /// Only a captured foreground can be compared to an inventory. A panel
+    /// hint describes a previous recipient for keyboard restoration.
+    pub(in crate::tools) fn inventory_foreground(&self, frame: u64) -> Option<(u64, u32, u64)> {
+        let frames = self.frames.lock().ok()?;
+        let f = frames.iter().rev().find(|f| f.published)?;
+        if f.number != frame
+            || f.reviewing
+            || f.epoch != physical_epoch()
+            || frame <= self.invalid_through.load(AtomicOrdering::Acquire)
+            || f.effective_start().elapsed() >= self.max_age
+        {
+            return None;
+        }
+        f.visible_foreground().map(identity)
     }
 
     pub fn taskbar_focused(&self, frame: u64) -> bool {
@@ -1633,8 +1659,13 @@ impl Desktop {
         }
     }
 
-    pub fn delivered(&self, gesture: &str, layered: bool) {
-        let point = if matches!(gesture, "click" | "drag" | "move") {
+    pub(in crate::tools) fn delivered(
+        &self,
+        gesture: &str,
+        layered: bool,
+        background: Option<&'static str>,
+    ) -> bool {
+        let point = if background.is_none() && matches!(gesture, "click" | "drag" | "move") {
             platform::PhysicalPixels::enter()
                 .ok()
                 .and_then(|_dpi| platform::cursor_position().ok())
@@ -1643,13 +1674,18 @@ impl Desktop {
         };
         let _frames = self.frames.lock().unwrap();
         let mut cam = self.camera.lock().unwrap();
+        let mut shell_click = false;
         if let Some(before) = self.before_input.lock().unwrap().as_mut() {
             if let Some(action) = before.action.as_mut() {
+                // UI Automation never sent a pointer. Keep the original
+                // receiver and approved point and omit the cursor marker.
+                action.background_route = background;
                 action.delivered_click = gesture == "click"
                     && action.click
-                    && point.is_some()
-                    && point == before.point
+                    && before.point.is_some()
+                    && (background.is_some() || point == before.point)
                     && before.dispatch_epoch == Some(physical_epoch());
+                shell_click = action.delivered_click && action.shell.is_some();
             }
         }
         // Do not let a sample begun during the gesture become its result.
@@ -1659,6 +1695,7 @@ impl Desktop {
         if layered {
             cam.layered_until = Some(Instant::now() + MENU_VISIBILITY);
         }
+        shell_click
     }
 
     /// Subscribe to the continuous sampler. Never stop it, re-enter capture
@@ -1924,6 +1961,7 @@ impl Desktop {
         let expires = frame.effective_start() + self.max_age;
         *self.before_input.lock().unwrap() = Some(Baseline {
             dispatch_epoch: Some(physical),
+            shell_key: platform::start::chord(&sequence),
             ..Baseline::from_frame(frame)
         });
         self.discard_previous();
@@ -2028,7 +2066,16 @@ impl Desktop {
         })
     }
 
-    pub fn action(&self, scope: &str, mut args: Value) -> Result<Value, String> {
+    pub fn action(&self, scope: &str, args: Value) -> Result<Value, String> {
+        self.prepare_action(scope, args, false)
+    }
+
+    pub(in crate::tools) fn prepare_action(
+        &self,
+        scope: &str,
+        mut args: Value,
+        prefer_semantic: bool,
+    ) -> Result<Value, String> {
         // Only one gesture owns this camera's gate. An abandoned dispatch
         // must not supply the baseline for a later guide or rejected action.
         self.before_input.lock().unwrap().take();
@@ -2050,7 +2097,7 @@ impl Desktop {
                         && f.number == number
                         && f.effective_start().elapsed() < self.max_age
                 })
-                .ok_or("Expired or unknown visual frame")?;
+                .ok_or(STALE)?;
             let frame = frames[index].clone();
             if args["action"] != "highlight" {
                 self.discard_previous();
@@ -2143,7 +2190,10 @@ impl Desktop {
         {
             return Err(STALE.into());
         }
-        platform::check_fast_surface(window, &points, navigation).map_err(|e| e.to_string())?;
+        platform::check_fast_surface(window, &points, navigation).map_err(|e| match e {
+            CoreError::InvalidInput(reason) => reason,
+            other => other.to_string(),
+        })?;
         let mut search_box = None;
         if action["action"] == "type" && platform::start::host_name(&window.app_name) {
             let focus = verified_search_focus(&frame, window, physical).ok_or(STALE)?;
@@ -2171,6 +2221,7 @@ impl Desktop {
         }
         let mut observed = frame.observation(window)?;
         if let Some(guard) = observed.screenshot_guard.as_mut() {
+            guard.prefer_semantic = prefer_semantic;
             guard.search_box = search_box;
             guard.guide_points = guide_points;
             guard.guide_ink = frame.guide_ink;
@@ -2187,6 +2238,9 @@ impl Desktop {
                 target: Some(identity(window)),
                 point: points.last().copied(),
                 dispatch_epoch: Some(physical),
+                shell_key: action["key_sequence"]
+                    .as_str()
+                    .and_then(platform::start::chord),
                 action: Some(effects::Action::prepare(
                     &frame,
                     window,
@@ -2255,12 +2309,19 @@ fn verified_search_focus(
     }
 }
 
+pub(in crate::tools) fn windows_chord(args: &Value) -> Option<&'static str> {
+    if args["action"] != "press" {
+        return None;
+    }
+    platform::start::chord(args["key_sequence"].as_str()?)
+}
+
 fn shell_chord(args: &Value) -> Option<String> {
     if args["action"] != "press" {
         return None;
     }
     let key = args["key_sequence"].as_str()?.to_ascii_lowercase();
-    if let Some(sequence) = platform::start::chord(&key) {
+    if let Some(sequence) = windows_chord(args) {
         return Some(sequence.to_owned());
     }
     let key = key.split('+').map(str::trim).collect::<Vec<_>>().join("+");
@@ -2876,7 +2937,7 @@ mod tests {
     #[test]
     fn layered_capture_survives_early_menu_samples_and_expires() {
         let desktop = Desktop::default();
-        desktop.delivered("press", true);
+        desktop.delivered("press", true, None);
         let mut camera = desktop.camera.lock().unwrap();
         assert!(camera.layered());
         assert!(camera.layered());
@@ -3205,7 +3266,7 @@ mod tests {
             .look(&json!({"action":"look","view":"active"}))
             .unwrap();
         assert!(full());
-        desktop.delivered("press", true);
+        desktop.delivered("press", true, None);
         assert!(full());
         desktop
             .look(&json!({"action":"look","view":"active"}))

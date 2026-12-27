@@ -4,7 +4,7 @@
 use super::{
     computer_use_tool::{
         self,
-        fast_live::{tab_chord, Desktop, TextViewError},
+        fast_live::{tab_chord, windows_chord, Desktop, TextViewError},
     },
     desktop_app_catalog::{shortcuts, AppIndex, InstalledApplication, LookupError},
     Tool, ToolCategory, ToolExecutionContext, ToolOutput, ToolOutputAttachment, ToolRegistry,
@@ -46,6 +46,43 @@ fn stale_before_input(artifacts: &Value) -> bool {
         && artifacts["data"]["evidence"]["uncertain"] != true
 }
 
+fn standalone_click(args: &Value) -> bool {
+    args["action"] == "click"
+        && args["button"].as_str().unwrap_or("left") == "left"
+        && args["click_count"].as_u64().unwrap_or(1) == 1
+        && args["hover_ms"].is_null()
+        && args["modifiers"].is_null()
+        && args["intent"].is_null()
+        && args["text"].is_null()
+        && args["submit"] != true
+}
+
+// Only a successful native action can replace the cursor-position proof.
+// Never accept a model hint, an unrelated window or a partial dispatch.
+fn background_click(data: &Value, window: u64) -> Result<&'static str, CoreError> {
+    const ROUTES: &[&str] = &[
+        "invoke_pattern",
+        "toggle_pattern",
+        "native_checkbox_notification",
+        "selection_item_pattern",
+        "expand_pattern",
+        "collapse_pattern",
+    ];
+    if data["delivery"] == "background"
+        && data["inputDelivered"] == true
+        && data["targetVerified"] == true
+        && data["windowId"] == window
+        && data["pointerDispatch"].is_null()
+    {
+        if let Some(route) = ROUTES.iter().find(|&&route| data["route"] == route) {
+            return Ok(*route);
+        }
+    }
+    Err(invalid(
+        "Background input could not be verified. Do not replay.",
+    ))
+}
+
 async fn observation(
     camera: &Desktop,
     number: u64,
@@ -77,30 +114,11 @@ async fn observation(
 // Only handles from the current numbered desktop can identify Windows
 // Start/Search. Never use a caption, result label or registered program.
 fn start_key(args: &Value) -> Option<&'static str> {
-    if args["action"] != "press" {
-        return None;
-    }
-    match args["key_sequence"]
-        .as_str()?
-        .trim()
-        .to_ascii_lowercase()
-        .replace(' ', "")
-        .as_str()
-    {
-        "win" | "windows" => Some("win"),
-        "win+s" | "windows+s" => Some("win+s"),
-        _ => None,
-    }
+    windows_chord(args).filter(|key| matches!(*key, "win" | "win+s"))
 }
 
 fn shell_panel_key(args: &Value) -> bool {
-    args["action"] == "press"
-        && args["key_sequence"].as_str().is_some_and(|key| {
-            matches!(
-                key.to_ascii_lowercase().replace(' ', "").as_str(),
-                "win+t" | "windows+t" | "win+n" | "windows+n"
-            )
-        })
+    matches!(windows_chord(args), Some("win+t" | "win+n"))
 }
 
 fn validate_start_input(
@@ -228,6 +246,10 @@ fn attach_observation(output: &mut ToolOutput, meta: &Value, jpeg: String) {
             "clickTransitionVerified",
             "clickTransition",
             "clickForegroundObserved",
+            "shellClickSource",
+            "shellTransition",
+            "delivery",
+            "route",
             "baselineFrame",
             "semanticStatus",
             "controlCount",
@@ -276,6 +298,38 @@ pub(crate) fn prepare_review(
         submission_review,
     );
     Ok(review)
+}
+
+// The live socket has a published frame but no typed observe call. Bind
+// the same existing-window candidate locally before approval. No model
+// argument can select a process, window, label, command or package.
+pub(crate) async fn bind_voice_switch(
+    tools: &ToolRegistry,
+    scope: Option<&str>,
+    args: &Value,
+) -> Result<(), CoreError> {
+    let stale = || invalid(control_session::STALE_VIEW);
+    let label = EXPECTED_APP
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+        .ok_or_else(|| invalid("A switch requires an app explicitly named by the caller."))?;
+    let camera = tools
+        .get(BACKEND)
+        .and_then(|t| t.desktop_camera(scope?))
+        .ok_or_else(stale)?;
+    let frame = args["frame"].as_u64().ok_or_else(stale)?;
+    if camera.published_deadline(frame).is_none() || camera.start_surface(frame).is_some() {
+        return Err(stale());
+    }
+    let front = camera.inventory_foreground(frame);
+    let inventory = computer_use_tool::running::inventory(&camera, frame, Some(label), front)
+        .await
+        .ok_or_else(stale)?;
+    if inventory["canSwitchExisting"] != true {
+        return Err(invalid(control_session::NOT_FOUND));
+    }
+    Ok(())
 }
 
 fn invalid(s: impl Into<String>) -> CoreError {
@@ -943,8 +997,7 @@ impl SessionTool {
                         && meta["desktop"] == meta["view"]
                     {
                         let requested = EXPECTED_APP.try_with(Clone::clone).ok().flatten();
-                        let front = camera
-                            .receiver(&json!({"action":"press","frame":n,"key_sequence":"escape"}));
+                        let front = camera.inventory_foreground(n);
                         if let Some(apps) = computer_use_tool::running::inventory(
                             camera,
                             n,
@@ -989,19 +1042,25 @@ impl SessionTool {
                         meta["activationPath"] = json!("existing_window");
                         meta["appForegroundVerified"] = json!(true);
                     }
-                    if shell_panel_key(args) {
+                    if windows_chord(args) == Some("win+t") {
                         meta["taskbarFocused"] = json!(camera.taskbar_focused(n));
                     }
-                    if args["action"] == "click"
+                    if standalone_click(args)
+                        && kind == "input_delivered"
                         && surface.is_none()
                         && meta["foregroundChanged"] == true
                         && meta["inputEpochMatched"] == true
                         && meta["sameView"] == true
                         && meta["baselineFrame"] == args["frame"]
-                        && START_SOURCE.try_with(|s| s.is_some()).unwrap_or(false)
+                        && (START_SOURCE.try_with(|s| s.is_some()).unwrap_or(false)
+                            || matches!(
+                                meta["shellClickSource"].as_str(),
+                                Some("taskbar" | "tray" | "shell_panel")
+                            ))
+                        && camera.non_shell_foreground(n)
                     {
                         if let Some(app) = EXPECTED_APP.try_with(Clone::clone).ok().flatten() {
-                            let displayed=camera.receiver(&json!({"action":"press","frame":frame.number,"key_sequence":"escape"}));
+                            let displayed = camera.inventory_foreground(n);
                             let verified = tokio::task::spawn_blocking(move || {
                                 displayed.is_some()
                                     && destination(&app).ok().and_then(|a| a.visible_receiver())
@@ -1400,7 +1459,7 @@ impl SessionTool {
                 .try_with(Clone::clone)
                 .ok()
                 .flatten()
-                .filter(|_| !self.streaming && start_source.is_none())
+                .filter(|_| start_source.is_none())
                 .ok_or_else(|| {
                     invalid("Switch requires a user-named open app and an unobstructed desktop.")
                 })?;
@@ -1416,6 +1475,7 @@ impl SessionTool {
                 .await;
         }
         let chain = inputs(&args)?;
+        let prefer_semantic = chain.len() == 1 && standalone_click(&args);
         // One optional, non-editing point sequence. Capture the original
         // mapping before move consumes the source. Never re-aim the click.
         let hover = if let Some(ms) = args["hover_ms"].as_u64() {
@@ -1453,6 +1513,7 @@ impl SessionTool {
         };
         let submit = args["submit"] == true;
         let mut browser_submitted = false;
+        let mut background = None;
         let physical = super::computer_input::physical_epoch();
         let mut original = None;
         let mut switch = None;
@@ -1628,9 +1689,11 @@ impl SessionTool {
             let screen = camera.clone();
             let owner = scope.clone();
             let first_click = i == 0 && part["action"] == "click";
-            let prepared = tokio::task::spawn_blocking(move || screen.action(&owner, part))
-                .await
-                .map_err(|_| invalid("Desktop preparation interrupted."))?;
+            let prepared = tokio::task::spawn_blocking(move || {
+                screen.prepare_action(&owner, part, prefer_semantic)
+            })
+            .await
+            .map_err(|_| invalid("Desktop preparation interrupted."))?;
             let action = match prepared {
                 Ok(action) => action,
                 Err(error) => {
@@ -1731,6 +1794,20 @@ impl SessionTool {
                 }
                 return Err(invalid("An earlier step occurred. Remaining input stopped. Observe before continuing; do not replay."));
             }
+            if gesture == "click" && args["text"].is_null() {
+                if let Some(data) = result
+                    .artifacts
+                    .as_ref()
+                    .and_then(|a| a.get("data"))
+                    .filter(|d| d["delivery"] == "background")
+                {
+                    if pointer.is_some() {
+                        return Err(invalid("Conflicting input routes. Do not replay."));
+                    }
+                    let receiver = expected.ok_or_else(|| invalid("Missing click receiver."))?;
+                    background = Some(background_click(data, receiver.0)?);
+                }
+            }
         }
         if let Some((source, guard)) = switch {
             // Windows acknowledges SendInput before the browser has handled
@@ -1773,7 +1850,7 @@ impl SessionTool {
                     "alt" | "shift+f10" | "menu"
                 )
             });
-        camera.delivered(gesture, menu);
+        let shell_click = camera.delivered(gesture, menu, background);
         let floor = if shell_panel_key(&args) {
             200
         } else if start_key(&args).is_some() {
@@ -1788,12 +1865,15 @@ impl SessionTool {
         {
             // Wait for the closing animation before sampling the new foreground.
             260
-        } else if start_source.is_some() && gesture == "click" {
+        } else if shell_click || start_source.is_some() && gesture == "click" {
             400
         } else if browser_submitted {
             240
         } else if menu && !self.streaming {
             250
+        } else if background.is_some() {
+            // Invoke can return before the target's UI thread repaints.
+            150
         } else {
             0
         };

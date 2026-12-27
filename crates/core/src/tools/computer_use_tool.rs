@@ -201,6 +201,9 @@ struct ScreenshotGuard {
     // Set only by the local Fast desktop sampler. Retires with its pixels.
     #[cfg(all(windows, feature = "desktop-control"))]
     desktop: Option<monitors::DesktopMapping>,
+    // Private host decision made before a compound gesture is split.
+    #[cfg(all(windows, feature = "desktop-control"))]
+    prefer_semantic: bool,
     #[cfg(all(windows, feature = "desktop-control"))]
     search_box: Option<platform::start::SearchBox>,
     #[cfg(all(windows, feature = "desktop-control"))]
@@ -592,6 +595,8 @@ fn frame_guard<P: image::Pixel<Subpixel = u8> + 'static>(
         frame_hashes: None,
         #[cfg(all(windows, feature = "desktop-control"))]
         desktop: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        prefer_semantic: false,
         #[cfg(all(windows, feature = "desktop-control"))]
         search_box: None,
         #[cfg(all(windows, feature = "desktop-control"))]

@@ -6,6 +6,9 @@ use serde_json::json;
 const OCCLUDED: &str =
     "Another window or overlay owns the approved input point; no pointer input was sent.";
 const MISSING: &str = "No live window owns the approved input point; refusing pointer input.";
+const ELEVATED: &str = "An elevated window blocks input. Select a normal window.";
+const UNVERIFIED: &str = "Cannot verify Windows input integrity. No input was sent.";
+const INACCESSIBLE: &str = "Cannot verify the target process for input.";
 
 #[derive(Clone, Copy)]
 pub(super) enum PointFailure {
@@ -51,21 +54,47 @@ pub(super) fn failed(
     }
     // Fast Desktop currently exposes CoreError as a display string. Match
     // whole host diagnostics, never a fragment of a permission or OS error.
+    let reason = error.trim_start_matches("Invalid input: ");
+    let refusal = match reason {
+        ELEVATED => Some(("desktop_target_elevated", "Windows protects this higher-privilege window. No input was sent. Take over or reopen the target with ordinary permissions.")),
+        UNVERIFIED | INACCESSIBLE => Some(("desktop_integrity_unavailable", "Windows could not verify the target's permissions. No input was sent. Take over and check the target.")),
+        "The target is protected. No input was sent." => Some(("desktop_target_protected", "The target is protected. No input was sent. Take over to continue.")),
+        "User input took over after the frame was sampled." | "User input changed during preparation." => Some(("computer_user_takeover", "Physical input changed. No input was sent. Control returned to the user.")),
+        _ => None,
+    };
+    if let Some((code, message)) = refusal {
+        let mut result = crate::tools::structured_tool_error_result_with_side_effect(
+            call,
+            code,
+            message,
+            json!({"tool":"computer_use","recovery":"Stop. Wait for a new user request."}),
+            false,
+            ToolSideEffect::NotStarted,
+            None,
+        );
+        if let Some(meta) = &mut result.artifacts {
+            meta["data"] = json!({"status":"input_withheld","inputFailure":code,
+                "evidence":control_session::evidence("stale_no_input",false,false)});
+        }
+        return Ok(result);
+    }
     if first_click {
-        match error.strip_prefix("Invalid input: ").unwrap_or(&error) {
+        match reason {
             OCCLUDED => return Ok(no_click(call, PointFailure::Occluded)),
             MISSING => return Ok(no_click(call, PointFailure::Missing)),
             _ => {}
         }
     }
     if matches!(
-        error.as_str(),
-        "The desktop changed. Wait for a fresh frame before acting."
-            | "Expired or unknown visual frame"
+        reason,
+        control_session::STALE_VIEW
+            | "Keyboard focus left the observed desktop window."
+            | "Another window owns the active menu. Observe again."
+            | "Mouse capture is active. Wait for release and observe again."
     ) {
         return Err(invalid(control_session::STALE_VIEW));
     }
-    Err(invalid(error))
+    Err(invalid(reason))
 }
 
 #[cfg(test)]
@@ -112,12 +141,47 @@ mod tests {
             format!("prefix {OCCLUDED}"),
             format!("{MISSING} Additional context."),
             "Invalid input: A protected control is visible.".into(),
-            "User input changed during preparation.".into(),
             "Invalid desktop point".into(),
             "Desktop preparation interrupted.".into(),
         ] {
             let error = failed("step", true, false, cause);
             assert!(finish_attempt("step", false, error).is_err());
+        }
+    }
+
+    #[test]
+    fn fast_desktop_preflight_separates_stale_evidence_from_integrity_and_takeover() {
+        for (cause, code) in [
+            (control_session::STALE_VIEW, "computer_observation_stale"),
+            (ELEVATED, "desktop_target_elevated"),
+            (UNVERIFIED, "desktop_integrity_unavailable"),
+            (INACCESSIBLE, "desktop_integrity_unavailable"),
+            (
+                "The target is protected. No input was sent.",
+                "desktop_target_protected",
+            ),
+            (
+                "User input changed during preparation.",
+                "computer_user_takeover",
+            ),
+        ] {
+            let error = format!("Invalid input: Invalid input: {cause}");
+            for attempted in [false, true] {
+                let outcome = failed("step", true, attempted, error.clone());
+                let meta = finish_attempt("step", attempted, outcome)
+                    .unwrap()
+                    .artifacts
+                    .unwrap();
+                if attempted {
+                    assert_eq!(meta["code"], "computer_action_uncertain");
+                    assert_eq!(meta["sideEffect"], "may_have_occurred");
+                } else {
+                    assert_eq!(meta["code"], code);
+                    assert_eq!(meta["sideEffect"], "not_started");
+                    assert_eq!(meta["retryable"], cause == control_session::STALE_VIEW);
+                    assert!(!meta["message"].as_str().unwrap().contains("Invalid input:"));
+                }
+            }
         }
     }
 }
