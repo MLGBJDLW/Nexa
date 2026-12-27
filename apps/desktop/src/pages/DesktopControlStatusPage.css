@@ -3,6 +3,13 @@ html.nexa-control-surface, .nexa-control-surface body, .nexa-control-surface #ro
   overflow: hidden;
 }
 
+/* The native window is clipped to a narrow rectangle above the pill.
+ * Keep that rectangle clear even when a theme paints focused controls.
+ * The sprite, hover buttons and editor each paint their own surface. */
+.nexa-control-surface :is(.cu-panel, .cu-perch, .cu-perch .cu-avatar) {
+  background: transparent !important;
+}
+
 .nexa-control-status {
   position: relative;
   border-radius: 18px;

@@ -137,13 +137,26 @@ to avoid feeding playback into the next command.
 
 The [Nexa Mode bar](COMPUTER_USE.md#realtime-control) has its
 own microphone setting. Automatic mode inherits the saved compatible
-duplex selection. On Windows, OpenAI Realtime and Qwen Realtime connections
-with correlated transcripts carry microphone input only. The configured
-control agent owns observation and input. Speech onset revokes the previous
-handoff locally. Only one final transcript or typed correction can start
-the next turn. The audio-only, translation and delegation-only
+duplex selection. On Windows, ordinary microphone sessions with correlated
+OpenAI or Qwen transcripts pass instructions to the configured visual agent.
+For Live screen + voice (Ctrl+Shift+D), confirm the receiving model and
+desktop scope first. A supported realtime connection then handles both
+voice and frames, without duplicating the feed to the text model. Gemini
+Live uses video frames, OpenAI Realtime receives image messages and Qwen
+Omni pairs the latest picture with an audio buffer. New speech interrupts pending
+input. During a model wait, a short correction such as “the left one”
+can reuse the current turn after the host verifies the same window, input
+state and model. A different task starts a new turn. The audio-only,
+translation and delegation-only
 models are excluded. Nexa Mode has its own session owner. Chat text, external image
 uploads, other tools and a general conversation archive cannot enter it.
+
+Nexa Mode checks microphone audio for sustained speech before interrupting a
+task. The local detector filters brief knocks, chimes and steady noise. Up to
+320 ms of recent audio preserves the start of a word. When a correlated
+transcript identifies only a background sound, a paused desktop request can
+continue after the host checks the target again. Clear stop commands still
+cancel. The detector cannot identify speakers or tell which way they face.
 
 OpenAI Realtime and Qwen Omni use explicit audio commits after detected
 phrases. Standard Gemini Live receives activity boundaries. Gemini Live Duplex

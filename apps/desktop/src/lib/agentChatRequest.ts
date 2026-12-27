@@ -45,6 +45,42 @@ export interface CustomOrchestrationOptions {
   minEvidenceSources?: number | null;
 }
 
+/** Restore the submitted architecture on Retry, even if the user has
+ * selected a different configuration for the next task in the meantime. */
+export function readTurnArchitecture(artifacts: ArtifactPayload | null | undefined) {
+  if (!artifacts || Array.isArray(artifacts)) return {};
+  const marker = (key: string, kind: string) => {
+    const value = artifacts[key] as Record<string,unknown> | undefined;
+    return value?.kind === kind && value.version === 1 ? value : undefined;
+  };
+  const saved = marker('collaborationMode','agentCollaborationMode');
+  const roles = readMoaRoles(artifacts.moaRoles);
+  const preset = saved?.preset as MoaPresetId;
+  const quality = marker('orchestrationProfile','orchestrationProfile')?.profile as OrchestrationProfile;
+  const policy: Partial<Pick<AgentChatRequest,'powerMode'|'collaborationMode'|'moaPreset'|'moaRoles'|'orchestrationProfile'|'customOrchestration'>> = {};
+  if (marker('powerMode','agentPowerMode')?.mode === 'nexus') policy.powerMode = 'nexus';
+  if (saved?.mode === 'mixtureOfAgents' || roles) {
+    policy.collaborationMode = 'mixtureOfAgents';
+    policy.moaPreset = ['fastReview','milestone','deepResearch','crossModelCodeReview','custom'].includes(preset)
+      ? preset : 'custom';
+    policy.moaRoles = roles;
+  }
+  if (['deep','codeUltra','researchUltra','custom'].includes(quality)) {
+    policy.orchestrationProfile = quality;
+    if (quality === 'custom') {
+      const fields = artifacts.customOrchestration as Record<string,unknown> | undefined;
+      const restored: CustomOrchestrationOptions = {};
+      for (const key of ['maxIterations','maxParallel','maxCallsPerTurn','delegatedTokenBudget',
+        'verificationReservePercent','retryLimit','minEvidenceSources'] as const) {
+        const value = fields?.[key];
+        if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) restored[key] = value;
+      }
+      policy.customOrchestration = restored;
+    }
+  }
+  return policy;
+}
+
 export interface AgentChatRequestInput {
   conversationId: string;
   message: string;
@@ -132,7 +168,7 @@ export function buildAgentChatRequest(
     powerMode: input.powerMode ?? 'standard',
     collaborationMode: input.collaborationMode ?? 'direct',
     moaPreset: input.moaPreset ?? 'fastReview',
-    ...(input.collaborationMode === 'mixtureOfAgents' && input.moaPreset === 'custom' && input.moaRoles
+    ...(input.collaborationMode === 'mixtureOfAgents' && input.moaRoles
       ? {moaRoles: readMoaRoles(input.moaRoles)} : {}),
     orchestrationProfile: input.orchestrationProfile ?? 'balanced',
     customOrchestration: input.customOrchestration ?? null,

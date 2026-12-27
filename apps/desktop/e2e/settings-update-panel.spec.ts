@@ -393,6 +393,8 @@ test('Computer Use is opt-in, preserves approvals and links to the real tools on
   await page.goto('/settings?tab=computer_use&surface=computer-use');
   const modes = page.getByTestId('computer-use-modes');
   await expect(modes.getByRole('radio', {name:'Standard'})).toBeChecked();
+  await expect(modes.getByRole('radio', {name:'Nexa Mode'}))
+    .toHaveAccessibleDescription(/submit forms without asking at each step.*Stop to interrupt/);
   await expect(modes).toContainText('tokens');
   await expect(page.getByRole('button',{name:'Open Computer Use'})).toHaveCount(0);
   await modes.getByText('Nexa Mode', {exact:true}).click();

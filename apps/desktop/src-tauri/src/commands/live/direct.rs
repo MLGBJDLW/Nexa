@@ -43,6 +43,7 @@ pub(super) enum Route {
 
 pub(super) struct VoiceDirect {
     pub(super) dialogue_after: std::sync::atomic::AtomicI64,
+    route: Route,
     tools: ToolRegistry,
     #[cfg(windows)]
     pub(super) camera: Option<Arc<nexa_core::tools::computer_use_tool::fast_live::Desktop>>,
@@ -58,6 +59,55 @@ struct VoiceTurn {
     approval_mode: nexa_core::approval::ToolApprovalMode,
     workspace: Workspace,
     ledger: TurnLedger,
+}
+
+#[cfg(windows)]
+fn desktop_scope_current(
+    db: &Database,
+    conversation: &str,
+    scope: &[String],
+    workspace: &Workspace,
+    packages: &[nexa_core::package_host::PackageHostStateRecord],
+) -> Result<bool, nexa_core::error::CoreError> {
+    // The session's registry is immutable. Availability is its intersection
+    // with the current built-in package state. Keep the original workspace
+    // resolver, including the managed checkout ownership checks.
+    Ok(db.list_package_host_states()? == packages
+        && db.get_effective_conversation_source_scope(conversation)? == scope
+        && db
+            .conversation_workspace(conversation)?
+            .unwrap_or(Workspace { roots: vec![] })
+            == *workspace)
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn fast_desktop_cached_turn_rejects_scope_or_workspace_changes() {
+    let db = Database::open_memory().unwrap();
+    let conversation = db
+        .create_conversation(&nexa_core::conversation::CreateConversationInput {
+            provider: "live".into(),
+            model: "fixture".into(),
+            system_prompt: None,
+            collection_context: None,
+            project_id: None,
+            persona_id: None,
+        })
+        .unwrap();
+    let packages = db.list_package_host_states().unwrap();
+    let current = |scope: &[String], roots: Vec<String>| {
+        desktop_scope_current(
+            &db,
+            &conversation.id,
+            scope,
+            &Workspace { roots },
+            &packages,
+        )
+        .unwrap()
+    };
+    assert!(current(&[], vec![]));
+    assert!(!current(&["former-source".into()], vec![]));
+    assert!(!current(&[], vec!["former-workspace".into()]));
 }
 
 // The tool dispatcher and Attention Inbox share an auditable turn for one spoken
@@ -175,6 +225,7 @@ impl VoiceDirect {
             .assemble_available_tool_registry(tools.filtered_for_execution(&names))
             .tools;
         Ok(Self {
+            route,
             tools: if mode.is_plan() {
                 tools.plan_mode_filtered()
             } else {
@@ -231,20 +282,29 @@ impl VoiceDirect {
                 if turn.cancellation.is_cancelled() {
                     return Err("The voice turn was cancelled.".into());
                 }
-                // Host.check has already rechecked the microphone, bar and
-                // approval mode. Invalidate a cached turn on revocation
-                // without assembling skills and the full registry again.
-                let states = parent
+                // Host.check covers the microphone, bar and approval mode.
+                // Reuse the same database hop for the remaining mutable
+                // scope, without assembling skills or rebuilding the registry.
+                let conversation = parent.conversation.clone();
+                let cached = turn.clone();
+                let current = parent
                     .app
                     .state::<AppState>()
                     .db_executor
-                    .read(|db| db.list_package_host_states())
+                    .read(move |db| {
+                        desktop_scope_current(
+                            db,
+                            &conversation,
+                            &cached.scope,
+                            &cached.workspace,
+                            &cached.package_state,
+                        )
+                    })
                     .await
-                    .map_err(|e| e.to_string())?
-                    .value;
-                if states != turn.package_state {
+                    .is_ok_and(|result| result.value);
+                if !current || turn.cancellation.is_cancelled() {
                     turn.cancellation.cancel();
-                    return Err("Tool availability changed during desktop control.".into());
+                    return Err("The desktop tool scope changed or could not be verified.".into());
                 }
                 return Self::dispatch(turn, call_id, name, arguments).await;
             }
@@ -313,7 +373,7 @@ impl VoiceDirect {
                 tool_call_id: None,
                 tool_calls: vec![],
                 artifacts: Some(
-                    serde_json::json!({"kind":"liveToolRequest","nexaMode":parent.conversation.starts_with("fast-control-")}),
+                    serde_json::json!({"kind":"liveToolRequest","nexaMode":matches!(self.route, Route::Fast)}),
                 ),
                 token_count: 0,
                 created_at: String::new(),
@@ -386,6 +446,12 @@ impl VoiceDirect {
                 runtime_provider: "live".into(),
                 tools: tools.with_workspace_files_only(workspace.clone()),
                 config: AgentConfig {
+                    request_kind: match self.route {
+                        Route::Fast => nexa_core::agent::AgentRequestKind::FastComputerUse {
+                            minimum_reasoning: false,
+                        },
+                        Route::Conversation { .. } => Default::default(),
+                    },
                     execution_mode: parent.mode.execution_mode,
                     require_tool_confirmation: true,
                     tool_approval_mode: app_cfg.tool_approval_mode,

@@ -878,6 +878,15 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// Only a host-owned text desktop can continue an authorized observation.
+    #[cfg(all(windows, feature = "desktop-control"))]
+    fn text_follow_camera(
+        &self,
+        _scope: &str,
+    ) -> Option<Arc<computer_use_tool::fast_live::Desktop>> {
+        None
+    }
+
     /// Host-owned identity, distinct from the model-facing function alias.
     fn canonical_identity(&self) -> Option<crate::mcp::McpToolIdentity> {
         None

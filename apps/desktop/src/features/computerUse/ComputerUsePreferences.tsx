@@ -1,6 +1,7 @@
 import { FastDiagnostics } from './FastDiagnostics';
 import { automaticVoice, fastVoiceModels } from './voiceRoute';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { AudioLines } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from '../../i18n';
 import { NexaSelect } from '../../components/ui/overlay';
@@ -154,6 +155,12 @@ export function ComputerUsePreferences({connections}: {connections: AgentConfig[
         <span className="mt-1 block">{t('settings.fastLiveHow')}</span>
       </p>}
     </div>}
+    <div className="flex items-start gap-2 text-text-secondary" data-testid="fast-noise-protection">
+      <AudioLines size={16} className="mt-0.5 shrink-0 text-accent" aria-hidden/>
+      <div><p className="text-sm font-medium">{t('settings.noiseProtection')}</p>
+        <p className="mt-1 text-xs leading-5 text-text-tertiary">{t('settings.noiseProtectionHint')}</p>
+      </div>
+    </div>
     <ComputerShortcutSetting/>
     <FastDiagnostics/>
     <div className="flex items-start justify-between gap-4">

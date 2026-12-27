@@ -12,6 +12,7 @@ mod fast_speech;
 mod gemini_duplex;
 mod gpt_live;
 mod history;
+mod speech_gate;
 pub use history::DuplexHistory;
 mod host;
 pub use host::{forward_live_events, summarize_live_record, terminal_live_event};
@@ -492,7 +493,7 @@ impl Session {
             .sequence
             .saturating_sub(*previous_sequence)
             .saturating_sub(1);
-        *previous_sequence = frame.sequence;
+        *previous_sequence = (*previous_sequence).max(frame.sequence);
         self.update(|snapshot| {
             snapshot.metrics.frames_submitted += 1;
             snapshot.metrics.frames_replaced += replaced;
@@ -865,11 +866,24 @@ impl LiveSessionManager {
         if session.audio_only || session.microphone.is_some() {
             return Err("This voice model accepts microphone input only".into());
         }
+        let mode = {
+            let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            let protocol = match state.mode {
+                LiveMode::OpenAiRealtime => Some(NativeLiveProtocol::OpenAiRealtime),
+                LiveMode::QwenRealtime => Some(NativeLiveProtocol::QwenRealtime),
+                LiveMode::GeminiLive => Some(NativeLiveProtocol::GeminiLive),
+                LiveMode::QwenAudioLive => Some(NativeLiveProtocol::QwenAudioLive),
+                LiveMode::Incremental => None,
+            };
+            if protocol.is_some_and(|route| !route.supports_frame_input(&state.model)) {
+                return Err("Frame input is not verified for this Live model".into());
+            }
+            state.mode
+        };
         if session.gemini_duplex && mime_type != "image/jpeg" {
             return Err("Gemini Live Duplex frames must be JPEG".into());
         }
-        if self.input_state(owner, id)?.0 == LiveMode::QwenRealtime
-            && (mime_type != "image/jpeg" || data.len() > 256 * 1024)
+        if mode == LiveMode::QwenRealtime && (mime_type != "image/jpeg" || data.len() > 256 * 1024)
         {
             return Err("Qwen Live frames must be JPEG and at most 256 KB after encoding".into());
         }
@@ -896,6 +910,23 @@ impl LiveSessionManager {
         let mut snapshot = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         if snapshot.phase.is_terminal() || snapshot.phase == LivePhase::Stopping {
             return Err("Live session has ended".into());
+        }
+        if let Some(number) = desktop_number {
+            let latest = session.frames.borrow();
+            if number == 0 {
+                return Err("A desktop frame requires a positive image number".into());
+            }
+            if let Some((previous, image)) = latest
+                .as_ref()
+                .and_then(|f| f.desktop_number.map(|n| (n, &f.data)))
+            {
+                if number < previous || (number == previous && image != data) {
+                    // The completion order of compositor jobs is not the
+                    // desktop order. An older return cannot displace a newer
+                    // numbered frame or replace the pixels behind its ID.
+                    return Ok(());
+                }
+            }
         }
         snapshot.metrics.frames_received += 1;
         let sequence = snapshot.metrics.frames_received;

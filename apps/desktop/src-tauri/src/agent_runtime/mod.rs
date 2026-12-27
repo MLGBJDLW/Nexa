@@ -370,7 +370,7 @@ impl AgentRuntimeTurnRequest {
         // project instructions. Append native/runtime sections without wrapping
         // that entire kernel as a second conversation-level custom prompt.
         let mut system_prompt = privacy_lease.policy.redact_text(&self.config.system_prompt);
-        sections.push(self.config.tool_approval_mode.prompt_guidance().into());
+        sections.push(self.config.tool_approval_guidance().into());
         sections.push(transcript.nexa_tools().routing_prompt().to_string());
         sections.extend(
             self.config

@@ -8,6 +8,7 @@ import { panelErrorKey } from './panel';
 import { useMicrophoneDevices } from '../voice/useMicrophoneDevices';
 import { captureMeter } from './voiceMeter';
 import { previewLabel, type VoicePreview } from './voicePreview';
+import { compactControlReply } from './fastReply';
 
 type InputStatus = 'listening' | 'unconfirmed';
 const recoveryWindow = 800;
@@ -29,7 +30,7 @@ interface Capture {
 }
 export interface VoiceCommand {kind:'command'; ticket:string; text:string; timing?:import('./fastTiming').SpeechTiming}
 type Feedback = VoiceCommand | {kind:'preview';hint:VoicePreview} | {kind:'recognizing';connecting?:boolean} | {kind:'voiceReady'} | {kind:'discarded'} | {kind:'interrupt'} | {kind:'speech';state:SpeechStatus} | {kind:'answer';text:string} | {kind:'action';ok:boolean}
-  | {kind:'frameReady'|'screenDelayed'};
+  | {kind:'frameReady'|'screenDelayed'} | {kind:'refined'};
 interface Ready { id:string; sampleRate:number; appName:string; textInput?:boolean; sharedAgent?:boolean; sharing?:boolean }
 
 function close(sessionId:string) {
@@ -42,6 +43,7 @@ export function useFastVoice(options:{
   ensureConversation:(signal:AbortSignal)=>Promise<string>;
   onError:(error:string)=>void;
   onInput:(command?:VoiceCommand)=>void;
+  onRefined:()=>void;
   reply:(text:string)=>void;
 }) {
   const { t } = useTranslation();
@@ -50,6 +52,8 @@ export function useFastVoice(options:{
   const active = useRef<Capture | null>(null);
   const input=useRef(options.onInput);
   input.current=options.onInput;
+  const refined=useRef(options.onRefined);
+  refined.current=options.onRefined;
   const [view,setView] = useState<{id:string;app?:string;textInput?:boolean;sharing?:boolean}>();
   const [status,setStatus] = useState<InputStatus>('listening');
   const [speech,setSpeech] = useState<SpeechStatus>();
@@ -141,7 +145,7 @@ export function useFastVoice(options:{
         if(capture.sharedAgent)setInputStage(event.kind==='recognizing'&&event.connecting?'connecting':event.kind);
         return;
       }
-      if(event.kind==='interrupt'||event.kind==='command'){
+      if(event.kind==='interrupt'||event.kind==='command'||event.kind==='refined'){
         setHint(undefined);
         setInputStage(undefined);
         if(!capture.sharedAgent)return;
@@ -149,7 +153,8 @@ export function useFastVoice(options:{
         capture.hasAnswer=false;
         capture.warned=false;
         setStatus('listening');
-        input.current(event.kind==='command'?event:undefined);
+        if(event.kind==='refined')refined.current();
+        else input.current(event.kind==='command'?event:undefined);
         return;
       }
       if(event.kind==='frameReady'){
@@ -172,15 +177,17 @@ export function useFastVoice(options:{
         return;
       }
       if(event.kind==='answer') {
+        const answer = compactControlReply(event.text);
+        if (event.text.trim() && !answer) return;
         setHint(undefined);
         clearWarning();
-        capture.hasAnswer=!!event.text.trim();
+        capture.hasAnswer=!!answer;
         if(!capture.hasAnswer) {
           // The native speech edge also marks a new typed correction.
           capture.warned=false;
           setStatus('listening');
         }
-        options.reply(event.text);
+        options.reply(answer);
       } else if(event.kind==='action' && event.ok){ setHint(undefined);clearWarning(); }
     };
     active.current=capture;

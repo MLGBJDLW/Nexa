@@ -34,7 +34,7 @@ export interface NativeSpeech {
   requestMicrophone?: () => Promise<boolean>;
   openMicrophoneSettings?: () => Promise<unknown>;
   prepare?: (requestId: string) => Promise<unknown>;
-  listen: (language: string, requestId?: string, onProgress?: (event: NativeSpeechProgress) => void) => Promise<string>;
+  listen: (language: string, requestId?: string, onProgress?: (event: NativeSpeechProgress) => void, purpose?: 'control') => Promise<string>;
   cancel: (requestId?: string) => Promise<unknown>;
   finish?: (requestId?: string) => Promise<unknown>;
   speak: (text: string, language: string) => Promise<unknown>;

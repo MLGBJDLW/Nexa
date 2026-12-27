@@ -276,6 +276,7 @@ fn route_call_impl(
     {
         body.insert("action".into(), Value::String(action));
         let mut arguments = Value::Object(body);
+        crate::live_analysis::fast_control::normalize_pointer(&mut arguments)?;
         crate::live_analysis::fast_sequence::compile(&mut arguments)?;
         normalize_desktop_launch(&mut arguments)?;
         return Ok(Some(RoutedControlCall {
@@ -355,6 +356,15 @@ fn route_call_impl(
             }));
         }
         "phone" => {
+            if let Some(count) = body.remove("click_count") {
+                if action != "tap"
+                    || body.contains_key("tap_count")
+                    || !matches!(count.as_u64(), Some(1 | 2))
+                {
+                    return Err("Android tap_count is 1 or 2 on a fresh screenshot tap. Do not combine counts.".into());
+                }
+                body.insert("tap_count".into(), count);
+            }
             if target
                 .keys()
                 .any(|key| !matches!(key.as_str(), "device_id" | "package_name"))
@@ -411,17 +421,22 @@ fn route_call_impl(
                     "Use the current observation_id from this phone and app before input.".into(),
                 );
             }
-            if package.is_some() && matches!(action.as_str(), "status" | "list_apps" | "home") {
+            if package.is_some()
+                && matches!(action.as_str(), "status" | "list_apps" | "home" | "recents")
+            {
                 return Err(
                     "This device-wide phone action does not accept a target package.".into(),
                 );
             }
             body.extend(target);
             body.insert("action".into(), Value::String(action));
+            let arguments = camel_case_arguments(Value::Object(body));
+            super::phone_control_tool::validate_phone_gesture(&arguments)
+                .map_err(|e| e.to_string())?;
             return Ok(Some(RoutedControlCall {
                 target_kind: kind,
                 tool_name: "phone_control",
-                arguments: camel_case_arguments(Value::Object(body)),
+                arguments,
             }));
         }
         "desktop" => {
@@ -691,6 +706,8 @@ fn public_parameter_help(name: &str) -> Option<&'static str> {
 // None preserves the native hint (e.g. wait conditions vary across hosts).
 fn fast_parameter_help(kind: &str, name: &str) -> Option<&'static str> {
     Some(match (kind, name) {
+        ("phone","x"|"y")=>"Screenshot pixels, never display bounds.",
+        ("phone","tap_count")=>"One gesture. 2 only for a requested double tap.",
         (_, "button" | "click_count" | "drag_duration_ms" | "expected_window_title"
             | "include_elements" | "max_elements" | "max_results" | "poll_interval_ms"
             | "reason" | "timeout_ms" | "to_y" | "x" | "y") => "",
@@ -795,7 +812,7 @@ fn discovery_examples(schema: &Value) -> Vec<String> {
 // action/target envelope instead of listing unrelated adapters' properties.
 pub(super) fn repair_input(schema: &Value, code: &str) -> String {
     if schema["properties"].get("frame").is_some() && schema["properties"].get("target").is_none() {
-        return "Use computer_use(action=observe) for the current numbered desktop view. Send the matching frame and one action. Open_app and open_url accept only the requested name or URL. Never replay an uncertain input.".into();
+        return "Use observe for the current numbered desktop. Use one action per new frame. To open an app press Win once, inspect Start, use a visible icon or locate the exact app in Search. Never run a path, command or a blind Enter. Never replay uncertain input.".into();
     }
 
     if matches!(
@@ -875,7 +892,7 @@ fn control_description(
     }
     if kinds.contains("phone") {
         description.push_str(if fast {
-            "After list_devices, check Android status with target.device_id. App input needs target.package_name. Use node_id for click/set_text. Only set_text on focused nativeTextInput can omit it. Use screenshot for pixel taps. "
+            "Android: select target.device_id and check status. Use recents to switch, home to find a launcher icon. Inspect the new screen. Use the current observation_id and target.package_name. Click a visible clickNodeId. For taps use screenshot tapPoint pixels (tap_count=2 only for double tap), never display bounds. Scroll via scrollNodeId or screenshot x,y. Verify the new screen before acting. "
         } else {
             "For Android, list_devices with target.kind=phone. Select a connected, control-enabled paired device or local on the phone itself. Use its exact target.device_id and check status. Observe nodes or request a screenshot for pixel taps. Targeted input requires target.package_name and the latest observation_id. Use node_id for click or set_text. A focused editor advertising nativeTextInput accepts set_text without node_id. "
         });
@@ -976,6 +993,7 @@ pub(crate) fn definition(
             .iter()
             .filter_map(Value::as_str)
             .filter(|action| *action != "capture_desktop")
+            .filter(|action| !(mode.is_fast() && kind == "phone" && *action == "open_app"))
             .map(|action| public_action(&backend.name, action))
             .collect::<Vec<_>>();
         if backend_actions.is_empty() {
@@ -1450,6 +1468,21 @@ mod tests {
         assert!(local_bytes(&compact) * 5 < local_bytes(&ordinary) * 4);
         strip_hints(&mut ordinary.parameters);
         strip_hints(&mut compact.parameters);
+        // A deliberate capability narrowing: Fast Android must use the
+        // launcher/recents, ordinary paired chat retains package opening.
+        fn without_package_launch(schema: &mut Value) -> usize {
+            match schema {
+                Value::Array(xs) => {
+                    let old = xs.len();
+                    xs.retain(|x| x != "open_app");
+                    old - xs.len() + xs.iter_mut().map(without_package_launch).sum::<usize>()
+                }
+                Value::Object(fields) => fields.values_mut().map(without_package_launch).sum(),
+                _ => 0,
+            }
+        }
+        assert_eq!(without_package_launch(&mut compact.parameters), 0);
+        assert!(without_package_launch(&mut ordinary.parameters) > 0);
         assert_eq!(compact.parameters, ordinary.parameters);
     }
 

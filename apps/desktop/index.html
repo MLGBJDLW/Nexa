@@ -9,6 +9,12 @@
     <link rel="stylesheet" href="/src/components/ui/loadingMark.css" />
     <script>
       (() => {
+        // The native overlay can be shown while its renderer is still loading.
+        // Keep its first paint transparent, even if startup preferences fail.
+        if (/^\/(desktop-control-status|fast-pointer-reply)\/?$/.test(location.pathname)) {
+          document.documentElement.dataset.controlOverlay = 'true';
+          return;
+        }
         try {
           const value = JSON.parse(localStorage.getItem('nexa-startup-appearance-v1') || 'null');
           if (!value || value.version !== 1) return;
@@ -49,6 +55,10 @@
       }
       html, body, #root { width: 100%; height: 100%; margin: 0; }
       body { overflow: hidden; background: var(--startup-canvas); }
+      html[data-control-overlay], html[data-control-overlay] body, html[data-control-overlay] #root {
+        background: transparent !important;
+      }
+      html[data-control-overlay] .startup-splash { display: none; }
     </style>
   </head>
   <body>

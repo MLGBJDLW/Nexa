@@ -46,6 +46,8 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
     )
     .run(events_rx);
 
+    let bar_control =
+        executor_config.nexa_mode_control() && conversation_id.starts_with("fast-control-");
     let run_cancel = cancel_token.clone();
     let run_conversation = conversation_id.clone();
     let run_turn = turn_id.clone();
@@ -115,10 +117,16 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         keepalive.tick().await;
 
+        let stop_pair = nexa_core::tools::computer_use_tool::wait_for_desktop_stop_gesture();
+        tokio::pin!(stop_pair);
         let (result, timed_out) = loop {
             tokio::select! {
                 biased;
                 run_result = &mut run_future => break (Some(run_result), false),
+                _ = &mut stop_pair, if bar_control && !cancel_token.is_cancelled() => {
+                    nexa_core::tools::computer_use_tool::stop_desktop_session(&conversation_id,&turn_id);
+                    cancel_token.cancel();
+                }
                 _ = async {
                     if let Some(timeout) = turn_timeout.as_mut() {
                         timeout.as_mut().await;

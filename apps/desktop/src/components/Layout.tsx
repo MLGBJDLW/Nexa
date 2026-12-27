@@ -21,6 +21,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { restrictToVerticalAxis, restrictToParentElement } from '@dnd-kit/modifiers';
 import { Logo } from './Logo';
+import { railIconMotion, type RailGesture } from './railIconMotion';
 import { Tooltip } from './ui';
 import { Notifications } from './ui/Notifications';
 import { getVersion } from '@tauri-apps/api/app';
@@ -65,16 +66,16 @@ const LAST_ROUTE_KEY = 'last-route';
 const WALLPAPER_ADAPTED_PAGE_ROUTES = ['/settings', '/tasks', '/workflows'] as const;
 const UNIFIED_READING_CANVAS_ROUTES = ['/', '/sources', '/knowledge'] as const;
 
-type NavItem = { to: string; labelKey: TranslationKey; icon: typeof Search };
+type NavItem = { to: string; labelKey: TranslationKey; icon: typeof Search; gesture: RailGesture };
 
 const CANONICAL_NAV_ITEMS: NavItem[] = [
-  { to: '/', labelKey: 'nav.search', icon: Search },
-  { to: '/sources', labelKey: 'nav.sources', icon: FolderOpen },
-  { to: '/knowledge', labelKey: 'nav.knowledge', icon: Brain },
-  { to: '/live', labelKey: 'live.title', icon: Radio },
-  { to: '/chat', labelKey: 'nav.chat', icon: MessageCircle },
-  { to: '/tasks', labelKey: 'nav.tasks', icon: ClipboardList },
-  { to: '/workflows', labelKey: 'nav.workflows', icon: Workflow },
+  { to: '/', labelKey: 'nav.search', icon: Search, gesture: 'search' },
+  { to: '/sources', labelKey: 'nav.sources', icon: FolderOpen, gesture: 'sources' },
+  { to: '/knowledge', labelKey: 'nav.knowledge', icon: Brain, gesture: 'knowledge' },
+  { to: '/live', labelKey: 'live.title', icon: Radio, gesture: 'live' },
+  { to: '/chat', labelKey: 'nav.chat', icon: MessageCircle, gesture: 'chat' },
+  { to: '/tasks', labelKey: 'nav.tasks', icon: ClipboardList, gesture: 'tasks' },
+  { to: '/workflows', labelKey: 'nav.workflows', icon: Workflow, gesture: 'workflows' },
 ];
 
 function loadOrderedNavItems(): NavItem[] {
@@ -145,6 +146,7 @@ function SortableNavItem({ item, label, isCurrentPage }: SortableNavItemProps) {
     <div ref={setNodeRef} style={style} {...attributes} {...listeners} className="mx-auto grid w-10">
       <Tooltip content={label} side="right" delay={180}>
         <Link
+          {...railIconMotion(item.gesture)}
           to={item.to}
           aria-label={label}
           aria-current={isCurrentPage ? 'page' : undefined}
@@ -229,9 +231,9 @@ export function Layout() {
           : updater.status === 'up-to-date'
             ? t('update.upToDate')
             : t('update.checkNow');
-  const UpdateIcon = updater.status === 'available'
-    ? Download
-    : updater.status === 'error' ? AlertCircle : RefreshCw;
+  const [UpdateIcon, updateGesture] = updater.status === 'available'
+    ? [Download, 'download'] as const
+    : updater.status === 'error' ? [AlertCircle, 'vibrate'] as const : [RefreshCw, 'refresh'] as const;
   const mainThemeSurface = location.pathname.startsWith('/chat')
     ? 'transparent'
     : isWallpaperAdaptedPageRoute(location.pathname)
@@ -255,7 +257,7 @@ export function Layout() {
         {/* Branding */}
         <div className="grid h-14 shrink-0 place-items-center">
           <Tooltip content={t('app.name')} side="right" delay={180}>
-            <NavLink to="/" aria-label={t('app.name')} className="grid h-10 w-10 place-items-center rounded-md hover:bg-surface-2">
+            <NavLink {...railIconMotion('logo')} to="/" aria-label={t('app.name')} className="grid h-10 w-10 place-items-center rounded-md hover:bg-surface-2">
               <Logo size={22} decorative />
             </NavLink>
           </Tooltip>
@@ -264,7 +266,7 @@ export function Layout() {
         {/* Navigation */}
         <div className="grid shrink-0 place-items-center pb-2">
           <Tooltip content={t('nav.commandPalette')} side="right" delay={180}>
-            <button type="button" data-testid="open-command-palette" aria-label={t('nav.commandPalette')} onClick={openCommandPalette} className="grid h-10 w-10 place-items-center rounded-lg text-text-secondary hover:bg-surface-2 hover:text-text-primary"><Command size={18} /></button>
+            <button {...railIconMotion('command')} type="button" data-testid="open-command-palette" aria-label={t('nav.commandPalette')} onClick={openCommandPalette} className="grid h-10 w-10 place-items-center rounded-lg text-text-secondary hover:bg-surface-2 hover:text-text-primary"><Command size={18} /></button>
           </Tooltip>
         </div>
         <nav className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="navigation">
@@ -300,6 +302,7 @@ export function Layout() {
           <RemoteSidebarLink />
           <Tooltip content={t('nav.settings')} side="right" delay={180}>
             <NavLink
+              {...railIconMotion('settings')}
               to="/settings"
               aria-label={t('nav.settings')}
               className={({ isActive }) => `grid h-10 w-10 place-items-center rounded-md transition-colors ${isActive ? 'bg-accent-subtle text-accent-hover' : 'text-text-tertiary hover:bg-surface-2 hover:text-text-primary'}`}
@@ -311,6 +314,7 @@ export function Layout() {
             <Tooltip content={appVersion ? `${updateLabel} · v${appVersion}` : updateLabel} side="right" delay={180}>
               <NexaPopoverTrigger asChild>
                 <button
+                  {...railIconMotion(updateGesture)}
                   type="button"
                   data-testid="sidebar-update-toggle"
                   aria-label={updateLabel}

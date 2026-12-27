@@ -9,6 +9,7 @@ use nexa_core::tools::phone_control_tool::ControlFence;
 pub struct PhoneHost {
     fence: Option<tokio::sync::Mutex<ControlFence>>,
     guidance: bool,
+    inspect_only: bool,
     app: AppHandle,
     lane: std::sync::Arc<tokio::sync::Mutex<()>>,
     lease: std::sync::Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
@@ -22,11 +23,13 @@ impl PhoneHost {
             lease: Default::default(),
             fence: None,
             guidance: false,
+            inspect_only: false,
         }
     }
     pub fn for_control(mut self, enabled: bool, request: &str) -> Self {
         if enabled {
-            self.guidance = nexa_core::nexa_mode::guidance_only(request);
+            self.inspect_only = nexa_core::tools::phone_control_tool::inspection_requested(request);
+            self.guidance = !self.inspect_only && nexa_core::nexa_mode::restrict_gestures(request);
             self.fence = Some(tokio::sync::Mutex::new(ControlFence::new(request)));
         }
         self
@@ -34,8 +37,14 @@ impl PhoneHost {
 }
 #[async_trait]
 impl PhoneControlHost for PhoneHost {
+    fn local_only(&self) -> bool {
+        self.fence.is_some()
+    }
     fn guidance_only(&self) -> bool {
         self.guidance
+    }
+    fn inspect_without_input(&self) -> bool {
+        self.inspect_only
     }
     async fn control(
         &self,
@@ -50,7 +59,13 @@ impl PhoneControlHost for PhoneHost {
             return Err(CoreError::InvalidInput("This conversation operates this phone. Choose a computer conversation for paired devices.".into()));
         }
         if arguments["action"] == "list_devices" {
-            return Ok(json!({"devices":[{"id":"local","name":"This phone"}]}));
+            return Ok(json!({"devices":[{"id":"local","name":"This phone",
+                "phoneControlVersion":crate::remote::PHONE_CONTROL_VERSION}]}));
+        }
+        if let Some(rejected) =
+            crate::remote::gesture_rejection(&arguments, crate::remote::PHONE_CONTROL_VERSION)
+        {
+            return Ok(rejected);
         }
         if arguments["action"] != "status" {
             let mut lease = self.lease.lock().unwrap_or_else(|e| e.into_inner());

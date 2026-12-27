@@ -13,7 +13,7 @@
     <string name="phone_remote_control">L’ordinateur connecté peut contrôler ce téléphone. Touchez Arrêter pour terminer.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>
-    <string name="accessibility_description">Le contrôle est facultatif. Nexa lit les contrôles visibles, exclut les mots de passe et demande votre accord avant d’agir. Arrêtez depuis la notification.</string>
+    <string name="accessibility_description">Le contrôle du téléphone est facultatif. Nexa lit les commandes visibles et ignore les champs de mot de passe. Avec Nexa Mode, il peut agir et envoyer des formulaires sans demander confirmation à chaque étape. Arrêtez la tâche depuis sa notification.</string>
     <string name="task_channel">Tâches du téléphone</string>
     <string name="task_running">Des tâches sont en cours</string>
     <string name="task_progress">Ouvrez Nexa pour voir la progression ou arrêter une tâche.</string>

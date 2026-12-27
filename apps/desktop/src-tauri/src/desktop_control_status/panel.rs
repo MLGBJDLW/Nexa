@@ -678,11 +678,6 @@ pub fn sync_computer_use_panel_cmd(
         super::reply::clear(&app);
     }
     if open && placement_changed {
-        #[cfg(windows)]
-        tauri::async_runtime::spawn_blocking(|| {
-            // Warm discovery without waiting on it or treating speech as an app name.
-            let _ = nexa_core::tools::desktop_automation_tool::AppIndex::cached();
-        });
         super::reply::prepare(&app);
     }
     // Dropping a JavaScript channel sends its final callback to the webview.

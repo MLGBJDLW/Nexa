@@ -35,6 +35,13 @@ impl PhoneControlHost for PairedPhoneHost {
                 )
             })?
             .to_owned();
+        if nexa_core::tools::phone_control_tool::validate_phone_gesture(&args).is_err() {
+            return Ok(json!({"code":"invalid_phone_gesture","deviceId":device,
+                "actionAccepted":false,"actionPerformed":false,"retryable":false,
+                "message":"Invalid phone gesture. No input was sent."}));
+        }
+        // Keep the complete gesture intact. Version checks belong to the
+        // broker under the same session lock as request admission.
         args.as_object_mut().unwrap().remove("deviceId");
         Ok(match server.control_phone(&device, args, cancel).await {
             Ok(result) => result,

@@ -112,6 +112,8 @@ assert(interactionPresentation({ ...action, toolName: 'browser_session', artifac
 const unifiedAction = { ...action, toolName: 'computer_use' };
 const phoneArgs = (action: string) => JSON.stringify({ action, target: { kind: 'phone', device_id: 'paired' } });
 assert(interactionOperation('computer_use', phoneArgs('set_text'))?.targetKind === 'phone', 'phone actions retain their target in a chat title');
+assert(interactionOperation('computer_use', phoneArgs('recents'))?.action === 'recents', 'recent apps is a phone gesture');
+assert(JSON.stringify(interactionOperation('computer_use', JSON.stringify({targetKind:'phone', action:'tap', tapCount:2, x:123, y:400}))) === JSON.stringify({targetKind:'phone', action:'tap'}), 'a double tap remains one phone gesture and its coordinates stay out of the title');
 assert(interactionOperation('computer_use', phoneArgs('navigate')) === null, 'a phone title only accepts phone actions');
 const phoneState = (action: string, result: object, error = false, sideEffect = 'not_started') => interactionPresentation({
   ...unifiedAction, arguments: phoneArgs(action), isError: error, artifacts: { kind: 'phoneObservation', sideEffect, result },

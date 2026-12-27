@@ -249,6 +249,222 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn nexa_mode_phone_actions_skip_prompts_only_for_delegated_requests() {
+        use crate::approval::{ApprovalDecision, ToolApprovalMode};
+        use crate::tools::phone_control_tool::{PhoneControlHost, PhoneControlTool};
+        use serde_json::{json, Value};
+
+        struct Phone {
+            device: &'static str,
+            calls: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl PhoneControlHost for Phone {
+            async fn control(
+                &self,
+                _: &str,
+                args: Value,
+                _: CancellationToken,
+            ) -> Result<Value, CoreError> {
+                assert_eq!(args["deviceId"], self.device);
+                assert_eq!(args["packageName"], "org.example.form");
+                let (observation, nodes) = match self.calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        assert_eq!(args["action"], "observe");
+                        ("initial", json!([{"nodeId":2,"editable":true}]))
+                    }
+                    1 => {
+                        assert_eq!(args["action"], "set_text");
+                        assert_eq!(args["observationId"], "initial");
+                        assert_eq!(args["nodeId"], 2);
+                        assert_eq!(args["text"], "Thursday");
+                        (
+                            "edited",
+                            json!([{"nodeId":7,"text":"Submit","clickable":true}]),
+                        )
+                    }
+                    2 => {
+                        assert_eq!(args["action"], "click");
+                        assert_eq!(args["observationId"], "edited");
+                        assert_eq!(args["nodeId"], 7);
+                        ("submitted", json!([]))
+                    }
+                    _ => panic!("unexpected phone input"),
+                };
+                Ok(json!({
+                    "packageName":"org.example.form", "observationId":observation,
+                    "nodes":nodes, "actionPerformed":observation != "initial"
+                }))
+            }
+        }
+
+        let fast = AgentRequestKind::FastComputerUse {
+            minimum_reasoning: true,
+        };
+        for (device, kind, policy, allowed, prompts) in [
+            ("local", fast, ToolApprovalMode::Ask, true, 0),
+            ("paired-android", fast, ToolApprovalMode::Ask, true, 0),
+            (
+                "local",
+                AgentRequestKind::MainAgentStep,
+                ToolApprovalMode::Ask,
+                false,
+                1,
+            ),
+            ("local", fast, ToolApprovalMode::DenyAll, false, 0),
+        ] {
+            let (fixture, _, mut events) = session(8);
+            let mut input = fixture.input;
+            input.user_prompt = "Enter Thursday in the phone form and submit it.".into();
+            input.config.request_kind = kind;
+            input.config.tool_approval_mode = policy;
+            // Ordinary chat may have fast pointer feedback too. That preference grants nothing.
+            input.tools = ToolRegistry::new()
+                .with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+            let phone = Arc::new(Phone {
+                device,
+                calls: AtomicUsize::new(0),
+            });
+            input
+                .tools
+                .register(Box::new(PhoneControlTool(phone.clone())));
+            let callbacks = Arc::new(AtomicUsize::new(0));
+            let count = callbacks.clone();
+            input.approval = Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { ApprovalDecision::Deny })
+            });
+            let host = ExternalToolSession::new(input).unwrap();
+            let request = |action: &str, mut args: Value| {
+                args["action"] = json!(action);
+                args["target"] = json!({
+                    "kind":"phone","device_id":device,"package_name":"org.example.form"
+                });
+                ToolCallRequest {
+                    id: action.into(),
+                    name: "computer_use".into(),
+                    arguments: args.to_string(),
+                    thought_signature: None,
+                }
+            };
+            let observed = host
+                .execute(request("observe", json!({})))
+                .await
+                .unwrap()
+                .result;
+            assert!(!observed.is_error, "{}", observed.content);
+            let edit = request(
+                "set_text",
+                json!({
+                    "observation_id":"initial","node_id":2,"text":"Thursday"
+                }),
+            );
+            let edited = host.execute(edit).await.unwrap().result;
+            assert_eq!(edited.is_error, !allowed, "{}", edited.content);
+            if allowed {
+                let submit = request("click", json!({"observation_id":"edited","node_id":7}));
+                let sent = host.execute(submit.clone()).await.unwrap().result;
+                assert!(!sent.is_error, "{}", sent.content);
+                assert!(!host.execute(submit).await.unwrap().result.is_error);
+            }
+            assert_eq!(
+                phone.calls.load(Ordering::SeqCst),
+                if allowed { 3 } else { 1 }
+            );
+            assert_eq!(callbacks.load(Ordering::SeqCst), prompts);
+            let (mut pending, mut requested, mut resolved) = (0, 0, 0);
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    AgentEvent::ToolRunUpdated { run }
+                        if run.status == ToolRunStatus::ApprovalPending =>
+                    {
+                        pending += 1
+                    }
+                    AgentEvent::ApprovalRequested { .. } => requested += 1,
+                    AgentEvent::ApprovalResolved { .. } => resolved += 1,
+                    _ => {}
+                }
+            }
+            assert_eq!((pending, requested, resolved), (prompts, prompts, prompts));
+        }
+    }
+
+    #[cfg(all(windows, feature = "desktop-control"))]
+    #[tokio::test]
+    async fn nexa_mode_desktop_submission_uses_the_turn_grant_without_prompting() {
+        use crate::live_analysis::fast_control;
+        use crate::tools::computer_use_tool::fast_live::Desktop;
+        struct DesktopFixture(Arc<Desktop>, Arc<AtomicUsize>);
+        #[async_trait::async_trait]
+        impl Tool for DesktopFixture {
+            fn name(&self) -> &str {
+                "nexa_desktop"
+            }
+            fn description(&self) -> &str {
+                "Isolated submission fixture"
+            }
+            fn ownership_selector(&self) -> &str {
+                "computer_control"
+            }
+            fn parameters_schema(&self) -> serde_json::Value {
+                fast_control::desktop_definition(fast_control::definition(), false, true).parameters
+            }
+            fn desktop_camera(&self, _: &str) -> Option<Arc<Desktop>> {
+                Some(self.0.clone())
+            }
+            fn requires_confirmation(&self, _: &serde_json::Value) -> bool {
+                true
+            }
+            async fn execute(
+                &self,
+                ctx: ToolExecutionContext<'_>,
+            ) -> Result<ToolResult, CoreError> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                let mut output = crate::tools::ToolOutput::text("sent in fixture");
+                output.data =
+                    Some(serde_json::json!({"frame":2,"status":"submitted","screenChanged":true}));
+                Ok(ToolResult::from_output(ctx.call_id, false, output))
+            }
+        }
+        for provider in ["live", "fixture_subscription"] {
+            let (fixture, count, mut events) = session(8);
+            let mut input = fixture.input;
+            input.tools = ToolRegistry::new();
+            input
+                .tools
+                .register(Box::new(DesktopFixture(Arc::default(), count.clone())));
+            input.runtime_provider = provider.into();
+            input.user_prompt = "Send the draft".into();
+            input.config.request_kind = AgentRequestKind::FastComputerUse {
+                minimum_reasoning: false,
+            };
+            input.config.tool_approval_mode = ToolApprovalMode::Ask;
+            input.approval = Arc::new(|_| panic!("no per-action confirmation in Nexa Mode"));
+            let host = ExternalToolSession::new(input).unwrap();
+            let args = serde_json::json!({"action":"press","key_sequence":"enter","frame":1});
+            assert!(crate::live_analysis::control_session::sensitive_action(
+                "Send the draft",
+                &args
+            ));
+            let sent = host
+                .execute(ToolCallRequest {
+                    id: "enter".into(),
+                    name: "computer_use".into(),
+                    arguments: args.to_string(),
+                    thought_signature: None,
+                })
+                .await
+                .unwrap()
+                .result;
+            assert!(!sent.is_error, "{}", sent.content);
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            while let Ok(event) = events.try_recv() {
+                assert!(!matches!(event, AgentEvent::ApprovalRequested { .. }));
+            }
+        }
+    }
+
     #[cfg(all(windows, feature = "desktop-control"))]
     #[test]
     fn fast_computer_use_shares_the_realtime_limit_without_widening_policy() {
@@ -286,7 +502,11 @@ mod tests {
         assert_eq!(definitions.len(), 1);
         assert_eq!(definitions[0].name, "computer_use");
         let fields = &definitions[0].parameters["properties"];
-        assert!(fields.get("frame").is_some() && fields.get("app").is_some());
+        assert!(
+            fields.get("frame").is_some()
+                && fields.get("app").is_none()
+                && fields.get("url").is_none()
+        );
         assert!(fields.get("target").is_none());
         let tools = &session.input.tools;
         assert_eq!(tools.tool_names(), ["nexa_desktop"]);

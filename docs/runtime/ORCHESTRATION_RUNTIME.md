@@ -189,17 +189,32 @@ On an eligible cadence it:
 6. Aggregates normalized usage while retaining per-slot model and reasoning
    settings.
 
-The built-in presets include `Fast Review`, `Deep Research`, `Cross-model Code
-Review` and `Milestone`. Milestone waits for the turn's first inspected evidence.
-It can request a second review on an answer-only pass when the evidence changes. `Custom` remains bounded by the same
-fan-out, cadence, privacy, and token-reserve controls.
+The desktop Architecture menu and orchestration panel share a per-chat
+selection. Changes made during a response apply to the next fresh turn. The
+active actor, advisors and workers retain the configuration under which they
+started. Steering updates the active task without changing its providers.
 
-Concurrency limits queue all selected advisors rather than dropping later slots.
-Each advisor uses its own provider request dialect and reasoning settings. The
-default per-advisor reference timeout is 90 seconds; a custom preset can leave
-that deadline to its provider. Partial failures preserve successful advice, and
-unchanged privacy-filtered context reuses advice within the same turn. Usage is
-returned per invocation, so concurrent turns cannot charge each other's calls.
+An explicit role assignment replaces the default advisor lineup for any
+review preset. The host validates the connection, endpoint and model before
+launch. A custom lineup requires at least one assignment. When a review runs
+with pinned roles, at least one selected advisor must return a complete reply.
+
+| Preset | When Nexa asks for advice |
+| --- | --- |
+| Fast Review | Once per user request. The whole round has 15 seconds, including queue time. After the first useful reply, other advisors get up to two more seconds within that deadline. |
+| Milestone | When the current turn produces new text from eligible read tools, and on a separate answer-only pass if its filtered context changed. |
+| Deep Research | Rechecks the latest user request at each step. The strict privacy filter keeps other messages out of the review and reuses advice while that request is unchanged. |
+| Cross-model Code Review | On the first step and every second distinct step thereafter. An exact transport retry does not advance the cadence. |
+| Custom | Consults the selected roles once per user request. |
+
+Other built-in presets allow 90 seconds per advisor. The host applies the
+resolved parallelism, explicit call and per-step output limits, and soft token
+threshold to the advisor group. Advisors keep separate counters from tool-using
+workers and never consume dedicated worker verification slots. Queued calls
+consume credit only when they start. Calls already in flight can finish after a
+soft threshold is reached. Each advisor uses its own provider request dialect
+and reasoning settings. Partial failures preserve successful advice. The
+aggregator receives usage for its own invocation, including completed advice.
 Signed-in Codex and GitHub Copilot accounts can occupy advisor slots. The host
 opens a separate tool-free request for each slot and returns the advice to the
 aggregator. External ACP profiles use the worker routing path.

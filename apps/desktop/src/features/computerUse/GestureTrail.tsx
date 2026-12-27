@@ -17,7 +17,7 @@ function gesture(action: string): Gesture | null {
     case 'drag': return 'drag';
     case 'scroll': case 'scroll_forward': case 'scroll_backward': return 'scroll';
     case 'observe': case 'screenshot': case 'wait_for': case 'capture_window': case 'wait_for_change': return 'observe';
-    case 'open_app': case 'home': case 'back': return 'phone';
+    case 'open_app': case 'home': case 'recents': case 'back': return 'phone';
     case 'open_tab': case 'activate_tab': case 'navigate': case 'go_back': case 'go_forward': return 'browser';
     case 'focus_window': case 'expand': case 'collapse': return 'window';
     default: return null;

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { NativeError, nativeErrorDetail } from './nativeError';
-import { ArrowLeft, ArrowDown, ArrowUp, Home, Monitor, Pause, Play, Send, X } from 'lucide-react';
+import { ArrowLeft, ArrowDown, ArrowUp, Home, Monitor, PanelsTopLeft, Pause, Play, Send, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { remoteButton, remoteField } from './remoteUi';
 
 export interface ScreenFrame {
   active?: boolean; sessionId?: string; frameId?: string; unchanged?: boolean;
   observationId?: string; windowId?: number; packageName?: string; title?: string; controlAvailable?: boolean;
+  phoneControlVersion?: number;
   image?: { base64: string; mimeType: string; width: number; height: number };
   nodes?: { nodeId: number; focused: boolean; editable: boolean; scrollable: boolean }[];
   code?: string; message?: string;
@@ -24,6 +25,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
   const [frame, setFrame] = useState<ScreenFrame | null>(null);
   const [active, setActive] = useState(true);
   const [control, setControl] = useState(false);
+  const [doubleTap, setDoubleTap] = useState(false);
   const [text, setText] = useState('');
   const [error, setError] = useState<ReactNode>(null);
   const [captureError, setCaptureError] = useState('');
@@ -44,6 +46,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
   useEffect(() => {
     setFrame(null); setControl(false); setText(''); setError(''); setCaptureError(''); setFresh(false); setActing(false); setActive(true); setZoom(1);
     current.current = null; captureValid.current = false; setReceipt('');
+    setDoubleTap(false);
     scrollTarget.current = {x:0.5,y:0.5};
   }, [transport]);
   useEffect(() => {
@@ -69,6 +72,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
         if (replaced || next.active === false || next.controlAvailable === false) {
           inputEpoch.current++;
           setControl(false);
+          setDoubleTap(false);
           if (replaced || next.active === false) { setText(''); setError(''); setReceipt(''); }
         }
         if (next.active === false) {
@@ -107,6 +111,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
     const observed = frame;
     if (!control || !active || !observed?.observationId || observed.controlAvailable === false || !fresh || !captureValid.current || document.visibilityState !== 'visible') return;
     if (inputPending.current) { setError(t('remote.screenBusy')); return; }
+    if (action !== 'tap') setDoubleTap(false);
     inputPending.current = true; setActing(true); setError(''); setReceipt('');
     const mine = generation.current;
     const epoch = inputEpoch.current;
@@ -117,7 +122,9 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
       if (mine !== generation.current || epoch !== inputEpoch.current || !captureValid.current || document.visibilityState !== 'visible') return;
       working.current = true;
       const result = await transport.input(transport.phone
-        ? { action, observationId: observed.observationId, packageName: observed.packageName, ...values }
+        ? action === 'home' || action === 'recents'
+          ? { action }
+          : { action, observationId: observed.observationId, packageName: observed.packageName, ...values }
         : { action, observation_id: observed.observationId, window_id: observed.windowId, ...values }, observed.sessionId);
       if (result && typeof result === 'object' && 'code' in result) throw new Error(nativeErrorDetail(result));
       if (mine !== generation.current || epoch !== inputEpoch.current) return;
@@ -144,6 +151,15 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
     catch (error) { setError(<NativeError detail={nativeErrorDetail(error)}/>); }
   };
   const scrollNode = frame?.nodes?.find(node => node.scrollable)?.nodeId;
+  const gestures = transport.phone && (frame?.phoneControlVersion ?? 1) >= 2;
+  const scrollPhone = (direction: number) => {
+    const image = frame?.image;
+    if (!image || (scrollNode == null && !gestures)) return;
+    const point = scrollTarget.current;
+    void send(direction < 0 ? 'scroll_backward' : 'scroll_forward', scrollNode != null
+      ? {nodeId:scrollNode}
+      : {x:Math.min(image.width - 1, point.x * image.width), y:Math.min(image.height - 1, point.y * image.height)});
+  };
   const editor = frame?.nodes?.find(node => node.focused && node.editable)?.nodeId;
   const button = `${remoteButton} min-h-11 min-w-11`;
   return <section className="space-y-3 rounded-xl border border-border bg-surface-1 p-3" data-testid="device-screen">
@@ -153,7 +169,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
       <button className={button} onClick={() => setZoom(value => value === 1 ? 2 : 1)} aria-label={t('remote.screenZoom')}>{zoom}×</button>
       <button className={button} onClick={stop} aria-label={t('remote.screenStop')}><X size={16}/></button>
     </div>
-    <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={control} onChange={event => { inputEpoch.current++; setControl(event.target.checked); }} disabled={!active || !fresh || !frame?.observationId || frame.controlAvailable === false}/>{t('remote.screenControl')}</label>
+    <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={control} onChange={event => { inputEpoch.current++; setDoubleTap(false); setControl(event.target.checked); }} disabled={!active || !fresh || !frame?.observationId || frame.controlAvailable === false}/>{t('remote.screenControl')}</label>
     {(error || captureError) && <div role="alert" className="break-words text-xs text-danger">{error || <NativeError detail={captureError} fallback="remote.screenUnavailable"/>}</div>}
     {receipt && !error && <p role="status" className="text-xs text-text-secondary">{receipt}</p>}
     <div className={`relative min-h-40 max-h-[65dvh] overflow-auto rounded-lg bg-black ${acting ? 'ring-2 ring-accent' : ''}`}>
@@ -162,15 +178,34 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
         className={`block select-none object-contain ${zoom === 1 ? 'max-h-[65dvh] max-w-full' : 'max-w-none'} ${control && fresh ? 'cursor-crosshair' : ''}`}
         style={zoom > 1 ? {width:frame.image.width} : undefined}
         onPointerDown={event => {pointer.current={x:event.clientX,y:event.clientY};}}
-        onClick={event => { if(Math.abs(event.clientX-pointer.current.x)+Math.abs(event.clientY-pointer.current.y)>10) return; const bounds = event.currentTarget.getBoundingClientRect(); const image = frame.image!; const x = Math.min(image.width - 1, Math.max(0, (event.clientX-bounds.left)*image.width/bounds.width)); const y = Math.min(image.height - 1, Math.max(0, (event.clientY-bounds.top)*image.height/bounds.height)); scrollTarget.current = {x:x/image.width,y:y/image.height}; void send(transport.phone ? 'tap' : 'click', {x,y}); }}/>
+        onClick={event => {
+          if (Math.abs(event.clientX-pointer.current.x)+Math.abs(event.clientY-pointer.current.y)>10) return;
+          const bounds = event.currentTarget.getBoundingClientRect();
+          const image = frame.image!;
+          const x = Math.min(image.width - 1, Math.max(0, (event.clientX-bounds.left)*image.width/bounds.width));
+          const y = Math.min(image.height - 1, Math.max(0, (event.clientY-bounds.top)*image.height/bounds.height));
+          scrollTarget.current = {x:x/image.width,y:y/image.height};
+          if (transport.phone && doubleTap) {
+            // Send one explicit native gesture. Never emulate it by
+            // replaying a second tap against a newly loaded screen.
+            if (!gestures) { setError(t('remote.screenInputNotSent')); setDoubleTap(false); return; }
+            if (!fresh || !control || acting) return;
+            setDoubleTap(false);
+            void send('tap', {x,y,tapCount:2});
+          } else if (!gestures || event.detail < 2) {
+            void send(transport.phone ? 'tap' : 'click', {x,y});
+          }
+        }}/>
         : <p className="p-5 text-center text-sm text-white/70">{t('remote.screenWaiting')}</p>}
       </div>
     </div>
     {control && <><div className="flex flex-wrap gap-2">
       {transport.phone && <><button className={button} disabled={acting} onClick={() => void send('back')} aria-label={t('remote.screenBack')}><ArrowLeft size={16}/></button><button className={button} disabled={acting} onClick={() => void send('home')} aria-label={t('remote.screenHome')}><Home size={16}/></button></>}
+      {gestures && <button className={button} disabled={acting} onClick={() => void send('recents')} aria-label={t('remote.screenRecents')} title={t('remote.screenRecents')}><PanelsTopLeft size={16}/></button>}
+      {(gestures || doubleTap) && <button className={button} aria-pressed={doubleTap} disabled={acting} onClick={() => setDoubleTap(value => !value)}>{t(doubleTap ? 'remote.screenCancelDoubleTap' : 'remote.screenDoubleTap')}</button>}
       {!transport.phone && <button className={button} disabled={acting} onClick={() => void send('focus_window')}>{t('remote.screenFocus')}</button>}
       {!transport.phone && ['ENTER','TAB','ESC'].map(key => <button key={key} className={button} disabled={acting} onClick={() => void send('key',{key_sequence:key})}>{key}</button>)}
-      {[-1, 1].map(direction => <button key={direction} className={button} disabled={acting} aria-label={t(direction < 0 ? 'remote.screenUp' : 'remote.screenDown')} onClick={() => { if (transport.phone) void send(direction < 0 ? 'scroll_backward' : 'scroll_forward', {nodeId:scrollNode}); else scrollDesktop(direction); }}>{direction < 0 ? <ArrowUp size={16}/> : <ArrowDown size={16}/>}</button>)}
+      {[-1, 1].map(direction => <button key={direction} className={button} disabled={acting || (transport.phone && scrollNode == null && !gestures)} aria-label={t(direction < 0 ? 'remote.screenUp' : 'remote.screenDown')} onClick={() => { if (transport.phone) scrollPhone(direction); else scrollDesktop(direction); }}>{direction < 0 ? <ArrowUp size={16}/> : <ArrowDown size={16}/>}</button>)}
     </div><form className="flex gap-2" onSubmit={event => { event.preventDefault(); void send(transport.phone ? 'set_text' : 'type_text', {text, ...(transport.phone && editor != null ? {nodeId:editor} : {})}); }}>
       <input className={remoteField} value={text} onChange={event => setText(event.target.value)} placeholder={t('remote.screenType')} aria-label={t('remote.screenType')}/>
       <button className={button} disabled={acting || !text} aria-label={t('chat.send')}><Send size={16}/></button>

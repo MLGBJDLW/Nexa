@@ -1,5 +1,6 @@
 import { NavLink } from 'react-router';
 import { Smartphone } from 'lucide-react';
+import { railIconMotion } from '../../components/railIconMotion';
 import { Tooltip } from '../../components/ui';
 import { useTranslation } from '../../i18n';
 import { useRemoteDesktopStatus } from './remoteDesktopStatus';
@@ -17,6 +18,7 @@ export function RemoteSidebarLink() {
   return (
     <Tooltip content={`${t('remote.title')} · ${caption}`} side="right" delay={180}>
       <NavLink
+        {...railIconMotion('vibrate')}
         to="/remote"
         aria-label={t('remote.title')}
         data-testid="remote-sidebar-link"

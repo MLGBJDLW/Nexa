@@ -1069,7 +1069,7 @@ test('Fast keeps intermediate attempts and routine final receipts off the deskto
   const bar=page.getByTestId('computer-use-panel');
   const reply=page.getByTestId('fast-pointer-reply');
   const stop=bar.getByRole('button',{name:'Stop current action'});
-  for (const result of ['已关闭当前标签页。','已打开，但需要登录。']) {
+  for (const result of ['已关闭当前标签页。','已切换到目标应用。','The app is in the foreground.','Tab shortcut sent.','','<proposed_plan>Check the screen.</proposed_plan>','已打开，但需要登录。']) {
     await bar.getByRole('textbox').fill('Close the current tab');
     await bar.getByRole('textbox').press('Enter');
     await expect(stop).toBeVisible();
@@ -1121,7 +1121,7 @@ test('Fast answer-only stream can show a complete sentence and Stop retires it',
   await expect(reply).toHaveCount(0);
 });
 
-test('Fast recovery only fills a new read-only review draft without replaying an input', async({page})=>{
+test('Fast recovery only fills a draft and requires a fresh normal request without replay', async({page})=>{
   await page.addInitScript(()=>{
     localStorage.setItem(JSON.stringify(['nexa.control.previous','cfg-steering','gpt-4.1']),'fast-control-prior');
     localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({adaptive:true}));
@@ -1146,14 +1146,63 @@ test('Fast recovery only fills a new read-only review draft without replaying an
   await panel.getByRole('button',{name:'Continue previous task'}).click();
   const field=panel.getByRole('textbox');
   await expect(field).toHaveValue(/Previous fixture task/);
+  await expect(field).toHaveValue(/Check without repeating/);
+  await expect(field).toHaveValue(/"Previous fixture task"/);
   expect(await page.evaluate(()=>(window as any).__checkpointData)).toMatchObject({workspace:'fast-control-prior',model:'gpt-4.1',connectionId:'cfg-steering'});
   expect(await page.evaluate(()=>(window as any).__checkpointCalls)).toEqual([]);
+  await field.press('End');
+  await field.pressSequentially(' Verify the current screen.');
+  await expect(panel.locator('.cu-plan')).toHaveCount(0);
   await field.press('Enter');
   await expect.poll(()=>page.evaluate(()=>(window as any).__checkpointCalls)).toHaveLength(1);
-  expect(await page.evaluate(()=>(window as any).__checkpointCalls[0])).toMatchObject({
-    conversationId:'fast-control-test',executionMode:'plan',userArtifacts:{computerUseFast:true,computerUseAdaptive:true}
+  const fresh=await page.evaluate(()=>(window as any).__checkpointCalls[0]);
+  expect(fresh).toMatchObject({
+    conversationId:'fast-control-test',executionMode:'normal',userArtifacts:{computerUseFast:true,computerUseAdaptive:true}
   });
+  expect(fresh.userArtifacts).not.toHaveProperty('computerUseTicket');
+  expect(fresh.resumeCheckpointId).toBeFalsy();
+  expect(fresh.retryFromMessageId).toBeFalsy();
 });
+
+for (const late of [false,true]) {
+  test('Fast keeps a new task actionable when a review draft is '+(late?'late':'cleared'), async({page})=>{
+    await page.addInitScript(()=>{
+      localStorage.setItem(JSON.stringify(['nexa.control.previous','cfg-steering','gpt-4.1']),'fast-control-prior');
+    });
+    await page.goto('/chat/conv-steering');
+    await page.evaluate(()=>{
+      const w=window as any;
+      const host=w.__TAURI_INTERNALS__;
+      const invoke=host.invoke;
+      host.invoke=(cmd:string,args:any,options:any)=>{
+        if(cmd==='fast_bar_checkpoint_cmd')return new Promise(resolve=>{
+          w.__resolveReview=()=>resolve({request:'Old review',views:2,delivered:1,uncertain:true});
+        });
+        if(cmd==='agent_chat_cmd')w.__newTask=args.request;
+        return invoke(cmd,args,options);
+      };
+    });
+    await page.getByTestId('open-computer-use-panel').click();
+    const panel=page.getByTestId('computer-use-panel');
+    const field=panel.getByRole('textbox');
+    const text='能打开我们的taskbar吗?';
+    await panel.getByRole('button',{name:'Continue previous task'}).click();
+    await expect.poll(()=>page.evaluate(()=>!!(window as any).__resolveReview)).toBe(true);
+    if(late)await field.fill(text);
+    await page.evaluate(()=>(window as any).__resolveReview());
+    if(!late){
+      await expect(field).toHaveValue(/Old review/);
+      await field.clear();
+      await field.fill(text);
+    }
+    await expect(field).toHaveValue(text);
+    await expect(panel.locator('.cu-plan')).toHaveCount(0);
+    await field.press('Enter');
+    await expect.poll(()=>page.evaluate(()=>(window as any).__newTask)).toMatchObject({
+      message:text,executionMode:'normal',userArtifacts:{computerUseFast:true},
+    });
+  });
+}
 
 test('Fast panel sends a dedicated control request even without custom instructions', async ({page}) => {
   await page.goto('/chat/conv-steering');
@@ -1173,7 +1222,7 @@ test('Fast panel sends a dedicated control request even without custom instructi
   const request = await page.evaluate(() => (window as any).__panelRequest);
   expect(request.userArtifacts?.computerUseFast).toBe(true);
   expect(request.userArtifacts.computerUseModelReasoning).toBeUndefined();
-  expect(request).toMatchObject({powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced'});
+  expect(request).toMatchObject({executionMode:'normal',powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced'});
   await expect(page.getByTestId('followup-suggestions')).toHaveCount(0);
 });
 

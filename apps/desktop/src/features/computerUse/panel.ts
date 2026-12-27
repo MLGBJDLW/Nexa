@@ -17,7 +17,6 @@ export interface FastModelChoice {
 
 export interface PanelLaunch {
   voiceTicket?: string;
-  reviewOnly?: boolean;
   fastModel?: FastModelChoice;
   useModelReasoning?: boolean;
   adaptive?: boolean;
@@ -31,7 +30,8 @@ export type ComputerPanelCommand =
   | { kind: 'stop'; launchId?: string; runId?: string; dictationId?: string }
   | { kind: 'startDictation'; id:string; liveView?:boolean; continuous?:boolean; after?:string }
   | { kind: 'finishDictation' | 'cancelDictation'; id: string }
-  | { kind: 'recall' | 'clear' | 'collapse' | 'expand' | 'drag' | 'close' };
+  | { kind: 'clear'; recoveryId?: string }
+  | { kind: 'recall' | 'collapse' | 'expand' | 'drag' | 'close' };
 
 export type ComputerPanelAction =
   | (ComputerPanelCommand & {epoch: string})
@@ -43,7 +43,11 @@ export interface ComputerPanelData {
   epoch: string;
   workspaceId?:string|null;
   runId?: string;
-  plan: boolean;
+  // Host run identity is for correlating the native Stop only. The panel
+  // action still carries the independent renderer's stream token above.
+  controlRunId?: string;
+  // Compatibility field checked by the native panel's capture handshake.
+  plan: false;
   busy: boolean;
   canSend: boolean;
   approval: boolean;

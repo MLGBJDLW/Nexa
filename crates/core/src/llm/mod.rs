@@ -1094,6 +1094,16 @@ pub trait LlmProvider: Send + Sync {
         )
     }
 
+    /// Static capabilities for a pinned route. Providers that may select
+    /// among multiple endpoints must not advertise the primary's limits for
+    /// all candidates. Resolution never performs network discovery.
+    fn configured_model_contract(
+        &self,
+        _model: &str,
+    ) -> Option<std::sync::Arc<model_contract::ResolvedModelContract>> {
+        None
+    }
+
     /// Exact-route document capability used before context trimming. Unknown
     /// adapters keep local extraction; image support never implies file support.
     fn supports_document_input(
@@ -1256,6 +1266,8 @@ struct MessageValidatingProvider {
     inner: Box<dyn LlmProvider>,
     retirements: crate::provider_catalog::ModelRetirementPolicy,
     preset: Option<&'static crate::provider_catalog::ProviderPreset>,
+    provider_type: ProviderType,
+    base_url: Option<String>,
 }
 
 impl MessageValidatingProvider {
@@ -1276,6 +1288,8 @@ impl MessageValidatingProvider {
                 catalog_provider,
                 base_url.as_deref(),
             ),
+            provider_type,
+            base_url,
         }
     }
 
@@ -1367,6 +1381,17 @@ impl LlmProvider for MessageValidatingProvider {
 
     fn prompt_cache_profile(&self, model: &str) -> prompt_cache::PromptCacheProfile {
         self.inner.prompt_cache_profile(model)
+    }
+
+    fn configured_model_contract(
+        &self,
+        model: &str,
+    ) -> Option<std::sync::Arc<model_contract::ResolvedModelContract>> {
+        Some(model_contract::resolve_configured_model_contract(
+            self.provider_type,
+            self.base_url.as_deref(),
+            model,
+        ))
     }
 
     fn supports_document_input(

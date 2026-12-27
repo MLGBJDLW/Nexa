@@ -52,35 +52,42 @@ or the selected pet to move the bar. Opening it starts no capture or microphone.
 Enter sends a command and Shift+Enter adds a line. The bar preserves the
 composer draft and attachments. It shows action state and returns to the
 editor when finished. The first request allocates a separate durable owner
-for the action log, its approvals and its cancellation token. It does not
+for the action log and its cancellation token. It does not
 append to the current chat or appear in ordinary chat history and search.
-Nexa Mode approvals are shown in the bar. Stop addresses only the current Nexa Mode
-request. The active chat draft and its running task stay independent.
+
+**Nexa Mode runs device actions without per-step confirmation.** This includes
+typing, opening links, sending messages and submitting forms, even when chat
+uses **Ask**. Stop interrupts the current request. It cannot undo delivered
+input. **Deny all**, disabled tools, read-only restrictions, system permissions
+and session sharing controls still apply. Ordinary chat retains its own policy.
 
 ### Stage A visual control
 
 On Windows the controller uses a vision model and ordinary OS input.
 For a previous window, press Alt+Tab once and inspect the new view. Use
 Ctrl+Tab for browser tabs. For another existing window, inspect the desktop
-or taskbar previews. For an explicit launch, the model can use a visible
-shortcut, Start or open_app. The open_url action accepts HTTP(S) addresses.
+or taskbar previews. To open an application, show Start, locate its visible icon or use Windows Search, and click the verified app result. This path cannot launch a process directly, run a command or press Enter blindly on a result.
 The [interaction review](NEXA_MODE_VERIFICATION.zh-CN.md) explains focus and
 post-switch checks for both typed and spoken requests.
-Web links use the foreground browser when its executable matches a verified
-browser registration and window class. Otherwise Windows uses its default
-browser. A verified installation has a
-stable permission identity and each launch token is single-use. The text
-bar and realtime session share desktop camera and same-window input checks.
-In Ask mode, desktop viewing and ordinary navigation have separate session
-grants. Navigation is scoped to the same window and process instance. Typing,
-submitting and opening a URL require a separate decision. While a prompt is
-pending, only the reviewed frame's age is paused. Window and input checks
-still run after approval. Full and active views can be requested without a
+Web addresses use the visible browser address bar. The text bar and realtime session share desktop camera and same-window input checks.
+An explicit single-display inspection can include read-only hints from up to 28 visible
+control candidates. Names and centers refer to the current numbered image.
+The host skips protected or cropped images and falls back to pixels when the
+90 ms probe budget expires. Full and active views can be requested without a
 frame number. A detail view needs the original frame and center point.
 After six seconds, a text request must pass a new pixel, window and
 input check. Its frame expires at 24 seconds. A realtime frame expires
 after six seconds without a matching sample on Windows. A tab binding
-expires after five seconds. A fresh capture cannot extend an old approval.
+expires after five seconds. A fresh capture cannot extend an old input binding.
+
+On Windows, the local bar follows the entire visible desktop during a visual task
+after the first authorized observation. The host keeps one unpublished
+candidate, including changes in unfocused windows, menus and other displays.
+It checks the candidate again against the current window stack, privacy masks and
+physical input, and gives a changed view its own frame number. A late page
+load can trigger one extra model assessment before a final answer. Ordinary
+chat, remote phone requests and direct video sessions do not start this loop.
+Stop and turn completion discard the candidate.
 
 Desktop captures bind each monitor to its physical rectangle. Changing the
 display layout invalidates old points even if the outer bounds stay the same.
@@ -139,16 +146,18 @@ needed. You can pin a different realtime model for Nexa Mode or choose
 **Dictation only**. When no compatible route is available, the bar uses
 dictation. Its automatic send and hands-free options can be changed separately.
 
-1. On Windows, open Nexa Mode from any app, including Nexa. With OpenAI
-   Realtime and Qwen Realtime, the selected voice service receives audio.
-   The control agent receives the final transcript and approved desktop
-   observations. Other direct voice routes can receive both audio and images.
+1. On Windows, open Nexa Mode from any app, including Nexa. Ordinary
+   microphone input on compatible OpenAI and Qwen connections sends the
+   final transcript to the control agent. Choose **Live screen + voice**
+   or press **Ctrl+Shift+D** for the direct visual route. Check the model
+   and desktop scope in the sharing dialog. Compatible realtime models
+   receive both audio and frames from all visible Windows displays.
    Hide sensitive content before starting. On macOS and Linux, open the
    visible Nexa Browser Workspace, select a tab and release manual control.
    Those platforms share the selected tab only.
 2. Press the mic button or Ctrl+D. Approve sharing if prompted. Wait for
-   the live waveform and **Listening**. Hover over the text field to
-   check the shared surface and model. Click the field to type. A
+   the live waveform. Hover to reveal the controls. Check the selected
+   model under **Settings → Computer Use**. Click the field to type. A
    connection can consume quota even while you are waiting.
 3. Describe the task. For example, say “Open Chrome and click the address bar.”
    The [control agent](LIVE.md#nexa-mode-voice-control) uses the same screen
@@ -157,17 +166,20 @@ dictation. Its automatic send and hands-free options can be changed separately.
    There is no guaranteed deadline or click before the end of every sentence.
 4. Speak again to interrupt a pending action. An input already delivered
    can take effect. To end the session use Stop, the mic button or Escape
-   with the bar focused. You can type in the same session when its protocol
+   with the bar focused. On Windows, pressing and releasing Escape twice
+   within 550 ms also stops an active local bar task or voice session
+   while another application is focused. Holding one key does not count
+   as two presses. You can type in the same session when its protocol
    supports text. Other voice models stop on typing. Collapsing the bar
    ends capture. Switching Windows apps leaves the session running.
 
 On Windows the model can point to a visible control in another app.
 Typing and key presses target the focused app. A drag must stay in one
 window. Nexa Mode checks each action against its numbered image, the current
-window and your approval settings. An outdated action can be refused while
+window and physical input state. An outdated action can be refused while
 the microphone stays connected. Nexa and protected system windows cannot
 receive input. Nexa Mode excludes ordinary Chat history. The host keeps the normal
-tool action record, including the caller's request, for approvals and review.
+tool action record, including the caller's request, for review.
 The session does not create an additional Live meeting or chat follow-up.
 Disabled computer tools prevent control. A failed connection
 never switches to dictation or a different model by itself.
@@ -183,7 +195,7 @@ The bars show input volume. The status line distinguishes a missing
 transcript, an unmatched command, a stale view and a failed launch.
 A short clarifying question may
 appear beside the pointer. The [optional local Mandarin recognizer](../../apps/desktop/scripts/fast-voice/README.md)
-can detect a stop request without selecting or clicking a control. Only the model proposes actions, subject to the normal approval and target checks.
+can detect a stop request without selecting or clicking a control. The host checks the target before sending input.
 
 Realtime microphone input stays available during playback. WebView microphone
 echo cancellation and noise suppression depend on device support. They
@@ -205,9 +217,9 @@ started utterance for review and suppresses a hands-free continuation.
 The meter reads levels only. It cannot identify speakers or prevent a
 separate nearby device from being picked up. The playback guard applies to automatic dictation only on Windows. Browser microphone echo cancellation is requested on all systems.
 
-For typed, dictated and shared-agent commands, sending a request does
-not automatically take a screenshot. The control model requests a view
-when needed, under the existing approval policy. On Windows the bar can
+Ordinary questions do not capture the screen. For an explicit desktop
+task, the Windows bar can take the first authorized view without a
+separate request for a screenshot. The bar can
 remember which app had focus so the keyboard can return to it. That focus
 hint grants no permission to capture or interact with the window.
 
@@ -236,7 +248,7 @@ Nexa Mode also works with non-duplex chat models. In the built-in agent loop,
 small models can select a short `control` ID from one approved observation.
 The next model step can name that control for a click, supported highlight
 or text action. The host expands the choice to the exact target and receipt
-before ordinary checks and approval. Changing targets, steering, replacing
+before checking target identity and permissions. Changing targets, steering, replacing
 the current evidence or supplying conflicting IDs invalidates the shortcut.
 Large lists retain the original controls when adding IDs would exceed the
 observation budget.
@@ -270,7 +282,7 @@ Live video sends frames on its own connection, without an OCR stage per frame.
    returned observation before choosing a subsequent action.
    An optional `guide_label` can explain the target using a short public
    caption. Anyone watching the display may see it. Keep private data out.
-   A caption has its own approval rules. Use **Clear visual guides** to dismiss it early.
+   Captions must be public and non-sensitive. Use **Clear visual guides** to dismiss them early.
 3. For a live conversation, configure a [duplex voice model](LIVE.md), open
    **Screen and voice**, choose a source and start the call in that picker.
    The ordinary voice button starts without video. In Nexa Mode the shared screen

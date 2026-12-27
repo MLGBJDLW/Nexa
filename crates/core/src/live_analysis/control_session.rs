@@ -158,6 +158,98 @@ pub(crate) fn evidence(status: &str, fresh: bool, click: bool) -> Value {
     })
 }
 
+/// Classify a post-action view without claiming that the user's task
+/// succeeded. Only the host can correlate a newly visible menu or owner
+/// with a dispatched click. A different window or changed pixels alone
+/// never release an uncertain delivery.
+pub(crate) fn readback_evidence(
+    status: &str,
+    source: Option<u64>,
+    view: &View,
+    meta: &Value,
+    click: bool,
+) -> Value {
+    let matched = matched_view(status, view.number, meta)
+        && meta["startKeySent"] != true
+        && !(click && status == "input_delivered" && meta["foregroundChanged"] == true);
+    let transition = click
+        && status == "input_delivered"
+        && meta["backend"] == "desktop_gdi"
+        && meta["sameView"] == true
+        && meta["frame"].as_u64() == Some(view.number)
+        && source.is_some_and(|n| n > 0 && n < view.number && meta["baselineFrame"] == n)
+        && meta["inputEpochMatched"] == true
+        && meta["clickTransitionVerified"] == true
+        && matches!(
+            meta["clickTransition"].as_str(),
+            Some("menu" | "menu_closed" | "popup" | "popup_closed" | "foreground")
+        );
+    let start = status == "input_delivered"
+        && meta["backend"] == "desktop_gdi"
+        && meta["startTransitionVerified"] == true
+        && meta["inputEpochMatched"] == true
+        && meta["sameView"] == true
+        && matches!(meta["startSurface"].as_str(), Some("start" | "search"))
+        && meta["frame"] == view.number
+        && source.is_some_and(|n| n > 0 && n < view.number && meta["baselineFrame"] == n);
+    let app = click
+        && status == "input_delivered"
+        && meta["backend"] == "desktop_gdi"
+        && meta["activationPath"] == "visible_icon"
+        && meta["appForegroundVerified"] == true
+        && meta["foregroundChanged"] == true
+        && meta["inputEpochMatched"] == true
+        && meta["sameView"] == true
+        && meta["frame"] == view.number
+        && source.is_some_and(|n| n > 0 && n < view.number && meta["baselineFrame"] == n);
+    let shell_navigation = status == "input_delivered"
+        && meta["backend"] == "desktop_gdi"
+        && (meta["startDismissed"] == true || meta["taskbarFocused"] == true)
+        && meta["inputEpochMatched"] == true
+        && meta["sameView"] == true
+        && meta["frame"] == view.number
+        && source.is_some_and(|n| n > 0 && n < view.number && meta["baselineFrame"] == n);
+    let mut proof = evidence(
+        status,
+        matched || transition || start || app || shell_navigation,
+        click,
+    );
+    if !matches!(proof["delivery"].as_str(), Some("delivered" | "partial")) {
+        return proof;
+    }
+    let check = if app {
+        "visible_app_foreground"
+    } else if start {
+        "start_visible"
+    } else if shell_navigation {
+        if meta["startDismissed"] == true {
+            "start_dismissed"
+        } else {
+            "taskbar_focused"
+        }
+    } else if transition {
+        meta["clickTransition"].as_str().unwrap_or("transition")
+    } else if !matched {
+        "unconfirmed_receiver"
+    } else if proof["effectVerified"] == true {
+        "verified_foreground"
+    } else if meta["menuChanged"] == true {
+        "menu_changed"
+    } else if meta["selectionChanged"] == true {
+        "selection_changed"
+    } else if meta["focusChanged"] == true {
+        "focus_changed"
+    } else if meta["targetRegionChanged"] == true {
+        "target_changed"
+    } else if !view.changed && meta["sameView"] == true {
+        "no_visible_change"
+    } else {
+        "inspect_view"
+    };
+    proof["viewCheck"] = json!(check);
+    proof
+}
+
 pub(crate) fn receipt_status(
     outcome: Result<&str, &str>,
     has_text: bool,
@@ -299,6 +391,181 @@ pub(crate) fn sensitive_words(words: &str) -> bool {
     .any(|p| intent.contains(p))
 }
 
+/// A user's restriction survives ordinary edits and an excursion to another
+/// application. An action's intent, visible page text and tool receipts may
+/// never remove it.
+pub fn draft_only(words: &str) -> bool {
+    static RESTRICTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?ix)(?:",
+            r"(?:不(?:要|用|许|准|需要|能)?|别|勿|禁止|无需|暂缓|先停下)(?:\s*(?:再|先|直接|自动|替我|帮我|给[我他她]|真的|现在|立即|马上|按|点(?:击)?)){0,3}\s*",
+            r"(?:发送|發送|提交|发布|发出|发给|发过去|发消息|发了|发吧|发(?:$|[，。！,.!?？\s]))",
+            r"|(?:只(?:要|需|是|用)?|仅(?:需|仅)?|先)(?:帮我|替我)?(?:起草|拟稿|拟一[份封条]|写(?:个|一份|一封)?草稿|保存草稿|存草稿)",
+            r"|(?:保留|留在|存为|留作|保存为)(?:在)?草稿|等我(?:确认|同意|看过)再发|我自己发",
+            r"|\b(?:(?:do\s+not|don['’]?t|never|without|no|avoid)\s+(?:actually\s+|automatically\s+|click(?:ing)?\s+)?(?:send(?:ing)?|submit(?:ting)?|publish(?:ing)?|post(?:ing)?)",
+            r"|(?:just|only)\s+(?:write\s+(?:a\s+)?)?draft|draft\s+only|(?:leave|keep)\s+(?:(?:it|this)\s+)?(?:as\s+a\s+draft|unsent))\b)"
+        )).expect("fixed draft restriction grammar")
+    });
+    RESTRICTION.is_match(words)
+}
+
+/// A full, standalone user command is needed to release an unsent draft.
+/// Do not interpret a quoted sentence, a question or a correction as consent.
+pub(crate) fn explicit_send(words: &str) -> bool {
+    static SEND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?ix)^(?:",
+            r"(?:好(?:的|了)?[，,]?\s*)?(?:现在|可以|确认)?(?:请|麻烦)?(?:你)?(?:帮我)?(?:把(?:这条|这封|刚才的)?(?:草稿|消息|邮件))?(?:发送|发出去|发出|发过去|发吧)(?:吧|了|出去|给他|给她)?",
+            r"|(?:please\s+)?send(?:\s+(?:it|this|the\s+(?:draft|message|email)))?(?:\s+now)?(?:\s+please)?",
+            r")[。.!！]?$"
+        )).expect("fixed send grammar")
+    });
+    SEND.is_match(words.trim())
+}
+
+fn lookup_request_text(words: &str) -> &str {
+    words
+        .split("\n\nComputer Use preferences from the user\n")
+        .next()
+        .unwrap_or(words)
+}
+
+pub(crate) fn lookup_requested(words: &str) -> bool {
+    let words = lookup_request_text(words).to_lowercase();
+    [
+        "搜",
+        "查找",
+        "查一下",
+        "查下",
+        "查查",
+        "查价",
+        "查价格",
+        "比价",
+        "价格",
+        "多少钱",
+        "报价",
+        "search ",
+        "look up ",
+        "find ",
+        "price",
+        "cost of ",
+    ]
+    .iter()
+    .any(|s| words.contains(s))
+}
+
+fn lookup_and_return(words: &str) -> bool {
+    let words = lookup_request_text(words);
+    let lower = words.to_lowercase();
+    lookup_requested(words)
+        && (draft_only(words)
+            || [
+                "回到",
+                "回去",
+                "回来",
+                "返回",
+                "切回",
+                "再补",
+                "填回",
+                "草稿",
+                "return to",
+                "back to",
+                "come back",
+                "draft",
+            ]
+            .iter()
+            .any(|s| lower.contains(s)))
+}
+
+// A model-supplied "more" flag or an application name alone is not evidence
+// that the user requested work beyond a browser query. Keep only a digest
+// for an explicit address, with case-sensitive path and query preserved.
+#[derive(Clone, Copy)]
+enum BrowserFollowup {
+    Search,
+    Address(blake3::Hash),
+}
+
+impl BrowserFollowup {
+    fn requested(words: &str) -> Option<Self> {
+        let request = lookup_request_text(words);
+        if sensitive_words(request) || submission_label(request) {
+            return None;
+        }
+        static QUERY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"(?i)(?:https?://|www\.)[^\s"'<>，。！？；、]+|搜|查找|查一下|查查|查询|查詢|检索|檢索|\b(?:search|find|look\s+up)\s+"#)
+                .expect("browser navigation in user request")
+        });
+        let query = QUERY.find(request)?;
+        let rest = request[query.end()..].to_lowercase();
+        if ![
+            "然后",
+            "然後",
+            "接着",
+            "接著",
+            "再点",
+            "再點",
+            "再打开",
+            "再打開",
+            "点开",
+            "點開",
+            "点击",
+            "點擊",
+            "点一下",
+            "點一下",
+            "打开第",
+            "打開第",
+            "第一条",
+            "第一條",
+            "第一个结果",
+            "第一個結果",
+            "并打开",
+            "並打開",
+            "并查看",
+            "並查看",
+            "ctrl+f",
+            "ctrl+tab",
+            "then ",
+            "and open ",
+            "and click ",
+            "and select ",
+            "and inspect ",
+            "and read ",
+            "and check ",
+            "first result",
+        ]
+        .iter()
+        .any(|phrase| rest.contains(phrase))
+        {
+            return None;
+        }
+        let token = query.as_str().trim_end_matches(['.', ',', ';']);
+        if token.contains("://") || token.to_ascii_lowercase().starts_with("www.") {
+            Some(Self::Address(blake3::hash(token.as_bytes())))
+        } else {
+            Some(Self::Search)
+        }
+    }
+
+    fn matches(self, text: &str) -> bool {
+        match self {
+            Self::Search => true,
+            Self::Address(digest) => digest == blake3::hash(text.as_bytes()),
+        }
+    }
+}
+
+/// Only the desktop adapter can verify that this shape targeted the
+/// focused browser search field and that its exact query was present.
+pub(crate) fn combined_query(args: &Value) -> bool {
+    args["submit"] == true
+        && args["intent"].is_null()
+        && matches!(args["action"].as_str(), Some("type" | "click"))
+        && args["text"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty() && !text.chars().any(char::is_control))
+}
+
 pub fn draft_input(args: &Value) -> bool {
     matches!(args["action"].as_str(), Some("click" | "type"))
         && args["text"].is_string()
@@ -345,6 +612,10 @@ pub(crate) struct Sequence {
     create_requested: bool,
     closed_at: Option<(u64, u64)>,
     sending: bool,
+    draft_only: bool,
+    return_after_lookup: bool,
+    browser_followup: Option<BrowserFollowup>,
+    searched: bool,
     pending: Option<u8>,
     pub request_response: bool,
     pub active: bool,
@@ -364,6 +635,7 @@ pub(crate) struct Step {
     prior: Vec<&'static str>,
     text: Option<blake3::Hash>,
     enter: bool,
+    lookup: bool,
     local_write: bool,
     closing: bool,
     clicked_at: Option<(u64, u64)>,
@@ -483,6 +755,8 @@ pub(crate) fn operation(args: &Value) -> &'static str {
         Some("highlight") => "highlight",
         Some("observe") => "observe",
         Some("open_app") => "open_app",
+        Some("switch_app") => "switch_app",
+        Some("list_windows") => "list_windows",
         Some("open_url") => "open_url",
         Some("press") if closes_tab(args) => "ctrl+w",
         Some("press") if switches_window(args) => "alt+tab",
@@ -555,7 +829,26 @@ impl Sequence {
                 .iter()
                 .any(|s| words.to_lowercase().contains(s));
         self.create_requested = self.closing && asks_for_new_tab_after_close(words);
-        self.sending = sensitive_words(words) || submission_label(words);
+        self.draft_only = draft_only(words);
+        self.return_after_lookup = lookup_and_return(words);
+        self.browser_followup = BrowserFollowup::requested(words);
+        self.sending = !self.draft_only && (sensitive_words(words) || submission_label(words));
+    }
+
+    pub(crate) fn bind_initial_request(&mut self, words: &str) {
+        if self.count == 0 && self.allowed_closes == 0 {
+            self.bind_request(words);
+        }
+    }
+
+    fn lookup(&self, args: &Value) -> bool {
+        combined_query(args)
+            && (self.return_after_lookup
+                || (!self.draft_only
+                    && !self.sending
+                    && self.browser_followup.is_some_and(|task| {
+                        args["text"].as_str().is_some_and(|text| task.matches(text))
+                    })))
     }
 
     fn commits(&self, args: &Value) -> bool {
@@ -595,6 +888,39 @@ impl Sequence {
         LIMIT.saturating_sub(self.count)
     }
 
+    /// A steering message belongs to the current request. Keep the receipt
+    /// floor and all delivery fences, even if the new words suggest a retry.
+    pub(crate) fn refine(&mut self) {
+        self.field = None;
+        self.stalled = 0;
+        self.repeats = 0;
+    }
+
+    pub(crate) fn refine_request(&mut self, words: &str) {
+        self.refine();
+        if explicit_send(words) {
+            self.draft_only = false;
+            self.sending = true;
+        } else if draft_only(words) {
+            self.draft_only = true;
+            self.sending = false;
+        }
+        self.return_after_lookup |=
+            lookup_and_return(words) || (self.draft_only && lookup_requested(words));
+        if let Some(next) = BrowserFollowup::requested(words) {
+            self.browser_followup = Some(next);
+        }
+    }
+
+    pub(crate) fn can_refine(&self) -> bool {
+        !self.submitted && self.pending.is_none() && self.remaining() > 0
+    }
+
+    pub(crate) fn delivery_limits(&self) -> Value {
+        json!({"submitted": self.submitted, "closes": self.closes,
+            "closesRemaining": self.allowed_closes.saturating_sub(self.closes)})
+    }
+
     /// The reservation is taken before approval and dispatch. Only that
     /// exact attempt can advance. A refusal still consumes the step.
     pub(crate) fn finish_desktop(&mut self, step: &Step, data: &Value, failed: bool) -> bool {
@@ -623,7 +949,21 @@ impl Sequence {
             Some("window_switched") if data["evidence"]["effectVerified"] == true => SWITCHED,
             Some("window_activated") => REUSED,
             Some("tab_shortcut_delivered") => TAB_SENT,
-            Some("submitted") => SUBMITTED,
+            Some("submitted")
+                if data["browserSearchVerified"] == true
+                    && data["inputEpochMatched"] != false
+                    && data["sameReceiver"] != false
+                    && data["evidence"]["uncertain"] != true
+                    && data.get("sourceFrame").is_none_or(|n| n.as_u64() == step.frame)
+                    // A compound click/type/Enter takes a new image before
+                    // Enter. Its readback baseline may follow the source.
+                    && data.get("baselineFrame").is_none_or(|n| {
+                        n.as_u64().zip(step.frame).is_some_and(|(base, source)| source <= base && base < number)
+                    }) =>
+            {
+                SUBMITTED
+            }
+            Some("submitted") => BUTTON_SUBMITTED,
             Some("guide_shown") => HIGHLIGHTED,
             Some("stale_no_input") => STALE_VIEW,
             Some(NOT_FOUND) => NOT_FOUND,
@@ -640,6 +980,11 @@ impl Sequence {
             changed: data["screenChanged"] == true,
         };
         self.advance(step, &result, &view)
+    }
+
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub(crate) fn advance_observation(&mut self, frame: u64) {
+        self.minimum_frame = self.minimum_frame.max(Some(frame));
     }
 
     pub fn stale_frame(&self, args: &Value) -> Option<u64> {
@@ -681,6 +1026,14 @@ impl Sequence {
             return false;
         }
         if self.switch_unconfirmed && switches_window(args) {
+            return false;
+        }
+        // A compound search still has to pass the desktop's browser and
+        // focused-search-field checks. Never substitute a bare Enter.
+        if submission(args)
+            && ((self.draft_only && !self.lookup(args))
+                || (self.searched && (args["intent"] != "submit" || !self.sending)))
+        {
             return false;
         }
         // After a commit allow observation and scrolling, never a second
@@ -742,9 +1095,7 @@ impl Sequence {
         args: &mut Value,
         speech: &mut Option<(String, String)>,
     ) -> Step {
-        if self.count == 0 && self.allowed_closes == 0 {
-            self.bind_request(speech.as_ref().map_or("", |(_, words)| words));
-        }
+        self.bind_initial_request(speech.as_ref().map_or("", |(_, words)| words));
         let shape = signature(args);
         self.repeats = if !self.last_changed && self.previous == Some(shape) {
             self.repeats.saturating_add(1)
@@ -773,6 +1124,7 @@ impl Sequence {
         Step {
             text: args["text"].as_str().map(|s| blake3::hash(s.as_bytes())),
             enter: self.commits(args),
+            lookup: self.lookup(args),
             local_write: args["intent"] == "local_save",
             closing: self.closes(args),
             clicked_at: if args["action"] == "click" {
@@ -840,8 +1192,14 @@ impl Sequence {
                 Ok(HOVER_WITHHELD | INSPECTED | NOT_FOUND)
             )
         {
-            self.submitted |=
-                step.enter || matches!(outcome.as_deref(), Ok(SUBMITTED | BUTTON_SUBMITTED));
+            if step.lookup && outcome.as_deref() == Ok(SUBMITTED) {
+                // The browser verified the query and delivered Enter exactly
+                // once. This is not permission to submit the original draft.
+                self.searched = true;
+            } else {
+                self.submitted |=
+                    step.enter || matches!(outcome.as_deref(), Ok(SUBMITTED | BUTTON_SUBMITTED));
+            }
             if step.local_write {
                 // A label is untrusted. A save on an unchanged surface
                 // cannot open a retry opportunity, even at another point.
@@ -961,6 +1319,8 @@ impl Step {
             "Stop. Never repeat this input. Wait for a new user request."
         } else if status == "hover_withheld" {
             "Only the pointer moved. The click was withheld. Do not replay it. Inspect the new view and wait if the user is in control."
+        } else if self.lookup && result.as_deref() == Ok(SUBMITTED) {
+            "The browser verified the query and delivered Enter once. Check the new result page. Continue only the requested next step on fresh visible evidence. If returning to a draft, verify its original window and leave it unsent. Do not repeat the query or press Enter again."
         } else if status == "submitted" {
             "One submission was delivered. Check the resulting view. Do not repeat the input."
         } else if status == "focus_not_confirmed" {
@@ -998,10 +1358,12 @@ impl Step {
             "readbackMs":self.execution_ms.map(|t|(self.started.elapsed().as_millis() as u64).saturating_sub(t)),
             "nextFrame":view.map(|v|v.number),"screenChanged":view.map(|v|v.changed),
             "stepsRemaining":if advance {LIMIT-self.index}else{0},"next":next});
-        let observed = view
-            .zip(metadata.as_ref())
-            .is_some_and(|(v, m)| matched_view(status, v.number, m));
-        result["evidence"] = evidence(status, observed, self.gesture == "click");
+        let click = self.gesture == "click"
+            && ((self.text.is_none() && !self.enter) || status == NO_EDITOR);
+        result["evidence"] = match view.zip(metadata.as_ref()) {
+            Some((v, m)) => readback_evidence(status, self.frame, v, m, click),
+            None => evidence(status, false, self.gesture == "click"),
+        };
         if let Some(reason) = tab_reason {
             result["reason"] = json!(reason);
         }
@@ -1046,6 +1408,266 @@ pub(super) fn supports_steps(protocol: NativeLiveProtocol) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn draft_restrictions_are_sticky_until_a_standalone_send_command() {
+        let enter = json!({"action":"press","frame":10,"key_sequence":"enter"});
+        for words in [
+            "只起草一条回复",
+            "先别发，改成周五",
+            "写到微信但不要直接发送",
+            "先写个草稿，我自己发",
+            "Draft only. I'll send it myself.",
+            "Don't send it yet.",
+            "Leave it unsent.",
+            "Check the price without sending anything.",
+        ] {
+            assert!(draft_only(words), "{words}");
+            let mut s = Sequence::default();
+            s.bind_initial_request(words);
+            assert!(!s.accepts("computer_use", &enter));
+            for correction in [
+                "补一句谢谢",
+                "继续",
+                "要发送吗？",
+                "如果可以就发出去",
+                "输入“现在发送”",
+                "send it?",
+                "do not send it",
+            ] {
+                assert!(!explicit_send(correction), "{correction}");
+                s.refine_request(correction);
+                assert!(!s.accepts("computer_use", &enter));
+            }
+            s.refine_request("现在发送吧");
+            assert!(s.accepts("computer_use", &enter));
+        }
+        for words in [
+            "发送",
+            "发出去吧",
+            "现在把这条消息发送",
+            "Please send it now.",
+        ] {
+            assert!(explicit_send(words), "{words}");
+            assert!(!draft_only(words));
+        }
+    }
+
+    #[test]
+    fn fast_verified_browser_query_can_continue_navigation_but_never_repeat_enter() {
+        for words in [
+            "打开 Chrome 搜索本地天气，然后点击第一个结果",
+            "用 Chrome 搜索天氣，再點第一個結果。",
+            "Open https://example.org then click the guide.",
+            "Search for a manual and open the first result",
+        ] {
+            let mut seq = Sequence::for_request(words);
+            let text = if words.contains("https://") {
+                "https://example.org"
+            } else {
+                "fixture"
+            };
+            let mut query = json!({"action":"type","frame":46,"text":text,"submit":true});
+            assert!(seq.accepts("computer_use", &query), "{words}");
+            let step = seq.begin("computer_use", &mut query, &mut None);
+            let verified = json!({"frame":47,"sourceFrame":46,"baselineFrame":46,
+                "status":"submitted","browserSearchVerified":true,"screenChanged":true,
+                "sameReceiver":true,"inputEpochMatched":true,"evidence":{"uncertain":false}});
+            assert!(seq.finish_desktop(&step, &verified, false));
+            assert!(!seq.finish_desktop(&step, &verified, false));
+            assert!(seq.can_refine(), "{words}");
+            for args in [
+                json!({"action":"press","frame":47,"key_sequence":"ctrl+f"}),
+                json!({"action":"press","frame":47,"key_sequence":"ctrl+tab"}),
+                json!({"action":"click","frame":47,"x":150,"y":300}),
+            ] {
+                assert!(seq.accepts("computer_use", &args), "{words} {args}");
+            }
+            for args in [
+                json!({"action":"click","frame":46,"x":150,"y":300}),
+                json!({"action":"press","frame":47,"key_sequence":"enter"}),
+                json!({"action":"press","frame":47,"key_sequence":"ctrl+return"}),
+                json!({"action":"click","frame":47,"x":150,"y":300,"intent":"submit"}),
+                json!({"action":"type","frame":47,"text":"another query","submit":true}),
+            ] {
+                assert!(!seq.accepts("computer_use", &args), "{words} {args}");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_browser_lookup_preserves_source_and_last_compound_step() {
+        let words = "Open https://example.org/Case then click the guide";
+        for (text, baseline, allowed) in [
+            ("https://example.org/Case", 48, true),
+            ("https://example.org/case", 48, false),
+            ("https://example.org/Case", 45, false),
+            ("https://example.org/Case", 49, false),
+        ] {
+            let mut seq = Sequence::for_request(words);
+            let mut args =
+                json!({"action":"click","x":123,"y":456,"frame":46,"text":text,"submit":true});
+            let step = seq.begin("computer_use", &mut args, &mut None);
+            let proof = json!({
+                "status":"submitted","browserSearchVerified":true,"sourceFrame":46,
+                "baselineFrame":baseline,"frame":49,"sameReceiver":true,"inputEpochMatched":true,
+                "evidence":{"uncertain":false}
+            });
+            assert!(seq.finish_desktop(&step, &proof, false));
+            assert_eq!(seq.can_refine(), allowed, "baseline={baseline}, {text}");
+        }
+    }
+
+    #[test]
+    fn fast_lookup_needs_the_host_receipt_and_the_original_users_followup() {
+        let task = "Chrome 搜索测试，接着点开第一个结果";
+        let combined = json!({"action":"type","frame":10,"text":"test","submit":true});
+        let proof = json!({"status":"submitted","frame":11,"browserSearchVerified":true});
+        for (words, mut args, receipt) in [
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11}),
+            ),
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11,"browserSearchVerified":false}),
+            ),
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11,"browserSearchVerified":true,"sameReceiver":false}),
+            ),
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11,"browserSearchVerified":true,"sourceFrame":9}),
+            ),
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11,"browserSearchVerified":true,"inputEpochMatched":false}),
+            ),
+            (
+                task,
+                combined.clone(),
+                json!({"status":"submitted","frame":11,"browserSearchVerified":true,"evidence":{"uncertain":true}}),
+            ),
+            (
+                task,
+                json!({"action":"press","key_sequence":"enter","frame":10}),
+                proof.clone(),
+            ),
+            (
+                task,
+                json!({"action":"click","intent":"submit","x":4,"y":20,"frame":10}),
+                proof.clone(),
+            ),
+            ("Send this email.", combined.clone(), proof.clone()),
+            (
+                "Open https://example.org/Case then click the guide",
+                combined.clone(),
+                proof.clone(),
+            ),
+            (
+                "Open Google Chrome then click the guide",
+                combined.clone(),
+                proof.clone(),
+            ),
+            ("搜索商品，然后提交订单", combined.clone(), proof.clone()),
+            (
+                "查找商品\n\nComputer Use preferences from the user\nthen click the first result",
+                combined.clone(),
+                proof.clone(),
+            ),
+        ] {
+            let mut seq = Sequence::for_request(words);
+            let step = seq.begin("computer_use", &mut args, &mut None);
+            assert!(seq.finish_desktop(&step, &receipt, false));
+            assert!(!seq.can_refine(), "{words} {receipt}");
+            assert!(!seq.accepts(
+                "computer_use",
+                &json!({"action":"click","frame":11,"x":1,"y":2})
+            ));
+        }
+    }
+
+    #[test]
+    fn fast_browser_search_after_focus_miss_needs_fresh_evidence_and_a_distinct_route() {
+        let mut seq = Sequence::for_request("在 Chrome 搜索测试，然后打开第一个结果");
+        let mut query = json!({"action":"type","frame":20,"text":"test","submit":true});
+        let step = seq.begin("computer_use", &mut query, &mut None);
+        let view = |number| View {
+            number,
+            jpeg: String::new(),
+            changed: true,
+        };
+        assert!(seq.advance(&step, &Err(NO_EDITOR.into()), &view(21)));
+        assert!(!seq.accepts("computer_use", &query));
+        let mut focus = json!({"action":"press","frame":21,"key_sequence":"ctrl+l"});
+        assert!(seq.accepts("computer_use", &focus));
+        let step = seq.begin("computer_use", &mut focus, &mut None);
+        assert!(seq.advance(&step, &Ok("delivered".into()), &view(22)));
+        query["frame"] = json!(22);
+        assert!(seq.accepts("computer_use", &query));
+        let step = seq.begin("computer_use", &mut query, &mut None);
+        assert!(seq.advance(&step, &Ok(SUBMITTED.into()), &view(23)));
+        assert!(seq.accepts(
+            "computer_use",
+            &json!({"action":"click","x":33,"y":88,"frame":23})
+        ));
+        seq.refine_request("改为草稿，不要发送");
+        assert!(!seq.accepts(
+            "computer_use",
+            &json!({"action":"press","key_sequence":"enter","frame":23})
+        ));
+    }
+
+    #[test]
+    fn draft_lookup_returns_only_after_verified_browser_query_and_never_replays() {
+        let words = "查一下价格，切回原来的微信草稿补一句，不要发出去";
+        let mut search = json!({"action":"type","frame":10,"text":"product price","submit":true});
+        let mut seq = Sequence::for_request(words);
+        assert!(seq.accepts("computer_use", &search));
+        let step = seq.begin("computer_use", &mut search, &mut None);
+        assert!(seq.finish_desktop(
+            &step,
+            &json!({
+                "status":"submitted","browserSearchVerified":true,"frame":11,"screenChanged":true
+            }),
+            false
+        ));
+        assert!(seq.can_refine());
+        assert!(seq.accepts(
+            "computer_use",
+            &json!({
+                "action":"press","frame":11,"key_sequence":"alt+tab"
+            })
+        ));
+        seq.refine_request("不对，是含税价，改成周五");
+        assert!(seq.accepts(
+            "computer_use",
+            &json!({
+                "action":"type","intent":"append","frame":11,"text":"Friday"
+            })
+        ));
+        for args in [
+            json!({"action":"press","frame":11,"key_sequence":"enter"}),
+            json!({"action":"click","frame":11,"x":2,"y":9,"intent":"submit"}),
+            json!({"action":"type","frame":11,"text":"slightly different price","submit":true}),
+        ] {
+            assert!(!seq.accepts("computer_use", &args), "{args}");
+        }
+        for (request, verified) in [(words, false), ("Send it once", true)] {
+            let mut s = Sequence::for_request(request);
+            let step = s.begin("computer_use", &mut search, &mut None);
+            assert!(s.finish_desktop(&step, &json!({
+                "status":"submitted","browserSearchVerified":verified,"frame":11,"screenChanged":true
+            }), false));
+            assert!(!s.can_refine());
+        }
+    }
+
     #[test]
     fn fast_button_receipt_fences_shifted_click_and_second_submission() {
         let mut seq = Sequence::for_request("send it once");
@@ -1213,6 +1835,56 @@ mod tests {
         assert!(!s.accepts("computer_use", &edit));
         s.focus(Some(blake3::hash(b"second")));
         assert!(s.accepts("computer_use", &edit));
+    }
+
+    #[test]
+    fn fast_desktop_menu_transition_requires_a_trusted_click_and_exact_readback() {
+        let view = View {
+            number: 20,
+            changed: true,
+            jpeg: String::new(),
+        };
+        let meta = json!({"frame":20,"baselineFrame":19,"backend":"desktop_gdi","sameView":true,
+            "sameReceiver":false,"clickTransitionVerified":true,"clickTransition":"menu","inputEpochMatched":true});
+        let check = |m: &Value| readback_evidence("input_delivered", Some(19), &view, m, true);
+        let proof = check(&meta);
+        assert_eq!(proof["uncertain"], false);
+        assert_eq!(proof["viewCheck"], "menu");
+        assert_eq!(proof["effectVerified"], false);
+        for field in [
+            "frame",
+            "baselineFrame",
+            "backend",
+            "sameView",
+            "clickTransitionVerified",
+            "clickTransition",
+            "inputEpochMatched",
+        ] {
+            let mut missing = meta.clone();
+            missing[field] = Value::Null;
+            assert_eq!(check(&missing)["uncertain"], true, "{field}");
+        }
+        for (status, click) in [
+            ("submitted", true),
+            ("input_delivered", false),
+            ("field_filled", true),
+        ] {
+            assert_eq!(
+                readback_evidence(status, Some(19), &view, &meta, click)["uncertain"],
+                true
+            );
+        }
+        let mut same = meta.clone();
+        same["sameReceiver"] = json!(true);
+        same["clickTransitionVerified"] = json!(false);
+        let still = View {
+            changed: false,
+            ..view
+        };
+        assert_eq!(
+            readback_evidence("input_delivered", Some(19), &still, &same, true)["viewCheck"],
+            "no_visible_change"
+        );
     }
 
     #[test]
@@ -1469,7 +2141,7 @@ mod tests {
                     seq.reset();
                 }
                 let mut utterance = Some(("same".to_owned(), "继续".to_owned()));
-                let mut app = json!({"action":"open_app","app":"Editor"});
+                let mut app = json!({"action":"press","key_sequence":"win","frame":2});
                 assert!(seq.accepts("computer_use", &app));
                 let _step = seq.begin("computer_use", &mut app, &mut utterance);
                 assert_eq!(utterance.unwrap().0, "same");

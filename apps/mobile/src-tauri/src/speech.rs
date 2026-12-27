@@ -99,6 +99,7 @@ impl SpeechRuntime {
             *slot = Some((id, token.clone()));
         }
         args["action"] = json!("listen");
+        let control = args["control"] == true;
         if request_id.is_some() {
             // Android keeps native channels for the process lifetime. Share one
             // across recordings; the UI accepts events only for its current ID.
@@ -118,6 +119,13 @@ impl SpeechRuntime {
                 let encoded = recorded["audioBase64"].as_str().ok_or("speech_failed")?;
                 if encoded.len() > 2_600_000 { return Err("speech_failed".into()); }
                 let audio = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "speech_failed")?;
+                // PhoneAudioRecorder.wav writes a fixed 44-byte header followed
+                // by mono PCM16. Keep isolated transients off the cloud route.
+                if control && !audio.get(44..).is_some_and(|pcm| {
+                    nexa_core::live_analysis::voice_input::contains_speech(pcm, 16_000)
+                }) {
+                    return Err("speech_no_match".into());
+                }
                 let text = tokio::time::timeout(std::time::Duration::from_secs(90), nexa_core::speech_to_text::transcribe_cloud_wav(audio, &config)).await
                     .map_err(|_| "speech_timeout")?.map_err(|_| "speech_cloud_failed")?;
                 if text.trim().is_empty() { return Err("speech_no_match".into()); }

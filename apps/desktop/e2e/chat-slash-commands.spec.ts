@@ -672,6 +672,38 @@ test('Nexus activation respects reduced-motion preferences', async ({ page }) =>
   await expect(page.getByTestId('nexus-activation-effect')).toHaveCount(0);
 });
 
+test('the orchestrator leaves Nexus controls clickable as the empty composer grows', async ({page}, info) => {
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.goto('/chat/conv-slash');
+  const composer = page.getByTestId('chat-composer-layout');
+  await expect(composer).toHaveAttribute('data-placement','center');
+  await page.getByTestId('chat-more-options').click();
+  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator',exact:true}).click();
+  const dock = page.getByTestId('fleet-dock');
+  await dock.getByTestId('chat-nexus-mode').click();
+  await page.getByTestId('chat-nexus-confirm').click();
+  const details = page.getByTestId('chat-nexus-mode-banner').getByRole('button',{name:'Details'});
+  await expect(details).toBeVisible();
+  await expect(composer).toHaveAttribute('data-placement','bottom');
+  for (const [width,height] of [[1360,900],[1024,640]]) {
+    await page.setViewportSize({width,height});
+    await page.getByTestId('chat-input-textarea').fill(Array(height===640 ? 4 : 1).fill('Draft').join('\n'));
+    await expect.poll(()=>details.evaluate(button=>{
+      const panel=document.querySelector('[data-testid="fleet-dock"]')!.getBoundingClientRect();
+      const target=button.getBoundingClientRect();
+      return panel.height>0 && panel.bottom<=target.top &&
+        button.contains(document.elementFromPoint(target.left+target.width/2,target.top+target.height/2));
+    })).toBe(true);
+  }
+  await page.screenshot({path:info.outputPath('nexus-orchestrator-short.png')});
+  await details.click();
+  await expect(page.getByTestId('chat-nexus-dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await dock.getByRole('button',{name:'Close',exact:true}).click();
+  await expect(composer).toHaveAttribute('data-placement','center');
+  await expectDraft(page.getByTestId('chat-input-textarea'),'Draft\nDraft\nDraft\nDraft');
+});
+
 test('the unified quality select supports Home End Enter and Escape', async ({ page }) => {
   await page.goto('/chat/conv-slash');
   await page.getByTestId('chat-more-options').click();
@@ -764,6 +796,58 @@ test('Custom orchestration exposes bounded runtime controls', async ({ page }) =
   });
 });
 
+test('Architecture stays editable during a run and preserves the preset, roles and quality together', async ({page}, info) => {
+  await page.goto('/chat/conv-slash');
+  const input = page.getByTestId('chat-input-textarea');
+  await input.fill('Run the original task');
+  await page.getByTestId('chat-send').click();
+  await expect(page.getByTestId('chat-stop')).toBeVisible();
+  await page.getByTestId('chat-architecture').click();
+  const menu = page.getByTestId('architecture-menu');
+  await expect(menu.getByTestId('architecture-next-turn')).toContainText('next new task');
+  await selectNexaOption(menu.getByTestId('chat-moa-preset'),'milestone');
+  await selectNexaOption(menu.getByTestId('chat-quality-profile'),'deep');
+  await menu.getByTestId('architecture-role-reviewer').click();
+  await menu.locator('[data-model="analysis-model"]').click();
+  await menu.screenshot({path: info.outputPath('architecture-streaming.png')});
+  await menu.getByRole('button',{name:'Multi-agent orchestrator',exact:true}).click();
+  const dock = page.getByTestId('fleet-dock');
+  await expect(dock.getByTestId('architecture-role-reviewer')).toContainText('analysis-model');
+  await dock.getByTestId('architecture-apply').click();
+  await expect(page.getByTestId('chat-stop')).toBeVisible();
+  const requests = () => page.evaluate(()=>(window as any).__slashAgentChatCalls__);
+  expect(await requests()).toEqual([expect.objectContaining({collaborationMode:'direct',orchestrationProfile:'balanced'})]);
+  await page.reload();
+  await input.fill('Check the next task');
+  await page.getByTestId('chat-send').click();
+  await expect.poll(requests).toEqual([expect.objectContaining({
+    collaborationMode:'mixtureOfAgents',moaPreset:'milestone',orchestrationProfile:'deep',
+    moaRoles:{reviewer:expect.objectContaining({connectionId:'cfg-slash',model:'analysis-model'})},
+  })]);
+});
+
+test('Architecture explains next-task changes in Chinese and discards an unapplied advisor', async ({ page }, info) => {
+  await page.goto('/chat/conv-slash?locale=zh-CN');
+  await page.getByTestId('chat-input-textarea').fill('检查当前任务');
+  await page.getByTestId('chat-send').click();
+  await expect(page.getByTestId('chat-stop')).toBeVisible();
+  const trigger = page.getByTestId('chat-architecture');
+  await trigger.click();
+  const menu = page.getByTestId('architecture-menu');
+  await expect(menu.getByTestId('architecture-next-turn')).toContainText('下个新任务');
+  await selectNexaOption(menu.getByTestId('chat-moa-preset'), 'fastReview');
+  await menu.getByTestId('architecture-role-analyst').click();
+  await menu.locator('[data-model="analysis-model"]').click();
+  await expect(menu.getByTestId('architecture-apply')).toBeEnabled();
+  await menu.screenshot({path: info.outputPath('architecture-zh.png')});
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await trigger.click();
+  await expect(menu.getByTestId('architecture-role-analyst')).not.toContainText('analysis-model');
+  await expect(menu.getByTestId('chat-moa-preset')).toHaveAttribute('data-value','fastReview');
+  await expect(page.getByTestId('chat-stop')).toBeVisible();
+});
+
 test('Architecture assigns roles in the existing MoA contract and restores them on reload',async({page},info)=>{
   await page.goto('/chat/conv-slash');
   const trigger=page.getByTestId('chat-architecture');
@@ -774,7 +858,7 @@ test('Architecture assigns roles in the existing MoA contract and restores them 
     await menu.getByTestId('architecture-role-'+role).click();
     await menu.locator('[data-model="'+model+'"]').click();
   }
-  await expect(menu).toContainText('2 advisors');
+  await expect(menu).toContainText('Advisors selected (2)');
   await page.screenshot({path:info.outputPath('architecture.png')});
   await menu.getByTestId('architecture-apply').click();
   await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Custom');

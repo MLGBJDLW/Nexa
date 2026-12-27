@@ -97,6 +97,49 @@ fn moa_candidate_configs(
     Ok(configs)
 }
 
+fn validate_moa_selection(
+    mode: AgentCollaborationMode,
+    preset: MoaPresetId,
+    roles: Option<&MoaRoleModels>,
+) -> Result<(), String> {
+    if !mode.is_moa() {
+        return if roles.is_some() {
+            Err("Advisor roles require multi-model collaboration.".into())
+        } else {
+            Ok(())
+        };
+    }
+    if roles.is_none() && preset != MoaPresetId::Custom {
+        return Ok(());
+    }
+    let Some(roles) = roles.filter(|roles| roles.assignments().next().is_some()) else {
+        return Err("Choose at least one advisor in Architecture.".into());
+    };
+    if roles.assignments().any(|(_, _, pick)| {
+        pick.connection_id.trim().is_empty()
+            || pick.provider.trim().is_empty()
+            || pick.model.trim().is_empty()
+    }) {
+        return Err("Each advisor needs a connection and model in Architecture.".into());
+    }
+    Ok(())
+}
+
+// Use the final turn policy after Nexus, the quality profile and the saved
+// V2 settings have been reconciled. Advisor calls stay tool-free and have
+// their own ledger, so they never spend a worker's verification slot.
+fn apply_moa_limits(preset: &mut MoaPreset, config: &nexa_core::agent::AgentConfig) {
+    use crate::delegation_scheduler::{DelegationLimitPolicy, DelegationLimitsV2};
+    let limits = DelegationLimitsV2::resolve(config);
+    preset.budget_policy.max_parallel = limits.max_parallel as usize;
+    preset.budget_policy.max_advisor_calls_per_turn =
+        limits.max_calls_per_turn.map(|calls| calls as usize);
+    preset.budget_policy.total_actual_tokens_soft_limit = limits.total_actual_tokens_soft_limit;
+    if let DelegationLimitPolicy::Explicit(limit) = limits.max_output_tokens_per_worker {
+        preset.reference_max_tokens = Some(limit.clamp(1, u64::from(u32::MAX)) as u32);
+    }
+}
+
 fn moa_role_configs(
     roles: &MoaRoleModels,
     candidates: &[DbAgentConfig],
@@ -130,7 +173,9 @@ fn build_moa_provider(
     aggregator: Box<dyn nexa_core::llm::LlmProvider>,
     preset_id: MoaPresetId,
     roles: Option<&MoaRoleModels>,
+    executor_config: &nexa_core::agent::AgentConfig,
 ) -> Result<Box<dyn nexa_core::llm::LlmProvider>, String> {
+    validate_moa_selection(executor_config.collaboration_mode, preset_id, roles)?;
     let candidates = moa_candidate_configs(
         db.list_agent_configs().map_err(|error| error.to_string())?,
         aggregator_config,
@@ -141,6 +186,7 @@ fn build_moa_provider(
         &aggregator_config.provider,
         &aggregator_config.model,
     );
+    apply_moa_limits(&mut preset, executor_config);
     let slots = if let Some(roles) = roles {
         // Explicit assignments never fall through to a different account.
         preset.failure_policy = nexa_core::mixture_of_agents::MoaFailurePolicy::RequireOneAdvisor;
@@ -707,14 +753,9 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     let power_mode = AgentPowerMode::from_wire(power_mode.as_deref())?;
     let collaboration_mode = AgentCollaborationMode::from_wire(collaboration_mode.as_deref())?;
     let moa_preset = MoaPresetId::from_wire(moa_preset.as_deref())?;
-    if let Some(roles) = &moa_roles {
-        if !collaboration_mode.is_moa()
-            || moa_preset != MoaPresetId::Custom
-            || roles.assignments().next().is_none()
-        {
-            return Err("Role assignments require the custom multi-model architecture.".into());
-        }
-    }
+    // Validate every launch path before retry can replace a durable tail.
+    // An explicit assignment overrides the preset's default roster only.
+    validate_moa_selection(collaboration_mode, moa_preset, moa_roles.as_ref())?;
     let orchestration_profile = OrchestrationProfile::from_wire(orchestration_profile.as_deref())?;
     let attachments = normalize_turn_attachments(attachments.unwrap_or_default())?;
     let attachments = (!attachments.is_empty()).then_some(attachments);
@@ -834,6 +875,13 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     }
     if runtime_kind.is_some() && (collaboration_mode.is_moa() || force_workspace_isolation) {
         return Err("Subscription agents use their official runtime directly. Select a direct chat without Mixture of Agents or scheduled workspace isolation.".to_string());
+    }
+    if let Some(roles) = &moa_roles {
+        let candidates = moa_candidate_configs(
+            state.db.list_agent_configs().map_err(|e| e.to_string())?,
+            &db_config,
+        )?;
+        moa_role_configs(roles, &candidates)?;
     }
     conv.provider = db_config.provider.clone();
     conv.model = db_config.model.clone();
@@ -969,12 +1017,14 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     // full history read and a concurrent MAX(sort_order) race on the hot path.
     // Keep the local review decision out of persisted chat content and replay.
     let mut user_artifacts = user_artifacts;
-    // This marker can only narrow a normal desktop turn. A UI preference
-    // can never elevate Plan, automation, approval or package permissions.
-    let panel_request = user_artifacts
-        .as_ref()
-        .is_some_and(|data| data["computerUseFast"] == true)
-        && !force_workspace_isolation
+    // The cursor preference and a stray history flag must not turn ordinary
+    // chat into an unattended controller. Only the bar and paired Fast RPC
+    // issue this envelope. Scheduled and resumed turns retain their policy.
+    let panel_request = user_artifacts.as_ref().is_some_and(|data| {
+        data["kind"] == "fastComputerUse"
+            && data["computerUseFast"] == true
+            && (conversation_id.starts_with("fast-control-") || data["controlSurface"] == "paired")
+    }) && !force_workspace_isolation
         && task_orchestrator_run_id.is_none()
         && resume_checkpoint_id.is_none()
         && !resumes_interaction;
@@ -999,8 +1049,17 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         Some(_) => return Err("Voice handoff requires an active control bar.".into()),
         None => None,
     };
-    let execution_mode = if voice_claim.as_ref().is_some_and(|c| c.read_only) {
-        AgentExecutionMode::Plan
+    // Nexa Mode always starts in normal execution. A legacy device may
+    // still pass an observation-only constraint for this one request.
+    let limited_gestures = panel_request
+        && (nexa_core::nexa_mode::restrict_gestures(&message)
+            || user_artifacts
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|m| m.remove("pairedObservationOnly"))
+                .is_some_and(|v| v == true));
+    let execution_mode = if panel_request {
+        AgentExecutionMode::Normal
     } else {
         execution_mode
     };
@@ -1019,6 +1078,22 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         .and_then(|object| object.remove("reviewNextDisclosure"))
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
+    // Retry restores these markers from the durable message. Derive them
+    // from this launch's typed settings only, never a stale copied artifact.
+    if let Some(map) = user_artifacts
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for key in [
+            "powerMode",
+            "collaborationMode",
+            "orchestrationProfile",
+            "moaRoles",
+            "customOrchestration",
+        ] {
+            map.remove(key);
+        }
+    }
     let mut persisted_user_artifacts = annotate_user_artifacts_with_execution_mode(
         user_artifacts,
         execution_mode,
@@ -1031,9 +1106,13 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         .as_mut()
         .and_then(serde_json::Value::as_object_mut)
     {
-        artifacts.remove("moaRoles");
         if let Some(roles) = &moa_roles {
             artifacts.insert("moaRoles".into(), serde_json::json!(roles));
+        }
+        if orchestration_profile == OrchestrationProfile::Custom {
+            if let Some(options) = &custom_orchestration {
+                artifacts.insert("customOrchestration".into(), serde_json::json!(options));
+            }
         }
     }
     apply_computer_use_instructions(&message, &mut persisted_user_artifacts);
@@ -1593,11 +1672,6 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     );
                 }
             }
-            let provider = if collaboration_mode.is_moa() {
-                build_moa_provider(db.as_ref(), &effective_db_config, provider, moa_preset, moa_roles.as_ref())?
-            } else {
-                provider
-            };
             DesktopAgentBackend::Nexa(provider)
             };
             let preflight = if let DesktopAgentBackend::Nexa(provider) = &backend {
@@ -1740,6 +1814,24 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             let pinned_skill_ids = desktop_turn_config.pinned_skill_ids;
             let context_pack = desktop_turn_config.context_pack;
             let mut executor_config = desktop_turn_config.executor_config;
+            let backend = match backend {
+                DesktopAgentBackend::Nexa(provider) if collaboration_mode.is_moa() => {
+                    DesktopAgentBackend::Nexa(build_moa_provider(
+                        db.as_ref(),
+                        &effective_db_config,
+                        provider,
+                        moa_preset,
+                        moa_roles.as_ref(),
+                        &executor_config,
+                    )?)
+                }
+                backend => backend,
+            };
+            executor_config.fast_instruction_only=fast_control && limited_gestures;
+            if fast_control && !quick_fact && !limited_gestures && !execution_mode.is_plan() {
+                executor_config.voice_correction =
+                    _voice_claim.as_ref().map(|claim| claim.correction.clone());
+            }
             let tool_vision_policy = vision_resolution.as_ref()
                 .map(|resolution| nexa_core::vision_router::VisionRouterPolicy::from_binding_options(&resolution.snapshot.options))
                 .transpose();
@@ -2341,7 +2433,66 @@ mod initialization_error_tests {
     }
 
     #[test]
-    fn custom_architecture_routes_each_role_to_its_selected_connection() {
+    fn moa_custom_requires_roles_and_named_cadences_accept_pinned_roles() {
+        use super::{
+            validate_moa_selection, AgentCollaborationMode::*, MoaPresetId::*, MoaRoleModels,
+        };
+        let roles = MoaRoleModels {
+            reviewer: Some(nexa_core::mixture_of_agents::MoaRoleModel {
+                connection_id: "selected".into(),
+                provider: "open_ai".into(),
+                provider_endpoint_id: None,
+                model: "review".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(validate_moa_selection(MixtureOfAgents, Custom, None).is_err());
+        assert!(
+            validate_moa_selection(MixtureOfAgents, Custom, Some(&MoaRoleModels::default()))
+                .is_err()
+        );
+        assert!(validate_moa_selection(Direct, FastReview, Some(&roles)).is_err());
+        assert!(validate_moa_selection(Direct, Custom, None).is_ok());
+        assert!(validate_moa_selection(MixtureOfAgents, FastReview, None).is_ok());
+        for preset in [
+            FastReview,
+            Custom,
+            Milestone,
+            DeepResearch,
+            CrossModelCodeReview,
+        ] {
+            assert!(validate_moa_selection(MixtureOfAgents, preset, Some(&roles)).is_ok());
+        }
+    }
+
+    #[test]
+    fn moa_uses_resolved_turn_limits_instead_of_stale_worker_defaults() {
+        let config = nexa_core::agent::AgentConfig {
+            subagent_max_parallel: Some(8),
+            subagent_max_calls_per_turn: Some(90),
+            delegation_limits_v2: Some(nexa_core::agent::DelegationLimitsConfig {
+                max_parallel: Some(1),
+                max_calls_per_turn: Some(2),
+                total_actual_tokens_soft_limit: Some(30_000),
+                max_output_tokens_per_step: Some(2_048),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut preset = super::MoaPreset::builtin(super::MoaPresetId::Custom, "open_ai", "actor");
+        assert!(preset.references.is_empty());
+        super::apply_moa_limits(&mut preset, &config);
+        assert_eq!(preset.budget_policy.max_parallel, 1);
+        assert_eq!(preset.budget_policy.max_advisor_calls_per_turn, Some(2));
+        assert_eq!(
+            preset.budget_policy.total_actual_tokens_soft_limit,
+            Some(30_000)
+        );
+        assert_eq!(preset.reference_max_tokens, Some(2_048));
+    }
+
+    #[tokio::test]
+    async fn custom_architecture_routes_each_role_to_its_selected_connection() {
         let db = Database::open_memory().unwrap();
         let config = |id: &str| {
             db.save_agent_config(
@@ -2380,6 +2531,24 @@ mod initialization_error_tests {
         assert_eq!(slots[1].0.model, "inspector");
         assert!(slots[0].1.reasoning_effort.is_none());
         assert_eq!(actor.model, "default");
+        let config = nexa_core::agent::AgentConfig {
+            collaboration_mode: super::AgentCollaborationMode::MixtureOfAgents,
+            ..Default::default()
+        };
+        let provider = super::build_moa_provider(
+            &db,
+            &actor,
+            super::create_provider(super::db_config_to_provider_config(&actor, None)).unwrap(),
+            super::MoaPresetId::Milestone,
+            Some(&roles),
+            &config,
+        )
+        .unwrap();
+        let metadata = provider.runtime_metadata().await.unwrap();
+        assert_eq!(metadata["fanout"], "milestone");
+        assert_eq!(metadata["references"].as_array().unwrap().len(), 2);
+        assert_eq!(metadata["references"][0]["model"], "architect-v2");
+        assert_eq!(metadata["references"][1]["model"], "inspector");
         assert!(super::moa_role_configs(&roles, &[first]).is_err());
         let mut changed = roles.clone();
         changed.analyst.as_mut().unwrap().provider_endpoint_id = Some("another".into());

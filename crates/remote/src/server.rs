@@ -107,8 +107,11 @@ impl RemoteServer {
     }
     pub fn phone_control_devices(&self) -> Value {
         let connected = self.connected_device_ids();
-        json!({"devices":self.devices().into_iter().map(|device| json!({"id":device.id,"name":device.name,
-            "connected":connected.contains(&device.id),"controlEnabled":self.device_control.enabled(&device.id)})).collect::<Vec<_>>()})
+        json!({"devices":self.devices().into_iter().map(|device| {
+            let version = self.device_control.version(&device.id);
+            json!({"id":device.id,"name":device.name,"connected":connected.contains(&device.id),
+                "controlEnabled":version.is_some(),"phoneControlVersion":version})
+        }).collect::<Vec<_>>()})
     }
     pub fn phone_control_enabled_ids(&self) -> Vec<String> {
         self.connected_device_ids()
@@ -953,7 +956,7 @@ async fn socket_session(
     let mut events = server.events.subscribe();
     let control_session = uuid::Uuid::new_v4().to_string();
     let mut control_messages = server.device_control.attach(&device.id, &control_session);
-    if sink.send(Message::Text(json!({"event":"connection:ready","payload":{"device":device,"manifest":server.manifest(),"controlSessionId":control_session}}).to_string().into())).await.is_ok() {
+    if sink.send(Message::Text(json!({"event":"connection:ready","payload":{"device":device,"manifest":server.manifest(),"controlSessionId":control_session,"phoneControlVersion":crate::device_control::PHONE_CONTROL_VERSION}}).to_string().into())).await.is_ok() {
         let (replies, mut responses) = tokio::sync::mpsc::channel::<Message>(8);
         let read = async {
             while let Some(Ok(message)) = source.next().await {
@@ -963,11 +966,11 @@ async fn socket_session(
                         let value = if text == "ping" {
                             json!({"event":"connection:pong","payload":{}})
                         } else if let Ok(hello) = serde_json::from_str::<PhoneControlHello>(&text) {
-                            if hello.r#type != "phoneControl" || hello.version != 1 { continue; }
-                            if server.device_control.enable(&device.id, &control_session, hello.enabled) {
+                            if hello.r#type != "phoneControl" || !(1..=crate::device_control::PHONE_CONTROL_VERSION).contains(&hello.version) { continue; }
+                            if server.device_control.advertise(&device.id, &control_session, hello.enabled, hello.version) {
                                 server.host.phone_control_changed(&device.id, hello.enabled);
                             }
-                            json!({"event":"connection:control","payload":{"enabled":server.device_control.enabled(&device.id)}})
+                            json!({"event":"connection:control","payload":{"enabled":server.device_control.enabled(&device.id),"phoneControlVersion":hello.version}})
                         } else {
                             match serde_json::from_str::<RpcRequest>(&text) {
                                 Ok(input) if input.command.is_audio() => {

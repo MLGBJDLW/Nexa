@@ -1,5 +1,90 @@
 import { expect, test } from '@playwright/test';
 
+test('desktop overlays have a transparent first paint while the application renderer is delayed', async ({page}) => {
+  await page.route('**/src/main.tsx*', route=>route.fulfill({contentType:'text/javascript',body:''}));
+  for (const path of ['/desktop-control-status', '/fast-pointer-reply']) {
+    await page.goto(path);
+    const splash=page.getByTestId('startup-splash');
+    await expect(splash).toHaveCount(1);
+    await expect(splash).toHaveCSS('display','none');
+    for (const element of ['html','body','#root']) {
+      await expect(page.locator(element)).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+    }
+  }
+  await page.goto('/');
+  await expect(page.getByTestId('startup-splash')).toBeVisible();
+});
+
+test.describe('Pet over the native editor', () => {
+  test.use({ deviceScaleFactor: 2, viewport: { width: 293, height: 116 } });
+
+  test('the desktop stays visible on both sides of the Pet during hover and focus changes', async ({page}, info) => {
+    await page.emulateMedia({colorScheme:'dark', reducedMotion:'reduce'});
+    await page.addInitScript(() => {
+      localStorage.setItem('nexa-locale', 'zh-CN');
+      const host = window as any;
+      host.__TAURI_INTERNALS__ = {
+        metadata:{currentWindow:{label:'desktop-control-status'},currentWebview:{label:'desktop-control-status'}},
+        transformCallback(){ return 1; }, unregisterCallback(){},
+        async invoke(command:string, args:any) {
+          if(command==='plugin:event|listen') return 1;
+          if(command==='desktop_control_status_cmd') return [];
+          if(command==='fit_computer_use_panel_cmd') host.__fit=args;
+          if(command==='read_computer_use_panel_cmd') return {
+            owner:'pet', revision:1, collapsed:false,
+            data:{epoch:'one',canSend:true,canRecall:true,pet:true,notice:'',busy:false},
+          };
+          return null;
+        },
+      };
+    });
+    await page.goto('/desktop-control-status');
+    const panel=page.getByTestId('computer-use-panel');
+    const editor=panel.getByRole('textbox');
+    await expect(editor).toHaveAttribute('placeholder','操作电脑');
+    await expect(panel.locator('.cu-perch .cu-pet')).toBeVisible();
+    await expect.poll(()=>page.evaluate(()=>(window as any).__fit?.width)).toBe(293);
+    // Simulate hover/focus paints from a theme. Check the composed pixels,
+    // including ancestors, inside the 132 px wide Windows region.
+    await page.addStyleTag({content:'.cu-panel:hover .cu-perch, .cu-panel:focus-within {background:white}'});
+    const checkClear = async () => {
+      await expect(panel.locator('[title],svg title,[role=tooltip]')).toHaveCount(0);
+      const png=await page.screenshot({omitBackground:true});
+      const sides=await page.evaluate(async data=>{
+        const image=new Image();
+        image.src='data:image/png;base64,'+data;
+        await image.decode();
+        const canvas=document.createElement('canvas');
+        canvas.width=image.width;
+        canvas.height=image.height;
+        const context=canvas.getContext('2d')!;
+        context.drawImage(image,0,0);
+        return [-1,1].map(side=>{
+          const x=image.width/2+side*53*devicePixelRatio;
+          const rgba=context.getImageData(x,4*devicePixelRatio,5*devicePixelRatio,12*devicePixelRatio).data;
+          return rgba.some((v,i)=>i%4===3 && v!==0);
+        });
+      },png.toString('base64'));
+      expect(sides).toEqual([false,false]);
+      return png;
+    };
+    await editor.hover();
+    await expect(panel.locator('.cu-minimize')).toHaveCSS('opacity','1');
+    await checkClear();
+    await editor.click();
+    await expect(editor).toBeFocused();
+    const focused=await checkClear();
+    await info.attach('pet-editor-transparent',{body:focused,contentType:'image/png'});
+    await editor.press('Tab');
+    await expect(editor).not.toBeFocused();
+    await checkClear();
+    await editor.click();
+    // A contrasting desktop makes both sides easy to review in the preview.
+    await page.addStyleTag({content:'body::before{content:"";position:fixed;inset:0;z-index:-1;background:linear-gradient(120deg,#3449aa,#6175e2 55%,#283883)}'});
+    await page.screenshot({path:info.outputPath('pet-editor-focus-zh.png')});
+  });
+});
+
 test('desktop computer-use status identifies active control and stops only its owning computer-use session', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 350, height: 76 });
   await page.addInitScript(() => {
@@ -52,6 +137,7 @@ test('desktop computer-use status identifies active control and stops only its o
   await page.goto('/desktop-control-status');
   await expect(page.getByRole('status')).toContainText('Nexa');
   await expect(page.getByRole('status')).toContainText('Controlling the computer');
+  await expect(page.getByTestId('computer-use-status').locator('[title],svg title')).toHaveCount(0);
   await expect(page.getByTestId('computer-use-path').locator('svg')).toHaveCount(3);
   await expect(page.getByRole('button', { name: 'Stop Computer Use', exact: true })).toBeInViewport();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __desktopAppearances: { accent: number[] }[] }).__desktopAppearances.at(-1)?.accent)).toEqual([20, 184, 166]);
@@ -71,6 +157,7 @@ test('desktop computer-use status identifies active control and stops only its o
   for (const [phase, label] of [['moving', 'Moving to target'], ['committing', 'Sending input'], ['verifying', 'Observing the result']]) {
     await page.evaluate(value => (window as unknown as { __desktopPhase(phase: string): void }).__desktopPhase(value), phase);
     await expect(page.getByRole('status')).toContainText(label);
+    await expect(page.getByRole('status').locator('.sr-only')).toHaveText('Nexa · '+label);
     await expect(page.getByRole('button', { name: 'Stop Computer Use', exact: true })).toBeVisible();
   }
   await page.evaluate(() => (window as unknown as { __desktopWait(): void }).__desktopWait());
@@ -95,6 +182,7 @@ test('desktop computer-use status identifies active control and stops only its o
     show({owner:'another-chat', revision:3, collapsed:true, data:{reply:'stale'}});
   });
   const panel = page.getByTestId('computer-use-panel');
+  await expect(panel.locator('[title],svg title')).toHaveCount(0);
   const micHover = panel.getByRole('button',{name:'Start voice input'});
   await micHover.hover();
   const hoverStyle = () => micHover.evaluate(el => {
@@ -192,6 +280,8 @@ test('Fast native panel keeps the same voice session when the Chinese listening 
   await page.setViewportSize({width:260,height:145});
   await page.mouse.move(80,140);
   await expect(input).toHaveAttribute('placeholder','正在聆听');
+  await expect(bar.locator('[title],svg title')).toHaveCount(0);
+  await expect(input).toHaveAttribute('aria-description',/voice/);
   await expect(bar.getByRole('button',{name:'停止当前操作'})).toBeInViewport({ratio:1});
   await expect(bar.getByRole('button',{name:'停止录音'})).toBeInViewport({ratio:1});
   await expect(bar.locator('.cu-avatar .nexa-logo-mark')).toBeVisible();
@@ -209,6 +299,67 @@ test('Fast native panel keeps the same voice session when the Chinese listening 
   const actions = await page.evaluate(() => (window as any).__actions);
   expect(actions[0].id).toBeTruthy();
   expect(actions[1].captureId).toBe(actions[0].id);
+});
+
+test('Nexa Mode keeps one quiet pill and one exact Stop across desktop actions and readbacks',async({page},info)=>{
+  await page.setViewportSize({width:244,height:190});
+  await page.addInitScript(()=>{
+    localStorage.setItem('nexa-locale','zh-CN');
+    const host=window as any;
+    const active={conversationId:'fast-control-test',runId:'native-run',callId:'tool',toolName:'computer_control'};
+    host.__sizes=[];
+    host.__stops=[];
+    host.__TAURI_INTERNALS__={
+      metadata:{currentWindow:{label:'desktop-control-status'},currentWebview:{label:'desktop-control-status'}},
+      transformCallback(){return 1;},unregisterCallback(){},
+      async invoke(command:string,args:any){
+        if(command==='plugin:event|listen')return 1;
+        if(command==='desktop_control_status_cmd')return [{...active,phase:'verifying',path:['click']}];
+        if(command==='fit_computer_use_panel_cmd')host.__sizes.push(args);
+        if(command==='stop_desktop_control_cmd'||command==='computer_use_panel_action_cmd')host.__stops.push([command,args]);
+        if(command==='read_computer_use_panel_cmd'){
+          let revision=0;
+          const base={epoch:'current',workspaceId:active.conversationId,runId:'renderer-token',controlRunId:active.runId,canSend:true,pet:true,busy:true};
+          host.__show=(data:any)=>args.updates.onmessage({owner:'owner',revision:++revision,collapsed:false,data:{...base,...data}});
+          return {owner:'owner',revision,collapsed:false,data:{...base,progress:'accepted'}};
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto('/desktop-control-status');
+  const panel=page.getByTestId('computer-use-panel');
+  const stop=panel.getByRole('button',{name:'停止当前操作'});
+  const show=(data:object)=>page.evaluate(data=>(window as any).__show(data),data);
+  await expect(panel.getByTestId('fast-activity')).toBeVisible();
+  await expect(panel.locator('.cu-native')).toHaveCount(0);
+  const fit=()=>page.evaluate(()=>(window as any).__sizes.at(-1));
+  await expect.poll(fit).toMatchObject({layout:'idle'});
+  const initial=await fit();
+  await page.setViewportSize({width:initial.width,height:initial.height});
+  const rect=await stop.boundingBox();
+  for(const [progress,pose] of [['viewing','searching'],['operating','runningTool'],['checking','reviewing']]){
+    await show({progress,path:['click']});
+    await expect(panel).toHaveAttribute('data-pose',pose);
+    await panel.locator('.cu-avatar').hover();
+    await expect(panel.locator('[title],svg title,[role=tooltip]')).toHaveCount(0);
+    await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','');
+    await expect(panel.locator('.cu-state,.cu-native')).toHaveCount(0);
+    await expect(panel.getByTestId('fast-progress')).toHaveClass('sr-only');
+    await expect(panel).not.toContainText(/正在核对结果|正在查看画面|正在观察结果/);
+    expect(await stop.boundingBox()).toEqual(rect);
+    expect(await fit()).toEqual(initial);
+  }
+  await page.mouse.move(1,1);
+  await page.screenshot({path:info.outputPath('quiet-readback-zh.png'),omitBackground:true});
+  await stop.click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__stops)).toEqual([
+    ['stop_desktop_control_cmd',{conversationId:'fast-control-test',runId:'native-run'}],
+    ['computer_use_panel_action_cmd',{owner:'owner',action:{kind:'stop',runId:'renderer-token',epoch:'current'}}],
+  ]);
+  await show({progress:'checking',notice:'无法确认输入结果，请先核对。'});
+  await expect(panel.getByRole('alert')).toBeVisible();
+  await expect(panel.getByTestId('fast-activity')).toHaveCount(0);
 });
 
 test('Fast cursor window sizes to plain text, flips in place and clears on retirement',async({page},info)=>{
@@ -265,7 +416,12 @@ test('Fast cursor window sizes to plain text, flips in place and clears on retir
   expect(typing.at(-1)!.length).toBeGreaterThan(typing[0].length);
   expect(typing.every((part,i)=>!i||part.startsWith(typing[i-1]))).toBe(true);
   await page.emulateMedia({reducedMotion:'reduce'});
-  await page.evaluate(()=>(window as any).__reply.onmessage({revision:27,text:'<script>no HTML</script>',reverse:false}));
+  await page.evaluate(()=>(window as any).__reply.onmessage({revision:27,text:'<proposed_plan>\n# 操作计划\n'+('检查窗口。'.repeat(100))+'</proposed_plan>',reverse:false}));
+  await expect(reply).toHaveCount(0);
+  await page.evaluate(()=>(window as any).__reply.onmessage({revision:28,text:'<think>尝试</think>\nTool use: computer_use\n<tool_call>{"action":"click"}</tool_call>\n无法确认是否发送，请先核对。',reverse:false}));
+  await expect(reply).toHaveText('无法确认是否发送，请先核对。');
+  await expect(reply.locator('span')).toHaveAttribute('aria-label','无法确认是否发送，请先核对。');
+  await page.evaluate(()=>(window as any).__reply.onmessage({revision:29,text:'<script>no HTML</script>',reverse:false}));
   await expect(reply).toHaveText('<script>no HTML</script>');
   await expect(page.locator('.fast-reply-line script')).toHaveCount(0);
   await expect(reply).toHaveCount(0,{timeout:7000});

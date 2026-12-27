@@ -53,7 +53,7 @@ export function replyLookStyle(look?: ReplyLook) {
   const painted=paper || ink;
   const background=paper ? lightPaper[paper] : painted ? (dark?'#101218':'#fcfdff') : undefined;
   const color=ink?(dark?brightInk:darkInk)[ink]:painted?(dark?'#f9fbff':'#11151a'):undefined;
-  return {background,color,fontSize:size==='large'?23:size==='small'?13:undefined,WebkitLineClamp:size==='large'?8:12};
+  return {background,color,fontSize:size==='large'?23:size==='small'?13:undefined,WebkitLineClamp:size==='large'?7:5};
 }
 
 export function adjustLook(previous: ReplyLook, edit: OverlayEdit): ReplyLook {

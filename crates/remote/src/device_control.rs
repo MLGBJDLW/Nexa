@@ -10,11 +10,15 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 pub const PHONE_CONTROL_CAPABILITY: &str = "phone-control-v1";
+// The base capability stays compatible with old clients. A gesture
+// version belongs to one authenticated socket, never to a paired ID.
+pub(crate) const PHONE_CONTROL_VERSION: u32 = 2;
 const LOST: &str = "Phone control disconnected or was disabled. The action outcome may be unknown; observe after reconnecting before deciding what to do. Never repeat an uncertain send.";
 
 struct Connection {
     session: String,
     enabled: bool,
+    version: u32,
     sender: mpsc::Sender<Value>,
 }
 struct Pending {
@@ -51,6 +55,7 @@ impl DeviceControl {
             Connection {
                 session: session.into(),
                 enabled: false,
+                version: 1,
                 sender,
             },
         );
@@ -74,7 +79,14 @@ impl DeviceControl {
             }
         }
     }
-    pub fn enable(&self, owner: &str, session: &str, enabled: bool) -> bool {
+    #[cfg(test)]
+    fn enable(&self, owner: &str, session: &str, enabled: bool) -> bool {
+        self.advertise(owner, session, enabled, 1)
+    }
+    pub fn advertise(&self, owner: &str, session: &str, enabled: bool, version: u32) -> bool {
+        if !(1..=PHONE_CONTROL_VERSION).contains(&version) {
+            return false;
+        }
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let Some(connection) = state
             .connections
@@ -85,6 +97,7 @@ impl DeviceControl {
         };
         let changed = connection.enabled != enabled;
         connection.enabled = enabled;
+        connection.version = version;
         if !enabled {
             Self::clear_pending(&mut state, owner);
         }
@@ -102,12 +115,16 @@ impl DeviceControl {
         }
     }
     pub fn enabled(&self, owner: &str) -> bool {
+        self.version(owner).is_some()
+    }
+    pub fn version(&self, owner: &str) -> Option<u32> {
         self.state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .connections
             .get(owner)
-            .is_some_and(|connection| connection.enabled)
+            .filter(|connection| connection.enabled)
+            .map(|connection| connection.version)
     }
     pub fn complete(
         &self,
@@ -145,20 +162,35 @@ impl DeviceControl {
     pub async fn request(
         self: &Arc<Self>,
         owner: &str,
-        arguments: Value,
+        mut arguments: Value,
         cancel: CancellationToken,
     ) -> Result<Value, String> {
         if cancel.is_cancelled() {
             return Err("Phone request cancelled before dispatch.".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let receiver = {
+        let screenshot = arguments["action"] == "screenshot";
+        let (receiver, version) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.pending.values().any(|pending| pending.owner == owner) {
                 return Err("This phone is busy with another operation. Wait for its result before continuing.".into());
             }
             let connection = state.connections.get(owner).filter(|connection|connection.enabled)
                 .ok_or("Enable this computer's phone control in Nexa Mobile settings while the phone is connected and unlocked.")?;
+            // Validate and enqueue under one lock. A reconnect to an old
+            // build must never turn a double tap into an ordinary tap.
+            let version = connection.version;
+            if let Err(code) = adapt_gesture(&mut arguments, version) {
+                let message = if code == "phone_gesture_unsupported" {
+                    "This phone connection does not support that gesture. Update Nexa Mobile and reconnect. No input was sent."
+                } else {
+                    "Invalid phone gesture arguments. No input was sent."
+                };
+                return Ok(
+                    json!({"code":code,"actionPerformed":false,"actionAccepted":false,
+                    "retryable":false,"phoneControlVersion":version,"message":message}),
+                );
+            }
             let session = connection.session.clone();
             let sender = connection.sender.clone();
             let (result, receiver) = oneshot::channel();
@@ -181,23 +213,147 @@ impl DeviceControl {
                     "The phone connection is busy or closed. No input was dispatched.".into(),
                 );
             }
-            receiver
+            (receiver, version)
         };
         let _guard = RequestGuard {
             broker: self.clone(),
             id,
         };
-        tokio::select! {
+        let mut result = tokio::select! {
             result = receiver => result.unwrap_or_else(|_|Err(LOST.into())),
             _ = cancel.cancelled() => Err("Phone request cancelled. Observe before deciding whether another action is needed; never repeat an uncertain send.".into()),
             _ = tokio::time::sleep(Duration::from_secs(30)) => Err("The phone did not return an outcome. Observe before deciding whether another action is needed; never repeat an uncertain send.".into()),
+        }?;
+        if screenshot && result.is_object() {
+            result["phoneControlVersion"] = json!(version);
+        }
+        Ok(result)
+    }
+}
+
+fn adapt_gesture(args: &mut Value, version: u32) -> Result<(), &'static str> {
+    let action = args["action"].as_str().unwrap_or_default();
+    let scroll = matches!(action, "scroll_forward" | "scroll_backward");
+    let point = args.get("x").is_some() || args.get("y").is_some();
+    let node = args.get("nodeId").is_some();
+    if args
+        .get("tapCount")
+        .is_some_and(|v| action != "tap" || !matches!(v.as_u64(), Some(1 | 2)))
+        || (action == "tap" && (!point || node))
+        || (scroll && (point == node || node && !args["nodeId"].as_u64().is_some_and(|n| n < 512)))
+        || (point
+            && (action != "tap" && !scroll
+                || ["x", "y"]
+                    .iter()
+                    .any(|k| !args[*k].as_f64().is_some_and(|v| v.is_finite() && v >= 0.))))
+        || (matches!(action, "home" | "recents")
+            && ["nodeId", "observationId", "packageName", "text"]
+                .iter()
+                .any(|k| args.get(*k).is_some()))
+        || (action == "open_app" && args["nexaFastFeedback"] == true)
+    {
+        return Err("invalid_phone_gesture");
+    }
+    if version < 2 {
+        if action == "recents" || args["tapCount"] == 2 || scroll && point {
+            return Err("phone_gesture_unsupported");
+        }
+        // A v1 peer knows only the original single-tap shape.
+        if let Some(fields) = args.as_object_mut() {
+            fields.remove("tapCount");
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_control_legacy_peers_keep_original_single_tap_and_node_scroll() {
+        let mut single = json!({"action":"tap","tapCount":1,"x":44.5,"y":38,"observationId":"o","packageName":"p"});
+        adapt_gesture(&mut single, 1).unwrap();
+        assert_eq!(
+            single,
+            json!({"action":"tap","x":44.5,"y":38,"observationId":"o","packageName":"p"})
+        );
+        for mut gesture in [
+            json!({"action":"scroll_forward","nodeId":0}),
+            json!({"action":"scroll_backward","nodeId":511}),
+            json!({"action":"home"}),
+        ] {
+            let original = gesture.clone();
+            adapt_gesture(&mut gesture, 1).unwrap();
+            assert_eq!(gesture, original);
+        }
+        for mut bad in [
+            json!({"action":"scroll_forward","nodeId":1,"x":2,"y":3}),
+            json!({"action":"scroll_backward","x":1}),
+            json!({"action":"recents","packageName":"p"}),
+            json!({"action":"tap","tapCount":3,"x":1,"y":2}),
+            json!({"action":"click","tapCount":2,"nodeId":9}),
+            json!({"action":"open_app","nexaFastFeedback":true}),
+        ] {
+            assert_eq!(adapt_gesture(&mut bad, 2), Err("invalid_phone_gesture"));
+        }
+    }
+
+    #[tokio::test]
+    async fn phone_control_extended_gestures_are_never_downgraded_or_replayed() {
+        let broker = Arc::new(DeviceControl::default());
+        let mut socket = broker.attach("phone", "v2");
+        assert!(broker.advertise("phone", "v2", true, 2));
+        let extended = [
+            json!({"action":"tap","tapCount":2,"x":147.5,"y":120,"observationId":"o","packageName":"p"}),
+            json!({"action":"recents"}),
+            json!({"action":"scroll_backward","x":10,"y":20}),
+            json!({"action":"scroll_forward","x":10,"y":20}),
+        ];
+        for gesture in &extended {
+            let task = tokio::spawn({
+                let broker = broker.clone();
+                let args = gesture.clone();
+                async move {
+                    broker
+                        .request("phone", args, CancellationToken::new())
+                        .await
+                }
+            });
+            let event = tokio::time::timeout(Duration::from_secs(2), socket.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&event["payload"]["arguments"], gesture);
+            broker
+                .complete(
+                    "phone",
+                    "v2",
+                    event["payload"]["id"].as_str().unwrap(),
+                    json!({"ok":true}),
+                )
+                .unwrap();
+            assert_eq!(task.await.unwrap().unwrap()["ok"], true);
+        }
+        let mut old_client = broker.attach("phone", "v1");
+        assert!(broker.advertise("phone", "v1", true, 1));
+        assert!(!broker.advertise("phone", "v2", true, 2));
+        assert_eq!(broker.version("phone"), Some(1));
+        for gesture in extended {
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                broker.request("phone", gesture, CancellationToken::new()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(result["code"], "phone_gesture_unsupported");
+            assert_eq!(result["actionPerformed"], false);
+            assert_eq!(result["retryable"], false);
+        }
+        assert!(old_client.try_recv().is_err());
+        assert!(broker.state.lock().unwrap().pending.is_empty());
+    }
 
     #[tokio::test]
     async fn responses_are_bound_to_device_and_connection() {
@@ -282,7 +438,7 @@ mod tests {
             let cancel = cancel.clone();
             async move {
                 broker
-                    .request("phone", json!({"action":"tap"}), cancel)
+                    .request("phone", json!({"action":"tap","x":1,"y":1}), cancel)
                     .await
             }
         });

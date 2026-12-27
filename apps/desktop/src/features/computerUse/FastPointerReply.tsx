@@ -2,22 +2,14 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { adjustLook, replyLookStyle, type ReplyLook, type OverlayEdit } from './replyAppearance';
+import { compactControlReply as shortReply, visibleControlReply } from './fastReply';
 import './fastPointerReply.css';
 
 // Windows supplies orientation changes from the compositor-paced native worker.
 type Caption = {revision:number; text:string; look?:ReplyLook; reverse?:boolean; paint?:string};
 const lifetime = (text:string)=>Math.min(18000,Math.max(5500,1600+Array.from(text).length*110));
 
-// Never render markdown, tool payloads or follow-up controls on the desktop.
-export function shortReply(raw:string) {
-  const text=raw.split('%%%')[0].split('~~~')[0].split('\x60\x60\x60')[0]
-    .replace(/!\[[^\]]*]\([^)]*\)/g,'').replace(/\[([^\]]+)]\([^)]*\)/g,'$1')
-    .replace(/(^|\n)\s*#{1,6}\s+/g,' ').replace(/\*\*|__|\x60/g,'')
-    .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]+/g,' ').trim();
-  if (/^[{[]/.test(text) || /^<(?:thinking|tool|analysis)/i.test(text))return '';
-  const chars=Array.from(text);
-  return chars.length>220 ? chars.slice(0,219).join('')+'…' : text;
-}
+export { shortReply };
 
 type GraphemeSegmenter = new (locale?:string,options?:{granularity:'grapheme'})=>{
   segment(text:string): Iterable<{segment:string}>;
@@ -87,17 +79,17 @@ export function FastPointerReplyPage() {
     return ()=>{live=false;updates.onmessage=()=>{};document.documentElement.classList.remove('fast-reply-surface');};
   },[]);
   const revision=caption?.revision;
-  const text=caption?.text;
+  const text=caption && shortReply(caption.text);
   const nativeFollow=caption?.reverse!==undefined;
   useEffect(()=>{
-    if(!caption?.paint||typeof BroadcastChannel==='undefined')return;
+    if(!text || !caption?.paint||typeof BroadcastChannel==='undefined')return;
     const id=caption.paint;
     const frame=requestAnimationFrame(()=>{
       const channel=new BroadcastChannel('nexa:bar-paint');
       channel.postMessage(id);channel.close();
     });
     return ()=>cancelAnimationFrame(frame);
-  },[caption?.paint]);
+  },[caption?.paint,text]);
   useLayoutEffect(()=>{
     const element=root.current;
     if(!element||!text||revision===undefined)return;
@@ -122,8 +114,8 @@ export function FastPointerReplyPage() {
     },lifetime(text));
     return ()=>{stopped=true;window.clearTimeout(dismiss);window.cancelAnimationFrame(frame);};
   },[revision,text,nativeFollow]);
-  return caption ? <div className="fast-reply-measure" ref={root}>
-    <Bubble text={caption.text} look={caption.look} reverse={caption.reverse??reverse}/>
+  return caption && text ? <div className="fast-reply-measure" ref={root}>
+    <Bubble text={text} look={caption.look} reverse={caption.reverse??reverse}/>
   </div> : null;
 }
 
@@ -170,8 +162,9 @@ let lastPoint:{x:number;y:number}|undefined;
 // Only discard standalone acknowledgements after an action. Never match a
 // prefix: "Opened. Which item?" and "已打开，但需要登录" are useful replies.
 function receiptOnly(answer:string) {
-  const text=shortReply(answer).replace(/[.!。！]$/u,'').trim();
-  return /^(?:done|completed|clicked|opened|closed|restored|action completed|open request sent|returned to the existing window)$/iu.test(text)
+  const text=visibleControlReply(answer).replace(/\*\*|__|`/g,'').replace(/[.!。！]$/u,'').trim();
+  return /^(?:done|completed|clicked|opened|closed|restored|action completed|open request sent|returned to the existing window|the app is in the foreground|window switched|tab shortcut sent)$/iu.test(text)
+    || /^(?:已切换到目标应用|已按下切换标签页的快捷键)$/u.test(text)
     || /^(?:i(?:'ve)? )?(?:opened|closed|restored|switched to) (?:the )?(?:current |previous |new )?(?:browser|window|tab)$/iu.test(text)
     || /^已经?(?:完成|执行|点击|打开|关闭|恢复|切换|切回)了?(?:(?:当前|上一个|新建的)?(?:窗口|标签页|浏览器))?$/u.test(text);
 }
@@ -202,9 +195,9 @@ export function usePointerReply(owner:string,epoch:string,collapsed:boolean,answ
     const current=visible.current;
     tracking.current=false;
     look.current=adjustLook(look.current,edit);
-    // Never resurrect an expired or explicitly dismissed reply. A fresh
-    // neutral sample previews the chosen style for future replies instead.
-    show(current && current.until>performance.now()?current.text:'Nexa',undefined,true);
+    // Keep styling for the next answer. Never create a placeholder bubble
+    // when there is no current reply or an earlier one has expired.
+    if(current && current.until>performance.now())show(current.text,undefined,true);
   };
   useLayoutEffect(()=>{
     look.current={};

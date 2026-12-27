@@ -218,12 +218,10 @@ impl AgentExecutor {
             .await;
             return Err(CoreError::Agent(trace_message.to_string()));
         }
-        let proposed_plan_artifact = self
-            .config
-            .execution_mode
-            .is_plan()
-            .then(|| extract_proposed_plan_artifact(&final_text))
-            .flatten();
+        let proposed_plan_artifact = (self.config.execution_mode.is_plan()
+            && !self.config.request_kind.is_fast_computer_use())
+        .then(|| extract_proposed_plan_artifact(&final_text))
+        .flatten();
         let verification_artifact = if self.config.execution_mode.is_plan() {
             serde_json::json!({
                 "kind": "verification",

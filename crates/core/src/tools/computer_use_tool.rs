@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 pub mod fast_frame;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub mod fast_live;
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(super) mod running;
 mod visual_text;
 
 use async_trait::async_trait;
@@ -90,6 +92,15 @@ pub fn desktop_session_stop_token(
     turn_id: Option<&str>,
 ) -> crate::agent::CancellationToken {
     control_session(conversation_id, turn_id).stopped
+}
+
+/// Session-scoped emergency stop for the Windows control bar, including
+/// model waits. Dropping this future leaves no background polling task.
+pub async fn wait_for_desktop_stop_gesture() {
+    #[cfg(all(windows, feature = "desktop-control"))]
+    super::computer_input::wait_for_stop_pair().await;
+    #[cfg(not(all(windows, feature = "desktop-control")))]
+    std::future::pending::<()>().await;
 }
 
 pub fn release_desktop_session(conversation_id: &str, turn_id: &str) {
@@ -190,6 +201,8 @@ struct ScreenshotGuard {
     // Set only by the local Fast desktop sampler. Retires with its pixels.
     #[cfg(all(windows, feature = "desktop-control"))]
     desktop: Option<monitors::DesktopMapping>,
+    #[cfg(all(windows, feature = "desktop-control"))]
+    search_box: Option<platform::start::SearchBox>,
     #[cfg(all(windows, feature = "desktop-control"))]
     route: Vec<(i32, i32)>,
     #[cfg(all(windows, feature = "desktop-control"))]
@@ -579,6 +592,8 @@ fn frame_guard<P: image::Pixel<Subpixel = u8> + 'static>(
         frame_hashes: None,
         #[cfg(all(windows, feature = "desktop-control"))]
         desktop: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        search_box: None,
         #[cfg(all(windows, feature = "desktop-control"))]
         route: Vec::new(),
         #[cfg(all(windows, feature = "desktop-control"))]
@@ -2491,6 +2506,8 @@ impl ControlProgress {
 struct ControlCommitTracker {
     #[cfg(all(windows, feature = "desktop-control"))]
     mode: ComputerUseMode,
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pointer: Arc<Mutex<Option<platform::pointer::Dispatch>>>,
     highlight_only: bool,
     interaction: crate::observed_interaction::InteractionCommit,
     cancelled: Arc<AtomicBool>,
@@ -2510,6 +2527,22 @@ struct ControlCommitTracker {
 }
 
 impl ControlCommitTracker {
+    fn pointer_dispatch(&self) -> Option<serde_json::Value> {
+        #[cfg(all(windows, feature = "desktop-control"))]
+        {
+            let active = self.worker_state.load(AtomicOrdering::Acquire) == WORKER_STARTED;
+            self.pointer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|dispatch| dispatch.facts(active))
+        }
+        #[cfg(not(all(windows, feature = "desktop-control")))]
+        {
+            None
+        }
+    }
+
     #[cfg(any(all(windows, feature = "desktop-control"), test))]
     fn begin_input_watch(
         &self,
@@ -2787,7 +2820,7 @@ fn control_failure_result(
         _ => "Computer action arguments or pre-commit conditions were invalid. Review the schema and fresh observation without reusing sensitive values.",
     };
     let message = if failure.phase.effect_may_have_occurred() {
-        format!("{message} Last failed check: {}. Input delivery: {:?}; post-action evidence: unavailable. Delivery includes focus or pointer preparation and does not prove the requested action completed.",
+        format!("{message} Last failed check: {}. Input delivery: {:?}. Post-action evidence is unavailable. Only a fresh observation can establish the effect.",
             failure.pre_commit_kind.map(|kind| precondition_contract(kind).0).unwrap_or("unknown"),
             failure.interaction(commit).delivery)
     } else {
@@ -4117,23 +4150,31 @@ pub(in crate::tools) use platform::editor::{
 /// observation through the usual permission checks.
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(crate) async fn fast_window_inventory(scope: &str) -> Option<String> {
-    let windows =
-        tokio::time::timeout(Duration::from_millis(150), blocking(platform::list_windows))
-            .await
-            .ok()?
-            .ok()?;
+    let windows = tokio::time::timeout(
+        Duration::from_millis(200),
+        blocking(platform::running_windows),
+    )
+    .await
+    .ok()?
+    .ok()?;
     compact_inventory(scope, windows)
 }
 
 #[cfg(any(test, all(windows, feature = "desktop-control")))]
 fn compact_inventory(scope: &str, windows: Vec<WindowSnapshot>) -> Option<String> {
-    let windows: Vec<_> = windows
+    // Minimized entries describe running apps, not addressable pixels.
+    let (minimized, windows): (Vec<_>, Vec<_>) = windows
         .into_iter()
-        .filter(|w| !w.observation_only && !w.minimized)
-        .take(12)
-        .collect();
+        .filter(|w| !w.observation_only)
+        .partition(|w| w.minimized);
+    let minimized = minimized
+        .into_iter()
+        .map(|w| w.app_name)
+        .collect::<std::collections::BTreeSet<_>>();
     if windows.is_empty() {
-        return None;
+        return (!minimized.is_empty()).then(|| {
+            serde_json::json!({"visibleWindows":[],"minimizedApps":minimized}).to_string()
+        });
     }
     let rows: Vec<_> = windows
         .iter()
@@ -4147,7 +4188,10 @@ fn compact_inventory(scope: &str, windows: Vec<WindowSnapshot>) -> Option<String
             .collect(),
     )
     .ok()?;
-    Some(serde_json::json!({"observation_id":token,"visibleWindows":rows}).to_string())
+    Some(
+        serde_json::json!({"observation_id":token,"visibleWindows":rows,"minimizedApps":minimized})
+            .to_string(),
+    )
 }
 
 async fn matching_window_inventory<F, Fut>(
@@ -4984,6 +5028,7 @@ impl Tool for ComputerControlTool {
                                     "effect": outcome.effect,
                                     "stateChanged": outcome.state_changed,
                                     "interaction": outcome.interaction(&worker_commit_tracker.interaction),
+                                    "pointerDispatch": worker_commit_tracker.pointer_dispatch(),
                                     "inputGuards": super::computer_input::physical_epoch().capabilities(),
                                     "screenContentPersistence": "removed"
                                 }),
@@ -4994,6 +5039,7 @@ impl Tool for ComputerControlTool {
                                     crate::activity::ActivityState::Completed,
                                     with_control_delivery(serde_json::json!({
                                         "stage": "observed",
+                                        "pointerDispatch": worker_commit_tracker.pointer_dispatch(),
                                         "stateChanged": outcome.state_changed,
                                         "targetIdentity": worker_target_identity,
                                         "windowId": window_id,
@@ -5028,6 +5074,7 @@ impl Tool for ComputerControlTool {
                                     },
                                     "observationConsumed": failure.observation_consumed,
                                     "failureCode": failure_code,
+                                    "pointerDispatch": worker_commit_tracker.pointer_dispatch(),
                                     "targetIdentity": worker_target_identity,
                                     "windowId": window_id,
                                     "consumedObservationId": worker_consumed_observation_id,
@@ -5098,6 +5145,9 @@ impl Tool for ComputerControlTool {
             });
             let interaction = outcome.interaction(&commit_tracker.interaction);
             let mut data = with_control_delivery(data, interaction);
+            if let Some(pointer) = commit_tracker.pointer_dispatch() {
+                data["pointerDispatch"] = pointer;
+            }
             if let Some(receipt) = terminal_window_receipt(
                 &outcome,
                 interaction,
@@ -5216,7 +5266,7 @@ impl Tool for ComputerControlTool {
             )),
             result = action => result,
         };
-        Ok(match result {
+        let mut result = match result {
             Ok(result) => result,
             Err(failure) => {
                 let mut result = control_failure_result(
@@ -5235,7 +5285,25 @@ impl Tool for ComputerControlTool {
                 }
                 result
             }
-        })
+        };
+        if let (Some(artifacts), Some(pointer)) = (
+            result
+                .artifacts
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut),
+            cancellation_tracker.pointer_dispatch(),
+        ) {
+            if result.is_error
+                && pointer["requestedDelivered"] == false
+                && pointer["moveEvents"].as_u64().is_some_and(|n| n > 0)
+            {
+                result.content.push_str(
+                    "\nThe cursor moved. Windows accepted no button press or wheel step. Inspect the current view before deciding what to do next.",
+                );
+            }
+            artifacts.insert("pointerDispatch".into(), pointer);
+        }
+        Ok(result)
     }
 }
 
@@ -5244,7 +5312,7 @@ impl Tool for ComputerControlTool {
 mod platform;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(super) use platform::browser::{
-    foreground_browser, reuse_application, reuse_package, reuse_running, Match as ApplicationMatch,
+    foreground_browser, reuse_application, Match as ApplicationMatch,
 };
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(super) use platform::PhysicalPixels;

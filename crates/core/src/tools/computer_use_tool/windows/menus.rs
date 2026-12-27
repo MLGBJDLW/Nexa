@@ -35,6 +35,33 @@ fn menu_handle(window: HWND) -> Option<HMENU> {
     (!info.hMenu.0.is_null()).then_some(info.hMenu)
 }
 
+/// TrackPopupMenu takes capture for its menu loop. That is the expected
+/// receiver only for the verified native menu, never for its background,
+/// an arbitrary same-process popup, or a control currently being dragged.
+pub(super) fn owns_pointer_capture(target: &WindowSnapshot, gui: &GUITHREADINFO) -> bool {
+    let menu = hwnd(target.id);
+    if gui.hwndCapture.0.is_null()
+        || !input_state::native_menu(target, gui)
+        || ![menu, gui.hwndMenuOwner, gui.hwndActive].contains(&gui.hwndCapture)
+        || [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+            .iter()
+            .any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+    {
+        return false;
+    }
+    let Some(handle) = menu_handle(menu) else {
+        return false;
+    };
+    let Some(active) = input_state::queue() else {
+        return false;
+    };
+    active.hwndCapture == gui.hwndCapture
+        && active.hwndMenuOwner == gui.hwndMenuOwner
+        && active.hwndActive == gui.hwndActive
+        && input_state::native_menu(target, &active)
+        && unsafe { GetMenuItemCount(Some(handle)) } > 0
+}
+
 // A dropped Win32 combo list can have no GW_OWNER. Ask each native combo below
 // this exact window for its list instead of associating popups by thread or PID.
 fn owns_combo_list(parent: HWND, parent_pid: u32, list: HWND) -> bool {

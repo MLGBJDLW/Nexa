@@ -291,6 +291,56 @@ test('Portable input exposes custom options, respects editor cancellation and sc
   expect(evidence).toEqual({ afterCancel: '<b>original</b>', text: 'replacement', pane: 60, page: 0 });
 });
 
+test('Portable observed gestures preserve the indicated pixel, button, count and wheel destination', async ({ page }) => {
+  await page.setContent('<style>body{margin:0} #outer{height:180px;overflow:auto} #inner{height:100px;overflow:auto} button,input{display:block;width:140px;height:30px}</style>' +
+    '<div id="outer"><div id="inner"><button>Target</button><input aria-label="Search"><div style="height:300px"></div>' +
+    '<button>Last</button></div><div style="height:650px"></div></div>');
+  await page.addScriptTag({ content: runtimeSource });
+  const result = await page.evaluate(() => {
+    const bridge = (window as any).__NEXA_BROWSER_RUNTIME__;
+    const outer = document.getElementById('outer')!;
+    const inner = document.getElementById('inner')!;
+    const field = document.querySelector('input')!;
+    const events: string[] = [];
+    for (const type of ['contextmenu', 'click', 'dblclick']) {
+      document.querySelector('button')!.addEventListener(type, event => {
+        const mouse = event as MouseEvent;
+        events.push([type, mouse.button, mouse.detail, mouse.clientX].join('/'));
+        event.preventDefault();
+      });
+    }
+    const act = (action: string, element: Element, fields: Record<string, unknown> = {}) => {
+      const observation = bridge.observe();
+      const rect = element.getBoundingClientRect();
+      const point = { x: rect.left + 12, y: rect.top + 13 };
+      const input = { ...observation, action, observedPoint: true, point, ...fields };
+      const targetRef = bridge.resolveObservedPointer(input);
+      const expected = observation.elements.find((el: { ref: string }) => el.ref === targetRef);
+      bridge.act({ ...input, targetRef, expected });
+    };
+    act('click', document.querySelector('button')!, { button: 'right' });
+    act('double_click', document.querySelector('button')!, { button: 'left' });
+    field.addEventListener('mousedown', event => event.preventDefault(), { once: true });
+    act('click', field);
+    const cancelledFocus = document.activeElement === field;
+    act('click', field);
+    const hasFocus = document.activeElement === field;
+    act('scroll', field, { scrollY: 100 });
+    const firstWheel = [inner.scrollTop, outer.scrollTop];
+    inner.scrollTop = inner.scrollHeight;
+    inner.style.overscrollBehaviorY = 'contain';
+    act('scroll', inner.lastElementChild!, { scrollY: 100 });
+    const contained = outer.scrollTop;
+    inner.style.overscrollBehaviorY = 'auto';
+    act('scroll', inner.lastElementChild!, { scrollY: 100 });
+    return { events, cancelledFocus, hasFocus, firstWheel, contained, chained: outer.scrollTop };
+  });
+  expect(result).toEqual({
+    events: ['contextmenu/2/1/12', 'click/0/1/12', 'click/0/2/12', 'dblclick/0/2/12'],
+    cancelledFocus: false, hasFocus: true, firstWheel: [100, 0], contained: 0, chained: 100,
+  });
+});
+
 test('Capture without feedback does not depend on animation frames', async ({ page }) => {
   await page.setContent('<button>Target</button>');
   await page.addScriptTag({ content: runtimeSource });

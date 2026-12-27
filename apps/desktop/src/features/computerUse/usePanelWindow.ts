@@ -66,7 +66,7 @@ export function usePanelWindow(
     };
   }, [owner, inline]);
 
-  const urgent = JSON.stringify([collapsed, data.epoch, data.workspaceId, data.busy, data.canSend, data.response,
+  const urgent = JSON.stringify([collapsed, data.epoch, data.workspaceId, data.controlRunId, data.busy, data.canSend, data.response, data.recovered?.id,
     data.progress, data.approval, data.review?.id, data.notice, data.handsFree, data.dictation?.id, data.dictation?.recording, data.transcript?.id]);
   const encoded = JSON.stringify(data);
   const lastUrgent = useRef('');

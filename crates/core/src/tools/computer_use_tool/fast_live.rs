@@ -1,12 +1,20 @@
 //! A Fast session observes the composed Windows desktop. Only a single
 //! action binds a window, using the frame the caller actually saw.
 use super::fast_frame::{adapt, encode_marked};
+mod app_context;
+mod continuous;
+mod effects;
 mod label;
+mod masking;
+mod probe;
 mod speech_view;
 use super::*;
 use crate::agent::fast_window_action::{bind, PointUnits};
 use crate::tools::computer_input::{physical_epoch, InputEpoch};
+pub(crate) use continuous::TextWatch;
 use image::{buffer::ConvertBuffer, RgbaImage};
+use platform::input_state as readback;
+pub use probe::FrameHints;
 use serde_json::{json, Value};
 pub use speech_view::SpeechView;
 
@@ -17,6 +25,44 @@ type DisplayRects = Arc<Vec<[i32; 4]>>;
 type ResolvedTarget<'a> = (&'a WindowSnapshot, Vec<(i32, i32)>);
 const STALE: &str = "The desktop changed. Wait for a fresh frame before acting.";
 
+/// Host facts only. A declined capture, a moving foreground, and a failure
+/// after delivery have different recovery rules. Do not pass native errors
+/// containing titles, executable paths or provider text to the actor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tools) enum TextViewError {
+    Busy,
+    ForegroundChanged,
+    ForegroundUnavailable,
+    ForegroundProtected,
+    PrivacyUnavailable,
+    CaptureUnavailable,
+    Superseded,
+}
+
+impl TextViewError {
+    pub(in crate::tools) fn code(self) -> &'static str {
+        match self {
+            Self::Busy => "desktop_capture_busy",
+            Self::ForegroundChanged => "desktop_foreground_changed",
+            Self::ForegroundUnavailable => "desktop_foreground_unavailable",
+            Self::ForegroundProtected => "desktop_foreground_protected",
+            Self::PrivacyUnavailable => "desktop_privacy_unavailable",
+            Self::CaptureUnavailable => "desktop_capture_unavailable",
+            Self::Superseded => "desktop_observation_superseded",
+        }
+    }
+
+    pub(in crate::tools) fn retryable(self) -> bool {
+        matches!(self, Self::Busy | Self::ForegroundChanged)
+    }
+}
+
+impl From<TextViewError> for String {
+    fn from(value: TextViewError) -> Self {
+        value.code().into()
+    }
+}
+
 #[derive(Clone)]
 struct Evidence {
     published: bool,
@@ -25,11 +71,16 @@ struct Evidence {
     started: Instant,
     review_credit: Duration,
     capture_ms: u64,
+    inventory_retried: bool,
+    privacy_retried: bool,
     reused_encoding: bool,
     epoch: InputEpoch,
     redacted: bool,
+    foreground_recovered: bool,
+    framing: Framing,
     displays: DisplayRects,
     topology: u64,
+    input_state: Option<readback::State>,
     comparison: Option<Comparison>,
     foreground_verified: bool,
     fingerprint: blake3::Hash,
@@ -42,6 +93,10 @@ struct Evidence {
     mapping: ScreenMapping,
     pixels: Arc<RgbaImage>,
     windows: Vec<WindowSnapshot>,
+    taskbar_hits: Option<Arc<platform::taskbar::Hits>>,
+    // Private to one published desktop frame. A switch can only bring
+    // this existing window into the foreground, never start a process.
+    switch_target: Option<(String, WindowSnapshot)>,
     view: ScreenMapping,
 }
 
@@ -52,6 +107,10 @@ struct Baseline {
     number: u64,
     fingerprint: blake3::Hash,
     view: ScreenMapping,
+    topology: u64,
+    foreground: Option<(u64, u32, u64)>,
+    input_state: Option<readback::State>,
+    action: Option<effects::Action>,
     target: Option<(u64, u32, u64)>,
     point: Option<(i32, i32)>,
     dispatch_epoch: Option<InputEpoch>,
@@ -63,6 +122,7 @@ struct Comparison {
     same_view: bool,
     same_receiver: Option<bool>,
     input_epoch_matched: Option<bool>,
+    effects: effects::Facts,
 }
 
 fn identity(w: &WindowSnapshot) -> (u64, u32, u64) {
@@ -75,6 +135,10 @@ impl Baseline {
             number: f.number,
             fingerprint: f.fingerprint,
             view: f.view,
+            topology: f.topology,
+            foreground: f.visible_foreground().map(identity),
+            input_state: f.input_state,
+            action: None,
             target: f
                 .windows
                 .iter()
@@ -107,26 +171,32 @@ impl Baseline {
             };
             current.map(identity) == Some(id)
         });
-        let same_view = self.view == frame.view;
+        let same_view = self.view == frame.view && self.topology == frame.topology;
+        let changed = same_view && frame.fingerprint != self.fingerprint;
+        let effects = effects::compare(&self, frame, same_view, changed);
+        if self.action.is_some_and(|a| a.delivered_click)
+            && self.dispatch_epoch != Some(physical_epoch())
+        {
+            return Err("Input changed during click verification. Do not replay.");
+        }
         frame.comparison = Some(Comparison {
             baseline: self.number,
             same_view,
             same_receiver,
+            effects,
             input_epoch_matched: self
                 .dispatch_epoch
                 .filter(|e| e.is_monitored())
                 .map(|_| true),
         });
-        Ok(same_view && frame.fingerprint != self.fingerprint)
+        Ok(changed)
     }
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Framing {
     #[default]
-    Active,
     Full,
-    App((u64, u32, u64)),
     Detail(i32, i32),
     Aim(i32, i32),
     Pointer(i32, i32),
@@ -167,17 +237,19 @@ struct SwitchTarget {
 
 impl SwitchTarget {
     fn matches(self, frame: &Evidence) -> bool {
-        // Never fall back to the bar's remembered recipient for an Alt+Tab.
-        let mut focused = frame.windows.iter().filter(|w| w.focused);
-        focused.next().is_some_and(|w| {
-            !w.observation_only
-                && !w.minimized
-                && (w.id, w.pid, w.process_started_at_100ns) == self.receiver
-        }) && focused.next().is_none()
+        // A matching HWND on an uncaptured monitor proves foreground
+        // ownership but cannot prove the caller received that window's view.
+        frame.visible_foreground().is_some_and(|w| {
+            identity(w) == self.receiver
+                && effects::visible(&frame.windows, frame.view, &frame.pixels, w)
+        })
     }
 
     fn verified(self, frame: &Evidence) -> bool {
-        self.matches(frame)
+        self.physical.is_monitored()
+            && frame.epoch == self.physical
+            && frame.started >= self.settled
+            && self.matches(frame)
             && platform::foreground_receiver() == Some(self.receiver)
             && physical_epoch() == self.physical
     }
@@ -277,8 +349,10 @@ pub struct Desktop {
     sampled: tokio::sync::watch::Sender<()>,
     before_input: Mutex<Option<Baseline>>,
     sampling: Mutex<()>,
+    text_watch: continuous::Pending,
     speech_view: speech_view::Pending,
     layout: Mutex<Option<(u64, DisplayRects)>>,
+    probe: probe::Worker,
 }
 
 /// A pending dialog reserves one published image. Never hold a mutex while
@@ -358,55 +432,85 @@ impl Evidence {
         let d = self.mapping;
         let band = super::fast_frame::BAND as i32;
         let comparison = self.comparison;
+        let facts = comparison.map(|c| c.effects).unwrap_or_default();
         json!({
             "backend":"desktop_gdi", "frame":self.number, "captureMs":self.capture_ms,
+            "inventoryRetried":self.inventory_retried,
+            "privacyRetried":self.privacy_retried,
             "reusedEncoding": self.reused_encoding,
+            "cropped":matches!(self.framing, Framing::Detail(..) | Framing::Aim(..) | Framing::Pointer(..)),
             "ageMs":self.started.elapsed().as_millis() as u64,
             "image":{"width":v.image_width,"height":v.image_height+band,"band":band},
             "view":{"x":v.x,"y":v.y,"width":v.width,"height":v.height},
             "desktop":{"x":d.x,"y":d.y,"width":d.width,"height":d.height},
             "displays":self.displays.iter().enumerate().map(|(i,r)|json!({"index":i,
                 "x":r[0],"y":r[1],"width":r[2],"height":r[3]})).collect::<Vec<_>>(),
-            "redacted":self.redacted,"foregroundVerified":self.foreground_verified, "baselineFrame":comparison.map(|c|c.baseline),
+            "redacted":self.redacted,"foregroundVerified":self.foreground_verified,
+            "foregroundRecovered":self.foreground_recovered,"baselineFrame":comparison.map(|c|c.baseline),
             "sameView":comparison.map(|c|c.same_view),
             "sameReceiver":comparison.and_then(|c|c.same_receiver),
+            "foregroundChanged":facts.foreground_changed,
+            "focusChanged":facts.focus_changed,
+            "menuVisible":effects::menu_visible(self.input_state),
+            "menuChanged":facts.menu_changed,
+            "selectionActive":effects::selection_active(self.input_state),
+            "selectionChanged":facts.selection_changed,
+            "targetRegionChanged":facts.target_region_changed,
+            "clickTransitionVerified":facts.click_transition.is_some(),
+            "clickTransition":facts.click_transition,
+            "clickForegroundObserved":facts.click_foreground_observed,
             // A verified switch already compared the exact receiver and
             // physical input epoch even if the old view was never captured.
             "inputEpochMatched":if self.foreground_verified {Some(true)} else {comparison.and_then(|c|c.input_epoch_matched)}
         })
     }
     fn browser_receiver(&self, class: &str, path_hash: &str) -> Option<&WindowSnapshot> {
-        // Do not use the panel's remembered focus here. A local proposal
-        // needs a published image of the actual foreground browser.
-        let mut focused = self.windows.iter().filter(|w| w.focused);
+        self.visible_foreground().filter(|w| {
+            w.modal_owner.is_none()
+                && w.window_class == class
+                && w.executable_path_hash == path_hash
+        })
+    }
+
+    // A proposal, correction or semantic hint requires the actual foreground
+    // in this image. Do not use the panel's remembered focus.
+    fn visible_foreground(&self) -> Option<&WindowSnapshot> {
+        Self::foreground_in_view(&self.windows, self.view)
+    }
+
+    fn foreground_in_view(
+        windows: &[WindowSnapshot],
+        view: ScreenMapping,
+    ) -> Option<&WindowSnapshot> {
+        let mut focused = windows.iter().filter(|w| w.focused);
         let w = focused.next()?;
-        if focused.next().is_some()
-            || w.observation_only
-            || w.minimized
-            || w.modal_owner.is_some()
-            || w.window_class != class
-            || w.executable_path_hash != path_hash
-        {
+        if focused.next().is_some() || w.observation_only || w.minimized {
             return None;
         }
+        Self::intersects_view(w, view).then_some(w)
+    }
+
+    fn intersects_view(w: &WindowSnapshot, view: ScreenMapping) -> bool {
         let overlaps = |start: i32, width: u32, view: i32, extent: i32| {
             i64::from(start) < i64::from(view) + i64::from(extent)
                 && i64::from(start) + i64::from(width) > i64::from(view)
         };
-        (overlaps(w.x, w.width, self.view.x, self.view.width)
-            && overlaps(w.y, w.height, self.view.y, self.view.height))
-        .then_some(w)
+        overlaps(w.x, w.width, view.x, view.width) && overlaps(w.y, w.height, view.y, view.height)
     }
 
     fn at(&self, (x, y): (i32, i32)) -> Option<&WindowSnapshot> {
         // Do not search through the first covering window for a more
         // convenient receiver. Windows must independently confirm the hit.
-        self.windows
-            .iter()
-            .find(|w| {
-                x >= w.x && y >= w.y && x.abs_diff(w.x) < w.width && y.abs_diff(w.y) < w.height
-            })
-            .filter(|w| !w.observation_only)
+        let first = self.windows.iter().find(|w| {
+            x >= w.x && y >= w.y && x.abs_diff(w.x) < w.width && y.abs_diff(w.y) < w.height
+        })?;
+        if first.observation_only {
+            return None;
+        }
+        if let Some(hits) = self.taskbar_hits.as_ref().filter(|h| h.covers((x, y))) {
+            return hits.resolve(&self.windows, self.view, &self.pixels, self.epoch, (x, y));
+        }
+        Some(first)
     }
 
     fn focused(&self) -> Option<&WindowSnapshot> {
@@ -424,6 +528,17 @@ impl Evidence {
         self.windows
             .iter()
             .find(|w| w.id == id && !w.observation_only && !w.minimized)
+    }
+
+    fn own_start_panel(&self, sequence: &str) -> Option<&WindowSnapshot> {
+        let mut focused = self.windows.iter().filter(|w| w.focused);
+        let window = focused.next()?;
+        (focused.next().is_none()
+            && matches!(self.framing, Framing::Full)
+            && platform::start::own_start_source(sequence, window)
+            && Self::intersects_view(window, self.view)
+            && (platform::start::registered_bar(window) || masking::foreground_exposed(self)))
+        .then_some(window)
     }
 
     fn point(&self, args: &Value, x: &str, y: &str) -> Result<(i32, i32), String> {
@@ -481,12 +596,8 @@ impl Evidence {
         }
         let mut windows = platform::fast_surfaces().map_err(|_| STALE)?;
         let mut pixels = self.capture_mapping().read()?;
-        redact_private(
-            &mut windows,
-            self.view,
-            &mut pixels,
-            platform::fast_private_window,
-        );
+        masking::protect(&mut windows, self.capture_mapping(), &mut pixels, true)
+            .map_err(|_| STALE)?;
         if !platform::foreground_matches(&windows)
             || !self.same_slow_view(&windows, &pixels, target)?
         {
@@ -517,12 +628,28 @@ impl Evidence {
                 || (overlaps(w.x, w.width, target.x, target.width)
                     && overlaps(w.y, w.height, target.y, target.height))
         };
-        if !self
-            .windows
-            .iter()
-            .filter(relevant)
-            .eq(windows.iter().filter(relevant))
-        {
+        // A background app may update an unread counter in its title.
+        // Ignore only that metadata *behind* the target. Keep the exact
+        // ordered stack, input generation, protection and visible pixels.
+        let mut current = windows.iter().filter(relevant);
+        let mut behind = false;
+        for old in self.windows.iter().filter(relevant) {
+            let Some(now) = current.next() else {
+                return Ok(false);
+            };
+            if old != now {
+                if !behind || old.focused || now.focused || old.title == now.title {
+                    return Ok(false);
+                }
+                let mut comparable = now.clone();
+                comparable.title.clone_from(&old.title);
+                if &comparable != old {
+                    return Ok(false);
+                }
+            }
+            behind |= identity(old) == identity(target);
+        }
+        if current.next().is_some() || !behind {
             return Ok(false);
         }
         Ok(window_pixels(self.view, &self.pixels, target)?
@@ -555,8 +682,10 @@ impl Default for Desktop {
             frames: Mutex::default(),
             before_input: Mutex::default(),
             sampling: Mutex::default(),
+            text_watch: Mutex::default(),
             speech_view: Mutex::default(),
             layout: Mutex::default(),
+            probe: Default::default(),
             next: AtomicU64::new(100 + (uuid::Uuid::new_v4().as_u128() % 800) as u64),
             invalid_through: AtomicU64::new(0),
             sampled: tokio::sync::watch::channel(()).0,
@@ -564,80 +693,13 @@ impl Default for Desktop {
     }
 }
 
-// Keep known password-manager and Windows credential surfaces out of the
-// provider image. Mark the entire covered region unavailable for input.
-fn redact_private(
-    windows: &mut [WindowSnapshot],
-    mapping: ScreenMapping,
-    pixels: &mut RgbaImage,
-    sensitive: impl Fn(&WindowSnapshot) -> bool,
-) -> bool {
-    let mut redacted = false;
-    for w in windows {
-        let name = w.app_name.to_lowercase();
-        if !matches!(
-            name.trim_end_matches(".exe"),
-            "1password"
-                | "bitwarden"
-                | "keepass"
-                | "keepassxc"
-                | "dashlane"
-                | "credentialuibroker"
-                | "logonui"
-                | "lockapp"
-                | "consent"
-                | "winlogon"
-        ) && !sensitive(w)
-        {
-            continue;
-        }
-        w.observation_only = true;
-        redacted = true;
-        let axis = |v: i64, start: i32, len: i32, size: u32, round: bool| {
-            let pos = (v - i64::from(start)) as f64 * f64::from(size) / f64::from(len);
-            (if round { pos.ceil() } else { pos.floor() }).clamp(0., f64::from(size)) as u32
-        };
-        let left = axis(w.x.into(), mapping.x, mapping.width, pixels.width(), false);
-        let right = axis(
-            i64::from(w.x) + i64::from(w.width),
-            mapping.x,
-            mapping.width,
-            pixels.width(),
-            true,
-        );
-        let top = axis(
-            w.y.into(),
-            mapping.y,
-            mapping.height,
-            pixels.height(),
-            false,
-        );
-        let bottom = axis(
-            i64::from(w.y) + i64::from(w.height),
-            mapping.y,
-            mapping.height,
-            pixels.height(),
-            true,
-        );
-        for row in pixels
-            .as_flat_samples_mut()
-            .samples
-            .chunks_exact_mut(mapping.image_width as usize * 4)
-            .skip(top as usize)
-            .take((bottom - top) as usize)
-        {
-            row[left as usize * 4..right as usize * 4].fill(0);
-        }
-    }
-    redacted
-}
+type Cameras = VecDeque<(String, Instant, Arc<Desktop>)>;
+static CAMERAS: OnceLock<Mutex<Cameras>> = OnceLock::new();
 
 impl Desktop {
     /// Only text-bar turns share a camera. A voice session supplies its own
     /// camera and cannot inherit an earlier screen or desktop grant.
     pub(in crate::tools) fn for_conversation(scope: &str) -> Arc<Self> {
-        type Cameras = VecDeque<(String, Instant, Arc<Desktop>)>;
-        static CAMERAS: OnceLock<Mutex<Cameras>> = OnceLock::new();
         let mut cache = CAMERAS.get_or_init(Default::default).lock().unwrap();
         let idle = |camera: &Arc<Desktop>| Arc::strong_count(camera) == 1;
         cache.retain(|(_, at, camera)| !idle(camera) || at.elapsed() < Duration::from_secs(600));
@@ -671,6 +733,58 @@ impl Desktop {
         };
         cache.push_back((scope.to_owned(), Instant::now(), camera.clone()));
         camera
+    }
+
+    /// A correction can keep its task only on the exact observed foreground.
+    /// Never create a camera on a miss, renew a frame or grant an action.
+    pub fn can_refine(scope: &str, frame: u64) -> bool {
+        let Some(desktop) = CAMERAS.get().and_then(|cache| {
+            let cache = cache.lock().ok()?;
+            cache
+                .iter()
+                .find(|(key, _, _)| key == scope)
+                .map(|(_, _, d)| d.clone())
+        }) else {
+            return false;
+        };
+        let epoch = physical_epoch();
+        if !epoch.is_monitored() {
+            return false;
+        }
+        let Some((window, mapping)) = desktop.refine_target(frame, epoch) else {
+            return false;
+        };
+        // Live OS and protection checks may wait for UIA. Do not hold the
+        // frame, camera or conversation cache lock over those calls.
+        platform::check_fast_surface(&window, &[], false).is_ok()
+            && mapping.current()
+            && physical_epoch() == epoch
+            && desktop.refine_target(frame, epoch) == Some((window, mapping))
+    }
+
+    fn refine_target(
+        &self,
+        number: u64,
+        epoch: InputEpoch,
+    ) -> Option<(WindowSnapshot, monitors::DesktopMapping)> {
+        let frames = self.frames.lock().ok()?;
+        let frame = frames.back()?;
+        let camera = self.camera.lock().ok()?;
+        if camera.switching
+            || camera.switched_to.is_some()
+            || !matches!(frame.framing, Framing::Full)
+            || frame.framing != camera.mode
+            || frame.epoch != epoch
+            || frame.redacted
+            || !frame.published
+            || frame.number != number
+            || frame.reviewing
+            || number <= self.invalid_through.load(AtomicOrdering::Acquire)
+            || frame.started.elapsed() >= MAX_AGE
+        {
+            return None;
+        }
+        Some((frame.visible_foreground()?.clone(), frame.capture_mapping()))
     }
 
     pub fn review(self: &Arc<Self>, args: &Value) -> Result<Option<FrameReview>, String> {
@@ -712,7 +826,12 @@ impl Desktop {
             .sampling
             .try_lock()
             .map_err(|_| "Desktop sampler is busy")?;
-        self.sample_locked(None)
+        self.sample_locked(None, false, None)
+            .inspect_err(|_| {
+                let _frames = self.frames.lock().unwrap();
+                self.discard_previous();
+            })
+            .map_err(Into::into)
     }
 
     /// Text requests own the sampler through publication. A later request
@@ -720,18 +839,62 @@ impl Desktop {
     pub(in crate::tools) fn sample_text_view(
         &self,
         turn: Option<&str>,
-    ) -> Result<crate::live_analysis::control_session::View, String> {
-        let _single = self
-            .sampling
-            .try_lock()
-            .map_err(|_| "Desktop sampler is busy")?;
-        let (jpeg, _) = self.sample_locked(turn)?;
-        let (number, changed) = self.publish_text_view().ok_or(STALE)?;
-        Ok(crate::live_analysis::control_session::View {
-            number,
-            jpeg,
-            changed: changed.unwrap_or(false),
-        })
+    ) -> Result<crate::live_analysis::control_session::View, TextViewError> {
+        self.sample_text_view_inner(turn, None)
+    }
+
+    pub(in crate::tools) fn sample_text_view_guarded(
+        &self,
+        turn: Option<&str>,
+        can_read: impl Fn() -> bool,
+    ) -> Result<crate::live_analysis::control_session::View, TextViewError> {
+        self.sample_text_view_inner(turn, Some(&can_read))
+    }
+
+    fn sample_text_view_inner(
+        &self,
+        turn: Option<&str>,
+        can_read: Option<&dyn Fn() -> bool>,
+    ) -> Result<crate::live_analysis::control_session::View, TextViewError> {
+        let _single = self.sampling.try_lock().map_err(|_| TextViewError::Busy)?;
+        if can_read.is_some_and(|active| !active()) {
+            self.retire_text_sample();
+            return Err(TextViewError::Superseded);
+        }
+        if let Some(view) = turn.and_then(|turn| self.prepared_text_view(turn)) {
+            if can_read.is_some_and(|active| !active()) {
+                self.retire_text_sample();
+                return Err(TextViewError::Superseded);
+            }
+            return Ok(view);
+        }
+        self.sample_locked(turn, true, can_read)
+            .and_then(|(jpeg, _)| {
+                if can_read.is_some_and(|active| !active()) {
+                    return Err(TextViewError::Superseded);
+                }
+                let (number, changed) =
+                    self.publish_text_view().ok_or(TextViewError::Superseded)?;
+                Ok(crate::live_analysis::control_session::View {
+                    number,
+                    jpeg,
+                    changed: changed.unwrap_or(false),
+                })
+            })
+            .inspect_err(|_| self.retire_text_sample())
+    }
+
+    // A failed read must not turn a later independent observation into
+    // verification of an earlier (possibly interrupted) launch or switch.
+    // Never reopen input or clear an in-flight live readback reservation.
+    fn retire_text_sample(&self) {
+        let _frames = self.frames.lock().unwrap();
+        self.discard_previous();
+        let mut camera = self.camera.lock().unwrap();
+        if !camera.switching {
+            camera.switched_to = None;
+            self.before_input.lock().unwrap().take();
+        }
     }
 
     pub fn frame_metadata(&self, number: u64) -> Option<Value> {
@@ -743,6 +906,213 @@ impl Desktop {
                 && frame.effective_start().elapsed() < self.max_age
         })?;
         Some(f.metadata())
+    }
+
+    pub(in crate::tools) fn non_shell_foreground(&self, frame: u64) -> bool {
+        let frames = self.frames.lock().unwrap();
+        frames.back().is_some_and(|f| {
+            f.number == frame
+                && f.published
+                && f.epoch == physical_epoch()
+                && frame > self.invalid_through.load(AtomicOrdering::Acquire)
+                && f.visible_foreground().is_some_and(|w| {
+                    !platform::start::host_name(&w.app_name)
+                        && platform::foreground_receiver() == Some(identity(w))
+                        && effects::visible(&f.windows, f.view, &f.pixels, w)
+                })
+        })
+    }
+
+    pub fn taskbar_focused(&self, frame: u64) -> bool {
+        if !platform::taskbar::focused() {
+            return false;
+        }
+        let frames = self.frames.lock().unwrap();
+        frames.back().is_some_and(|f| {
+            f.number == frame
+                && f.published
+                && f.epoch == physical_epoch()
+                && frame > self.invalid_through.load(AtomicOrdering::Acquire)
+                && f.visible_foreground().is_some_and(|w| {
+                    w.app_name.eq_ignore_ascii_case("explorer.exe")
+                        && matches!(
+                            w.window_class.as_str(),
+                            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+                        )
+                        && platform::inventory_foreground() == w.id
+                        && effects::visible(&f.windows, f.view, &f.pixels, w)
+                })
+        })
+    }
+
+    pub(super) fn visible_app(&self, frame: u64, target: &WindowSnapshot) -> bool {
+        let frames = self.frames.lock().unwrap();
+        frames.back().is_some_and(|f| {
+            f.number == frame
+                && f.published
+                && f.epoch == physical_epoch()
+                && frame > self.invalid_through.load(AtomicOrdering::Acquire)
+                && f.visible_foreground().is_some_and(|w| {
+                    identity(w) == identity(target)
+                        && platform::foreground_receiver() == Some(identity(target))
+                        && effects::visible(&f.windows, f.view, &f.pixels, w)
+                })
+        })
+    }
+
+    pub(super) fn bind_existing(&self, n: u64, label: String, target: WindowSnapshot) -> bool {
+        let mut frames = self.frames.lock().unwrap();
+        let Some(f) = frames.back_mut() else {
+            return false;
+        };
+        if f.number != n
+            || !f.published
+            || f.reviewing
+            || f.framing != Framing::Full
+            || n <= self.invalid_through.load(AtomicOrdering::Acquire)
+            || !f.epoch.is_monitored()
+            || f.epoch != physical_epoch()
+            || target.focused
+            || target.observation_only
+            || !platform::foreground_matches(&f.windows)
+            || (!target.minimized
+                && !f
+                    .windows
+                    .iter()
+                    .any(|w| identity(w) == identity(&target) && !w.observation_only))
+        {
+            return false;
+        }
+        f.switch_target = Some((label, target));
+        true
+    }
+
+    /// Native fallback for an identified existing window. Single use,
+    /// no activation by model-supplied handle, title or executable.
+    pub(in crate::tools) fn switch_existing(
+        &self,
+        n: u64,
+        label: &str,
+        can_send: impl Fn() -> bool,
+        attempted: &mut bool,
+    ) -> Result<(), CoreError> {
+        let stale =
+            || CoreError::InvalidInput(crate::live_analysis::control_session::STALE_VIEW.into());
+        let _writer = crate::browser_runtime::desktop_input_arbiter()
+            .try_lock()
+            .map_err(|_| stale())?;
+        let _device =
+            crate::browser_runtime::try_acquire_cross_process_input().map_err(|_| stale())?;
+        let mut frames = self.frames.lock().unwrap();
+        let f = frames.back_mut().ok_or_else(stale)?;
+        if f.number != n
+            || !f.published
+            || f.reviewing
+            || f.framing != Framing::Full
+            || n <= self.invalid_through.load(AtomicOrdering::Acquire)
+            || f.effective_start().elapsed() >= MAX_AGE
+            || !f.epoch.is_monitored()
+            || f.epoch != physical_epoch()
+            || !can_send()
+            || !platform::foreground_matches(&f.windows)
+            || !f.capture_mapping().current()
+        {
+            return Err(stale());
+        }
+        let source = f.windows.iter().find(|w| w.focused).ok_or_else(stale)?;
+        if source.observation_only && !platform::start::own_start_source("win", source) {
+            return Err(stale());
+        }
+        let source = source.id;
+        let (name, target) = f.switch_target.take().ok_or_else(stale)?;
+        if name != label || source == target.id {
+            return Err(stale());
+        }
+        let epoch = f.epoch;
+        let mapping = f.capture_mapping();
+        let expires = f.effective_start() + MAX_AGE;
+        *self.before_input.lock().unwrap() = Some(Baseline {
+            dispatch_epoch: Some(epoch),
+            ..Baseline::from_frame(f)
+        });
+        let switch = self.begin_switch();
+        self.discard_previous();
+        drop(frames);
+        let valid = || {
+            can_send() && mapping.current() && physical_epoch() == epoch && Instant::now() < expires
+        };
+        let sent = platform::switch_existing::activate(&target, source, epoch, valid, attempted);
+        if sent.is_err()
+            || !valid()
+            || platform::foreground_receiver() != Some(identity(&target))
+            || !switch.commit(identity(&target), epoch)
+        {
+            self.before_input.lock().unwrap().take();
+            return Err(if *attempted {
+                CoreError::InvalidInput("Window switch unconfirmed.".into())
+            } else {
+                stale()
+            });
+        }
+        Ok(())
+    }
+
+    /// Recognize Start or Search in a published desktop frame.
+    pub fn start_surface(&self, frame: u64) -> Option<&'static str> {
+        self.inspect_start(frame, false)
+    }
+
+    /// A Search result can have keyboard focus without an editable field.
+    /// Typing requires a separate input action and a fresh dispatch check.
+    pub fn start_search_ready(&self, frame: u64) -> bool {
+        self.inspect_start(frame, true) == Some("search")
+    }
+
+    fn inspect_start(&self, frame: u64, require_editor: bool) -> Option<&'static str> {
+        let epoch = physical_epoch();
+        if !epoch.is_monitored() {
+            return None;
+        }
+        let (window, focus, mapping) = self.start_target(frame, epoch)?;
+        if !mapping.current() {
+            return None;
+        }
+        // Do not hold the camera or frames lock over a provider request.
+        let kind = platform::start::inspect(&window, focus, require_editor)?;
+        (mapping.current()
+            && physical_epoch() == epoch
+            && self.start_target(frame, epoch) == Some((window, focus, mapping)))
+        .then_some(kind)
+    }
+
+    fn start_target(
+        &self,
+        number: u64,
+        epoch: InputEpoch,
+    ) -> Option<(WindowSnapshot, u64, monitors::DesktopMapping)> {
+        let frames = self.frames.lock().ok()?;
+        let camera = self.camera.lock().ok()?;
+        let frame = frames.iter().rev().find(|f| f.published)?;
+        if frame.number != number
+            || frame.reviewing
+            || camera.switching
+            || camera.switched_to.is_some()
+            || frame.epoch != epoch
+            || frame.effective_start().elapsed() >= self.max_age
+            || number <= self.invalid_through.load(AtomicOrdering::Acquire)
+        {
+            return None;
+        }
+        let w = frame.visible_foreground()?;
+        let state = frame.input_state?;
+        if state.foreground != identity(w)
+            || state.menu != readback::Menu::Closed
+            || !platform::start::host_name(&w.app_name)
+            || !effects::visible(&frame.windows, frame.view, &frame.pixels, w)
+        {
+            return None;
+        }
+        Some((w.clone(), state.focus?, frame.capture_mapping()))
     }
 
     /// A fresh intermediate image cannot renew the source authorization.
@@ -782,65 +1152,172 @@ impl Desktop {
         layouts
     }
 
-    fn sample_locked(&self, turn: Option<&str>) -> Result<(String, bool), String> {
+    fn sample_locked(
+        &self,
+        turn: Option<&str>,
+        text: bool,
+        can_read: Option<&dyn Fn() -> bool>,
+    ) -> Result<(String, bool), TextViewError> {
         // Reserve before reading any window state. A transition can invalidate
         // this frame while the compositor or encoder is still working.
         let number = self.next.fetch_add(1, AtomicOrdering::Relaxed);
         let started = Instant::now();
         let epoch = physical_epoch();
-        let mut windows =
-            platform::fast_surfaces().map_err(|_| "Desktop visibility information unavailable")?;
-        let (mode, cross, layered) = {
-            let c = self.camera.lock().unwrap();
-            (c.mode, c.cross, c.layered())
+        let foreground = platform::inventory_foreground();
+        // A newly shown HWND may have yet to acquire visible, non-cloaked
+        // bounds. Retry just this inventory, before any pixel read and
+        // without retiring the pending dispatch or switch evidence.
+        let valid = || {
+            can_read.is_some_and(|active| active())
+                && epoch.is_monitored()
+                && physical_epoch() == epoch
+                && number > self.invalid_through.load(AtomicOrdering::Acquire)
+                && platform::inventory_foreground() == foreground
         };
+        let mut retry = None;
+        let mut windows = match platform::fast_surfaces_for(foreground) {
+            Err(TextViewError::ForegroundUnavailable) if text && valid() => {
+                let receiver = platform::foreground_receiver()
+                    .filter(|r| r.0 == foreground)
+                    .ok_or(TextViewError::ForegroundUnavailable)?;
+                let layout = monitors::desktop_mapping(None, false, true)
+                    .map_err(|_| TextViewError::CaptureUnavailable)?;
+                if self.before_input.lock().unwrap().as_ref().is_some_and(|b| {
+                    b.topology != layout.topology || b.dispatch_epoch.is_some_and(|e| e != epoch)
+                }) {
+                    return Err(TextViewError::Superseded);
+                }
+                let deadline = Instant::now() + Duration::from_millis(45);
+                while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                    if !valid() {
+                        return Err(TextViewError::Superseded);
+                    }
+                    std::thread::sleep(remaining.min(Duration::from_millis(10)));
+                }
+                if !valid()
+                    || !layout.current()
+                    || platform::foreground_receiver() != Some(receiver)
+                {
+                    return Err(TextViewError::Superseded);
+                }
+                let fresh = platform::fast_surfaces_for(foreground).map_err(|e| {
+                    // Do not add the controller's transition retry on top.
+                    if e == TextViewError::ForegroundChanged {
+                        TextViewError::Superseded
+                    } else {
+                        e
+                    }
+                })?;
+                if !valid() || !fresh.iter().any(|w| w.focused && identity(w) == receiver) {
+                    return Err(TextViewError::Superseded);
+                }
+                retry = Some((receiver, layout));
+                fresh
+            }
+            result => result?,
+        };
+        let (mode, cross, menu, readback) = {
+            let c = self.camera.lock().unwrap();
+            (
+                c.mode,
+                c.cross,
+                c.layered(),
+                c.switching || c.switched_to.is_some(),
+            )
+        };
+        // The app in front is context, never the boundary of a desktop
+        // capture. A deliberate close-up is the only temporary exception.
         let center = match mode {
             Framing::Full => None,
-            Framing::App(owner) => {
-                let w = windows
-                    .iter()
-                    .find(|w| identity(w) == owner && !w.minimized && !w.observation_only)
-                    .ok_or(STALE)?;
-                Some((w.x + w.width as i32 / 2, w.y + w.height as i32 / 2))
-            }
             Framing::Detail(x, y) | Framing::Aim(x, y) | Framing::Pointer(x, y) => Some((x, y)),
-            Framing::Active => cross
-                .or_else(|| {
-                    windows
-                        .iter()
-                        .find(|w| w.focused && !w.observation_only)
-                        .map(|w| (w.x + w.width as i32 / 2, w.y + w.height as i32 / 2))
-                })
-                .or_else(|| platform::cursor_position().ok()),
         };
-        let detail = matches!(
-            mode,
-            Framing::Detail(..) | Framing::Aim(..) | Framing::Pointer(..)
-        );
-        let capture = monitors::desktop_mapping(center, detail, layered)?;
+        let detail = center.is_some();
+        let layered = !detail
+            || menu
+            || platform::focused_control_target(&windows).is_some_and(platform::is_layered);
+        let capture = monitors::desktop_mapping(center, detail, layered)
+            .map_err(|_| TextViewError::CaptureUnavailable)?;
         let (mapping, view) = (capture.full, capture.view);
-        let mut pixels = capture.read()?;
-        let redacted = redact_private(
-            &mut windows,
-            view,
-            &mut pixels,
-            platform::fast_private_window,
-        );
-        if let Framing::App(owner) = mode {
-            if !windows
-                .iter()
-                .any(|w| identity(w) == owner && !w.observation_only && !w.minimized)
-            {
-                return Err("The selected app is no longer available for observation.".into());
-            }
+        if can_read.is_some_and(|active| !active())
+            || retry.is_some_and(|(_, layout)| {
+                !valid() || layout.topology != capture.topology || layout.full != mapping
+            })
+        {
+            return Err(TextViewError::Superseded);
         }
+        let mut queue = readback::queue();
+        let mut pixels = capture
+            .read()
+            .map_err(|_| TextViewError::CaptureUnavailable)?;
+        let handoff = if retry.is_some() {
+            TextViewError::Superseded
+        } else {
+            TextViewError::ForegroundChanged
+        };
+        let explicit = text || readback || mode == Framing::Full;
+        let mut privacy_retried = false;
+        let protection = match masking::protect(&mut windows, capture, &mut pixels, explicit) {
+            // Office may rebuild its accessibility provider on a selection
+            // change. An incomplete check cannot release pixels. Discard
+            // them and take a new masked image, never another gesture.
+            Err(TextViewError::PrivacyUnavailable)
+                if text && retry.is_none() && valid() && mode == Framing::Full =>
+            {
+                drop(pixels);
+                let receiver = windows
+                    .iter()
+                    .find(|w| w.focused)
+                    .map(identity)
+                    .ok_or(TextViewError::PrivacyUnavailable)?;
+                std::thread::sleep(Duration::from_millis(65));
+                if !valid()
+                    || !capture.current()
+                    || platform::foreground_receiver() != Some(receiver)
+                {
+                    return Err(TextViewError::Superseded);
+                }
+                windows = platform::fast_surfaces_for(foreground)
+                    .map_err(|_| TextViewError::PrivacyUnavailable)?;
+                if !valid()
+                    || !windows
+                        .iter()
+                        .any(|w| w.focused && !w.observation_only && identity(w) == receiver)
+                {
+                    return Err(TextViewError::Superseded);
+                }
+                queue = readback::queue();
+                pixels = capture
+                    .read()
+                    .map_err(|_| TextViewError::CaptureUnavailable)?;
+                privacy_retried = true;
+                let masks = masking::protect(&mut windows, capture, &mut pixels, true)?;
+                if !valid()
+                    || !capture.current()
+                    || platform::foreground_receiver() != Some(receiver)
+                {
+                    return Err(TextViewError::Superseded);
+                }
+                Ok(masks)
+            }
+            value => value,
+        }
+        .map_err(|cause| match cause {
+            TextViewError::ForegroundChanged => handoff,
+            other => other,
+        })?;
         if !platform::foreground_matches(&windows) {
             // Never pair a newly focused application's pixels with the
             // previous owner's privacy masks or published input grants.
             let _frames = self.frames.lock().unwrap();
             self.discard_previous();
-            return Err(STALE.into());
+            return Err(handoff);
         }
+        let input_state = readback::State::observe(
+            queue,
+            Evidence::foreground_in_view(&windows, view),
+            &windows,
+            |w| effects::visible(&windows, view, &pixels, w),
+        );
         let fingerprint = blake3::hash(pixels.as_raw());
         let marker = match mode {
             Framing::Aim(x, y) | Framing::Pointer(x, y) => marker_pixel(view, (x, y)),
@@ -857,13 +1334,21 @@ impl Desktop {
             let pending = self.camera.lock().unwrap().switching;
             if let Some(last) = frames.back().filter(|last| {
                 marker == last.marker
+                    && retry.is_none()
+                    && !last.inventory_retried
+                    && !last.privacy_retried
+                    && !privacy_retried
+                    && last.framing == mode
                     && !pending
                     && last.epoch == epoch
                     && last.started.elapsed() < MAX_AGE / 2
                     && !last.reviewing
                     && last.layered == layered
+                    && last.foreground_recovered == protection.foreground_recovered
+                    && last.redacted == protection.any
                     && last.view == view
                     && last.fingerprint == fingerprint
+                    && last.input_state == input_state
                     && last.windows == windows
                     && last.number > self.invalid_through.load(AtomicOrdering::Acquire)
             }) {
@@ -886,10 +1371,15 @@ impl Desktop {
             started,
             review_credit: Duration::ZERO,
             capture_ms: 0,
+            inventory_retried: retry.is_some(),
+            privacy_retried,
             reused_encoding: false,
-            redacted,
+            redacted: protection.any,
+            foreground_recovered: protection.foreground_recovered,
+            framing: mode,
             displays,
             topology: capture.topology,
+            input_state,
             epoch,
             comparison: None,
             foreground_verified: false,
@@ -898,12 +1388,14 @@ impl Desktop {
             guide_ink: None,
             layered,
             mapping,
+            taskbar_hits: platform::taskbar::capture(&windows, view, &pixels, epoch),
+            switch_target: None,
             pixels: Arc::new(pixels),
             windows,
             jpeg: Arc::default(),
             view,
         };
-        let warmed = turn.filter(|_| mode == Framing::Active).and_then(|turn| {
+        let warmed = turn.filter(|_| mode == Framing::Full).and_then(|turn| {
             let stage = self.speech_view.lock().ok()?.upgrade()?;
             stage.take(turn, &frame)
         });
@@ -911,8 +1403,23 @@ impl Desktop {
         frame.jpeg = if let Some(data) = warmed {
             data
         } else {
-            Arc::new(encode_marked(&frame.pixels.as_ref().convert(), number, label, marker)?.0)
+            Arc::new(
+                encode_marked(&frame.pixels.as_ref().convert(), number, label, marker)
+                    .map_err(|_| TextViewError::CaptureUnavailable)?
+                    .0,
+            )
         };
+        if retry.is_some_and(|(receiver, layout)| {
+            !valid()
+                || !layout.current()
+                || platform::foreground_receiver() != Some(receiver)
+                || !frame.visible_foreground().is_some_and(|w| {
+                    identity(w) == receiver
+                        && effects::visible(&frame.windows, frame.view, &frame.pixels, w)
+                })
+        }) {
+            return Err(TextViewError::Superseded);
+        }
         frame.capture_ms = started.elapsed().as_millis() as u64;
         let data = frame.jpeg.as_ref().clone();
         let mut frames = self.frames.lock().unwrap();
@@ -1052,8 +1559,13 @@ impl Desktop {
         }
         let frames = self.frames.lock().unwrap();
         let mut camera = self.camera.lock().unwrap();
-        camera.mode = Framing::App(identity(&window.snapshot));
+        // Legacy inventory references may validate a hint, never narrow
+        // the shared desktop or read a hidden window's contents.
+        camera.mode = Framing::Full;
         camera.cross = None;
+        if self.max_age == TEXT_MAX_AGE && !camera.switching {
+            camera.switched_to = None;
+        }
         self.invalidate(&frames);
         Ok(())
     }
@@ -1062,7 +1574,7 @@ impl Desktop {
         let frames = self.frames.lock().unwrap();
         let mode = match args["view"].as_str().unwrap_or("detail") {
             "desktop" => Framing::Full,
-            "active" => Framing::Active,
+            "active" => Framing::Full,
             "pointer" => {
                 let _dpi = platform::PhysicalPixels::enter().map_err(|_| STALE)?;
                 let (x, y) = platform::cursor_position().map_err(|_| STALE)?;
@@ -1094,6 +1606,9 @@ impl Desktop {
         let mut camera = self.camera.lock().unwrap();
         camera.mode = mode;
         camera.cross = None;
+        if self.max_age == TEXT_MAX_AGE && !camera.switching {
+            camera.switched_to = None;
+        }
         self.invalidate(&frames);
         Ok(())
     }
@@ -1128,9 +1643,18 @@ impl Desktop {
         };
         let _frames = self.frames.lock().unwrap();
         let mut cam = self.camera.lock().unwrap();
+        if let Some(before) = self.before_input.lock().unwrap().as_mut() {
+            if let Some(action) = before.action.as_mut() {
+                action.delivered_click = gesture == "click"
+                    && action.click
+                    && point.is_some()
+                    && point == before.point
+                    && before.dispatch_epoch == Some(physical_epoch());
+            }
+        }
         // Do not let a sample begun during the gesture become its result.
         self.discard_previous();
-        cam.mode = Framing::Active;
+        cam.mode = Framing::Full;
         cam.cross = point;
         if layered {
             cam.layered_until = Some(Instant::now() + MENU_VISIBILITY);
@@ -1251,9 +1775,7 @@ impl Desktop {
         let path_hash = browser.path_hash();
         let frames = self.frames.lock().ok()?;
         let camera = self.camera.lock().ok()?;
-        if camera.switching
-            || camera.switched_to.is_some()
-            || !matches!(camera.mode, Framing::Active | Framing::Full)
+        if camera.switching || camera.switched_to.is_some() || !matches!(camera.mode, Framing::Full)
         {
             return None;
         }
@@ -1299,6 +1821,12 @@ impl Desktop {
                 && f.effective_start().elapsed() < self.max_age
                 && n > self.invalid_through.load(AtomicOrdering::Acquire)
         })?;
+        if args["action"] == "switch_app" {
+            return frame
+                .switch_target
+                .as_ref()
+                .map(|(_, target)| project(target));
+        }
         let mut point = args.clone();
         for key in [
             "intent",
@@ -1327,17 +1855,30 @@ impl Desktop {
             before.dispatch_epoch = Some(physical_epoch());
         }
         let mut camera = self.camera.lock().unwrap();
-        camera.mode = Framing::Active;
+        camera.mode = Framing::Full;
         camera.cross = None;
     }
 
-    pub fn global_key_if_unfocused(&self, args: &Value) -> Result<bool, String> {
+    pub(in crate::tools) fn global_key_if_unfocused(
+        &self,
+        args: &Value,
+        can_send: impl Fn() -> bool,
+        attempted: &mut bool,
+    ) -> Result<bool, String> {
         let Some(sequence) = shell_chord(args) else {
             return Ok(false);
         };
+        if !can_send() {
+            return Err("desktop_shortcut_cancelled".into());
+        }
+        let _writer = crate::browser_runtime::desktop_input_arbiter()
+            .try_lock()
+            .map_err(|_| "desktop_shortcut_busy")?;
+        let _device = crate::browser_runtime::try_acquire_cross_process_input()
+            .map_err(|_| "desktop_shortcut_busy")?;
         let physical = physical_epoch();
         let frames = self.frames.lock().unwrap();
-        let n = args["frame"].as_u64().ok_or(STALE)?;
+        let n = args["frame"].as_u64().ok_or("desktop_shortcut_stale")?;
         let frame = frames
             .iter()
             .find(|f| {
@@ -1347,28 +1888,83 @@ impl Desktop {
                     && f.effective_start().elapsed() < self.max_age
                     && n > self.invalid_through.load(AtomicOrdering::Acquire)
             })
-            .ok_or(STALE)?;
-        if frame.focused().is_some() {
+            .ok_or("desktop_shortcut_stale")?;
+        let panel = frame.own_start_panel(&sequence).cloned();
+        if panel.is_none()
+            && matches!(sequence.as_str(), "win" | "win+t" | "win+n")
+            && frame
+                .windows
+                .iter()
+                .any(|w| w.focused && w.observation_only)
+        {
+            return Err("desktop_shortcut_restricted".into());
+        }
+        if panel.is_none() && frame.focused().is_some() {
             return Ok(false);
         }
-        frame.verify_slow_sample(None)?;
-        if frame
-            .windows
-            .iter()
-            .any(|w| w.focused && w.observation_only)
-        {
-            return Err(STALE.into());
+        if !physical.is_monitored() || frame.epoch != physical {
+            return Err("desktop_shortcut_takeover".into());
         }
+        if !frame.capture_mapping().current() {
+            return Err("desktop_shortcut_stale".into());
+        }
+        frame
+            .verify_slow_sample(panel.as_ref())
+            .map_err(|_| "desktop_shortcut_stale")?;
+        if panel.is_none()
+            && frame
+                .windows
+                .iter()
+                .any(|w| w.focused && w.observation_only)
+        {
+            return Err("desktop_shortcut_restricted".into());
+        }
+        let owner = frame.windows.iter().find(|w| w.focused).map(identity);
+        let mapping = frame.capture_mapping();
+        let expires = frame.effective_start() + self.max_age;
         *self.before_input.lock().unwrap() = Some(Baseline {
             dispatch_epoch: Some(physical),
             ..Baseline::from_frame(frame)
         });
         self.discard_previous();
         drop(frames);
-        if !physical.is_monitored() || physical != physical_epoch() {
-            return Err("User input took over before the system shortcut.".into());
+        let sent = platform::shell_shortcut(
+            &sequence,
+            panel.as_ref(),
+            physical,
+            || {
+                mapping.current()
+                    && match panel.as_ref() {
+                        Some(w) => platform::inventory_foreground() == w.id,
+                        None => platform::foreground_receiver() == owner,
+                    }
+                    && Instant::now() < expires
+                    && can_send()
+            },
+            attempted,
+        );
+        if let Err(error) = sent {
+            if *attempted {
+                return Err(error.to_string());
+            }
+            let mut pending = self.before_input.lock().unwrap();
+            if pending.as_ref().is_some_and(|b| b.number == n) {
+                pending.take();
+            }
+            drop(pending);
+            return Err(if !can_send() {
+                "desktop_shortcut_cancelled"
+            } else if physical != physical_epoch() {
+                "desktop_shortcut_takeover"
+            } else if !mapping.current() || Instant::now() >= expires {
+                "desktop_shortcut_stale"
+            } else if owner.map(|r| r.0).unwrap_or(0) != platform::inventory_foreground() {
+                "desktop_shortcut_focus_changed"
+            } else {
+                "desktop_shortcut_restricted"
+            }
+            .into());
         }
-        platform::shell_shortcut(&sequence).map_err(|e| e.to_string())?;
         Ok(true)
     }
 
@@ -1516,7 +2112,7 @@ impl Desktop {
         // Resolve the single receiver entirely inside the published frame
         // before touching native state. Recheck topology before sampling.
         let _physical = platform::PhysicalPixels::enter().map_err(|e| e.to_string())?;
-        if !frame.capture_mapping().current() {
+        if !frame.capture_mapping().current() || !platform::foreground_matches(&frame.windows) {
             return Err(STALE.into());
         }
         frame.verify_slow_sample(Some(window))?;
@@ -1536,9 +2132,46 @@ impl Desktop {
             && action["key_sequence"]
                 .as_str()
                 .is_some_and(|k| platform::navigation_chord(k) || k.eq_ignore_ascii_case("ctrl+v"));
+        if action["action"] == "press"
+            && action["key_sequence"]
+                .as_str()
+                .and_then(platform::start::chord)
+                .is_some()
+            && (!physical.is_monitored()
+                || frame.epoch != physical
+                || frame.visible_foreground().map(identity) != Some(identity(window)))
+        {
+            return Err(STALE.into());
+        }
         platform::check_fast_surface(window, &points, navigation).map_err(|e| e.to_string())?;
+        let mut search_box = None;
+        if action["action"] == "type" && platform::start::host_name(&window.app_name) {
+            let focus = verified_search_focus(&frame, window, physical).ok_or(STALE)?;
+            search_box = platform::start::search_box(window, focus);
+            // Older shells may expose a different ID. Keep the original
+            // image comparison and full editor checks for those hosts.
+            if (search_box.is_none()
+                && platform::start::inspect(window, focus, true) != Some("search"))
+                || action["text"]
+                    .as_str()
+                    .is_none_or(|s| s.chars().any(char::is_control))
+            {
+                return Err(
+                    "Verify a focused Windows Search field before entering a query.".into(),
+                );
+            }
+        }
+        if (action["action"] == "type" || action["action"] == "press" && !navigation)
+            && frame.input_state.is_some_and(|state| {
+                state.foreground != identity(window)
+                    || !state.still_current(&frame.windows, action["action"] == "type")
+            })
+        {
+            return Err(STALE.into());
+        }
         let mut observed = frame.observation(window)?;
         if let Some(guard) = observed.screenshot_guard.as_mut() {
+            guard.search_box = search_box;
             guard.guide_points = guide_points;
             guard.guide_ink = frame.guide_ink;
             guard.route = route;
@@ -1554,6 +2187,14 @@ impl Desktop {
                 target: Some(identity(window)),
                 point: points.last().copied(),
                 dispatch_epoch: Some(physical),
+                action: Some(effects::Action::prepare(
+                    &frame,
+                    window,
+                    points.last().copied(),
+                    action["action"] == "click"
+                        && frame.epoch == physical
+                        && physical.is_monitored(),
+                )),
                 ..Baseline::from_frame(&frame)
             });
         }
@@ -1596,15 +2237,36 @@ pub(in crate::tools) fn tab_chord(sequence: &str) -> bool {
     ) && parts.next().is_none()
 }
 
+fn verified_search_focus(
+    frame: &Evidence,
+    window: &WindowSnapshot,
+    epoch: InputEpoch,
+) -> Option<u64> {
+    let state = frame.input_state?;
+    if epoch.is_monitored()
+        && frame.epoch == epoch
+        && frame.visible_foreground().map(identity) == Some(identity(window))
+        && state.foreground == identity(window)
+        && state.menu == readback::Menu::Closed
+    {
+        state.focus
+    } else {
+        None
+    }
+}
+
 fn shell_chord(args: &Value) -> Option<String> {
     if args["action"] != "press" {
         return None;
     }
     let key = args["key_sequence"].as_str()?.to_ascii_lowercase();
+    if let Some(sequence) = platform::start::chord(&key) {
+        return Some(sequence.to_owned());
+    }
     let key = key.split('+').map(str::trim).collect::<Vec<_>>().join("+");
     matches!(
         key.as_str(),
-        "win" | "alt+tab" | "media_play_pause" | "volume_mute" | "volume_up" | "volume_down"
+        "alt+tab" | "media_play_pause" | "volume_mute" | "volume_up" | "volume_down"
     )
     .then_some(key)
 }
@@ -1640,17 +2302,24 @@ mod tests {
             started: Instant::now(),
             review_credit: Duration::ZERO,
             capture_ms: 21,
+            inventory_retried: false,
+            privacy_retried: false,
             reused_encoding: false,
             epoch: InputEpoch::default(),
             redacted: false,
+            foreground_recovered: false,
+            framing: Framing::Full,
             displays: Arc::new(vec![[-1000, -50, 1000, 500], [0, -50, 1000, 500]]),
             topology: 0,
+            input_state: None,
             comparison: None,
             foreground_verified: false,
             fingerprint: blake3::hash(&[]),
             marker: None,
             guide_ink: None,
             layered: false,
+            taskbar_hits: None,
+            switch_target: None,
             jpeg: Arc::default(),
             mapping: ScreenMapping {
                 x: -1000,
@@ -1673,6 +2342,78 @@ mod tests {
                 image_height: 250,
             },
         }
+    }
+
+    #[test]
+    fn fast_desktop_start_surface_uses_the_current_published_and_focused_receiver() {
+        let camera = Desktop::default();
+        let mut frame = desktop_frame();
+        frame.windows[0].app_name = "SearchHost.exe".into();
+        let state = readback::State {
+            foreground: identity(&frame.windows[0]),
+            focus: Some(11),
+            selection: None,
+            caret: None,
+            menu: readback::Menu::Closed,
+        };
+        let epoch = frame.epoch;
+        frame.input_state = Some(state);
+        camera.frames.lock().unwrap().push_back(frame.clone());
+        let eligible = || camera.start_target(400, epoch).is_some();
+        assert!(eligible());
+        assert!(eligible(), "read-only probes never consume an input frame");
+        camera.frames.lock().unwrap()[0].input_state = None;
+        assert!(!eligible());
+        camera.frames.lock().unwrap()[0].input_state = Some(readback::State {
+            focus: None,
+            ..state
+        });
+        assert!(!eligible());
+        camera.frames.lock().unwrap()[0].input_state = Some(state);
+        camera.frames.lock().unwrap()[0].windows[0].observation_only = true;
+        assert!(!eligible());
+        camera.frames.lock().unwrap()[0].windows[0].observation_only = false;
+        camera.camera.lock().unwrap().switching = true;
+        assert!(!eligible());
+        camera.camera.lock().unwrap().switching = false;
+        frame.number += 1;
+        frame.published = false;
+        camera.frames.lock().unwrap().push_back(frame);
+        assert!(eligible());
+        camera.frames.lock().unwrap()[1].published = true;
+        assert!(
+            !eligible(),
+            "a superseded result cannot identify today's foreground"
+        );
+        assert!(camera.start_target(401, epoch).is_some());
+        camera.invalid_through.store(401, AtomicOrdering::Release);
+        assert!(camera.start_target(401, epoch).is_none());
+    }
+
+    #[test]
+    fn fast_desktop_refine_requires_the_current_visible_frame_without_a_pending_transition() {
+        let camera = Desktop::default();
+        let frame = desktop_frame();
+        let epoch = frame.epoch;
+        camera.frames.lock().unwrap().push_back(frame);
+        let eligible = || camera.refine_target(400, epoch).is_some();
+        assert!(eligible());
+        assert!(camera.refine_target(401, epoch).is_none());
+        camera.camera.lock().unwrap().switching = true;
+        assert!(!eligible());
+        camera.camera.lock().unwrap().switching = false;
+        camera.frames.lock().unwrap()[0].reviewing = true;
+        assert!(!eligible());
+        camera.frames.lock().unwrap()[0].reviewing = false;
+        camera.frames.lock().unwrap()[0].redacted = true;
+        assert!(!eligible());
+        camera.frames.lock().unwrap()[0].redacted = false;
+        camera.frames.lock().unwrap()[0].view.x = 1;
+        assert!(!eligible());
+        camera.frames.lock().unwrap()[0].view.x = -1000;
+        assert!(eligible());
+        camera.invalid_through.store(400, AtomicOrdering::Release);
+        assert!(!eligible());
     }
 
     #[test]
@@ -1717,10 +2458,26 @@ mod tests {
     }
 
     #[test]
+    fn fast_desktop_marks_only_magnified_views_as_cropped() {
+        let mut frame = desktop_frame();
+        for mode in [
+            Framing::Detail(3, 4),
+            Framing::Aim(3, 4),
+            Framing::Pointer(3, 4),
+        ] {
+            frame.framing = mode;
+            assert_eq!(frame.metadata()["cropped"], true);
+        }
+        frame.framing = Framing::Full;
+        assert_eq!(frame.metadata()["cropped"], false);
+    }
+
+    #[test]
     fn fast_desktop_frame_metadata_preserves_mapping_but_not_window_or_device_identity() {
         let desktop = Desktop::default();
         let mut f = desktop_frame();
         f.published = false;
+        f.foreground_recovered = true;
         f.started -= Duration::from_millis(100);
         f.windows[0].title = "PRIVATE TITLE".into();
         desktop.frames.lock().unwrap().push_back(f);
@@ -1735,6 +2492,7 @@ mod tests {
         assert_eq!(info["view"]["x"], -1000);
         assert_eq!(info["displays"][1]["width"], 1000);
         assert_eq!(info["captureMs"], 21);
+        assert_eq!(info["foregroundRecovered"], true);
         assert!(info["ageMs"].as_u64().unwrap() >= 100);
         assert!(info["baselineFrame"].is_null());
         let encoded = info.to_string();
@@ -1813,9 +2571,10 @@ mod tests {
         let mut f = desktop_frame();
         f.windows[0].app_name = "UnfamiliarApp.exe".into();
         let map = f.mapping;
-        f.redacted = redact_private(&mut f.windows, map, Arc::make_mut(&mut f.pixels), |w| {
+        f.redacted = masking::redact(&mut f.windows, map, Arc::make_mut(&mut f.pixels), |w| {
             w.id == 1
-        });
+        })
+        .any;
         assert_eq!(f.metadata()["redacted"], true);
         assert!(f.at((-800, 12)).is_none());
         assert_eq!(f.at((500, 12)).unwrap().id, 2);
@@ -1916,7 +2675,16 @@ mod tests {
     fn alt_tab_shell_accepts_spacing_but_never_an_arbitrary_chord() {
         let press = |key| shell_chord(&json!({"action":"press","key_sequence":key}));
         assert_eq!(press(" Alt + Tab ").as_deref(), Some("alt+tab"));
-        for key in ["alt+f4", "ctrl+tab", "alt + tab + enter", "a lt+tab"] {
+        assert_eq!(press(" Win ").as_deref(), Some("win"));
+        assert_eq!(press(" Windows + S ").as_deref(), Some("win+s"));
+        for key in [
+            "alt+f4",
+            "ctrl+tab",
+            "alt + tab + enter",
+            "a lt+tab",
+            "win+r",
+            "win+s+enter",
+        ] {
             assert!(press(key).is_none());
         }
     }
@@ -1975,10 +2743,7 @@ mod tests {
         );
         let key = json!({"frame":400,"action":"press","key_sequence":"alt+tab"});
         assert_eq!(desktop.receiver(&key), None);
-        assert!(matches!(
-            desktop.camera.lock().unwrap().mode,
-            Framing::Active
-        ));
+        assert!(matches!(desktop.camera.lock().unwrap().mode, Framing::Full));
         frame.windows[0].focused = false;
         frame.windows[1].focused = true;
         frame.number = desktop.next.fetch_add(1, AtomicOrdering::Relaxed);
@@ -2001,6 +2766,12 @@ mod tests {
         assert!(!target.matches(&frame), "ambiguous foreground");
         frame.windows[0].focused = false;
         assert!(target.matches(&frame));
+        frame.view.width = 1000;
+        assert!(
+            !target.matches(&frame),
+            "foreground on an uncaptured monitor"
+        );
+        frame.view = frame.mapping;
         frame.windows[1].observation_only = true;
         assert!(!target.matches(&frame), "private window");
         frame.windows[1].observation_only = false;
@@ -2036,6 +2807,70 @@ mod tests {
             }
             assert!(desktop.publish_latest().is_none());
         }
+    }
+
+    #[test]
+    fn fast_desktop_failed_text_read_retires_only_its_pending_switch() {
+        let camera = Desktop::default();
+        camera.next.store(401, AtomicOrdering::Release);
+        let frame = desktop_frame();
+        let target = SwitchTarget {
+            receiver: (2, 7, 123),
+            physical: InputEpoch::default(),
+            settled: Instant::now(),
+        };
+        camera.camera.lock().unwrap().switched_to = Some(target);
+        *camera.before_input.lock().unwrap() = Some(Baseline::from_frame(&frame));
+        camera.frames.lock().unwrap().push_back(frame.clone());
+        camera.retire_text_sample();
+        assert!(camera.camera.lock().unwrap().switched_to.is_none());
+        assert!(camera.before_input.lock().unwrap().is_none());
+        assert!(camera.publish_text_view().is_none());
+        let mut next = frame;
+        next.number = 401;
+        camera.frames.lock().unwrap().push_back(next);
+        assert_eq!(camera.publish_text_view(), Some((401, None)));
+        assert!(!camera.frame_metadata(401).unwrap()["foregroundVerified"]
+            .as_bool()
+            .unwrap());
+        camera.camera.lock().unwrap().switching = true;
+        camera.camera.lock().unwrap().switched_to = Some(target);
+        camera.retire_text_sample();
+        assert!(camera.camera.lock().unwrap().switched_to.is_some());
+    }
+
+    #[test]
+    fn fast_desktop_cancelled_inventory_does_not_capture_or_preserve_a_pending_click() {
+        let desktop = Desktop::default();
+        desktop.next.store(401, AtomicOrdering::Release);
+        let frame = desktop_frame();
+        *desktop.before_input.lock().unwrap() = Some(Baseline::from_frame(&frame));
+        desktop.frames.lock().unwrap().push_back(frame);
+        assert!(matches!(
+            desktop.sample_text_view_guarded(None, || false),
+            Err(TextViewError::Superseded)
+        ));
+        assert_eq!(desktop.next.load(AtomicOrdering::Acquire), 401);
+        assert!(desktop.before_input.lock().unwrap().is_none());
+        assert!(desktop.frame_metadata(400).is_none());
+    }
+
+    #[test]
+    fn fast_desktop_capture_errors_distinguish_handoff_and_access_failures() {
+        use TextViewError::*;
+        for failure in [Busy, ForegroundChanged] {
+            assert!(failure.retryable());
+        }
+        for failure in [
+            ForegroundUnavailable,
+            ForegroundProtected,
+            CaptureUnavailable,
+            Superseded,
+        ] {
+            assert!(!failure.retryable());
+        }
+        assert_ne!(ForegroundChanged.code(), ForegroundProtected.code());
+        assert_ne!(ForegroundUnavailable.code(), Superseded.code());
     }
 
     #[test]
@@ -2114,7 +2949,7 @@ mod tests {
     fn privacy_mask_offsets_negative_origins_and_disallows_clicks() {
         let mut f = desktop_frame();
         f.windows[1].app_name = "KeePassXC.exe".into();
-        redact_private(
+        masking::redact(
             &mut f.windows,
             f.mapping,
             Arc::make_mut(&mut f.pixels),
@@ -2283,6 +3118,106 @@ mod tests {
     }
 
     #[test]
+    fn fast_desktop_start_from_own_panel_is_not_a_general_input_grant() {
+        let mut frame = desktop_frame();
+        frame.windows[0].pid = std::process::id();
+        frame.windows[0].window_class = "Tauri Window".into();
+        frame.windows[0].observation_only = true;
+        for key in ["win", "win+t", "win+n"] {
+            assert!(frame.own_start_panel(key).is_some());
+        }
+        let origin = frame.view.x;
+        frame.view.x = frame.windows[0].x + frame.windows[0].width as i32;
+        assert!(frame.own_start_panel("win").is_none());
+        frame.view.x = origin;
+        assert!(frame.at((-500, 200)).is_none());
+        for key in ["win+s", "enter", "alt+tab", "win+r", "volume_up"] {
+            assert!(frame.own_start_panel(key).is_none());
+        }
+        frame.windows[0].pid = std::process::id().wrapping_add(1);
+        assert!(
+            frame.own_start_panel("win").is_none(),
+            "a second process cannot impersonate Nexa"
+        );
+        frame.windows[0].pid = std::process::id();
+        frame.windows[0].window_class = "#32770".into();
+        assert!(frame.own_start_panel("win").is_none());
+        frame.windows[0].window_class = "Tauri Window".into();
+        frame.windows[1].focused = true;
+        assert!(frame.own_start_panel("win").is_none());
+        frame.windows[1].focused = false;
+        frame.pixels = Arc::new(RgbaImage::new(1000, 250));
+        assert!(
+            frame.own_start_panel("win").is_none(),
+            "masked pixels cannot authorize Start"
+        );
+    }
+
+    #[test]
+    fn fast_desktop_late_frame_ignores_only_a_background_title_change() {
+        let mut frame = desktop_frame();
+        frame.windows[1].x = -800;
+        let target = &frame.windows[0];
+        let mut fresh = frame.windows.clone();
+        fresh[1].title = "Document (1)".into();
+        let accept = |windows: &[WindowSnapshot]| {
+            frame
+                .same_slow_view(windows, &frame.pixels, Some(target))
+                .unwrap()
+        };
+        assert!(accept(&fresh));
+        fresh[1].observation_only = true;
+        assert!(!accept(&fresh));
+        fresh[1].observation_only = false;
+        fresh[0].title = "Another document".into();
+        assert!(!accept(&fresh));
+        fresh[0] = target.clone();
+        fresh.swap(0, 1);
+        assert!(!accept(&fresh));
+    }
+
+    #[test]
+    fn fast_desktop_shortcut_cannot_bypass_stop_or_compete_with_another_writer() {
+        let camera = Desktop::default();
+        let args = json!({"action":"press","key_sequence":"win","frame":1});
+        let mut sent = false;
+        let held = crate::browser_runtime::desktop_input_arbiter()
+            .try_lock()
+            .unwrap();
+        assert!(camera
+            .global_key_if_unfocused(&args, || true, &mut sent)
+            .unwrap_err()
+            .contains("desktop_shortcut_busy"));
+        drop(held);
+        assert!(camera
+            .global_key_if_unfocused(&args, || false, &mut sent)
+            .unwrap_err()
+            .contains("desktop_shortcut_cancelled"));
+        assert!(!sent);
+    }
+
+    #[test]
+    fn fast_desktop_defaults_and_post_input_restore_the_entire_virtual_desktop() {
+        let desktop = Desktop::default();
+        let full = || matches!(desktop.camera.lock().unwrap().mode, Framing::Full);
+        assert!(full());
+        desktop
+            .look(&json!({"action":"look","view":"active"}))
+            .unwrap();
+        assert!(full());
+        desktop.delivered("press", true);
+        assert!(full());
+        desktop
+            .look(&json!({"action":"look","view":"active"}))
+            .unwrap();
+        desktop.begin_external();
+        assert!(full());
+        desktop.camera.lock().unwrap().mode = Framing::Aim(-20, 80);
+        drop(desktop.begin_switch());
+        assert!(full());
+    }
+
+    #[test]
     fn only_a_point_relative_look_needs_a_published_frame() {
         let desktop = Desktop::default();
         desktop
@@ -2295,10 +3230,7 @@ mod tests {
         desktop
             .look(&json!({"action":"look","view":"active"}))
             .unwrap();
-        assert!(matches!(
-            desktop.camera.lock().unwrap().mode,
-            Framing::Active
-        ));
+        assert!(matches!(desktop.camera.lock().unwrap().mode, Framing::Full));
     }
 
     #[test]

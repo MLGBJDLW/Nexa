@@ -75,13 +75,28 @@ mod capture;
 pub(in crate::tools) mod editor;
 #[path = "windows/frame.rs"]
 mod frame;
+#[path = "windows/input_state.rs"]
+pub(super) mod input_state;
 use frame::{
     annotate_elements, annotate_pixels, capture_model_pixels, encode_png, model_pixels,
     resized_png, WindowPixels,
 };
 #[path = "windows/menus.rs"]
 mod menus;
+#[path = "windows/pointer.rs"]
+pub(super) mod pointer;
+#[path = "windows/probe.rs"]
+mod probe;
+#[path = "windows/start.rs"]
+pub(super) mod start;
+#[path = "windows/surfaces.rs"]
+mod surfaces;
+#[path = "windows/switch_existing.rs"]
+pub(super) mod switch_existing;
+#[path = "windows/taskbar.rs"]
+pub(in crate::tools) mod taskbar;
 use capture::capture_rgba;
+pub(super) use probe::{FastProbe, Hint};
 
 use super::{
     before_control_commit, before_control_commit_as, screenshot_difference,
@@ -257,18 +272,7 @@ fn snapshot(window: &Window) -> Result<WindowSnapshot, CoreError> {
             .rect()
             .map_err(|error| platform_error("read minimized window bounds", error))?
     } else {
-        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-        let mut rect = RECT::default();
-        unsafe {
-            DwmGetWindowAttribute(
-                HWND(handle),
-                DWMWA_EXTENDED_FRAME_BOUNDS,
-                (&mut rect as *mut RECT).cast(),
-                std::mem::size_of::<RECT>() as u32,
-            )
-        }
-        .map_err(|error| platform_error("read visible physical window bounds", error))?;
-        rect
+        surfaces::bounds(HWND(handle))?
     };
     let mut native_pid = 0_u32;
     let thread_id = unsafe { GetWindowThreadProcessId(HWND(handle), Some(&mut native_pid)) };
@@ -486,6 +490,7 @@ fn enumerate_windows(desktop: bool) -> Result<Vec<(Window, WindowSnapshot)>, Cor
     };
     struct Inventory {
         desktop: bool,
+        foreground: HWND,
         windows: Vec<Window>,
     }
     // windows-capture's convenience enumeration unconditionally excludes
@@ -501,7 +506,11 @@ fn enumerate_windows(desktop: bool) -> Result<Vec<(Window, WindowSnapshot)>, Cor
                 && GetWindowLongPtrW(window, GWL_STYLE) & WS_CHILD.0 as isize == 0
                 && if inventory.desktop {
                     let passthrough = WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0;
-                    !IsIconic(window).as_bool() && ex & passthrough != passthrough
+                    // A restored Qt window or the focus-taking control bar
+                    // may still carry temporary click-through styles. Keep
+                    // its real position in the stack for read-only capture.
+                    !IsIconic(window).as_bool()
+                        && (ex & passthrough != passthrough || window == inventory.foreground)
                 } else {
                     ex & WS_EX_TOOLWINDOW.0 == 0
                 }
@@ -513,6 +522,7 @@ fn enumerate_windows(desktop: bool) -> Result<Vec<(Window, WindowSnapshot)>, Cor
     }
     let mut inventory = Inventory {
         desktop,
+        foreground: unsafe { GetForegroundWindow() },
         windows: Vec::new(),
     };
     unsafe {
@@ -522,6 +532,50 @@ fn enumerate_windows(desktop: bool) -> Result<Vec<(Window, WindowSnapshot)>, Cor
         )
     }
     .map_err(|error| platform_error("enumerate top-level windows", error))?;
+    // EnumWindows only promises desktop-app windows. A packaged Start
+    // or Search surface can own the keyboard yet be absent from its list.
+    // Recover only the actual signed system host. Insert at its real Z
+    // position (including overlays); do not assume a foreground is topmost.
+    if desktop
+        && !inventory.foreground.0.is_null()
+        && !inventory
+            .windows
+            .iter()
+            .any(|w| w.as_raw_hwnd() == inventory.foreground.0)
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDPREV};
+        let foreground = inventory.foreground;
+        let candidate = Window::from_raw_hwnd(foreground.0);
+        if snapshot(&candidate).ok().is_some_and(|w| {
+            w.focused
+                && !w.minimized
+                && start::system_host(&w)
+                && capture::ensure_visible(&w).is_ok()
+        }) {
+            let mut current = foreground;
+            let position = (0..256).find_map(|_| {
+                let Ok(prev) = (unsafe { GetWindow(current, GW_HWNDPREV) }) else {
+                    return Some(0);
+                };
+                if prev == current || prev == foreground {
+                    return None;
+                }
+                current = prev;
+                inventory
+                    .windows
+                    .iter()
+                    .position(|w| w.as_raw_hwnd() == prev.0)
+                    .map(|i| i + 1)
+            });
+            if let Some(index) = position.filter(|_| unsafe { GetForegroundWindow() } == foreground)
+            {
+                inventory.windows.insert(index, candidate);
+            }
+        }
+    }
+    if desktop {
+        surfaces::include_overlays(&mut inventory.windows, inventory.foreground);
+    }
     let mut result = Vec::new();
     for window in inventory.windows {
         let Ok(mut snapshot) = snapshot(&window) else {
@@ -538,6 +592,11 @@ fn enumerate_windows(desktop: bool) -> Result<Vec<(Window, WindowSnapshot)>, Cor
             // windows, palettes and dialogs are part of the desktop too.
             snapshot.observation_only |= protected_system_process(&snapshot.app_name)
                 || capture::excluded_from_capture(&snapshot);
+            if snapshot.focused {
+                let passthrough = WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0;
+                let ex = unsafe { GetWindowLongPtrW(hwnd(snapshot.id), GWL_EXSTYLE) } as u32;
+                snapshot.observation_only |= ex & passthrough == passthrough;
+            }
             snapshot.modal_owner = observed_modal_owner(&snapshot);
         } else if snapshot.title.trim().is_empty() || protected_system_process(&snapshot.app_name) {
             continue;
@@ -662,25 +721,85 @@ pub(in crate::tools) fn restore_panel_focus(wait: bool) -> bool {
 }
 
 /// Preserve front-to-back order for resolving a point from a numbered frame.
-pub(super) fn fast_surfaces() -> Result<Vec<WindowSnapshot>, CoreError> {
-    let _physical = PhysicalPixels::enter()?;
-    let windows: Vec<_> = enumerate_windows(true)?
+pub(super) fn fast_surfaces() -> Result<Vec<WindowSnapshot>, super::fast_live::TextViewError> {
+    fast_surfaces_for(inventory_foreground())
+}
+
+pub(super) fn inventory_foreground() -> u64 {
+    unsafe { GetForegroundWindow() }.0 as usize as u64
+}
+
+pub(super) fn fast_surfaces_for(
+    foreground: u64,
+) -> Result<Vec<WindowSnapshot>, super::fast_live::TextViewError> {
+    use super::fast_live::TextViewError;
+    let _physical = PhysicalPixels::enter().map_err(|_| TextViewError::CaptureUnavailable)?;
+    let before = hwnd(foreground);
+    let windows: Vec<_> = enumerate_windows(true)
+        .map_err(|_| TextViewError::CaptureUnavailable)?
         .into_iter()
         .map(|(_, w)| w)
         .collect();
+    let after = unsafe { GetForegroundWindow() };
+    // Detect a handoff before the expensive bitmap read and UIA scans.
+    // A missing, elevated or cloaked foreground must never be guessed.
+    if before.0.is_null() || before != after {
+        return Err(TextViewError::ForegroundChanged);
+    }
+    if !windows.iter().any(|w| hwnd(w.id) == before) {
+        return Err(TextViewError::ForegroundUnavailable);
+    }
+    if !foreground_matches(&windows) {
+        return Err(TextViewError::ForegroundChanged);
+    }
     if let Some(w) = windows.iter().find(|w| w.focused && !w.observation_only) {
         browser::remember_snapshot(w);
     }
     Ok(windows)
 }
 
+pub(super) fn is_layered(id: u64) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED};
+    (unsafe { GetWindowLongPtrW(hwnd(id), GWL_EXSTYLE) } as u32) & WS_EX_LAYERED.0 != 0
+}
+
+pub(super) fn isolated_foreground(expected: &WindowSnapshot) -> Option<RgbaImage> {
+    if !expected.focused || expected.observation_only || expected.minimized {
+        return None;
+    }
+    let _physical = PhysicalPixels::enter().ok()?;
+    let verify = || {
+        let (window, current) = current_window(expected).ok()?;
+        capture::ensure_visible(&current).ok()?;
+        check_input_receiver(&current, false).ok()?;
+        (current.focused
+            && current.input_epoch == expected.input_epoch
+            && same_capture_surface(expected, &current)
+            && !capture::excluded_from_capture(&current))
+        .then_some(window)
+    };
+    let image = capture::foreground_only(verify()?, expected)?;
+    verify()?;
+    (!fast_private_window(expected)).then_some(image)
+}
+
 /// The desktop compositor does not use the per-window WGC permissions.
 /// Check exclusions after reading pixels as well as before committing.
 pub(super) fn fast_private_window(window: &WindowSnapshot) -> bool {
-    protected_system_process(&window.app_name)
-        || capture::excluded_from_capture(window)
-        || (window.focused && editor::private_focus(window))
-        || editor::protected_form(window)
+    screen_protection(window).unwrap_or(true)
+}
+
+/// A temporarily unavailable UIA provider is still masked. Distinguish it
+/// from an affirmative exclusion so the original pixels can be discarded
+/// before one completely independent read of the same receiver.
+pub(super) fn screen_protection(window: &WindowSnapshot) -> Option<bool> {
+    if protected_system_process(&window.app_name) || capture::excluded_from_capture(window) {
+        return Some(true);
+    }
+    if window.focused && editor::private_focus(window)? {
+        return Some(true);
+    }
+    editor::protected_form(window)
 }
 
 /// An elevated or protected owner may not have disclosed its snapshot.
@@ -780,7 +899,7 @@ fn check_input_queue(window: &WindowSnapshot, pointer: bool) -> Result<(), CoreE
         };
         unsafe { GetGUIThreadInfo(queue, &mut gui) }
             .map_err(|_| invalid("Windows could not verify the active input queue."))?;
-        if pointer && !gui.hwndCapture.0.is_null() {
+        if pointer && !gui.hwndCapture.0.is_null() && !menus::owns_pointer_capture(window, &gui) {
             return Err(invalid(
                 "Mouse capture is active. Wait for release and observe again.",
             ));
@@ -788,6 +907,9 @@ fn check_input_queue(window: &WindowSnapshot, pointer: bool) -> Result<(), CoreE
         if !gui.hwndMenuOwner.0.is_null()
             && gui.hwndMenuOwner != target
             && unsafe { GetAncestor(gui.hwndMenuOwner, GA_ROOT) } != target
+            // A native popup is a separate top-level hit surface. Only
+            // accept its own active menu loop, never another app's menu.
+            && !(pointer && input_state::native_menu(window, &gui))
         {
             return Err(invalid(
                 "Another window owns the active menu. Observe again.",
@@ -832,6 +954,32 @@ pub(super) fn check_fast_surface(
     Ok(())
 }
 
+/// Read-only shortcut hints require the real keyboard owner, never the
+/// control bar's remembered target or an active dialog/tool window.
+pub(super) fn shortcut_focus(window: &WindowSnapshot, focus: u64) -> bool {
+    let Some(gui) = input_state::queue() else {
+        return false;
+    };
+    let target = hwnd(window.id);
+    let mut pid = 0;
+    focus != 0
+        && gui.hwndActive == target
+        && gui.hwndFocus == hwnd(focus)
+        && gui.hwndCapture.0.is_null()
+        && gui.hwndMenuOwner.0.is_null()
+        && gui.hwndMoveSize.0.is_null()
+        && browser::eligible(target)
+        && unsafe {
+            IsWindowEnabled(target).as_bool()
+                && IsWindowEnabled(gui.hwndFocus).as_bool()
+                && IsWindowVisible(gui.hwndFocus).as_bool()
+                && GetAncestor(gui.hwndFocus, GA_ROOT) == target
+                && GetWindowThreadProcessId(gui.hwndFocus, Some(&mut pid)) != 0
+                && pid == window.pid
+                && GetWindow(target, GW_ENABLEDPOPUP).is_ok_and(|p| p == target)
+        }
+}
+
 pub(super) fn focused_control_target(windows: &[WindowSnapshot]) -> Option<u64> {
     let front = unsafe { GetForegroundWindow() }.0 as usize as u64;
     let slot = PANEL_FOCUS.lock().ok()?;
@@ -856,6 +1004,25 @@ pub(super) fn focused_control_target(windows: &[WindowSnapshot]) -> Option<u64> 
     let mut pid = 0;
     let tid = unsafe { GetWindowThreadProcessId(hwnd(window.id), Some(&mut pid)) };
     (tid == hint.thread_id && pid == hint.pid).then_some(window.id)
+}
+
+// Keep the native stacking order. Minimized apps participate in
+// discovery only. No focus changes or background pixel reads here.
+pub(super) fn running_windows() -> Result<Vec<WindowSnapshot>, CoreError> {
+    Ok(enumerated_windows()?
+        .into_iter()
+        .filter_map(|(_, w)| {
+            (!w.observation_only
+                && browser::eligible(hwnd(w.id))
+                && !capture::excluded_from_capture(&w)
+                && (w.minimized || capture::ensure_visible(&w).is_ok())
+                && !matches!(
+                    w.window_class.as_str(),
+                    "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+                ))
+            .then_some(w)
+        })
+        .collect())
 }
 
 pub(super) fn list_windows() -> Result<Vec<WindowSnapshot>, CoreError> {
@@ -1453,27 +1620,51 @@ fn visit_controls(
     root: &IUIAutomationElement,
     request: &IUIAutomationCacheRequest,
     limit: usize,
-    mut visit: impl FnMut(&IUIAutomationElement) -> Result<(), CoreError>,
+    visit: impl FnMut(&IUIAutomationElement) -> Result<(), CoreError>,
 ) -> Result<bool, CoreError> {
     let walker = unsafe { automation.ControlViewWalker() }
         .map_err(|error| platform_error("open the control-view walker", error))?;
     let deadline = Instant::now() + Duration::from_secs(2);
+    walk_controls(
+        &walker,
+        root,
+        request,
+        limit,
+        || Instant::now() < deadline,
+        visit,
+    )
+}
+
+fn walk_controls(
+    walker: &windows::Win32::UI::Accessibility::IUIAutomationTreeWalker,
+    root: &IUIAutomationElement,
+    request: &IUIAutomationCacheRequest,
+    limit: usize,
+    valid: impl Fn() -> bool,
+    mut visit: impl FnMut(&IUIAutomationElement) -> Result<(), CoreError>,
+) -> Result<bool, CoreError> {
+    if !valid() {
+        return Ok(false);
+    }
     let mut next = walk_neighbor(unsafe { walker.GetFirstChildElementBuildCache(root, request) })?;
     let mut parents = Vec::new();
     let mut visited = 0;
     while let Some(mut current) = next.take() {
-        if visited >= limit || Instant::now() >= deadline {
+        if visited >= limit || !valid() {
             return Ok(false);
         }
         visit(&current)?;
         visited += 1;
+        if !valid() {
+            return Ok(false);
+        }
         next = walk_neighbor(unsafe { walker.GetFirstChildElementBuildCache(&current, request) })?;
         if next.is_some() {
             parents.push(current);
             continue;
         }
         loop {
-            if Instant::now() >= deadline {
+            if !valid() {
                 return Ok(false);
             }
             next = walk_neighbor(unsafe {
@@ -1495,40 +1686,26 @@ fn visit_controls(
 // editable values, patterns, window text export, or generated input. An
 // incomplete walk cannot establish uniqueness, even after one hit.
 pub(super) fn named_button_center(
+    probe: &FastProbe,
     window: &WindowSnapshot,
     label: &str,
     valid: impl Fn() -> bool,
 ) -> Option<(i32, i32)> {
-    if !valid()
-        || !window.focused
-        || window.minimized
-        || window.observation_only
-        || fast_private_window(window)
-    {
+    if !valid() || !window.focused || window.minimized || window.observation_only {
         return None;
     }
     let _physical = PhysicalPixels::enter().ok()?;
+    // Includes the current window's private focus and protected form checks.
     check_fast_surface(window, &[], false).ok()?;
-    let _apartment = ComApartment::initialize().ok()?;
-    let automation = create_automation().ok()?;
-    let request = unsafe { automation.CreateCacheRequest() }.ok()?;
-    for property in [
-        UIA_ControlTypePropertyId,
-        UIA_IsOffscreenPropertyId,
-        UIA_IsPasswordPropertyId,
-        UIA_IsEnabledPropertyId,
-        UIA_NamePropertyId,
-        UIA_BoundingRectanglePropertyId,
-    ] {
-        unsafe { request.AddProperty(property) }.ok()?;
-    }
-    unsafe { request.SetTreeScope(TreeScope_Element) }.ok()?;
+    let automation = &probe.automation;
+    let request = &probe.request;
     let root = unsafe { automation.ElementFromHandle(hwnd(window.id)) }.ok()?;
     if !valid() {
         return None;
     }
     let mut hit = None;
-    let complete = visit_controls(&automation, &root, &request, 192, |node| {
+    let walker = unsafe { automation.ControlViewWalker() }.ok()?;
+    let complete = walk_controls(&walker, &root, request, 192, &valid, |node| {
         if !valid() {
             return Err(invalid("Local guide lookup expired."));
         }
@@ -2741,7 +2918,7 @@ fn check_target_patches(
     observed: &ObservedWindow,
     window: &WindowSnapshot,
     points: impl IntoIterator<Item = (i32, i32)>,
-    preflight: Option<WindowPixels>,
+    preflight: Option<&WindowPixels>,
 ) -> Result<(), CoreError> {
     let mut points = points.into_iter().peekable();
     if points.peek().is_none() {
@@ -2750,9 +2927,13 @@ fn check_target_patches(
     let expected = observed.screenshot_guard.as_ref().ok_or_else(|| {
         invalid("Target-local freshness data is unavailable. Capture the window again.")
     })?;
+    let sampled_now;
     let pixels = match preflight {
         Some(pixels) => pixels,
-        None => capture_model_pixels(window, None)?,
+        None => {
+            sampled_now = capture_model_pixels(window, None)?;
+            &sampled_now
+        }
     };
     if !same_capture_surface(&pixels.snapshot, &observed.snapshot) {
         return Err(invalid(
@@ -2782,9 +2963,22 @@ fn check_target_patches(
     Ok(())
 }
 
-fn record_input_dispatch(tracker: &ControlCommitTracker, dispatch: impl FnOnce() -> u32) -> u32 {
+fn record_input_dispatch(
+    tracker: &ControlCommitTracker,
+    inputs: &[INPUT],
+    dispatch: impl FnOnce() -> u32,
+) -> u32 {
+    let start = Instant::now();
     let sent = dispatch();
-    if sent > 0 {
+    let ack = Instant::now();
+    let mut state = tracker.pointer.lock().unwrap_or_else(|e| e.into_inner());
+    let delivered = if let Some(pointer) = state.as_mut() {
+        pointer.record(inputs, sent, start, ack);
+        pointer.delivered()
+    } else {
+        sent > 0
+    };
+    if delivered {
         tracker.interaction.confirm_input_sent();
     }
     sent
@@ -2831,13 +3025,14 @@ mod dispatch_tests {
     fn computer_partial_dispatch_survives_later_failure_and_zero_acceptance() {
         let tracker = ControlCommitTracker::default();
         tracker.mark().unwrap();
-        assert_eq!(record_input_dispatch(&tracker, || 0), 0);
+        let keys = [virtual_key_input(VK_RETURN, false)];
+        assert_eq!(record_input_dispatch(&tracker, &keys, || 0), 0);
         assert_eq!(
             tracker.interaction.failure().delivery,
             InputDelivery::MayHaveOccurred
         );
-        assert_eq!(record_input_dispatch(&tracker, || 1), 1);
-        assert_eq!(record_input_dispatch(&tracker, || 0), 0);
+        assert_eq!(record_input_dispatch(&tracker, &keys, || 1), 1);
+        assert_eq!(record_input_dispatch(&tracker, &keys, || 0), 0);
         let failure = tracker.failure(invalid("remaining input or readback failed"));
         let receipt = failure.interaction(&tracker.interaction);
         assert_eq!(receipt.delivery, InputDelivery::InputSent);
@@ -2846,7 +3041,7 @@ mod dispatch_tests {
 }
 
 fn send_input_tracked(inputs: &[INPUT], tracker: &ControlCommitTracker) -> u32 {
-    record_input_dispatch(tracker, || unsafe {
+    record_input_dispatch(tracker, inputs, || unsafe {
         SendInput(inputs, std::mem::size_of::<INPUT>() as i32)
     })
 }
@@ -2881,19 +3076,29 @@ fn approach_pointer(
     tracker: &ControlCommitTracker,
     context: &str,
     stop_before: Option<HWND>,
-) -> Result<(), CoreError> {
+) -> Result<pointer::Arrival, CoreError> {
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     tracker.progress(crate::observed_interaction::InteractionPhase::Moving);
+    let foreground = unsafe { GetForegroundWindow() };
+    let epoch = crate::tools::computer_input::physical_epoch();
     let from = cursor_position()?;
     let scale = f64::from(unsafe { GetDpiForWindow(hwnd(window.id)) }.max(96)) / 96.0;
     let reduced = super::super::computer_pointer_feedback::reduced_motion();
-    // A browser's render surface is usually a single child HWND. Stopping
-    // at its boundary would jump from the tab strip directly to the field.
-    // Small native buttons keep their original hover protection.
+    // A single HWND can draw an entire chat list. Do not pre-hover a
+    // different row before a click. Keep the final move and button pair
+    // in one checked batch. Native text editors may still use an approach
+    // within the same editor. Explicit move/hover gestures are unchanged.
     let approach = if !reduced && tracker.mode.is_fast() {
         stop_before
             .filter(|&receiver| {
+                let editable = window_class(receiver).is_ok_and(|name| {
+                    let class = name.to_ascii_lowercase();
+                    class == "edit" || class.starts_with("richedit") || class.contains(".edit.")
+                });
+                if !editable {
+                    return false;
+                }
                 let mut rect = RECT::default();
                 window_at(from) == receiver
                     || (unsafe {
@@ -2948,7 +3153,14 @@ fn approach_pointer(
         move_cursor_frame(next, context, tracker)?;
         previous = next;
     }
-    tracker.ensure_running()
+    tracker.ensure_running()?;
+    ensure_cursor_at(previous, context)?;
+    Ok(pointer::Arrival {
+        from,
+        at: previous,
+        foreground,
+        epoch,
+    })
 }
 
 /// Only the last 24 logical pixels are reserved for atomic move/down/up.
@@ -3449,6 +3661,16 @@ fn send_mouse_click(
     modifiers: &[super::ClickModifier],
     tracker: &ControlCommitTracker,
 ) -> Result<(), CoreError> {
+    send_checked_click(button, point, modifiers, tracker, || Ok(())).map(|_| ())
+}
+
+fn send_checked_click(
+    button: MouseButton,
+    point: Option<(i32, i32)>,
+    modifiers: &[super::ClickModifier],
+    tracker: &ControlCommitTracker,
+    verify: impl FnOnce() -> Result<(), CoreError>,
+) -> Result<Instant, CoreError> {
     let keys = modifier_keys(modifiers);
     let mut pairs: Vec<_> = keys
         .iter()
@@ -3462,9 +3684,18 @@ fn send_mouse_click(
     let (down, up) = mouse_button_flags(button);
     pairs.push((mouse_input(down, 0), mouse_input(up, 0)));
     let motion = point.map(absolute_pointer_input).transpose()?;
+    tracker.mark()?;
+    // Persistence of the delivery intent may have yielded. Perform the
+    // last native checks *after* it and before the down/up batch.
+    verify()?;
     check_shortcut_conflicts(&keys)?;
     ensure_mouse_button_not_physically_pressed(button)?;
-    send_balanced_inputs(motion, &pairs, tracker)
+    tracker.check_input_target()?;
+    let sent_at = Instant::now();
+    dispatch_balanced_inputs(motion, &pairs, |batch| {
+        send_input_tracked(batch, tracker) as usize
+    })?;
+    Ok(sent_at)
 }
 
 /// A background test runner may not be allowed to raise its child. Only the
@@ -3524,24 +3755,17 @@ fn send_scroll_steps(
     steps: i32,
     tracker: &ControlCommitTracker,
 ) -> Result<(), CoreError> {
-    let delta = if horizontal {
-        steps.saturating_mul(WHEEL_DELTA as i32)
-    } else {
-        steps.saturating_mul(-(WHEEL_DELTA as i32))
-    };
-    let inputs = [mouse_input(
-        if horizontal {
-            MOUSEEVENTF_HWHEEL
-        } else {
-            MOUSEEVENTF_WHEEL
-        },
-        delta as u32,
-    )];
-    let sent = send_input_tracked(&inputs, tracker);
-    if sent != 1 {
-        return Err(CoreError::Internal(
-            "Windows rejected an injected scroll event; effect is uncertain.".to_string(),
-        ));
+    // Some clients consume only the sign of a wheel message. Submit one
+    // standard detent per step in a single, non-interleaved batch.
+    let inputs = pointer::wheel(horizontal, steps)?;
+    check_shortcut_conflicts(&[])?;
+    tracker.check_input_target()?;
+    let sent = send_input_tracked(&inputs, tracker) as usize;
+    if sent != inputs.len() {
+        return Err(CoreError::Internal(format!(
+            "Windows accepted {sent} of {} wheel events. Do not replay.",
+            inputs.len()
+        )));
     }
     Ok(())
 }
@@ -3666,7 +3890,7 @@ fn shortcut_keys(sequence: &str, layout: HKL) -> Result<Vec<VIRTUAL_KEY>, CoreEr
 // Only non-text navigation is exempt from element queries. The window,
 // input epoch, approval, emergency stop and modifier guards still apply.
 pub(super) fn navigation_chord(value: &str) -> bool {
-    if super::fast_live::tab_chord(value) {
+    if super::fast_live::tab_chord(value) || start::chord(value).is_some() {
         return true;
     }
     let key = value.to_ascii_lowercase().replace(' ', "");
@@ -3702,22 +3926,45 @@ pub(super) fn navigation_chord(value: &str) -> bool {
             | "volume_mute"
             | "volume_down"
             | "volume_up"
-            | "win"
             | "alt"
     )
 }
 
 /// Explicit OS-global chords can be sent on the empty shell. Never give
 /// ordinary typing or arbitrary chords an unbound destination.
-pub(super) fn shell_shortcut(sequence: &str) -> Result<(), CoreError> {
+pub(super) fn shell_shortcut(
+    sequence: &str,
+    panel: Option<&WindowSnapshot>,
+    epoch: crate::tools::computer_input::InputEpoch,
+    can_send: impl Fn() -> bool,
+    attempted: &mut bool,
+) -> Result<(), CoreError> {
     if !matches!(
         sequence,
-        "win" | "alt+tab" | "media_play_pause" | "volume_mute" | "volume_up" | "volume_down"
+        "win"
+            | "win+s"
+            | "win+t"
+            | "win+n"
+            | "alt+tab"
+            | "media_play_pause"
+            | "volume_mute"
+            | "volume_up"
+            | "volume_down"
     ) {
         return Err(invalid("A focused target is required."));
     }
     let front = unsafe { GetForegroundWindow() };
-    if !front.0.is_null() {
+    if front.0.is_null() && start::chord(sequence).is_some() {
+        return Err(invalid("No visible desktop owns the Windows shortcut."));
+    }
+    if let Some(panel) = panel {
+        if front != hwnd(panel.id) {
+            return Err(invalid(
+                "The active Nexa window changed before Start. No key was sent.",
+            ));
+        }
+        start::verify_panel(sequence, panel)?;
+    } else if !front.0.is_null() {
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
         let (_, _, exe, _) = process_identity(pid)?;
@@ -3736,9 +3983,19 @@ pub(super) fn shell_shortcut(sequence: &str) -> Result<(), CoreError> {
         .into_iter()
         .map(|k| (virtual_key_input(k, false), virtual_key_input(k, true)))
         .collect::<Vec<_>>();
-    if unsafe { GetForegroundWindow() } != front {
+    if unsafe { GetForegroundWindow() } != front
+        || !epoch.is_monitored()
+        || crate::tools::computer_input::physical_epoch() != epoch
+    {
         return Err(invalid("The foreground changed before global input."));
     }
+    if !can_send()
+        || unsafe { GetForegroundWindow() } != front
+        || crate::tools::computer_input::physical_epoch() != epoch
+    {
+        return Err(invalid("Shortcut cancelled before dispatch."));
+    }
+    *attempted = true;
     dispatch_balanced_inputs(None, &pairs, |batch| unsafe {
         SendInput(batch, std::mem::size_of::<INPUT>() as i32) as usize
     })
@@ -3768,6 +4025,19 @@ fn send_key_steps(
             ))
         })
         .collect::<Result<_, CoreError>>()?;
+    if capture::desktop_mapping().is_some()
+        && steps.iter().any(|(keys, _)| {
+            !start::allowed_keys(
+                &window.app_name,
+                keys,
+                steps.len() == 1 && args.key_sequence.is_some(),
+            )
+        })
+    {
+        return Err(invalid(
+            "Use Win, observe Start, then click a verified visible app result. No keys were sent.",
+        ));
+    }
     for (index, (keys, key_tip)) in steps.iter().enumerate() {
         if index > 0 {
             thread::sleep(INPUT_SETTLE);
@@ -3885,14 +4155,150 @@ fn append_unicode_text_inputs(text: &str, inputs: &mut Vec<INPUT>) {
     }
 }
 
+fn text_batch(text: &str, desktop: bool) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(text.encode_utf16().count().saturating_mul(2));
+    for operation in text_input_operations(text) {
+        match operation {
+            TextInputOperation::Text(chunk) => append_unicode_text_inputs(&chunk, &mut inputs),
+            TextInputOperation::Key(key) => {
+                let line_break = key == VK_RETURN && desktop;
+                if line_break {
+                    inputs.push(virtual_key_input(VK_SHIFT, false));
+                }
+                inputs.push(virtual_key_input(key, false));
+                inputs.push(virtual_key_input(key, true));
+                if line_break {
+                    inputs.push(virtual_key_input(VK_SHIFT, true));
+                }
+            }
+        }
+    }
+    inputs
+}
+
+/// Every text batch consists of balanced nested pairs. SendInput can accept
+/// a prefix, leaving only the unmatched down events in that prefix to release.
+/// Preserve the scan unit and flags for a partial Unicode pair.
+fn dispatch_text_batch(
+    inputs: &[INPUT],
+    check: impl FnOnce() -> Result<(), CoreError>,
+    mut dispatch: impl FnMut(&[INPUT]) -> usize,
+) -> Result<(), CoreError> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    check()?;
+    let sent = dispatch(inputs);
+    if sent == inputs.len() {
+        return Ok(());
+    }
+    let mut releases = Vec::with_capacity(2);
+    for input in inputs.iter().take(sent) {
+        // Only keyboard records from text_batch enter this helper.
+        debug_assert!(input.r#type == INPUT_KEYBOARD);
+        let mut key = unsafe { input.Anonymous.ki };
+        if key.dwFlags.contains(KEYEVENTF_KEYUP) {
+            releases.pop();
+        } else {
+            key.dwFlags |= KEYEVENTF_KEYUP;
+            releases.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 { ki: key },
+            });
+        }
+    }
+    releases.reverse();
+    let mut released = 0;
+    // Cleanup may outlive cancellation. Never repeat an accepted release,
+    // a character, or a key-down event.
+    for _ in 0..2 {
+        if released == releases.len() {
+            break;
+        }
+        released += dispatch(&releases[released..]);
+    }
+    Err(CoreError::Internal(format!(
+        "Windows accepted {sent} of {} text input events; emergency release accepted {released} of {}. Action effect is uncertain.",
+        inputs.len(), releases.len()
+    )))
+}
+
+#[cfg(test)]
+mod text_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn text_cancelled_after_encoding_cannot_dispatch_even_a_release() {
+        let inputs = text_batch("A\r\nB", true);
+        let result = dispatch_text_batch(
+            &inputs,
+            || {
+                Err(CoreError::Cancelled(
+                    "stopped during focus verification".into(),
+                ))
+            },
+            |_| panic!("no events are owned before dispatch"),
+        );
+        assert!(matches!(result, Err(CoreError::Cancelled(_))));
+    }
+
+    #[test]
+    fn text_short_write_releases_only_the_accepted_prefix() {
+        let inputs = text_batch("A\r\n\t🚀", true);
+        assert_eq!(inputs.len(), 12);
+        // Include each half of the surrogate pair, the nested desktop
+        // Shift+Return and a complete Tab with no outstanding key.
+        for sent in 0..=inputs.len() {
+            let expected: Vec<(u16, u16)> = match sent {
+                1 => vec![(0, 65)],
+                3 | 5 => vec![(VK_SHIFT.0, 0)],
+                4 => vec![(VK_RETURN.0, 0), (VK_SHIFT.0, 0)],
+                7 => vec![(VK_TAB.0, 0)],
+                9 => vec![(0, 0xd83d)],
+                11 => vec![(0, 0xde80)],
+                _ => vec![],
+            };
+            let mut first = true;
+            let mut released = vec![];
+            let result = dispatch_text_batch(
+                &inputs,
+                || Ok(()),
+                |batch| {
+                    if std::mem::take(&mut first) {
+                        return sent;
+                    }
+                    // Accept one release per call to exercise a partial
+                    // recovery without duplicating the first key-up.
+                    let key = unsafe { batch[0].Anonymous.ki };
+                    assert!(key.dwFlags.contains(KEYEVENTF_KEYUP));
+                    assert_eq!(key.dwFlags.contains(KEYEVENTF_UNICODE), key.wVk.0 == 0);
+                    released.push((key.wVk.0, key.wScan));
+                    1
+                },
+            );
+            assert_eq!(result.is_ok(), sent == inputs.len());
+            assert_eq!(released, expected, "accepted {sent}");
+        }
+    }
+}
+
 fn type_text_checked(
     text: &str,
     window: &WindowSnapshot,
     target: Option<&LiveElement>,
+    search_box: Option<start::SearchBox>,
     tracker: &ControlCommitTracker,
 ) -> Result<(), CoreError> {
-    let operations = text_input_operations(text);
-    ensure_target_foreground(window)?;
+    let desktop = capture::desktop_mapping().is_some();
+    let focus = || {
+        input_state::queue()
+            .filter(|gui| gui.hwndActive == hwnd(window.id) && !gui.hwndFocus.0.is_null())
+            .map(|gui| (gui.hwndFocus, gui.hwndMenuOwner, gui.hwndCapture))
+            .ok_or_else(|| invalid("The keyboard receiver is unavailable. No text sent."))
+    };
+    let before = focus()?;
+    let inputs = text_batch(text, desktop);
+    tracker.ensure_running()?;
     if let Some(target) = target {
         let focused = unsafe { target.element.CurrentHasKeyboardFocus() }
             .map_err(|error| {
@@ -3917,59 +4323,38 @@ fn type_text_checked(
             return Err(invalid("The semantic text target became a password field."));
         }
     } else {
-        ensure_safe_keyboard_focus(window, false, capture::desktop_mapping().is_some())?;
+        ensure_safe_keyboard_focus(window, false, desktop)?;
     }
-
-    let mut inputs = Vec::with_capacity(text.encode_utf16().count().saturating_mul(2));
-    let mut control_keys = Vec::new();
-    for operation in &operations {
-        match operation {
-            TextInputOperation::Text(chunk) => append_unicode_text_inputs(chunk, &mut inputs),
-            TextInputOperation::Key(key) => {
-                if unsafe { GetAsyncKeyState(key.0 as i32) } < 0 {
-                    return Err(invalid(
-                        "A text-control key is physically pressed, indicating user takeover; no text input was sent.",
-                    ));
-                }
-                let line_break = *key == VK_RETURN && capture::desktop_mapping().is_some();
-                if line_break {
-                    check_shortcut_conflicts(&[VK_SHIFT, VK_RETURN])?;
-                    control_keys.push(VK_SHIFT);
-                    inputs.push(virtual_key_input(VK_SHIFT, false));
-                }
-                control_keys.push(*key);
-                inputs.push(virtual_key_input(*key, false));
-                inputs.push(virtual_key_input(*key, true));
-                if line_break {
-                    inputs.push(virtual_key_input(VK_SHIFT, true));
-                }
-            }
+    if desktop && start::host_name(&window.app_name) {
+        if text.chars().any(char::is_control)
+            || !search_box.map_or_else(
+                || start::search_editor(window),
+                |field| field.matches(window),
+            )
+        {
+            return Err(invalid(
+                "Windows Search has no verified editable field. No text was sent.",
+            ));
         }
     }
-    if inputs.is_empty() {
-        return Ok(());
-    }
-    // Submit the complete approved text/key sequence in one SendInput
-    // batch. There is no inter-chunk window in which human keystrokes can
-    // be silently mixed into a still-running Agent action.
-    let sent = send_input_tracked(&inputs, tracker) as usize;
-    if sent != inputs.len() {
-        let emergency_releases = control_keys
-            .iter()
-            .rev()
-            .map(|key| virtual_key_input(*key, true))
-            .collect::<Vec<_>>();
-        let released = if emergency_releases.is_empty() {
-            0
-        } else {
-            send_input_tracked(&emergency_releases, tracker)
-        };
-        return Err(CoreError::Internal(format!(
-            "Windows accepted {sent} of {} text input events; emergency release accepted {released}. Action effect is uncertain.",
-            inputs.len()
-        )));
-    }
-    Ok(())
+    // UIA may have blocked since the outer commit marker. Revalidate the
+    // owner, focus, physical input epoch and cancellation immediately before
+    // the single OS dispatch, including ordinary desktop and semantic text.
+    dispatch_text_batch(
+        &inputs,
+        || {
+            ensure_target_foreground(window)?;
+            check_shortcut_conflicts(&[VK_RETURN, VK_TAB])?;
+            tracker.check_input_target()?;
+            if focus()? != before {
+                return Err(invalid(
+                    "Keyboard focus changed during text preparation. No text sent.",
+                ));
+            }
+            tracker.ensure_running()
+        },
+        |batch| send_input_tracked(batch, tracker) as usize,
+    )
 }
 
 /// Keep modifier lifetime inside one verified drag. Even cancellation,
@@ -4292,6 +4677,12 @@ pub(super) fn control_window(
     final_capture_options: CaptureOptions,
     commit_tracker: &ControlCommitTracker,
 ) -> Result<ControlOutcome, ControlFailure> {
+    if args.element_id.is_none() {
+        *commit_tracker
+            .pointer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = pointer::Dispatch::new(action, args);
+    }
     let desktop = observed
         .screenshot_guard
         .as_ref()
@@ -4320,6 +4711,19 @@ pub(super) fn control_window(
         PreCommitFailureKind::TargetUnavailable,
         current_window(&observed.snapshot),
     )?;
+    // A changing suggestion list or a masked overlay is not evidence of
+    // focus loss. Use the single-use editor proof only for plain Search
+    // typing. All other keyboard and pointer actions retain their guards.
+    let search_box = observed
+        .screenshot_guard
+        .as_ref()
+        .filter(|_| {
+            desktop.is_some()
+                && action == ControlAction::TypeText
+                && args.element_id.is_none()
+                && start::host_name(&current.app_name)
+        })
+        .and_then(|guard| guard.search_box);
     let streaming_navigation = desktop.is_some()
         && action == ControlAction::Key
         && args
@@ -4429,6 +4833,7 @@ pub(super) fn control_window(
     ) {
         let screenshot_changed = !screenshot_signatures_match(expected, signature);
         if screenshot_changed
+            && search_box.is_none()
             && observed_keyboard_focus(observed).is_none()
             && (action == ControlAction::Key
                 || (action == ControlAction::TypeText && args.element_id.is_none()))
@@ -4515,6 +4920,14 @@ pub(super) fn control_window(
     use crate::observed_interaction::RequestedCondition;
     let mut condition = RequestedCondition::NotRequested;
     let mut guide_dismissed = false;
+    // An element click may have become a semantic Invoke. Only the actual
+    // native pointer path should require a mouse batch.
+    if args.element_id.is_some() {
+        *commit_tracker
+            .pointer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = pointer::Dispatch::new(effective_action, args);
+    }
     let summary = match effective_action {
         ControlAction::Highlight => {
             guide_dismissed = highlight_window(
@@ -4755,7 +5168,7 @@ pub(super) fn control_window(
             let count = args.click_count.unwrap_or(1);
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
-                check_target_patches(observed, &current, [target.point], first_patch.take()),
+                check_target_patches(observed, &current, [target.point], first_patch.as_ref()),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
@@ -4770,14 +5183,28 @@ pub(super) fn control_window(
                 ensure_point_targets_window(target.point, &current),
             )?;
             let pixel_receiver = target.live.is_none().then(|| window_at(target.point));
-            commit_tracker.result(commit_tracker.mark())?;
-            commit_tracker.result(approach_pointer(
-                target.point,
+            let direct = pointer::direct_click(
                 &current,
-                commit_tracker,
-                "move mouse before click",
-                pixel_receiver,
-            ))?;
+                desktop.is_some() && commit_tracker.mode.is_fast(),
+                pixel_receiver.is_some(),
+                count,
+            );
+            let arrival = if direct {
+                // No physical move before the second strict patch check.
+                // Persist the progress phase before taking those pixels.
+                // The actual commit boundary remains inside send_checked_click.
+                commit_tracker.progress(crate::observed_interaction::InteractionPhase::Committing);
+                commit_tracker.result(pointer::stationary(commit_tracker))?
+            } else {
+                commit_tracker.result(commit_tracker.mark())?;
+                commit_tracker.result(approach_pointer(
+                    target.point,
+                    &current,
+                    commit_tracker,
+                    "move mouse before click",
+                    pixel_receiver,
+                ))?
+            };
             // The hotspot itself is reserved for the move/button batch.
             // Re-read the actual target after the approach before clicking.
             if !commit_tracker.mode.is_fast() {
@@ -4788,7 +5215,14 @@ pub(super) fn control_window(
             if let Some(receiver) = pixel_receiver {
                 commit_tracker.result_as(
                     PreCommitFailureKind::ObservationStale,
-                    ensure_target_patches_fresh(observed, &current, [target.point]),
+                    pointer::after_motion(
+                        observed,
+                        &current,
+                        target.point,
+                        receiver,
+                        arrival,
+                        first_patch.as_ref(),
+                    ),
                 )?;
                 if window_at(target.point) != receiver {
                     return Err(commit_tracker.failure_as(PreCommitFailureKind::ObservationStale,
@@ -4813,6 +5247,10 @@ pub(super) fn control_window(
             if let Some(live) = target.live.as_ref() {
                 commit_tracker.result(ensure_point_matches_live_element(live, target.point))?;
             }
+            let limit = Duration::from_millis(u64::from(unsafe {
+                windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()
+            }));
+            let mut previous_press: Option<Instant> = None;
             for index in 0..count {
                 commit_tracker.result(commit_tracker.ensure_running())?;
                 if let Err(error) = ensure_mouse_button_not_physically_pressed(button) {
@@ -4838,12 +5276,51 @@ pub(super) fn control_window(
                 if desktop.is_some() {
                     commit_tracker.result(check_input_queue(&current, true))?;
                 }
-                commit_tracker.result(send_mouse_click(
+                let sent_at = commit_tracker.result(send_checked_click(
                     button,
                     Some(target.point),
                     args.modifiers.as_deref().unwrap_or_default(),
                     commit_tracker,
+                    || {
+                        ensure_cursor_at(
+                            if index == 0 { arrival.at } else { target.point },
+                            "click dispatch",
+                        )?;
+                        ensure_pointer_receiver(&current, target.point)?;
+                        if desktop.is_some() {
+                            check_input_queue(&current, true)?;
+                        }
+                        if direct {
+                            if arrival.foreground != unsafe { GetForegroundWindow() }
+                                || arrival.epoch != crate::tools::computer_input::physical_epoch()
+                                || !desktop.is_some_and(|mapping| mapping.current())
+                            {
+                                return Err(invalid(
+                                    "Focus, display or input changed before click.",
+                                ));
+                            }
+                            for button in
+                                [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+                            {
+                                ensure_mouse_button_not_physically_pressed(button)?;
+                            }
+                        }
+                        if pixel_receiver
+                            .is_some_and(|r| r.0.is_null() || window_at(target.point) != r)
+                        {
+                            return Err(invalid(
+                                "The native click receiver changed. Do not replay.",
+                            ));
+                        }
+                        if previous_press.is_some_and(|last| last.elapsed() >= limit) {
+                            return Err(invalid(
+                                "The multi-click interval expired after a press. Do not replay.",
+                            ));
+                        }
+                        Ok(())
+                    },
                 ))?;
+                previous_press = Some(sent_at);
                 commit_tracker.result_as(
                     PreCommitFailureKind::UserTakeover,
                     ensure_cursor_at(target.point, "click delivery"),
@@ -4851,11 +5328,11 @@ pub(super) fn control_window(
                 // Show the effect where Windows actually delivered the
                 // gesture. A destination badge before the approach looks
                 // like a second, stationary pointer.
-                if index == 0 {
+                if index + 1 == count {
                     status.show_target(target.point, false, PointerGlyph::Click);
                 }
                 if index + 1 < count {
-                    thread::sleep(Duration::from_millis(75));
+                    thread::sleep(pointer::multi_click_pause(limit));
                     commit_tracker.result_as(PreCommitFailureKind::UserTakeover, ensure_pointer_receiver(&current, target.point).map_err(|error| {
                         CoreError::Internal(format!(
                             "Focus changed after a partial multi-click; action effect is uncertain: {error}"
@@ -4910,7 +5387,7 @@ pub(super) fn control_window(
                             .iter()
                             .flat_map(|g| g.route.iter().copied()),
                     ),
-                    first_patch.take(),
+                    first_patch.as_ref(),
                 ),
             )?;
             commit_tracker.result_as(
@@ -4980,14 +5457,15 @@ pub(super) fn control_window(
             let scroll_y = args.scroll_y.unwrap_or(0);
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
-                check_target_patches(observed, &current, [target.point], first_patch.take()),
+                check_target_patches(observed, &current, [target.point], first_patch.as_ref()),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
                 ensure_scroll_receiver(&current, target.point),
             )?;
+            let pixel_receiver = target.live.is_none().then(|| window_at(target.point));
             commit_tracker.result(commit_tracker.mark())?;
-            commit_tracker.result(approach_pointer(
+            let arrival = commit_tracker.result(approach_pointer(
                 target.point,
                 &current,
                 commit_tracker,
@@ -4999,10 +5477,17 @@ pub(super) fn control_window(
             } else {
                 INPUT_SETTLE
             });
-            if target.live.is_none() {
+            if let Some(receiver) = pixel_receiver {
                 commit_tracker.result_as(
                     PreCommitFailureKind::ObservationStale,
-                    ensure_target_patches_fresh(observed, &current, [target.point]),
+                    pointer::after_motion(
+                        observed,
+                        &current,
+                        target.point,
+                        receiver,
+                        arrival,
+                        first_patch.as_ref(),
+                    ),
                 )?;
             }
             commit_tracker.result(commit_tracker.ensure_running())?;
@@ -5022,16 +5507,24 @@ pub(super) fn control_window(
                 commit_tracker.result(ensure_point_matches_live_element(live, target.point))?;
             }
             commit_tracker.result(commit_tracker.ensure_running())?;
-            status.show_target(
-                target.point,
-                false,
-                PointerGlyph::Scroll(scroll_x, scroll_y),
-            );
+            let check_wheel = || -> Result<(), CoreError> {
+                ensure_scroll_receiver(&current, target.point)?;
+                if desktop.is_some() {
+                    check_input_queue(&current, true)?;
+                }
+                if pixel_receiver.is_some_and(|r| r.0.is_null() || window_at(target.point) != r) {
+                    return Err(invalid(
+                        "The native scroll receiver changed. Do not replay.",
+                    ));
+                }
+                ensure_cursor_at(target.point, "wheel dispatch")
+            };
             if scroll_y != 0 {
                 if desktop.is_some() {
                     commit_tracker.result(check_input_queue(&current, true))?;
                 }
                 commit_tracker.result(commit_tracker.mark())?;
+                commit_tracker.result(check_wheel())?;
                 commit_tracker.result(send_scroll_steps(false, scroll_y, commit_tracker))?;
             }
             if scroll_x != 0 {
@@ -5064,8 +5557,14 @@ pub(super) fn control_window(
                     commit_tracker.result(check_input_queue(&current, true))?;
                 }
                 commit_tracker.result(commit_tracker.mark())?;
+                commit_tracker.result(check_wheel())?;
                 commit_tracker.result(send_scroll_steps(true, scroll_x, commit_tracker))?;
             }
+            status.show_target(
+                target.point,
+                false,
+                PointerGlyph::Scroll(scroll_x, scroll_y),
+            );
             format!("Scrolled inside window {}.", current.id)
         }
         ControlAction::TypeText => {
@@ -5073,7 +5572,14 @@ pub(super) fn control_window(
                 PreCommitFailureKind::FocusUnavailable,
                 prepare_input(&current, commit_tracker),
             )?;
-            if args.element_id.is_none() {
+            if let Some(field) = search_box {
+                if !field.matches(&current) {
+                    return Err(commit_tracker.failure_as(
+                        PreCommitFailureKind::ObservationStale,
+                        invalid("Windows Search focus or geometry changed. No text sent."),
+                    ));
+                }
+            } else if args.element_id.is_none() {
                 commit_tracker.result_as(
                     PreCommitFailureKind::ObservationStale,
                     ensure_observation_fresh_after_focus(observed, &current),
@@ -5139,6 +5645,7 @@ pub(super) fn control_window(
                 text,
                 &current,
                 targeted_element.as_ref(),
+                search_box,
                 commit_tracker,
             ))?;
             drop(targeted_element);
@@ -5174,6 +5681,17 @@ pub(super) fn control_window(
         }
     };
 
+    if let Some(pointer) = commit_tracker
+        .pointer
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        pointer.finish_path();
+        if pointer.delivered() {
+            commit_tracker.interaction.confirm_input_sent();
+        }
+    }
     let cursor_position = if delivery == "foreground" {
         cursor_position().ok()
     } else {
@@ -5434,7 +5952,7 @@ mod native_input_tests {
         };
         let points = [(-550, 95), (-320, 180)];
         assert!(
-            check_target_patches(&observed, &window, points, Some(sample(image.clone()))).is_ok()
+            check_target_patches(&observed, &window, points, Some(&sample(image.clone()))).is_ok()
         );
         let mut changed = image;
         for y in 140..220 {
@@ -5442,7 +5960,7 @@ mod native_input_tests {
                 changed.put_pixel(x, y, image::Rgba([220, 0, 0, 255]));
             }
         }
-        assert!(check_target_patches(&observed, &window, points, Some(sample(changed))).is_err());
+        assert!(check_target_patches(&observed, &window, points, Some(&sample(changed))).is_err());
     }
 
     #[test]

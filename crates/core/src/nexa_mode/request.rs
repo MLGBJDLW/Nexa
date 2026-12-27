@@ -112,13 +112,15 @@ pub(crate) enum DesktopIntent {
     /// The caller explicitly asks about the visible surface or targets a
     /// visible control. Propose exactly one authorized read, never input.
     Visible,
+    /// Direct gesture. Like Visible, this may only propose a read.
+    Gesture,
     /// Keep the entire turn in observation and non-input pointing mode.
     Guide,
 }
 
 impl DesktopIntent {
     pub(crate) fn requests_view(self) -> bool {
-        matches!(self, Self::Guide | Self::Visible)
+        matches!(self, Self::Guide | Self::Visible | Self::Gesture)
     }
 }
 
@@ -160,6 +162,58 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
         .trim_start_matches("nexa, ")
         .trim();
     let has = |parts: &[&str]| parts.iter().any(|p| s.contains(p));
+    // Waiting for the user's click is part of a walkthrough. Waiting for
+    // permission to *look* is different and must never trigger a read.
+    let manual = has(&[
+        "我自己点",
+        "我自己来点",
+        "我来点",
+        "我自己操作",
+        "让我点",
+        "我点完",
+        "你不要点",
+        "不要替我点",
+        "别帮我点",
+        "先别点",
+        "先别操作",
+        "i'll click",
+        "i’ll click",
+        "i will click",
+        "let me click",
+        "i click myself",
+        "i click it",
+        "i'll do the clicking",
+    ]) && !has(&[
+        "我自己点完了",
+        "我点完了",
+        "i clicked it",
+        "i've clicked",
+        "i’ve clicked",
+    ]);
+    let walkthrough = has(&[
+        "一步一步",
+        "一步步",
+        "分步指导",
+        "一步一提示",
+        "每次只",
+        "每一步",
+        "下一步",
+        "带我操作",
+        "指导我",
+        "告诉我点",
+        "告诉我该点",
+        "告诉我怎么点",
+        "指给我看",
+        "指一下",
+        "用箭头",
+        "walk me through",
+        "guide me",
+        "show me where",
+        "tell me where",
+        "next step",
+        "step by step",
+        "one step at a time",
+    ]);
     // No opening, background capture, launch, editing quotations, URL or
     // hidden preference block can be turned into an automatic screen read.
     if s.is_empty()
@@ -188,9 +242,7 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
             "不共享屏幕",
             "无需查看",
             "不看我的屏幕",
-            "先别",
             "等一下",
-            "等我",
             "假如",
             "如果",
             "翻译",
@@ -222,9 +274,18 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
             "quote ",
             "if ",
             "unless ",
-            "when i ",
             "how do you say",
         ])
+        || (has(&["先别", "等我", "when i "])
+            && !(manual
+                && walkthrough
+                && !has(&[
+                    "等我说",
+                    "等我允许",
+                    "等我同意",
+                    "when i say",
+                    "when i approve",
+                ])))
     {
         return DesktopIntent::Normal;
     }
@@ -317,6 +378,47 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
     // An editing instruction or a question about writing, history or
     // geography must not acquire a screen from a generic "point out".
     let guide = arrow_color(s).is_some()
+        || (manual && (walkthrough || widget || surface || location))
+        || (walkthrough
+            && (widget
+                || surface
+                || location
+                || has(&[
+                    "怎么点",
+                    "该点",
+                    "点哪里",
+                    "点哪儿",
+                    "点什么",
+                    "点击哪里",
+                    "点击哪个",
+                    "按哪里",
+                    "怎么操作",
+                    "where to click",
+                    "what to click",
+                    "which icon",
+                    "which control",
+                ]))
+            && has(&[
+                "教我",
+                "带我",
+                "指导我",
+                "告诉我",
+                "提示我",
+                "给我指",
+                "指给我",
+                "怎么点",
+                "该点",
+                "点哪里",
+                "点哪儿",
+                "点什么",
+                "怎么操作",
+                "guide me",
+                "show me",
+                "tell me",
+                "walk me through",
+                "what to click",
+                "where to click",
+            ]))
         || (starts(&[
             "指出",
             "帮我指出",
@@ -386,6 +488,11 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
             "我该点哪里",
             "我该点击哪里",
             "下一步点哪里",
+            "下一步点哪",
+            "下一步该点",
+            "下一步我该点",
+            "下一步按哪",
+            "接下来该点",
             "接下来点哪里",
             "这里点哪",
             "where do i click",
@@ -418,7 +525,50 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
     {
         return DesktopIntent::Guide;
     }
+    // A subsequent, explicit handoff starts with fresh evidence. It is
+    // not permission to reuse the walkthrough's previous coordinates.
+    if has(&[
+        "你来接手",
+        "现在你接手",
+        "现在你来操作",
+        "后面你来操作",
+        "剩下的你来",
+        "接下来你来",
+        "你帮我点",
+        "你替我点",
+        "take over now",
+        "you take over",
+        "finish it for me",
+    ]) && (widget || surface || has(&["接手", "操作", "take over"]))
+        && !has(&[
+            "别",
+            "不要",
+            "不用",
+            "不需要",
+            "吗",
+            "？",
+            "?",
+            "再接手",
+            "再操作",
+            "don't",
+            "do not",
+            "later",
+            "after i",
+        ])
+    {
+        return DesktopIntent::Visible;
+    }
     if starts(&[
+        "看看整个桌面",
+        "看一下整个桌面",
+        "看看桌面",
+        "看下桌面",
+        "看看副屏",
+        "看看另一个屏幕",
+        "看看旁边的窗口",
+        "看一下旁边的窗口",
+        "look at the desktop",
+        "look at the other monitor",
         "看看屏幕",
         "看一下屏幕",
         "请看屏幕",
@@ -437,7 +587,174 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
     ]) {
         return DesktopIntent::Visible;
     }
+    let command = ["请帮我", "请你", "帮我", "请", "please "]
+        .iter()
+        .find_map(|prefix| s.strip_prefix(prefix))
+        .unwrap_or(s)
+        .trim_start();
+    if [
+        "切回",
+        "切到",
+        "切换到",
+        "回到上一个",
+        "回到刚才",
+        "switch back to ",
+        "switch to ",
+    ]
+    .iter()
+    .any(|word| command.starts_with(word))
+        && !has(&[
+            "怎么",
+            "如何",
+            "为什么",
+            "吗",
+            "？",
+            "?",
+            "是什么意思",
+            "假设",
+            "不切",
+            "不要",
+            "不要动",
+        ])
+        && has(&[
+            "窗口",
+            "应用",
+            "软件",
+            "微信",
+            "浏览器",
+            "刚才那个",
+            "上一个",
+            "window",
+            " app",
+            "wechat",
+            "browser",
+        ])
+    {
+        return DesktopIntent::Visible;
+    }
+    if has(&[
+        "任务栏",
+        "系统托盘",
+        "通知区域",
+        "开始菜单",
+        "taskbar",
+        "system tray",
+        "start menu",
+    ]) && [
+        "从", "在", "点", "打开", "看看", "用", "通过", "click ", "open ", "use ", "look at ",
+    ]
+    .iter()
+    .any(|word| command.starts_with(word))
+        && !has(&["怎么", "如何", "不要", "？", "?"])
+    {
+        return DesktopIntent::Visible;
+    }
+    // Treat literal editing and context-menu commands as new observations.
+    // A number copied from a previous spoken turn is never a current view.
+    if matches!(
+        command.trim_end_matches(['。', '！', '!', '.']),
+        "粘贴"
+            | "粘贴一下"
+            | "粘贴到这里"
+            | "把它粘贴进去"
+            | "右键"
+            | "点右键"
+            | "点击右键"
+            | "右键点击"
+            | "点一下右键"
+            | "打开右键菜单"
+            | "打开快捷菜单"
+            | "全选"
+            | "paste"
+            | "paste here"
+            | "right click"
+            | "open the context menu"
+    ) {
+        return DesktopIntent::Visible;
+    }
+    // A short-lived alert should be observed before the first model
+    // call. Never turn a quoted or conditional phrase into an input.
+    if has(&["右下角", "右下方", "右下側", "bottom right", "bottom-right"])
+        && has(&[
+            "弹窗",
+            "彈窗",
+            "通知",
+            "提示",
+            "提醒",
+            "toast",
+            "notification",
+            "popup",
+        ])
+        && has(&[
+            "打开", "打開", "点开", "点击", "點開", "點擊", "click", "open",
+        ])
+        && !has(&[
+            "怎么",
+            "如何",
+            "不要",
+            "别",
+            "假如",
+            "如果",
+            "翻译",
+            "do not",
+            "don't",
+            "if ",
+            "how to",
+            "translate",
+        ])
+    {
+        return DesktopIntent::Gesture;
+    }
+    if matches!(
+        command.trim_end_matches(['。', '！', '!', '.']),
+        "点开" | "點開" | "打开,点开" | "打开，点开" | "求你帮我点开" | "求你幫我點開"
+    ) {
+        return DesktopIntent::Visible;
+    }
     // Physical action instructions must name a visible region or widget.
+    if [
+        "点击",
+        "点一下",
+        "单击",
+        "双击",
+        "右击",
+        "左键",
+        "右键",
+        "滚轮",
+        "向上滚",
+        "向下滚",
+        "上滑",
+        "下滑",
+        "点两下",
+        "click ",
+        "double click ",
+        "double-click ",
+        "right click ",
+        "right-click ",
+        "scroll ",
+    ]
+    .iter()
+    .any(|verb| {
+        command
+            .strip_prefix(verb)
+            .is_some_and(|target| !target.trim_matches(['。', '！', '!', ' ']).is_empty())
+    }) && !has(&[
+        "不要",
+        "怎么",
+        "如何",
+        "为什么",
+        "是什么意思",
+        "？",
+        "?",
+        "是否",
+        "\"",
+        "“",
+        "”",
+        "don't",
+        " do not ",
+    ]) {
+        return DesktopIntent::Gesture;
+    }
     // Plain chat, typing text, or naming an application is insufficient.
     let visual_object = has(&[
         "按钮",
@@ -553,7 +870,7 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
             "cancel ",
         ])
     {
-        return DesktopIntent::Visible;
+        return DesktopIntent::Gesture;
     }
     DesktopIntent::Normal
 }
@@ -561,6 +878,39 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn walkthrough_keeps_input_with_the_user_until_a_fresh_handoff() {
+        for request in [
+            "你一步一步指导我，我自己点击，点完告诉我下一步",
+            "你用箭头指给我看，我自己点。等我点完再说下一步。",
+            "先别点，指导我一步步打开设置菜单",
+            "一步一步教我怎么点这里的按钮",
+            "下一步我该点哪里？",
+            "Guide me through this menu, one step at a time. I'll click.",
+            "Tell me where to click, then wait for me to do it.",
+            "I’ll click it myself. Show me the next step when I click it.",
+        ] {
+            assert_eq!(desktop_intent(request), DesktopIntent::Guide, "{request}");
+        }
+        for request in [
+            "我自己点完了，现在你接手，点一下确认按钮",
+            "接下来你来操作",
+            "You take over now and click the next button",
+        ] {
+            assert_eq!(desktop_intent(request), DesktopIntent::Visible, "{request}");
+        }
+        for request in [
+            "先别看屏幕，教我一步步点击菜单",
+            "教我一步步计算平均数",
+            "等我说可以再用箭头指导我，我自己点",
+            "翻译：我自己点，告诉我下一步",
+            "Tell me where to click without looking at my screen",
+            "Show me where to click when I say so",
+        ] {
+            assert_eq!(desktop_intent(request), DesktopIntent::Normal, "{request}");
+        }
+    }
+
     #[test]
     fn fast_arrow_color_is_not_the_target_color() {
         assert_eq!(arrow_color("请用红色箭头指向蓝色图标"), Some([211, 34, 65]));
@@ -579,6 +929,17 @@ mod tests {
     }
     #[test]
     fn fast_screen_requests_are_never_unconditional_reads() {
+        for words in [
+            "看看整个桌面",
+            "打开,点开。",
+            "求你帮我点开。",
+            "回到刚才那个窗口",
+            "看看旁边的窗口",
+            "从系统托盘打开微信",
+            "Switch to the previous window",
+        ] {
+            assert_eq!(desktop_intent(words), DesktopIntent::Visible, "{words}");
+        }
         for s in [
             "只回答，屏幕上的内容是什么",
             "什么是按钮？",
@@ -608,14 +969,18 @@ mod tests {
         ] {
             assert_eq!(desktop_intent(s), DesktopIntent::Normal, "{s}");
         }
+        assert_eq!(
+            desktop_intent("看一下当前窗口的内容"),
+            DesktopIntent::Visible
+        );
         for s in [
-            "看一下当前窗口的内容",
             "点击右上角的按钮",
             "在画布上选中绿色圆圈",
+            "算了,你看一眼右下角有个提示,你们打开。",
             "Click the export button",
             "双击工具栏中的图标",
         ] {
-            assert_eq!(desktop_intent(s), DesktopIntent::Visible, "{s}");
+            assert_eq!(desktop_intent(s), DesktopIntent::Gesture, "{s}");
         }
         for s in [
             "用箭头指向右侧按钮，别点击",

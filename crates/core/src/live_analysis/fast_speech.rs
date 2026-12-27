@@ -29,6 +29,26 @@ fn request(text: &str) -> &str {
         .unwrap_or(text)
 }
 
+// ASR services can describe sounds in place of words. Match only an entire
+// caption, so a request such as “关闭叮叮当当的提示音” keeps its full text.
+pub(super) fn ambient_sound(words: &str) -> bool {
+    let label = words.trim_matches(|c: char| !c.is_alphanumeric());
+    match label {
+        "叮" | "叮咚" | "叮当" | "叮叮当当" | "叮叮咚咚" | "背景噪音" | "噪音" | "背景噪声"
+        | "噪声" | "杂音" | "ding" | "dingdong" | "backgroundnoise" => true,
+        "music" | "chime" | "noise" | "bell" | "applause" | "laughter" | "音乐" | "掌声"
+        | "笑声" | "铃声" | "提示音" => label != words,
+        _ => false,
+    }
+}
+
+fn sound_only(words: &str) -> bool {
+    let label = words.trim_matches(|c: char| !c.is_alphanumeric());
+    ambient_sound(words)
+        || matches!(label, "" | "inaudible" | "nospeech")
+        || (label == "silence" && label != words)
+}
+
 pub(super) fn stop(text: &str) -> bool {
     matches!(
         text,
@@ -36,6 +56,29 @@ pub(super) fn stop(text: &str) -> bool {
             | "停"
             | "停下"
             | "别点"
+            | "別點"
+            | "先別點"
+            | "別動"
+            | "不要點"
+            | "先別操作"
+            | "暂停操作"
+            | "暫停操作"
+            | "我自己来"
+            | "我自己來"
+            | "我来操作"
+            | "我來操作"
+            | "我自己操作"
+            | "我来接管"
+            | "我來接管"
+            | "我接手"
+            | "让我接手"
+            | "讓我接手"
+            | "letmetakeover"
+            | "i'lltakeover"
+            | "i’lltakeover"
+            | "iwilltakeover"
+            | "i'lldoitmyself"
+            | "i’lldoitmyself"
             | "先别点"
             | "先别点那个"
             | "不要点那个"
@@ -66,11 +109,15 @@ fn peer(text: &str) -> bool {
     [
         "大家",
         "你们",
+        "你們",
         "同事",
         "你俩",
         "他说",
         "她说",
+        "他說",
+        "她說",
         "刚才说",
+        "剛才說",
         "你说",
         "他让我",
         "她让我",
@@ -122,7 +169,12 @@ fn peer(text: &str) -> bool {
 pub(super) fn actionable(transcript: &str) -> bool {
     let text = compact(transcript);
     let words = request(&text);
-    if words.chars().count() < 2 || peer(words) || stop(words) || selector(words) {
+    if words.chars().count() < 2
+        || sound_only(words)
+        || peer(words)
+        || stop(words)
+        || selector(words)
+    {
         return false;
     }
     if words.starts_with("怎么") || words.starts_with("为什么") {
@@ -166,14 +218,39 @@ pub(super) fn actionable(transcript: &str) -> bool {
         .map(compact)
         .filter(|s| !s.is_empty());
     if clauses.clone().any(|s| restriction(request(&s))) {
-        if words.contains("不要执行") || question(transcript) {
+        if words.contains("不要执行") || words.contains("不要執行") {
             return false;
         }
+        let interrogative = question(transcript);
         let mut positive = false;
         for clause in clauses {
             let part = request(&clause);
             if restriction(part) {
                 continue;
+            }
+            // A separate request can be phrased as a question without
+            // weakening a restriction in the same utterance.
+            if interrogative
+                && ![
+                    "帮我",
+                    "幫我",
+                    "请",
+                    "請",
+                    "你能",
+                    "能否",
+                    "可以帮我",
+                    "可以幫我",
+                    "能不能",
+                    "麻烦",
+                    "麻煩",
+                    "canyou",
+                    "couldyou",
+                    "please",
+                ]
+                .iter()
+                .any(|prefix| part.starts_with(prefix))
+            {
+                return false;
             }
             if !actionable_clause(part) {
                 return false;
@@ -251,7 +328,12 @@ fn ordinary_request(words: &str) -> bool {
 }
 
 pub(super) fn selector(words: &str) -> bool {
-    let clean = compact(words);
+    // A bare selector still needs a recent task when ASR returns traditional
+    // characters. Never convert the original transcript sent to the agent.
+    let clean = compact(words)
+        .replace('個', "个")
+        .replace('邊', "边")
+        .replace('後', "后");
     let text = request(&clean);
     let position = text
         .strip_suffix("那个")
@@ -282,14 +364,17 @@ pub(super) fn selector(words: &str) -> bool {
 }
 
 pub(super) fn confirmation(words: &str) -> bool {
-    matches!(request(&compact(words)), "好" | "对" | "是" | "行" | "嗯")
+    matches!(
+        request(&compact(words)),
+        "好" | "对" | "對" | "是" | "行" | "嗯"
+    )
 }
 
 /// A question is allowed to produce screen text, never input authority.
 pub(super) fn question(words: &str) -> bool {
     let text = compact(words);
     let query = request(&text);
-    if query.is_empty() || peer(query) || stop(query) {
+    if sound_only(query) || peer(query) || stop(query) {
         return false;
     }
     words.trim_end().ends_with(['?', '？'])
@@ -337,10 +422,14 @@ pub(super) fn question(words: &str) -> bool {
 pub(super) fn classify(words: &str) -> Intent {
     let text = compact(words);
     let text = request(&text);
-    if stop(text) || text.ends_with("先别打开了") || text.ends_with("停止操作") {
+    if stop(text)
+        || text.ends_with("先别打开了")
+        || text.ends_with("先別打開了")
+        || text.ends_with("停止操作")
+    {
         tracing::debug!(decision = "stop", "Nexa Mode speech guard");
         Intent::Stop
-    } else if text.is_empty() || peer(text) {
+    } else if sound_only(text) || peer(text) {
         tracing::debug!(decision = "ignore", "Nexa Mode speech guard");
         Intent::Ignore
     } else {
@@ -415,7 +504,6 @@ fn fresh_worker(rate: u32) -> Option<Worker> {
 pub(super) struct Listener {
     worker: Option<Worker>,
     epoch: u32,
-    prefix: Vec<u8>,
     stopped: bool,
     preview: Option<String>,
 }
@@ -428,7 +516,6 @@ impl Listener {
         }
     }
     pub fn reset(&mut self) {
-        self.prefix.clear();
         self.epoch = 0;
         self.stopped = false;
         self.preview = None;
@@ -440,7 +527,7 @@ impl Listener {
     }
     // Stop is the only local hypothesis allowed to interrupt a task.
     // A hypothesis never authorizes input, observation or a new command.
-    pub fn feed(&mut self, pcm: &[u8], start: bool, rate: u32) -> bool {
+    pub fn feed(&mut self, pcm: &[u8], start: bool) -> bool {
         self.preview = None;
         if self.worker.is_none() {
             return false;
@@ -451,23 +538,16 @@ impl Listener {
             self.epoch = worker.serial;
             self.stopped = false;
         }
-        // Keep the leading phonemes of *every* request, including a
-        // correction. Resetting the decoder without pre-roll clips “停”.
-        let mut frame = if start {
-            self.prefix.clone()
-        } else {
-            Vec::new()
-        };
-        self.prefix.extend_from_slice(pcm);
-        let skip = self.prefix.len().saturating_sub(rate as usize / 4);
-        self.prefix.drain(..skip);
+        // Floor supplies the same pre-roll as the remote recognizer. A
+        // separate prefix could replay the previous request's last word.
         if self.epoch == 0 {
             return false;
         }
-        frame.extend_from_slice(pcm);
-        if worker.audio.try_send((self.epoch, frame)).is_err() {
-            self.worker = None;
-            return false;
+        for frame in pcm.chunks(super::MAX_AUDIO_BYTES) {
+            if worker.audio.try_send((self.epoch, frame.to_vec())).is_err() {
+                self.worker = None;
+                return false;
+            }
         }
         self.poll()
     }
@@ -588,6 +668,27 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn speech_gate_filters_complete_sound_captions_without_editing_real_instructions() {
+        for text in [
+            "…",
+            "♪♫",
+            "[background noise]",
+            "[Music]",
+            "(chime)",
+            "叮叮当当。",
+            "【铃声】",
+        ] {
+            assert_eq!(classify(text), Intent::Ignore);
+            assert!(!actionable(text));
+            assert!(!question(text));
+        }
+        for text in ["关闭叮叮当当的提示音", "play music", "输入 [music]"] {
+            assert_eq!(classify(text), Intent::Other);
+            assert!(actionable(text));
+        }
+    }
+
     #[test]
     fn natural_requests_need_no_name_and_clear_asides_never_authorize() {
         for question_text in ["这是干嘛的", "这样行不行", "为啥按钮是灰色的", "这咋用"]

@@ -14,8 +14,10 @@ use serde::Serialize;
 use crate::error::CoreError;
 
 mod names;
-pub(crate) use names::literal_open;
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(crate) use names::matches_running_app;
 pub use names::{app_request, AppIndex, LookupError};
+pub(crate) use names::{literal_open, open_for_inspection};
 #[cfg(windows)]
 pub(super) mod shortcuts;
 
@@ -242,7 +244,7 @@ pub(crate) fn approved_identity(id: &str) -> Option<String> {
         .map(|e| e.application.stable_id())
 }
 
-#[cfg(all(windows, feature = "desktop-control"))]
+#[cfg(all(test, windows, feature = "desktop-control"))]
 pub(super) fn token_for(
     scope: Option<&str>,
     app: InstalledApplication,

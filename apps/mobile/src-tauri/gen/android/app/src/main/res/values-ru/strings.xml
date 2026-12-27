@@ -13,7 +13,7 @@
     <string name="phone_remote_control">Подключённый компьютер может управлять телефоном. Нажмите «Стоп», чтобы завершить доступ.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>
-    <string name="accessibility_description">Управление телефоном необязательно. Nexa читает видимые элементы, исключает поля паролей и запрашивает одобрение. Остановить задачу можно из уведомления.</string>
+    <string name="accessibility_description">Управление телефоном необязательно. Nexa читает видимые элементы управления и пропускает поля паролей. В Nexa Mode действия и отправка форм не требуют подтверждения каждого шага. Остановить задачу можно из уведомления.</string>
     <string name="task_channel">Задачи телефона</string>
     <string name="task_running">Выполняются задачи</string>
     <string name="task_progress">Откройте Nexa, чтобы посмотреть ход выполнения или остановить отдельную задачу.</string>

@@ -7,7 +7,7 @@ import { modelSelectionForConfig } from '../../lib/conversationModelSelection';
 import { streamStore } from '../../lib/streamStore';
 import type { AgentConfig } from '../../types/conversation';
 import { supportsRapidReply, type ComputerPreferences, type PanelSubmit } from './panel';
-import { firstControlSentence } from './fastReply';
+import { firstControlSentence, visibleControlReply } from './fastReply';
 import { useFastVoiceChoice } from './voiceRoute';
 
 // A panel owns a private run stream. Opening it does not write anything,
@@ -117,18 +117,18 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
     }
     await stream.send({
       conversationId:id,message,agentConfigId:agentConfig.id,modelSelection:modelSelectionForConfig(agentConfig),
-      executionMode:launch.reviewOnly?'plan':'normal',powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced',
+      executionMode:'normal',powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced',
       userArtifacts:{
         kind:'fastComputerUse',computerUseFast:true,skipPersonalMemory:true,
         ...(launch.voiceTicket && {computerUseTicket:launch.voiceTicket}),
         ...(launch.fastModel && {computerUseModel:launch.fastModel}),
         ...(launch.useModelReasoning && {computerUseModelReasoning:true}),
         ...(launch.adaptive && {computerUseAdaptive:true}),
-        ...(rapid && !launch.reviewOnly && {computerUseRapidReply:true}),
+        ...(rapid && {computerUseRapidReply:true}),
         ...(instructions?.trim() && {computerUseInstructions:instructions.trim()}),
       },
     },{propagateErrors:true,signal:launch.signal});
-    if(!launch.signal.aborted && currentEpoch.current===epoch && id.startsWith('fast-control-') && !launch.reviewOnly){
+    if(!launch.signal.aborted && currentEpoch.current===epoch && id.startsWith('fast-control-')){
       try{localStorage.setItem(slot,id);}catch{/* Recovery is optional. */}
     }
     return !launch.signal.aborted;
@@ -136,7 +136,11 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
   // A completion can arrive as one terminal packet. The stream projection
   // moves that answer into the final round and clears its provisional text.
   const finalRound=stream.streamRounds[stream.streamRounds.length-1];
-  const answer=stream.streamText || (!stream.isStreaming && !stream.error ? finalRound?.reply : '') || '';
+  // With an empty terminal message the last round can still contain the
+  // preamble of the previous tool. Only use a dedicated answer round.
+  const answer=!stream.isStreaming && !stream.error
+    ? visibleControlReply(stream.streamText || (finalRound && !finalRound.toolCalls.length ? finalRound.reply : ''))
+    : '';
   const preview=stream.isStreaming && stream.fastAnswerOnly && !stream.toolCalls.length && !approval
     ? firstControlSentence(stream.streamText) : undefined;
   return {preview,agentConfig,loading,activeId,canRecall,recall,ensure,submit,approval,epoch,voice,isStreaming:stream.isStreaming,

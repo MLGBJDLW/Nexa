@@ -1,5 +1,6 @@
 import { measureCommand, type CommandTiming } from './fastTiming';
 import { canPreviewLocalAnswer } from './fastReply';
+import { isControlNoise, isControlStop } from './controlSpeech';
 import { usePointerReply } from './FastPointerReply';
 import { overlayEdit } from './replyAppearance';
 import { useFastVoice, type VoiceCommand } from './useFastVoice';
@@ -23,17 +24,6 @@ interface Props {
   onClose: () => void;
   composerDictating: boolean;
   onDictationChange: (active: boolean) => void;
-}
-
-// An interim transcript may only cancel. Require an explicit wake name so
-// the beginning of "stop when..." is still editable. Ordinary dictation,
-// typed text and page contents never pass through this command.
-function handsFreeStop(text: string, interim: boolean) {
-  if (text.length > 64) return false;
-  const phrase = text.normalize('NFKC').trim().toLowerCase().replace(/[.?!。…]+$/u, '').trim();
-  const addressed = /^nexa[\s,.!:、。]*(.+)$/u.exec(phrase)?.[1];
-  return (!interim || !!addressed) &&
-    /^(stop|stopp|停止|停下|ストップ|멈춰|정지|стоп|detente|para|pare|arrête)$/u.test(addressed ?? phrase);
 }
 
 /** Only the control bar can arm the mic or submit a Fast command.
@@ -84,7 +74,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     pointer.begin();
     setLocalReply(undefined);
     const key=measuring.current;
-    if (!key || !isTauri() || steering || recovered || preferences.instructions.trim() ||
+    if (!key || !isTauri() || steering || preferences.instructions.trim() ||
         preferences.useModelReasoning || preferences.adaptive || !canPreviewLocalAnswer(text))return;
     // Only a settled input has a measurement key. This does not create
     // a run, grant tool authority, or acknowledge the pending submission.
@@ -134,7 +124,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     if(isTauri())void invoke('dismiss_computer_use_guides_cmd',{owner,conversationId:workspace.activeId}).catch(()=>{});
   },[owner,epoch,workspace.activeId]);
   function customize(words:string){
-    if(collapsed || needsReview || workspace.isStreaming || launch.current || recovered)return false;
+    if(collapsed || needsReview || workspace.isStreaming || launch.current)return false;
     const edit=overlayEdit(words);
     if(!edit)return false;
     if(edit.type==='clear')dismissGuides();
@@ -147,11 +137,19 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   const voiceEnabled = !!agent && !composerDictating && !collapsed && !!realtime;
   const voice = useFastVoice({owner,scope:epoch,choice:realtime,ensureConversation:signal=>ensureConversation(signal,true),reply:pointer.show,
     instructions:preferences.instructions,
+    onRefined:()=>{
+      // The native agent already consumed this correction. Keep the
+      // existing run and its Stop target. No new IPC launch or ticket.
+      if(!busy || !alive.current)return;
+      present.current=true;
+      pointer.begin();
+      setNotice('');
+    },
     onInput:command=>{
       if(command && lastTicket.current===command.ticket)return;
       if(command)lastTicket.current=command.ticket;
-      // An accepted run is stopped at the host on speech onset, even
-      // before this event arrives. A launch still crossing IPC needs abort.
+      // The host has already paused or stopped the previous command.
+      // A launch still crossing IPC needs abort.
       retire();
       if(command)measuring.current=measureCommand(command.timing?'voice':'keyboard',command.timing);
       voiceLaunch.current?.abort();
@@ -219,16 +217,17 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     scope: epoch,
     autoFinish: preferences.autoSend,
     onFinal: (id, text, interrupted, playback) => {
-      if (playback && rearmed.current === id && continuation.current === id && !interrupted) {
-        // Overlapping device playback must never steer or cancel a task.
-        // Let the existing hands-free session listen for the next utterance.
+      const noise = !interrupted && isControlNoise(text);
+      if (noise || (playback && rearmed.current === id && continuation.current === id && !interrupted)) {
+        // A noise caption or overlapping playback is neither a correction
+        // nor a stop. Only an armed session can listen for another phrase.
         automatic.current = null;
-        const listenAgain = !!text && recordingRun.current === runId && !micBlocked;
+        const listenAgain = continuation.current === id && recordingRun.current === runId && !micBlocked;
         if (!listenAgain) disarm();
         setTranscript({id,text:'',auto:false,listenAgain});
         return;
       }
-      if (!playback && !interrupted && continuation.current === id && handsFreeStop(text, false)) {
+      if (!playback && !interrupted && continuation.current === id && isControlStop(text)) {
         stopByVoice(id);
         return;
       }
@@ -241,7 +240,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     onError: error => { if (error) disarm(); setNotice(error); },
   });
   useLayoutEffect(() => {
-    if (handsFree && !dictation.playback && dictation.recording && dictation.id && handsFreeStop(dictation.partial, true)) {
+    if (handsFree && !dictation.playback && dictation.recording && dictation.id && isControlStop(dictation.partial, true)) {
       stopByVoice(dictation.id);
     }
   }, [handsFree, dictation.playback, dictation.recording, dictation.id, dictation.partial]);
@@ -261,6 +260,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     const timing=measuring.current;
     if(!timing || timing.finished || !present.current)return;
     timing.count(workspace.toolCalls.length,workspace.toolCalls.filter(call=>call.isError).length);
+    for(const call of workspace.toolCalls) timing.pointer(call);
     if(last){
       timing.mark('firstTool');
       const facts=(last.artifacts as {data?:{evidence?:{delivery?:string;effectObserved?:boolean}}}|undefined)?.data?.evidence;
@@ -277,6 +277,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       :undefined);
   const data: ComputerPanelData = {progress,canRecall:workspace.canRecall,recovered,
     guideVisible,answered:!!finalAnswer&&!uncertain&&!failed&&!queued,
+    controlRunId:busy && workspace.activeId ? streamStore.getRunId(workspace.activeId) : undefined,
     epoch, workspaceId:workspace.activeId??null, runId: busy ? runId : undefined, plan:false, canSend:voice.shared || (canSend && (!voice.active || !!voice.status?.textInput)), busy, approval: needsReview && (busy || voice.active), path,
     review:workspace.approval??undefined,
     notice: notice || (!workspace.loading && !agent ? t('chat.noConfigError') :
@@ -319,14 +320,25 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       return;
     }
     if (!('epoch' in action)) return;
+    if(action.kind==='clear' && action.recoveryId){
+      if(action.epoch===epoch && action.recoveryId===recovered?.id){
+        setRecovered(undefined);
+      }
+      return;
+    }
     if(action.kind==='recall'){
       if(action.epoch!==epoch||busy||collapsed||!canSend||voice.active||dictation.active||launch.current)return;
       const version=++recovery.current;
       const prior=await workspace.recall().catch(()=>null);
       if(!alive.current || recovery.current!==version || activeCommand.current || voice.running())return;
       if(!prior){setNotice(t('common.retry'));return;}
-      const note=[t('settings.fastCheckPrevious'),prior.request,
-        t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)})].join('\n');
+      // The history button only fills an editable draft. Keep the previous
+      // request quoted, without a tool call, ticket or execution grant.
+      const note=[
+        t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)}),
+        ...(prior.uncertain ? [t('settings.fastCheckPrevious')] : []),
+        JSON.stringify(prior.request),
+      ].join('\n');
       setRecovered({id:crypto.randomUUID(),text:note});return;
     }
     if (action.kind==='liveText') {
@@ -372,7 +384,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       setNotice(''); setTranscript(undefined);
       try {
         const accepted = await submit(action.text, busy ? '' : preferences.instructions,
-          {signal:controller.signal,reviewOnly:!!recovered, useModelReasoning:preferences.useModelReasoning,adaptive:preferences.adaptive,
+          {signal:controller.signal,useModelReasoning:preferences.useModelReasoning,adaptive:preferences.adaptive,
             fastModel:preferences.fastModel});
         if (!accepted) throw new Error(t('common.retry'));
         if(!busy && !controller.signal.aborted)measuring.current?.mark('launch');

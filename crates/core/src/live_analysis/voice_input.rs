@@ -18,6 +18,19 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+/// Check a headerless mono PCM16 recording before sending it for transcription.
+/// Accept the same two sample rates used by the live capture paths.
+pub fn contains_speech(pcm: &[u8], sample_rate: u32) -> bool {
+    if !matches!(sample_rate, 16_000 | 24_000) || !pcm.len().is_multiple_of(2) {
+        return false;
+    }
+    let mut detector = super::speech_gate::Detector::default();
+    pcm.as_chunks::<2>()
+        .0
+        .iter()
+        .any(|bytes| detector.push(i16::from_le_bytes(*bytes), sample_rate, false) == Some(true))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Begin {
@@ -33,6 +46,9 @@ pub enum Event {
         read_only: bool,
     },
     Stop {
+        turn: u64,
+    },
+    BackgroundSound {
         turn: u64,
     },
     Discarded {
@@ -112,42 +128,25 @@ pub fn preview(text: &str) -> Preview {
     Preview::Cleared
 }
 
-/// Some(true) is an observation-only question. Ambiguity must never
-/// promote a question or an aside to an input-capable request.
+/// Some(true) restricts this request to answers or visual guidance. Do
+/// not infer that restriction from an ASR question mark or filler words.
 pub fn route_final(text: &str, selection_context: bool) -> Option<bool> {
     if !matches!(fast_speech::classify(text), Intent::Other) || fast_speech::confirmation(text) {
         return None;
     }
     if crate::nexa_mode::answer_only(text)
-        || crate::nexa_mode::desktop_intent(text) == crate::nexa_mode::DesktopIntent::Guide
+        || crate::nexa_mode::guidance_only(text)
+        || crate::nexa_mode::observation_only(text)
     {
         return Some(true);
     }
     if fast_speech::selector(text) {
         return selection_context.then_some(false);
     }
-    let phrase = fast_speech::compact(text);
-    let directive = [
-        "帮我",
-        "请你",
-        "麻烦你",
-        "给我",
-        "请把",
-        "再点",
-        "能不能打开",
-        "canyouplease",
-        "please",
-    ]
-    .iter()
-    .any(|word| phrase.contains(word));
-    let question = fast_speech::question(text);
-    if question && !directive {
-        return Some(true);
-    }
     if fast_speech::actionable(text) {
         Some(false)
     } else {
-        question.then_some(true)
+        fast_speech::question(text).then_some(true)
     }
 }
 
@@ -222,8 +221,6 @@ pub(super) struct Capture {
 #[derive(Default)]
 struct Gate {
     floor: Floor,
-    prefix: Vec<u8>,
-    open: bool,
     turn: u64,
     retired: u64,
     last_request: Option<Instant>,
@@ -245,22 +242,22 @@ impl Capture {
         // process or the previous syllable alive with their metadata.
         let local = {
             let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-            gate.prefix.clear();
+            gate.floor.clear_audio();
             gate.hint = None;
             gate.retired = gate.turn;
             gate.local.take()
         };
         drop(local);
     }
-    fn local_update(&self, g: &mut Gate, input: Option<(&[u8], bool, u32)>) -> bool {
+    fn local_update(&self, g: &mut Gate, input: Option<(&[u8], bool)>) -> bool {
         let Some(local) = g.local.as_mut() else {
             return false;
         };
-        let stopped = if let Some((pcm, begin, rate)) = input {
+        let stopped = if let Some((pcm, begin)) = input {
             if begin {
                 local.reset();
             }
-            local.feed(pcm, begin, rate)
+            local.feed(pcm, begin)
         } else {
             local.poll()
         };
@@ -288,52 +285,36 @@ impl Capture {
     // postpone the user's interruption. Gate serializes the event order.
     pub(super) fn audio(&self, pcm: Vec<u8>, rate: u32) -> Option<Chunk> {
         let mut g = self.gate.lock().unwrap();
-        let begin = g.floor.audio(&pcm, rate, true, true).begin;
+        let edge = g.floor.audio(&pcm, rate, true, true);
+        let begin = edge.begin;
+        let pcm = g.floor.speech_pcm(pcm, rate, &edge);
         let end = g.floor.take_commit();
         if begin {
             g.turn += 1;
-            g.open = true;
             g.hint = None;
             self.bridge
                 .upgrade()?
                 .voice_input(Event::Begin { turn: g.turn });
         }
-        let active = g.open;
-        if end {
-            if g.turn > g.retired {
-                self.bridge.upgrade()?.voice_committed(g.turn);
-            }
-            g.open = false;
+        if end && g.turn > g.retired {
+            self.bridge.upgrade()?.voice_committed(g.turn);
         }
-        if !active {
+        let Some(pcm) = pcm else {
             // A cold local decoder may emit its last hypothesis while the
             // final transcript is still in flight. Never send silent packets.
             if g.turn > g.retired {
                 self.local_update(&mut g, None);
             }
-            g.prefix.extend_from_slice(&pcm);
-            let excess = g
-                .prefix
-                .len()
-                .saturating_sub(rate as usize * 2 * 160 / 1000);
-            g.prefix.drain(..excess);
             return None;
-        }
+        };
         if g.turn <= g.retired {
             return None;
         }
-        let pcm = if begin {
-            let mut prefix = std::mem::take(&mut g.prefix);
-            prefix.extend_from_slice(&pcm);
-            prefix
-        } else {
-            pcm
-        };
         let captured = Instant::now();
         // Feed the local helper while the network connection is warming up.
         // It only receives the same authorized, already gated PCM. No second
         // microphone, screenshot, action offer, or extra provider call.
-        if self.local_update(&mut g, Some((&pcm, begin, rate))) {
+        if self.local_update(&mut g, Some((&pcm, begin))) {
             return None;
         }
         Some(Chunk {
@@ -370,6 +351,12 @@ impl Capture {
         }
         g.retired = turn;
         g.hint = None;
+        // A caption is neither a new request nor a reason to lose the
+        // previous selection context. Silence and failed ASR stay separate.
+        if fast_speech::ambient_sound(&fast_speech::compact(text)) {
+            host.voice_input(Event::BackgroundSound { turn });
+            return;
+        }
         let selectable = g
             .last_request
             .take()
@@ -407,7 +394,7 @@ impl LiveSessionManager {
         g.retired = g.turn;
         g.last_request = None;
         g.hint = None;
-        g.prefix.clear();
+        g.floor.clear_audio();
         Ok(g.retired)
     }
 }
@@ -515,6 +502,23 @@ impl Transcripts {
     }
 }
 
+pub(super) fn configure_recognizer(
+    protocol: NativeLiveProtocol,
+    setup: &mut serde_json::Value,
+    model: &str,
+) {
+    let slot = match protocol {
+        NativeLiveProtocol::OpenAiRealtime => {
+            &mut setup["session"]["audio"]["input"]["transcription"]
+        }
+        NativeLiveProtocol::QwenRealtime => &mut setup["session"]["input_audio_transcription"],
+        _ => return,
+    };
+    if !model.trim().is_empty() {
+        slot["model"] = json!(model);
+    }
+}
+
 pub(super) async fn run(
     session: &Session,
     cap: &Capture,
@@ -526,14 +530,7 @@ pub(super) async fn run(
     let host = options.tool_bridge.ok_or("Missing voice input bridge")?;
     let mut setup = config.setup("", false, false);
     if let Some(model) = host.input_recognizer() {
-        let slot = match config.protocol {
-            NativeLiveProtocol::OpenAiRealtime => {
-                &mut setup["session"]["audio"]["input"]["transcription"]
-            }
-            NativeLiveProtocol::QwenRealtime => &mut setup["session"]["input_audio_transcription"],
-            _ => return Err("No correlated transcription support".into()),
-        };
-        slot["model"] = json!(model);
+        configure_recognizer(config.protocol, &mut setup, model);
     }
     if config.protocol == NativeLiveProtocol::OpenAiRealtime {
         setup["session"]["audio"]["input"]["turn_detection"] = serde_json::Value::Null;
@@ -596,6 +593,7 @@ pub(super) async fn run(
 
 #[cfg(test)]
 mod tests {
+    use super::super::speech_gate::{pcm, voice};
     use super::*;
     use crate::live_analysis::{tests::fixture_live_socket, LiveRoute};
     use futures::{SinkExt, StreamExt};
@@ -653,7 +651,7 @@ mod tests {
         .enumerate()
         {
             let turn = i as u64 + 1;
-            cap.audio(vec![8; 48 * 80], 24000);
+            cap.audio(voice(24_000, 80), 24000);
             assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn });
             cap.audio(vec![0; 48 * 560], 24000);
             cap.notify(turn, words, true);
@@ -667,6 +665,78 @@ mod tests {
                 }
             };
             assert_eq!(rx.try_recv().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn fast_voice_polite_commands_and_corrections_do_not_become_plan_turns() {
+        for words in [
+            "能打开我们的taskbar吗?",
+            "没有一个已经打开过的chrome,看有没有找到。",
+            "能打開我們的 taskbar 嗎？",
+            "沒有一個已經打開過的 Chrome，看有沒有找到。",
+            "能不能切到上一个窗口？",
+            "能改成周五吗？",
+            "不是這個，換第二個。",
+            "不用新开窗口，能不能切到 Chrome？",
+            "请帮我打开通知中心，看一下有没有新消息。",
+            "Can you open the taskbar?",
+            "Could you switch to the previous app?",
+        ] {
+            let read_only = route_final(words, false).expect("recognized request");
+            assert!(!read_only, "{words}");
+            assert!(!crate::nexa_mode::restrict_gestures(words), "{words}");
+        }
+        for words in [
+            "只看一下当前窗口",
+            "不要操作，看看是否有通知",
+            "請不要操作手機",
+            "只回答，如何打开微信",
+            "用箭头指向设置按钮，我自己点",
+            "如果点击会怎么样？",
+            "How do I click that?",
+        ] {
+            assert_eq!(route_final(words, false), Some(true), "{words}");
+        }
+        for words in [
+            "我自己来",
+            "我自己來",
+            "停止",
+            "Let me take over",
+            "小王，点一下设置",
+            "第二个",
+        ] {
+            assert_eq!(route_final(words, false), None, "{words}");
+        }
+    }
+
+    #[test]
+    fn fast_voice_question_mark_keeps_the_confirmed_transcript_and_input_scope() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let opts = options(Arc::new(Recipient(tx)));
+        let cap = capture(&opts, LiveMode::OpenAiRealtime, "fixture")
+            .unwrap()
+            .unwrap();
+        for (index, words) in [
+            "能打开我们的taskbar吗?",
+            "没有一个已经打开过的chrome,看有没有找到。",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let turn = index as u64 + 1;
+            cap.audio(voice(24_000, 80), 24000);
+            assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn });
+            cap.audio(vec![0; 48 * 560], 24000);
+            cap.notify(turn, words, true);
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                Event::Final {
+                    turn,
+                    text: words.into(),
+                    read_only: false
+                }
+            );
         }
     }
 
@@ -709,7 +779,7 @@ mod tests {
         .enumerate()
         {
             let n = i as u64 + 1;
-            cap.audio(vec![8; 48 * 80], 24000);
+            cap.audio(voice(24_000, 80), 24000);
             assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn: n });
             cap.audio(vec![0; 48 * 560], 24000);
             cap.notify(n, text, true);
@@ -778,7 +848,7 @@ mod tests {
                 assert!(!setup.to_string().contains("server_vad"));
                 // The user can begin while connecting, and can revoke the
                 // entire buffered phrase before the service is available.
-                for _ in 0..15 {manager.audio("mic",id,vec![8;ms*40]).unwrap();}
+                for _ in 0..15 {manager.audio("mic",id,voice(protocol.sample_rate(),40)).unwrap();}
                 assert_eq!(host.try_recv().unwrap(),Event::Begin{turn:1});
                 manager.audio("mic",id,vec![0;ms*560]).unwrap();
                 assert_eq!(manager.interrupt_voice_input("mic",id).unwrap(),1);
@@ -788,7 +858,7 @@ mod tests {
                 assert!(manager.text("mic",id,"无效".into()).await.is_err());
                 assert!(manager.desktop_frame("mic",id,1,"").is_err());
                 for turn in 2..=4{
-                    manager.audio("mic",id,vec![8;ms*90]).unwrap();
+                    manager.audio("mic",id,voice(protocol.sample_rate(),90)).unwrap();
                     assert_eq!(host.try_recv().unwrap(), Event::Begin{turn});
                     assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
                     manager.audio("mic",id,vec![0;ms*560]).unwrap();
@@ -817,5 +887,64 @@ mod tests {
             }).await.unwrap();
             manager.stop("mic", id).await.unwrap();
         }
+    }
+
+    #[test]
+    fn speech_gate_only_explicit_noise_captions_can_resume_a_paused_request() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let opts = options(Arc::new(Recipient(tx)));
+        let cap = capture(&opts, LiveMode::OpenAiRealtime, "fixture")
+            .unwrap()
+            .unwrap();
+        for (index, words) in ["[noise]", "叮叮当当", "[inaudible]", "", "停"]
+            .into_iter()
+            .enumerate()
+        {
+            let turn = index as u64 + 1;
+            cap.audio(voice(24_000, 100), 24_000);
+            assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn });
+            cap.audio(vec![0; 48 * 560], 24_000);
+            cap.notify(turn, words, true);
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                match index {
+                    0 | 1 => Event::BackgroundSound { turn },
+                    4 => Event::Stop { turn },
+                    _ => Event::Discarded { turn },
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn speech_gate_keeps_the_pending_turn_through_a_chime_and_preserves_short_stop_audio() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let opts = options(Arc::new(Recipient(tx)));
+        let cap = capture(&opts, LiveMode::OpenAiRealtime, "fixture")
+            .unwrap()
+            .unwrap();
+        cap.audio(voice(24_000, 100), 24_000).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn: 1 });
+        assert!(cap.audio(vec![0; 48 * 560], 24_000).unwrap().end);
+        let chime = pcm(24_000, 480, |t| {
+            9000. * (std::f32::consts::TAU * 1536. * t).sin()
+        });
+        for slice in chime.chunks(358) {
+            assert!(cap.audio(slice.to_vec(), 24_000).is_none());
+        }
+        assert!(cap.current(1));
+        assert!(rx.try_recv().is_err());
+        let stop = voice(24_000, 80);
+        let mut sent = Vec::new();
+        for slice in stop.chunks(480) {
+            if let Some(chunk) = cap.audio(slice.to_vec(), 24_000) {
+                sent.extend(chunk.pcm);
+            }
+        }
+        assert_eq!(rx.try_recv().unwrap(), Event::Begin { turn: 2 });
+        assert!(sent.ends_with(&stop));
+        assert!(sent.len() <= 48 * 400);
+        cap.notify(2, "停", true);
+        assert_eq!(rx.try_recv().unwrap(), Event::Stop { turn: 2 });
     }
 }

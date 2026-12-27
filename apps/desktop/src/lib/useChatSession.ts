@@ -16,7 +16,7 @@ import type {
   MoaRoleModels,
   OrchestrationProfile,
 } from './api';
-import { readMoaRoles } from './agentChatRequest';
+import { readTurnArchitecture } from './agentChatRequest';
 import { useSessionAgentStream, useRunningConversationIds } from './useAgentStream';
 import { streamStore } from './streamStore';
 import { replaceRunUsage, sameUsageCounters } from './liveUsageAggregate';
@@ -1417,9 +1417,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       refreshVision ? { ...attachment, visionAnalysis: null } : attachment
     ));
     const personaId = fallbackRetry?.personaId ?? activePersonaId;
-    const storedRoles = readMoaRoles((targetMessage.artifacts as Record<string, unknown> | null)?.moaRoles);
     const savedOptions: ChatSendOptions = fallbackRetry?.options ?? {
-      ...(storedRoles && {collaborationMode:'mixtureOfAgents' as const, moaPreset:'custom' as const, moaRoles:storedRoles}),
+      ...readTurnArchitecture(targetMessage.artifacts),
       userArtifacts: targetMessage.artifacts ?? null,
       visionTurnOverride: persistedVisionOverride(targetMessage.artifacts, attachments),
     };

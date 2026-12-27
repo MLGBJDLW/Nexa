@@ -17,6 +17,7 @@ import { Archive, ArchiveRestore, Check, ChevronDown, Globe2, Loader2, Network, 
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { toast } from 'sonner';
 import { Logo } from '../components/Logo';
+import { useNarrowDock } from '../features/fleet/ChatWorkspaceDock';
 import { SourceSelector, SystemPromptEditor, ChatSidebar, ChatInput, ActiveExtensions, ChatRunOverview, TaskBoard, AgentModelPicker, ConnectionStatusBanner, type AgentModelSelection, type ChatInputSendOptions } from '../components/chat';
 import { useAppCommand } from '../lib/appCommands';
 import { ApprovalDialog } from '../components/chat/ApprovalDialog';
@@ -1771,7 +1772,12 @@ export function ChatPage() {
     : activeCompactionStatus?.status === 'failed'
     ? `${t(historyFork ? 'chat.forkFailed' : 'chat.compactFailed')}: ${activeCompactionStatus.detail ?? ''}`
     : historyFork ? t('chat.forkComplete') : undefined;
-  const centerComposer = !isArchivedConversation
+  const activeWorkspacePane = workspacePane && workspacePane.owner === chat.activeId ? workspacePane.view : null;
+  const narrowDock = useNarrowDock();
+  // The desktop orchestrator and composer need separate grid rows, even
+  // before the first message. On narrow screens the dock is a modal sheet.
+  const dockedOrchestrator = activeWorkspacePane === 'orchestration' && !narrowDock;
+  const centerComposer = !dockedOrchestrator && !isArchivedConversation
     && chat.messages.length === 0
     && chat.toolCalls.length === 0
     && !chat.hasLiveTimelineItems
@@ -1901,7 +1907,12 @@ export function ChatPage() {
         data-testid="chat-workspace-surface"
         data-theme-surface="content"
       >
-        <div ref={setFleetHost} data-testid="chat-capsule-host" className="pointer-events-none absolute inset-x-3 top-14 bottom-3 z-30 md:inset-x-4"/>
+        <div ref={setFleetHost} data-testid="chat-capsule-host"
+          className={`pointer-events-none absolute inset-x-3 bottom-3 z-30 md:inset-x-4 ${
+            dockedOrchestrator ? 'row-start-2 row-end-3' : ''
+          } ${
+            dockedOrchestrator && chat.activeId ? 'top-2' : 'top-14'
+          }`}/>
         {!chat.activeId && (
           <div className="absolute top-2 left-2 z-20 flex items-center gap-1.5">
             <button
@@ -2241,7 +2252,7 @@ export function ChatPage() {
                 onFinish={conversationId => { void chat.reloadMessages({ conversationId }); }}
                 disabled={chat.loadingConfig || chat.loadingMsgs || !chat.agentConfig || !!acpAgent && planModeEnabled} onActiveChange={setDuplexActive}>
               <ChatInput
-              workspaceHost={fleetHost} workspacePane={workspacePane && workspacePane.owner === chat.activeId ? workspacePane.view : null}
+              workspaceHost={fleetHost} workspacePane={activeWorkspacePane}
               onWorkspacePane={openWorkspacePane} onOpenFleet={chat.activeId ? () => handleFleetOpenChange(true) : undefined}
               duplexAvailable
               duplexActive={duplexActive}

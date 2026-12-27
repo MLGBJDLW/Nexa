@@ -98,7 +98,7 @@ export class LocalClient implements RemoteChatClient {
       case 'chat.fastStart':
         return local('start',{conversationId:params.conversationId,message:params.message,requestId:params.idempotencyKey,
           options:{fastMode:true,spoken:!!params.spoken,connectionId:params.connectionId,modelSelection:params.modelSelection,
-            executionMode:params.readOnly?'plan':'normal',controlReasoning:!!params.reasoning,adaptive:!!params.adaptive,
+            executionMode:'normal',controlReasoning:!!params.reasoning,adaptive:!!params.adaptive,
             toolApprovalMode:params.toolApprovalMode??'ask'}});
       case 'chat.start':
         return local('start',{conversationId:params.conversationId,message:params.message,requestId:params.idempotencyKey,options:params});

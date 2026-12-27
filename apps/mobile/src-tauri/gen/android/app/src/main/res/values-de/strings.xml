@@ -13,7 +13,7 @@
     <string name="phone_remote_control">Der verbundene Computer kann dieses Telefon steuern. Tippe auf Stopp, um den Zugriff zu beenden.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>
-    <string name="accessibility_description">Telefonsteuerung ist optional. Nexa liest sichtbare Elemente, lässt Passwortfelder aus und fragt vor Aktionen. Stoppen ist über die Benachrichtigung möglich.</string>
+    <string name="accessibility_description">Die Telefonsteuerung ist optional. Nexa liest sichtbare Bedienelemente und überspringt Passwortfelder. In Nexa Mode kann Nexa ohne Einzelbestätigung handeln und Formulare absenden. Über die Benachrichtigung kannst du die Aufgabe stoppen.</string>
     <string name="task_channel">Telefonaufgaben</string>
     <string name="task_running">Telefonaufgaben laufen</string>
     <string name="task_progress">Öffne Nexa, um den Fortschritt zu sehen oder eine einzelne Aufgabe zu stoppen.</string>

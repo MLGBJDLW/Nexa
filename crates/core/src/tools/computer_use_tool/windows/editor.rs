@@ -2,20 +2,21 @@
 //! metadata for protection. Read actual text only for explicit query checks.
 use super::*;
 use windows::Win32::UI::Accessibility::{
-    IUIAutomationTextRange, TextPatternRangeEndpoint_End, UIA_AriaRolePropertyId,
+    AutomationElementMode_None, IUIAutomationTextRange, TextPatternRangeEndpoint_End,
+    UIA_AriaRolePropertyId,
 };
 
 type Receiver = (u64, u32, u64);
 
 /// Inspect password flags only. Never request the focused control's
 /// contents, accessible name, value pattern or descendants for a frame.
-pub(super) fn private_focus(window: &WindowSnapshot) -> bool {
+pub(super) fn private_focus(window: &WindowSnapshot) -> Option<bool> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetGUIThreadInfo, GetWindowLongPtrW, GUITHREADINFO, GWL_STYLE,
     };
     let target = hwnd(window.id);
     if unsafe { GetForegroundWindow() } != target {
-        return true;
+        return None;
     }
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
@@ -30,7 +31,7 @@ pub(super) fn private_focus(window: &WindowSnapshot) -> bool {
         });
     // ES_PASSWORD is definitive even if the accessibility provider fails.
     if native_edit && unsafe { GetWindowLongPtrW(info.hwndFocus, GWL_STYLE) } & 0x20 != 0 {
-        return true;
+        return Some(true);
     }
     // Reuse a per-thread client, never a prior focus result. Bound the
     // provider calls separately from the ordinary accessibility reader.
@@ -53,6 +54,9 @@ pub(super) fn private_focus(window: &WindowSnapshot) -> bool {
             limits.SetTransactionTimeout(200).ok()?;
             let query = automation.CreateCacheRequest().ok()?;
             query.SetTreeScope(TreeScope_Element).ok()?;
+            query
+                .SetAutomationElementMode(AutomationElementMode_None)
+                .ok()?;
             query.AddProperty(UIA_IsPasswordPropertyId).ok()?;
             query.AddProperty(UIA_ControlTypePropertyId).ok()?;
             Some((automation, query, apartment))
@@ -62,27 +66,22 @@ pub(super) fn private_focus(window: &WindowSnapshot) -> bool {
         static PROBE: Option<Probe> = create_probe();
     }
     let sensitive = PROBE.with(|probe| {
-        let Some((client, query, _)) = probe else {
-            return true;
-        };
-        let Ok(field) = (unsafe { client.GetFocusedElementBuildCache(query) }) else {
-            return true;
-        };
-        unsafe { field.CachedIsPassword() }.map_or_else(
-            |_| {
-                native_edit
-                    || unsafe { field.CachedControlType() }.ok() == Some(UIA_EditControlTypeId)
-            },
-            |value| value.as_bool(),
-        )
+        let (client, query, _) = probe.as_ref()?;
+        let field = unsafe { client.GetFocusedElementBuildCache(query) }.ok()?;
+        unsafe { field.CachedIsPassword() }
+            .ok()
+            .map(|value| value.as_bool())
     });
-    sensitive || unsafe { GetForegroundWindow() } != target
+    if unsafe { GetForegroundWindow() } != target {
+        return None;
+    }
+    sensitive
 }
 
 // Do not request the Value pattern, document text or selection here.
 // UIA's property filter runs in the provider. Limit the returned metadata
 // and fail closed on a broken browser provider or ambiguous form.
-fn sensitive_field_hint(value: &str) -> bool {
+pub(super) fn sensitive_field_hint(value: &str) -> bool {
     let compact: String = value
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -146,18 +145,16 @@ thread_local! {
     static PROTECTION_CLIENT: Option<(IUIAutomation,ComApartment)>=protection_client();
 }
 
-pub(super) fn protected_form(window: &WindowSnapshot) -> bool {
+pub(super) fn protected_form(window: &WindowSnapshot) -> Option<bool> {
     if window.minimized || window.width == 0 || window.height == 0 {
-        return false;
+        return Some(false);
     }
     let browser = is_browser(window)
         || window.window_class.starts_with("Chrome_WidgetWin")
         || window.window_class == "MozillaWindowClass";
     PROTECTION_CLIENT.with(|probe| {
-        let Some((client, _)) = probe else {
-            return true;
-        };
-        scan_fields(client, window, browser).unwrap_or(true)
+        let (client, _) = probe.as_ref()?;
+        scan_fields(client, window, browser)
     })
 }
 
@@ -165,7 +162,6 @@ fn scan_fields(client: &IUIAutomation, window: &WindowSnapshot, browser: bool) -
     use windows::Win32::UI::Accessibility::{
         TreeScope_Descendants, UIA_AriaPropertiesPropertyId, UIA_HelpTextPropertyId,
     };
-    let start = Instant::now();
     unsafe {
         let root = client.ElementFromHandle(hwnd(window.id)).ok()?;
         let password = client
@@ -184,6 +180,11 @@ fn scan_fields(client: &IUIAutomation, window: &WindowSnapshot, browser: bool) -
         }
         let request = client.CreateCacheRequest().ok()?;
         request.SetTreeScope(TreeScope_Element).ok()?;
+        // We only read Cached* properties. Avoid keeping a live proxy to
+        // every Office ribbon field for the lifetime of the result set.
+        request
+            .SetAutomationElementMode(AutomationElementMode_None)
+            .ok()?;
         for property in [
             UIA_ControlTypePropertyId,
             UIA_IsPasswordPropertyId,
@@ -201,9 +202,13 @@ fn scan_fields(client: &IUIAutomation, window: &WindowSnapshot, browser: bool) -
         if !(0..=128).contains(&len) {
             return None;
         }
+        // UIA's connection and transaction limits are per call. A complete
+        // response may have taken longer than the local parsing budget.
+        // Never skip the first field or trust a partially inspected set.
+        let parse_started = Instant::now();
         let mut document = false;
         for i in 0..len {
-            if start.elapsed() > Duration::from_millis(170) {
+            if parse_started.elapsed() > Duration::from_millis(170) {
                 return None;
             }
             let field = fields.GetElement(i).ok()?;

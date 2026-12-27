@@ -4,6 +4,9 @@
 use serde_json::{json, Map, Value};
 
 pub(super) fn project_observation(tool_name: &str, content: &str, budget: usize) -> Option<String> {
+    if tool_name == "nexa_desktop" && content.len() > budget {
+        return project_desktop_hints(content, budget);
+    }
     if tool_name == "phone_control" && content.len() > budget {
         return project_phone_nodes(content, budget);
     }
@@ -195,6 +198,33 @@ pub(super) fn project_observation(tool_name: &str, content: &str, budget: usize)
     }));
     let projected = render(prefix, &unavailable, "");
     (projected.len() <= budget).then_some(projected)
+}
+
+fn project_desktop_hints(content: &str, budget: usize) -> Option<String> {
+    let (header, raw) = content.split_once(" Host observation\n")?;
+    let mut metadata: Value = serde_json::from_str(raw).ok()?;
+    let frame = metadata["frame"].as_u64()?;
+    let count = metadata["controlHints"].as_array()?.len();
+    metadata["contextProjection"] =
+        json!({"omittedControls":0, "recovery":"Check the image for omitted controls."});
+    // At most 28 short labels. Preserve the host's receipt and every
+    // returned name/point pair together or withhold the hints altogether.
+    for kept in (0..=count).rev() {
+        metadata["controlHints"].as_array_mut()?.truncate(kept);
+        metadata["controlCount"] = json!(kept);
+        metadata["contextProjection"]["omittedControls"] = json!(count - kept);
+        let text = format!("{header} Host observation\n{metadata}");
+        if text.len() <= budget {
+            return Some(text);
+        }
+    }
+    let text =
+        format!("{header} FRAME {frame}. Control hints omitted. Check the image before acting.");
+    Some(if text.len() <= budget {
+        text
+    } else {
+        "Observation too large. Do not act.".into()
+    })
 }
 
 // Native phone results contain complete nodes and a host observation token.
@@ -445,6 +475,27 @@ fn update_counts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_hint_projection_omits_whole_labels_and_preserves_the_receipt() {
+        let items = (0..28)
+            .map(|i| json!({"name":"保存".repeat(16),"role":"button","x":i,"y":300}))
+            .collect::<Vec<_>>();
+        let meta = json!({"frame":101,"controlCount":28,"controlHints":items});
+        let raw = format!("Input delivered FRAME 101. Host observation\n{meta}");
+        let projected = project_observation("nexa_desktop", &raw, 1000).unwrap();
+        assert!(projected.len() <= 1000);
+        assert!(projected.starts_with("Input delivered FRAME 101."));
+        let meta: Value = serde_json::from_str(projected.split_once('\n').unwrap().1).unwrap();
+        let rows = meta["controlHints"].as_array().unwrap();
+        assert!((1..28).contains(&rows.len()));
+        assert_eq!(meta["frame"], 101);
+        assert_eq!(rows, &items[..rows.len()]);
+        assert_eq!(
+            meta["contextProjection"]["omittedControls"],
+            28 - rows.len()
+        );
+    }
 
     #[test]
     fn large_phone_capture_keeps_complete_nodes_and_native_privacy_flags() {

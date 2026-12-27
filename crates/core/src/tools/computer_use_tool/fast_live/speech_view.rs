@@ -16,6 +16,7 @@ struct Encoded {
     epoch: InputEpoch,
     fingerprint: blake3::Hash,
     redacted: bool,
+    layered: bool,
     jpeg: Arc<String>,
 }
 impl Encoded {
@@ -23,7 +24,6 @@ impl Encoded {
         if frame.published
             || frame.reviewing
             || frame.marker.is_some()
-            || frame.layered
             || frame.jpeg.is_empty()
             || frame.started.elapsed() >= EXPIRY
         {
@@ -37,6 +37,7 @@ impl Encoded {
             epoch: frame.epoch,
             fingerprint: frame.fingerprint,
             redacted: frame.redacted,
+            layered: frame.layered,
             jpeg: frame.jpeg,
         })
     }
@@ -158,7 +159,7 @@ impl SpeechView {
         let cached = std::mem::take(&mut *slot).image?;
         (cached.number == fresh.number
             && cached.started.elapsed() < EXPIRY
-            && !fresh.layered
+            && fresh.layered == cached.layered
             && fresh.marker.is_none()
             && !fresh.published
             && !fresh.reviewing

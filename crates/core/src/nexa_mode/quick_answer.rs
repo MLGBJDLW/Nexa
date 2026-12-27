@@ -350,6 +350,24 @@ pub(super) fn answer(text: &str) -> Option<String> {
     .unwrap_or(&s)
     .trim();
     match s {
+        "是否能够听到我说话"
+        | "是否能听到我说话"
+        | "你听到我说话吗"
+        | "能听到我说话吗"
+        | "听得到吗"
+        | "你能听见我说话吗"
+        | "能听见我说话吗"
+        | "你能听到我说话吗"
+        | "你能听到吗"
+        | "听到我说话了吗"
+        | "能听到吗" => return Some("收到了，我在。".into()),
+        "是否能夠聽到我說話"
+        | "你聽到我說話嗎"
+        | "你能聽到我說話嗎"
+        | "聽得到嗎"
+        | "能聽到我說話嗎"
+        | "能聽到嗎" => return Some("收到了，我在。".into()),
+        "can you hear me" | "did you hear me" => return Some("I got your message.".into()),
         "现在几点"
         | "现在几点了"
         | "現在幾點"
@@ -408,6 +426,20 @@ pub(super) fn answer(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fast_voice_check_only_acknowledges_a_complete_standalone_message() {
+        for q in ["是否能够听到我说话？", "你听到我说话吗?", "能聽到嗎？"] {
+            assert_eq!(answer(q).as_deref(), Some("收到了，我在。"));
+        }
+        for q in [
+            "能听到吗，打开Chrome",
+            "听得到吗？检查麦克风",
+            "帮我输入能听到吗",
+            "Can you hear me and click it?",
+        ] {
+            assert!(answer(q).is_none(), "{q}");
+        }
+    }
     #[test]
     fn fast_local_exact_answers_and_no_substring_execution() {
         for (p, a) in [
