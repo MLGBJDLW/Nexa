@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.25](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.24...nexa-mobile-v0.6.25) (2026-12-27)
+
+### Highlights
+
+- Nexa Mode starts device tasks directly without a separate read-only setting. You can still ask to see where to tap or request a draft without sending it.
+- Android taps, double taps and scrolling use the current screen size and orientation. Nexa checks the target again when the interface changes.
+- Voice commands keep their intent when phrased as questions. Expand a longer reply for details without listening to tool output or internal plans.
+- On a paired computer, Nexa can follow the visible desktop, restore an existing app and continue a task after a verified search.
+
+
+### Features
+
+* **computer-use:** unify desktop navigation, voice controls and mobile gestures ([#710](https://github.com/MLGBJDLW/Nexa/issues/710)) ([6afe997](https://github.com/MLGBJDLW/Nexa/commit/6afe9976f0eeae6a2f2071f8ba6c52d738a71542))
+
 ## [0.6.24](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.23...nexa-mobile-v0.6.24) (2026-12-27)
 
 ### Highlights
