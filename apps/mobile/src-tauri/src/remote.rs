@@ -3,7 +3,7 @@ use crate::platform;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex;
 use tokio_tungstenite::{
     connect_async,
@@ -489,6 +489,14 @@ pub async fn rpc(
 ) -> Result<Value, String> {
     // The server retains its typed command allowlist; this bridge has no desktop
     // IPC dispatch and sends only to a freshly identity-checked paired host.
+    // A delayed 401 belongs to this connection, never a replacement call.
+    let connection = app
+        .state::<Arc<RemoteHosts>>()
+        .connections
+        .lock()
+        .await
+        .get(id)
+        .map(|entry| entry.cancel.clone());
     let saved = host(app, id).await?;
     let http = client().await?;
     let endpoint = reachable(&http, &saved).await?;
@@ -516,7 +524,14 @@ pub async fn rpc(
         .map_err(|_| if method == "screen.input" {
             "Screen input delivery is uncertain. Inspect the screen after reconnecting before acting again."
         } else { "The connection changed. Retry to recover the task." })?;
-    if reply.status() == reqwest::StatusCode::UNAUTHORIZED {
+    if reply.status() == reqwest::StatusCode::UNAUTHORIZED
+        && connection
+            .as_ref()
+            .is_none_or(|token| !token.is_cancelled())
+    {
+        if let Some(cancel) = connection {
+            cancel.cancel();
+        }
         emit_revoked(app, id);
     }
     if method == "sync.serviceCredentials"
