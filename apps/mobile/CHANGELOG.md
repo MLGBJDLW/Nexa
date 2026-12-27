@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.24](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.23...nexa-mobile-v0.6.24) (2026-12-27)
+
+### Highlights
+
+- Open Nexa Mode from the composer or **Computer Use** settings. The panel shows whether a request will run on this phone or on a paired computer. Opening it leaves the microphone off.
+- Type, dictate hands-free or choose a compatible realtime voice connection. Interrupt a request, review an approval and optionally have replies read aloud. Listening pauses during playback.
+- Ask where a button is to point it out without tapping it. With Android accessibility enabled, Nexa can match a uniquely named button locally and draw an arrow or circle. The guide disappears if the target changes.
+- See simple calculations and conversions while the conversation is being saved. **Response timing** shows when requests start, when replies appear and when execution finishes.
+- Improved microphone permission handling, layout stability on small screens and recovery after stopping a request. Late voice results cannot take over a new task.
+
+### Features
+
+* **computer-use:** add Pet controls, faster answers and Android voice guidance ([#706](https://github.com/MLGBJDLW/Nexa/issues/706)) ([44a91e7](https://github.com/MLGBJDLW/Nexa/commit/44a91e7941b7ba974f8dc679c297184eab917c53))
+
 ## [0.6.23](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.22...nexa-mobile-v0.6.23) (2026-12-26)
 
 ### Highlights
