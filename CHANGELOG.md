@@ -2,6 +2,13 @@
 
 ## [0.22.27](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.26...nexa-monorepo-v0.22.27) (2026-12-27)
 
+### Highlights
+
+- Open Nexa Mode from your Desktop Pet. Drag the Pet to move the bar, type a longer request to expand it, or right-click to change pets and start **Live screen + voice**.
+- Ask where a control is to see an arrow or circle without clicking it. On Windows, Nexa can point to three places in the same window with numbered arrows. Clear the guides or change the reply's size and colors by voice or text.
+- Get local answers for simple arithmetic, unit conversions and the device clock. Eligible Qwen4 Max connections can use Qwen4 35B A3B for short, standalone questions. Turn off **Faster short answers** in **Settings → Computer Use** to keep using your main model.
+- See provisional calculations while speaking. On supported Windows voice connections, you can opt in to prepare a screen view locally while you speak. Nexa waits for your final instruction and rechecks the target before acting.
+- Review response timing, stop a pending launch and retry without losing your draft. Improved focus checks and submission safeguards help prevent duplicate actions after an interruption.
 
 ### Features
 
