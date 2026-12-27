@@ -43,6 +43,8 @@ export async function renderMobileDuplex() {
   const voiceLog: {action:string; id:string; muted?:boolean; sessionId?:string; hostId?:string; connectionId?:string}[]=[];
   let voice: {id:string; muted:boolean; updates:(state:unknown)=>void}|undefined;
   let staleStop: (()=>void)|undefined;
+  let holdStop=false;
+  let releaseStop:(()=>void)|undefined;
   let resolveAccess:((answer:{granted:boolean})=>void)|undefined;
   let recognition: {
     id: string;
@@ -59,6 +61,14 @@ export async function renderMobileDuplex() {
   const spoken:string[]=[];
   Object.assign(window, {phoneDuplex:{
     voiceLog,
+    holdNextStop:()=>{holdStop=true;},
+    stopPending:()=>!!releaseStop,
+    expireAndRelease:()=>{
+      // The native owner is gone, but the notification event has yet to arrive.
+      voice=undefined;
+      releaseStop?.();
+      releaseStop=undefined;
+    },
     notificationStop:()=>{
       const previous=voice;
       if (!previous) throw new Error('No active voice call');
@@ -88,7 +98,11 @@ export async function renderMobileDuplex() {
     say: (text:string, confidence?:number)=>{recognition?.resolve({text,confidence});recognition=undefined;},
     partial: (text:string)=>emit('mobile:dictation',{requestId:recognition?.id,text,level:1}),
     noMatch: ()=>{recognition?.reject('speech_no_match');recognition=undefined;},
-    speechFailure: (code:string)=>{recognition?.reject(code);recognition=undefined;},
+    speechFailure: (code:string,expired=false)=>{
+      if (expired) voice=undefined;
+      recognition?.reject(code);
+      recognition=undefined;
+    },
     recognitionCount: ()=>recognitionCount,
     listening:()=>!!recognition,spoken,
     changeFast:async(status:string,content?:string)=>{
@@ -118,7 +132,14 @@ export async function renderMobileDuplex() {
           return {runId:fastRun.id};
         }
         if(method==='chat.stop'){
-          actions.push({method,input});if(fastRun?.id===input.runId)fastRun.status='cancelled';return {};
+          actions.push({method,input});
+          const finish=()=>{if(fastRun?.id===input.runId)fastRun.status='cancelled';};
+          if(holdStop){
+            holdStop=false;
+            return new Promise<void>(resolve=>{releaseStop=()=>{finish();resolve();};});
+          }
+          finish();
+          return {};
         }
       }
       if((method==='approvals'||method==='approvals.list')&&fastRun?.status==='waiting_approval' && location.search.includes('phone-launch')){

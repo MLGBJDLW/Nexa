@@ -284,6 +284,44 @@ test('paired background realtime uses native PCM, mutes its own reply and obeys 
   expect((await log()).filter(v=>v.action==='start')).toHaveLength(1);
 });
 
+test('Android Stop retires waiting voice corrections even before the notification reaches the page', async ({page})=>{
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone');
+  await page.getByTestId('mobile-fast-open').tap({timeout:90000});
+  const panel=page.getByTestId('mobile-fast-panel');
+  const listening=()=>page.evaluate(()=>(window as any).phoneDuplex.listening());
+  const launches=()=>page.evaluate(()=>(window as any).phoneDuplex.actions.filter((v:any)=>v.method==='chat.start'));
+  await panel.getByRole('checkbox',{name:/voice active in the background/i}).check();
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(listening).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.say('Inspect the timer'));
+  await expect.poll(launches).toHaveLength(1);
+  await expect.poll(listening).toBe(true);
+  await page.evaluate(()=>{
+    const app=(window as any).phoneDuplex;
+    app.holdNextStop();
+    app.say('Open the calendar instead');
+  });
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.stopPending())).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.expireAndRelease());
+  await expect(panel.locator('.mf-mic')).toHaveAttribute('aria-pressed','false');
+  expect(await launches()).toHaveLength(1);
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(listening).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.speechFailure('speech_cancelled'));
+  await expect(panel.locator('.mf-mic')).toHaveAttribute('aria-pressed','false');
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(listening).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.say('Check the second timer'));
+  await expect.poll(launches).toHaveLength(2);
+  await expect.poll(listening).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.speechFailure('speech_interrupted',true));
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.actions.filter((v:any)=>v.method==='chat.stop').at(-1)?.input.runId))
+    .toBe('control-2');
+  await expect(panel.locator('.mf-mic')).toHaveAttribute('aria-pressed','false');
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+});
+
 test('Nexa Mode uses normal requests and keeps current task restrictions in the original words', async ({page})=>{
   await page.addInitScript(()=>localStorage.setItem('nexa.approval.local-phone','allow_all'));
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone');

@@ -549,6 +549,19 @@ export function MobileFastPanel({
         return;
       }
       a.chat = chat.current;
+      // A correction may have waited for the previous run to stop or for
+      // chat creation. Native Stop can arrive before its JS notification.
+      // Recheck this exact call at dispatch and never transfer a queued
+      // transcript to a later call, even on the same device.
+      if (command.voiceCallId) {
+        const owner = call.current;
+        if (!owner || owner.id !== command.voiceCallId || !(await verifyCall(owner)) ||
+            owner !== call.current || !valid(a) || a.revoked) {
+          if (!a.revoked) command.timing.end('interrupted');
+          retire(a);
+          return;
+        }
+      }
       a.command.timing.mark('queue');
       const result = await client.rpc<{ runId: string }>('chat.fastStart', {
         conversationId: a.chat,
@@ -713,6 +726,17 @@ export function MobileFastPanel({
     } catch (cause) {
       if (mic.current === ticket) {
         const detail = nativeErrorDetail(cause);
+        if (owner && /\bspeech_cancelled\b/.test(detail)) {
+          // The user stopped from Android's notification. The cancelled
+          // speech request can settle before the call's terminal event.
+          stop();
+          return;
+        }
+        if (owner && /\bspeech_interrupted\b/.test(detail)) {
+          // Stop can also race the gap between preparing and listening.
+          // A missing native owner revokes the pending task immediately.
+          if (!(await verifyCall(owner)) || mic.current !== ticket) return;
+        }
         if (/\bspeech_no_match\b/.test(detail)) {
           if (owner) owner.busyRetries = 0;
           waitForDictation(ticket);
@@ -725,7 +749,8 @@ export function MobileFastPanel({
           waitForDictation(ticket, 500 * ++owner.busyRetries);
           return;
         }
-        endMic();
+        if (owner) stop();
+        else endMic();
         setError(detail);
       }
     }
