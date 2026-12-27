@@ -180,7 +180,8 @@ Speech and input wake it early. Changed frames normally publish every
 upload skips an already delivered numbered view.
 Media and network protocols can impose additional pacing.
 
-The bar and direct multimodal sessions share a 24-step budget per request.
+The bar and direct multimodal sessions allow up to 96 steps per request.
+Smaller configured limits still apply. Closing items has a separate limit of 24.
 Browser sessions permit only the advertised pointer actions on the selected
 tab. The host checks a fresh numbered view between actions. On Windows,
 a click can include text. An explicit search can include one
@@ -190,8 +191,10 @@ The provider can correct up to two malformed proposals before dispatch.
 Neither a correction nor a prior conversation extends the caller's authority.
 After an action, a short selection such as “第二个” can identify a visible
 result. A bare confirmation such as “好” still needs a preceding question.
-When enabled, open_app and open_url use approved system activation through
-the same computer_use tool. The model supplies the app name.
+On Windows a named, uniquely identified running app can be brought forward
+with a host-verified switch. For new apps, inspect Start or Search. Open web
+addresses with the browser address bar. A plain click can invoke a verified
+control through UI Automation before any mouse input is needed.
 
 An omitted continuation flag allows visual verification. Repeated ineffective
 actions, user takeover and unconfirmed delivery stop the sequence. A new
