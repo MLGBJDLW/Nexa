@@ -19,7 +19,9 @@ WITH sample AS MATERIALIZED (
          json_extract(e.payload_json,'$.run.isError') AS failed,
          json_extract(e.payload_json,'$.run.durationMs') AS elapsed_ms,
          json_extract(e.payload_json,'$.run.artifacts.code') AS code,
-         json_extract(e.payload_json,'$.run.arguments.action') AS action,
+         CASE WHEN json_valid(json_extract(e.payload_json,'$.run.arguments'))
+              THEN json_extract(json_extract(e.payload_json,'$.run.arguments'),'$.action')
+         END AS action,
          json_extract(e.payload_json,'$.run.artifacts.data') AS d,
          coalesce(json_extract(e.payload_json,'$.run.artifacts.data.pointerDispatch'),
                   json_extract(e.payload_json,'$.run.artifacts.pointerDispatch')) AS pointer
@@ -36,17 +38,19 @@ WITH sample AS MATERIALIZED (
   FROM steps
 )
 SELECT task_no,step_no,end_state,
-       CASE WHEN action IN ('click','drag','type','press','scroll','highlight','move','observe','look','list_windows','open_app','open_url') THEN action
+       CASE WHEN action IN ('click','drag','type','press','scroll','highlight','move','observe','look','list_windows','switch_app','open_app','open_url') THEN action
             WHEN status IN ('inspection','inventory','window_activated','window_switched','input_delivered','submitted','view_unavailable','guide_shown') THEN status
             WHEN failed IS NULL THEN 'no_tool_receipt' ELSE 'other' END AS operation,
        CASE WHEN failed IS NULL THEN 'no_tool_receipt'
             WHEN code IN ('computer_observation_stale','computer_approval_target_stale','invalid_desktop_proposal','invalid_tool_request','computer_action_uncertain','loop_guard_blocked') THEN code
+            WHEN code IN ('desktop_target_elevated','desktop_integrity_unavailable','desktop_target_protected','computer_user_takeover') THEN code
             WHEN json_extract(d,'$.captureFailure') IN ('desktop_foreground_protected','desktop_privacy_unavailable','desktop_capture_busy','desktop_foreground_changed','desktop_foreground_unavailable','desktop_observation_superseded','desktop_capture_unavailable')
               THEN json_extract(d,'$.captureFailure')
             WHEN status='view_unavailable' THEN 'view_unavailable'
             WHEN failed=1 THEN 'other_error'
             WHEN uncertain=1 AND same_receiver=0 AND input_aligned=1 THEN 'receiver_changed_unconfirmed'
             WHEN uncertain=1 THEN 'uncertain'
+            WHEN proof IN ('shell_transition','taskbar_focused','start_dismissed') THEN proof
             WHEN proof IN ('menu','menu_closed','popup','popup_closed','foreground','verified_foreground','selection_changed','focus_changed','target_changed','menu_changed','no_visible_change','inspect_view','start_visible','visible_app_foreground') THEN proof
             WHEN status='input_delivered' AND changed=0 THEN 'no_visible_change'
             WHEN status='input_delivered' THEN 'inspect_view'
@@ -72,5 +76,10 @@ SELECT task_no,step_no,end_state,
        CAST(json_extract(pointer,'$.requestedDelivered') AS INTEGER) AS gesture_delivered,
        CAST(json_extract(pointer,'$.firstButtonDownUs') AS INTEGER) AS first_press_us,
        CAST(json_extract(pointer,'$.firstWheelUs') AS INTEGER) AS first_wheel_us,
-       CAST(json_extract(pointer,'$.lastAckUs') AS INTEGER) AS os_ack_us
+       CAST(json_extract(pointer,'$.lastAckUs') AS INTEGER) AS os_ack_us,
+       CASE WHEN json_extract(d,'$.delivery')='background' AND json_extract(d,'$.route') IN
+             ('invoke_pattern','toggle_pattern','native_checkbox_notification','selection_item_pattern','expand_pattern','collapse_pattern')
+            THEN json_extract(d,'$.route')
+            WHEN json_extract(pointer,'$.requestedDelivered')=1 THEN 'pointer'
+       END AS input_route
 FROM view ORDER BY task_no,step_no;
