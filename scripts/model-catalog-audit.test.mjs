@@ -531,10 +531,10 @@ for (const [id, deadline] of [
   assert.equal(model.replacementModelId, undefined);
   assert.equal(orText(id), undefined);
 }
-assert.deepEqual(
-  openRouterDecision.models.filter(model => model.recommended).map(model => [model.id, model.status]),
-  [['~perplexity/pplx-decider-flash-latest', 'active']],
-);
+const deciderFlash = openRouterDecision.models.find(model => model.id === '~perplexity/pplx-decider-flash-latest');
+assert.equal(deciderFlash.status, 'deprecated');
+assert.equal(deciderFlash.deprecationDate, '2026-12-28');
+assert.ok(!openRouterDecision.models.some(model => model.recommended));
 
 {
   const model = (provider, id) => textPresets.find(row => row.id === provider).models.find(row => row.id === id);

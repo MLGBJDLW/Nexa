@@ -28,10 +28,12 @@ export function systemOneBaseUrl(config: SystemOneConfig): string | null {
 export function changeSystemOneProvider(config: SystemOneConfig, provider: string, connections: ProviderCredentialConfig[] = []): SystemOneConfig {
   const preset = SYSTEM_ONE_PROVIDERS.find(item => item.id === provider);
   if (!preset || preset.id === config.provider) return config;
-  const publicModels = preset.models.filter(model => model.access === 'public');
+  const publicModels = preset.models.filter(model => model.access === 'public'
+    && (model.status === 'active' || model.status === 'preview'));
+  // Route order is arbitrary. Without a recommendation, let the user choose
+  // between models with different prices, capabilities and access conditions.
   const model = publicModels.find(model => model.status === 'active' && 'recommended' in model && model.recommended)
-    ?? publicModels.find(model => model.status === 'active')
-    ?? publicModels.find(model => model.status === 'preview');
+    ?? (publicModels.length === 1 ? publicModels[0] : undefined);
   const workspaces = !preset.baseUrl
     ? connections.filter(source => source.apiKey.trim() && credentialFeatureEndpoint(source, 'systemOne', preset)) : [];
   const workspace = workspaces.find(source => source.isDefault)

@@ -27,6 +27,7 @@ export function SystemOneSettingsPanel({ appConfig, agentConfigs, loading, onCha
   const config = appConfig.systemOne ?? DEFAULT_SYSTEM_ONE_CONFIG;
   const preset = SYSTEM_ONE_PROVIDERS.find(item => item.id === config.provider);
   const models = preset?.models.filter(model => model.status !== 'removed') ?? [];
+  const selected = models.find(model => model.id === config.model.trim());
   const credential = systemOneCredential(config, agentConfigs);
   const update = (patch: Partial<SystemOneConfig>) => {
     onChange({ ...appConfig, systemOne: { ...config, ...(('baseUrl' in patch || 'apiKey' in patch || 'provider' in patch) && { connectionId: null }), ...patch } });
@@ -66,11 +67,14 @@ export function SystemOneSettingsPanel({ appConfig, agentConfigs, loading, onCha
                   {models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
                 </NexaSelect>
               ) : (
-                <Input aria-label={t('settings.model')} id={`${id}-model`} value={config.model} list={`${id}-models`} disabled={loading} onChange={event => update({ model: event.target.value })} />
+                <Input aria-label={t('settings.model')} id={`${id}-model`} placeholder={t('settings.selectModel')} value={config.model} list={`${id}-models`} disabled={loading} onChange={event => update({ model: event.target.value })} />
               )}
             </SettingsRow>
             {!preset?.requiresListedModel && <datalist id={`${id}-models`}>{models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</datalist>}
             {systemOneModelRemoved(config.provider, config.model) && <p role="status" className="text-xs text-warning">{t('settings.retiredModelSelection', { model: config.model })}</p>}
+            {selected?.status === 'deprecated' && <p role="status" className="text-xs text-warning">
+              {t('settings.modelStatus.deprecated')}{'deprecationDate' in selected && selected.deprecationDate && ` · ${selected.deprecationDate}`}
+            </p>}
           </div>
         </div>
         <div className="space-y-1.5">

@@ -140,3 +140,13 @@ Catalog fixtures, six ACP and Runway contracts and 92 desktop provider,
 subscription and media tests passed. The five restricted chat candidates
 above still had no confirmed public backend. Missing free, TEE and account
 listings remain unconfirmed.
+
+### OpenRouter Decisions
+
+The [paid Decider Flash alias](https://openrouter.ai/api/v1/model/~perplexity/pplx-decider-flash-latest)
+still points to version 1.2 with a December 28 expiration. The
+[Decisions inventory](https://openrouter.ai/api/v1/models?output_modalities=decisions&endpoints=/api/v1/decisions)
+lists its standard sibling at twice the input price. The free variant uses
+a separate route. New OpenRouter Decisions configurations therefore ask for
+a model. Existing selections stay intact and the settings panel shows the
+deprecation date. The same check prevents bulk linking an empty selection.
