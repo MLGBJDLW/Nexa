@@ -28,6 +28,10 @@ impl Tool for Page {
         &self,
         call: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
+        assert_ne!(
+            call.call_id, "truncated",
+            "a length-limited draft reached dispatch"
+        );
         let args: Value = serde_json::from_str(call.arguments).unwrap();
         if args["action"] == "click" {
             assert_eq!(args["sessionId"], "s");
@@ -65,12 +69,28 @@ impl Tool for Page {
     }
 }
 
-struct TextModel(AtomicUsize);
+#[derive(Default)]
+struct TextModel {
+    samples: AtomicUsize,
+    truncate_first: bool,
+}
 
 #[async_trait]
 impl LlmProvider for TextModel {
     fn name(&self) -> &str {
         "text-model"
+    }
+    fn configured_model_contract(
+        &self,
+        model: &str,
+    ) -> Option<Arc<crate::llm::model_contract::ResolvedModelContract>> {
+        Some(
+            crate::llm::model_contract::resolve_configured_model_contract(
+                ProviderType::Qwen,
+                Some("https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"),
+                model,
+            ),
+        )
     }
     async fn list_models(&self) -> Result<Vec<String>, CoreError> {
         Ok(vec!["mock-model".into()])
@@ -85,7 +105,18 @@ impl LlmProvider for TextModel {
         &self,
         request: &CompletionRequest,
     ) -> Result<BoxStream<'_, crate::llm::ProviderStreamEvent>, CoreError> {
+        let sample = self.samples.fetch_add(1, Ordering::SeqCst);
+        let truncated = self.truncate_first && sample == 0;
+        let step = sample.saturating_sub(usize::from(self.truncate_first));
         if request.model == "qwen4-max" {
+            if truncated || (!self.truncate_first && step < 2) {
+                assert_eq!(request.max_tokens, Some(1_024));
+            } else {
+                assert!(
+                    request.max_tokens.is_some_and(|limit| limit > 4_096),
+                    "recovery and final answers need the full automatic budget"
+                );
+            }
             assert_eq!(request.reasoning_enabled, Some(false));
             assert_eq!(request.reasoning_effort, None);
             assert_eq!(request.thinking_budget, None);
@@ -98,7 +129,6 @@ impl LlmProvider for TextModel {
                 .iter()
                 .any(|m| m.text_content().contains("nexa-followups")));
         }
-        let step = self.0.fetch_add(1, Ordering::SeqCst);
         let original = match step {
             0 => Some(
                 json!({"action":"observe","target":{"kind":"browser","session_id":"s","tab_id":"t"}}),
@@ -144,13 +174,22 @@ impl LlmProvider for TextModel {
                 "Finished.".into()
             },
             tool_call_delta: original.map(|args| ToolCallDelta {
-                id: format!("call_{step}"),
+                id: if truncated {
+                    "truncated".into()
+                } else {
+                    format!("call_{step}")
+                },
                 name: Some("computer_use".into()),
                 arguments_delta: args.to_string().into(),
                 index: Some(0),
                 thought_signature: None,
             }),
-            finish_reason: Some(FinishReason::Stop),
+            // A syntactically complete object can still be a truncated draft.
+            finish_reason: Some(if truncated {
+                FinishReason::Length
+            } else {
+                FinishReason::Stop
+            }),
             usage: None,
             thinking_delta: None,
         };
@@ -160,15 +199,20 @@ impl LlmProvider for TextModel {
 
 #[tokio::test]
 async fn fast_text_model_selects_one_control_and_still_requires_approval() {
-    check_control_turn(false).await;
+    check_control_turn(false, false).await;
 }
 
 #[tokio::test]
-async fn fast_computer_use_skips_discovery_and_thinking_but_retains_approval() {
-    check_control_turn(true).await;
+async fn fast_computer_use_skips_discovery_thinking_and_action_prompts() {
+    check_control_turn(true, false).await;
 }
 
-async fn check_control_turn(panel: bool) {
+#[tokio::test]
+async fn fast_profile_rejects_truncated_gesture_and_restores_full_budget() {
+    check_control_turn(true, true).await;
+}
+
+async fn check_control_turn(panel: bool, truncate_first: bool) {
     let clicks = Arc::new(AtomicUsize::new(0));
     let approvals = Arc::new(AtomicUsize::new(0));
     let requested = approvals.clone();
@@ -193,7 +237,11 @@ async fn check_control_turn(panel: bool) {
         config.reasoning_effort = Some(ReasoningEffort::High);
         config.thinking_budget = Some(4096);
     }
-    let executor = AgentExecutor::new(Box::new(TextModel(AtomicUsize::new(0))), registry, config)
+    let model = TextModel {
+        truncate_first,
+        ..Default::default()
+    };
+    let executor = AgentExecutor::new(Box::new(model), registry, config)
         .with_tool_visual_interpreter(Arc::new(|_| {
             panic!("named controls must not start a second model or OCR")
         }))
@@ -217,7 +265,7 @@ async fn check_control_turn(panel: bool) {
         .run(
             vec![],
             vec![ContentPart::Text {
-                text: "Click Calendar once.".into(),
+                text: "Click the Calendar button once.".into(),
             }],
             &db,
             Some(&conversation.id),
@@ -227,9 +275,13 @@ async fn check_control_turn(panel: bool) {
         )
         .await
         .unwrap();
-    assert_eq!(approvals.load(Ordering::SeqCst), 1);
+    assert_eq!(approvals.load(Ordering::SeqCst), usize::from(!panel));
     assert_eq!(clicks.load(Ordering::SeqCst), 1);
     let messages = db.get_messages(&conversation.id).unwrap();
+    assert!(!messages
+        .iter()
+        .flat_map(|m| &m.tool_calls)
+        .any(|call| call.id == "truncated"));
     let saved = messages
         .iter()
         .flat_map(|m| m.tool_calls.iter())
@@ -255,7 +307,7 @@ fn fast_panel_uses_visual_control_and_does_not_expose_a_second_execution_route()
         registry
     };
     let executor = AgentExecutor::new(
-        Box::new(TextModel(AtomicUsize::new(0))),
+        Box::new(TextModel::default()),
         registry,
         AgentConfig {
             request_kind: AgentRequestKind::FastComputerUse {
@@ -280,7 +332,7 @@ fn fast_panel_uses_visual_control_and_does_not_expose_a_second_execution_route()
 
 #[cfg(all(windows, feature = "desktop-control"))]
 #[tokio::test]
-async fn fast_literal_open_requires_approval_before_input_and_never_calls_a_planner_or_replays() {
+async fn fast_literal_open_observes_and_never_launches_behind_the_desktop() {
     check_literal_open(1).await;
 }
 
@@ -332,25 +384,34 @@ async fn check_literal_open(samples: usize) {
             call: crate::tools::ToolExecutionContext<'_>,
         ) -> Result<ToolResult, CoreError> {
             let args: Value = serde_json::from_str(call.arguments).unwrap();
-            assert_eq!(args, json!({"action":"open_app","app":"计算器"}));
+            let count = self.0.fetch_add(1, Ordering::SeqCst);
+            let expected = match count {
+                0 => json!({"action":"observe"}),
+                1 => json!({"action":"press","frame":11,"key_sequence":"win"}),
+                _ => panic!("A missing result cannot authorize another gesture"),
+            };
+            assert_eq!(args, expected);
+            assert!(crate::tools::nexa_desktop::LOCAL_RECEIPT.with(|local| *local));
             *self.2.lock().unwrap() = Some(Instant::now());
-            self.0.fetch_add(1, Ordering::SeqCst);
-            let mut output = ToolOutput::text("Window activated in isolated fixture");
-            output.data = Some(
-                json!({"status":"window_activated","frame":11,"screenChanged":true,"captureMs":5,
-                "inputEpochMatched":self.1,"foregroundVerified":self.1,
-                "evidence":{"delivery":"delivered","effectObserved":self.1,"effectVerified":self.1,"uncertain":!self.1}}),
-            );
+            let mut output = ToolOutput::text("Isolated visible desktop");
+            output.data = Some(if count == 0 {
+                json!({"status":"inspection","frame":11,"fullDesktop":self.1,
+                "evidence":{"delivery":"not_sent","uncertain":false}})
+            } else {
+                json!({"status":"input_delivered","frame":12,"sourceFrame":11,"baselineFrame":11,"fullDesktop":true,
+                "inputEpochMatched":true,"startTransitionVerified":false,"screenChanged":false,
+                "evidence":{"delivery":"delivered","effectObserved":false,"uncertain":true}})
+            });
             Ok(ToolResult::from_output(call.call_id, false, output))
         }
     }
     let db = Database::open_memory().unwrap();
-    for index in 0..samples + 2 {
+    for index in 0..samples + 3 {
+        let follow_up = index == samples + 2;
         let allow = index != samples;
-        let verified = index < samples;
+        let verified = index < samples || follow_up;
         let delivered = Arc::new(Mutex::new(None));
         let actions = Arc::new(AtomicUsize::new(0));
-        let approvals = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let mut registry =
             ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
@@ -360,8 +421,6 @@ async fn check_literal_open(samples: usize) {
             delivered.clone(),
             Arc::default(),
         )));
-        let before = requests.clone();
-        let count = approvals.clone();
         let executor = AgentExecutor::new(
             Box::new(super::ToolSurfaceCapturingProvider {
                 tool_names: requests.clone(),
@@ -374,25 +433,18 @@ async fn check_literal_open(samples: usize) {
                 native_vision: Some(true),
                 max_iterations: 5,
                 require_tool_confirmation: true,
-                tool_approval_mode: ToolApprovalMode::Ask,
+                tool_approval_mode: if allow {
+                    ToolApprovalMode::Ask
+                } else {
+                    ToolApprovalMode::DenyAll
+                },
                 request_kind: AgentRequestKind::FastComputerUse {
                     minimum_reasoning: true,
                 },
                 ..Default::default()
             },
         )
-        .with_approval_callback(Arc::new(move |_| {
-            // A literal request must reach approval before any model request.
-            assert!(before.lock().unwrap().is_empty());
-            count.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move {
-                if allow {
-                    ApprovalDecision::AllowOnce
-                } else {
-                    ApprovalDecision::Deny
-                }
-            })
-        }));
+        .with_approval_callback(Arc::new(|_| panic!("Nexa Mode must not wait for a prompt")));
         let conversation = db
             .create_conversation(&CreateConversationInput {
                 provider: "fixture".into(),
@@ -409,7 +461,12 @@ async fn check_literal_open(samples: usize) {
             .run(
                 vec![],
                 vec![ContentPart::Text {
-                    text: "打开计算器".into(),
+                    text: if follow_up {
+                        "打开计算器，看看当前结果"
+                    } else {
+                        "打开计算器"
+                    }
+                    .into(),
                 }],
                 &db,
                 Some(&conversation.id),
@@ -429,37 +486,27 @@ async fn check_literal_open(samples: usize) {
                 ));
             }
         }
+        let count = actions.load(Ordering::SeqCst);
         assert_eq!(
-            approvals.load(Ordering::SeqCst),
-            1,
-            "approval missing for {index}: {receipts:?}"
+            count,
+            if !allow {
+                0
+            } else if verified {
+                2
+            } else {
+                1
+            },
+            "{index}: {receipts:?}"
         );
-        assert_eq!(
-            actions.load(Ordering::SeqCst),
-            usize::from(allow),
-            "wrong dispatch count for {index}: {receipts:?}"
-        );
-        if verified {
-            let result =
-                outcome.unwrap_or_else(|e| panic!("isolated launch failed {e:?}, {receipts:?}"));
-            assert!(result.text_content().contains("切换到目标应用"));
-            if samples > 1 {
-                println!(
-                    "bar_fixture index={index} dispatch_us={} end_us={}",
-                    delivered
-                        .lock()
-                        .unwrap()
-                        .unwrap()
-                        .duration_since(started)
-                        .as_micros(),
-                    started.elapsed().as_micros()
-                );
-            }
-        } else if let Ok(message) = outcome {
-            assert!(!message.text_content().contains("切换到目标应用"));
+        if let Ok(answer) = outcome {
+            assert!(!answer.text_content().contains("切换到目标应用"));
         }
-        let calls = requests.lock().unwrap();
-        assert!(calls.is_empty());
+        if samples > 1 && allow {
+            println!(
+                "bar_fixture index={index} elapsed_ms={}",
+                started.elapsed().as_millis()
+            );
+        }
     }
 }
 
@@ -492,6 +539,7 @@ async fn fast_computer_use_only_observes_when_the_model_requests_it() {
                 Some("look") => 88,
                 _ => panic!("unexpected desktop input"),
             };
+            assert!(!crate::tools::nexa_desktop::LOCAL_RECEIPT.with(|local| *local));
             self.0.lock().unwrap().push(args);
             let mut output = ToolOutput::text("Desktop observation");
             output.llm_content = format!("FRAME {frame}");
@@ -607,6 +655,12 @@ async fn fast_local_replies_use_normal_transcript_but_no_network_or_input() {
         ("一加一等于几", "2", FAST_COMPUTER_USE_PROMPT),
         ("4.5小时等于多少分钟？", "270分钟", FAST_PHONE_PROMPT),
         ("(7+5)*9", "108", FAST_COMPUTER_USE_PROMPT),
+        (
+            "是否能够听到我说话？",
+            "收到了，我在。",
+            FAST_COMPUTER_USE_PROMPT,
+        ),
+        ("你听到我说话吗?", "收到了，我在。", FAST_PHONE_PROMPT),
     ] {
         let samples = Arc::new(Mutex::new(Vec::new()));
         let executor = AgentExecutor::new(
@@ -618,6 +672,11 @@ async fn fast_local_replies_use_normal_transcript_but_no_network_or_input() {
             AgentConfig {
                 model: Some("mock-model".into()),
                 system_prompt: system.into(),
+                execution_mode: if text.contains("听到") {
+                    AgentExecutionMode::Plan
+                } else {
+                    AgentExecutionMode::Normal
+                },
                 request_kind: AgentRequestKind::FastComputerUse {
                     minimum_reasoning: true,
                 },
@@ -671,7 +730,7 @@ async fn fast_local_replies_use_normal_transcript_but_no_network_or_input() {
 
 #[cfg(all(windows, feature = "desktop-control"))]
 #[tokio::test]
-async fn fast_visible_request_goes_to_observe_approval_before_model_and_never_bypasses_denial() {
+async fn fast_visible_request_observes_without_prompts_and_respects_deny_all() {
     use crate::tools::computer_use_tool::fast_live::Desktop;
     struct Screen(Arc<AtomicUsize>, Arc<Desktop>);
     #[async_trait]
@@ -703,21 +762,36 @@ async fn fast_visible_request_goes_to_observe_approval_before_model_and_never_by
             ctx: crate::tools::ToolExecutionContext<'_>,
         ) -> Result<ToolResult, CoreError> {
             let arguments: Value = serde_json::from_str(ctx.arguments).unwrap();
+            let step = self.0.fetch_add(1, Ordering::SeqCst);
+            if step == 1 {
+                assert_eq!(
+                    arguments,
+                    json!({"action":"press","frame":5,"key_sequence":"alt+tab"})
+                );
+                let mut output = ToolOutput::text("Switched in fixture");
+                output.data = Some(json!({"frame":6,"sourceFrame":5,"status":"window_switched",
+                    "foregroundVerified":true,"inputEpochMatched":true,"screenChanged":true,
+                    "evidence":{"delivery":"delivered","effectObserved":true,"effectVerified":true,"uncertain":false}}));
+                return Ok(ToolResult::from_output(ctx.call_id, false, output));
+            }
+            assert_eq!(step, 0);
             assert_eq!(arguments, json!({"action":"observe"}));
-            self.0.fetch_add(1, Ordering::SeqCst);
             let mut output = ToolOutput::text("Observed test image");
             output.llm_content = "FRAME 5".to_owned();
-            output.data = Some(json!({"frame":5,"status":"inspection","screenChanged":true}));
+            output.data = Some(json!({"frame":5,"status":"inspection","screenChanged":true,
+                "evidence":{"delivery":"not_sent","uncertain":false}}));
             Ok(ToolResult::from_output(ctx.call_id, false, output))
         }
     }
     let db = Database::open_memory().unwrap();
-    for approved in [true, false] {
+    for (approved, prompt, navigation) in [
+        (true, "看一下当前窗口，有什么？", false),
+        (false, "看一下当前窗口，有什么？", false),
+        (true, "切换到上一个窗口", true),
+        (false, "切换到上一个窗口", true),
+    ] {
         let actions = Arc::new(AtomicUsize::new(0));
-        let approvals = Arc::new(AtomicUsize::new(0));
-        let count = approvals.clone();
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let before = requests.clone();
         let mut registry =
             ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
         registry.register(Box::new(Screen(actions.clone(), Arc::default())));
@@ -733,24 +807,18 @@ async fn fast_visible_request_goes_to_observe_approval_before_model_and_never_by
                 native_vision: Some(true),
                 max_iterations: 4,
                 require_tool_confirmation: true,
-                tool_approval_mode: ToolApprovalMode::Ask,
+                tool_approval_mode: if approved {
+                    ToolApprovalMode::Ask
+                } else {
+                    ToolApprovalMode::DenyAll
+                },
                 request_kind: AgentRequestKind::FastComputerUse {
                     minimum_reasoning: true,
                 },
                 ..Default::default()
             },
         )
-        .with_approval_callback(Arc::new(move |_| {
-            assert!(before.lock().unwrap().is_empty());
-            count.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move {
-                if approved {
-                    ApprovalDecision::AllowOnce
-                } else {
-                    ApprovalDecision::Deny
-                }
-            })
-        }));
+        .with_approval_callback(Arc::new(|_| panic!("Nexa Mode must not wait for a prompt")));
         let conversation = db
             .create_conversation(&CreateConversationInput {
                 provider: "fixture".into(),
@@ -762,11 +830,11 @@ async fn fast_visible_request_goes_to_observe_approval_before_model_and_never_by
             })
             .unwrap();
         let (tx, _rx) = mpsc::channel(256);
-        let _ = executor
+        let answer = executor
             .run(
                 Vec::new(),
                 vec![ContentPart::Text {
-                    text: "看一下当前窗口，有什么？".into(),
+                    text: prompt.into(),
                 }],
                 &db,
                 Some(&conversation.id),
@@ -775,9 +843,14 @@ async fn fast_visible_request_goes_to_observe_approval_before_model_and_never_by
                 0,
             )
             .await;
-        assert_eq!(approvals.load(Ordering::SeqCst), 1);
-        assert_eq!(actions.load(Ordering::SeqCst), usize::from(approved));
-        if approved {
+        assert_eq!(
+            actions.load(Ordering::SeqCst),
+            usize::from(approved) * (1 + usize::from(navigation))
+        );
+        if navigation && approved {
+            assert!(requests.lock().unwrap().is_empty());
+            assert!(answer.unwrap().text_content().contains("已切换窗口"));
+        } else if approved {
             assert!(!requests.lock().unwrap().is_empty());
         }
     }
@@ -786,7 +859,7 @@ async fn fast_visible_request_goes_to_observe_approval_before_model_and_never_by
 #[test]
 fn fast_brief_answer_has_no_control_adapters_even_for_malformed_requests() {
     let executor = AgentExecutor::new(
-        Box::new(TextModel(AtomicUsize::new(0))),
+        Box::new(TextModel::default()),
         crate::tools::default_tool_registry(),
         AgentConfig {
             request_kind: AgentRequestKind::FastAnswer,
@@ -809,11 +882,14 @@ fn fast_brief_answer_has_no_control_adapters_even_for_malformed_requests() {
 #[tokio::test]
 async fn fast_phone_button_routes_through_real_observation_and_highlight_without_model_or_tap() {
     use crate::tools::phone_control_tool::{PhoneControlHost, PhoneControlTool};
-    struct Device(Arc<AtomicUsize>);
+    struct Device(Arc<AtomicUsize>, bool, bool);
     #[async_trait]
     impl PhoneControlHost for Device {
+        fn local_only(&self) -> bool {
+            self.2
+        }
         fn guidance_only(&self) -> bool {
-            true
+            self.1
         }
         async fn control(
             &self,
@@ -847,55 +923,68 @@ async fn fast_phone_button_routes_through_real_observation_and_highlight_without
         }
     }
     let db = Database::open_memory().unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let mut tools =
-        ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
-    tools.register(Box::new(PhoneControlTool(Arc::new(Device(calls.clone())))));
-    let executor = AgentExecutor::new(
-        Box::new(super::ToolSurfaceCapturingProvider {
-            tool_names: requests.clone(),
-            latest_user_texts: Default::default(),
-        }),
-        tools,
-        AgentConfig {
-            model: Some("mock-model".into()),
-            system_prompt: FAST_PHONE_PROMPT.into(),
-            native_vision: Some(false),
-            request_kind: AgentRequestKind::FastComputerUse {
-                minimum_reasoning: true,
+    for (prompt, guide, local, expected_reads) in [
+        ("导出按钮在哪？", true, true, 2),
+        ("点击导出按钮", false, true, 1),
+        ("点击导出按钮", false, false, 0),
+        ("不要点击导出按钮", false, true, 0),
+        ("翻译点击导出按钮", false, true, 0),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let mut tools =
+            ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+        tools.register(Box::new(PhoneControlTool(Arc::new(Device(
+            calls.clone(),
+            guide,
+            local,
+        )))));
+        let executor = AgentExecutor::new(
+            Box::new(super::ToolSurfaceCapturingProvider {
+                tool_names: requests.clone(),
+                latest_user_texts: Default::default(),
+            }),
+            tools,
+            AgentConfig {
+                model: Some("mock-model".into()),
+                system_prompt: FAST_PHONE_PROMPT.into(),
+                native_vision: Some(false),
+                request_kind: AgentRequestKind::FastComputerUse {
+                    minimum_reasoning: true,
+                },
+                tool_approval_mode: ToolApprovalMode::Ask,
+                max_iterations: 5,
+                ..Default::default()
             },
-            tool_approval_mode: ToolApprovalMode::Ask,
-            max_iterations: 5,
-            ..Default::default()
-        },
-    );
-    let conv = db
-        .create_conversation(&CreateConversationInput {
-            provider: "fixture".into(),
-            model: "mock-model".into(),
-            system_prompt: None,
-            collection_context: None,
-            project_id: None,
-            persona_id: None,
-        })
-        .unwrap();
-    let (send, _rx) = mpsc::channel(256);
-    let result = executor
-        .run(
-            Vec::new(),
-            vec![ContentPart::Text {
-                text: "导出按钮在哪？".into(),
-            }],
-            &db,
-            Some(&conv.id),
-            None,
-            send,
-            0,
-        )
-        .await
-        .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "{}", result.text_content());
-    assert!(requests.lock().unwrap().is_empty());
-    assert_eq!(result.text_content(), "已标出按钮，没有点击。");
+        );
+        let conv = db
+            .create_conversation(&CreateConversationInput {
+                provider: "fixture".into(),
+                model: "mock-model".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let (send, _rx) = mpsc::channel(256);
+        let result = executor
+            .run(
+                Vec::new(),
+                vec![ContentPart::Text {
+                    text: prompt.into(),
+                }],
+                &db,
+                Some(&conv.id),
+                None,
+                send,
+                0,
+            )
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), expected_reads, "{prompt}");
+        assert_eq!(requests.lock().unwrap().is_empty(), guide);
+        if guide {
+            assert_eq!(result.unwrap().text_content(), "已标出按钮，没有点击。");
+        }
+    }
 }

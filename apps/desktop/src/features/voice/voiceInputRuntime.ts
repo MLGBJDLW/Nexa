@@ -58,7 +58,7 @@ export interface UseVoiceInputRuntimeOptions {
    * Leave saved audio available for explicit recovery in the composer. */
   freshRecordingOnly?: boolean;
   echoCancellation?: boolean;
-  onCapturePcm?: (pcm:Uint8Array)=>void;
+  onCapturePcm?: (pcm:Uint8Array, sampleRate:number)=>void;
 }
 
 function whisperStatusKey(config: VideoConfig): string {
@@ -700,7 +700,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
             targetSampleRate: sampleRate,
             echoCancellation: options.echoCancellation,
             onPcmChunk: (chunk) => {
-              options.onCapturePcm?.(chunk);
+              options.onCapturePcm?.(chunk, sampleRate);
               const accepted = upload.enqueue(chunk);
               if (sessionId) queueRealtimeAudio(sessionId, chunk);
               return accepted;
@@ -743,7 +743,7 @@ export function useVoiceInputRuntime(options: UseVoiceInputRuntimeOptions = {}) 
           await recorder.startRecording({
             targetSampleRate: sampleRate,
             echoCancellation: options.echoCancellation,
-            onPcmChunk: (chunk) => {options.onCapturePcm?.(chunk);return upload.enqueue(chunk);},
+            onPcmChunk: (chunk) => {options.onCapturePcm?.(chunk, sampleRate);return upload.enqueue(chunk);},
             onCaptureIssue: handleCaptureIssue,
             onCaptureStateChange: handleCaptureStateChange,
             onCaptureReady: ({ label }) => setActiveMicrophoneLabel(label),

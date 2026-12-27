@@ -23,6 +23,7 @@ struct HostCall {
     args: Value,
     speech: Option<(String, String)>,
     step: Option<Step>,
+    readback_after: Option<tokio::time::Instant>,
 }
 
 type HostResult = (
@@ -79,9 +80,7 @@ fn qwen_frame_mismatch(sent: SentView, args: &Value) -> Option<u64> {
     let SentView::One(expected) = sent else {
         return None;
     };
-    if super::fast_control::absolute_look(args)
-        || matches!(args["action"].as_str(), Some("open_app" | "open_url"))
-    {
+    if super::fast_control::absolute_look(args) {
         return None;
     }
     (args["frame"].as_u64()? != expected).then_some(expected)
@@ -139,6 +138,7 @@ impl UserTurns {
             args,
             speech,
             step,
+            readback_after,
         } = call;
         let (abort, registration) = futures::future::AbortHandle::new_pair();
         self.calls.insert(
@@ -158,6 +158,9 @@ impl UserTurns {
                     step.execution_ms = Some(step.started.elapsed().as_millis() as u64);
                 }
                 let view = if step.as_ref().is_some_and(|step|step.needs_view(&result)) {
+                    // Pace the readback in the abortable host job. Never block
+                    // the socket reader, microphone, cancellation or barge-in.
+                    if let Some(at) = readback_after {tokio::time::sleep_until(at).await;}
                     tokio::time::timeout(control_session::CONTROL_VIEW_TIMEOUT,bridge.next_control_view()).await.ok().flatten()
                 } else {None};
                 (Some(result),view)
@@ -556,7 +559,7 @@ pub(super) async fn run_socket(
     let steps = fast && control_session::supports_steps(config.protocol);
     let browser = host.is_some_and(|b| b.browser_surface());
     let instructions = if fast {
-        if config.protocol.is_voice_only(&config.model)
+        if !config.protocol.supports_frame_input(&config.model)
             || !options.history.is_empty()
             || !matches!(definitions.as_deref(),Some([tool]) if tool.name=="computer_use")
         {
@@ -570,29 +573,38 @@ pub(super) async fn run_socket(
                 fields.retain(|key, _| {
                     matches!(
                         key.as_str(),
-                        "action" | "frame" | "point" | "x" | "y" | "intent"
+                        "action"
+                            | "frame"
+                            | "point"
+                            | "x"
+                            | "y"
+                            | "intent"
+                            | "button"
+                            | "click_count"
+                            | "scroll_x"
+                            | "scroll_y"
                     )
                 });
             }
             tool.parameters["properties"]["intent"]["enum"] =
                 serde_json::json!(["submit", "close"]);
+            tool.parameters["properties"]["button"] =
+                serde_json::json!({"type":"string","enum":["left","right"]});
+            tool.parameters["properties"]["click_count"] =
+                serde_json::json!({"type":"integer","minimum":1,"maximum":2});
             let target = if config.protocol == NativeLiveProtocol::QwenRealtime {
                 "point as [x,y]"
             } else {
                 "x and y"
             };
-            tool.description=format!("Use one visible control in the selected tab. Allowed actions: {}. Copy the integer FRAME. Supply {target} in 0–1000 across the full image including its label strip.", super::fast_control::browser_actions().join(", "));
+            tool.description=format!("Use one visible control in the selected tab. Allowed actions: {}. Copy the integer FRAME. Supply {target} in 0–1000 across the full image including its label strip. Use click once for a left click, click_count=2 for a left double-click, button=right for a single context click. Highlight only for directions. For scroll, aim at a visible control within the intended pane. One step is 100 CSS pixels, positive down or right.", super::fast_control::browser_actions().join(", "));
         }
         let mut tools = vec![tool];
         let mut prompt = crate::nexa_mode::live(browser, steps, &options.purpose);
         if steps {
             if !browser {
-                let openings = host.is_some_and(|h| h.allows_desktop_open());
-                if openings {
-                    prompt.push_str(crate::nexa_mode::OPEN_ACTIONS);
-                }
-                tools[0] =
-                    super::fast_control::desktop_definition(tools[0].clone(), openings, false);
+                prompt.push_str(crate::nexa_mode::OPEN_ACTIONS);
+                tools[0] = super::fast_control::desktop_definition(tools[0].clone(), false, false);
             }
             for tool in &mut tools {
                 tool.parameters["properties"]["more"] = serde_json::json!({"type":"boolean","description":"True when the caller's task needs another action after this one. False on the final action."});
@@ -645,6 +657,9 @@ pub(super) async fn run_socket(
         );
         if fast {
             super::fast_control::configure(config.protocol, &mut setup);
+            if let Some(model) = host.and_then(|h| h.input_recognizer()) {
+                super::voice_input::configure_recognizer(config.protocol, &mut setup, model);
+            }
         }
         if gemini_resume {
             setup["setup"]["sessionResumption"] = serde_json::json!({});
@@ -679,6 +694,8 @@ pub(super) async fn run_socket(
     let mut last_progress = response_started;
     let mut previous_frame_id: Option<String> = None;
     let mut frame_sequence = 0;
+    let mut gemini_next_frame = None;
+    let fast_omni = fast && config.protocol == NativeLiveProtocol::QwenRealtime;
     // Host readbacks and the continuous watch stream have independent
     // counters. The numbered JPEG, not either counter, identifies a duplicate.
     let mut readback_image: Option<(u64, blake3::Hash)> = None;
@@ -812,6 +829,9 @@ pub(super) async fn run_socket(
                             }
                         }
                     }
+                    if fast && config.protocol == NativeLiveProtocol::GeminiLive {
+                        floor.gemini_input(&value);
+                    }
                     let events = match interaction.as_mut() {
                         Some(state) => state.parse(&value),
                         None => decoder.parse(config.protocol, &value),
@@ -820,8 +840,8 @@ pub(super) async fn run_socket(
                     while let Some(event) = events.pop_front() {
                         if fast && (closing || pending_text.is_some() || session.cancel.is_cancelled()) && matches!(event,NativeEvent::Entry{role:"assistant",..}){continue;}
                         let event = if fast {
-                            // Bind the proposal to this turn, not a verb dictionary. A
-                            // matching partial transcript is enough for navigation.
+                            // Bind the proposal to this turn. An explicit
+                            // transcription preview cannot authorize input.
                             let heard=turns.request_id.as_ref().is_some_and(|id| session.user_request(id)
                                 .is_some_and(|(_,text)|floor.can_act(&text)));
                             let Some(event) = floor.event(event, &value, response_control, heard, &mut events, &mut outbound) else { continue; };
@@ -928,7 +948,7 @@ pub(super) async fn run_socket(
                                     } else if turns.calls.len() >= 16 {
                                         Some("Too many pending voice tools; wait for their results".into())
                                     } else if !args.is_object() || args.to_string().len() > 32 * 1024
-                                        || (fast && !super::fast_control::available_on_surface(&args, bridge.browser_surface(), bridge.allows_desktop_open())) {
+                                        || (fast && !super::fast_control::available_on_surface(&args, bridge.browser_surface())) {
                                         if fast {
                                             repair = floor.repair_proposal(speech.as_ref().map(|(_,text)|text.as_str()));
                                             if !repair {bridge.fast_status(super::fast_control::SpeechStatus::InvalidAction);}
@@ -946,6 +966,9 @@ pub(super) async fn run_socket(
                                         if !repair {bridge.fast_status(super::fast_control::SpeechStatus::TargetChanged);}
                                         Some(format!("No input was sent. The previous action has already returned a newer image. Inspect FRAME {} or later, then propose only remaining work.", floor.sequence.stale_frame(&args).unwrap()))
                                     } else if fast && {
+                                        if let Some((_, words)) = speech.as_ref() {
+                                            floor.sequence.bind_initial_request(words);
+                                        }
                                         floor.sequence.focus(bridge.control_field_key(&args));
                                         !floor.sequence.accepts(&name,&args) || !floor.authorize_action(speech.as_ref(),&args)
                                     } {
@@ -956,7 +979,7 @@ pub(super) async fn run_socket(
                                         let mut speech=speech;
                                         let step=steps.then(||floor.sequence.begin(&name,&mut args,&mut speech));
                                         turns.launch(session,&mut host_calls,bridge.clone(),HostCall {
-                                            id:id.clone(), name:name.clone(),args,speech,step
+                                            id:id.clone(), name:name.clone(),args,speech,step,readback_after:gemini_next_frame
                                         });
                                         None
                                     }
@@ -1046,7 +1069,14 @@ pub(super) async fn run_socket(
                             }
                             NativeEvent::AudioCommitted => {
                                 awaiting_commit = false;
-                                needs_response = !voice;
+                                if !fast_omni {
+                                    needs_response = !voice;
+                                    if voice && config.protocol == NativeLiveProtocol::QwenRealtime {
+                                        // Server VAD just consumed the buffer. Future images
+                                        // must follow real audio for the new buffer.
+                                        pending_audio_bytes = 0;
+                                    }
+                                }
                                 if options.meeting.is_some() {
                                     pending_transcripts += 1;
                                 }
@@ -1113,16 +1143,29 @@ pub(super) async fn run_socket(
                     }
                     let receipt = if result.is_ok() { "completed" } else { "failed" };
                     if let Some(step)=step {
-                        let advance=current && !floor.superseded && turns.request_id.is_some()
+                        let metadata=view.as_ref()
+                            .filter(|_| current && !floor.superseded)
+                            .and_then(|v|host.and_then(|h|h.control_view_metadata(v.number)));
+                        // A successful OS call alone cannot authorize another
+                        // input into an unrelated window. Keep the fresh image
+                        // for review, end the action lease on unbound changes.
+                        let lost_receiver = step.gesture=="click" && result.is_ok() &&
+                            metadata.as_ref().zip(view.as_ref()).is_some_and(|(m,v)|
+                                m["backend"]=="desktop_gdi" &&
+                                super::control_session::readback_evidence(
+                                    "input_delivered",step.frame,v,m,true)["uncertain"]==true);
+                        let advance=current && !floor.superseded && !lost_receiver && turns.request_id.is_some()
                             && view.as_ref().is_some_and(|v|floor.resume_after(&step,&result,v));
                         session.entry(&format!("tool:{id}"), "notice", &step.diagnostic(&result,view.as_ref(),advance),false,true);
                         if current && !floor.superseded && !advance && step.needs_view(&result)
-                            && (view.is_none() || result.is_err()) {
+                            && (view.is_none() || result.is_err() || lost_receiver) {
                             if let Some(bridge) = host {
                                 bridge.fast_status(super::fast_control::SpeechStatus::Unconfirmed);
                             }
                         }
-                        let metadata=view.as_ref().and_then(|v|host.and_then(|h|h.control_view_metadata(v.number)));
+                        // Metadata can include ephemeral UIA names. Only
+                        // release it with the matching authorized image.
+                        let metadata=metadata.filter(|_|advance || result.is_ok());
                         let receipt=step.receipt(&result,view.as_ref(),advance,metadata);
                         // Close the action lease, not the visual context. A
                         // completed step's final image belongs to this task
@@ -1139,6 +1182,7 @@ pub(super) async fn run_socket(
                                 session.frame_sent(&frame,&mut frame_sequence);
                                 if config.protocol==NativeLiveProtocol::QwenRealtime {
                                     commit_qwen_view(&mut outbound,&frame,&mut pending_audio_bytes);
+                                    awaiting_commit = true;
                                     qwen_committed = SentView::One(view.number);
                                     qwen_readback = Some(frame);
                                 } else if interaction.is_some() {
@@ -1179,12 +1223,12 @@ pub(super) async fn run_socket(
                 }
             }
             (turn, ready) = async { qwen_pending.as_mut().unwrap().await },
-                if !closing && qwen_pending.is_some() => {
+                if !closing && !awaiting_commit && qwen_pending.is_some() => {
                 qwen_pending = None;
                 if session.cancel.is_cancelled() { break; }
                 let frame = qwen_input_view(frames.borrow_and_update().as_ref(), qwen_readback.as_ref()).cloned();
                 qwen_committed = SentView::Empty;
-                if let Some(frame) = frame.filter(|_| ready && turn.as_ref().is_none_or(|t| !t.accepted.is_closed())) {
+                if let Some(frame) = frame.filter(|_| ready && turn.as_ref().map_or(pending_audio_bytes > 0, |t| !t.accepted.is_closed())) {
                     // The picture and its authority are selected together,
                     // immediately before the actual protocol commit.
                     qwen_committed.record(frame.desktop_number);
@@ -1192,6 +1236,8 @@ pub(super) async fn run_socket(
                     if let Some(turn) = turn {
                         floor.superseded = false;
                         commit_qwen_view(&mut outbound, &frame, &mut pending_audio_bytes);
+                        awaiting_commit = true;
+                        last_progress = Instant::now();
                         pending_text = Some(turn.id.clone());
                         outbound.push(protocol::text(config.protocol, &turn.text));
                         written_turn = Some(turn);
@@ -1199,9 +1245,10 @@ pub(super) async fn run_socket(
                         // Keep all real speech already sent. Unlike a typed
                         // correction, do not clear or replace its audio.
                         outbound.extend(protocol::frame(config.protocol, &frame, ""));
-                        outbound.extend(floor.commit());
+                        outbound.push(floor.commit());
                         pending_audio_bytes = 0;
-                        responding = true;
+                        awaiting_commit = true;
+                        needs_response = true;
                         response_started = Instant::now();
                         last_progress = response_started;
                         session.phase(LivePhase::Analyzing, None);
@@ -1230,6 +1277,7 @@ pub(super) async fn run_socket(
                 Some(Input::Audio(pcm)) if fast => {
                     let rate = config.protocol.sample_rate();
                     let edge = floor.audio(&pcm,rate,!turns.calls.is_empty(),response_control);
+                    let pcm = floor.speech_pcm(pcm, rate, &edge);
                     let start=std::mem::take(&mut floor.local_epoch);
                     if start {
                         // Trigger an immediate sample and keep coalescing
@@ -1239,7 +1287,10 @@ pub(super) async fn run_socket(
                         }
                         if let Some(bridge)=host{bridge.fast_answer("");}
                     }
-                    let stop=listener.feed(&pcm,start,rate);
+                    let stop = match pcm.as_deref() {
+                        Some(samples) => listener.feed(samples,start),
+                        None => listener.poll(),
+                    };
                     if stop {floor.revoke();}
                     else if let (Some(text),Some(bridge))=(listener.take_preview(),host){
                         if floor.accepts_local_preview() {
@@ -1247,6 +1298,12 @@ pub(super) async fn run_socket(
                         }
                     }
                     if edge.interrupt || stop {
+                        if fast_omni {
+                            // A late committed event can retire this wait,
+                            // never request a reply to superseded speech.
+                            pending_text = None;
+                            needs_response = false;
+                        }
                         if qwen_pending.take().is_some() && pending_audio_bytes != 0 {
                             outbound.push(serde_json::json!({"type":"input_audio_buffer.clear"}));
                             pending_audio_bytes = 0;
@@ -1260,10 +1317,10 @@ pub(super) async fn run_socket(
                         }
                     }
                     if let Some(state)=interaction.as_mut() {
-                        outbound.push(state.audio(&pcm));
+                        if let Some(pcm) = pcm {outbound.push(state.audio(&pcm));}
                     } else if config.protocol==NativeLiveProtocol::GeminiLive {
-                        floor.gemini_audio(&pcm,&edge,&mut outbound);
-                    } else {
+                        floor.gemini_audio(pcm.as_deref(),&edge,&mut outbound);
+                    } else if let Some(pcm) = pcm {
                         pending_audio_bytes=pending_audio_bytes.saturating_add(pcm.len()).min(3200);
                         outbound.push(protocol::audio(config.protocol,&pcm));
                     }
@@ -1354,13 +1411,18 @@ pub(super) async fn run_socket(
                     && session.snapshot.lock().unwrap_or_else(|e| e.into_inner()).pending_delegations.is_empty()
                 { return Err("The live model did not finish its response; reconnect to continue".into()); }
                 screen_idle = false;
-                if fast && config.protocol == NativeLiveProtocol::QwenRealtime {
+                if fast_omni {
                     // One latest published frame is selected at input commit.
                     frames.borrow_and_update();
                     screen_idle = true;
                 } else if fast && turns.calls.values().any(|call| call.control) {
                     // The host will publish the first verified post-action view.
                     frames.borrow_and_update();
+                } else if let Some(at) = gemini_next_frame.filter(|at| *at > tokio::time::Instant::now()) {
+                    // Gemini Live supports one frame per second. Keep only
+                    // the newest watch value during the remainder of the gap.
+                    frames.borrow_and_update();
+                    ticker.reset_at(at);
                 } else if voice || (!responding && !awaiting_commit) {
                     let frame = frames.borrow_and_update().as_ref()
                         .filter(|frame| frame.sequence > frame_sequence).cloned();
@@ -1398,7 +1460,7 @@ pub(super) async fn run_socket(
                 }
             }
         }
-        if !responding && !closing {
+        if !responding && !closing && !(fast_omni && awaiting_commit) {
             if let Some(id) = pending_text.take() {
                 turns.request_id = Some(id);
                 turns.follow_up = false;
@@ -1423,10 +1485,7 @@ pub(super) async fn run_socket(
                         .and_then(|id| session.user_request(id))
                     {
                         if floor.can_display(&words, responding, !turns.calls.is_empty()) {
-                            if let Some(reply) = floor.answer(Some(&words)) {
-                                bridge.remember_panel_answer(&utterance, &words, reply);
-                                bridge.fast_answer(reply);
-                            }
+                            floor.emit_answer(bridge.as_ref(), &utterance, &words);
                         }
                     }
                 }
@@ -1449,6 +1508,7 @@ pub(super) async fn run_socket(
         if fast
             && response_control
             && !responding
+            && !awaiting_commit
             && !closing
             && turns.calls.is_empty()
             && floor.pending.is_none()
@@ -1468,7 +1528,8 @@ pub(super) async fn run_socket(
                 let since = qwen_onset.take().map_or(now, |onset| onset.max(recent));
                 qwen_pending = Some(await_qwen_input(bridge, since, None));
             } else {
-                outbound.extend(floor.commit());
+                outbound.push(floor.commit());
+                outbound.push(serde_json::json!({"type":"response.create"}));
                 pending_audio_bytes = 0;
                 responding = true;
                 response_started = Instant::now();
@@ -1478,6 +1539,7 @@ pub(super) async fn run_socket(
         }
         if (!fast || (floor.sequence.request_response && !floor.superseded))
             && !responding
+            && !awaiting_commit
             && !closing
             && turns.can_follow_up(session)
         {
@@ -1487,7 +1549,11 @@ pub(super) async fn run_socket(
             turns.follow_up = false;
             response_started = Instant::now();
             last_progress = response_started;
-        } else if needs_response && !responding && !voice {
+        } else if needs_response
+            && !responding
+            && !awaiting_commit
+            && (!voice || (fast_omni && !floor.superseded && !closing))
+        {
             outbound.extend(protocol::respond(
                 config.protocol,
                 options.meeting.is_some(),
@@ -1499,6 +1565,9 @@ pub(super) async fn run_socket(
             session.phase(LivePhase::Analyzing, None);
         }
         for value in outbound {
+            let gemini_video = config.protocol == NativeLiveProtocol::GeminiLive
+                && (value.pointer("/realtimeInput/video").is_some()
+                    || value["event_type"] == "input.video.append");
             let sent = tokio::time::timeout(
                 Duration::from_secs(5),
                 sink.send(Message::Text(value.to_string().into())),
@@ -1516,6 +1585,9 @@ pub(super) async fn run_socket(
                 return Err(
                     "Unable to stream input to the live provider; reconnect to continue".into(),
                 );
+            }
+            if gemini_video {
+                gemini_next_frame = Some(tokio::time::Instant::now() + Duration::from_secs(1));
             }
         }
         if let Some(turn) = written_turn.filter(|_| !write_failed) {

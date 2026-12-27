@@ -9,6 +9,20 @@ const MAX_EPHEMERAL_TOOL_IMAGE_BASE64_BYTES: usize = 16 * 1024 * 1024;
 const MAX_EPHEMERAL_UI_IMAGE_BASE64_BYTES: usize = 6 * 1024 * 1024;
 const MAX_COMPLETION_ACTIVITY_DRAIN: usize = 512;
 
+/// Resolve only after validating the public request and selecting its backend.
+/// Keep the host's global policy for all other tools, including external agents.
+fn nexa_mode_action(config: &AgentConfig, backend: &str) -> bool {
+    config.nexa_mode_control()
+        && matches!(
+            backend,
+            "nexa_desktop"
+                | "browser_session"
+                | "phone_control"
+                | "computer_observe"
+                | "computer_control"
+        )
+}
+
 fn is_pending_user_input_artifact(artifacts: Option<&serde_json::Value>) -> bool {
     let Some(artifact) = artifacts.and_then(serde_json::Value::as_object) else {
         return false;
@@ -156,6 +170,20 @@ fn approval_context_failure(
     tool_name: &str,
     error: CoreError,
 ) -> crate::tools::ToolResult {
+    if tool_name == "nexa_desktop"
+        && matches!(&error,CoreError::InvalidInput(reason)
+        if reason == crate::live_analysis::control_session::STALE_VIEW)
+    {
+        return crate::tools::structured_tool_error_result_with_side_effect(
+            call_id,
+            "computer_observation_stale",
+            "The target changed before dispatch. No input was sent.".to_owned(),
+            serde_json::json!({"tool":"computer_use","recovery":"Inspect the current desktop before replanning. Never reuse old coordinates."}),
+            true,
+            crate::tools::ToolSideEffect::NotStarted,
+            None,
+        );
+    }
     let computer_tool = matches!(
         tool_name,
         "computer_control" | "computer_observe" | "nexa_desktop"
@@ -241,6 +269,16 @@ fn retain_screen_receipt(tool_name: &str, result: &mut crate::tools::ToolResult)
             }
         }
         "nexa_desktop" => {
+            // The model channel was detached above. Keep probe timing and
+            // counts, but no UIA labels, screen coordinates or mirrored text.
+            for path in ["/data", "/toolOutput/data"] {
+                if let Some(data) = root.pointer_mut(path).and_then(Value::as_object_mut) {
+                    data.remove("controlHints");
+                }
+            }
+            if let Some(model) = root.pointer_mut("/toolOutput/llmContent") {
+                *model = Value::String(result.content.clone());
+            }
             if let Some(item) = root.pointer_mut("/toolOutput/attachments") {
                 *item = serde_json::json!([]);
             }
@@ -998,13 +1036,14 @@ impl AgentExecutor {
         verified_tool_calls: &VerifiedToolCallBatch,
         tool_dispatch_block: Option<ToolDispatchBlock>,
         tool_run_started_ids: &mut HashSet<String>,
+        #[cfg(all(windows, feature = "desktop-control"))] desktop_request: Option<&str>,
     ) -> Result<ToolDispatchOutcome, CoreError> {
         ToolDispatchRuntime {
             native_vision: self.config.native_vision,
             live_voice: false,
             steering: self.steering_rx.as_deref(),
             #[cfg(all(windows, feature = "desktop-control"))]
-            external_prompt: None,
+            external_prompt: desktop_request,
             tools: &self.tools,
             config: &self.config,
             context_window_resolution: self.context_window_resolution(),
@@ -1425,7 +1464,13 @@ impl ToolDispatchRuntime<'_> {
                                 elapsed: Duration::ZERO,
                             };
                         }
-                        let can_prompt = self.config.tool_approval_mode == ToolApprovalMode::Ask
+                        let delegated = nexa_mode_action(self.config, &execution_call.name);
+                        let approval_mode = if delegated {
+                            ToolApprovalMode::AllowAll
+                        } else {
+                            self.config.tool_approval_mode
+                        };
+                        let can_prompt = approval_mode == ToolApprovalMode::Ask
                             && (self.approval_callback.is_some() || self.confirmation_callback.is_some());
                         let bound_public_args = match crate::tools::computer_use_tool::bind_first_window_capture(
                             &tc, &execution_call.name, &mut invocation.arguments,
@@ -1457,7 +1502,10 @@ impl ToolDispatchRuntime<'_> {
                         #[cfg(not(all(windows, feature = "desktop-control")))]
                         let submission_review = false;
                         let submission_review = submission_review || (execution_call.name=="nexa_desktop" && parsed_args.get("confirm_ms").is_some());
-                        if submission_review && self.approval_callback.is_none() {
+                        // Keep the draft/recipient, close-count and freshness checks even
+                        // when this turn already authorizes the requested submission.
+                        let needs_human_review = submission_review && !delegated;
+                        if needs_human_review && self.approval_callback.is_none() {
                             let failed = approval_context_failure(&tc.id, &execution_call.name,
                                 CoreError::InvalidInput("A human must review this possible submission.".into()));
                             return FinishedToolExecution { index, call: tc, timeout: tool_timeout, outcome: ToolExecutionOutcome::Result(failed, ToolRunStatus::Declined), elapsed: Duration::ZERO };
@@ -1488,7 +1536,7 @@ impl ToolDispatchRuntime<'_> {
                         // Validate desktop observations even when no preview or
                         // approval event will be emitted (including headless runs).
                         if hard_confirmation
-                            && self.config.tool_approval_mode == ToolApprovalMode::AllowAll
+                            && approval_mode == ToolApprovalMode::AllowAll
                         {
                             if let Err(error) = self.tools.confirmation_message_in_context(
                                 &execution_call.name, parsed_args, execution_conversation_id,
@@ -1540,11 +1588,9 @@ impl ToolDispatchRuntime<'_> {
                                 };
                             }
                             if policy_decision.needs_approval {
-                                let short_circuit = self
-                                    .config
-                                    .tool_approval_mode
+                                let short_circuit = approval_mode
                                     .short_circuit()
-                                    .filter(|choice| !submission_review || !choice.is_allowed());
+                                    .filter(|choice| !needs_human_review || !choice.is_allowed());
                                 if let Some(decision) = short_circuit {
                                     if !decision.is_allowed() {
                                         let denied = crate::tools::ToolResult {
@@ -1790,10 +1836,7 @@ impl ToolDispatchRuntime<'_> {
                                 };
                             }
                             if policy_decision.needs_approval {
-                                let short_circuit = self
-                                    .config
-                                    .tool_approval_mode
-                                    .short_circuit();
+                                let short_circuit = approval_mode.short_circuit();
                                 if let Some(decision) = short_circuit {
                                     if !decision.is_allowed() {
                                         let declined = crate::tools::ToolResult {
@@ -1959,8 +2002,7 @@ impl ToolDispatchRuntime<'_> {
                             );
                             #[cfg(all(windows, feature = "desktop-control"))]
                             let exec_fut = crate::tools::nexa_desktop::ALLOW_REVIEW.scope(
-                                self.config.tool_approval_mode==crate::approval::ToolApprovalMode::AllowAll
-                                    && self.config.request_kind.is_fast_computer_use()
+                                delegated
                                     && !self.config.execution_mode.is_plan() && !batch_action_reconciliation_pending
                                     && !workspace_isolation && !submission_review && !self.live_voice,exec_fut);
                             let exec_fut = async {
@@ -2993,6 +3035,35 @@ mod visual_attachment_tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
     #[test]
+    fn nexa_mode_delegation_is_per_route_and_device_backend() {
+        let mut config = AgentConfig::default();
+        for backend in [
+            "phone_control",
+            "browser_session",
+            "nexa_desktop",
+            "computer_observe",
+            "computer_control",
+        ] {
+            config.request_kind = AgentRequestKind::MainAgentStep;
+            config.tool_approval_mode = ToolApprovalMode::Ask;
+            assert!(!nexa_mode_action(&config, backend));
+            config.request_kind = AgentRequestKind::FastAnswer;
+            assert!(!nexa_mode_action(&config, backend));
+            config.request_kind = AgentRequestKind::FastComputerUse {
+                minimum_reasoning: false,
+            };
+            assert!(nexa_mode_action(&config, backend));
+            assert!(!nexa_mode_action(&config, "run_shell"));
+            assert!(!nexa_mode_action(&config, "edit_file"));
+            assert!(config
+                .tool_approval_guidance()
+                .contains("without per-action approval"));
+            config.tool_approval_mode = ToolApprovalMode::DenyAll;
+            assert!(!nexa_mode_action(&config, backend));
+        }
+    }
+
+    #[test]
     fn fast_computer_use_approval_does_not_consume_a_correction() {
         let (tx, rx) = mpsc::unbounded_channel();
         let rx = TokioMutex::new(rx);
@@ -3493,6 +3564,26 @@ mod visual_attachment_tests {
             }],
         )
         .is_none());
+    }
+
+    #[test]
+    fn fast_hint_labels_and_coordinates_only_reach_the_current_model_result() {
+        use crate::tools::{ToolOutput, ToolResult};
+        let mut output = ToolOutput::text("Inspection only.");
+        output.llm_content = "FRAME 423. Secret fixture".to_string();
+        output.data = Some(
+            serde_json::json!({"frame":423, "controlCount":1, "controlProbeMs":19,
+            "semanticStatus":"ok", "controlHints":[{"name":"Secret fixture","x":456,"y":789}]}),
+        );
+        let mut result = ToolResult::from_output("capture", false, output);
+        let model = result.llm_context_content();
+        retain_screen_receipt("nexa_desktop", &mut result);
+        assert!(model.contains("Secret fixture"));
+        let receipt = result.artifacts.unwrap();
+        assert_eq!(receipt["data"]["controlCount"], 1);
+        assert_eq!(receipt["data"]["controlProbeMs"], 19);
+        assert!(!receipt.to_string().contains("Secret fixture"));
+        assert!(!receipt.to_string().contains("controlHints"));
     }
 
     #[test]

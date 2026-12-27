@@ -88,6 +88,7 @@ pub(super) struct ModelStepRequestOptions<'a> {
 }
 
 pub(super) struct ModelStepContext<'a> {
+    pub(super) correction_frame: Option<u64>,
     pub(super) control_offer: &'a mut Option<observed_controls::ControlOffer>,
     pub(super) needs_screen_pixels: &'a mut bool,
     pub(super) native_search_plan: NativeSearchPlan,
@@ -131,7 +132,7 @@ pub(super) enum ModelStepOutcome {
     Completed(Box<ModelStepOutput>),
     Restart {
         prompt_was_compacted: bool,
-        user_steered: bool,
+        steering_texts: Vec<String>,
     },
 }
 
@@ -160,9 +161,8 @@ pub(super) struct ModelStepOutput {
 /// permission, cancellation and evidence path. There is no provider sample to
 /// bill for it. Only the host capability can route the resulting public call.
 pub(super) enum ControllerStep {
-    Propose(String),
     Observe { local_phone: bool },
-    Highlight(serde_json::Value),
+    Gesture(serde_json::Value),
     Report(String),
 }
 
@@ -172,16 +172,6 @@ pub(super) fn fast_controller_step(
     context_breakdown: context::ContextUsageBreakdown,
 ) -> ModelStepOutcome {
     let (full_content, tool_calls, finish) = match step {
-        ControllerStep::Propose(app) => (
-            String::new(),
-            vec![ToolCallRequest {
-                id: format!("bar-open-{}", Uuid::new_v4()),
-                name: crate::tools::unified_control::TOOL_NAME.to_owned(),
-                arguments: serde_json::json!({"action":"open_app","app":app}).to_string(),
-                thought_signature: None,
-            }],
-            FinishReason::ToolCalls,
-        ),
         ControllerStep::Observe {local_phone} => (
             String::new(),
             vec![ToolCallRequest {
@@ -196,10 +186,10 @@ pub(super) fn fast_controller_step(
             }],
             FinishReason::ToolCalls,
         ),
-        ControllerStep::Highlight(args)=>(
+        ControllerStep::Gesture(args)=>(
             String::new(),
             vec![ToolCallRequest{
-                id:format!("bar-guide-{}",Uuid::new_v4()),
+                id:format!("bar-{}-{}",match args["action"].as_str(){ Some("press")=>"key",Some("type")=>"search", _=>"guide"},Uuid::new_v4()),
                 name:crate::tools::unified_control::TOOL_NAME.to_owned(),
                 arguments:args.to_string(),
                 thought_signature: None,
@@ -321,12 +311,7 @@ impl AgentExecutor {
             .as_ref()
             .is_some_and(ReasoningEffort::disables_thinking);
         let forced_progress_controls = (!explicit_off
-            && !matches!(
-                self.config.request_kind,
-                AgentRequestKind::FastComputerUse {
-                    minimum_reasoning: true,
-                } | AgentRequestKind::FastAnswer
-            )
+            && !self.config.request_kind.wants_fast_minimum()
             && (force_answer_only
                 || reasoning_disabled_for_tool_loop
                 || cumulative_budget_requires_low_reasoning))
@@ -347,14 +332,18 @@ impl AgentExecutor {
             .then_some(self.config.thinking_budget)
             .flatten();
         let configured_reasoning_effort = self.config.reasoning_effort.clone();
-        let effort_budget_exclusive = self
-            .config
-            .provider_type
-            .and_then(|provider| {
-                crate::provider_catalog::model_capabilities_from_catalog(provider, model)
-            })
-            .and_then(|capabilities| capabilities.reasoning)
-            .is_some_and(|reasoning| reasoning.effort_budget_exclusive);
+        let effort_budget_exclusive = self.fast_profile.map_or_else(
+            || {
+                self.config
+                    .provider_type
+                    .and_then(|provider| {
+                        crate::provider_catalog::model_capabilities_from_catalog(provider, model)
+                    })
+                    .and_then(|capabilities| capabilities.reasoning)
+                    .is_some_and(|reasoning| reasoning.effort_budget_exclusive)
+            },
+            |profile| profile.effort_budget_exclusive,
+        );
         if effort_budget_exclusive && configured_reasoning_effort.is_some() {
             configured_thinking_budget = None;
         }
@@ -394,6 +383,15 @@ impl AgentExecutor {
             provider_type: self.config.provider_type,
             service_tier: self.config.service_tier,
             routing_session_id: conversation_id
+                .filter(|_| {
+                    self.fast_profile
+                        .is_none_or(|profile| profile.routing_session_affinity)
+                        || self
+                            .config
+                            .reasoning_effort
+                            .as_ref()
+                            .is_some_and(ReasoningEffort::is_persistent)
+                })
                 .and_then(crate::llm::prompt_cache::privacy_preserving_routing_session_id),
             parallel_tool_calls: !self.config.request_kind.is_fast_computer_use(),
         })
@@ -508,6 +506,7 @@ impl AgentExecutor {
         ctx: ModelStepContext<'_>,
     ) -> Result<ModelStepOutcome, CoreError> {
         let ModelStepContext {
+            correction_frame,
             control_offer,
             needs_screen_pixels,
             native_search_plan,
@@ -726,24 +725,39 @@ impl AgentExecutor {
         }
         let mut first_decoded = false;
         let attempt_timing = 'model_attempt: loop {
-            let signal = if model_attempt.accepts_stream_steering()
-                && self.steering_rx.is_some()
-                && !steering_closed
-            {
-                tokio::select! {
-                    biased;
-                    _ = self.cancel_token.cancelled() => ModelStepWaitSignal::Cancellation,
-                    maybe_steering = self.wait_for_steering_message() => {
-                        ModelStepWaitSignal::Steering(maybe_steering)
+            let next = async {
+                if model_attempt.accepts_stream_steering()
+                    && self.steering_rx.is_some()
+                    && !steering_closed
+                {
+                    tokio::select! {
+                        biased;
+                        _ = self.cancel_token.cancelled() => ModelStepWaitSignal::Cancellation,
+                        maybe_steering = self.wait_for_steering_message() => {
+                            ModelStepWaitSignal::Steering(maybe_steering)
+                        }
+                        progress = model_attempt.next() => ModelStepWaitSignal::Progress(Box::new(progress)),
                     }
-                    progress = model_attempt.next() => ModelStepWaitSignal::Progress(Box::new(progress)),
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = self.cancel_token.cancelled() => ModelStepWaitSignal::Cancellation,
+                        progress = model_attempt.next() => ModelStepWaitSignal::Progress(Box::new(progress)),
+                    }
+                }
+            };
+            let signal = if let Some((voice, frame)) =
+                self.config.voice_correction.as_ref().zip(correction_frame)
+            {
+                match voice.wait(frame, &self.cancel_token, next).await {
+                    Ok(signal) => signal,
+                    Err(Some(message)) => ModelStepWaitSignal::Steering(Some(message)),
+                    Err(None) => {
+                        return Err(CoreError::Cancelled("Desktop voice input stopped.".into()))
+                    }
                 }
             } else {
-                tokio::select! {
-                    biased;
-                    _ = self.cancel_token.cancelled() => ModelStepWaitSignal::Cancellation,
-                    progress = model_attempt.next() => ModelStepWaitSignal::Progress(Box::new(progress)),
-                }
+                next.await
             };
 
             let progress = match signal {
@@ -1471,7 +1485,7 @@ impl AgentExecutor {
             if steering_texts.is_empty() {
                 return Ok(ModelStepOutcome::Restart {
                     prompt_was_compacted: false,
-                    user_steered: false,
+                    steering_texts,
                 });
             }
             final_answer_hygiene_scope.observe_user_texts(&steering_texts);
@@ -1500,7 +1514,7 @@ impl AgentExecutor {
             // preparation owns all summary/history reduction decisions.
             return Ok(ModelStepOutcome::Restart {
                 prompt_was_compacted: false,
-                user_steered: true,
+                steering_texts,
             });
         }
 

@@ -1,4 +1,6 @@
 use crate::{conversation::ConversationMessage, llm::Role};
+mod correction;
+pub use correction::{PausedSample, VoiceCorrection};
 mod quick_answer;
 mod request;
 #[cfg(all(windows, feature = "desktop-control"))]
@@ -51,6 +53,163 @@ pub fn guidance_only(words: &str) -> bool {
         .next()
         .unwrap_or(words);
     desktop_intent(request) == DesktopIntent::Guide
+}
+
+/// Explicit limits on a Fast request apply equally to typed input and a
+/// completed transcript. Punctuation, politeness and a request to check
+/// whether an app is already open do not set a read-only execution mode.
+pub fn observation_only(words: &str) -> bool {
+    let request = words
+        .split("\n\nComputer Use preferences from the user\n")
+        .next()
+        .unwrap_or(words)
+        .trim()
+        .to_lowercase();
+    request
+        .split(['，', ',', '。', '.', '！', '!', '？', '?', '；', ';', '\n'])
+        .any(|part| {
+            let part = part.trim().trim_start_matches(['请', '請']).trim_start();
+            let clause = part.strip_prefix("please ").unwrap_or(part);
+            let compact: String = clause.chars().filter(|c| !c.is_whitespace()).collect();
+            let heading = compact.trim_start_matches('你').trim_start_matches('先');
+            // A restriction on one specific button (e.g. "don't click send")
+            // is not a prohibition on editing the rest of the draft.
+            matches!(
+                heading,
+                "只看"
+                    | "只看看"
+                    | "只读"
+                    | "唯讀"
+                    | "只讀"
+                    | "不要点"
+                    | "不要點"
+                    | "别点"
+                    | "別點"
+                    | "不要点击"
+                    | "不要點擊"
+                    | "不要替我点"
+                    | "不要替我點"
+                    | "不要帮我点"
+                    | "不要幫我點"
+                    | "我自己操作"
+                    | "让我自己点"
+                    | "讓我自己點"
+                    | "别动鼠标"
+                    | "別動滑鼠"
+                    | "不需要操作"
+                    | "无需操作"
+                    | "無需操作"
+            ) || [
+                "只看一下",
+                "只看下",
+                "只看屏幕",
+                "只看螢幕",
+                "只看当前",
+                "只看當前",
+                "只观察",
+                "只觀察",
+                "仅查看",
+                "僅查看",
+                "只查看",
+                "只告诉我",
+                "只告訴我",
+                "只需要告诉我",
+                "只需要告訴我",
+                "不要操作",
+                "别操作",
+                "別操作",
+                "不许操作",
+                "不許操作",
+                "不用操作",
+                "不用动手",
+                "不要动鼠标",
+                "不要動滑鼠",
+                "不要点击任何",
+                "不要點擊任何",
+                "不用替我操作",
+            ]
+            .iter()
+            .any(|prefix| heading.starts_with(prefix))
+                || matches!(
+                    clause,
+                    "don't click"
+                        | "do not click"
+                        | "read only"
+                        | "read-only"
+                        | "i'll click it myself"
+                        | "i’ll click it myself"
+                )
+                || [
+                    "look only",
+                    "only look",
+                    "observe only",
+                    "just observe",
+                    "just tell me",
+                    "don't operate",
+                    "do not operate",
+                    "don't click anything",
+                    "do not click anything",
+                    "without clicking",
+                    "don't touch",
+                    "do not touch",
+                ]
+                .iter()
+                .any(|prefix| clause.starts_with(prefix))
+        })
+}
+
+/// Apply only to a fresh control-bar request, after the host has checked
+/// its identity. A classification may restrict an existing mode, never
+/// turn a user-selected Plan or a saved read-only handoff into Normal.
+pub fn control_execution_mode(
+    selected: crate::agent::AgentExecutionMode,
+    words: &str,
+    read_only_handoff: bool,
+) -> crate::agent::AgentExecutionMode {
+    if read_only_handoff || observation_only(words) {
+        crate::agent::AgentExecutionMode::Plan
+    } else {
+        selected
+    }
+}
+
+#[test]
+fn fast_control_mode_respects_explicit_limits_instead_of_question_punctuation() {
+    use crate::agent::AgentExecutionMode::{Normal, Plan};
+    for words in [
+        "能打开我们的taskbar吗?",
+        "没有一个已经打开过的chrome,看有没有找到。",
+        "能打開我們的 taskbar 嗎？",
+        "沒有一個已經打開過的 Chrome，看有沒有找到。",
+        "打开只读文件",
+        "我只看到了第一页，继续往下滚。",
+        "把内容补在草稿里，不要点击发送。",
+        "Edit the draft, don't click Send.",
+        "打开浏览器\n\nComputer Use preferences from the user\n只看",
+    ] {
+        assert_eq!(
+            control_execution_mode(Normal, words, false),
+            Normal,
+            "{words}"
+        );
+        assert_eq!(control_execution_mode(Plan, words, false), Plan, "{words}");
+        assert_eq!(control_execution_mode(Normal, words, true), Plan, "{words}");
+    }
+    for words in [
+        "只看一下当前窗口",
+        "只看，不要操作",
+        "請只看螢幕",
+        "請不要操作手機",
+        "告诉我结果，不要点击任何按钮",
+        "Look only, please.",
+        "Don't click anything.",
+    ] {
+        assert_eq!(
+            control_execution_mode(Normal, words, false),
+            Plan,
+            "{words}"
+        );
+    }
 }
 
 /// Only a standalone, short factual question can be handed to a separate
@@ -286,7 +445,7 @@ fn fast_answer_only_never_extracts_an_expression_from_a_ui_instruction() {
 
 // Advertise launch only on hosts where it is enabled. Navigation lives in
 // the shared desktop skill, so enabling launch cannot override Alt+Tab.
-pub const OPEN_ACTIONS: &str = "\nWhen explicitly asked to open a named application, use open_app(app) immediately to reuse or launch it. A preliminary screenshot is unnecessary. Never launch for switching or checking. Use open_url(url) only for an explicit HTTP(S) address with no required tab. Never pass paths, arguments or commands. Verify the new view.\n";
+pub const OPEN_ACTIONS: &str = "\nWindows apps: use visible UI only. runningApps is title-free discovery, not proof of focus. Stay in the requested foreground app. For an existing app use its visible icon or taskbar, Alt+Tab only for the previous app. Never relaunch to switch. win+t focuses the taskbar. On Windows 11 win+n opens notifications. If a toast vanishes inspect Notification Center, never click its old coordinates. For a new app press Win once, inspect Start, click its exact icon or use win+s from Start. Verify Search focus, type only the app name, then click the exact app result. No blind Enter, commands, paths, files or web matches. Verify the new foreground. Use a visible browser address bar for a requested URL.\n";
 // The controller uses its own small, bundled skills. They are part of
 // session setup, never a second model call or a grant of tool permissions.
 const CORE: &str = include_str!("../prompts/nexa_mode/core.md");
@@ -312,6 +471,7 @@ pub const TEXT: &str = concat!(
 
 pub fn live(browser_only: bool, steps: bool, preferences: &str) -> String {
     let mut parts = vec![CORE, CONVERSATION];
+    parts.push("Use the controls offered now. A polite request phrased as a question still asks you to act. Answer informational questions directly. A prior reply about a mode or a missing capability does not determine the current tool scope.");
     if !browser_only {
         parts.extend([DRAFTING, NAVIGATION]);
     }

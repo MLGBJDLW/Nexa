@@ -32,6 +32,8 @@ pub struct ResolvedModelContract {
     pub cache: PromptCacheProfile,
     pub tool_schema: ToolSchemaDialect,
     pub catalog_authoritative: bool,
+    pub catalog_tool_calling: Option<bool>,
+    pub catalog_reasoning: Option<&'static crate::provider_catalog::ReasoningCapability>,
     pub catalog_parallel_tool_calls: Option<bool>,
     pub context_tokens: Option<u32>,
     pub max_output_tokens: Option<u32>,
@@ -205,6 +207,10 @@ pub fn resolve_model_contract(
             ToolSchemaDialect::JsonSchema
         },
         catalog_authoritative: preset.is_some(),
+        catalog_tool_calling: preset.and_then(|model| model.supports_tools),
+        catalog_reasoning: preset
+            .and_then(|model| model.capabilities.as_ref())
+            .and_then(|capabilities| capabilities.reasoning.as_ref()),
         catalog_parallel_tool_calls: preset
             .and_then(|model| model.supported_parameters.as_ref())
             .map(|parameters| parameters.iter().any(|p| p == "parallel_tool_calls")),

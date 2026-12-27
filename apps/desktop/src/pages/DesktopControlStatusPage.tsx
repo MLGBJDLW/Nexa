@@ -79,12 +79,19 @@ export function DesktopControlStatusPage() {
   };
   const path = active && <GestureTrail path={active.path}/>;
   const phase = active && t(active.phase === 'waiting' ? 'chat.computerUseWaiting' : active.gesture === 'highlight' ? 'chat.computerUseGuiding' : active.phase === 'moving' ? 'chat.computerUseMoving' : active.phase === 'committing' ? 'chat.computerUseInput' : active.phase === 'verifying' ? 'chat.computerUseVerifying' : 'chat.computerUseOperating');
-  if (panel) return <ComputerUsePanel key={panel.owner} view={panel} dispatch={action =>
-    invoke('computer_use_panel_action_cmd', {owner:panel.owner, action})}
-    nativeControl={active && <>
+  // During a bar task the host publishes both the stream and its current
+  // native action. Show one Stop for a confirmed match. Keep both controls
+  // when their identities differ or one is not yet known.
+  const sameRun = !!active && panel?.data.busy && panel.data.runId &&
+    panel.data.workspaceId === active.conversationId && panel.data.controlRunId === active.runId;
+  if (panel) return <ComputerUsePanel key={panel.owner} view={panel} dispatch={action => {
+    if (sameRun && action.kind === 'stop' && action.runId === panel.data.runId) void stop();
+    return invoke('computer_use_panel_action_cmd', {owner:panel.owner, action});
+  }}
+    nativeControl={active && (!sameRun || error) && <>
       <div className="cu-native" role="status">
-        {path}<strong title={phase}>{phase}</strong>
-        <button type="button" className="cu-button cu-stop" title={t('chat.computerUseStop')}
+        {path}<span className="sr-only">{phase}</span>
+        <button type="button" className="cu-button cu-stop"
           aria-label={t('chat.computerUseStop')} disabled={stopping === active.runId} onClick={() => void stop()}>
           <Square size={10} fill="currentColor"/>{t(panel.collapsed ? 'chat.stop' : 'chat.computerUseStop')}
         </button>
@@ -95,11 +102,11 @@ export function DesktopControlStatusPage() {
   return <div className="nexa-control-status flex h-screen items-center gap-3 px-4 text-text-primary" data-testid="computer-use-status" data-waiting={active.phase === 'waiting'}>
     <div className="nexa-control-bond" aria-hidden="true"><span className="nexa-control-aura" /><Logo size={38} decorative /></div>
     <div className="min-w-0 flex-1" role="status">
-      <div className="flex items-center gap-2 text-xs font-semibold">Nexa{path}</div>
-      <p className="truncate text-sm">{phase}</p>
+      {path}
+      <p className="sr-only">Nexa · {phase}</p>
       {error && <p className="truncate text-xs text-danger" role="alert">{error}</p>}
     </div>
-    <button aria-label={t('chat.computerUseStop')} title={t('chat.computerUseStop')} className="flex min-h-9 shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:border-accent hover:bg-[var(--overlay-item-hover)] focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onClick={() => void stop()} disabled={stopping === active.runId}><Square size={12} fill="currentColor"/>{t('chat.stop')}</button>
+    <button aria-label={t('chat.computerUseStop')} className="flex min-h-9 shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:border-accent hover:bg-[var(--overlay-item-hover)] focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onClick={() => void stop()} disabled={stopping === active.runId}><Square size={12} fill="currentColor"/>{t('chat.stop')}</button>
     <span className="nexa-control-thread" aria-hidden="true" />
   </div>;
 }

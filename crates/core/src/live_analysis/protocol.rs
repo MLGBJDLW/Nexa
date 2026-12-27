@@ -21,6 +21,33 @@ pub struct NativeLiveConfig {
 }
 
 const OPENAI_LIVE_MODELS: &[&str] = &["gpt-live-1.1", "gpt-live-1", "gpt-live-1.2"];
+// These are validated image-capable routes. OpenAI accepts individual
+// input_image parts, Gemini consumes live video frames and Omni couples a
+// JPEG with an audio buffer. A compatible socket alone grants none of them.
+const OPENAI_FRAME_MODELS: &[&str] = &[
+    "gpt-realtime-2.1",
+    "gpt-realtime-2.1-mini",
+    "gpt-realtime-2",
+    "gpt-realtime-1.5",
+    "gpt-realtime",
+    "gpt-realtime-2025-08-28",
+    "gpt-realtime-mini",
+    "gpt-realtime-mini-2025-12-15",
+];
+const GEMINI_FRAME_MODELS: &[&str] = &[
+    "gemini-3.8-live",
+    "gemini-4-live",
+    "gemini-live-1",
+    "gemini-3.8-live-extended-thinking",
+    super::gemini_duplex::MODEL,
+];
+const OMNI_FRAME_MODELS: &[&str] = &[
+    "qwen3.5-omni-flash-realtime",
+    "qwen3.5-omni-plus-realtime",
+    "qwen3.5-omni-plus-realtime-2026-03-15",
+    "qwen3.5-omni-flash-realtime-2026-03-15",
+];
+const OMNI_WORKSPACE_MODEL: &str = "qwen3.8-omni-flash-realtime";
 const QWEN_AUDIO_LIVE_MODELS: &[&str] = &[
     "qwen-audio-4.0-realtime-preview",
     "qwen-audio-3.1-realtime-flash",
@@ -46,40 +73,20 @@ impl NativeLiveProtocol {
             .map(|protocol| {
                 let models = match protocol {
                     Self::OpenAiRealtime => {
-                        let mut models = vec![
-                            "gpt-realtime-2.1",
-                            "gpt-realtime-2.1-mini",
-                            "gpt-realtime-2",
-                            "gpt-realtime-1.5",
-                            "gpt-realtime",
-                            "gpt-realtime-2025-08-28",
-                            "gpt-realtime-mini",
-                            "gpt-realtime-mini-2025-12-15",
-                        ];
+                        let mut models = OPENAI_FRAME_MODELS.to_vec();
                         models.extend_from_slice(OPENAI_LIVE_MODELS);
                         models
                     }
-                    Self::GeminiLive => vec![
-                        "gemini-3.8-live",
-                        "gemini-4-live",
-                        "gemini-live-1",
-                        "gemini-3.8-live-extended-thinking",
-                        super::gemini_duplex::MODEL,
-                    ],
+                    Self::GeminiLive => GEMINI_FRAME_MODELS.to_vec(),
                     Self::QwenAudioLive => QWEN_AUDIO_LIVE_MODELS.to_vec(),
                     Self::QwenRealtime => {
-                        let mut models = vec![
-                            "qwen3.5-omni-flash-realtime",
-                            "qwen3.5-omni-plus-realtime",
-                            "qwen3.5-omni-plus-realtime-2026-03-15",
-                            "qwen3.5-omni-flash-realtime-2026-03-15",
-                        ];
+                        let mut models = OMNI_FRAME_MODELS.to_vec();
                         models.extend_from_slice(QWEN_AUDIO_MODELS);
                         if base_url
                             .and_then(crate::provider_catalog::alibaba_workspace_region)
                             .is_some()
                         {
-                            models.insert(0, "qwen3.8-omni-flash-realtime");
+                            models.insert(0, OMNI_WORKSPACE_MODEL);
                         }
                         models
                     }
@@ -121,6 +128,21 @@ impl NativeLiveProtocol {
             }
             Self::QwenRealtime => QWEN_AUDIO_MODELS.contains(&model),
             Self::GeminiLive => self.is_translation(model),
+        }
+    }
+
+    /// The caller must still check the saved connection and its region.
+    pub fn supports_frame_input(self, model: &str) -> bool {
+        let model = model.trim();
+        match self {
+            Self::OpenAiRealtime => OPENAI_FRAME_MODELS.contains(&model),
+            Self::GeminiLive => {
+                GEMINI_FRAME_MODELS.contains(&model.strip_prefix("models/").unwrap_or(model))
+            }
+            Self::QwenRealtime => {
+                model == OMNI_WORKSPACE_MODEL || OMNI_FRAME_MODELS.contains(&model)
+            }
+            Self::QwenAudioLive => false,
         }
     }
 
@@ -897,17 +919,24 @@ impl Decoder {
                         ("inputTranscription", "user"),
                         ("outputTranscription", "assistant"),
                     ] {
+                        // Some Gemini transports mark an input chunk as
+                        // unfinished or seal it without repeating its text.
+                        // Do not merge interimInputTranscription into words.
+                        let finished = (role == "user")
+                            .then(|| content[key]["finished"].as_bool())
+                            .flatten();
                         if let Some(text) = content
                             .get(key)
                             .and_then(|v| v.get("text"))
                             .and_then(Value::as_str)
+                            .or_else(|| finished.map(|_| ""))
                         {
                             events.push(NativeEvent::Entry {
                                 id: format!("{role}:{}", self.turn),
                                 role,
                                 text: text.into(),
                                 append: true,
-                                complete: false,
+                                complete: finished == Some(true),
                             });
                         }
                     }

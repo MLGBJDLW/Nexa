@@ -276,7 +276,7 @@ pub async fn build_desktop_agent_turn_config(
         nexa_core::persona::build_persona_prompt_section(persona_profile.as_ref());
     let current_turn_time_section = build_current_turn_time_section();
     let plan_mode_section = if execution_mode.is_plan() {
-        nexa_core::agent::plan_mode_prompt_section()
+        nexa_core::agent::read_only_prompt_section(request_kind)
     } else {
         ""
     };
@@ -643,6 +643,7 @@ pub async fn build_desktop_agent_turn_config(
         context_pack.prompt_sections_for_stability(ContextItemStability::VolatileSuffix);
 
     let executor_config = AgentConfig {
+        voice_correction: None,
         native_vision: None,
         native_image_policy: None,
         max_iterations: orchestration_policy.max_iterations,

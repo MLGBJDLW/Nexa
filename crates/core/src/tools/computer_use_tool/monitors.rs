@@ -68,6 +68,10 @@ pub(super) fn matches_display_bounds(mapping: super::ScreenMapping) -> bool {
     let Ok(_physical) = super::platform::PhysicalPixels::enter() else {
         return false;
     };
+    matches_physical_bounds(mapping)
+}
+
+fn matches_physical_bounds(mapping: super::ScreenMapping) -> bool {
     let current = native::layout().area;
     current.x == mapping.x
         && current.y == mapping.y
@@ -173,7 +177,12 @@ fn layout_stamp(displays: &mut [(usize, [i32; 4])]) -> u64 {
 
 impl DesktopMapping {
     pub(super) fn current(&self) -> bool {
-        matches_display_bounds(self.full) && native::topology() == Some(self.topology)
+        // Keep both probes in the same DPI context used by desktop_mapping.
+        // A pool thread can otherwise enumerate scaled monitor rectangles.
+        let Ok(_physical) = super::platform::PhysicalPixels::enter() else {
+            return false;
+        };
+        matches_physical_bounds(self.full) && native::topology() == Some(self.topology)
     }
 
     pub(super) fn read(self) -> Result<image::RgbaImage, String> {

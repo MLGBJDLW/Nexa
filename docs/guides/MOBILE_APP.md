@@ -87,6 +87,11 @@ the mode opens a dedicated panel. Use the composer shortcut or the drawer
 to return to it. The device name at the top identifies the execution target.
 The panel keeps the normal chat draft and its Stop button independent.
 
+**Nexa Mode can control the selected device without prompting for each action,
+including sends and form submissions.** The execution host enforces **Deny all**,
+disabled tools and read-only mode. System access must be enabled separately.
+Use **Stop** to interrupt the task. Input already sent can still take effect.
+
 * Type a request or tap the microphone to start. System dictation needs an
   installed Android recognition service. With a compatible phone connection
   you can choose OpenAI Realtime or Qwen Realtime instead. Partial speech
@@ -108,6 +113,19 @@ The panel keeps the normal chat draft and its Stop button independent.
   conversation history unchanged.
 
 ## Optional phone control
+
+In Nexa Mode, use Recents to switch apps or Home to find a launcher
+icon. Inspect the visible screen after each step. Direct package launch
+remains available in ordinary phone control only. On Android 11 and
+later, a screenshot tap uses the returned image's pixel grid. A node's
+display bounds may be larger than the screenshot. Use its `tapPoint` or
+`screenshotBounds` for a pixel gesture. Use `clickNodeId` to activate
+a row whose label is a child, and `scrollNodeId` for a scrolling parent.
+
+The v2 pairing protocol supports a two-tap gesture, Recents and scrolling
+from a validated screenshot point. A legacy peer can still handle a
+single tap and node scrolling. Unsupported gestures return without input.
+Never emulate a double tap by replaying an uncertain single tap.
 
 Enable Nexa's accessibility service explicitly in Android settings. The adapter
 reads visible controls on demand, omits password fields, and exposes observation,
@@ -148,7 +166,7 @@ system pages and vendor-aware guidance. If a service was reclaimed, toggle it
 off/on and review the app's battery restrictions. No extra permission can
 guarantee survival of force-stop or vendor background restrictions.
 
-Actions use the existing approval path. Approval notifications let the user
+In ordinary chat, actions use the existing approval path. Approval notifications let the user
 approve once or deny without switching away from the target app. The task's
 persistent notification provides Stop silently. Routine progress does not alert;
 approval requests and a final reply received while Nexa is in the background use

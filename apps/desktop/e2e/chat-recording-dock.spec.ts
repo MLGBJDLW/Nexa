@@ -79,6 +79,7 @@ test.beforeEach(async ({ page }) => {
       deferRealtimeAudio: false,
       releaseRealtimeAudio: () => {},
       pushPcmFrames: (_count: number, _gain=0) => {},
+      pushSignal: (_kind: 'speech' | 'bell' | 'clinks' | 'noise', _frames: number) => {},
       realtimeFinishCalls: 0,
       speechFrames: 0,
       grant: () => {},
@@ -117,6 +118,24 @@ test.beforeEach(async ({ page }) => {
             if(gain) audio.fill(gain);
             this.port.onmessage?.({ data: { type: 'pcm', buffer: audio.buffer } });
           }
+        };
+        microphoneControl.pushSignal = (kind, frames) => {
+          // Feed one coalesced PCM packet, as after a renderer stall.
+          const audio = new Int16Array(480 * frames);
+          let seed = 17;
+          for (let i = 0; i < audio.length; i++) {
+            const t = i / 24_000;
+            const tau = Math.PI * 2;
+            const p = tau * (176 * t + 0.35 * Math.sin(tau * 2 * t));
+            const hit = t % 0.16;
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            audio[i] = kind === 'speech'
+              ? 2400 * (Math.sin(p) + 0.57 * Math.sin(2*p) + 0.65 * Math.sin(4*p) + 0.2 * Math.sin(9*p))
+              : kind === 'bell' ? 7000 * Math.sin(tau * 523.25 * t)
+              : kind === 'clinks' ? 11000 * Math.exp(-hit * 21) * (Math.sin(tau * 1197 * hit) + 0.65 * Math.sin(tau * 2309 * hit))
+              : 3000 * (seed / 0x80000000 - 1);
+          }
+          this.port.onmessage?.({ data: {type:'pcm', buffer:audio.buffer} });
         };
       }
       onprocessorerror: (() => void) | null = null;
@@ -440,9 +459,8 @@ test('panel dictation ignores saved recordings and sends one fresh final transcr
   const sent = () => page.evaluate(() => (window as any).__dictated);
   expect(await sent()).toEqual([]);
   await page.evaluate(() => {
-    const control = (window as any).__VOICE_MICROPHONE_CONTROL__;
-    control.pushPcmFrames(5);
-    control.speechFrames = 16;
+    const w = window as any;
+    w.__voicedFrames = window.setInterval(() => w.__VOICE_MICROPHONE_CONTROL__.pushSignal('speech', 3), 60);
   });
   await expect.poll(() => meter.locator('i').nth(17).evaluate(bar => bar.getBoundingClientRect().height)).toBeGreaterThan(10);
   await panel.screenshot({path:info.outputPath("fast-microphone.png"), animations:"allow"});
@@ -450,6 +468,11 @@ test('panel dictation ignores saved recordings and sends one fresh final transcr
     const rect = bar.getBoundingClientRect(); return rect.top + rect.height / 2;
   }));
   expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(1);
+  await page.evaluate(() => {
+    const w = window as any;
+    clearInterval(w.__voicedFrames);
+    w.__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(26);
+  });
   await expect.poll(sent).toEqual(['final voice transcript']);
   await expect(meter).toHaveCount(0);
   await expect(panel.getByRole('textbox')).toHaveValue('');
@@ -707,13 +730,15 @@ test('Fast hearing a partial question previews a calculation locally and never t
   await deliver({kind:'preview',hint:{type:'calculation',value:'private fixture'}});
   await expect(panel.getByTestId('fast-voice-preview')).toHaveCount(0);
   await deliver({kind:'preview',hint:{type:'selection'}});
-  await expect(field).toHaveAttribute('placeholder','Hearing a selection');
+  await expect(field).toHaveAttribute('placeholder','Listening');
+  await expect(panel.getByTestId('fast-voice-preview')).toHaveCount(0);
   await deliver({kind:'preview',hint:{type:'cleared'}});
   await expect(field).toHaveAttribute('placeholder','Listening');
   await deliver({kind:'interrupt'});
   await deliver({kind:'command',ticket:'style-only',text:'把回复背景改成绿色'});
   await expect.poll(async()=>(await log()).dismissed).toEqual(['style-only']);
-  await expect(page.getByTestId('fast-pointer-reply').locator('span')).toHaveCSS('background-color','rgb(83, 228, 140)');
+  // A style change without an answer must not create a "Nexa" sample tooltip.
+  await expect(page.getByTestId('fast-pointer-reply')).toHaveCount(0);
   expect((await log()).requests).toHaveLength(0);
   await panel.getByRole('button',{name:'Stop current action'}).click();
   await deliver({kind:'preview',hint:{type:'calculation',value:'99'}});
@@ -743,14 +768,16 @@ test('Fast makes the final voice handoff visible before a slow launch returns',a
       w.__deliver({kind:'interrupt'});
       w.__deliver({kind:'recognizing',connecting:index===1});
       if(index===1){
-        await until(()=>field.placeholder==='Connecting…');
+        await until(()=>bar.querySelector('[data-testid="fast-progress"]')?.textContent==='Connecting…');
         w.__deliver({kind:'voiceReady'});
       }
-      await until(()=>field.placeholder==='Recognizing speech');
+      await until(()=>bar.querySelector('[data-testid="fast-progress"]')?.textContent==='Recognizing speech');
       w.__releaseControlLaunch=null;
       const start=performance.now();
       w.__deliver({kind:'command',text:'Check the local fixture',ticket:'sample-'+index});
-      await until(()=>field.placeholder==='Got it. Working…' && !field.value && field.getClientRects().length>0);
+      await until(()=>bar.querySelector('[data-testid="fast-progress"]')?.textContent==='Got it. Working…'
+        && !!bar.querySelector('[data-testid="fast-activity"]')?.getClientRects().length
+        && !field.placeholder && !field.value && field.getClientRects().length>0);
       const shown=performance.now();
       await nextFrame();
       data.push([index,Math.round(shown-start),Math.round(performance.now()-start)]);
@@ -764,7 +791,7 @@ test('Fast makes the final voice handoff visible before a slow launch returns',a
           toolCallId:null,artifacts:null,tokenCount:0,createdAt:new Date().toISOString(),sortOrder:index,thinking:null,imageAttachments:null},
       });
       w.__EMIT_TAURI_EVENT__(done.eventName,done.payload);
-      await until(()=>field.placeholder!=='Got it. Working…');
+      await until(()=>!bar.querySelector('[data-testid="fast-activity"]'));
     }
     return data;
   },count);
@@ -776,6 +803,23 @@ test('Fast makes the final voice handoff visible before a slow launch returns',a
   await panel.getByRole('button',{name:'Stop current action'}).click();
 });
 
+test('Fast voice refinement keeps the original run and Stop target without another launch', async ({page}) => {
+  const {panel,log}=await openSharedControlBar(page);
+  const send=(event:object)=>page.evaluate(value=>(window as any).__deliver(value),event);
+  await send({kind:'command',ticket:'work-ticket',text:'Click the button'});
+  await expect(panel.getByTestId('fast-progress')).toContainText('Working');
+  await send({kind:'interrupt'});
+  await send({kind:'recognizing'});
+  await expect(panel.getByTestId('fast-progress')).toContainText('Recognizing speech');
+  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','');
+  await send({kind:'refined'});
+  await expect(panel.getByTestId('fast-progress')).toContainText('Working');
+  await panel.getByRole('button',{name:'Stop current action'}).click();
+  await expect.poll(async()=>(await log()).stops).toContainEqual({runId:'work-1'});
+  expect((await log()).requests).toHaveLength(1);
+  expect((await log()).unexpected).toEqual([]);
+});
+
 test('Fast shared agent keeps one microphone session through speech, typed correction and Stop', async ({page}) => {
   const {panel,meter,log,pushAudio,fastModel,realtime}=await openSharedControlBar(page);
   await page.evaluate(()=>{
@@ -784,7 +828,7 @@ test('Fast shared agent keeps one microphone session through speech, typed corre
     deliver({kind:'command',ticket:'speech-ticket',text:'Write Friday in the draft'});
   });
   const request=(message:string,ticket:string)=>expect.objectContaining({
-    conversationId:'fast-control-test',message,
+    conversationId:'fast-control-test',message,executionMode:'normal',
     userArtifacts:expect.objectContaining({kind:'fastComputerUse',computerUseModel:fastModel,computerUseTicket:ticket}),
   });
   const spoken=request('Write Friday in the draft','speech-ticket');
@@ -858,7 +902,8 @@ test('Fast terminal failure remains visible with the mic open and clears on a co
   await panel.getByRole('button',{name:'Nexa Mode realtime voice'}).click();
   await expect(meter).toBeVisible();
   await page.evaluate(()=>(window as any).__deliver({kind:'recognizing'}));
-  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','Recognizing speech');
+  await expect(panel.getByTestId('fast-progress')).toContainText('Recognizing speech');
+  await expect(panel.getByRole('textbox')).toHaveAttribute('placeholder','');
   await page.evaluate(()=>(window as any).__deliver({kind:'command',text:'Check this',ticket:'one',timing:{recognitionMs:210}}));
   await expect.poll(()=>page.evaluate(()=>(window as any).__voiceLaunched)).toBe(true);
   await expect(panel.getByTestId('fast-progress')).toContainText('Working');
@@ -1138,6 +1183,65 @@ test('Fast native voice cancels a late handshake without opening the microphone'
   expect(await page.evaluate(()=>(window as any).__VOICE_MICROPHONE_CONTROL__.defaultRequestCalls)).toBe(0);
 });
 
+test('panel dictation ignores stale analyser data, bells, clinks and noise captions while staying armed', async ({page}) => {
+  await page.goto('/chat/conv-voice-dock');
+  await page.evaluate(() => {
+    localStorage.setItem('nexa.computerUse.preferences', JSON.stringify({autoSend:true, continuous:true}));
+    const w = window as any;
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__commands = [];
+    w.__finishes = 0;
+    w.__TAURI_INTERNALS__.invoke = async (cmd:string,args:any,options:any) => {
+      if (cmd === 'finish_realtime_transcription_cmd') return ++w.__finishes === 1 ? '[noise]' : 'Play the first video';
+      if (cmd === 'agent_chat_cmd') {
+        w.__commands.push(args.request.message);
+        return {sessionId:'fast-control-test',runId:'panel-run',turnId:'panel-turn',state:'starting'};
+      }
+      if (cmd === 'agent_steer_cmd' || cmd === 'agent_stop_cmd') w.__commands.push(cmd);
+      return invoke(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel = page.getByTestId('computer-use-panel');
+  await panel.locator('.cu-avatar').hover();
+  await panel.getByRole('button',{name:'Hands-free dictation'}).click();
+  const ready = panel.getByRole('button',{name:'Stop recording'});
+  await expect(ready).toBeEnabled();
+  const starts = () => page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.voiceSpoolStartCalls);
+  const commands = () => page.evaluate(() => (window as any).__commands);
+  await page.evaluate(() => {
+    const control = (window as any).__VOICE_MICROPHONE_CONTROL__;
+    control.speechFrames = 8;
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.speechFrames)).toBe(0);
+  const noises = () => page.evaluate(() => {
+    const control = (window as any).__VOICE_MICROPHONE_CONTROL__;
+    control.pushPcmFrames(6, 3000);
+    for (const kind of ['bell', 'clinks', 'noise']) {
+      control.pushSignal(kind, 30);
+      control.pushPcmFrames(26);
+    }
+  });
+  await noises();
+  expect(await page.evaluate(() => (window as any).__finishes)).toBe(0);
+  const phrase = () => page.evaluate(() => {
+    const control = (window as any).__VOICE_MICROPHONE_CONTROL__;
+    control.pushSignal('speech', 7);
+    control.pushPcmFrames(26);
+  });
+  await phrase();
+  await expect.poll(starts).toBe(2);
+  await expect(ready).toBeEnabled();
+  expect(await commands()).toEqual([]);
+  await phrase();
+  await expect.poll(starts).toBe(3);
+  await expect(ready).toBeEnabled();
+  await noises();
+  expect(await page.evaluate(() => (window as any).__finishes)).toBe(2);
+  expect(await commands()).toEqual(['Play the first video']);
+  await expect(ready).toBeEnabled();
+});
+
 test('Fast bar keeps playing video speech out of automatic commands and resumes listening', async ({page}) => {
   await page.goto('/chat/conv-voice-dock');
   await page.evaluate(() => {
@@ -1167,8 +1271,8 @@ test('Fast bar keeps playing video speech out of automatic commands and resumes 
       const w = window as any;
       w.isTauri = true;
       w.__playback = value;
-      w.__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(5);
-      w.__VOICE_MICROPHONE_CONTROL__.speechFrames = 7;
+      w.__VOICE_MICROPHONE_CONTROL__.pushSignal('speech', 10);
+      w.__VOICE_MICROPHONE_CONTROL__.pushPcmFrames(26);
     }, playback);
   };
   const starts = () => page.evaluate(() => (window as any).__VOICE_MICROPHONE_CONTROL__.voiceSpoolStartCalls);
@@ -1208,8 +1312,8 @@ test('hands-free dictation waits for its own receipt and stops listening when th
   await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
   await page.evaluate(() => {
     const control=(window as any).__VOICE_MICROPHONE_CONTROL__;
-    control.pushPcmFrames(5);
-    control.speechFrames=6;
+    control.pushSignal('speech', 10);
+    control.pushPcmFrames(26);
   });
   await page.waitForFunction(() => !!(window as any).__acceptSpeech);
   expect(await starts()).toBe(1);
@@ -1243,7 +1347,7 @@ test('hands-free dictation waits for its own receipt and stops listening when th
   await expect(panel.getByRole('button',{name:'Stop recording'})).toBeEnabled();
   await page.evaluate(() => {
     const control=(window as any).__VOICE_MICROPHONE_CONTROL__;
-    control.pushPcmFrames(5); control.speechFrames=6;
+    control.pushSignal('speech', 7); control.pushPcmFrames(26);
   });
   await expect(panel.getByRole('button',{name:'Hands-free dictation'})).toBeEnabled();
   expect(await page.evaluate(() => (window as any).__spokenRequests)).toEqual(['final voice transcript']);

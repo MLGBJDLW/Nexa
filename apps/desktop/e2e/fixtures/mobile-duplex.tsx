@@ -41,7 +41,12 @@ export async function renderMobileDuplex() {
   let pushControl:((event:any)=>void)|undefined;
   let closedControl=0;
   let resolveAccess:((answer:{granted:boolean})=>void)|undefined;
-  let recognition: ((value:{text:string})=>void)|undefined;
+  let recognition: {
+    id: string;
+    resolve: (value:{text:string; confidence?:number})=>void;
+    reject: (reason:string)=>void;
+  } | undefined;
+  let recognitionCount = 0;
   let fastRun: {id:string;status:string;finalMessageId?:string}|null=null;
   let fastCount=0;
   let blockPlayback=false;
@@ -61,9 +66,20 @@ export async function renderMobileDuplex() {
     closedControl:()=>closedControl,
     permissionPending:()=>!!resolveAccess,
     answerPermission:(granted:boolean)=>{resolveAccess?.({granted});resolveAccess=undefined;},
-    say: (text:string)=>{recognition?.({text});recognition=undefined;},
+    say: (text:string, confidence?:number)=>{recognition?.resolve({text,confidence});recognition=undefined;},
+    partial: (text:string)=>emit('mobile:dictation',{requestId:recognition?.id,text,level:1}),
+    noMatch: ()=>{recognition?.reject('speech_no_match');recognition=undefined;},
+    recognitionCount: ()=>recognitionCount,
     listening:()=>!!recognition,spoken,
-    changeFast:async(status:string)=>{if(fastRun){fastRun.status=status;fastRun.finalMessageId='final-'+fastRun.id;}await resync();},
+    changeFast:async(status:string,content?:string)=>{
+      if(fastRun){
+        fastRun.status=status;
+        fastRun.finalMessageId='final-'+fastRun.id;
+        if(content!==undefined)fastEvents.push({runId:fastRun.id,eventSeq:fastEvents.length+1,kind:'done',
+          payload:{message:{id:fastRun.finalMessageId,content}}});
+      }
+      await resync();
+    },
     actions, audio:() => audio, tracks:() => tracks.map(track => track.readyState),
     requestTask: () => emit('mobile:live',{sessionId:live.id,sequence:++sequence,type:'delegations',pending:[{id:'d:fixture',prompt:'Prepare the field notes'}]}),
     setRun: async (status:string, checkpoint:boolean) => {runStatus=status;verified=checkpoint;await resync();},
@@ -153,9 +169,13 @@ export async function renderMobileDuplex() {
     }
     const {action,input,method,params} = raw as {action:string;input:Record<string,unknown>;method:string;params:Record<string,unknown>};
     if (command==='mobile_speech' && fast){
-      const arg=raw as {text:string;requestId:string};
-      if(action==='listen')return await new Promise<{text:string}>(resolve=>{recognition=resolve;});
-      if(action==='cancel'){recognition?.({text:''});recognition=undefined;}
+      const arg=raw as {text:string;requestId:string;control?:boolean};
+      if(action==='listen')return await new Promise<{text:string;confidence?:number}>((resolve,reject)=>{
+        if (!arg.control) throw new Error('Nexa Mode requires final-only recognition');
+        recognitionCount++;
+        recognition={id:arg.requestId,resolve,reject};
+      });
+      if(action==='cancel' && recognition?.id===arg.requestId){recognition?.resolve({text:''});recognition=undefined;}
       if(action==='speak'){
         spoken.push(arg.text);
         if(blockPlayback)await new Promise<void>(resolve=>{releasePlayback=resolve;});

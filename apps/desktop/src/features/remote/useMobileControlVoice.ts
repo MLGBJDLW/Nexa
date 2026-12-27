@@ -177,5 +177,9 @@ export function useMobileControlVoice(callbacks: Handler) {
       fail(cause);
     }
   }
-  return { available: !!route, routes, selected, setSelected, start, stop, active: () => !!capture.current };
+  const hearing = () => {
+    const owner = capture.current;
+    return !!owner && owner.activeTurn > owner.retired;
+  };
+  return { available: !!route, routes, selected, setSelected, start, stop, hearing, active: () => !!capture.current };
 }

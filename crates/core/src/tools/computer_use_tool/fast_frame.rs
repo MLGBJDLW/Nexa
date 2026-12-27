@@ -81,7 +81,9 @@ pub fn browser_point(mut args: Value, height: u32) -> Result<(String, f64, f64),
     }
     adapt(&mut args, height)?;
     let action = args["action"].as_str().unwrap_or_default();
-    if !matches!(action, "click" | "move" | "highlight") || args.as_object().unwrap().len() != 4 {
+    if !matches!(action, "click" | "move" | "highlight" | "scroll")
+        || args.as_object().unwrap().len() != 4
+    {
         return Err("Only a single visible browser control can be targeted".into());
     }
     let coord = |k: &str| {

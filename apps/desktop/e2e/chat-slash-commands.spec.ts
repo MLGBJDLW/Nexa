@@ -764,6 +764,58 @@ test('Custom orchestration exposes bounded runtime controls', async ({ page }) =
   });
 });
 
+test('Architecture stays editable during a run and preserves the preset, roles and quality together', async ({page}, info) => {
+  await page.goto('/chat/conv-slash');
+  const input = page.getByTestId('chat-input-textarea');
+  await input.fill('Run the original task');
+  await page.getByTestId('chat-send').click();
+  await expect(page.getByTestId('chat-stop')).toBeVisible();
+  await page.getByTestId('chat-architecture').click();
+  const menu = page.getByTestId('architecture-menu');
+  await expect(menu.getByTestId('architecture-next-turn')).toContainText('next new task');
+  await selectNexaOption(menu.getByTestId('chat-moa-preset'),'milestone');
+  await selectNexaOption(menu.getByTestId('chat-quality-profile'),'deep');
+  await menu.getByTestId('architecture-role-reviewer').click();
+  await menu.locator('[data-model="analysis-model"]').click();
+  await menu.screenshot({path: info.outputPath('architecture-streaming.png')});
+  await menu.getByRole('button',{name:'Multi-agent orchestrator',exact:true}).click();
+  const dock = page.getByTestId('fleet-dock');
+  await expect(dock.getByTestId('architecture-role-reviewer')).toContainText('analysis-model');
+  await dock.getByTestId('architecture-apply').click();
+  await expect(page.getByTestId('chat-stop')).toBeVisible();
+  const requests = () => page.evaluate(()=>(window as any).__slashAgentChatCalls__);
+  expect(await requests()).toEqual([expect.objectContaining({collaborationMode:'direct',orchestrationProfile:'balanced'})]);
+  await page.reload();
+  await input.fill('Check the next task');
+  await page.getByTestId('chat-send').click();
+  await expect.poll(requests).toEqual([expect.objectContaining({
+    collaborationMode:'mixtureOfAgents',moaPreset:'milestone',orchestrationProfile:'deep',
+    moaRoles:{reviewer:expect.objectContaining({connectionId:'cfg-slash',model:'analysis-model'})},
+  })]);
+});
+
+test('Architecture explains next-task changes in Chinese and discards an unapplied advisor', async ({ page }, info) => {
+  await page.goto('/chat/conv-slash?locale=zh-CN');
+  await page.getByTestId('chat-input-textarea').fill('检查当前任务');
+  await page.getByTestId('chat-send').click();
+  await expect(page.getByTestId('chat-stop')).toBeVisible();
+  const trigger = page.getByTestId('chat-architecture');
+  await trigger.click();
+  const menu = page.getByTestId('architecture-menu');
+  await expect(menu.getByTestId('architecture-next-turn')).toContainText('下个新任务');
+  await selectNexaOption(menu.getByTestId('chat-moa-preset'), 'fastReview');
+  await menu.getByTestId('architecture-role-analyst').click();
+  await menu.locator('[data-model="analysis-model"]').click();
+  await expect(menu.getByTestId('architecture-apply')).toBeEnabled();
+  await menu.screenshot({path: info.outputPath('architecture-zh.png')});
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await trigger.click();
+  await expect(menu.getByTestId('architecture-role-analyst')).not.toContainText('analysis-model');
+  await expect(menu.getByTestId('chat-moa-preset')).toHaveAttribute('data-value','fastReview');
+  await expect(page.getByTestId('chat-stop')).toBeVisible();
+});
+
 test('Architecture assigns roles in the existing MoA contract and restores them on reload',async({page},info)=>{
   await page.goto('/chat/conv-slash');
   const trigger=page.getByTestId('chat-architecture');
@@ -774,7 +826,7 @@ test('Architecture assigns roles in the existing MoA contract and restores them 
     await menu.getByTestId('architecture-role-'+role).click();
     await menu.locator('[data-model="'+model+'"]').click();
   }
-  await expect(menu).toContainText('2 advisors');
+  await expect(menu).toContainText('Advisors selected (2)');
   await page.screenshot({path:info.outputPath('architecture.png')});
   await menu.getByTestId('architecture-apply').click();
   await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Custom');

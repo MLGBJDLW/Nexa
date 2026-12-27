@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { BellRing, ChevronRight, CircleHelp, ShieldCheck } from 'lucide-react';
+import { railIconMotion } from '../railIconMotion';
 import { useTranslation } from '../../i18n';
 import { useAttentionInbox } from '../../lib/useAttentionInbox';
 import { useRequestDeadline } from '../../lib/useRequestDeadline';
@@ -35,7 +36,7 @@ export function AttentionInboxButton() {
   return (
     <NexaPopover open={open} onOpenChange={setOpen}>
       <NexaPopoverTrigger asChild>
-        <button type="button" aria-label={label} title={label} data-testid="attention-inbox-toggle"
+        <button {...railIconMotion('bell')} type="button" aria-label={label} title={label} data-testid="attention-inbox-toggle"
           className={`relative grid h-10 w-10 place-items-center rounded-md transition-colors hover:bg-surface-2 ${items.length ? 'text-accent' : 'text-text-tertiary'}`}>
           <BellRing className="h-4.5 w-4.5" aria-hidden="true" />
           {items.length > 0 && <span data-testid="attention-inbox-count" className="absolute right-0 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">{items.length}</span>}

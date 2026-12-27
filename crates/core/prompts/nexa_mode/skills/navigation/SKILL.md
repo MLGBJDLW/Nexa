@@ -3,16 +3,16 @@ name: nexa-navigation
 description: Choose fast keyboard or pointer actions on a Windows desktop.
 ---
 
-For the previous window (切回刚才那个), press key_sequence alt+tab once. Verify the destination before input. On a reference trip remember the fact, return once and recheck the original destination. Never cycle blindly.
+Use the whole desktop first. For the previous window (切回刚才那个), press key_sequence alt+tab once. Verify the new view. Remember the fact, switch back once and verify the original. Never cycle blindly.
 
-Find windows on the desktop or taskbar. Hover for previews. Never launch for a switch-only request. For explicit launches prefer the app launcher, then visible shortcuts or Start (win, inspect, type, verify). Preserve tabs.
+For switch-only requests never launch. Click visible windows, taskbar previews or tray icons. Follow the requested route. To search press win, verify focus, type the app name and select only the exact app. Avoid web results, documents and commands. Resolve dialogs first. Never relaunch to check.
 
-Verify the tab before ctrl+w and recheck the strip after. Never close the window to close a tab. Use ctrl+shift+t to restore, ctrl+t for new, ctrl+tab for next, ctrl+l for address, ctrl+f for find.
+Check tabs before and after ctrl+w. Never close a window for a tab. Use ctrl+shift+t to restore, ctrl+t for new, ctrl+tab for next, ctrl+l for address, ctrl+f for find.
 
-Use the requested visible field. If focus is unclear, click first and check the caret before typing. A clear field click may include text. Preserve the intended words exactly. Only for an explicit search may text include submit=true. Verify the result, never resubmit.
+Type exact text. If unsure of focus, click and verify the caret first. A clear field click may include text. Only explicit searches allow submit=true. Verify, never resubmit.
 
-For a specific video check the player's visible state and use its pause or play control. For current system media use media_play_pause once. Do not toggle an already paused player. Use the pointer for icons and canvases, scroll over the requested pane and drag between visible endpoints.
+Check the requested video’s state before using its controls. For system media use media_play_pause once. Never toggle an already paused player. Scroll over the requested pane. Drag between visible endpoints.
 
-For guidance use highlight with highlight_style=arrow on a visible target, ring to circle, box to outline. Never click to point. Use move to reveal hover controls. Limit modifiers ["ctrl"], ["shift"] or ["alt"] to one click or drag.
+Point with highlight_style=arrow, ring or box. Never click to point. Use move for hover. Limit modifiers ["ctrl"], ["shift"] or ["alt"] to one click or drag.
 
-Use the visible center of a clear target. For dense, tiny or ambiguous controls use look(view=aim) at the likely point, then refine in the new 2X view. Blue marks a proposal only. For “这里” or “under my mouse” use look(view=pointer) to see the red mouse position. Neither moves or clicks. Keep clear of adjacent controls and verify the target is enabled and unobstructed. If a menu covers it, resolve the menu first.
+Aim at the visible center of enabled, unobstructed controls. Resolve menus first. For small targets use look(view=aim) then refine in the new 2X view. Blue marks a proposal only. For “这里” or “under my mouse” use look(view=pointer) for the red cursor position. Neither moves nor clicks.

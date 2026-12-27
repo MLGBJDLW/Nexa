@@ -13,7 +13,7 @@
     <string name="phone_remote_control">연결된 컴퓨터가 이 휴대폰을 제어할 수 있습니다. 중지를 눌러 접근을 종료하세요.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>
-    <string name="accessibility_description">휴대전화 제어는 선택 사항입니다. 보이는 컨트롤만 읽고 비밀번호 필드는 제외하며 실행 전에 승인을 요청합니다. 알림에서 중지할 수 있습니다.</string>
+    <string name="accessibility_description">휴대전화 제어는 선택 사항입니다. Nexa는 화면에 보이는 컨트롤을 읽고 비밀번호 입력란은 건너뜁니다. Nexa Mode에서는 양식 제출을 포함한 작업을 단계별 확인 없이 실행합니다. 알림에서 작업을 중지할 수 있습니다.</string>
     <string name="task_channel">휴대전화 작업</string>
     <string name="task_running">휴대전화 작업 실행 중</string>
     <string name="task_progress">Nexa를 열어 진행 상황을 확인하거나 개별 작업을 중지하세요.</string>

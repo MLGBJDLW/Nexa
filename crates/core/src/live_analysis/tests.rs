@@ -537,7 +537,9 @@ async fn nexa_mode_gemini_resume_discards_a_proposal_waiting_for_transcription()
             .await
             .unwrap();
         until(|| manager.input_state("bar", id).unwrap().1 == LivePhase::Listening).await;
-        manager.audio("bar", id, vec![8; 3200]).unwrap();
+        manager
+            .audio("bar", id, speech_gate::voice(16_000, 100))
+            .unwrap();
         let start = decode(first.next().await.unwrap().unwrap());
         assert!(start["realtimeInput"]["activityStart"].is_object());
         let audio = decode(first.next().await.unwrap().unwrap());
@@ -1940,6 +1942,9 @@ async fn check_nexa_readback(browser: bool) {
         if browser {
             let definition = setup["session"]["tools"][0].to_string();
             assert!(definition.contains("more"));
+            for field in ["click_count", "button", "scroll_x", "scroll_y"] {
+                assert!(definition.contains(field), "{field}");
+            }
             assert!(!definition.contains("key_sequence") && !definition.contains("open_app"));
         }
         assert_eq!(setup["session"]["tools"].as_array().unwrap().len(), 1);
@@ -2274,8 +2279,8 @@ async fn live_close_waits_for_the_utterance_to_finish_before_dispatch() {
         let _=rx.next().await.unwrap();
         tx.send(packet(json!({"type":"session.updated"}))).await.unwrap();
         until(||manager.snapshot("fast",id).unwrap().phase==LivePhase::Listening).await;
-        for level in [8,0] {
-            manager.audio("fast",id,vec![level;600*48]).unwrap();
+        for pcm in [speech_gate::voice(24_000,600),vec![0;600*48]] {
+            manager.audio("fast",id,pcm).unwrap();
             assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
         }
         assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.commit");
@@ -2293,6 +2298,56 @@ async fn live_close_waits_for_the_utterance_to_finish_before_dispatch() {
         assert_eq!(*host.0.lock().unwrap(),vec![json!({"action":"press","frame":342,"key_sequence":"ctrl+w"})]);
     }).await.unwrap();
     manager.stop("fast", id).await.unwrap();
+}
+
+#[test]
+fn native_frame_capabilities_are_explicit_and_speech_setup_respects_the_selected_recognizer() {
+    use NativeLiveProtocol::*;
+    for protocol in [OpenAiRealtime, GeminiLive, QwenRealtime] {
+        assert!(protocol.supports_frame_input(protocol.default_model()));
+        for model in [
+            "",
+            "not-in-catalog",
+            "gpt-live-1",
+            "qwen-audio-3.1-realtime-flash",
+            "gemini-4-live-translate",
+            "gpt-realtime-translate",
+        ] {
+            assert!(
+                !protocol.supports_frame_input(model),
+                "{protocol:?} {model}"
+            );
+        }
+        let config = NativeLiveConfig {
+            protocol,
+            api_key: "fixture".into(),
+            model: protocol.default_model().into(),
+            base_url: None,
+        };
+        let mut setup = config.setup("test", true, true);
+        fast_control::configure(protocol, &mut setup);
+        let original = setup.clone();
+        voice_input::configure_recognizer(protocol, &mut setup, "");
+        assert_eq!(original, setup);
+        voice_input::configure_recognizer(protocol, &mut setup, "my-recognizer");
+        match protocol {
+            OpenAiRealtime => assert_eq!(
+                setup["session"]["audio"]["input"]["transcription"]["model"],
+                "my-recognizer"
+            ),
+            QwenRealtime => assert_eq!(
+                setup["session"]["input_audio_transcription"]["model"],
+                "my-recognizer"
+            ),
+            GeminiLive => assert_eq!(original, setup),
+            _ => unreachable!(),
+        }
+    }
+    assert!(GeminiLive.supports_frame_input("models/gemini-4-live"));
+    assert!(!GeminiLive.supports_frame_input("models/models/gemini-4-live"));
+    assert!(!QwenAudioLive.supports_frame_input(QwenRealtime.default_model()));
+    assert!(!OpenAiRealtime.supports_frame_input("gpt-realtime-mock"));
+    assert!(!QwenRealtime.supports_frame_input("qwen3.5-omni-flash-realtime-mock"));
 }
 
 #[tokio::test]
@@ -2354,11 +2409,21 @@ async fn fast_gemini_accepts_natural_chinese_after_an_aside_without_a_wake_word(
         assert!(setup.to_string().contains("No wake word"));
         tx.send(packet(json!({"setupComplete":{}}))).await.unwrap();
         until(||manager.snapshot("fast",id).unwrap().phase==LivePhase::Listening).await;
-        manager.frame("fast",id,"image/png",&png(2)).unwrap();
-        let _ = rx.next().await.unwrap();
+        manager.desktop_frame("fast",id,318,&jpeg(2)).unwrap();
+        assert_eq!(rx.next().await.unwrap()["realtimeInput"]["video"]["data"],jpeg(2));
+        // Three camera updates and a delayed old completion must coalesce
+        // into one image, without applying the same throttle to speech.
+        manager.desktop_frame("fast",id,319,&jpeg(3)).unwrap();
+        manager.desktop_frame("fast",id,320,&jpeg(4)).unwrap();
+        manager.desktop_frame("fast",id,321,&jpeg(5)).unwrap();
+        manager.desktop_frame("fast",id,320,&jpeg(6)).unwrap();
+        manager.desktop_frame("fast",id,321,&jpeg(7)).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(180),rx.next()).await.is_err());
+        assert_eq!(rx.next().await.unwrap()["realtimeInput"]["video"]["data"],jpeg(5));
+        assert_eq!(manager.snapshot("fast",id).unwrap().metrics.frames_submitted,2);
         for (n,words) in ["小王，帮我打开日历", "你能帮我点一下日历吗？"].iter().enumerate() {
-            for value in [8,0] {
-                manager.audio("fast", id, vec![value; 600*32]).unwrap();
+            for pcm in [speech_gate::voice(16_000,600),vec![0;600*32]] {
+                manager.audio("fast", id, pcm).unwrap();
             }
             while rx.next().await.unwrap()["realtimeInput"].get("activityEnd").is_none() {}
             if n==1 {
@@ -2466,8 +2531,8 @@ async fn fast_voice_rejects_unsolicited_actions_waits_for_matching_words_and_int
         assert_eq!(rx.next().await.unwrap()["item"]["call_id"],"screen-only");
         assert!(!host.began.is_cancelled());
         // A short verb, pause and object must travel as one command.
-        for (ms,level) in [(150,8),(350,0),(380,8),(540,0)] {
-            manager.audio("fast",id,vec![level;ms*48]).unwrap();
+        for pcm in [speech_gate::voice(24_000,150),vec![0;350*48],speech_gate::voice(24_000,380),vec![0;540*48]] {
+            manager.audio("fast",id,pcm).unwrap();
             assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
         }
         assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.commit");
@@ -2479,7 +2544,11 @@ async fn fast_voice_rejects_unsolicited_actions_waits_for_matching_words_and_int
             tx.send(packet(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":item,"transcript":words}))).await.unwrap();
         }
         host.began.cancelled().await;
-        manager.audio("fast",id,vec![8;48*60]).unwrap();
+        let bell = speech_gate::pcm(24_000,350,|t| 9500. * (std::f32::consts::TAU * 1220. * t).sin());
+        manager.audio("fast",id,bell).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(50),rx.next()).await.is_err());
+        assert!(!host.released.is_cancelled());
+        manager.audio("fast",id,speech_gate::voice(24_000,60)).unwrap();
         host.released.cancelled().await;
         assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
         assert_eq!(rx.next().await.unwrap()["item"]["call_id"],"approved");
@@ -2501,6 +2570,9 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
     }
     #[async_trait]
     impl LiveToolBridge for Controller {
+        fn input_recognizer(&self) -> Option<&str> {
+            Some("fixture-asr")
+        }
         async fn wait_for_control_frame(&self, _: std::time::Instant) -> bool {
             if self.delay_view.load(std::sync::atomic::Ordering::SeqCst) {
                 self.requested.notify_one();
@@ -2529,13 +2601,12 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
         ) -> Result<String, String> {
             assert_eq!(name, "computer_use");
             let (utterance, _) = speech.unwrap();
-            let open = args["action"] == "open_app";
+            assert!(!matches!(
+                args["action"].as_str(),
+                Some("open_app" | "open_url")
+            ));
             self.calls.lock().unwrap().push((utterance, args));
-            Ok(if open {
-                control_session::REUSED.into()
-            } else {
-                "delivered".into()
-            })
+            Ok("delivered".into())
         }
         async fn next_control_view(&self) -> Option<control_session::View> {
             let index = self.calls.lock().unwrap().len();
@@ -2582,22 +2653,26 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
     tokio::time::timeout(Duration::from_secs(8),async{
         tx.send(packet(json!({"type":"session.created"}))).await.unwrap();
         let setup=rx.next().await.unwrap();
+        assert_eq!(setup["session"]["input_audio_transcription"]["model"],"fixture-asr");
         let declaration=setup["session"]["tools"].to_string();
-        for op in ["open_app","open_url","look","more","submit"] {assert!(declaration.contains(op),"{op}");}
+        for op in ["press","win+s","type","click","look","more","submit"] {assert!(declaration.contains(op),"{op}");}
+        for legacy in ["open_app","open_url"] {assert!(!declaration.contains(legacy),"{legacy}");}
         tx.send(packet(json!({"type":"session.updated"}))).await.unwrap();
         until(||manager.snapshot("bar",id).unwrap().phase==LivePhase::Listening).await;
         manager.desktop_frame("bar",id,200,&jpeg(0)).unwrap();
-        manager.text("bar",id,"打开编辑器并查找文字".into()).await.unwrap();
+        manager.text("bar",id,"打开开始菜单，点击固定在里面的编辑器".into()).await.unwrap();
         assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
         assert_eq!(rx.next().await.unwrap()["image"],jpeg(0));
         assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.commit");
         assert_eq!(rx.next().await.unwrap()["type"],"conversation.item.create");
+        assert!(tokio::time::timeout(Duration::from_millis(40),rx.next()).await.is_err(), "no typed response before the commit acknowledgement");
+        tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"typed"}))).await.unwrap();
         assert_eq!(rx.next().await.unwrap()["type"],"response.create");
         for (i,action) in [
-            json!({"action":"open_app","app":"Editor","point":[306,850],"more":true}),
             // Omni can omit frame even for a valid key. The only legal
             // source is the just-committed tool image, never the watch slot.
-            json!({"action":"key_sequence","point":[420,860],"key_sequence":"ctrl+f","more":false})
+            json!({"action":"key_sequence","point":[0,0],"key_sequence":"win","more":true}),
+            json!({"action":"click","point":[420,860],"more":false})
         ].into_iter().enumerate(){
             let call=format!("qwen-{i}");
             tx.send(packet(json!({"type":"response.created","response":{"id":call}}))).await.unwrap();
@@ -2606,6 +2681,7 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
             assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
             assert_eq!(rx.next().await.unwrap()["image"],jpeg(i as u8+1));
             assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.commit");
+            tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":format!("readback-{i}")}))).await.unwrap();
             assert_eq!(rx.next().await.unwrap()["item"]["call_id"],call);
             if i==0 {assert_eq!(rx.next().await.unwrap()["type"],"response.create");}
         }
@@ -2613,7 +2689,8 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
             let calls=host.calls.lock().unwrap();
             assert_eq!(calls.len(),2);
             assert_eq!(calls[0].0,calls[1].0);
-            assert_eq!(calls[1].1["frame"],201);
+            assert_eq!(calls[0].1,json!({"action":"press","key_sequence":"win","frame":200}));
+            assert_eq!(calls[1].1,json!({"action":"click","x":420,"y":860,"frame":201}));
         }
         assert_eq!(host.closed.load(std::sync::atomic::Ordering::SeqCst),1);
 
@@ -2623,6 +2700,7 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
         assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
         assert_eq!(rx.next().await.unwrap()["image"], jpeg(2));
         assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.commit");
+        tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"typed-followup"}))).await.unwrap();
         assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.create");
         assert_eq!(rx.next().await.unwrap()["type"], "response.create");
         tx.send(packet(json!({"type":"response.done","response":{"id":"answer","status":"completed"}}))).await.unwrap();
@@ -2632,12 +2710,13 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
         // pixels. Commit the spoken request against 202, without appending
         // any pictures during the phrase or duplicating its audio.
         manager.desktop_frame("bar", id, 201, &jpeg(1)).unwrap();
-        manager.audio("bar", id, vec![8; 3200]).unwrap();
+        manager.audio("bar", id, speech_gate::voice(16_000,100)).unwrap();
         assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
         manager.audio("bar", id, vec![0; 19200]).unwrap();
         assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
         assert_eq!(rx.next().await.unwrap()["image"], jpeg(2));
         assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.commit");
+        tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"spoken"}))).await.unwrap();
         assert_eq!(rx.next().await.unwrap()["type"], "response.create");
         tx.send(packet(json!({"type":"response.done","response":{"id":"spoken","status":"completed"}}))).await.unwrap();
         until(|| manager.snapshot("bar", id).unwrap().phase == LivePhase::Listening).await;
@@ -2646,7 +2725,7 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
         // while the watch slot still carries 203. Only the image published
         // after focus restoration belongs with the new text.
         manager.desktop_frame("bar", id, 203, &jpeg(3)).unwrap();
-        manager.audio("bar", id, vec![8; 3200]).unwrap();
+        manager.audio("bar", id, speech_gate::voice(16_000,100)).unwrap();
         assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
         host.delay_view.store(true, std::sync::atomic::Ordering::SeqCst);
         let (submitted,())=tokio::join!(manager.text("bar", id, "再看看".into()),async{
@@ -2660,6 +2739,7 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
         assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
         assert_eq!(rx.next().await.unwrap()["image"], jpeg(4));
         assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.commit");
+        tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"correction"}))).await.unwrap();
         assert_eq!(rx.next().await.unwrap()["type"], "conversation.item.create");
         assert_eq!(rx.next().await.unwrap()["type"], "response.create");
         assert_eq!(host.calls.lock().unwrap().len(), 2);
@@ -2671,7 +2751,7 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
         // wire. An omitted frame can only bind to that actual image.
         for n in 5u8..=7 {
             manager.desktop_frame("bar", id, 200+u64::from(n), &jpeg(n)).unwrap();
-            manager.audio("bar", id, vec![8; 19200]).unwrap();
+            manager.audio("bar", id, speech_gate::voice(16_000,600)).unwrap();
             assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.append");
         }
         manager.audio("bar", id, vec![0; 19200]).unwrap();
@@ -2681,9 +2761,10 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
         host.published.notify_one();
         assert_eq!(rx.next().await.unwrap()["image"], jpeg(8));
         assert_eq!(rx.next().await.unwrap()["type"], "input_audio_buffer.commit");
+        assert!(tokio::time::timeout(Duration::from_millis(40),rx.next()).await.is_err(), "no spoken response before the commit acknowledgement");
+        tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"search"}))).await.unwrap();
         assert_eq!(rx.next().await.unwrap()["type"], "response.create");
         manager.desktop_frame("bar", id, 209, &jpeg(9)).unwrap();
-        tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"search"}))).await.unwrap();
         tx.send(packet(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"search","transcript":"点击页面中间的搜索框"}))).await.unwrap();
         tx.send(packet(json!({"type":"response.done","response":{"id":"unseen","status":"completed","output":[{
             "type":"function_call","call_id":"too-new","name":"computer_use","arguments":json!({"action":"click","frame":209,"point":[510,497]}).to_string()
@@ -2716,6 +2797,7 @@ async fn qwen_typed_desktop_turn_sends_a_frame_and_reuses_its_ledger_after_app_a
         assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
         assert_eq!(rx.next().await.unwrap()["image"],jpeg(10));
         assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.commit");
+        tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"replacement"}))).await.unwrap();
         assert_eq!(rx.next().await.unwrap()["item"]["content"][0]["text"],"只看搜索框");
         assert_eq!(rx.next().await.unwrap()["type"],"response.create");
     }).await.unwrap();
@@ -3652,7 +3734,7 @@ async fn native_live_streams_before_completion_and_replaces_pending_frames() {
             LiveRoute::NativeSocket {
                 config: NativeLiveConfig {
                     protocol: NativeLiveProtocol::OpenAiRealtime,
-                    model: "fixture".into(),
+                    model: "gpt-realtime".into(),
                     api_key: "fixture".into(),
                     base_url: None,
                 },
@@ -3776,7 +3858,7 @@ async fn qwen_native_live_submits_audio_before_images_and_commits_each_observati
             LiveRoute::NativeSocket {
                 config: NativeLiveConfig {
                     protocol: NativeLiveProtocol::QwenRealtime,
-                    model: "qwen".into(),
+                    model: "qwen3.5-omni-flash-realtime".into(),
                     api_key: "fixture".into(),
                     base_url: None,
                 },

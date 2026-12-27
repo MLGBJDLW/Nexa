@@ -9,18 +9,65 @@ export interface SpeechTiming {
   recognitionMs?: number;
   revokeMs?: number;
 }
+export interface PointerDispatch {
+  action: 'move' | 'click' | 'drag' | 'scroll';
+  button: 'left' | 'right' | 'middle' | null;
+  moveEvents: number;
+  buttonDown: number;
+  buttonUp: number;
+  wheelX: number;
+  wheelY: number;
+  firstButtonDownUs: number | null;
+  firstWheelUs: number | null;
+  requestedDelivered: boolean | null;
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+function count(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+// Only the host can attest to accepted SendInput events. Never derive a
+// button press from motion, an action label, a successful run or a repaint.
+export function pointerDispatch(artifacts: unknown): PointerDispatch | undefined {
+  const root = record(artifacts);
+  const data = record(record(root?.data)?.pointerDispatch) ?? record(root?.pointerDispatch);
+  if (!data) return;
+  const { action, button, moveEvents, buttonDown, buttonUp, wheelX, wheelY,
+    firstButtonDownUs, firstWheelUs, requestedDelivered } = data;
+  if ((action !== 'move' && action !== 'click' && action !== 'drag' && action !== 'scroll')
+    || !count(moveEvents) || !count(buttonDown) || !count(buttonUp)
+    || typeof wheelX !== 'number' || !Number.isSafeInteger(wheelX)
+    || typeof wheelY !== 'number' || !Number.isSafeInteger(wheelY)
+    || (requestedDelivered !== null && typeof requestedDelivered !== 'boolean')) return;
+  return {
+    action, button: button === 'left' || button === 'right' || button === 'middle' ? button : null,
+    moveEvents, buttonDown, buttonUp, wheelX, wheelY, requestedDelivered,
+    firstButtonDownUs: count(firstButtonDownUs) ? firstButtonDownUs : null,
+    firstWheelUs: count(firstWheelUs) ? firstWheelUs : null,
+  };
+}
+
 type Row = SpeechTiming &
   Partial<Record<Stage, number>> & {
     source: Path;
     outcome?: 'completed' | 'interrupted' | 'failed' | 'uncertain' | 'discarded';
     tools?: number;
     errors?: number;
+    pointer?: PointerDispatch[];
   };
 const history: Row[] = [];
 const ms = (x: number) => Math.max(0, Math.min(3600000, Math.round(x)));
 export function measureCommand(source: Path, timing?: SpeechTiming) {
   const started = performance.now();
   const row: Row = { source };
+  // React may replay the same tool projection. Keep the call identity local
+  // to this command, out of the exported, bounded diagnostic history.
+  const pointerIndex = new Map<string, number>();
   for (const key of ['voiceConnectMs', 'connectionOverlapMs', 'speechMs', 'recognitionMs', 'revokeMs'] as const) {
     const v = timing?.[key];
     if (typeof v === 'number' && Number.isFinite(v)) row[key] = ms(v);
@@ -54,6 +101,20 @@ export function measureCommand(source: Path, timing?: SpeechTiming) {
   return {
     mark,
     painting,
+    pointer(run: {callId?: string; toolName?: string; providerExecuted?: boolean; artifacts?: unknown}) {
+      if (row.outcome || !run.callId || run.providerExecuted ||
+          !['computer_use','computer_control','nexa_desktop'].includes(run.toolName ?? '')) return;
+      const receipt = pointerDispatch(run.artifacts);
+      if (!receipt) return;
+      const samples = row.pointer ??= [];
+      const index = pointerIndex.get(run.callId);
+      if (index !== undefined) {
+        samples[index] = receipt;
+      } else if (samples.length < 24) {
+        pointerIndex.set(run.callId, samples.length);
+        samples.push(receipt);
+      }
+    },
     count(tools: number, errors: number) {
       if (!row.outcome) {
         row.tools = tools;
@@ -73,7 +134,7 @@ export function measureCommand(source: Path, timing?: SpeechTiming) {
 }
 export type CommandTiming = ReturnType<typeof measureCommand>;
 export function fastMeasurements() {
-  return history.map((row) => ({ ...row }));
+  return history.map((row) => ({ ...row, pointer: row.pointer?.map((sample) => ({ ...sample })) }));
 }
 export function clearFastMeasurements() {
   history.length = 0;
@@ -84,5 +145,10 @@ export function fastPercentile(data: Row[], stage: Stage | keyof SpeechTiming, p
     .map((r) => r[stage])
     .filter((n): n is number => typeof n === 'number')
     .sort((a, b) => a - b);
-  return v.length ? v[Math.max(0, Math.ceil(v.length * p) - 1)] : null;
+  if (!v.length) return null;
+  if (p === 0.5 && v.length % 2 === 0) {
+    const middle = v.length / 2;
+    return (v[middle - 1] + v[middle]) / 2;
+  }
+  return v[Math.max(0, Math.ceil(v.length * p) - 1)];
 }

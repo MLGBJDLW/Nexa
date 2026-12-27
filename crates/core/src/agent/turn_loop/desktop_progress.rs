@@ -11,53 +11,182 @@ use std::collections::VecDeque;
 // exact same decision. These hashes never leave the current turn.
 type Decision = (blake3::Hash, blake3::Hash);
 
-/// Finish a literal, single-app request from trusted host facts. There is
-/// no need for a second actor to reinterpret the screen or try another path.
-/// Never infer success from an available frame or an untrusted text payload.
-pub(super) fn launch_receipt(
-    words: &str,
-    call: &ToolCallRequest,
-    results: &[ToolDispatchSummary],
-) -> String {
-    use crate::live_analysis::control_session::{NOT_FOUND, OPENED, REUSED};
-    let chinese = words.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}'));
-    let result = results.iter().find(|r| r.call_id == call.id);
-    let metadata = result
-        .and_then(|r| r.artifacts.as_ref())
-        .unwrap_or(&Value::Null);
-    let data = &metadata["data"];
-    let ok = result.is_some_and(|r| !r.is_error);
-    let (zh, en) = match data["status"].as_str() {
-        Some(REUSED)
-            if ok
-                && data["foregroundVerified"] == true
-                && data["inputEpochMatched"] == true
-                && data["frame"].as_u64().is_some_and(|v| v > 0)
-                && data["evidence"]["effectObserved"] == true
-                && data["evidence"]["effectVerified"] == true
-                && data["evidence"]["uncertain"] == false =>
-        {
-            ("已切换到目标应用。", "The app is in the foreground.")
-        }
-        Some(OPENED) if ok => (
-            "已发出启动请求，请确认应用是否已显示。",
-            "Launch requested. Check whether the app has appeared.",
-        ),
-        Some(NOT_FOUND) => (
-            "未找到目标应用，请核对应用名称。",
-            "App not found. Check its name.",
-        ),
-        _ if metadata["sideEffect"] == "not_started"
-            || data["evidence"]["delivery"] == "not_sent" =>
-        {
-            ("未执行打开操作。", "The app was not opened.")
-        }
-        _ => (
-            "无法确认应用是否已打开，请先核对。",
-            "Check whether the app opened before trying again.",
-        ),
+// A tooltip, move or arrow can help locate a target but cannot satisfy
+// a request for an actual press. Never silently upgrade a harmless guide
+// to a click, or turn a single click into two separately delivered calls.
+fn pointer_mismatch(words: &str, args: &Value) -> Option<&'static str> {
+    let text = words.trim().to_lowercase();
+    let words = ["请帮我", "帮我", "请", "please "]
+        .iter()
+        .find_map(|p| text.strip_prefix(p))
+        .unwrap_or(&text)
+        .trim();
+    let starts = |items: &[&str]| items.iter().any(|item| words.starts_with(item));
+    if words.chars().count() > 56
+        || words.contains(['\n', '?', '？', '，', ',', '“', '”'])
+        || [
+            "不要", "然后", "如果", "怎么", "悬停", "先移", "before ", "hover", " then ", " and ",
+        ]
+        .iter()
+        .any(|p| words.contains(p))
+    {
+        return None;
+    }
+    let action = args["action"].as_str()?;
+    if starts(&["滚动", "滚轮", "向下滚", "向上滚", "scroll "])
+        && matches!(action, "highlight" | "move" | "click")
+    {
+        return Some("The user requested scrolling. Use scroll over the visible pane, not a click or a guide. Verify content movement.");
+    }
+    let (button, count) = if starts(&[
+        "双击",
+        "点两下",
+        "左键双击",
+        "double click ",
+        "double-click ",
+    ]) {
+        ("left", 2)
+    } else if starts(&["右键", "右击", "right click ", "right-click "]) {
+        ("right", 1)
+    } else if starts(&[
+        "单击",
+        "点击",
+        "点一下",
+        "左键",
+        "click ",
+        "left click ",
+        "single click ",
+    ]) {
+        ("left", 1)
+    } else {
+        return None;
     };
-    if chinese { zh } else { en }.to_owned()
+    if !matches!(action, "move" | "click" | "highlight") {
+        return None;
+    }
+    if action == "click"
+        && args["button"].as_str().unwrap_or("left") == button
+        && args["click_count"].as_u64().unwrap_or(1) == count
+    {
+        return None;
+    }
+    Some(match (button,count){
+        ("right",_)=>"A context click was requested. Use one click with button=right, then inspect the menu.",
+        (_,2)=>"A double click was requested. Use one left click action with click_count=2. Never split it over two frames.",
+        _=>"One click was requested. Use click, button=left, click_count=1. A move or highlight will not click.",
+    })
+}
+
+/// The host already did the bounded compositor retry. Do not spend the
+/// remaining turn asking the model to rotate through observe/look/list.
+/// Only the matching desktop tool receipt can produce a local explanation.
+pub(super) fn view_failure_reply(
+    words: &str,
+    calls: &[ToolCallRequest],
+    results: &[ToolDispatchSummary],
+) -> Option<String> {
+    let ([call], [receipt]) = (calls, results) else {
+        return None;
+    };
+    let call = crate::tools::unified_control::effective_request(call);
+    if call.name != "nexa_desktop" || call.id != receipt.call_id {
+        return None;
+    }
+    let meta = receipt.artifacts.as_ref()?;
+    let data = &meta["data"];
+    let kind = data["captureFailure"].as_str();
+    let inspect = matches!(
+        gesture(&call.arguments)?["action"].as_str(),
+        Some("observe" | "look")
+    );
+    let (zh, en) = if receipt.is_error
+        && meta["sideEffect"] == "not_started"
+        && data["status"] == "shortcut_withheld"
+        && data["evidence"]["delivery"] == "not_sent"
+        && meta["code"] == data["shortcutFailure"]
+        && gesture(&call.arguments)?["action"] == "press"
+    {
+        match meta["code"].as_str()? {
+            "desktop_shortcut_restricted" => (
+                "当前窗口不允许使用快捷键。",
+                "Shortcuts are unavailable in this window.",
+            ),
+            "desktop_shortcut_takeover" => ("检测到键鼠操作，已暂停。", "Input detected. Paused."),
+            "desktop_shortcut_focus_changed" => {
+                ("前台窗口已切换，未按键。", "Focus moved. No key was sent.")
+            }
+            "desktop_shortcut_busy" => (
+                "键鼠正在使用中，未按键。",
+                "Desktop input is busy. No key was sent.",
+            ),
+            "desktop_shortcut_cancelled" => ("已停止。", "Stopped."),
+            "desktop_shortcut_stale" => {
+                ("画面已过期，未按键。", "The view expired. No key was sent.")
+            }
+            _ => return None,
+        }
+    } else if inspect
+        && receipt.is_error
+        && meta["sideEffect"] == "not_started"
+        && data["status"] == "view_unavailable"
+        && data["evidence"]["delivery"] == "not_sent"
+        && data["evidence"]["uncertain"] == false
+        && kind.is_some()
+        && meta["code"] == data["captureFailure"]
+    {
+        match kind? {
+            "desktop_foreground_protected" => (
+                "当前窗口受保护，无法查看。",
+                "The foreground window is protected.",
+            ),
+            "desktop_privacy_unavailable" => (
+                "暂时无法确认窗口是否含有敏感信息，已停止取景。",
+                "Screen privacy could not be verified. Capture stopped.",
+            ),
+            "desktop_foreground_unavailable" => (
+                "看不到目标窗口。请将它切到前台。",
+                "I can’t see the target window. Bring it to the foreground.",
+            ),
+            "desktop_capture_unavailable" => (
+                "Windows 没有返回可用画面。",
+                "Windows could not provide a usable image.",
+            ),
+            "desktop_capture_busy"
+            | "desktop_foreground_changed"
+            | "desktop_observation_superseded" => (
+                "画面已变化，未能取得稳定视图。",
+                "The view changed before I could read it.",
+            ),
+            _ => return None,
+        }
+    } else if !inspect && data["effect"] == "unverifiable" && data["evidence"]["uncertain"] == true
+    {
+        if data["status"] == crate::live_analysis::control_session::OPENED
+            && data["foregroundVerified"] == false
+        {
+            (
+                "已请求打开，但没有看到目标窗口。",
+                "The app was requested but its window hasn’t appeared.",
+            )
+        } else if kind.is_some() {
+            (
+                "操作可能已生效，但无法查看新画面。请先核对。",
+                "The action may have taken effect. Check the window before trying again.",
+            )
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    Some(
+        if words.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}')) {
+            zh
+        } else {
+            en
+        }
+        .to_owned(),
+    )
 }
 
 fn gesture(arguments: &str) -> Option<Value> {
@@ -69,15 +198,137 @@ fn gesture(arguments: &str) -> Option<Value> {
     Some(args)
 }
 
+// A failed input can still carry an already-verified replacement image.
+// Bind both ends of that exchange before advancing the controller's view.
+fn replacement_view(args: &Value, receipt: &ToolDispatchSummary) -> bool {
+    let Some(artifacts) = receipt.artifacts.as_ref() else {
+        return false;
+    };
+    let data = &artifacts["data"];
+    receipt.is_error
+        && artifacts["code"] == "computer_observation_stale"
+        && artifacts["sideEffect"] == "not_started"
+        && data["status"] == "stale_no_input"
+        && data["evidence"]["delivery"] == "not_sent"
+        && data["evidence"]["uncertain"] == false
+        && data["sourceFrame"] == args["frame"]
+        && data["baselineFrame"] == args["frame"]
+        && data["sameReceiver"] == true
+        && data["sameView"] == true
+        && data["inputEpochMatched"] == true
+        && data["frame"]
+            .as_u64()
+            .zip(args["frame"].as_u64())
+            .is_some_and(|(new, old)| old > 0 && new > old)
+}
+
+const CLICK_FAILURE_LIMIT: u8 = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputOutcome {
+    NoDecision,
+    ClickWithheld,
+    DeliveredOrUncertain,
+}
+
+// Count host-confirmed failures before a button press. A movement-only
+// receipt is not a click, and an interrupted or partially delivered double
+// click must never be described to the caller as "no input".
+fn input_outcome(args: &Value, receipt: &ToolDispatchSummary) -> InputOutcome {
+    use InputOutcome::*;
+    if !matches!(
+        args["action"].as_str(),
+        Some("click" | "move" | "scroll" | "press" | "type" | "drag")
+    ) {
+        return NoDecision;
+    }
+    let Some(meta) = receipt.artifacts.as_ref() else {
+        return NoDecision;
+    };
+    let data = meta
+        .get("data")
+        .or_else(|| meta.pointer("/toolOutput/data"))
+        .unwrap_or(&Value::Null);
+    if super::tool_dispatch::tool_result_requires_action_reconciliation(
+        "nexa_desktop",
+        receipt.is_error,
+        Some(meta),
+    ) || data["evidence"]["uncertain"] == true
+        || matches!(
+            data["evidence"]["delivery"].as_str(),
+            Some("delivered" | "requested" | "unknown")
+        )
+        || (data["evidence"]["delivery"] == "partial" && data["status"] != "hover_withheld")
+    {
+        return DeliveredOrUncertain;
+    }
+    let mut no_press = false;
+    for p in [
+        meta.get("pointerDispatch"),
+        meta.pointer("/data/pointerDispatch"),
+        meta.pointer("/toolOutput/data/pointerDispatch"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|p| p.is_object())
+    {
+        if p["requestedDelivered"] != false
+            || p["buttonDown"] != 0
+            || p["buttonUp"] != 0
+            || !p["firstButtonDownUs"].is_null()
+            || !p["firstWheelUs"].is_null()
+            || p["incompleteBatch"] == true
+        {
+            return DeliveredOrUncertain;
+        }
+        no_press = true;
+    }
+    if args["action"] != "click" {
+        return NoDecision;
+    }
+    if no_press && (receipt.is_error || data["status"] == "hover_withheld") {
+        return ClickWithheld;
+    }
+    if !receipt.is_error {
+        return NoDecision;
+    }
+    let withheld = match meta["code"].as_str() {
+        Some("computer_observation_stale" | "computer_approval_target_stale" | "computer_target_occluded") =>
+            meta["sideEffect"] == "not_started",
+        // Older adapters exposed this exact native preflight failure through
+        // the generic invalid-input wrapper, without a sideEffect field.
+        Some("invalid_tool_request") if meta["sideEffect"].is_null() || meta["sideEffect"] == "not_started" =>
+            meta["message"].as_str().is_some_and(|message| {
+                message.strip_prefix("nexa_desktop failed: ").unwrap_or(message)
+                    .trim_start_matches("Invalid input: ") ==
+                    "Another window or overlay owns the approved input point; no pointer input was sent."
+            }),
+        _ => false,
+    };
+    if withheld {
+        ClickWithheld
+    } else {
+        NoDecision
+    }
+}
+
 #[derive(Default)]
 pub(in crate::agent) struct DesktopProgress {
+    // Original words + trusted user steering, independent of the compacted
+    // model transcript. Never inherit instructions from images or tool text.
+    request: Option<String>,
     sequence: Option<Box<Sequence>>,
     reservation: Option<(String, crate::live_analysis::control_session::Step)>,
     stopped: bool,
     directive: Option<u64>,
     model_latency: Option<u64>,
     recent: VecDeque<(&'static str, &'static str)>,
+    verified: VecDeque<(&'static str, u64)>,
+    latest_frame: Option<u64>,
     observe_after: Option<u64>,
+    pending_check: bool,
+    stale_clicks: u8,
+    checks_used: u8,
     // A detail crop has a different origin than the active view. A
     // combined focus + write must not reuse the overview's coordinates.
     detail_frame: Option<u64>,
@@ -94,26 +345,99 @@ pub(in crate::agent) struct DesktopProgress {
 impl DesktopProgress {
     pub(in crate::agent) fn for_request(enabled: bool, request: &str) -> Self {
         Self {
+            request: enabled.then(|| request.to_owned()),
             guide_only: enabled && crate::nexa_mode::guidance_only(request),
             sequence: enabled.then(|| Box::new(Sequence::for_request(request))),
             ..Self::default()
         }
     }
 
-    // A correction retires stale guidance. An uncertain desktop effect
-    // still needs a new observation, even if the user changed the task.
-    pub(in crate::agent) fn user_steered(&mut self, messages: &mut Vec<Message>) {
-        self.remove_directive(messages);
-        if let Some(sequence) = &mut self.sequence {
-            sequence.reset();
+    pub(in crate::agent) fn correction_frame(&self) -> Option<u64> {
+        if self.guide_only
+            || self.input_stopped()
+            || self.needs_observation()
+            || self.detail_frame.is_some()
+            || !self.sequence.as_ref()?.can_refine()
+        {
+            return None;
         }
-        self.stopped = false;
+        self.latest_frame
+    }
+
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub(super) fn follow_frame(&self) -> Option<u64> {
+        self.latest_frame.filter(|_| {
+            self.sequence.is_some()
+                && !self.guide_only
+                && !self.input_stopped()
+                && !self.needs_observation()
+                && self.detail_frame.is_none()
+                && self.reservation.is_none()
+                && self.invalid.is_none()
+        })
+    }
+
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub(super) fn follow(
+        &mut self,
+        number: u64,
+        pixels_changed: bool,
+        messages: &mut Vec<Message>,
+    ) {
+        if let Some(seq) = &mut self.sequence {
+            seq.advance_observation(number);
+        }
+        self.latest_frame = Some(number);
+        self.publish(messages, Some(pixels_changed), None,
+            "The desktop changed. Check the whole new image, including windows, menus and notifications. Reconfirm the intended destination before input. Earlier coordinates and control IDs expired. No action was sent.");
+    }
+
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub(super) fn request(&self) -> Option<&str> {
+        self.request.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(in crate::agent) fn user_steered(&mut self, messages: &mut Vec<Message>) {
+        self.apply_corrections(messages, &[]);
+    }
+
+    // A correction retires stale proposals, never a delivered input.
+    pub(super) fn apply_corrections(&mut self, messages: &mut Vec<Message>, words: &[String]) {
+        self.remove_directive(messages);
+        self.pending_check = false;
+        self.stale_clicks = 0;
+        if let Some(sequence) = &mut self.sequence {
+            if words.is_empty() {
+                sequence.refine();
+            }
+            for text in words {
+                if let Some(request) = &mut self.request {
+                    if crate::live_analysis::control_session::explicit_send(text) {
+                        request.clear();
+                    }
+                    if !request.is_empty() {
+                        request.push('\n');
+                    }
+                    request.push_str(text);
+                }
+                sequence.refine_request(text);
+            }
+            self.stopped |= self.reservation.is_some();
+        }
         self.reservation = None;
         self.pending = None;
         self.delivered.clear();
         self.blocked = None;
         self.invalid = None;
         self.invalid_count = 0;
+        if self.sequence.is_some() {
+            self.publish(messages, None, None, if self.needs_observation() {
+                "Correction received. Only observe to reconcile the previous uncertain effect. Never repeat it."
+            } else {
+                "Apply the correction to the existing object or unsent draft. Keep earlier constraints and completed work. Discard earlier coordinates. Recheck the target and selection before acting."
+            });
+        }
     }
 
     fn remove_directive(&mut self, messages: &mut Vec<Message>) {
@@ -137,6 +461,28 @@ impl DesktopProgress {
         self.observe_after.is_some()
     }
 
+    fn input_stopped(&self) -> bool {
+        self.stopped || self.stale_clicks >= CLICK_FAILURE_LIMIT
+    }
+
+    pub(super) fn stale_click_reply(&self, words: &str) -> Option<String> {
+        (self.stale_clicks >= CLICK_FAILURE_LIMIT && !self.needs_observation()).then(|| {
+            if words.chars().any(|c| ('一'..='鿿').contains(&c)) {
+                "没点到，目标已变化或不可用。".to_owned()
+            } else {
+                "No click was sent. The target moved or is unavailable.".to_owned()
+            }
+        })
+    }
+
+    pub(super) fn take_check(&mut self) -> bool {
+        std::mem::take(&mut self.pending_check)
+    }
+
+    pub(super) fn answer_only(&self) -> bool {
+        self.input_stopped() && !self.needs_observation()
+    }
+
     pub(in crate::agent) fn before_dispatch(
         &mut self,
         calls: &[ToolCallRequest],
@@ -144,6 +490,16 @@ impl DesktopProgress {
     ) -> Option<LoopGuardIntervention> {
         self.pending = None;
         self.invalid = None;
+        if self.stale_clicks >= CLICK_FAILURE_LIMIT
+            && !self.needs_observation()
+            && !calls.is_empty()
+        {
+            return Some(LoopGuardIntervention {
+                action: LoopGuardAction::StopLoop,
+                reason: "Three clicks were withheld before dispatch. Do not request another input or inspection.".into(),
+                prompt: String::new(),
+            });
+        }
         if calls.len() > 1
             && calls
                 .iter()
@@ -157,10 +513,22 @@ impl DesktopProgress {
         }
         let [call] = calls else { return None };
         let call = crate::tools::unified_control::effective_request(call);
-        if call.name != "nexa_desktop" {
+        // Routing intentionally refuses a targetless gesture with no frame.
+        // The isolated bar can explain that refusal before the generic
+        // "target.kind required" error sends the model to the wrong adapter.
+        let args = gesture(&call.arguments)?;
+        let missing_binding = self.sequence.is_some()
+            && call.name == crate::tools::unified_control::TOOL_NAME
+            && args.get("target").is_none()
+            && args.get("control").is_none()
+            && args.get("frame").is_none()
+            && matches!(
+                args["action"].as_str(),
+                Some("click" | "move" | "drag" | "highlight" | "scroll" | "type" | "press")
+            );
+        if call.name != "nexa_desktop" && !missing_binding {
             return None;
         }
-        let args = gesture(&call.arguments)?;
         if let Some(sequence) = &mut self.sequence {
             // Typed and microphone handoffs have one owner per turn. Allow
             // read-only reconciliation after an uncertain effect, never a replay.
@@ -176,6 +544,26 @@ impl DesktopProgress {
                     prompt: String::new(),
                 });
             }
+            if !self.guide_only && !self.stopped && self.observe_after.is_none() && !inspect {
+                if let Some(hint) = self
+                    .request
+                    .as_deref()
+                    .and_then(|text| pointer_mismatch(text, &args))
+                {
+                    self.invalid_count = self.invalid_count.saturating_add(1);
+                    let reason = format!("No input sent. {hint}");
+                    self.invalid = Some((call.id.clone(), reason.clone()));
+                    return Some(LoopGuardIntervention {
+                        action: if self.invalid_count <= 2 {
+                            LoopGuardAction::BlockToolCalls
+                        } else {
+                            LoopGuardAction::StopLoop
+                        },
+                        reason,
+                        prompt: String::new(),
+                    });
+                }
+            }
             if !self.stopped
                 && self.observe_after.is_none()
                 && sequence.remaining() > 0
@@ -183,9 +571,21 @@ impl DesktopProgress {
             {
                 self.invalid_count = self.invalid_count.saturating_add(1);
                 let repair = self.invalid_count <= 2;
-                let reason =
-                    crate::live_analysis::fast_control::proposal_error(&args, false, false, repair)
-                        .to_string();
+                let mut correction =
+                    crate::live_analysis::fast_control::proposal_error(&args, false, false, repair);
+                // A malformed proposal did not consume a frame. Preserve the
+                // reference in the repair message only, never fill in a
+                // missing input binding on the model's behalf.
+                if repair && correction["reason"] == "missing_frame" {
+                    self.latest_frame = self.latest_frame.filter(|n| evidence(Some(*n)).is_some());
+                    if let Some(n) = self.latest_frame {
+                        correction["latestFrame"] = json!(n);
+                        correction["expectedFields"] = json!(format!(
+                            "Check the supplied FRAME {n}. If it still shows your target include \"frame\":{n} in the corrected action. Do not request another image just to recover its number."
+                        ));
+                    }
+                }
+                let reason = correction.to_string();
                 self.invalid = Some((call.id.clone(), reason.clone()));
                 return Some(LoopGuardIntervention {
                     action: if repair {
@@ -286,7 +686,9 @@ impl DesktopProgress {
         let mut latest = None;
         for call in calls {
             let call = crate::tools::unified_control::effective_request(call);
-            if call.name != "nexa_desktop" {
+            if call.name != "nexa_desktop"
+                && !self.invalid.as_ref().is_some_and(|(id, _)| *id == call.id)
+            {
                 continue;
             }
             let Some(receipt) = summaries.iter().find(|s| s.call_id == call.id) else {
@@ -295,18 +697,93 @@ impl DesktopProgress {
             let Some(args) = gesture(&call.arguments) else {
                 continue;
             };
-            let kind = operation(&args);
+            let kind = if args["action"] == "list_windows" {
+                "list_windows"
+            } else {
+                operation(&args)
+            };
             let artifacts = receipt.artifacts.as_ref();
             let data = artifacts.and_then(|a| a.get("data"));
-            let frame = data
-                .and_then(|d| d["frame"].as_u64())
-                .filter(|&n| !receipt.is_error && args["frame"].as_u64().is_none_or(|f| n > f));
-            if frame.is_some() && matches!(kind, "observe" | "look") {
-                self.detail_frame = frame.filter(|_| kind == "look" && args["view"] == "detail");
+            let outcome = input_outcome(&args, receipt);
+            let replacement =
+                outcome != InputOutcome::DeliveredOrUncertain && replacement_view(&args, receipt);
+            let frame = data.and_then(|d| d["frame"].as_u64()).filter(|&n| {
+                (!receipt.is_error || replacement)
+                    && n > 0
+                    && args["frame"].as_u64().is_none_or(|f| n > f)
+            });
+            if let Some(n) = frame {
+                // A successful gesture normally returns the full active
+                // display, even if it was executed from a magnified crop.
+                // Preserve the older receipt format for explicit look/observe.
+                let cropped = data
+                    .and_then(|d| d["cropped"].as_bool())
+                    .or_else(|| match kind {
+                        "observe" => Some(false),
+                        "look" => {
+                            Some(!matches!(args["view"].as_str(), Some("active" | "desktop")))
+                        }
+                        _ => None,
+                    });
+                if let Some(cropped) = cropped {
+                    self.detail_frame = cropped.then_some(n);
+                }
             }
-            let changed = data.and_then(|d| d["screenChanged"].as_bool());
+            let changed = data.and_then(|d| {
+                if kind == "scroll" {
+                    d["targetRegionChanged"]
+                        .as_bool()
+                        .or_else(|| d["screenChanged"].as_bool())
+                } else {
+                    d["screenChanged"].as_bool()
+                }
+            });
+            // A rejected proposal did not deliver input. A new receiver on
+            // the other hand can only be inspected, never blindly clicked.
+            let stale = outcome != InputOutcome::DeliveredOrUncertain
+                && receipt.is_error
+                && !replacement
+                && artifacts.is_some_and(|v| {
+                    (v["code"] == "computer_observation_stale" && v["sideEffect"] == "not_started")
+                        || (outcome == InputOutcome::ClickWithheld
+                            && matches!(
+                                v["code"].as_str(),
+                                Some("computer_target_occluded" | "invalid_tool_request")
+                            ))
+                });
+            match outcome {
+                InputOutcome::ClickWithheld => {
+                    self.stale_clicks = self.stale_clicks.saturating_add(1)
+                }
+                InputOutcome::DeliveredOrUncertain => self.stale_clicks = 0,
+                InputOutcome::NoDecision => {}
+            }
+            let view_check = data.and_then(|d| d["evidence"]["viewCheck"].as_str());
+            let changed_receiver = kind == "click"
+                && frame.is_some()
+                && !receipt.is_error
+                && data.is_some_and(|d| {
+                    d["inputEpochMatched"] == true
+                        && d["clickForegroundObserved"] == true
+                        && d["evidence"]["uncertain"] == true
+                });
+            if self.stale_clicks >= CLICK_FAILURE_LIMIT {
+                self.pending_check = false;
+            } else if self.checks_used < 2
+                && !matches!(kind, "look" | "observe" | "list_windows")
+                && (stale
+                    || changed_receiver
+                    || (kind == "click" && view_check == Some("no_visible_change")))
+            {
+                self.pending_check = true;
+                self.checks_used += 1;
+            }
             if let Some((_, decision)) = self.pending.take().filter(|(id, _)| {
-                id == &call.id && frame.is_some() && (kind != "scroll" || changed == Some(false))
+                !receipt.is_error
+                    && outcome != InputOutcome::ClickWithheld
+                    && id == &call.id
+                    && frame.is_some()
+                    && (kind != "scroll" || changed == Some(false))
             }) {
                 if self.delivered.len() == 12 {
                     self.delivered.pop_front();
@@ -336,16 +813,50 @@ impl DesktopProgress {
             ) {
                 self.observe_after = Some(args["frame"].as_u64().unwrap_or_default());
                 "effect uncertain"
-            } else if receipt.is_error && data.is_some_and(|d| d["status"] == "stale_no_input") {
+            } else if stale {
+                "stale before input"
+            } else if replacement {
                 "reobserved"
             } else if receipt.is_error {
                 "blocked"
+            } else if kind == "list_windows" {
+                "inventory"
             } else if data.is_some_and(|d| d["status"] == "hover_withheld") {
                 "click withheld"
             } else if receipt.content.starts_with(NOT_FOUND) {
                 "not found"
-            } else if data.is_some_and(|d| d["evidence"]["effectVerified"] == true) {
+            } else if let Some(number) = frame.filter(|&n| {
+                data.is_some_and(|d| {
+                    let evidence = &d["evidence"];
+                    matches!(
+                        (kind, d["status"].as_str()),
+                        ("open_app", Some("window_activated"))
+                            | ("alt+tab", Some("window_switched"))
+                    ) && evidence["delivery"] == "delivered"
+                        && evidence["effectObserved"] == true
+                        && evidence["effectVerified"] == true
+                        && evidence["uncertain"] == false
+                        && d["inputEpochMatched"] == true
+                        && d["foregroundVerified"] == true
+                        && crate::live_analysis::control_session::matched_view(
+                            d["status"].as_str().unwrap_or_default(),
+                            n,
+                            d,
+                        )
+                })
+            }) {
+                if self.verified.len() == 4 {
+                    self.verified.pop_front();
+                }
+                self.verified.push_back((kind, number));
                 "foreground verified"
+            } else if matches!(
+                view_check,
+                Some("menu" | "menu_closed" | "popup" | "popup_closed" | "foreground")
+            ) {
+                "visible transition"
+            } else if view_check == Some("no_visible_change") {
+                "unchanged"
             } else if matches!(kind, "open_app" | "open_url") {
                 "requested"
             } else {
@@ -354,8 +865,15 @@ impl DesktopProgress {
             if let Some(sequence) = &mut self.sequence {
                 if let Some((id, step)) = self.reservation.take() {
                     let data = data.unwrap_or(&Value::Null);
-                    self.stopped |=
-                        id != call.id || !sequence.finish_desktop(&step, data, receipt.is_error);
+                    let admitted =
+                        if receipt.is_error && !replacement && data["status"] == "stale_no_input" {
+                            self.observe_after = Some(args["frame"].as_u64().unwrap_or_default());
+                            &Value::Null
+                        } else {
+                            data
+                        };
+                    self.stopped |= id != call.id
+                        || !sequence.finish_desktop(&step, admitted, receipt.is_error);
                     if status == "effect uncertain" || data["evidence"]["uncertain"] == true {
                         self.observe_after = Some(args["frame"].as_u64().unwrap_or_default());
                         self.stopped |= data["evidence"]["delivery"] != "requested";
@@ -372,10 +890,19 @@ impl DesktopProgress {
         let Some((frame, changed, status, timing)) = latest else {
             return;
         };
-        let next = if self.needs_observation() {
+        let invalid = self.invalid.take();
+        let next = if self.answer_only() {
+            "No more input. Report only verified progress. If the result is unclear name the last action and what could not be confirmed."
+        } else if self.needs_observation() {
             "Input may have occurred. Only observe the current desktop. Reconcile the effect before any further input."
+        } else if status == "visible transition" {
+            "A verified menu, popup or window transition followed the click. Use the new frame to locate the next visible item. Do not repeat the previous click. Verify focus before typing."
+        } else if status == "unchanged" {
+            "Input was delivered but no visible effect was confirmed. Recheck focus, selection and open menus. Use a different route if still needed. Never repeat a toggle, text or send."
+        } else if status == "stale before input" {
+            "No input was sent. Use a new observation and re-locate the target. Do not reuse old coordinates."
         } else if status == "invalid proposal" {
-            self.invalid.as_ref().map_or(
+            invalid.as_ref().map_or(
                 "No input. Correct the rejected arguments.",
                 |(_, reason)| reason.as_str(),
             )
@@ -387,6 +914,10 @@ impl DesktopProgress {
             "The requested view is attached. Use its frame for the next decision. Look again only for a changed region, unreadable detail or a loading transition."
         } else if status == "reobserved" {
             "No input sent. Use the attached newer view to replan, without a redundant look."
+        } else if status == "foreground verified" && frame.is_some() {
+            "The requested app is in front. Inspect this attached image now. Preserve the user's next instruction. Do not reopen, list windows or request the same view unless the target is still loading."
+        } else if status == "not found" && frame.is_some() {
+            "No app was launched. Inspect the taskbar and visible shortcuts, or use Start search and check the exact application result. Do not repeat open_app."
         } else if status == "blocked" {
             "Follow the refusal or correction. Never work around a denial."
         } else if status == "repeat withheld" {
@@ -404,11 +935,30 @@ impl DesktopProgress {
         } else {
             "Check the actual target and effect in the latest view. Pixel changes alone prove nothing."
         };
-        let progress = json!({"recent":self.recent,"latestFrame":frame,"pixelsChanged":changed,"lastActionMs":timing,
-            "stepsRemaining":self.sequence.as_deref().map(|s| if self.stopped {0} else {s.remaining()}),
-            "inputStopped":self.stopped,"lastModelMs":self.model_latency,"heldModifiers":[]});
+        if status != "invalid proposal" {
+            self.latest_frame = frame;
+        }
+        self.publish(messages, changed, timing, next);
+    }
+
+    fn publish(
+        &mut self,
+        messages: &mut Vec<Message>,
+        changed: Option<bool>,
+        timing: Option<u64>,
+        next: &str,
+    ) {
+        let progress = json!({"recent":self.recent,"latestFrame":self.latest_frame,"pixelsChanged":changed,"lastActionMs":timing,
+            "verifiedForeground": self.verified, "deliveryLimits":self.sequence.as_deref().map(Sequence::delivery_limits),
+            "stepsRemaining":self.sequence.as_deref().map(|s| if self.input_stopped() {0} else {s.remaining()}),
+            "inputStopped":self.input_stopped(),"lastModelMs":self.model_latency,"heldModifiers":[]});
+        let binding = self
+            .latest_frame
+            .filter(|_| !self.input_stopped() && !self.needs_observation())
+            .map(|n| format!(" Use \"frame\":{n} for a gesture on this image."))
+            .unwrap_or_default();
         let text = format!(
-            "Desktop progress {progress}\n{next} Check the requested end state before any more input. If already satisfied, stop. Preserve completed steps, including after a view change. Report only verified effects."
+            "Desktop progress {progress}\n{next}{binding} Check the requested end state before any more input. If already satisfied, stop. Preserve completed steps, including after a view change. Report only verified effects."
         );
         self.remove_directive(messages);
         if let Some(message) = prompt_ir::controller_state_message(text) {
@@ -422,6 +972,270 @@ impl DesktopProgress {
 mod tests {
     use super::*;
     use crate::llm::{PromptLifetime, Role};
+
+    #[test]
+    fn fast_desktop_pointer_intent_is_not_satisfied_by_hover_or_the_wrong_button() {
+        let left = json!({"action":"click","x":3,"y":10,"frame":32});
+        for words in [
+            "请双击微信",
+            "右键菜单",
+            "点两下那个图标",
+            "向下滚动聊天",
+            "right click it",
+        ] {
+            assert!(pointer_mismatch(words, &left).is_some(), "{words}");
+        }
+        let guide = json!({"action":"highlight","frame":32,"x":3,"y":10});
+        assert!(pointer_mismatch("点击微信", &guide).is_some());
+        assert!(pointer_mismatch("点一下", &left).is_none());
+        assert!(pointer_mismatch("双击微信", &json!({"action":"click","click_count":2})).is_none());
+        assert!(
+            pointer_mismatch("右击图标", &json!({"action":"click","button":"right"})).is_none()
+        );
+        assert!(pointer_mismatch("帮我指出怎么点击", &guide).is_none());
+    }
+
+    #[test]
+    fn fast_desktop_replay_correlated_menu_continues_but_unrelated_window_stays_fenced() {
+        let click = json!({"action":"click","button":"right","x":155,"y":420,"frame":303});
+        for (trusted, expected) in [(true, false), (false, true)] {
+            let mut state = DesktopProgress::for_request(true, "在菜单中选择粘贴");
+            let mut messages = vec![];
+            assert!(state
+                .before_dispatch(&[request(&click)], |_| None)
+                .is_none());
+            let frame = crate::live_analysis::control_session::View {
+                number: 306,
+                changed: true,
+                jpeg: String::new(),
+            };
+            let mut meta = json!({"backend":"desktop_gdi","frame":306,"sourceFrame":303,"baselineFrame":303,
+                "sameReceiver":false,"sameView":true,"screenChanged":true,"inputEpochMatched":true,
+                "clickForegroundObserved":!trusted,"status":"input_delivered","clickTransitionVerified":trusted,"clickTransition":"menu"});
+            meta["evidence"] = crate::live_analysis::control_session::readback_evidence(
+                "input_delivered",
+                Some(303),
+                &frame,
+                &meta,
+                true,
+            );
+            result(
+                &mut state,
+                &mut messages,
+                click.clone(),
+                false,
+                json!({"data":meta}),
+            );
+            assert_eq!(state.needs_observation(), expected);
+            assert_eq!(state.take_check(), expected);
+            assert!(!state.take_check());
+            if trusted {
+                assert!(!state.stopped);
+                let select = json!({"action":"click","x":191,"y":453,"frame":306});
+                assert!(state
+                    .before_dispatch(&[request(&select)], |_| None)
+                    .is_none());
+            } else {
+                let see = json!({"action":"observe"});
+                assert!(state.before_dispatch(&[request(&see)], |_| None).is_none());
+                result(
+                    &mut state,
+                    &mut messages,
+                    see,
+                    false,
+                    json!({"data":{"frame":307,"status":"inspection"}}),
+                );
+                assert!(state.answer_only());
+            }
+        }
+    }
+
+    #[test]
+    fn fast_desktop_failed_before_dispatch_schedules_a_single_read_never_an_input() {
+        let mut p = DesktopProgress::for_request(true, "点击");
+        let a = json!({"action":"click","x":10,"y":20,"frame":297});
+        assert!(p.before_dispatch(&[request(&a)], |_| None).is_none());
+        result(
+            &mut p,
+            &mut vec![],
+            a,
+            true,
+            json!({"code":"computer_observation_stale","sideEffect":"not_started"}),
+        );
+        assert!(p.take_check());
+        assert!(!p.take_check());
+        assert!(!p.stopped);
+    }
+
+    #[test]
+    fn fast_desktop_stale_clicks_do_not_spin_or_claim_delivery() {
+        let mut p = DesktopProgress::for_request(true, "打开通知");
+        for n in 1..=3 {
+            result(
+                &mut p,
+                &mut vec![],
+                json!({"action":"observe"}),
+                false,
+                json!({"data":{"frame":n,"status":"inspection"}}),
+            );
+            result(
+                &mut p,
+                &mut vec![],
+                json!({"action":"click","x":90,"y":80,"frame":n}),
+                true,
+                json!({"code":"computer_observation_stale","sideEffect":"not_started"}),
+            );
+            assert_eq!(p.stale_click_reply("点开").is_some(), n == 3);
+        }
+        p.user_steered(&mut vec![]);
+        assert!(p.stale_click_reply("点开").is_none());
+    }
+
+    #[test]
+    fn fast_desktop_three_withheld_clicks_stop_before_more_inventory_or_input() {
+        let mut p = DesktopProgress::for_request(true, "打开浏览器");
+        let mut messages = vec![];
+        for (index, rejection) in [
+            json!({"code":"computer_observation_stale","sideEffect":"not_started"}),
+            json!({"code":"invalid_tool_request","message":"nexa_desktop failed: Invalid input: Invalid input: Another window or overlay owns the approved input point; no pointer input was sent."}),
+            json!({"code":"computer_approval_target_stale","sideEffect":"not_started"}),
+        ].into_iter().enumerate() {
+            let n = 555 + index;
+            let observe = json!({"action":"observe"});
+            assert!(p.before_dispatch(&[request(&observe)], |_| None).is_none());
+            result(&mut p, &mut messages, observe, false, json!({"data":{"frame":n,"status":"inspection"}}));
+            let click = json!({"action":"click","frame":n,"x":125,"y":960});
+            assert!(p.before_dispatch(&[request(&click)], |_| None).is_none());
+            result(&mut p, &mut messages, click, true, rejection);
+            assert_eq!(p.take_check(),index<2);
+            assert_eq!(p.answer_only(),index==2);
+            if index==1 {
+                result(&mut p,&mut messages,json!({"action":"list_windows"}),false,json!({"data":{"status":"inventory"}}));
+                assert_eq!(p.stale_clicks,2);
+            }
+        }
+        assert!(p.stale_click_reply("打开浏览器").is_some());
+        for extra in [
+            json!({"action":"list_windows"}),
+            json!({"action":"click","x":125,"y":960,"frame":557}),
+        ] {
+            let refusal = p.before_dispatch(&[request(&extra)], |_| None).unwrap();
+            assert!(refusal.action == LoopGuardAction::StopLoop);
+        }
+        p.user_steered(&mut messages);
+        assert!(!p.answer_only());
+    }
+
+    #[test]
+    fn fast_desktop_click_counts_use_host_receipts_even_on_a_compound_or_failed_step() {
+        let mut p = DesktopProgress::for_request(true, "打开窗口，写入草稿");
+        let mut messages = vec![];
+        let compound =
+            json!({"action":"click","frame":8,"x":300,"y":400,"text":"private","intent":"draft"});
+        let stale = json!({"code":"computer_observation_stale","sideEffect":"not_started"});
+        result(&mut p, &mut messages, compound.clone(), true, stale.clone());
+        result(
+            &mut p,
+            &mut messages,
+            compound.clone(),
+            true,
+            json!({"code":"computer_target_occluded","sideEffect":"not_started",
+            "pointerDispatch":{"requestedDelivered":false,"moveEvents":5,"buttonDown":0,"buttonUp":0}}),
+        );
+        assert_eq!(p.stale_clicks, 2);
+        for error in [
+            json!({"code":"invalid_tool_request","message":"Unrelated argument error"}),
+            json!({"code":"loop_guard_blocked","sideEffect":"not_started"}),
+        ] {
+            result(&mut p, &mut messages, compound.clone(), true, error);
+            assert_eq!(p.stale_clicks, 2);
+        }
+        for meta in [
+            json!({"code":"computer_observation_stale","sideEffect":"not_started",
+                "data":{"pointerDispatch":{"requestedDelivered":true,"buttonDown":1,"buttonUp":1}}}),
+            json!({"code":"computer_observation_stale","sideEffect":"not_started",
+                "pointerDispatch":{"requestedDelivered":null,"buttonDown":1,"buttonUp":0}}),
+            json!({"code":"computer_target_occluded","sideEffect":"may_have_occurred"}),
+            json!({"data":{"evidence":{"delivery":"delivered","uncertain":true}}}),
+            json!({"code":"computer_target_occluded","sideEffect":"not_started",
+                "toolOutput":{"data":{"pointerDispatch":{"requestedDelivered":true,"buttonDown":2,"buttonUp":2}}}}),
+            json!({"code":"computer_target_occluded","sideEffect":"not_started",
+                "data":{"evidence":{"delivery":"partial","uncertain":false}}}),
+        ] {
+            p.stale_clicks = 2;
+            result(&mut p, &mut messages, compound.clone(), true, meta);
+            assert_eq!(p.stale_clicks, 0);
+            assert!(p.stale_click_reply("打开窗口").is_none());
+        }
+    }
+
+    #[test]
+    fn fast_desktop_corrections_preserve_the_task_and_draft_boundary() {
+        let mut p = DesktopProgress::for_request(true, "查价后起草邮件，不要发送");
+        p.apply_corrections(&mut vec![], &["换成折线图".into(), "改成周五".into()]);
+        let request = p.request.as_ref().unwrap();
+        assert!(request.contains("查价") && request.contains("折线图"));
+        assert!(crate::live_analysis::control_session::draft_only(request));
+        assert!(!p.sequence.as_ref().unwrap().accepts(
+            "computer_use",
+            &json!({"action":"press","key_sequence":"enter","frame":42})
+        ));
+    }
+
+    #[test]
+    fn fast_desktop_repeated_win_rejection_is_terminal_and_not_an_image_failure() {
+        let call = request(&json!({"action":"press","frame":514,"key_sequence":"win"}));
+        let mut receipt = ToolDispatchSummary {
+            call_id: call.id.clone(),
+            content: "irrelevant".into(),
+            is_error: true,
+            artifacts: Some(
+                json!({"code":"desktop_shortcut_restricted","sideEffect":"not_started",
+                "data":{"status":"shortcut_withheld","shortcutFailure":"desktop_shortcut_restricted","evidence":{"delivery":"not_sent"}}}),
+            ),
+        };
+        let reply = |r: &ToolDispatchSummary| {
+            view_failure_reply(
+                "打开我们的Chrome。",
+                std::slice::from_ref(&call),
+                std::slice::from_ref(r),
+            )
+        };
+        assert_eq!(
+            reply(&receipt).as_deref(),
+            Some("当前窗口不允许使用快捷键。")
+        );
+        receipt.artifacts.as_mut().unwrap()["sideEffect"] = json!("may_have_occurred");
+        assert!(reply(&receipt).is_none());
+    }
+
+    #[test]
+    fn fast_desktop_capture_failure_is_scoped_and_never_claims_success() {
+        let view = request(&json!({"action":"observe"}));
+        let mut receipt = ToolDispatchSummary {
+            call_id: view.id.clone(),
+            is_error: true,
+            content: "untrusted text".into(),
+            artifacts: Some(
+                json!({"code":"desktop_foreground_unavailable","sideEffect":"not_started",
+                "data":{"status":"view_unavailable","captureFailure":"desktop_foreground_unavailable",
+                "evidence":{"uncertain":false,"delivery":"not_sent"}}}),
+            ),
+        };
+        let reply = |r: &ToolDispatchSummary| {
+            view_failure_reply(
+                "看看微信",
+                std::slice::from_ref(&view),
+                std::slice::from_ref(r),
+            )
+        };
+        assert!(reply(&receipt).unwrap().contains("看不到目标窗口"));
+        receipt.call_id = "older".into();
+        assert!(reply(&receipt).is_none());
+        receipt.call_id = view.id.clone();
+        receipt.artifacts.as_mut().unwrap()["data"]["evidence"]["uncertain"] = json!(true);
+        assert!(reply(&receipt).is_none());
+    }
 
     #[test]
     fn fast_guide_turn_never_converts_a_pointer_request_to_input() {
@@ -537,7 +1351,12 @@ mod tests {
             .text_content()
             .contains("private query"));
         state.user_steered(&mut messages);
-        assert!(state.before_dispatch(&[request(&edit)], |_| None).is_none());
+        assert!(state.before_dispatch(&[request(&edit)], |_| None).is_some());
+        assert!(messages
+            .last()
+            .unwrap()
+            .text_content()
+            .contains(r#""submitted":true"#));
     }
 
     #[test]
@@ -593,6 +1412,84 @@ mod tests {
         );
         assert_eq!(state.detail_frame, None);
         assert!(state.before_dispatch(&[write(11)], |_| None).is_none());
+    }
+
+    #[test]
+    fn fast_desktop_crop_guard_follows_aim_pointer_and_full_post_action_readback() {
+        for view in ["aim", "pointer", "detail"] {
+            let mut state = DesktopProgress::for_request(true, "Read a label and type it in Notes");
+            let mut messages = Vec::new();
+            result(
+                &mut state,
+                &mut messages,
+                json!({"action":"look","view":view,"frame":9,"x":510,"y":450}),
+                false,
+                json!({"data":{"frame":10,"cropped":true,"status":"inspection"}}),
+            );
+            assert_eq!(state.detail_frame, Some(10));
+            let write = |n| {
+                request(
+                    &json!({"action":"click","frame":n,"text":"private","x":500,"y":510,"intent":"draft"}),
+                )
+            };
+            assert!(state
+                .before_dispatch(&[write(10)], |_| None)
+                .unwrap()
+                .reason
+                .contains("crop"));
+            let click = json!({"action":"click","frame":10,"x":500,"y":510});
+            assert!(state
+                .before_dispatch(&[request(&click)], |_| None)
+                .is_none());
+            result(
+                &mut state,
+                &mut messages,
+                click,
+                false,
+                json!({"data":{"frame":11,"status":"delivered","cropped":false,"screenChanged":true}}),
+            );
+            assert_eq!(state.detail_frame, None);
+            assert!(state.before_dispatch(&[write(11)], |_| None).is_none());
+        }
+    }
+
+    #[test]
+    fn fast_desktop_replacement_binds_the_new_image_without_counting_a_failed_click() {
+        let click = json!({"action":"click","frame":70,"x":500,"y":510});
+        let verified = json!({"code":"computer_observation_stale","sideEffect":"not_started","data":{
+            "status":"stale_no_input","frame":71,"sourceFrame":70,"baselineFrame":70,
+            "inputEpochMatched":true,"sameReceiver":true,"sameView":true,"cropped":false,
+            "evidence":{"delivery":"not_sent","uncertain":false}}});
+        let check = |metadata: Value| {
+            let mut state = DesktopProgress::for_request(true, "Click the icon");
+            let mut messages = Vec::new();
+            assert!(state
+                .before_dispatch(&[request(&click)], |_| Some(blake3::hash(b"screen")))
+                .is_none());
+            result(&mut state, &mut messages, click.clone(), true, metadata);
+            assert!(state.delivered.is_empty());
+            state
+        };
+        let mut state = check(verified.clone());
+        assert_eq!(state.correction_frame(), Some(71));
+        assert!(state
+            .before_dispatch(&[request(&click)], |_| None)
+            .is_some());
+        assert_eq!(state.sequence.as_ref().unwrap().remaining(), 23);
+        for field in [
+            "sourceFrame",
+            "baselineFrame",
+            "inputEpochMatched",
+            "sameReceiver",
+            "sameView",
+            "evidence",
+        ] {
+            let mut unverified = verified.clone();
+            unverified["data"][field] = Value::Null;
+            let state = check(unverified);
+            assert!(state.correction_frame().is_none());
+            assert!(state.needs_observation());
+        }
     }
 
     #[test]
@@ -772,6 +1669,96 @@ mod tests {
         assert!(
             !update.contains("private") && !update.contains("321") && !update.contains("打开窗口")
         );
+    }
+
+    #[test]
+    fn fast_computer_use_corrections_preserve_budget_frame_floor_and_only_verified_facts() {
+        let mut state = DesktopProgress::for_request(true, "Switch to another app");
+        let mut messages = Vec::new();
+        let switch = json!({"action":"press","key_sequence":"alt+tab","frame":7});
+        assert!(state
+            .before_dispatch(&[request(&switch)], |_| None)
+            .is_none());
+        result(
+            &mut state,
+            &mut messages,
+            switch,
+            false,
+            json!({"data":{
+                "frame":8,"status":"window_switched","inputEpochMatched":true,
+                "foregroundVerified":true,"screenChanged":true,
+                "evidence":{"delivery":"delivered","effectVerified":true,"effectObserved":true,"uncertain":false}
+            }}),
+        );
+        for _ in 0..3 {
+            state.user_steered(&mut messages);
+            assert_eq!(state.correction_frame(), Some(8));
+            assert_eq!(messages.len(), 1);
+            let text = messages[0].text_content();
+            assert!(text.contains(r#""stepsRemaining":23"#));
+            assert!(text.contains(r#""verifiedForeground":[["alt+tab",8]]"#));
+        }
+        let old = json!({"action":"click","frame":7,"x":55,"y":80});
+        assert!(state.before_dispatch(&[request(&old)], |_| None).is_some());
+        let click = json!({"action":"click","frame":8,"x":55,"y":80});
+        assert!(state
+            .before_dispatch(&[request(&click)], |_| None)
+            .is_none());
+        result(
+            &mut state,
+            &mut messages,
+            click,
+            false,
+            json!({"data":{
+                "frame":9,"screenChanged":true, "evidence":{"effectVerified":true}
+            }}),
+        );
+        state.user_steered(&mut messages);
+        assert_eq!(state.verified.len(), 1);
+        assert_eq!(state.sequence.as_ref().unwrap().remaining(), 22);
+    }
+
+    #[test]
+    fn fast_desktop_missing_frame_offers_a_correction_without_dispatch_or_extra_read() {
+        let mut state = DesktopProgress::for_request(true, "click the button");
+        let mut messages = Vec::new();
+        let read = json!({"action":"observe"});
+        assert!(state.before_dispatch(&[request(&read)], |_| None).is_none());
+        result(
+            &mut state,
+            &mut messages,
+            read,
+            false,
+            json!({"data":{"status":"inspection","frame":52}}),
+        );
+        let missing = json!({"action":"click","x":60,"y":80});
+        let refusal = state
+            .before_dispatch(&[request(&missing)], |number| {
+                assert_eq!(number, Some(52));
+                Some(blake3::hash(b"current"))
+            })
+            .unwrap();
+        assert_eq!(refusal.action, LoopGuardAction::BlockToolCalls);
+        assert!(refusal.reason.contains("FRAME 52"));
+        assert!(state.reservation.is_none());
+        result(
+            &mut state,
+            &mut messages,
+            missing.clone(),
+            true,
+            json!({"code":"loop_guard_blocked","sideEffect":"not_started"}),
+        );
+        assert_eq!(state.sequence.as_ref().unwrap().remaining(), 23);
+        assert!(messages
+            .last()
+            .unwrap()
+            .text_content()
+            .contains(r#""latestFrame":52"#));
+        let expired = state
+            .before_dispatch(&[request(&missing)], |_| None)
+            .unwrap();
+        assert!(!expired.reason.contains("FRAME 52"));
+        assert!(state.latest_frame.is_none());
     }
 
     #[test]

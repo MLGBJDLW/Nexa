@@ -187,6 +187,54 @@ test('keeps the navigation rail icon-only and centered at wide and narrow widths
   await expect(tip).toBeVisible();
 });
 
+test('rail icons respond to focus, hover and repeated clicks without moving their controls', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/missing-route');
+  const rail = page.getByTestId('app-navigation-rail');
+  const settings = rail.getByRole('link', { name: 'Settings' });
+  const workflows = rail.getByRole('link', { name: 'Workflows' });
+  const chat = rail.getByRole('link', { name: 'Chat' });
+
+  await rail.getByTestId('remote-sidebar-link').focus();
+  await page.keyboard.press('Tab');
+  await expect(settings).toBeFocused();
+  expect(await settings.locator('svg').evaluate(icon => icon.getAnimations().some(animation =>
+    animation.effect instanceof KeyframeEffect && animation.effect.getKeyframes().some(frame => frame.rotate),
+  ))).toBe(true);
+
+  await workflows.hover();
+  const pulses = await workflows.locator('svg rect').evaluateAll(nodes =>
+    nodes.map(node => node.getAnimations()[0]?.effect?.getTiming().delay));
+  expect(pulses).toHaveLength(2);
+  expect(pulses[1]).toBeGreaterThan(pulses[0]!);
+
+  const bounds = await chat.boundingBox();
+  await chat.hover();
+  const replay = await chat.evaluate(link => {
+    const icon = link.querySelector('svg')!;
+    const gestures = () => icon.getAnimations().filter(animation => animation.id === 'rail-gesture');
+    const hover = gestures()[0];
+    const frames = (hover.effect as KeyframeEffect).getKeyframes();
+    const directions = frames.map(frame => Math.sign(parseFloat(String(frame.translate))));
+    link.click();
+    const first = gestures()[0];
+    link.click();
+    return { directions, restarted: hover !== first && first !== gestures()[0], active: gestures().length };
+  });
+  expect(replay).toEqual({ directions: [0, -1, 1, -1, 1, 0], restarted: true, active: 1 });
+  await expect(chat).toHaveAttribute('aria-current', 'page');
+  expect(await chat.boundingBox()).toEqual(bounds);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(() => rail.evaluate(element =>
+    element.getAnimations({ subtree: true }).filter(animation => animation.id === 'rail-gesture').length,
+  )).toBe(0);
+  await chat.click();
+  await settings.hover();
+  expect(await settings.locator('svg').evaluate(icon => icon.getAnimations().length)).toBe(0);
+  expect(await chat.locator('svg').evaluate(icon => icon.getAnimations().length)).toBe(0);
+});
+
 test('themed workspace radial menu keeps editing menus, fits edges and executes existing commands', async ({ page }, info) => {
   await page.goto('/missing-route');
   const main = page.locator('main').first();

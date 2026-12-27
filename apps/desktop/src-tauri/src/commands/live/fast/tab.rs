@@ -258,14 +258,9 @@ impl Tab {
         )
     }
 
-    pub async fn action(&self, call: &str, mut args: Value) -> Result<(Value, bool), String> {
+    pub async fn action(&self, call: &str, args: Value) -> Result<(Value, bool), String> {
         use crate::browser::state::FastPointError;
         self.check_focus().map_err(|_| control_session::TAB_LOST)?;
-        if !matches!(args["action"].as_str(), Some("click" | "highlight"))
-            && !(cfg!(windows) && args["action"] == "move")
-        {
-            return Err("browser_input_unsupported".into());
-        }
         let f = self
             .frame
             .lock()
@@ -275,15 +270,8 @@ impl Tab {
                 args["frame"] == f.number && f.at.elapsed() < crate::browser::state::FAST_INPUT_TTL
             })
             .ok_or(control_session::TAB_STALE)?;
-        // The browser binder accepts only action/frame/x/y. Review hints
-        // have already been validated and must not change the bound point.
         let close = args["intent"] == "close";
-        if args["action"] == "click" && (close || args["intent"] == "submit") {
-            args.as_object_mut()
-                .ok_or(control_session::TAB_INVALID)?
-                .remove("intent");
-        }
-        let (action, target) = self
+        let (gesture, target) = self
             .state
             .bind_fast_point(
                 &self.session,
@@ -302,12 +290,24 @@ impl Tab {
                 FastPointError::OwnerChanged => control_session::TAB_LOST,
             })?;
         self.check_focus().map_err(|_| control_session::TAB_LOST)?;
-        if action == "click" && !close && f.closures.contains(&blake3::hash(target.as_bytes())) {
+        let target_hash = blake3::hash(target.as_bytes());
+        let clicked = matches!(gesture.action, "click" | "double_click");
+        let submit = clicked && f.submissions.contains(&target_hash);
+        if (clicked && !close && f.closures.contains(&target_hash))
+            || (submit && (gesture.action == "double_click" || gesture.button.is_some()))
+        {
             *self.frame.lock().unwrap() = None;
             return Err(control_session::TAB_INVALID.into());
         }
-        let result = json!({"action":action,"target":{"kind":"browser","session_id":self.session,"tab_id":self.tab},
+        let mut result = json!({"action":gesture.action,"target":{"kind":"browser","session_id":self.session,"tab_id":self.tab},
             "observation_id":f.id,"target_ref":target});
+        if let Some(button) = gesture.button {
+            result["button"] = json!(button);
+        }
+        if gesture.action == "scroll" {
+            result["scroll_x"] = json!(gesture.scroll_x);
+            result["scroll_y"] = json!(gesture.scroll_y);
+        }
         *self.frame.lock().unwrap() = None;
         *self.last.lock().unwrap() = Some(Dispatch {
             call: call.to_owned(),
@@ -315,9 +315,8 @@ impl Tab {
             pixels: f.pixels,
             page: f.page,
             controls: f.controls.clone(),
-            target: blake3::hash(target.as_bytes()),
+            target: target_hash,
         });
-        let submit = action == "click" && f.submissions.contains(&blake3::hash(target.as_bytes()));
         Ok((result, submit))
     }
 }

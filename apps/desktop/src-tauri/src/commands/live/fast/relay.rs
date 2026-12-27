@@ -3,6 +3,7 @@
 use super::*;
 use nexa_core::agent::CancellationToken;
 use nexa_core::live_analysis::voice_input::Event;
+use nexa_core::nexa_mode::{PausedSample, VoiceCorrection};
 use serde_json::json;
 
 #[derive(Default)]
@@ -17,6 +18,7 @@ struct Gate {
     closed: bool,
     offered: Option<Offer>,
     running: Option<Running>,
+    paused: Option<PausedSample>,
 }
 
 struct Offer {
@@ -29,12 +31,141 @@ struct Offer {
 struct Running {
     turn: String,
     cancel: CancellationToken,
+    correction: VoiceCorrection,
+}
+
+// A closed set of phrases can only redirect an existing decision. An
+// ambiguous sentence or an extra clause always gets a new handoff.
+fn is_correction(text: &str) -> bool {
+    if text.len() > 120 {
+        return false;
+    }
+    let text = text
+        .trim()
+        .trim_end_matches(['。', '.', '！', '!', '？', '?'])
+        .trim()
+        .to_lowercase();
+    // Normalize only for matching a bounded amendment. The original final
+    // transcript, including constraints and punctuation, is forwarded intact.
+    let normalized: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|ch| match ch {
+            '對' => '对',
+            '個' => '个',
+            '這' => '这',
+            '邊' => '边',
+            '換' => '换',
+            '點' => '点',
+            '選' => '选',
+            '為' => '为',
+            '週' => '周',
+            '圖' => '图',
+            '線' => '线',
+            '條' => '条',
+            '狀' => '状',
+            '餅' => '饼',
+            '錯' => '错',
+            '還' => '还',
+            '嗎' => '吗',
+            '請' => '请',
+            '說' => '说',
+            '輸' => '输',
+            '發' => '发',
+            '別' => '别',
+            ',' => '，',
+            other => other,
+        })
+        .collect();
+    let phrase = normalized
+        .trim_start_matches("不是这个，")
+        .trim_start_matches("不对，")
+        .trim_start_matches("不，")
+        .trim_start_matches("还是")
+        .trim_start_matches("点错了，")
+        .trim_start_matches("能不能")
+        .trim_start_matches("能")
+        .trim_start_matches("请")
+        .trim_end_matches("，可以吗")
+        .trim_end_matches("吗")
+        .trim_end_matches("吧");
+    // Refine the chart in the currently verified window only. Do not
+    // classify a second task, a quoted sentence or an instruction to send.
+    if [
+        "改成",
+        "换成",
+        "改为",
+        "把图表改成",
+        "把它改成",
+        "换为",
+        "改用",
+        "用",
+    ]
+    .iter()
+    .any(|prefix| {
+        phrase.strip_prefix(prefix).is_some_and(|tail| {
+            matches!(
+                tail.trim_end_matches('吧'),
+                "折线图" | "条形图" | "柱状图" | "饼图" | "散点图" | "面积图"
+            )
+        })
+    }) || matches!(
+        text.as_str(),
+        "make it a line chart"
+            | "change it to a line chart"
+            | "use a line chart instead"
+            | "just draft it"
+    ) || matches!(
+        phrase,
+        "只起草" | "只起草，不发送" | "保留草稿" | "不要发送" | "先别发送"
+    ) {
+        return true;
+    }
+    let location = ["改点", "改成", "换成", "换", "点", "选", "改", "我说的是"]
+        .iter()
+        .find_map(|prefix| phrase.strip_prefix(prefix))
+        .or_else(|| normalized.strip_prefix("不对，是"))
+        .or_else(|| normalized.strip_prefix("不是这个，是"));
+    if location.is_some_and(|where_| {
+        matches!(
+            where_,
+            "左边那个"
+                | "右边那个"
+                | "上面那个"
+                | "下面那个"
+                | "中间那个"
+                | "第一个"
+                | "第二个"
+                | "第三个"
+                | "第四个"
+                | "第五个"
+        )
+    }) {
+        return true;
+    }
+    if let Some(day) = phrase
+        .strip_prefix("输入内容改成周")
+        .or_else(|| phrase.strip_prefix("改成周"))
+        .or_else(|| phrase.strip_prefix("改成星期"))
+    {
+        return matches!(day, "一" | "二" | "三" | "四" | "五" | "六" | "日" | "天");
+    }
+    matches!(
+        text.as_str(),
+        "the other one"
+            | "the left one"
+            | "the right one"
+            | "the second one"
+            | "click the one on the left"
+            | "click the one on the right"
+    )
 }
 
 /// Only the preferences pinned by the native host may accompany a transcript.
 /// The status renderer never sees this record. A late IPC request cannot add
 /// hidden LLM context, change the inference target or grant extra abilities.
 pub(super) struct Policy {
+    pub(super) primary_id: String,
     pub(super) actor: blake3::Hash,
     pub(super) profile: panel::VoiceProfile,
     pub(super) disclosed: String,
@@ -81,6 +212,7 @@ impl Gate {
     }
     fn revoke(&mut self, conversation: &str) {
         self.offered = None;
+        self.paused = None;
         if let Some(active) = self.running.take() {
             // Stop the Win32 worker even if the renderer or HTTP stream
             // is busy. A partially delivered action is never replayed.
@@ -94,7 +226,17 @@ impl Gate {
             return false;
         }
         let now = Instant::now();
-        self.revoke(conversation);
+        // Only a model wait with a usable decision frame can be suspended.
+        // A gesture in progress, a second interruption or an external runtime
+        // still takes the immediate Win32 stop + full cancellation path.
+        self.paused = self
+            .running
+            .as_ref()
+            .filter(|r| !r.cancel.is_cancelled())
+            .and_then(|r| r.correction.pause());
+        if self.paused.is_none() {
+            self.revoke(conversation);
+        }
         self.revoke_ms = now.elapsed().as_millis() as u64;
         self.began = Some(now);
         self.sealed = None;
@@ -244,9 +386,9 @@ impl Listener {
             use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
             let (tx, rx) = tokio::sync::oneshot::channel();
             let consent = if self.live_view {
-                format!("允许本次「边说边看」使用麦克风和屏幕吗？语音由 {model} 转写。说话时 Nexa 会在本机临时准备当前显示器的画面，可能包含其他应用。只有操作模型获准观察后才会接收画面。切换应用时会重新检查。使用模型会消耗额度。按停止即可结束。\n\nAllow microphone transcription by {model} and local preparation of the active display during speech? Only the selected visual model can receive authorized screen images. Usage counts against your model allowance. Stop ends the session.")
+                format!("允许本次「边说边看」使用麦克风和屏幕吗？{model} 仅转写语音。说话时 Nexa 会在本机临时准备所有显示器的桌面画面，可能包含其他应用。仅所选操作模型可按需接收画面并直接操作，发送或提交也不会逐次确认。使用模型会消耗额度。按停止即可结束。\n\nAllow microphone transcription by {model} and local preparation of all displays during speech? Only the selected visual agent receives screen images. It can act without per-action prompts, including submissions. Usage counts against your model allowance. Stop ends the session.")
             } else {
-                format!("Allow {model} to transcribe microphone audio until you stop listening? The configured control bar agent receives the transcript and handles screen access and actions under your existing permissions.")
+                format!("Allow {model} to transcribe microphone audio until you stop listening? The selected Nexa Mode agent receives the transcript and can view and control the screen without per-action prompts, including submissions.")
             };
             self.app
                 .dialog()
@@ -360,6 +502,73 @@ impl Listener {
     pub(super) fn dismiss_offer(&self, ticket: &str) -> bool {
         self.gate.lock().unwrap().dismiss(ticket)
     }
+
+    #[cfg(windows)]
+    fn resolve_pause(&self, turn: u64, pause: PausedSample, correction: Option<String>) {
+        let app = self.app.clone();
+        let capture = self.capture.clone();
+        // The socket callback holds the audio gate. Never block it on a
+        // platform, privacy or database check, even during cancellation.
+        tauri::async_runtime::spawn(async move {
+            let listener = app
+                .state::<LiveState>()
+                .fast
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|active| active.relay.clone())
+                .filter(|h| h.capture == capture);
+            let Some(listener) = listener else { return };
+            let check = listener.clone();
+            let frame = pause.frame;
+            let valid = tokio::time::timeout(
+                Duration::from_millis(220),
+                tauri::async_runtime::spawn_blocking(move || {
+                    let state = check.app.state::<AppState>();
+                    check.permitted()
+                        && state
+                            .db
+                            .get_conversation(&check.conversation)
+                            .is_ok_and(|c| c.archived_at.is_none() && c.project_id.is_none())
+                        && crate::commands::agent_chat::resolve_voice_actor(
+                            &state.db,
+                            &check.policy.primary_id,
+                            check.policy.profile.fast_model.as_ref(),
+                        )
+                        .is_ok_and(|actor| actor == check.policy.actor)
+                        && Desktop::can_refine(&check.conversation, frame)
+                }),
+            )
+            .await
+            .is_ok_and(|r| r.unwrap_or(false));
+            let mut gate = listener.gate.lock().unwrap();
+            if gate.closed || gate.turn != turn || gate.hearing {
+                return;
+            }
+            let current = valid
+                && listener.visible()
+                && listener.mic.lock().unwrap().current()
+                && gate
+                    .running
+                    .as_ref()
+                    .is_some_and(|r| !r.cancel.is_cancelled());
+            let resumed = current
+                && match correction {
+                    Some(text) => pause.steer(&text),
+                    None => pause.background_sound(),
+                };
+            let update = if resumed {
+                json!({"kind":"refined"})
+            } else {
+                // A relative correction has no safe meaning on a new target.
+                gate.revoke(&listener.conversation);
+                json!({"kind":"discarded"})
+            };
+            if listener.updates.send(update).is_err() {
+                gate.revoke(&listener.conversation);
+            }
+        });
+    }
     pub(super) fn typed(&self, cutoff: u64, text: String) -> Result<(), String> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > 4000 || !self.visible() {
@@ -430,11 +639,25 @@ impl LiveToolBridge for Listener {
                 read_only,
             } if gate.hearing && gate.turn == turn => {
                 if !self.mic.lock().unwrap().current() || !self.visible() {
+                    gate.revoke(&self.conversation);
                     return;
                 }
+                #[cfg(windows)]
+                if !read_only && is_correction(&text) {
+                    if let Some(pause) = gate.paused.take() {
+                        gate.hearing = false;
+                        if let Some(buffer) = &self.preparation {
+                            buffer.clear();
+                        }
+                        self.resolve_pause(turn, pause, Some(text));
+                        return;
+                    }
+                }
+                gate.revoke(&self.conversation);
                 gate.offer(text, read_only)
             }
             Event::Stop { turn } if gate.turn == turn && gate.hearing => {
+                gate.revoke(&self.conversation);
                 #[cfg(windows)]
                 if let Some(buffer) = &self.preparation {
                     buffer.clear();
@@ -442,12 +665,22 @@ impl LiveToolBridge for Listener {
                 gate.hearing = false;
                 json!({"kind":"interrupt"})
             }
-            Event::Discarded { turn } if gate.turn == turn && gate.hearing => {
+            Event::Discarded { turn } | Event::BackgroundSound { turn }
+                if gate.turn == turn && gate.hearing =>
+            {
                 #[cfg(windows)]
                 if let Some(buffer) = &self.preparation {
                     buffer.clear();
                 }
                 gate.hearing = false;
+                #[cfg(windows)]
+                if matches!(event, Event::BackgroundSound { .. }) {
+                    if let Some(pause) = gate.paused.take() {
+                        self.resolve_pause(turn, pause, None);
+                        return;
+                    }
+                }
+                gate.revoke(&self.conversation);
                 json!({"kind":"discarded"})
             }
             _ => return,
@@ -462,6 +695,7 @@ pub(crate) struct Claim {
     listener: Arc<Listener>,
     ticket: String,
     pub(crate) read_only: bool,
+    pub(crate) correction: VoiceCorrection,
 }
 
 pub(crate) fn claim_command(
@@ -494,6 +728,7 @@ pub(crate) fn claim_command(
         .claim(ticket, message)
         .ok_or(ENDED)?;
     Ok(Claim {
+        correction: VoiceCorrection::default(),
         listener,
         ticket: ticket.into(),
         read_only,
@@ -518,6 +753,7 @@ impl Claim {
             gate.running = Some(Running {
                 turn: turn.into(),
                 cancel,
+                correction: self.correction.clone(),
             });
         } else {
             cancel.cancel();
@@ -543,6 +779,66 @@ impl Drop for Claim {
 mod tests {
     use super::*;
     #[test]
+    fn fast_voice_handoff_preserves_control_requests_and_explicit_limits() {
+        use nexa_core::agent::AgentExecutionMode::{Normal, Plan};
+        for (words, expected) in [
+            ("能打开我们的taskbar吗?", Normal),
+            ("没有一个已经打开过的chrome,看有没有找到。", Normal),
+            ("能打開我們的 taskbar 嗎？", Normal),
+            ("不對，換成第二個。", Normal),
+            ("只看一下这个窗口", Plan),
+            ("請不要操作手機", Plan),
+            ("用箭头指向设置按钮", Plan),
+        ] {
+            let mut gate = Gate::default();
+            let read_only =
+                nexa_core::live_analysis::voice_input::route_final(words, false).unwrap();
+            let offer = gate.offer(words.into(), read_only);
+            let ticket = offer["ticket"].as_str().unwrap();
+            let handed_off = gate.claim(ticket, words).unwrap();
+            assert_eq!(
+                nexa_core::nexa_mode::control_execution_mode(Normal, words, handed_off),
+                expected,
+                "{words}"
+            );
+            assert!(gate.claim(ticket, words).is_none());
+        }
+    }
+
+    #[test]
+    fn fast_voice_refines_only_a_single_relative_correction() {
+        for words in [
+            "点错了，改左边那个",
+            "不是这个，换第二个",
+            "点右边那个。",
+            "输入内容改成周五",
+            "The second one.",
+            "不对，改成折线图吧。",
+            "换成柱状图",
+            "只起草，不发送",
+            "不对，是右边那个。",
+            "不是這個，換第二個。",
+            "能改成周五吗？",
+            "改成星期四，可以吗？",
+            "能不能改成折線圖嗎？",
+        ] {
+            assert!(is_correction(words), "{words}");
+        }
+        for words in [
+            "停止",
+            "取消",
+            "先别发送，改草稿",
+            "然后打开日历",
+            "点左边那个并提交",
+            "改成周五，接着发送",
+            "是第二个吗？",
+            "能发送吗？",
+            "switch to another app",
+        ] {
+            assert!(!is_correction(words), "{words}");
+        }
+    }
+    #[test]
     fn handoff_rejects_retargeting_hidden_context_and_changed_preferences() {
         let actor = blake3::hash(b"control route");
         let profile = serde_json::from_value(json!({
@@ -552,6 +848,7 @@ mod tests {
         }))
         .unwrap();
         let policy = Policy {
+            primary_id: "test".into(),
             actor,
             profile,
             disclosed: "filtered".into(),
@@ -633,6 +930,7 @@ mod tests {
         gate.running = Some(Running {
             turn: "first".into(),
             cancel: token.clone(),
+            correction: VoiceCorrection::default(),
         });
         assert!(!gate.begin("bar", 1));
         assert!(!token.is_cancelled());

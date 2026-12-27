@@ -11,6 +11,51 @@ static PHYSICAL: AtomicU64 = AtomicU64::new(0);
 #[cfg(all(windows, feature = "desktop-control"))]
 static DISCRETE_INPUT: AtomicU64 = AtomicU64::new(0);
 static ESCAPE: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(windows, feature = "desktop-control"))]
+static ESCAPE_PRESS: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(windows, feature = "desktop-control"))]
+static ESCAPE_PAIR: AtomicU64 = AtomicU64::new(0);
+
+// Track physical rising edges only, never key text. Key-repeat from a
+// held Esc must not stop a second turn or another application.
+#[cfg(any(test, all(windows, feature = "desktop-control")))]
+#[derive(Default)]
+struct EscapeEdges {
+    down: bool,
+    first: Option<u32>,
+}
+
+#[cfg(any(test, all(windows, feature = "desktop-control")))]
+impl EscapeEdges {
+    fn event(&mut self, escape: bool, down: bool, at: u32) -> Option<bool> {
+        if !escape {
+            if down {
+                self.first = None;
+            }
+            return None;
+        }
+        let pressed = down && !self.down;
+        self.down = down;
+        if !pressed {
+            return None;
+        }
+        let pair = self.first.take().is_some_and(|t| at.wrapping_sub(t) <= 550);
+        if !pair {
+            self.first = Some(at);
+        }
+        Some(pair)
+    }
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(super) async fn wait_for_stop_pair() {
+    let start = ESCAPE_PRESS.load(Ordering::Acquire);
+    // The same physical input monitor already guards native dispatch.
+    let _ = tokio::task::spawn_blocking(monitor_epoch).await;
+    while ESCAPE_PAIR.load(Ordering::Acquire).saturating_sub(start) < 2 {
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+}
 static WINDOWS: OnceLock<Mutex<WindowRevisions>> = OnceLock::new();
 #[cfg(test)]
 static INJECTED_FIXTURE_EVENTS: AtomicU64 = AtomicU64::new(0);
@@ -310,6 +355,18 @@ unsafe extern "system" fn keyboard_hook(
     use windows::Win32::UI::WindowsAndMessaging::*;
     if code >= 0 {
         let event = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if event.flags.0 & LLKHF_INJECTED.0 == 0 {
+            thread_local! { static EDGES: std::cell::RefCell<EscapeEdges> = Default::default(); }
+            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            if let Some(pair) =
+                EDGES.with_borrow_mut(|e| e.event(event.vkCode == 0x1b, down, event.time))
+            {
+                let press = ESCAPE_PRESS.fetch_add(1, Ordering::AcqRel) + 1;
+                if pair {
+                    ESCAPE_PAIR.store(press, Ordering::Release);
+                }
+            }
+        }
         record(
             unsafe { GetForegroundWindow() }.0 as u64,
             event.flags.0 & LLKHF_INJECTED.0 != 0,
@@ -344,6 +401,26 @@ unsafe extern "system" fn mouse_hook(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_desktop_stop_needs_two_distinct_escape_presses() {
+        let mut e = EscapeEdges::default();
+        assert_eq!(e.event(true, true, 100), Some(false));
+        assert_eq!(e.event(true, true, 130), None);
+        e.event(true, false, 180);
+        assert_eq!(e.event(true, true, 230), Some(true));
+        e.event(true, false, 260);
+        assert_eq!(e.event(true, true, 320), Some(false));
+        e.event(true, false, 380);
+        e.event(false, true, 390);
+        assert_eq!(e.event(true, true, 400), Some(false));
+        e.event(true, false, 410);
+        assert_eq!(e.event(true, true, 1200), Some(false));
+        e.event(true, false, 1210);
+        assert_eq!(e.event(true, true, u32::MAX - 50), Some(false));
+        e.event(true, false, 20);
+        assert_eq!(e.event(true, true, 60), Some(true));
+    }
 
     #[test]
     fn different_windows_never_share_input_revisions_and_eviction_never_revalidates() {

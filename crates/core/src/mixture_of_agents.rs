@@ -126,6 +126,9 @@ pub struct MoaBudgetPolicy {
     pub max_parallel: usize,
     #[serde(default)]
     pub max_advisor_calls_per_turn: Option<usize>,
+    /// Already admitted requests may settle. Only new calls are held back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_actual_tokens_soft_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -138,8 +141,8 @@ pub struct MoaReferenceSlot {
     pub reasoning_effort: Option<ReasoningEffort>,
 }
 
-/// A conversation can pin the advisors of the custom preset. Credentials
-/// and endpoints are resolved by the host from the selected connection.
+/// A conversation can pin advisors independently of their review cadence.
+/// Credentials and endpoints are resolved by the host from the connection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MoaRoleModel {
@@ -228,13 +231,11 @@ impl MoaPreset {
                 MoaFanoutCadence::EveryN { iterations: 2 },
                 MoaPrivacyFilter::Display,
             ),
+            // Custom always requires explicit slots. Never synthesize a
+            // different advisor lineup when the user's selections are absent.
             MoaPresetId::Custom => (
                 "Custom Preset",
-                vec![
-                    "independent advisor",
-                    "adversarial reviewer",
-                    "domain specialist",
-                ],
+                vec![],
                 MoaFanoutCadence::UserTurn,
                 MoaPrivacyFilter::Display,
             ),
@@ -258,13 +259,18 @@ impl MoaPreset {
             references,
             fanout,
             reference_max_tokens: None,
-            reference_timeout_secs: default_reference_timeout(),
+            reference_timeout_secs: if id == MoaPresetId::FastReview {
+                Some(15)
+            } else {
+                default_reference_timeout()
+            },
             privacy_filter,
             failure_policy: MoaFailurePolicy::ContinueWithAvailable,
             enabled: true,
             budget_policy: MoaBudgetPolicy {
                 max_parallel: 4,
                 max_advisor_calls_per_turn: None,
+                total_actual_tokens_soft_limit: None,
             },
         }
     }
@@ -310,6 +316,7 @@ pub struct MoaProvider {
     advisors: Vec<MoaAdvisor>,
     advisor_slots: Semaphore,
     advisor_calls_reserved: AtomicU64,
+    advisor_tokens_spent: AtomicU64,
     reviews: Mutex<HashMap<blake3::Hash, Arc<Mutex<ReviewState>>>>,
     usage: RwLock<MoaUsageSnapshot>,
 }
@@ -317,12 +324,13 @@ pub struct MoaProvider {
 #[derive(Default)]
 struct ReviewState {
     iteration: u64,
+    previous_sample: Option<(bool, Vec<u64>)>,
     latest: Option<CachedAdvice>,
 }
 
 struct CachedAdvice {
     fingerprint: blake3::Hash,
-    revisions: Vec<u64>,
+    evidence: Option<blake3::Hash>,
     tail: Message,
 }
 
@@ -375,6 +383,7 @@ impl MoaProvider {
             advisors,
             advisor_slots: Semaphore::new(parallel),
             advisor_calls_reserved: AtomicU64::new(0),
+            advisor_tokens_spent: AtomicU64::new(0),
             reviews: Mutex::default(),
             usage: RwLock::new(MoaUsageSnapshot::default()),
         })
@@ -405,9 +414,15 @@ impl MoaProvider {
         &self,
         request: &CompletionRequest,
     ) -> Result<(CompletionRequest, Usage), CoreError> {
+        // Steering and edits can change a preceding instruction while the
+        // last message and number of messages stay the same. Ignore synthetic
+        // user-role tool observations, which must not create a new turn.
         let mut users = request.messages.iter().filter(|m| m.is_user_request());
         let last_user = users.next_back();
-        let owner = fingerprint(&(&request.routing_session_id, users.count(), last_user))?;
+        // Immutable revision IDs avoid hashing attachments from every past
+        // turn during each call. COW assigns a new ID on any earlier edit.
+        let prior: Vec<_> = users.map(Message::revision).collect();
+        let owner = fingerprint(&(&request.routing_session_id, prior, last_user))?;
         let review = {
             let mut reviews = self.reviews.lock().await;
             // Retain the current turn plus any turns that are still in flight.
@@ -417,9 +432,25 @@ impl MoaProvider {
         // Coalesce retries before reserving their budget. Other turns may run
         // concurrently and no lock follows the request into the acting model.
         let mut state = review.lock().await;
-        let round = self.review(request, &mut state).await?;
-        // Cancellation before the review settles must not advance cadence.
-        state.iteration = state.iteration.saturating_add(1);
+        let sample = (
+            request.tools.as_ref().is_none_or(Vec::is_empty),
+            request.messages.iter().map(Message::revision).collect(),
+        );
+        let round = if state.previous_sample.as_ref() == Some(&sample) {
+            // A transport retry is not another planning step. In particular,
+            // retries must not move the every-N review to an earlier step.
+            AdvisorRound {
+                tail: state.latest.as_ref().map(|entry| entry.tail.clone()),
+                ..Default::default()
+            }
+        } else {
+            state.previous_sample = None;
+            let round = self.review(request, &mut state).await?;
+            // Cancellation before the review settles must not advance cadence.
+            state.iteration = state.iteration.saturating_add(1);
+            state.previous_sample = Some(sample);
+            round
+        };
         drop(state);
         let mut aggregator_request = self.request_for_aggregator(request);
         if let Some(tail) = round.tail {
@@ -436,26 +467,16 @@ impl MoaProvider {
         let cached = state.latest.as_ref();
         let cadence_matches = match self.preset.fanout {
             MoaFanoutCadence::UserTurn => state.iteration == 0,
-            MoaFanoutCadence::Milestone => {
-                cached.is_none() || request.tools.as_ref().is_none_or(Vec::is_empty)
-            }
-            MoaFanoutCadence::PerIteration => true,
+            MoaFanoutCadence::Milestone | MoaFanoutCadence::PerIteration => true,
             MoaFanoutCadence::EveryN { iterations } => {
                 state.iteration.is_multiple_of(iterations.max(1) as u64)
             }
         };
 
         // Full privacy exposes only the current user message, already
-        // included in the owner. Immutable revisions cover exact retries.
+        // included in the owner.
         if !cadence_matches
-            || cached.is_some_and(|previous| {
-                self.preset.privacy_filter == MoaPrivacyFilter::Full
-                    || previous
-                        .revisions
-                        .iter()
-                        .copied()
-                        .eq(request.messages.iter().map(Message::revision))
-            })
+            || (cached.is_some() && self.preset.privacy_filter == MoaPrivacyFilter::Full)
         {
             return Ok(AdvisorRound {
                 tail: cached.map(|entry| entry.tail.clone()),
@@ -478,16 +499,31 @@ impl MoaProvider {
         } else {
             Vec::new()
         };
+        let evidence_key = (!evidence.is_empty())
+            .then(|| fingerprint(&evidence))
+            .transpose()?;
+        if let Some(previous) = cached.filter(|previous| {
+            evidence_key.is_some()
+                && previous.evidence == evidence_key
+                && request
+                    .tools
+                    .as_ref()
+                    .is_some_and(|tools| !tools.is_empty())
+        }) {
+            // An intermediate draft alone is not a new evidence milestone.
+            return Ok(AdvisorRound {
+                tail: Some(previous.tail.clone()),
+                ..Default::default()
+            });
+        }
         let mut view = deterministic_advisor_view(&request.messages, &self.preset.privacy_filter);
         view.extend(evidence);
         let fingerprint = fingerprint(&view)?;
-        let revisions = request.messages.iter().map(Message::revision).collect();
         if let Some(previous) = state
             .latest
-            .as_mut()
+            .as_ref()
             .filter(|entry| entry.fingerprint == fingerprint)
         {
-            previous.revisions = revisions;
             return Ok(AdvisorRound {
                 tail: Some(previous.tail.clone()),
                 ..Default::default()
@@ -505,7 +541,7 @@ impl MoaProvider {
         if let Some(tail) = &round.tail {
             state.latest = Some(CachedAdvice {
                 fingerprint,
-                revisions,
+                evidence: evidence_key,
                 tail: tail.clone(),
             });
         } else if self.preset.failure_policy == MoaFailurePolicy::RequireOneAdvisor {
@@ -523,6 +559,11 @@ impl MoaProvider {
             .is_some_and(|limit| {
                 self.advisor_calls_reserved.load(Ordering::Relaxed) >= limit as u64
             })
+            || self
+                .preset
+                .budget_policy
+                .total_actual_tokens_soft_limit
+                .is_some_and(|limit| self.advisor_tokens_spent.load(Ordering::Relaxed) >= limit)
     }
 
     async fn run_advisors(
@@ -535,6 +576,21 @@ impl MoaProvider {
             .budget_policy
             .max_advisor_calls_per_turn
             .unwrap_or(usize::MAX) as u64;
+        // Fast Review is a bounded optional pass. Its queue and requests
+        // share one deadline. Other presets wait for the selected roles.
+        let mut deadline = self
+            .preset
+            .reference_timeout_secs
+            .filter(|_| self.preset.id == MoaPresetId::FastReview)
+            .and_then(|seconds| {
+                tokio::time::Instant::now().checked_add(std::time::Duration::from_secs(seconds))
+            });
+        let started = AtomicU64::new(0);
+        let started_calls = &started;
+        let per_advisor_timeout = self
+            .preset
+            .reference_timeout_secs
+            .filter(|_| deadline.is_none());
         let mut results = stream::iter(0..self.advisors.len())
             .map(|index| async move {
                 if self.budget_exhausted() {
@@ -543,6 +599,9 @@ impl MoaProvider {
                 // The semaphore is shared by all concurrent rounds. Charge
                 // only slots that start, so cancelling a queued request is free.
                 let _permit = self.advisor_slots.acquire().await.ok()?;
+                if self.budget_exhausted() {
+                    return None;
+                }
                 #[allow(
                     deprecated,
                     reason = "Keep Rust 1.94 support; Atomic::try_update stabilized in Rust 1.95"
@@ -552,6 +611,7 @@ impl MoaProvider {
                         (used < limit).then(|| used + 1)
                     })
                     .ok()?;
+                started_calls.fetch_add(1, Ordering::Relaxed);
                 let advisor = &self.advisors[index];
                 let mut messages = Vec::with_capacity(advisor_view.len() + 1);
                 messages.push(Message::text(Role::System, format!(
@@ -571,7 +631,7 @@ impl MoaProvider {
                     ..Default::default()
                 };
                 let response = advisor.provider.advise(&advisor_request);
-                let result = if let Some(seconds) = self.preset.reference_timeout_secs {
+                let result = if let Some(seconds) = per_advisor_timeout {
                     tokio::time::timeout(std::time::Duration::from_secs(seconds), response).await
                         .unwrap_or_else(|_| Err(CoreError::Llm("MoA advisor response deadline exceeded".into())))
                 } else {
@@ -583,30 +643,67 @@ impl MoaProvider {
             .filter_map(futures::future::ready);
         let mut suggestions = vec![None; self.advisors.len()];
         let mut advisor_usage = Usage::default();
-        let mut first_receipt = true;
-        while let Some((index, result)) = results.next().await {
+        let mut settled = 0_u64;
+        loop {
+            let next = if let Some(until) = deadline {
+                match tokio::time::timeout_at(until, results.next()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        let unfinished = started.load(Ordering::Relaxed).saturating_sub(settled);
+                        if unfinished > 0 {
+                            let mut usage = self.usage.write().await;
+                            if settled == 0 {
+                                usage.fanout_rounds = usage.fanout_rounds.saturating_add(1);
+                            }
+                            usage.advisor_failures =
+                                usage.advisor_failures.saturating_add(unfinished);
+                        }
+                        break;
+                    }
+                }
+            } else {
+                results.next().await
+            };
+            let Some((index, result)) = next else { break };
             // Keep only the sanitized suggestion, in slot order. Record each
             // receipt before waiting for slower siblings that may be cancelled.
             let mut receipt = Usage::default();
             if let Ok(response) = result {
                 receipt = response.usage;
                 add_usage(&mut advisor_usage, &receipt);
+                self.advisor_tokens_spent.fetch_add(
+                    u64::from(receipt.total_tokens).max(
+                        u64::from(receipt.prompt_tokens) + u64::from(receipt.completion_tokens),
+                    ),
+                    Ordering::Relaxed,
+                );
                 let filtered = if self.preset.privacy_filter == MoaPrivacyFilter::Off {
                     response.content
                 } else {
                     crate::privacy::redact_content(&response.content, &[])
                 };
                 let content = filtered.trim();
-                if !content.is_empty() {
+                if !content.is_empty()
+                    && matches!(response.finish_reason, crate::llm::FinishReason::Stop)
+                    && response.tool_calls.as_ref().is_none_or(Vec::is_empty)
+                {
                     let slot = &self.advisors[index].slot;
                     suggestions[index] = Some(format!("[{} / {}]\n{content}", slot.id, slot.role));
+                    // Once useful advice is available, accept near-ready
+                    // siblings without holding the actor for a stalled model.
+                    if let Some(until) = deadline {
+                        deadline =
+                            Some(until.min(
+                                tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+                            ));
+                    }
                 }
             }
             let mut usage = self.usage.write().await;
-            if first_receipt {
+            if settled == 0 {
                 usage.fanout_rounds = usage.fanout_rounds.saturating_add(1);
-                first_receipt = false;
             }
+            settled += 1;
             if suggestions[index].is_none() {
                 usage.advisor_failures = usage.advisor_failures.saturating_add(1);
             }
@@ -637,6 +734,21 @@ impl LlmProvider for MoaProvider {
 
     fn name(&self) -> &str {
         "Mixture of Agents"
+    }
+
+    fn prompt_cache_profile(&self, _model: &str) -> crate::llm::prompt_cache::PromptCacheProfile {
+        self.aggregator
+            .prompt_cache_profile(&self.preset.aggregator_model)
+    }
+
+    fn configured_model_contract(
+        &self,
+        model: &str,
+    ) -> Option<Arc<crate::llm::model_contract::ResolvedModelContract>> {
+        if model != self.preset.aggregator_model {
+            return None;
+        }
+        self.aggregator.configured_model_contract(model)
     }
 
     fn supports_document_input(
@@ -1056,6 +1168,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn milestone_refreshes_changed_read_results_before_final_synthesis() {
+        let preset = MoaPreset::builtin(MoaPresetId::Milestone, "open_ai", "actor");
+        let advisor = MoaAdvisor {
+            slot: preset.references[0].clone(),
+            provider: provider("advisor", false),
+        };
+        let moa = MoaProvider::new(provider("aggregator", false), preset, vec![advisor]).unwrap();
+        let mut input = request();
+        input.tools = Some(vec![crate::llm::ToolDefinition {
+            name: "read_file".into(),
+            description: String::new(),
+            parameters: serde_json::json!({}),
+        }]);
+        for id in ["first", "second"] {
+            let mut call = Message::text(Role::Assistant, "");
+            call.tool_calls = Some(vec![ToolCallRequest {
+                id: id.into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+                thought_signature: None,
+            }]);
+            input.messages.push(call);
+            input.messages.push(Message::text_with_name(
+                Role::Tool,
+                format!("evidence {id}"),
+                id,
+            ));
+            moa.complete(&input).await.unwrap();
+            moa.complete(&input).await.unwrap();
+        }
+        assert_eq!(moa.usage_snapshot().await.advisor_calls, 2);
+    }
+
+    #[tokio::test]
+    async fn retries_do_not_advance_review_cadence_and_edits_invalidate_same_tail() {
+        let preset = MoaPreset::builtin(MoaPresetId::CrossModelCodeReview, "open_ai", "actor");
+        let advisor = MoaAdvisor {
+            slot: preset.references[0].clone(),
+            provider: provider("advisor", false),
+        };
+        let moa = MoaProvider::new(provider("aggregator", false), preset, vec![advisor]).unwrap();
+        let mut input = request();
+        input
+            .messages
+            .push(Message::text(Role::User, "Keep the selected target."));
+        moa.complete(&input).await.unwrap();
+        moa.complete(&input).await.unwrap();
+        input
+            .messages
+            .push(Message::text(Role::Assistant, "first draft"));
+        moa.complete(&input).await.unwrap();
+        assert_eq!(moa.usage_snapshot().await.advisor_calls, 1);
+        input
+            .messages
+            .push(Message::text(Role::Assistant, "next draft"));
+        moa.complete(&input).await.unwrap();
+        assert_eq!(moa.usage_snapshot().await.advisor_calls, 2);
+        input.messages[0] = Message::text(Role::User, "Change target.");
+        moa.complete(&input).await.unwrap();
+        assert_eq!(moa.usage_snapshot().await.advisor_calls, 3);
+    }
+
+    #[tokio::test]
+    async fn soft_token_limit_stops_queued_advisors_and_preserves_completed_advice() {
+        let mut preset = MoaPreset::builtin(MoaPresetId::FastReview, "open_ai", "actor");
+        preset.budget_policy.max_parallel = 1;
+        preset.budget_policy.total_actual_tokens_soft_limit = Some(10);
+        let advisors = preset
+            .references
+            .iter()
+            .map(|slot| MoaAdvisor {
+                slot: slot.clone(),
+                provider: provider("advisor", false),
+            })
+            .collect();
+        let moa = MoaProvider::new(provider("aggregator", false), preset, advisors).unwrap();
+        let input = request();
+        let (first, usage) = moa.aggregator_request(&input).await.unwrap();
+        assert_eq!(usage.total_tokens, 10);
+        assert!(first
+            .messages
+            .last()
+            .unwrap()
+            .text_content()
+            .contains("Private MoA"));
+        let (retry, usage) = moa.aggregator_request(&input).await.unwrap();
+        assert_eq!(first.messages, retry.messages);
+        assert_eq!(usage.total_tokens, 0);
+        assert_eq!(moa.usage_snapshot().await.advisor_calls, 1);
+    }
+
+    #[tokio::test]
     async fn parallel_cap_queues_all_advisors_with_their_own_request_dialect() {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorder = Arc::new(RecordingAggregator {
@@ -1253,6 +1457,32 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn fast_review_deadline_includes_the_queue_and_never_charges_waiting_roles() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let mut preset = MoaPreset::builtin(MoaPresetId::FastReview, "open_ai", "actor");
+        preset.budget_policy.max_parallel = 1;
+        let advisors = preset
+            .references
+            .iter()
+            .map(|slot| MoaAdvisor {
+                slot: slot.clone(),
+                provider: Arc::new(SlowAdvisor(active.clone())),
+            })
+            .collect();
+        let moa = MoaProvider::new(provider("aggregator", false), preset, advisors).unwrap();
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            moa.complete(&request()).await.unwrap().content,
+            "aggregator"
+        );
+        assert_eq!(start.elapsed(), std::time::Duration::from_secs(15));
+        let usage = moa.usage_snapshot().await;
+        assert_eq!(usage.advisor_calls, 1);
+        assert_eq!(usage.advisor_failures, 1);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_stalled_advisor_does_not_block_successful_advice_or_the_actor() {
         let active = Arc::new(AtomicUsize::new(0));
         let preset = MoaPreset::builtin(MoaPresetId::FastReview, "open_ai", "actor");
@@ -1271,7 +1501,7 @@ mod tests {
         let result = moa.complete(&request()).await.unwrap();
         assert_eq!(result.content, "aggregator");
         assert_eq!(result.usage.total_tokens, 20);
-        assert_eq!(start.elapsed(), std::time::Duration::from_secs(90));
+        assert_eq!(start.elapsed(), std::time::Duration::from_secs(2));
         assert_eq!(moa.usage_snapshot().await.advisor_failures, 1);
         assert_eq!(active.load(Ordering::SeqCst), 0);
     }

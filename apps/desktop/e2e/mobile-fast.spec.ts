@@ -32,13 +32,31 @@ for (const target of ['phone', 'computer']) {
       await panel.getByRole('textbox').fill('Open the test app');
       await panel.getByRole('button', { name: 'Send', exact: true }).tap();
       await expect.poll(launches).toHaveLength(1);
+      await expect(panel.locator('.mf-reply-pending')).toBeVisible();
+      await expect(panel.locator('.mf-activity')).toHaveCount(0);
+      await expect(panel).not.toContainText('Checking the result');
       const first = (await launches())[0];
       expect(first.method).toBe(target === 'phone' ? 'chat.start' : 'chat.fastStart');
       expect(first.input.conversationId).toBe('control');
-      if (target === 'phone') expect(first.input.options).toMatchObject({ fastMode: true, spoken: false });
-      else expect(first.input).not.toHaveProperty('toolApprovalMode');
+      if (target === 'phone') expect(first.input.options).toMatchObject({ fastMode: true, spoken: false, executionMode:'normal' });
+      else {
+        expect(first.input).not.toHaveProperty('toolApprovalMode');
+        expect(first.input.readOnly).toBe(false);
+      }
       await panel.locator('button.mf-mic').tap();
       await expect.poll(recording).toBe(true);
+      await expect(panel.locator('.mf-activity strong')).toHaveText('Listening');
+      await page.evaluate(() => (window as any).phoneDuplex.partial('Delete'));
+      await expect(panel.locator('.mf-partial')).toHaveText('Delete');
+      await page.evaluate(() => (window as any).phoneDuplex.noMatch());
+      await expect.poll(recording).toBe(true);
+      await say('叮叮当当！');
+      await expect.poll(recording).toBe(true);
+      await page.evaluate(() => (window as any).phoneDuplex.say('Delete it', 0.04));
+      await expect.poll(recording).toBe(true);
+      await expect(panel.getByRole('alert')).toHaveCount(0);
+      expect((await log()).filter((item: any) => item.method === 'chat.stop')).toEqual([]);
+      expect(await launches()).toHaveLength(1);
       await say('Write Thursday in the draft');
       await expect.poll(launches).toHaveLength(2);
       expect((await log()).filter((item: any) => item.method === 'chat.stop')).toEqual([
@@ -66,7 +84,7 @@ for (const target of ['phone', 'computer']) {
       await say('Next field');
       await expect.poll(launches).toHaveLength(3);
       await expect.poll(recording).toBe(true);
-      await say('先停一下');
+      await page.evaluate(() => (window as any).phoneDuplex.say('停', 0.1));
       await expect.poll(recording).toBe(false);
       await expect
         .poll(log)
@@ -152,6 +170,26 @@ test('Nexa Mode shows the exact local package and keeps the full approval inspec
     .toBe(true);
 });
 
+test('Nexa Mode keeps local Allow all separate from an explicit observe-only request', async ({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('nexa.approval.local-phone','allow_all'));
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone');
+  await page.getByTestId('mobile-fast-open').tap();
+  const panel=page.getByTestId('mobile-fast-panel');
+  const readOnly=panel.getByRole('checkbox',{name:'Observe only'});
+  await expect(readOnly).not.toBeChecked();
+  const modes=()=>page.evaluate(()=>(window as any).phoneDuplex.actions.filter((v:any)=>v.method==='chat.start')
+    .map((v:any)=>[v.input.options.executionMode,v.input.options.toolApprovalMode]));
+  await panel.getByRole('textbox').fill('Open the test app');
+  await panel.locator('.mf-send').tap();
+  await expect.poll(modes).toEqual([['normal','allow_all']]);
+  await page.evaluate(()=>(window as any).phoneDuplex.changeFast('completed'));
+  await expect(panel.locator('.mf-answer')).toBeVisible();
+  await readOnly.check();
+  await panel.getByRole('textbox').fill('Read the visible title');
+  await panel.locator('.mf-send').tap();
+  await expect.poll(modes).toEqual([['normal','allow_all'],['plan','allow_all']]);
+});
+
 test('Nexa Mode never silently downgrades an older paired device', async ({ page }) => {
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=computer&legacy');
   await page.getByTestId('mobile-fast-open').tap();
@@ -203,14 +241,51 @@ test('phone realtime accepts only the current final transcript and retires its c
     message: 'What is here?',
     options: { executionMode: 'plan', spoken: true, fastMode: true },
   });
-  await panel.locator('.mf-stop').tap();
-  await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.closedControl())).toBe(1);
   await page.evaluate(() => {
     const push = (window as any).phoneDuplex.controlVoice;
     push({ kind: 'begin', turn: 3 });
-    push({ kind: 'final', turn: 3, text: 'late' });
+    push({ kind: 'partial', turn: 3, text: 'Change' });
+    push({ kind: 'discarded', turn: 3 });
+    push({ kind: 'begin', turn: 4 });
+    push({ kind: 'final', turn: 4, text: '[background noise]' });
+  });
+  const stops = () => page.evaluate(() =>
+    (window as any).phoneDuplex.actions.filter((x: any) => x.method === 'chat.stop'));
+  expect(await stops()).toEqual([]);
+  expect(await launches()).toHaveLength(1);
+  await page.evaluate(() => {
+    const push = (window as any).phoneDuplex.controlVoice;
+    push({ kind: 'begin', turn: 5 });
+    push({ kind: 'stop', turn: 5 });
+  });
+  await expect.poll(stops).toEqual([{method:'chat.stop',input:{conversationId:'control',runId:'control-1'}}]);
+  await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.closedControl())).toBe(1);
+  await page.evaluate(() => {
+    const push = (window as any).phoneDuplex.controlVoice;
+    push({ kind: 'begin', turn: 6 });
+    push({ kind: 'final', turn: 6, text: 'late' });
   });
   expect(await launches()).toHaveLength(1);
+});
+
+test('Nexa Mode keeps long answers expandable and never reads tool or plan records aloud', async ({page}) => {
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone');
+  await page.getByTestId('mobile-fast-open').tap({timeout:90000});
+  const panel=page.getByTestId('mobile-fast-panel');
+  await panel.getByRole('checkbox',{name:'Read replies automatically'}).check();
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.listening())).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.say('Check my draft'));
+  await expect(panel.locator('.mf-request')).toHaveText('Check my draft');
+  const content='<proposed_plan>Private plan</proposed_plan>\nTool use: computer_use\nDraft ready. Review the attachment. Cannot confirm delivery.';
+  await page.evaluate(text=>(window as any).phoneDuplex.changeFast('completed',text),content);
+  const answer=panel.locator('.mf-answer');
+  await expect(answer.locator('p')).toHaveText('Draft ready. Cannot confirm delivery.');
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.spoken)).toEqual(['Draft ready. Cannot confirm delivery.']);
+  await answer.getByRole('button',{name:'Show more'}).tap();
+  await expect(answer.locator('p')).toHaveText('Draft ready. Review the attachment. Cannot confirm delivery.');
+  await answer.getByRole('button',{name:'Show less'}).tap();
+  await expect(answer).not.toContainText(/Private plan|computer_use|tool use|attachment/i);
 });
 
 test('Nexa Mode pauses dictation for playback and only resumes if still open', async ({ page }) => {
@@ -235,12 +310,43 @@ test('Nexa Mode pauses dictation for playback and only resumes if still open', a
   await expect.poll(recording).toBe(false);
   await page.evaluate(() => (window as any).phoneDuplex.finishPlayback());
   await expect.poll(recording).toBe(true);
+  await page.evaluate(() => (window as any).phoneDuplex.say('The fixture is ready'));
+  await expect.poll(recording).toBe(true);
+  expect(await page.evaluate(() => (window as any).phoneDuplex.actions
+    .filter((x: any) => x.method === 'chat.start'))).toHaveLength(1);
   const diag = panel.getByTestId('fast-diagnostics');
   await diag.locator('summary').tap();
   await expect(diag).toContainText('P90');
   await expect(diag).not.toContainText('Say hello');
   await page.keyboard.press('Escape');
   await expect.poll(recording).toBe(false);
+});
+
+test('Nexa Mode keeps an unfinished correction across task completion and cancels a silence retry on Stop', async ({page}) => {
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone');
+  await page.getByTestId('mobile-fast-open').tap();
+  const panel = page.getByTestId('mobile-fast-panel');
+  const recording = () => page.evaluate(() => (window as any).phoneDuplex.listening());
+  await panel.getByRole('checkbox', { name: 'Read replies automatically' }).check();
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(recording).toBe(true);
+  await page.evaluate(() => (window as any).phoneDuplex.say('Start the timer'));
+  await expect(panel.locator('.mf-request')).toHaveText('Start the timer');
+  await expect.poll(recording).toBe(true);
+  await page.evaluate(() => (window as any).phoneDuplex.partial('Change the'));
+  await expect(panel.locator('.mf-partial')).toHaveText('Change the');
+  await page.evaluate(() => (window as any).phoneDuplex.changeFast('completed'));
+  await expect(panel.locator('.mf-answer')).toContainText('The fixture is ready.');
+  expect(await page.evaluate(() => (window as any).phoneDuplex.spoken)).toEqual([]);
+  await page.evaluate(() => (window as any).phoneDuplex.say('Change the timer to five minutes'));
+  await expect(panel.locator('.mf-request')).toHaveText('Change the timer to five minutes');
+  await expect.poll(recording).toBe(true);
+  await page.clock.install();
+  await page.evaluate(() => (window as any).phoneDuplex.noMatch());
+  await panel.locator('.mf-stop').tap();
+  await page.clock.fastForward(1000);
+  expect(await recording()).toBe(false);
+  expect(await page.evaluate(() => (window as any).phoneDuplex.recognitionCount())).toBe(3);
 });
 
 test('Nexa Mode phone displays only a host-confirmed answer prefix and retires it', async ({ page }) => {

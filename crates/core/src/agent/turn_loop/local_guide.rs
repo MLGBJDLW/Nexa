@@ -99,6 +99,11 @@ fn button(text: &str) -> Option<Button<'_>> {
     Some(Button { label, style })
 }
 
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(super) fn is_button(words: &str) -> bool {
+    button(words).is_some()
+}
+
 /// Require the local Android host's *restricted* tool surface. A remote
 /// adapter that merely advertises 'observe' must never become a target.
 pub(super) fn local_phone(tools: &ToolRegistry) -> bool {

@@ -632,7 +632,14 @@ pub async fn remote_phone_screen_cmd(
         .ok_or("Specify a phone action")?;
     if !matches!(
         action,
-        "screenshot" | "tap" | "set_text" | "back" | "home" | "scroll_forward" | "scroll_backward"
+        "screenshot"
+            | "tap"
+            | "set_text"
+            | "back"
+            | "home"
+            | "recents"
+            | "scroll_forward"
+            | "scroll_backward"
     ) {
         return Err("Unsupported phone screen action".into());
     }

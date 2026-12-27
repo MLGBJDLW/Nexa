@@ -2,7 +2,11 @@
 //! frame. The result cannot be used as a click or a new observation.
 use super::*;
 
-fn project(frame: &Evidence, window: &WindowSnapshot, point: (i32, i32)) -> Option<(u32, u32)> {
+pub(super) fn project(
+    frame: &Evidence,
+    window: &WindowSnapshot,
+    point: (i32, i32),
+) -> Option<(u32, u32)> {
     let view = frame.view;
     let (x, y) = point;
     if frame.redacted
@@ -61,12 +65,8 @@ impl Desktop {
     }
 
     pub(crate) async fn locate_button(&self, number: u64, name: String) -> Option<(u32, u32)> {
-        // A slow or hung accessibility provider must not hold up later
-        // observations. No detached retries, even after the timeout.
-        static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-        let permit = SLOT.try_acquire().ok()?;
         let expires = Instant::now() + Duration::from_millis(175);
-        let frame = {
+        let (window, epoch, mapping) = {
             let frames = self.frames.lock().ok()?;
             let current = frames.back()?;
             if current.number != number
@@ -78,35 +78,34 @@ impl Desktop {
             {
                 return None;
             }
-            current.clone()
+            (
+                current.focused()?.clone(),
+                current.epoch,
+                current.capture_mapping(),
+            )
         };
-        let window = frame.focused()?.clone();
-        if !window.focused
-            || !frame.capture_mapping().current()
-            || self.published_deadline(number)? <= expires
-        {
+        if !window.focused || self.published_deadline(number)? <= expires {
             return None;
         }
-        let lease = Arc::new(());
-        let weak = Arc::downgrade(&lease);
-        let epoch = frame.epoch;
-        let task = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let valid = || {
-                weak.strong_count() != 0 && Instant::now() < expires && physical_epoch() == epoch
-            };
-            let point = platform::named_button_center(&window, &name, valid)?;
-            if !valid() || !frame.capture_mapping().current() {
-                return None;
-            }
-            project(&frame, &window, point)
-        });
-        let remaining = expires.saturating_duration_since(Instant::now());
-        let result = tokio::time::timeout(remaining, task).await.ok()?.ok()??;
-        drop(lease);
+        let point = self
+            .probe
+            .run(expires, move |client, valid| {
+                let current = || valid() && physical_epoch() == epoch;
+                if !current() || !mapping.current() {
+                    return None;
+                }
+                let point = platform::named_button_center(client, &window, &name, current)?;
+                (current() && mapping.current()).then_some(point)
+            })
+            .await
+            .ok()?;
         self.published_deadline(number)?;
-        (self.frames.lock().ok()?.back()?.number == number && physical_epoch() == epoch)
-            .then_some(result)
+        let frames = self.frames.lock().ok()?;
+        let frame = frames.back()?;
+        if frame.number != number || frame.reviewing || physical_epoch() != epoch {
+            return None;
+        }
+        project(frame, frame.focused()?, point)
     }
 }
 

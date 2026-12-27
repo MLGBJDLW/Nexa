@@ -17,7 +17,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .workspace-rail :is(a, button) > svg.lucide {
-    transition: transform 180ms cubic-bezier(.2,.8,.2,1);
+    transition: transform calc(180ms * var(--theme-duration-scale)) cubic-bezier(.2,.8,.2,1);
   }
   .workspace-rail :is(a, button):is([aria-current="page"], :focus-visible) > svg.lucide {
     transform: scale(1.12);

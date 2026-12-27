@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { cachedModelChoices, type ModelChoices, type TurnModelSelection } from '../../desktop/src/features/models/modelChoices';
+import { isControlStop } from '../../desktop/src/features/computerUse/controlSpeech';
 import type { ChatConnection } from '../../desktop/src/features/remote/remoteChatModel';
 import type { NativeSpeech, NativeSpeechProgress, RemoteChatClient, PairedRemote, RemoteConnection, RemoteEnvelope } from '../../desktop/src/features/remote/remoteClient';
 
@@ -11,11 +12,19 @@ export const phoneSpeech: NativeSpeech = {
   openMicrophoneSettings: () => invoke('mobile_permission',{permission:'app_info'}),
   prepare: requestId => invoke('mobile_speech', { action: 'prepare', requestId }),
   finish: requestId => invoke('mobile_speech', { action: 'finish', requestId }),
-  listen: async (language, requestId, onProgress) => {
+  listen: async (language, requestId, onProgress, purpose) => {
     const off = requestId && onProgress ? await listen<NativeSpeechProgress & { requestId: string }>('mobile:dictation', ({ payload }) => {
       if (payload.requestId === requestId) onProgress(payload);
     }).catch(() => undefined) : undefined;
-    try { return (await invoke<{ text: string }>('mobile_speech', { action: 'listen', language, requestId })).text; }
+    try {
+      const result = await invoke<{ text: string; confidence?: number }>('mobile_speech', {
+        action: 'listen', language, requestId, ...(purpose === 'control' && { control: true }),
+      });
+      // Android engines may omit confidence or use -1 for unknown.
+      const score = result.confidence;
+      if (purpose === 'control' && score != null && score >= 0 && score < 0.3 && !isControlStop(result.text)) return '';
+      return result.text;
+    }
     finally { off?.(); }
   },
   cancel: requestId => invoke('mobile_speech', { action: 'cancel', requestId }),

@@ -73,7 +73,7 @@ pub(super) fn remember_foreground(window: HWND) {
     }
 }
 
-fn eligible(window: HWND) -> bool {
+pub(super) fn eligible(window: HWND) -> bool {
     unsafe {
         IsWindowVisible(window).as_bool()
             && GetWindow(window, GW_OWNER).is_err()
@@ -262,22 +262,6 @@ pub(in crate::tools) fn reuse_application(
 ) -> Result<Option<(u64, u32)>, CoreError> {
     app.verify()?;
     activate_existing(Match::installed(app), app.browser_intent)
-}
-
-pub(in crate::tools) fn reuse_package(id: &str) -> Result<Option<(u64, u32)>, CoreError> {
-    activate_existing(Match::Package(id), BrowserIntent::PreferCurrent)
-}
-
-/// A running portable application may not be registered. Bind only an
-/// exact executable name and refuse multiple installations, never a title.
-pub(in crate::tools) fn reuse_running(name: &str) -> Result<Option<(u64, u32)>, CoreError> {
-    let lower = name.trim().to_lowercase();
-    let exe = if lower.ends_with(".exe") {
-        lower
-    } else {
-        format!("{lower}.exe")
-    };
-    activate_existing(Match::Portable(&exe), BrowserIntent::PreferCurrent)
 }
 
 fn activate_existing(

@@ -86,9 +86,16 @@ pub(super) fn recovery_controls(
             description: "reasoning disabled",
         };
     };
+    minimum_controls(&reasoning, provider == Some(ProviderType::OpenRouter))
+}
+
+pub(super) fn minimum_controls(
+    reasoning: &crate::provider_catalog::ReasoningCapability,
+    nested_effort: bool,
+) -> ModelProgressRecoveryControls {
     let always_on = reasoning.mode.as_deref() == Some("always");
     if !always_on {
-        let disabled_effort = (provider == Some(ProviderType::OpenRouter)
+        let disabled_effort = (nested_effort
             && reasoning.effort_levels.iter().any(|level| level == "none"))
         .then_some(ReasoningEffort::None);
         return ModelProgressRecoveryControls {
@@ -96,6 +103,7 @@ pub(super) fn recovery_controls(
             reasoning_effort: disabled_effort,
             thinking_budget: reasoning
                 .thinking_budget
+                .as_ref()
                 .filter(|budget| budget.enabled && budget.allow_zero == Some(true))
                 .map(|_| 0),
             description: "reasoning disabled",

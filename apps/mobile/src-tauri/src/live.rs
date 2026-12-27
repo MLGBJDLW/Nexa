@@ -237,7 +237,9 @@ impl LiveToolBridge for ControlMicrophone {
         let update = match event {
             Begin { turn } => json!({"kind":"begin","turn":turn}),
             Stop { turn } => json!({"kind":"stop","turn":turn}),
-            Discarded { turn } => json!({"kind":"discarded","turn":turn}),
+            Discarded { turn } | BackgroundSound { turn } => {
+                json!({"kind":"discarded","turn":turn})
+            }
             Partial { turn, text } => json!({"kind":"partial","turn":turn,"text":text}),
             Final {
                 turn,

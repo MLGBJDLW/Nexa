@@ -56,7 +56,7 @@ impl ExecutorAgentSession {
         let tools = if executor_config.execution_mode.is_plan() {
             executor_config
                 .volatile_system_sections
-                .push(crate::agent::plan_mode_prompt_section().into());
+                .push(crate::agent::read_only_prompt_section(executor_config.request_kind).into());
             tools.plan_mode_filtered()
         } else {
             tools

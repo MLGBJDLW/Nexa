@@ -13,7 +13,7 @@
     <string name="phone_remote_control">Connected computer can control this phone. Tap Stop to end access.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>
-    <string name="accessibility_description">Phone control is optional. Nexa reads visible controls, omits password fields, and asks before acting. Stop any task from its notification.</string>
+    <string name="accessibility_description">Phone control is optional. Nexa reads visible controls and skips password fields. In Nexa Mode, it can act and submit forms without asking at each step. Stop a task from its notification.</string>
     <string name="task_channel">Phone tasks</string>
     <string name="task_running">Phone tasks are running</string>
     <string name="task_progress">Open Nexa to view progress or stop an individual task.</string>

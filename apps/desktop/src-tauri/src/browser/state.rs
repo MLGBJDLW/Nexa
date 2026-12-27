@@ -2907,6 +2907,9 @@ impl BrowserState {
         let target_ref = request.target_ref.map(str::to_owned);
         let action = request.action.to_owned();
         let end_ref = request.end_ref.map(str::to_owned);
+        let button = request.button.map(str::to_owned);
+        let scroll = (request.scroll_x, request.scroll_y);
+        let modified = !request.modifiers.is_empty();
         let delivery = request.delivery;
         let commit_tracker = request.commit_tracker.clone();
         let (point, end_point, units) =
@@ -2959,7 +2962,13 @@ impl BrowserState {
                     return Err("stale observation: page navigated".to_string());
                 }
                 if let Some(bound) = &observation.fast_pointer {
-                    if !bound.matches(&call_id, &action, target_ref.as_deref())
+                    if !bound.matches(
+                        &call_id,
+                        &action,
+                        target_ref.as_deref(),
+                        button.as_deref(),
+                        scroll,
+                    ) || modified
                         || point.is_some()
                         || end_point.is_some()
                         || end_ref.is_some()

@@ -1901,7 +1901,10 @@ export function ChatPage() {
         data-testid="chat-workspace-surface"
         data-theme-surface="content"
       >
-        <div ref={setFleetHost} data-testid="chat-capsule-host" className="pointer-events-none absolute inset-x-3 top-14 bottom-3 z-30 md:inset-x-4"/>
+        <div ref={setFleetHost} data-testid="chat-capsule-host"
+          className={`pointer-events-none absolute inset-x-3 top-14 bottom-3 z-30 md:inset-x-4 ${
+            workspacePane?.view === 'orchestration' && workspacePane.owner === chat.activeId ? 'md:max-h-[52vh]' : ''
+          }`}/>
         {!chat.activeId && (
           <div className="absolute top-2 left-2 z-20 flex items-center gap-1.5">
             <button

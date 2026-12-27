@@ -35,6 +35,80 @@ class PhoneScreenEvidenceTest {
         assertNull(floating.tapPoint(200.0, 350.0))
         assertEquals(800f to 700f, floating.tapPoint(400.0, 350.0))
     }
+
+    @Test fun landscapeInsetsAndAResizedBufferUseDisplayPixelsOnlyOnce() {
+        val display = TouchBox(95, 24, 2294, 1050)
+        val box = TouchBox(2100,850,2240,960)
+        val visible = display.intersect(box)!!
+        val shot = original.copy(rotation=1, displayWidth=2400,displayHeight=1080,imageWidth=1280,
+            imageHeight=576,appBounds=display.edges(),maskedBounds=emptyList())
+        val projected = visible.scale(1280.0/2400,576.0/1080)!!
+        val tap = shot.tapPoint((projected.left+projected.right)/2.0,(projected.top+projected.bottom)/2.0)!!
+        assertTrue(visible.contains(tap.first,tap.second))
+        assertEquals(2170f,tap.first,2f)
+        assertEquals(905f,tap.second,2f)
+        assertNull(shot.tapPoint(10.0,300.0))
+        assertNull(shot.tapPoint(1278.0,300.0))
+        assertNull(shot.tapPoint(600.0,572.0))
+        assertNull(shot.copy(displayHeight=0).tapPoint(600.0,300.0))
+        assertNull(shot.copy(maskedBounds=listOf(listOf(2))).tapPoint(600.0,300.0))
+        assertNull(original.tapPoint(150.0,799.9)) // rounds onto keyboard
+    }
+
+    @Test fun privacyRoundsOutwardAndInteractionRoundsInward() {
+        val box = TouchBox(21,35,101,115)
+        assertEquals(TouchBox(10,17,51,58),box.scale(.5,.5,mask=true))
+        assertEquals(TouchBox(11,18,50,57),box.scale(.5,.5))
+        assertNull(TouchBox(1,1,2,2).scale(.25,.25))
+    }
+
+    @Test fun directionalGesturesStayWithinOneVisiblePaneAtDifferentDensities() {
+        val app = TouchBox(0,84,1080,2010)
+        val ime = TouchBox(110,990,900,1800)
+        val above = app.visible(listOf(ime))!!
+        assertEquals(990,above.bottom)
+        assertNull(app.visible(listOf(ime),500f to 1200f))
+        assertNull(app.visible(listOf(app)))
+        val beside = app.visible(listOf(ime),1000f to 1200f)!!
+        assertEquals(TouchBox(900,990,1080,1800),beside)
+        for (density in listOf(.75f,1f,2.5f,4f)) {
+            val down = phoneSwipe(beside,true,density,1000f to 1200f)!!
+            val up = phoneSwipe(beside,false,density,1000f to 1200f)!!
+            assertTrue(down.y>down.endY && up.y<up.endY)
+            for (stroke in listOf(down,up)) {
+                assertTrue(beside.contains(stroke.x,stroke.y))
+                assertTrue(beside.contains(stroke.x,stroke.endY))
+                assertTrue(stroke.duration in 220L..360L)
+            }
+        }
+        assertNull(phoneSwipe(TouchBox(10,10,100,45),true,2f))
+        assertNull(phoneSwipe(above,true,1f,500f to 1400f))
+    }
+
+    @Test fun doubleTapIsExactlyTwoDistinctStrokesAndARegularTapStaysSingle() {
+        val single = phoneTaps(110f,200f,1).single()
+        val pair = phoneTaps(110f,200f,2)
+        assertEquals(2,pair.size)
+        assertEquals(single,pair.first())
+        assertEquals(single,pair.last().copy(start=0))
+        assertTrue(pair.last().start-single.duration in 40L..200L)
+        for (count in listOf(-1,0,3)) assertTrue(runCatching { phoneTaps(5f,10f,count) }.isFailure)
+    }
+
+    @Test fun swipeToleratesARepaintOnlyOutsideTheWholeContactPath() {
+        val screen = original.copy(displayWidth=640,displayHeight=1280,imageWidth=320,imageHeight=640)
+        val path = screen.contactRegion(PhoneStroke(320f,800f,320f,0,300),2f)!!
+        fun grid(changed: Int) = PhonePixelGrid(320,640,List(200) {
+            if (it == changed) byteArrayOf(1) else byteArrayOf(0)
+        })
+        val baseline = grid(-1)
+        assertTrue(baseline.matches(grid(99),path)) // fading scrollbar
+        assertFalse(baseline.matches(grid(85),path)) // middle of the swipe
+        assertFalse(baseline.matches(grid(125),path)) // contact start
+        assertFalse(baseline.matches(grid(55),path)) // contact end
+        assertFalse(baseline.matches(null,path))
+        assertFalse(baseline.matches(PhonePixelGrid(640,320,emptyList()),path))
+    }
     @Test fun changingAnyCapturedTargetEvidenceRequiresNewObservation() {
         val changes = listOf(original.copy(packageName="other.app"), original.copy(windowId=8),
             original.copy(rotation=1), original.copy(revision=13L), original.copy(appBounds=listOf(0,0,1080,2200)),

@@ -31,7 +31,7 @@ const INTERACTION_ACTIONS = new Set([
 ]);
 const WINDOW_ACTION_LABELS: Record<string, string> = { observe: 'capture_window', type: 'type_text', press: 'key', move: 'move_mouse' };
 const PHONE_READS = new Set(['list_devices', 'status', 'list_apps', 'observe', 'screenshot']);
-const PHONE_ACTIONS = new Set([...PHONE_READS, 'tap', 'click', 'set_text', 'scroll_forward', 'scroll_backward', 'back', 'home', 'open_app']);
+const PHONE_ACTIONS = new Set([...PHONE_READS, 'tap', 'click', 'set_text', 'scroll_forward', 'scroll_backward', 'back', 'home', 'recents', 'open_app']);
 
 /** Public requests and durable audit projections keep the same target kind.
  * Read only known routing fields; typed text and keys never belong in a title. */

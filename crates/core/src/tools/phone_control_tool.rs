@@ -11,6 +11,10 @@ use tokio_util::sync::CancellationToken;
 
 #[async_trait]
 pub trait PhoneControlHost: Send + Sync {
+    /// Explicit local-only authority for initial accessibility reads.
+    fn local_only(&self) -> bool {
+        false
+    }
     /// Only a local, explicitly requested guide can draw on the phone.
     /// Paired hosts and ordinary phone tasks retain their current schemas.
     fn guidance_only(&self) -> bool {
@@ -32,6 +36,7 @@ pub struct ControlFence {
     committed: bool,
     edited: bool,
     sensitive: bool,
+    draft_only: bool,
     guide_only: bool,
     steps: u8,
 }
@@ -47,6 +52,7 @@ impl ControlFence {
         .any(|s| lower.contains(s));
         Self {
             sensitive,
+            draft_only: crate::live_analysis::control_session::draft_only(request),
             guide_only: crate::nexa_mode::guidance_only(request),
             ..Default::default()
         }
@@ -82,7 +88,7 @@ impl ControlFence {
         }
         let input = matches!(
             args["action"].as_str(),
-            Some("click" | "tap" | "set_text" | "open_app" | "back" | "home")
+            Some("click" | "tap" | "set_text" | "open_app" | "back" | "home" | "recents")
         );
         if self.committed && input {
             return Err(CoreError::InvalidInput("An earlier submission may have been delivered. Check the current state before a new request.".into()));
@@ -97,6 +103,11 @@ impl ControlFence {
                     .as_u64()
                     .is_some_and(|id| self.submissions.contains(&id)))
                 || (self.sensitive && (self.edited || args["action"] == "tap")));
+        if commit && (self.draft_only || args["tapCount"] == 2) {
+            return Err(CoreError::InvalidInput(
+                "This action could submit a draft or send twice. No phone input sent.".into(),
+            ));
+        }
         self.committed |= commit;
         Ok(commit)
     }
@@ -177,6 +188,7 @@ pub(crate) const PHONE_ACTIONS: &[&str] = &[
     "scroll_backward",
     "back",
     "home",
+    "recents",
     "open_app",
 ];
 
@@ -241,9 +253,71 @@ pub(crate) fn is_phone_mutation(args: &Value) -> bool {
                 | "scroll_backward"
                 | "back"
                 | "home"
+                | "recents"
                 | "open_app"
         )
     )
+}
+
+pub fn validate_phone_gesture(args: &Value) -> Result<(), CoreError> {
+    let action = args["action"].as_str().unwrap_or_default();
+    let tap = action == "tap";
+    let scroll = matches!(action, "scroll_forward" | "scroll_backward");
+    let point = args.get("x").is_some() || args.get("y").is_some();
+    let node = args.get("nodeId").is_some();
+    let count = args.get("tapCount");
+    if count.is_some_and(|v| !tap || !matches!(v.as_u64(), Some(1 | 2)))
+        || (point && (!tap && !scroll || node))
+        || (tap && (!point || node))
+        || (scroll && !point && !node)
+        || (point
+            && ["x", "y"]
+                .iter()
+                .any(|k| !args[*k].as_f64().is_some_and(|v| v.is_finite() && v >= 0.)))
+    {
+        return Err(CoreError::InvalidInput("Use one node or one screenshot pixel pair for a scroll. Tap requires x and y from a fresh screenshot, tapCount 1 or 2, no node.".into()));
+    }
+    if matches!(action, "home" | "recents")
+        && [
+            "nodeId",
+            "observationId",
+            "packageName",
+            "text",
+            "x",
+            "y",
+            "tapCount",
+        ]
+        .iter()
+        .any(|k| args.get(*k).is_some())
+    {
+        return Err(CoreError::InvalidInput(
+            "Use only a device target for Home or Recents.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn fast_phone_coordinate_units_and_gestures_are_unambiguous() {
+    for a in [
+        json!({"action":"tap","x":150,"y":200,"tapCount":2}),
+        json!({"action":"recents"}),
+        json!({"action":"scroll_forward","nodeId":15}),
+        json!({"action":"scroll_backward","x":110,"y":850}),
+    ] {
+        assert!(validate_phone_gesture(&a).is_ok());
+        assert!(is_phone_mutation(&a));
+    }
+    for a in [
+        json!({"action":"tap","x":1,"y":2,"tapCount":3}),
+        json!({"action":"click","nodeId":2,"tapCount":2}),
+        json!({"action":"tap","x":2,"nodeId":2,"y":3}),
+        json!({"action":"scroll_forward","x":33}),
+        json!({"action":"recents","packageName":"other"}),
+        json!({"action":"tap","x":-1,"y":5}),
+    ] {
+        assert!(validate_phone_gesture(&a).is_err(), "{a}");
+    }
 }
 
 fn receipt_error(call_id: &str, code: &str, message: &str, uncertain: bool) -> ToolResult {
@@ -319,7 +393,7 @@ impl PhoneActionReceipt {
         })?;
         if runtime.append(&id, ActivityEventKind::Progress, json!({
             "stage":"dispatching", "effectMayHaveOccurred":true,
-            "action":args["action"], "deviceId":args["deviceId"].as_str().unwrap_or("local"),
+            "action":args["action"], "tapCount":args.get("tapCount").and_then(Value::as_u64), "deviceId":args["deviceId"].as_str().unwrap_or("local"),
             "packageName":args["packageName"], "consumedObservationId":args["observationId"],
             "screenContentPersistence":"removed",
         })).is_err() {
@@ -364,7 +438,7 @@ impl Tool for PhoneControlTool {
         "phone_control"
     }
     fn description(&self) -> &str {
-        "Control the local Android phone or an explicitly enabled paired phone. list_devices/status checks available devices and access; keep deviceId for a paired target. list_apps finds installed apps. observe returns nodes; prefer node click/set_text. set_text replaces Unicode text and verifies readback; omit nodeId only for the focused editor (Android 13+ native fallback). screenshot returns pixels (Android 11+) for coordinate tap. Targeted input and back need observationId and packageName. Recovery home needs neither; open_app needs only the target packageName. Use these to recover from ui_unavailable, then observe again. Actions return a new post-action observation: inspect it and use its new IDs. Coordinates are revalidated; stale_observation sends no input. Use returned fresh evidence if present; if the UI is still unavailable, recover with home/open_app or ask the user to continue manually. Sensitive/locked screens are unavailable. Verify the user's recipient and text before sending; never repeat an uncertain send. Missing access requires user recovery."
+        "Control the chosen local or paired Android device. Inspect visible nodes or a current screenshot. Use clickNodeId for a clickable ancestor and scrollNodeId for the scroll container. With a screenshot use its tapPoint or screenshotBounds, never display pixels or the desktop 0–1000 grid. TapCount 2 is one requested double tap. For scroll_forward or scroll_backward supply one node or one screenshot point. After each action check the new package, observation ID, content and focus. Never repeat an uncertain input. For navigation use recents to switch or home to find a visible launcher icon. Sensitive screens remain unavailable."
     }
     fn parameters_schema(&self) -> Value {
         if self.0.guidance_only() {
@@ -376,12 +450,19 @@ impl Tool for PhoneControlTool {
                 "highlightStyle":{"type":"string","enum":["arrow","ring","box"]}
             },"required":["action"]});
         }
-        json!({"type":"object","properties":{
+        let mut schema = json!({"type":"object","properties":{
             "action":{"type":"string","enum":PHONE_ACTIONS},
             "deviceId":{"type":"string","description":"Exact ID from list_devices, including local for this phone."},
             "observationId":{"type":"string"},"nodeId":{"type":"integer"},"packageName":{"type":"string"},"text":{"type":"string"},
-            "query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}
-        },"required":["action"]})
+            "query":{"type":"string"},
+            "tapCount":{"type":"integer","enum":[1,2],"description":"For a screenshot tap only. Use 2 for one deliberate double tap, never for send."},
+            "x":{"type":"number","minimum":0,"description":"X in screenshot pixels."},
+            "y":{"type":"number","minimum":0,"description":"Y in screenshot pixels."}
+        },"required":["action"]});
+        if self.0.local_only() {
+            schema["properties"]["deviceId"]["enum"] = json!(["local"]);
+        }
+        schema
     }
     fn requires_confirmation(&self, args: &Value) -> bool {
         if self.0.guidance_only() && valid_phone_guide(args) {
@@ -414,6 +495,10 @@ impl Tool for PhoneControlTool {
     }
     async fn execute(&self, context: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
         let mut arguments: Value = serde_json::from_str(context.arguments)?;
+        validate_phone_gesture(&arguments)?;
+        if context.computer_use_mode().is_fast() && arguments["action"] == "open_app" {
+            return Err(CoreError::InvalidInput("Use recents for an existing app or home to find the visible launcher icon. Observe before tapping. No app was launched.".into()));
+        }
         let allowed = if self.0.guidance_only() {
             matches!(
                 arguments["action"].as_str(),
@@ -507,6 +592,15 @@ impl Tool for PhoneControlTool {
             }
         }
         if let Some(receipt) = receipt.as_mut() {
+            if value["actionPerformed"] == true {
+                value["nextStep"] = json!(if value["actionOutcomeUnknown"] == true {
+                    "Outcome unknown. Inspect a fresh observation. Never repeat this action."
+                } else if value["screenChanged"] == false {
+                    "No visible change confirmed. Check focus and the target. Do not tap twice to retry."
+                } else {
+                    "Check the new visible result, app and focus. Only the new observation can target another input."
+                });
+            }
             // Only an explicit native no-input receipt proves safe failure.
             // Transport errors/cancellation may arrive after input was sent.
             let uncertain =

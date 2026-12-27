@@ -1,22 +1,28 @@
-//! The control bar and cursor caption are tools, never Alt+Tab destinations.
-//! Tao's skip_taskbar removes a taskbar button, but each visibility and
-//! focusability transition rebuilds the extended style with WS_EX_APPWINDOW.
+//! Frameless, non-taskbar overlays. Tao keeps WS_CAPTION on undecorated
+//! top-level windows and rewrites both styles on visibility/focus changes.
+//! A native caption redraw then shows through the transparent Pet region.
 use tauri::WebviewWindow;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, MA_NOACTIVATE, STYLESTRUCT,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            WM_MOUSEACTIVATE, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW,
+            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, MA_NOACTIVATE,
+            STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW, WS_POPUP,
         },
     },
 };
 
+fn frameless_style(style: u32) -> u32 {
+    // Preserve visibility and child/sibling clipping. The HWND title stays
+    // intact for the desktop controller's identity check when avoiding Stop.
+    (style | WS_POPUP.0) & !WS_OVERLAPPEDWINDOW.0
+}
+
 fn tool_style(style: u32) -> u32 {
-    (style | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0
+    (style | WS_EX_TOOLWINDOW.0) & !(WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0)
 }
 
 unsafe extern "system" fn overlay_proc(
@@ -28,11 +34,20 @@ unsafe extern "system" fn overlay_proc(
     _: usize,
 ) -> LRESULT {
     match msg {
-        WM_STYLECHANGING if w.0 as i32 == GWL_EXSTYLE.0 && l.0 != 0 => {
+        WM_STYLECHANGING if l.0 != 0 => {
             // Win32 supplies a writable STYLESTRUCT for this synchronous
             // notification. Leave activation, click-through and DPI to Tao.
             let change = unsafe { &mut *(l.0 as *mut STYLESTRUCT) };
-            change.styleNew = tool_style(change.styleNew);
+            if w.0 as i32 == GWL_STYLE.0 {
+                change.styleNew = frameless_style(change.styleNew);
+            } else if w.0 as i32 == GWL_EXSTYLE.0 {
+                change.styleNew = tool_style(change.styleNew);
+            }
+        }
+        WM_NCACTIVATE => {
+            // Let Tao observe activation for keyboard input. -1 asks
+            // DefWindowProc to skip its non-client repaint on this edge.
+            return unsafe { DefSubclassProc(hwnd, msg, w, LPARAM(-1)) };
         }
         WM_MOUSEACTIVATE => {
             if unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0 != 0 {
@@ -56,10 +71,17 @@ unsafe extern "system" fn overlay_proc(
 fn install(hwnd: HWND) -> bool {
     unsafe {
         let installed = SetWindowSubclass(hwnd, Some(overlay_proc), 1, 0).as_bool();
-        let current = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        let desired = tool_style(current);
+        let current = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let desired = frameless_style(current);
+        let current_ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let desired_ex = tool_style(current_ex);
         if desired != current {
-            SetWindowLongW(hwnd, GWL_EXSTYLE, desired as i32);
+            SetWindowLongW(hwnd, GWL_STYLE, desired as i32);
+        }
+        if desired_ex != current_ex {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, desired_ex as i32);
+        }
+        if desired != current || desired_ex != current_ex {
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -70,13 +92,15 @@ fn install(hwnd: HWND) -> bool {
                 SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
             );
         }
-        installed && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 == desired
+        installed
+            && GetWindowLongW(hwnd, GWL_STYLE) as u32 == desired
+            && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 == desired_ex
     }
 }
 
 pub(super) fn attach(window: &WebviewWindow) {
     if !window.hwnd().is_ok_and(|h| install(HWND(h.0))) {
-        log::warn!("Could not exclude the Computer Use overlay from Alt+Tab");
+        log::warn!("Could not keep the Computer Use overlay frameless and out of Alt+Tab");
     }
 }
 
@@ -138,8 +162,8 @@ mod tests {
     use super::*;
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, IsWindowVisible, SendMessageW, WS_EX_LAYERED,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DestroyWindow, GetWindowTextW, IsWindowVisible, SendMessageW, WS_CAPTION,
+        WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_SYSMENU,
     };
 
     #[test]
@@ -147,10 +171,10 @@ mod tests {
         // Never show or activate a test window on the user's desktop.
         unsafe {
             let hwnd = CreateWindowExW(
-                WS_EX_APPWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_APPWINDOW | WS_EX_NOACTIVATE | WS_EX_WINDOWEDGE,
                 w!("STATIC"),
-                w!(""),
-                WS_POPUP,
+                w!("Nexa Computer Use"),
+                WS_CAPTION | WS_SYSMENU | WS_CLIPSIBLINGS,
                 0,
                 0,
                 1,
@@ -163,6 +187,10 @@ mod tests {
             .unwrap();
             assert!(install(hwnd));
             assert!(install(hwnd));
+            assert_eq!(
+                GetWindowLongW(hwnd, GWL_STYLE) as u32,
+                (WS_POPUP | WS_CLIPSIBLINGS).0
+            );
             {
                 use windows::Win32::Graphics::Gdi::{
                     CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion, RGN_ERROR,
@@ -188,7 +216,30 @@ mod tests {
                 WS_EX_NOACTIVATE.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0, // caption
                 0,                                                          // reopen editor
             ] {
-                SetWindowLongW(hwnd, GWL_EXSTYLE, (WS_EX_APPWINDOW.0 | flags) as i32);
+                // Reproduce Tao's full style rewrite on show, focus, collapse
+                // and reopen, including a non-client activation redraw.
+                SetWindowLongW(
+                    hwnd,
+                    GWL_STYLE,
+                    (WS_CAPTION | WS_SYSMENU | WS_CLIPSIBLINGS).0 as i32,
+                );
+                SetWindowLongW(
+                    hwnd,
+                    GWL_EXSTYLE,
+                    (WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0 | flags) as i32,
+                );
+                SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), None);
+                SendMessageW(hwnd, WM_NCACTIVATE, None, None);
+                assert_eq!(
+                    GetWindowLongW(hwnd, GWL_STYLE) as u32,
+                    (WS_POPUP | WS_CLIPSIBLINGS).0
+                );
+                let mut title = [0u16; 64];
+                let count = GetWindowTextW(hwnd, &mut title) as usize;
+                assert_eq!(
+                    String::from_utf16_lossy(&title[..count]),
+                    "Nexa Computer Use"
+                );
                 assert_eq!(
                     GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
                     WS_EX_TOOLWINDOW.0 | flags

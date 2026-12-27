@@ -2,6 +2,8 @@
 //! delegation, or autonomous retry. All providers share the same admission rules.
 use super::{protocol::NativeEvent, LiveOptions, LiveToolBridge, NativeLiveProtocol};
 use crate::llm::ToolDefinition;
+mod reply;
+pub use reply::pointer_caption;
 use serde_json::{json, Value};
 use std::{
     sync::Arc,
@@ -37,7 +39,8 @@ pub fn definition() -> ToolDefinition {
             "scroll_y":{"type":"integer","minimum":-20,"maximum":20,"description":"Wheel steps, not pixels. Positive scrolls down to later content, negative scrolls up. Aim inside the scrolling region."},
             "scroll_x":{"type":"integer","minimum":-20,"maximum":20,"description":"Wheel steps, not pixels. Positive scrolls right, negative scrolls left. Omit for vertical scrolling."},
             "text":{"type":"string"},"key_sequence":{"type":"string","description":"For action press only. One chord. alt+tab returns to the previous window. ctrl+tab switches tabs. Other examples: ctrl+w, ctrl+t, ctrl+l, media_play_pause, alt+left, escape."},
-            "button":{"type":"string"},"click_count":{"type":"integer"}
+            "button":{"type":"string","enum":["left","right","middle"],"description":"For click only. Default left. Use right for a requested context menu."},
+            "click_count":{"type":"integer","minimum":1,"maximum":3,"description":"Click once by default. Double-click means one click action with click_count=2 on one frame. Highlight only points and sends no click."}
         },"required":["action","frame"]})
     }
 }
@@ -60,13 +63,17 @@ pub(super) fn wire_definition(protocol: NativeLiveProtocol) -> ToolDefinition {
     tool
 }
 
-/// One public control protocol for live and typed requests. Desktop-only
-/// actions are projected only when the matching host capability is available.
-pub fn desktop_definition(mut tool: ToolDefinition, openings: bool, typed: bool) -> ToolDefinition {
+/// Desktop opening requests always use visible, separately observed input.
+/// Older hosts may still advertise a launch grant. It cannot add actions.
+pub fn desktop_definition(
+    mut tool: ToolDefinition,
+    _openings: bool,
+    typed: bool,
+) -> ToolDefinition {
     let fields = &mut tool.parameters["properties"];
     if let Some(intent) = fields.get_mut("intent") {
         intent["enum"] = json!(["draft", "append", "revise", "submit", "close", "local_save"]);
-        intent["description"]=json!("Click intent: local_save for an explicitly local document save or local sync (including a distinct local recovery control), submit for external sends, forms, pay or publish, close for Close. Omit on other navigation. These hints can require additional review and never grant permission.");
+        intent["description"]=json!("Use local_save for an explicitly local document save or local sync (including a distinct local recovery control), submit for external sends, forms, pay or publish, close for Close. Omit on other navigation. Verify the target and act only as requested.");
     }
     fields["wait_ms"] = json!({"type":"integer","minimum":0,"maximum":1200,"description":"Optional bounded wait for UI settling before the next image. Only look, observe, move, click, drag or scroll. Never repeats the input."});
     fields["wait_for"] = json!({"type":"string","enum":["change","stable"],"description":"After a pointer action wait for changed pixels or for the target region to settle. Scroll automatically checks stability. Never replay."});
@@ -75,7 +82,6 @@ pub fn desktop_definition(mut tool: ToolDefinition, openings: bool, typed: bool)
     fields["highlight_style"] = json!({"type":"string","enum":["ring","box","arrow"],"description":"Only for highlight. Prefer arrow for pointing, ring for circling, box for outlining. Never moves the cursor."});
     fields["waypoints"] = json!({"type":"array","minItems":1,"maxItems":6,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":1000}},"description":"Ordered [x,y] points strictly inside the same drag receiver."});
     fields["hold_ms"] = json!({"type":"integer","minimum":40,"maximum":600,"description":"Only drag. Hold the left button before moving. Release is automatic."});
-    fields["confirm_ms"] = json!({"type":"integer","minimum":1000,"maximum":60000,"description":"Require one explicit human approval for this input, with this deadline. Timeout cancels it."});
     let mut actions = vec!["look"];
     if fields.get("point").is_none() {
         actions.push("sequence");
@@ -91,23 +97,21 @@ pub fn desktop_definition(mut tool: ToolDefinition, openings: bool, typed: bool)
         fields["points"] = json!({"type":"array","minItems":1,"maxItems":2,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":1000}},"description":"Highlight only. Up to two additional [x,y] targets in this same visible window, besides x,y. Arrows are numbered. No input is sent. Omit guide_label."});
     }
     if typed {
-        fields["guide_label"] = json!({"type":"string","minLength":1,"maxLength":40,"description":"Only for a single highlight and only if a public label is requested. Plain, non-private guidance. No screen text, links, codes, credentials or approval requests. Requires a separate review."});
-        actions.extend(["observe", "list_windows"]);
-        fields["window_id"] = json!({"type":"integer","description":"Optional on observe only. Choose the display containing this visible app from list_windows. Use with inventory_id. Does not focus it."});
+        fields["guide_label"] = json!({"type":"string","minLength":1,"maxLength":40,"description":"Only for a single highlight and only if a public label is requested. Plain, non-private guidance. No screen text, links, codes, credentials or approval requests."});
+        actions.extend(["observe", "list_windows", "switch_app"]);
+        fields["window_id"] = json!({"type":"integer","description":"Legacy inventory hint only. Observation always shows the composed desktop. Never use to capture a background window."});
         fields["inventory_id"] = json!({"type":"string","description":"Only on observe, the observation_id from list_windows. Never for input."});
-    }
-    if openings {
-        actions.extend(["open_app", "open_url"]);
     }
     fields["action"]["enum"]
         .as_array_mut()
         .unwrap()
         .extend(actions.into_iter().map(|a| json!(a)));
-    if openings {
-        fields["app"] = json!({"type":"string","description":"Installed application name only, including local display names. No path, arguments or command."});
-        fields["url"] = json!({"type":"string","description":"Exact absolute HTTP or HTTPS URL. Prefer the verified foreground browser, otherwise use the default browser."});
+    fields["submit"] = json!({"type":"boolean","description":"Only with type or click plus text. Add one Enter in the same focused window for a clearly requested web search. Never for Start search, messages or side effects."});
+    if typed {
+        fields["view"]["description"] = json!("Desktop and active always show the full visible desktop, including menus and taskbar. Detail, aim and pointer are temporary magnifiers.");
+        tool.description.push_str(" switch_app takes only frame, only when canSwitchExisting is true for the user-named existing window. It cannot start applications. Never press Win to switch to an existing window.");
     }
-    fields["submit"] = json!({"type":"boolean","description":"Only with type or click plus text. Add one Enter in the same focused window for a clearly requested search. Never for messages or side effects."});
+    fields["key_sequence"]["description"] = json!("One chord on press. win opens Start, win+t focuses the taskbar, win+n opens notifications on Windows 11. Inspect the next FRAME. On visible Start, press win+s or click its search field. Use ctrl+l only in a verified browser. Other navigation: alt+tab, ctrl+tab, ctrl+t, ctrl+w, alt+left, escape.");
     fields["frame"]["description"] =
         json!("Required for keyboard or pointer input and detail look. Omit otherwise.");
     let center = if fields.get("point").is_some() {
@@ -117,16 +121,16 @@ pub fn desktop_definition(mut tool: ToolDefinition, openings: bool, typed: bool)
     };
     if !typed {
         // Require the actual image number on the live socket.
-        // Launch and overview operations accept and discard the extra ID.
         fields["frame"]["description"] =
-            json!("Always copy FRAME from the supplied image, including for look and open.");
+            json!("Always copy FRAME from the supplied image, including for look.");
         tool.parameters["required"] = json!(["action", "frame"]);
     } else {
         tool.parameters["required"] = json!(["action"]);
     }
     tool.description.push_str(&format!(" For click you may include text to focus a field and type there. Use look only for missing detail or a changed view. Detail and aim require center {center}."));
-    if openings {
-        tool.description.push_str(" Use open_app(app) only when launch is intended. Use open_url(url) for explicit web addresses.");
+    tool.description.push_str(" For a requested click use click. Reserve highlight for showing where. Use an existing window first. Prefer a visible taskbar icon or alt+tab for the previous app. Only for a new launch press win once, then inspect the fresh FRAME. Click a matching visible pinned icon or open Start search. Only on verified Search type the app name alone, without submit. Inspect the next FRAME and click the matching app result once. Navigate to explicit web addresses in a visible browser address bar.");
+    if !typed {
+        tool.description.push_str(" Keep more=true between steps.");
     }
     tool
 }
@@ -165,20 +169,22 @@ impl SentView {
             // coordinates, foreground and permission on the original frame.
             if args.get("frame").is_none()
                 && !absolute_look(args)
-                && matches!(
-                    args["action"].as_str(),
-                    Some(
-                        "press"
-                            | "key_sequence"
-                            | "click"
-                            | "scroll"
-                            | "move"
-                            | "highlight"
-                            | "drag"
-                            | "look"
-                            | "type"
-                    )
-                )
+                && (pointer_alias(args).is_some()
+                    || matches!(
+                        args["action"].as_str(),
+                        Some(
+                            "press"
+                                | "key_sequence"
+                                | "click"
+                                | "scroll"
+                                | "wheel"
+                                | "move"
+                                | "highlight"
+                                | "drag"
+                                | "look"
+                                | "type"
+                        )
+                    ))
             {
                 args["frame"] = json!(number);
             }
@@ -187,6 +193,10 @@ impl SentView {
 }
 
 pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> Option<Value> {
+    if matches!(args["action"].as_str(), Some("open_app" | "open_url")) {
+        return None;
+    }
+    normalize_pointer(&mut args).ok()?;
     if protocol == NativeLiveProtocol::OpenAiRealtime {
         let fields = args.as_object_mut()?;
         // A numeric ID in canonical decimal text is lossless. Never guess
@@ -220,10 +230,7 @@ pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> O
             args.as_object_mut()?.remove("frame");
         }
         let no_point = absolute_look(&args)
-            || matches!(
-                args["action"].as_str(),
-                Some("open_app" | "open_url" | "observe" | "press" | "type")
-            );
+            || matches!(args["action"].as_str(), Some("observe" | "press" | "type"));
         let fields = args.as_object_mut()?;
         if no_point {
             fields.retain(|key, value| {
@@ -247,17 +254,152 @@ pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> O
             fields.insert("y".into(), y.clone());
         }
     }
-    if matches!(args["action"].as_str(), Some("open_app" | "open_url")) {
-        // Keep the sequence hint local. Dispatch the same canonical operands
-        // the text bar uses, including for providers emitting null defaults.
-        let more = args.get("more").cloned();
-        crate::tools::unified_control::normalize_desktop_launch(&mut args).ok()?;
-        if let Some(more) = more.filter(Value::is_boolean) {
-            args["more"] = more;
-        }
-    }
     normalize_key(&mut args);
     valid_proposal(&args).then_some(args)
+}
+
+#[derive(Clone, Copy)]
+enum PointerAlias {
+    Click(&'static str, u8),
+    Scroll(&'static str),
+}
+
+fn pointer_alias(args: &Value) -> Option<PointerAlias> {
+    use PointerAlias::*;
+    match args["action"]
+        .as_str()?
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "left_click" | "leftclick" | "single_click" | "singleclick" => Some(Click("left", 1)),
+        "right_click" | "rightclick" => Some(Click("right", 1)),
+        "middle_click" | "middleclick" => Some(Click("middle", 1)),
+        "double_click" | "doubleclick" | "dblclick" | "left_double_click" => Some(Click("left", 2)),
+        "scroll_up" | "scrollup" | "wheel_up" => Some(Scroll("up")),
+        "scroll_down" | "scrolldown" | "wheel_down" => Some(Scroll("down")),
+        "scroll_left" | "scrollleft" | "wheel_left" => Some(Scroll("left")),
+        "scroll_right" | "scrollright" | "wheel_right" => Some(Scroll("right")),
+        _ => None,
+    }
+}
+
+/// Normalize before both admission and execution, never as a retry. A double
+/// click remains one gesture on one numbered image. Wheel amounts are steps,
+/// never pixels, raw Windows deltas, or guessed screen coordinates.
+pub(crate) fn normalize_pointer(args: &mut Value) -> Result<(), &'static str> {
+    const CONFLICT: &str = "Conflicting mouse operands. Use one click with button and click_count, or one scroll with signed wheel steps.";
+    let alias = pointer_alias(args);
+    let click = matches!(alias, Some(PointerAlias::Click(..))) || args["action"] == "click";
+    let scroll = matches!(alias, Some(PointerAlias::Scroll(_)))
+        || matches!(args["action"].as_str(), Some("scroll" | "wheel"));
+    if !click && !scroll {
+        return Ok(());
+    }
+    let fields = args.as_object_mut().ok_or(CONFLICT)?;
+    let rename =
+        |fields: &mut serde_json::Map<String, Value>, canonical: &str, aliases: &[&str]| {
+            for field in aliases {
+                if let Some(value) = fields.remove(*field) {
+                    if fields.insert(canonical.to_owned(), value).is_some() {
+                        return Err(CONFLICT);
+                    }
+                }
+            }
+            Ok(())
+        };
+    if click {
+        rename(fields, "button", &["mouse_button", "mouseButton"])?;
+        rename(fields, "click_count", &["clickCount", "clicks", "count"])?;
+        let mut implied = match alias {
+            Some(PointerAlias::Click(button, count)) => Some((button, count)),
+            _ => None,
+        };
+        for (key, button, count) in [
+            ("left_click", "left", 1),
+            ("right_click", "right", 1),
+            ("middle_click", "middle", 1),
+            ("double_click", "left", 2),
+        ] {
+            if let Some(flag) = fields.remove(key) {
+                if flag != true || implied.replace((button, count)).is_some() {
+                    return Err(CONFLICT);
+                }
+            }
+        }
+        if let Some(button) = fields.get_mut("button") {
+            *button = match button
+                .as_str()
+                .ok_or(CONFLICT)?
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "right" | "right_click" => json!("right"),
+                "left" | "left_click" => json!("left"),
+                "middle" | "middle_click" => json!("middle"),
+                _ => return Err(CONFLICT),
+            };
+        }
+        if let Some((button, count)) = implied {
+            if fields.get("button").is_some_and(|v| v != button)
+                || fields
+                    .get("click_count")
+                    .is_some_and(|v| v.as_u64() != Some(u64::from(count)))
+                || fields.contains_key("text")
+                || fields.get("submit").is_some_and(|s| s != false)
+            {
+                return Err(CONFLICT);
+            }
+            fields.insert("button".into(), json!(button));
+            fields.insert("click_count".into(), json!(count));
+            fields.insert("action".into(), json!("click"));
+        }
+    } else {
+        rename(fields, "scroll_x", &["scrollX"])?;
+        rename(fields, "scroll_y", &["scrollY"])?;
+        rename(
+            fields,
+            "direction",
+            &["scroll_direction", "scrollDirection"],
+        )?;
+        rename(
+            fields,
+            "steps",
+            &["amount", "scroll_amount", "scrollAmount", "wheel_steps"],
+        )?;
+        let explicit = fields.remove("direction");
+        let direction = match (alias, explicit.as_ref()) {
+            (Some(PointerAlias::Scroll(d)), Some(v)) if v == d => Some(d),
+            (Some(PointerAlias::Scroll(_)), Some(_)) => return Err(CONFLICT),
+            (Some(PointerAlias::Scroll(d)), None) => Some(d),
+            (_, Some(v)) => Some(v.as_str().ok_or(CONFLICT)?),
+            (_, None) => None,
+        };
+        if let Some(direction) = direction {
+            if fields.contains_key("scroll_x") || fields.contains_key("scroll_y") {
+                return Err(CONFLICT);
+            }
+            let steps = match fields.remove("steps") {
+                Some(v) => v
+                    .as_i64()
+                    .filter(|n| (1..=20).contains(n))
+                    .ok_or(CONFLICT)?,
+                None => 1,
+            };
+            let (axis, value) = match direction {
+                "down" => ("scroll_y", steps),
+                "up" => ("scroll_y", -steps),
+                "right" => ("scroll_x", steps),
+                "left" => ("scroll_x", -steps),
+                _ => return Err(CONFLICT),
+            };
+            fields.insert(axis.into(), json!(value));
+        } else if fields.contains_key("steps") {
+            return Err(CONFLICT);
+        }
+        fields.insert("action".into(), json!("scroll"));
+    }
+    Ok(())
 }
 
 pub(crate) fn normalize_key(args: &mut Value) {
@@ -265,10 +407,28 @@ pub(crate) fn normalize_key(args: &mut Value) {
         let Some(key) = args["key_sequence"].as_str() else {
             return;
         };
-        let key = key.trim().to_ascii_lowercase();
-        args["key_sequence"] =
-            Value::String(key.split('+').map(str::trim).collect::<Vec<_>>().join("+"));
+        args["key_sequence"] = Value::String(desktop_chord(key));
     }
+}
+
+fn desktop_chord(key: &str) -> String {
+    key.to_ascii_lowercase()
+        .split('+')
+        .map(|part| match part.trim() {
+            "windows" | "meta" | "cmd" | "command" => "win",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Windows system shortcuts can launch a pinned application or Run without
+/// displaying the Start result first. Only the two visible menus are needed.
+pub fn desktop_shortcut_allowed(key: &str) -> bool {
+    let chord = desktop_chord(key);
+    (!chord.split('+').any(|part| part == "win")
+        || matches!(chord.as_str(), "win" | "win+s" | "win+t" | "win+n"))
+        && crate::tools::computer_use_tool::validate_shortcut_chord(&chord, false).is_ok()
 }
 
 /// Provider-side mistakes can be corrected before the utterance is consumed.
@@ -280,17 +440,19 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
     let Some(action) = args["action"].as_str() else {
         return false;
     };
-    let launch = matches!(action, "open_app" | "open_url");
     let point = |field: &str| args[field].as_u64().is_some_and(|n| n <= 1000);
     let pointer = matches!(action, "click" | "drag" | "move" | "scroll" | "highlight")
         || (action == "look" && !absolute_look(args));
     if action == "list_windows" {
         return fields.len() == 1;
     }
+    if action == "switch_app" {
+        return fields.len() == 2 && args["frame"].as_u64().is_some_and(|n| n > 0);
+    }
     if fields.contains_key("inventory_id") != fields.contains_key("window_id") {
         return false;
     }
-    if !launch && !absolute_look(args) && action != "observe" && args["frame"].as_u64().is_none() {
+    if !absolute_look(args) && action != "observe" && args["frame"].as_u64().is_none() {
         return false;
     }
     if pointer && (!point("x") || !point("y")) {
@@ -398,12 +560,7 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
                     && !fields.contains_key("text")
                     && valid_modifiers(v)
             }
-            "key_sequence" => {
-                action == "press"
-                    && v.as_str().is_some_and(|s| {
-                        crate::tools::computer_use_tool::validate_shortcut_chord(s, false).is_ok()
-                    })
-            }
+            "key_sequence" => action == "press" && v.as_str().is_some_and(desktop_shortcut_allowed),
             "points" => {
                 action == "highlight"
                     && v.as_array().is_some_and(|extra| {
@@ -430,8 +587,6 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
             "highlight_style" => {
                 action == "highlight" && matches!(v.as_str(), Some("ring" | "arrow" | "box"))
             }
-            "app" => action == "open_app" && v.as_str().is_some_and(|s| !s.trim().is_empty()),
-            "url" => action == "open_url" && v.as_str().is_some_and(|s| !s.trim().is_empty()),
             _ => false,
         };
         if !valid {
@@ -439,8 +594,6 @@ pub(crate) fn valid_proposal(args: &Value) -> bool {
         }
     }
     match action {
-        "open_app" => fields.contains_key("app"),
-        "open_url" => fields.contains_key("url"),
         "type" => fields.contains_key("text"),
         "press" => fields.contains_key("key_sequence"),
         "drag" => point("to_x") && point("to_y"),
@@ -468,10 +621,12 @@ pub(crate) fn proposal_error(args: &Value, browser: bool, wire_point: bool, repa
             "unsupported_surface_or_fields",
             format!("action: {}, frame, {point}", browser_actions().join(" | ")),
         )
-    } else if !absolute_look(args)
-        && !matches!(action, "observe" | "open_app" | "open_url" | "")
-        && !args["frame"].is_u64()
-    {
+    } else if matches!(action, "open_app" | "open_url") {
+        (
+            "visible_navigation_required",
+            "Use a fresh FRAME. For an app press win once, inspect Start, click the matching icon or open search with win+s. Only type the app name in verified Search, without Enter, then click the exact result. Use a visible browser address bar for a requested web address.".into(),
+        )
+    } else if !absolute_look(args) && !matches!(action, "observe" | "") && !args["frame"].is_u64() {
         (
             "missing_frame",
             "copy the integer FRAME from the supplied image".into(),
@@ -529,9 +684,69 @@ pub(crate) fn proposal_error(args: &Value, browser: bool, wire_point: bool, repa
 
 pub(super) fn browser_actions() -> &'static [&'static str] {
     if cfg!(windows) {
-        &["click", "move", "highlight"]
+        &["click", "move", "highlight", "scroll"]
     } else {
-        &["click", "highlight"]
+        &["click", "highlight", "scroll"]
+    }
+}
+
+/// A single visible gesture, projected onto the Browser Workspace's existing
+/// element-ref vocabulary. The image point and observation still need host
+/// binding. The browser adapter takes CSS pixels, the voice tool wheel steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserPointer {
+    pub action: &'static str,
+    pub button: Option<&'static str>,
+    pub scroll_x: i64,
+    pub scroll_y: i64,
+}
+
+impl BrowserPointer {
+    pub fn from_proposal(args: &Value) -> Option<Self> {
+        if !valid_proposal(args) {
+            return None;
+        }
+        let action = args["action"].as_str()?;
+        let fields = args.as_object()?;
+        let single_left = args["click_count"].as_u64().unwrap_or(1) == 1
+            && args["button"].as_str().unwrap_or("left") == "left";
+        if !browser_actions().contains(&action)
+            || !fields.keys().all(|k| match k.as_str() {
+                "frame" | "action" | "x" | "y" | "more" => true,
+                "button" | "click_count" => action == "click",
+                "scroll_x" | "scroll_y" => action == "scroll",
+                "intent" => {
+                    action == "click"
+                        && single_left
+                        && matches!(args["intent"].as_str(), Some("submit" | "close"))
+                }
+                _ => false,
+            })
+        {
+            return None;
+        }
+        let (action, button) = match action {
+            "click" => match (
+                args["button"].as_str().unwrap_or("left"),
+                args["click_count"].as_u64().unwrap_or(1),
+            ) {
+                ("left", 1) => ("click", None),
+                ("right", 1) => ("click", Some("right")),
+                ("left", 2) => ("double_click", None),
+                _ => return None,
+            },
+            "move" => ("move", None),
+            "highlight" => ("highlight", None),
+            "scroll" => ("scroll", None),
+            _ => return None,
+        };
+        const CSS_PER_STEP: i64 = 100;
+        Some(Self {
+            action,
+            button,
+            scroll_x: args["scroll_x"].as_i64().unwrap_or(0) * CSS_PER_STEP,
+            scroll_y: args["scroll_y"].as_i64().unwrap_or(0) * CSS_PER_STEP,
+        })
     }
 }
 
@@ -544,23 +759,12 @@ pub(crate) fn valid_modifiers(value: &Value) -> bool {
     })
 }
 
-pub(super) fn available_on_surface(args: &Value, browser: bool, openings: bool) -> bool {
+pub(super) fn available_on_surface(args: &Value, browser: bool) -> bool {
     if browser {
-        return args["action"]
-            .as_str()
-            .is_some_and(|a| browser_actions().contains(&a))
-            && args.as_object().is_some_and(|fields| {
-                fields.keys().all(|k| {
-                    matches!(k.as_str(), "frame" | "action" | "x" | "y" | "more")
-                        || (k == "intent"
-                            && args["action"] == "click"
-                            && matches!(args["intent"].as_str(), Some("submit" | "close")))
-                })
-            });
+        return BrowserPointer::from_proposal(args).is_some();
     }
     match args["action"].as_str() {
-        Some("open_app" | "open_url") => openings,
-        Some("observe" | "list_windows") | None => false,
+        Some("open_app" | "open_url" | "observe" | "list_windows" | "switch_app") | None => false,
         _ => true,
     }
 }
@@ -601,12 +805,14 @@ pub(super) fn configure(protocol: NativeLiveProtocol, setup: &mut Value) {
 #[derive(Default)]
 pub(super) struct Floor {
     quiet: u32,
-    voiced: u32,
+    detector: super::speech_gate::Detector,
     open: bool,
     phrase_ms: u32,
     prefix: Vec<u8>,
     gemini_wait: Option<Instant>,
     gemini_deferred: Vec<Value>,
+    gemini_interim: bool,
+    gemini_unfinished: Option<String>,
     pub input_id: Option<String>,
     transcript_complete: bool,
     awaiting_asr_id: bool,
@@ -624,12 +830,12 @@ pub(super) struct Floor {
     reply: String,
     reply_id: String,
     last_shown: String,
+    last_caption: String,
 
     commit: bool,
     started: Option<Instant>,
     consumed: bool,
     pub sequence: super::control_session::Sequence,
-    noise_rms: f64,
     pub pending: Option<(Instant, NativeEvent)>,
 }
 
@@ -637,6 +843,7 @@ pub(super) struct Floor {
 pub(super) struct AudioEdge {
     pub interrupt: bool,
     pub begin: bool,
+    end: bool,
 }
 
 impl Floor {
@@ -648,60 +855,32 @@ impl Floor {
         manual_commit: bool,
     ) -> AudioEdge {
         let mut edge = AudioEdge::default();
-        for chunk in pcm.chunks(rate as usize / 50) {
-            // 10 ms PCM16
-            let samples = chunk.len() / 2;
-            if samples == 0 {
+        for bytes in pcm.as_chunks::<2>().0 {
+            let Some(speech) = self
+                .detector
+                .push(i16::from_le_bytes(*bytes), rate, self.open)
+            else {
                 continue;
-            }
-            let ms = (1000 * samples as u32 / rate).max(1);
-            let energy = chunk
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| {
-                    let n = i16::from_le_bytes(*b) as i64;
-                    n * n
-                })
-                .sum::<i64>();
+            };
+            let ms = 10;
             if self.open {
                 self.phrase_ms = self.phrase_ms.saturating_add(ms);
             }
-            // Adapt to a steady room floor without learning speech as noise.
-            // Hysteresis lets weak syllables finish an already open phrase.
-            let rms = (energy as f64 / samples as f64).sqrt();
-            let threshold = (self.noise_rms * 2.3).clamp(92., 680.);
-            if !self.open && rms < threshold {
-                self.noise_rms += 0.09 * (rms - self.noise_rms);
-            }
-            if rms
-                > if self.open {
-                    threshold * 0.72
-                } else {
-                    threshold
-                }
-            {
+            if speech {
                 if !self.open {
-                    self.voiced += ms;
-                    if self.voiced < 40 {
-                        continue;
-                    }
                     edge.begin = true;
                     edge.interrupt = self.started.is_some()
                         && (executing || self.quiet >= 520 || self.finished || self.consumed);
                     if self.started.is_none() || edge.interrupt {
                         self.start();
                     }
-                    self.phrase_ms = self.voiced;
+                    self.phrase_ms = 40;
                     self.open = true;
                 }
                 self.quiet = 0;
                 self.commit = false;
             } else {
                 self.quiet = self.quiet.saturating_add(ms);
-                if !self.open {
-                    self.voiced = 0;
-                }
                 // A manual commit seals an entire model request. Previously a
                 // 200–520 ms comma could commit the first clause while treating
                 // the next clause as a continuation of the already spent turn.
@@ -714,7 +893,7 @@ impl Floor {
                 };
                 if self.open && self.quiet >= silence {
                     self.open = false;
-                    self.voiced = 0;
+                    edge.end = true;
                     self.commit = true;
                 }
             }
@@ -722,10 +901,37 @@ impl Floor {
         edge
     }
 
+    pub fn clear_audio(&mut self) {
+        self.prefix.clear();
+        self.detector = Default::default();
+    }
+
+    /// Hold a bounded lead-in locally. Forward it once, at the confirmed
+    /// onset, preserving initial consonants and short stop words.
+    pub fn speech_pcm(&mut self, pcm: Vec<u8>, rate: u32, edge: &AudioEdge) -> Option<Vec<u8>> {
+        if !self.open && !edge.end {
+            self.prefix.extend_from_slice(&pcm);
+            // English "stop" can start with more than 200 ms of /s/ before
+            // the first vowel. Keep that consonant without opening on hiss.
+            let excess = self
+                .prefix
+                .len()
+                .saturating_sub(rate as usize * 2 * 320 / 1000);
+            self.prefix.drain(..excess);
+            return None;
+        }
+        if edge.begin && !self.prefix.is_empty() {
+            let mut prefix = std::mem::take(&mut self.prefix);
+            prefix.extend_from_slice(&pcm);
+            return Some(prefix);
+        }
+        Some(pcm)
+    }
+
     // Some BidiGenerateContent models merge two consecutive activities until the
     // last activity ends. Coalesce the next clause only while the first result
     // is in flight. Barge-in is always processed locally before this queue.
-    pub fn gemini_audio(&mut self, pcm: &[u8], edge: &AudioEdge, out: &mut Vec<Value>) {
+    pub fn gemini_audio(&mut self, pcm: Option<&[u8]>, edge: &AudioEdge, out: &mut Vec<Value>) {
         if edge.interrupt
             || self.gemini_deferred.len() >= 40
             || self
@@ -743,16 +949,8 @@ impl Floor {
         if edge.begin {
             packets.push(json!({"realtimeInput":{"activityStart":{}}}));
         }
-        self.prefix.extend_from_slice(pcm);
-        if self.open || end {
-            packets.push(super::protocol::audio(
-                NativeLiveProtocol::GeminiLive,
-                &self.prefix,
-            ));
-            self.prefix.clear();
-        } else {
-            let drop = self.prefix.len().saturating_sub(160 * 32);
-            self.prefix.drain(..drop);
+        if let Some(pcm) = pcm {
+            packets.push(super::protocol::audio(NativeLiveProtocol::GeminiLive, pcm));
         }
         if end {
             packets.push(json!({"realtimeInput":{"activityEnd":{}}}));
@@ -763,6 +961,27 @@ impl Floor {
     pub fn gemini_ready(&mut self, out: &mut Vec<Value>) {
         self.gemini_wait = None;
         out.append(&mut self.gemini_deferred);
+    }
+
+    // An interim transcript is a preview only. It may arrive on its own,
+    // before the decoder emits any event or a previous request is replaced.
+    pub fn gemini_input(&mut self, packet: &Value) {
+        if !self.typed
+            && (packet
+                .pointer("/serverContent/interimInputTranscription")
+                .is_some()
+                || packet
+                    .pointer("/serverContent/inputTranscription/finished")
+                    .and_then(Value::as_bool)
+                    == Some(false))
+        {
+            self.gemini_interim = true;
+            self.transcript_complete = false;
+        }
+    }
+
+    fn gemini_preview(&self) -> bool {
+        self.gemini_interim || self.gemini_unfinished.is_some()
     }
 
     // A provider call can arrive just before its user transcript. Hold at
@@ -790,8 +1009,9 @@ impl Floor {
                         self.reply_id.clone_from(id);
                     }
                     self.reply.extend(
-                        text.chars()
-                            .take(280usize.saturating_sub(self.reply.chars().count())),
+                        text.chars().take(
+                            reply::MAX_SOURCE_CHARS.saturating_sub(self.reply.chars().count()),
+                        ),
                     );
                 }
                 return None;
@@ -831,16 +1051,42 @@ impl Floor {
                 if self.superseded || (manual && self.input_id.as_deref() != Some(id)) {
                     return None;
                 }
+                if !manual && !self.typed {
+                    if let Some(input) = packet.pointer("/serverContent/inputTranscription") {
+                        // The public Bidi endpoint can omit finished. Once
+                        // explicitly partial, only that input's own final
+                        // can release a write. turnComplete closes model
+                        // output and is not a substitute for that final.
+                        let matching = self.gemini_unfinished.as_ref() == Some(id);
+                        match input.get("finished").and_then(Value::as_bool) {
+                            Some(false) => {
+                                self.transcript_complete = false;
+                                self.gemini_unfinished.get_or_insert_with(|| id.clone());
+                            }
+                            Some(true) if matching => {
+                                self.gemini_unfinished = None;
+                            }
+                            _ => {}
+                        }
+                        if !text.trim().is_empty() || (matching && input["finished"] == true) {
+                            self.gemini_interim = false;
+                        }
+                    }
+                }
                 // Gemini appends an empty user entry when the previous
                 // server turn closes. A new local speech edge can precede
                 // that packet. It must not seal an unheard replacement or
                 // cause its first proposal to skip the transcript wait.
-                let final_words = *complete && (manual || heard || !text.trim().is_empty());
+                let final_words = !self.gemini_preview()
+                    && *complete
+                    && (manual || heard || !text.trim().is_empty());
                 self.transcript_complete |= final_words;
+                let require_final = manual || self.gemini_preview();
                 // Don't requeue a pending edit on each delta. That used to
                 // restart the timeout and could keep an old edit alive.
                 if self.pending.as_ref().is_some_and(|(_, call)| {
-                    final_words || (!text.trim().is_empty() && !(manual && needs_final_words(call)))
+                    final_words
+                        || (!text.trim().is_empty() && !(require_final && needs_final_words(call)))
                 }) {
                     if let Some((_, call)) = self.pending.take() {
                         events.push_back(call);
@@ -869,7 +1115,7 @@ impl Floor {
             }
             NativeEvent::ToolCall { .. }
                 if ((!heard && !self.transcript_complete)
-                    || (manual
+                    || ((manual || self.gemini_preview())
                         && !self.typed
                         && !self.transcript_complete
                         && needs_final_words(&event)))
@@ -879,7 +1125,7 @@ impl Floor {
                 return None;
             }
             NativeEvent::ToolCall { .. }
-                if manual
+                if (manual || self.gemini_preview())
                     && heard
                     && !self.typed
                     && !self.transcript_complete
@@ -897,16 +1143,13 @@ impl Floor {
         !self.consumed && self.started.is_some() && self.pending.is_none() && !self.superseded
     }
 
-    pub fn commit(&mut self) -> Vec<Value> {
+    pub fn commit(&mut self) -> Value {
         self.transcript_complete = false;
         self.early_asr.clear();
         self.awaiting_asr_id = true;
         self.input_id = None;
         self.superseded = false;
-        vec![
-            json!({"type":"input_audio_buffer.commit"}),
-            json!({"type":"response.create"}),
-        ]
+        json!({"type":"input_audio_buffer.commit"})
     }
 
     pub fn expired_call(&mut self) -> Option<(String, String)> {
@@ -925,30 +1168,44 @@ impl Floor {
     pub fn answer(&mut self, request: Option<&str>) -> Option<&str> {
         let words = request?;
         let raw = self.reply.trim();
-        let text = raw.strip_prefix("[REPLY]").unwrap_or(raw).trim();
-        if text.is_empty()
-            || raw.starts_with("[WAIT]")
-            || "[WAIT]".starts_with(raw)
-            || "[REPLY]".starts_with(raw)
+        if raw.is_empty()
             || self.consumed
             || self.superseded
-            || self.last_shown == text
+            || self.last_shown == raw.strip_prefix("[REPLY]").unwrap_or(raw).trim()
             || self
                 .started
                 .is_none_or(|t| t.elapsed() > Duration::from_secs(24))
         {
             return None;
         }
+        let (text, marked) = reply::visible_text(raw);
+        if text.is_empty() || text == self.last_shown {
+            return None;
+        }
         // Only an actual answer, a clarification or a terminal blocker
         // belongs in the overlay. Do not classify action verbs or retries.
         if !super::fast_speech::question(words)
             && !crate::nexa_mode::answer_only(words)
-            && !(self.can_act(words) && (raw.starts_with("[REPLY]") || text.ends_with(['?', '？'])))
+            && !(self.can_act(words) && (marked || text.ends_with(['?', '？'])))
         {
             return None;
         }
-        self.last_shown = text.to_owned();
+        self.last_shown = text;
         Some(&self.last_shown)
+    }
+
+    pub(super) fn emit_answer(&mut self, host: &dyn LiveToolBridge, id: &str, words: &str) {
+        let Some(answer) = self.answer(Some(words)) else {
+            return;
+        };
+        // Retain the useful answer within the existing dialogue limits.
+        // Extra tokens beyond the visible caption must not reset its timer.
+        host.remember_panel_answer(id, words, answer);
+        let caption = reply::compact(answer);
+        if !caption.is_empty() && self.last_caption != caption {
+            host.fast_answer(&caption);
+            self.last_caption = caption;
+        }
     }
 
     pub(super) fn accepts_local_preview(&self) -> bool {
@@ -1027,6 +1284,7 @@ impl Floor {
     }
 
     pub fn typed(&mut self) {
+        self.clear_audio();
         self.start();
         self.typed = true;
         self.local_epoch = false;
@@ -1039,6 +1297,8 @@ impl Floor {
 
     pub fn start(&mut self) {
         self.sequence.reset();
+        self.gemini_interim = false;
+        self.gemini_unfinished = None;
         self.repairs = 0;
         self.selecting = self
             .last_effect
@@ -1055,6 +1315,7 @@ impl Floor {
         self.awaiting_asr_id = false;
         self.input_id = None;
         self.reply.clear();
+        self.last_caption.clear();
         self.last_shown.clear();
         self.reply_id.clear();
         self.typed = false;
@@ -1095,14 +1356,24 @@ impl Floor {
         self.consumed = false;
         self.finished = false;
         self.reply.clear();
+        self.last_caption.clear();
         self.last_shown.clear();
         self.started = Some(Instant::now());
         true
     }
 
     pub fn authorize_action(&mut self, request: Option<&(String, String)>, args: &Value) -> bool {
+        if !self.typed
+            && self.gemini_preview()
+            && !matches!(
+                args["action"].as_str(),
+                Some("highlight" | "look" | "observe")
+            )
+        {
+            return false;
+        }
         if let Some((_, text)) = request {
-            if crate::nexa_mode::desktop_intent(text) == crate::nexa_mode::DesktopIntent::Guide {
+            if crate::nexa_mode::guidance_only(text) || crate::nexa_mode::observation_only(text) {
                 if !matches!(args["action"].as_str(), Some("highlight" | "look"))
                     || self.consumed
                     || self.superseded
@@ -1172,21 +1443,24 @@ fn needs_final_words(event: &NativeEvent) -> bool {
     let NativeEvent::ToolCall { args, .. } = event else {
         return false;
     };
-    matches!(
-        args["action"].as_str(),
-        Some(
-            "press"
-                | "key_sequence"
-                | "click"
-                | "move"
-                | "type"
-                | "drag"
-                | "scroll"
-                | "sequence"
-                | "open_app"
-                | "open_url"
+    pointer_alias(args).is_some()
+        || matches!(
+            args["action"].as_str(),
+            Some(
+                "press"
+                    | "key_sequence"
+                    | "click"
+                    | "move"
+                    | "type"
+                    | "drag"
+                    | "scroll"
+                    | "wheel"
+                    | "sequence"
+                    | "open_app"
+                    | "open_url"
+            )
         )
-    ) || args["text"].is_string()
+        || args["text"].is_string()
         || args["submit"] == true
         || args["intent"] == "submit"
 }
@@ -1194,6 +1468,271 @@ fn needs_final_words(event: &NativeEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_preview_never_releases_writes_until_the_matching_input_finishes() {
+        use crate::live_analysis::protocol::Decoder;
+        let mut floor = Floor::default();
+        let mut decoder = Decoder::new(false);
+        let mut events = std::collections::VecDeque::new();
+        let mut out = Vec::new();
+        let request = ("user:0".to_owned(), "点击日历".to_owned());
+        let click = json!({"action":"click","frame":321,"x":300,"y":400});
+        let call = || NativeEvent::ToolCall {
+            id: "click".into(),
+            name: "computer_use".into(),
+            args: click.clone(),
+        };
+        floor.start();
+        let interim = json!({"serverContent":{"interimInputTranscription":{"text":"点击日历"}}});
+        floor.gemini_input(&interim);
+        assert!(decoder
+            .parse(NativeLiveProtocol::GeminiLive, &interim)
+            .is_empty());
+        assert!(!floor.authorize_action(Some(&request), &click));
+        assert!(floor
+            .event(call(), &Value::Null, false, true, &mut events, &mut out)
+            .is_none());
+        for input in [
+            json!({"text":"点击","finished":false}),
+            json!({"text":"日历"}),
+        ] {
+            let packet = json!({"serverContent":{"inputTranscription":input}});
+            for event in decoder.parse(NativeLiveProtocol::GeminiLive, &packet) {
+                floor.event(event, &packet, false, true, &mut events, &mut out);
+            }
+            assert!(events.is_empty() && floor.pending.is_some());
+            assert!(!floor.authorize_action(Some(&request), &click));
+        }
+        let seal = json!({"serverContent":{"inputTranscription":{"finished":true}}});
+        for event in decoder.parse(NativeLiveProtocol::GeminiLive, &seal) {
+            floor.event(event, &seal, false, true, &mut events, &mut out);
+        }
+        assert_eq!(events.len(), 1);
+        assert!(floor.pending.is_none());
+        assert!(floor.authorize_action(Some(&request), &click));
+        assert!(!floor.authorize_action(Some(&request), &click));
+    }
+
+    #[test]
+    fn gemini_preview_cannot_use_model_end_or_another_input_to_seal_a_call() {
+        use crate::live_analysis::protocol::Decoder;
+        let mut floor = Floor::default();
+        let mut decoder = Decoder::new(false);
+        let mut events = std::collections::VecDeque::new();
+        let mut out = Vec::new();
+        floor.start();
+        for packet in [
+            json!({"serverContent":{"inputTranscription":{"text":"输入","finished":false}}}),
+            json!({"toolCall":{"functionCalls":[{"name":"computer_use","id":"a","args":{"action":"type","text":"A"}}]}}),
+            json!({"serverContent":{"turnComplete":true}}),
+            json!({"serverContent":{"inputTranscription":{"text":"不用了","finished":true}}}),
+        ] {
+            floor.gemini_input(&packet);
+            for event in decoder.parse(NativeLiveProtocol::GeminiLive, &packet) {
+                let passed = floor.event(event, &packet, false, true, &mut events, &mut out);
+                assert!(!matches!(passed, Some(NativeEvent::ToolCall { .. })));
+            }
+            assert!(events.is_empty());
+        }
+        floor.pending.as_mut().unwrap().0 = Instant::now() - Duration::from_secs(2);
+        assert_eq!(floor.expired_call().unwrap().0, "a");
+        floor.start();
+        assert!(!floor.gemini_preview());
+        // Public Bidi versions without a finished flag still work.
+        let legacy = json!({"serverContent":{"inputTranscription":{"text":"点击日历"}}});
+        for event in decoder.parse(NativeLiveProtocol::GeminiLive, &legacy) {
+            floor.event(event, &legacy, false, true, &mut events, &mut out);
+        }
+        assert!(floor.authorize_action(
+            Some(&("user:1".to_owned(), "点击日历".to_owned())),
+            &json!({"action":"click"})
+        ));
+    }
+
+    #[test]
+    fn mouse_aliases_bind_to_one_identical_native_or_typed_gesture() {
+        for (raw, expected) in [
+            (
+                json!({"action":"double_click"}),
+                json!({"action":"click","button":"left","click_count":2}),
+            ),
+            (
+                json!({"action":"click","double_click":true}),
+                json!({"action":"click","button":"left","click_count":2}),
+            ),
+            (
+                json!({"action":"rightClick"}),
+                json!({"action":"click","button":"right","click_count":1}),
+            ),
+            (
+                json!({"action":"left-click"}),
+                json!({"action":"click","button":"left","click_count":1}),
+            ),
+            (
+                json!({"action":"click","button":"RIGHT","clickCount":1}),
+                json!({"action":"click","button":"right","click_count":1}),
+            ),
+            (
+                json!({"action":"scroll_down","steps":4}),
+                json!({"action":"scroll","scroll_y":4}),
+            ),
+            (
+                json!({"action":"wheel_up"}),
+                json!({"action":"scroll","scroll_y":-1}),
+            ),
+            (
+                json!({"action":"scroll","scroll_direction":"left","scroll_amount":2}),
+                json!({"action":"scroll","scroll_x":-2}),
+            ),
+        ] {
+            let mut expected = expected;
+            let mut typed = raw.clone();
+            for item in [&mut expected, &mut typed] {
+                item["x"] = json!(312);
+                item["y"] = json!(657);
+                item["frame"] = json!(104);
+            }
+            let route = crate::tools::unified_control::route_call("computer_use", &typed)
+                .unwrap()
+                .unwrap();
+            assert_eq!(route.tool_name, "nexa_desktop");
+            assert_eq!(route.arguments, expected);
+            for protocol in [
+                NativeLiveProtocol::GeminiLive,
+                NativeLiveProtocol::OpenAiRealtime,
+            ] {
+                assert_eq!(canonical_args(protocol, typed.clone()).unwrap(), expected);
+            }
+            let mut omni = raw;
+            omni["point"] = json!([312, 657]);
+            SentView::One(104).bind(&mut omni);
+            assert_eq!(
+                canonical_args(NativeLiveProtocol::QwenRealtime, omni).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn conflicting_mouse_aliases_and_pixel_deltas_are_never_repaired_into_input() {
+        for mut bad in [
+            json!({"action":"double_click","button":"right"}),
+            json!({"action":"double_click","click_count":1}),
+            json!({"action":"right_click","text":"other"}),
+            json!({"action":"click","click_count":2,"clicks":1}),
+            json!({"action":"click","right_click":true,"left_click":true}),
+            json!({"action":"click","mouse_button":"right","button":"left"}),
+            json!({"action":"scroll_down","scroll_y":-1}),
+            json!({"action":"scroll_up","direction":"down"}),
+            json!({"action":"scroll","direction":"left","amount":100}),
+            json!({"action":"wheel","steps":2}),
+        ] {
+            bad["x"] = json!(33);
+            bad["y"] = json!(88);
+            bad["frame"] = json!(150);
+            assert!(
+                crate::tools::unified_control::route_call("computer_use", &bad).is_err(),
+                "{bad}"
+            );
+            assert!(
+                canonical_args(NativeLiveProtocol::OpenAiRealtime, bad.clone()).is_none(),
+                "{bad}"
+            );
+        }
+        for gesture in ["highlight", "move", "look"] {
+            let mut args = json!({"frame":150,"action":gesture,"x":123,"y":321});
+            let original = args.clone();
+            normalize_pointer(&mut args).unwrap();
+            assert_eq!(args, original);
+        }
+    }
+
+    #[test]
+    fn visible_windows_navigation_never_reintroduces_legacy_launch_commands() {
+        for protocol in [
+            NativeLiveProtocol::OpenAiRealtime,
+            NativeLiveProtocol::GeminiLive,
+            NativeLiveProtocol::QwenRealtime,
+        ] {
+            for typed in [true, false] {
+                let schema = desktop_definition(wire_definition(protocol), true, typed);
+                let fields = &schema.parameters["properties"];
+                assert!(!fields["action"]["enum"].to_string().contains("open_"));
+                assert!(fields.get("app").is_none() && fields.get("url").is_none());
+                assert!(fields["key_sequence"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("win+s"));
+            }
+            for args in [
+                json!({"action":"open_app","app":"Private Name","frame":42}),
+                json!({"action":"open_url","url":"https://private.invalid"}),
+            ] {
+                assert!(!available_on_surface(&args, false));
+                assert!(!valid_proposal(&args));
+                assert!(canonical_args(protocol, args.clone()).is_none());
+                let error = proposal_error(&args, false, false, true);
+                assert_eq!(error["reason"], "visible_navigation_required");
+                assert!(!error.to_string().to_lowercase().contains("private"));
+            }
+            for key in [
+                "Win+R",
+                "windows+E",
+                "meta+1",
+                "CMD + r",
+                "command+d",
+                "ctrl+win+s",
+            ] {
+                let proposal = json!({"action":"press","frame":40,"key_sequence":key});
+                assert!(!valid_proposal(&proposal), "{key}");
+                assert!(canonical_args(protocol, proposal).is_none(), "{key}");
+            }
+            for key in [
+                "win",
+                "Windows + S",
+                "Win+T",
+                "win+n",
+                "ctrl+l",
+                "ctrl+t",
+                "ctrl+tab",
+                "alt+tab",
+            ] {
+                let proposal = json!({"action":"press","frame":40,"key_sequence":key});
+                assert!(canonical_args(protocol, proposal).is_some(), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn start_search_needs_a_fresh_image_between_each_step() {
+        let mut sequence = super::super::control_session::Sequence::for_request("打开微信");
+        for (index, mut args) in [
+            json!({"action":"press","key_sequence":"win"}),
+            json!({"action":"press","key_sequence":"win+s"}),
+            json!({"action":"type","text":"微信"}),
+            json!({"action":"click","x":345,"y":210}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let number = 100 + index as u64;
+            args["frame"] = json!(number - 1);
+            if index > 0 {
+                assert!(!sequence.accepts("computer_use", &args));
+            }
+            args["frame"] = json!(number);
+            assert!(sequence.accepts("computer_use", &args), "{args}");
+            let step = sequence.begin("computer_use", &mut args, &mut None);
+            assert!(sequence.finish_desktop(
+                &step,
+                &json!({
+                    "status":"input_delivered", "frame":number+1, "screenChanged":true
+                }),
+                false
+            ));
+        }
+    }
 
     #[test]
     fn typed_and_voice_wheel_units_survive_projection_and_match_validation() {
@@ -1220,19 +1759,58 @@ mod tests {
     }
 
     #[test]
+    fn browser_click_and_scroll_admission_keeps_one_observed_gesture() {
+        let project = |mut args: Value| {
+            args["frame"] = json!(75);
+            args["x"] = json!(234);
+            args["y"] = json!(567);
+            normalize_pointer(&mut args).unwrap();
+            BrowserPointer::from_proposal(&args)
+        };
+        let double = project(json!({"action":"double_click"})).unwrap();
+        assert_eq!(double.action, "double_click");
+        assert_eq!(double.button, None);
+        let right = project(json!({"action":"right_click"})).unwrap();
+        assert_eq!(right.action, "click");
+        assert_eq!(right.button, Some("right"));
+        for (args, expected) in [
+            (json!({"action":"scroll","scroll_y":-3}), (0, -300)),
+            (json!({"action":"wheel_down","amount":4}), (0, 400)),
+            (json!({"action":"scroll_left","steps":2}), (-200, 0)),
+        ] {
+            let scroll = project(args).unwrap();
+            assert_eq!(scroll.action, "scroll");
+            assert_eq!((scroll.scroll_x, scroll.scroll_y), expected);
+        }
+        for invalid in [
+            json!({"action":"click","button":"middle"}),
+            json!({"action":"click","click_count":3}),
+            json!({"action":"click","click_count":2,"button":"right"}),
+            json!({"action":"click","click_count":2,"intent":"submit"}),
+            json!({"action":"click","button":"right","intent":"close"}),
+            json!({"action":"click","text":"secret"}),
+            json!({"action":"scroll","scroll_y":0}),
+            json!({"action":"scroll","scroll_y":-21}),
+            json!({"action":"scroll","scroll_y":1,"target_ref":"other"}),
+            json!({"action":"highlight","button":"left"}),
+        ] {
+            assert!(project(invalid.clone()).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn bounded_wait_and_browser_contract_do_not_expose_or_accept_host_fields() {
         let mut view = json!({"action":"look","view":"active","wait_ms":1200});
         assert!(valid_proposal(&view));
-        assert!(!available_on_surface(&view, true, false));
+        assert!(!available_on_surface(&view, true));
         view["wait_ms"] = json!(1201);
         assert!(!valid_proposal(&view));
         for intent in ["close", "submit", "draft"] {
             let click = json!({"action":"click","frame":2,"x":5,"y":10,"intent":intent});
-            assert_eq!(available_on_surface(&click, true, false), intent != "draft");
+            assert_eq!(available_on_surface(&click, true), intent != "draft");
             assert!(!available_on_surface(
                 &json!({"action":"highlight","frame":2,"x":5,"y":10,"intent":intent}),
-                true,
-                false
+                true
             ));
         }
         let bad = json!({"action":"click","frame":2,"x":1,"text":"private","target":"https://private.invalid"});
@@ -1248,9 +1826,12 @@ mod tests {
             "type",
             "drag",
         ] {
-            let args = json!({"action":op,"frame":2,"x":20,"y":40});
+            let mut args = json!({"action":op,"frame":2,"x":20,"y":40});
+            if op == "scroll" {
+                args["scroll_y"] = json!(1);
+            }
             assert_eq!(
-                available_on_surface(&args, true, false),
+                available_on_surface(&args, true),
                 browser_actions().contains(&op)
             );
         }
@@ -1434,7 +2015,7 @@ mod tests {
     }
 
     #[test]
-    fn qwen_accepts_absolute_views_and_defaulted_launch_arguments() {
+    fn qwen_accepts_absolute_views_but_rejects_legacy_launch_arguments() {
         let qwen = NativeLiveProtocol::QwenRealtime;
         let tool = desktop_definition(wire_definition(qwen), false, false);
         assert_eq!(tool.parameters["required"], json!(["action", "frame"]));
@@ -1475,7 +2056,7 @@ mod tests {
                 qwen,
                 json!({"action":"open_app","app":"微信","point":[0,0],"frame":304,"more":true,"submit":false,"intent":null})
             ),
-            Some(json!({"action":"open_app","app":"微信","more":true}))
+            None
         );
     }
 
@@ -1678,8 +2259,6 @@ mod tests {
         for mut args in [
             json!({"action":"press","frame":321,"key_sequence":"tab"}),
             json!({"action":"type","frame":321,"text":"搜索"}),
-            json!({"action":"open_app","app":"画图"}),
-            json!({"action":"open_url","url":"https://example.org/"}),
         ] {
             let expected = args.clone();
             args["point"] = json!([420, 860]);
@@ -1704,6 +2283,63 @@ mod tests {
         ] {
             assert!(canonical_args(protocol, args).is_none());
         }
+    }
+
+    #[test]
+    fn fast_caption_waits_for_plan_end_and_keeps_longer_history_separate() {
+        #[derive(Default)]
+        struct Replies {
+            saved: std::sync::Mutex<String>,
+            shown: std::sync::Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl LiveToolBridge for Replies {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                vec![]
+            }
+            async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+                unreachable!()
+            }
+            fn remember_panel_answer(&self, _: &str, _: &str, answer: &str) {
+                *self.saved.lock().unwrap() = answer.to_owned();
+            }
+            fn fast_answer(&self, text: &str) {
+                self.shown.lock().unwrap().push(text.to_owned());
+            }
+        }
+        let host = Replies::default();
+        let mut f = Floor::default();
+        f.typed();
+        let mut send = |text: &str| {
+            f.event(
+                NativeEvent::Entry {
+                    id: "output".into(),
+                    role: "assistant",
+                    text: text.into(),
+                    append: true,
+                    complete: false,
+                },
+                &Value::Null,
+                true,
+                true,
+                &mut Default::default(),
+                &mut vec![],
+            );
+            f.emit_answer(&host, "current", "请简要说明结果");
+        };
+        send("[REPLY] <propo");
+        send(&format!("sed_plan>{}", "步骤".repeat(270)));
+        assert!(host.shown.lock().unwrap().is_empty());
+        send("</proposed_plan>文件已打开。尚未发送。");
+        send("第三句保留在对话里。");
+        assert_eq!(
+            host.shown.lock().unwrap().as_slice(),
+            &["文件已打开。尚未发送。"]
+        );
+        assert_eq!(
+            *host.saved.lock().unwrap(),
+            "文件已打开。尚未发送。第三句保留在对话里。"
+        );
     }
 
     #[test]
@@ -1748,18 +2384,23 @@ mod tests {
     }
 
     fn push(f: &mut Floor, ms: usize, voice: bool, executing: bool) -> AudioEdge {
-        f.audio(
-            &vec![if voice { 8 } else { 0 }; ms * 32],
-            16000,
-            executing,
-            false,
-        )
+        let pcm = if voice {
+            super::super::speech_gate::voice(16000, ms)
+        } else {
+            vec![0; ms * 32]
+        };
+        f.audio(&pcm, 16000, executing, false)
     }
     #[test]
     fn manual_speech_keeps_a_comma_and_commits_once_then_allows_the_next_command() {
         let mut floor = Floor::default();
         let push = |f: &mut Floor, ms: usize, level: u8| {
-            f.audio(&vec![level; ms * 32], 16000, false, true)
+            let pcm = if level == 0 {
+                vec![0; ms * 32]
+            } else {
+                super::super::speech_gate::voice(16000, ms)
+            };
+            f.audio(&pcm, 16000, false, true)
         };
         assert!(push(&mut floor, 1600, 8).begin);
         push(&mut floor, 450, 0);

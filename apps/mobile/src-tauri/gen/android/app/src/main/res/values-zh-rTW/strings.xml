@@ -13,7 +13,7 @@
     <string name="phone_remote_control">已連線的電腦可以操作此手機。點選停止以結束授權。</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>
-    <string name="accessibility_description">手機控制為選用功能。Nexa 讀取可見控制項、忽略密碼欄位，並在操作前請求批准。可隨時透過通知停止任務。</string>
+    <string name="accessibility_description">手機控制為選用功能。Nexa 讀取可見控制項，略過密碼欄位。使用 Nexa Mode 時，操作和送出表單都無須逐步確認。可隨時從通知停止工作。</string>
     <string name="task_channel">手機任務</string>
     <string name="task_running">手機任務執行中</string>
     <string name="task_progress">開啟 Nexa 查看進度或停止個別任務。</string>

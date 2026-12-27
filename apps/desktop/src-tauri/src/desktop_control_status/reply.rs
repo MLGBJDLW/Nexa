@@ -141,7 +141,10 @@ pub fn fast_pointer_reply_cmd(
     if !owns_view(&webview, "main") {
         return Err("Unexpected reply owner".into());
     }
-    let text = text.trim();
+    // Shared-agent replies can arrive through main-view IPC while native
+    // speech replies arrive already compacted. Neither can publish protocol
+    // markup or a complete review plan in the click-through window.
+    let text = nexa_core::live_analysis::fast_control::pointer_caption(&text);
     if text.is_empty() {
         retire(&app, Some(&owner), None);
         return Ok(());
@@ -160,11 +163,7 @@ pub fn fast_pointer_reply_cmd(
         paint: paint.filter(|s| uuid::Uuid::parse_str(s).is_ok()),
         #[cfg(windows)]
         reverse: inner.caption.as_ref().is_some_and(|c| c.reverse),
-        text: text
-            .chars()
-            .filter(|s| !s.is_control() || *s == '\n')
-            .take(280)
-            .collect(),
+        text,
     };
     inner.caption = Some(caption.clone());
     let sink = inner.sink.clone();

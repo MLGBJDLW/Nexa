@@ -48,6 +48,13 @@ static STATUS_WINDOW: Mutex<Option<Arc<StatusOwner>>> = Mutex::new(None);
 // The native frame is available before the on-demand Stop WebView is ready.
 static CONTROL_UI: Mutex<Option<UiDispatch>> = Mutex::new(None);
 
+pub(super) fn registered_status_window(id: u64) -> bool {
+    id != 0
+        && STATUS_WINDOW
+            .lock()
+            .is_ok_and(|owner| owner.as_ref().is_some_and(|w| w.id as u64 == id))
+}
+
 pub(super) fn register_status_window_on_ui(window: u64, dispatch: Option<UiDispatch>) {
     if window != 0 {
         use windows::Win32::UI::WindowsAndMessaging::{

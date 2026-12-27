@@ -1,6 +1,7 @@
 //! A Fast proposal can only bind a point to a ref already present in its
 //! observation. Page code cannot mint a new target for the permission check.
 use super::*;
+use nexa_core::live_analysis::fast_control::BrowserPointer;
 use nexa_core::tools::computer_use_tool::fast_frame::BrowserFrameMap;
 
 pub(super) const INPUT_TTL: Duration = Duration::from_secs(5);
@@ -16,13 +17,24 @@ pub(crate) enum FastPointError {
 pub(super) struct BoundPoint {
     pub(super) point: BrowserViewportPoint,
     call: String,
-    action: String,
+    gesture: BrowserPointer,
     target: String,
 }
 
 impl BoundPoint {
-    pub(super) fn matches(&self, call: &str, action: &str, target: Option<&str>) -> bool {
-        self.call == call && self.action == action && target == Some(self.target.as_str())
+    pub(super) fn matches(
+        &self,
+        call: &str,
+        action: &str,
+        target: Option<&str>,
+        button: Option<&str>,
+        scroll: (i64, i64),
+    ) -> bool {
+        self.call == call
+            && self.gesture.action == action
+            && target == Some(self.target.as_str())
+            && self.gesture.button == button
+            && (self.gesture.scroll_x, self.gesture.scroll_y) == scroll
     }
 }
 
@@ -136,9 +148,15 @@ impl BrowserState {
         call: &str,
         map: BrowserFrameMap,
         proposal: serde_json::Value,
-    ) -> Result<(String, String), FastPointError> {
+    ) -> Result<(BrowserPointer, String), FastPointError> {
         use FastPointError::*;
-        let (action, x, y) = map.point(proposal).map_err(|_| InvalidPoint)?;
+        let gesture = BrowserPointer::from_proposal(&proposal).ok_or(InvalidPoint)?;
+        let (_, x, y) = map
+            .point(serde_json::json!({
+                "action":proposal["action"], "frame":proposal["frame"],
+                "x":proposal["x"], "y":proposal["y"]
+            }))
+            .map_err(|_| InvalidPoint)?;
         let generation = self
             .agent_lease_generation(session, tab, owner)
             .map_err(|_| OwnerChanged)?;
@@ -160,7 +178,7 @@ impl BrowserState {
                 )
                 .map_err(|_| InvalidPoint)?;
             let input = serde_json::json!({
-                "action":action, "point":point, "userEpoch":obs.user_epoch,
+                "action":gesture.action, "point":point, "userEpoch":obs.user_epoch,
                 "interactionFingerprint":obs.interaction_fingerprint,
                 "coordinateFingerprint":obs.coordinate_fingerprint
             });
@@ -201,10 +219,10 @@ impl BrowserState {
         obs.fast_pointer = Some(BoundPoint {
             point,
             call: call.to_owned(),
-            action: action.clone(),
+            gesture,
             target: target.clone(),
         });
-        Ok((action, target))
+        Ok((gesture, target))
     }
 }
 
@@ -264,14 +282,23 @@ mod tests {
         let b = BoundPoint {
             point: BrowserViewportPoint { x: 25., y: 50. },
             call: "a".into(),
-            action: "click".into(),
+            gesture: BrowserPointer {
+                action: "click",
+                button: Some("right"),
+                scroll_x: 0,
+                scroll_y: 0,
+            },
             target: "r".into(),
         };
-        assert!(b.matches("a", "click", Some("r")));
-        assert!(!b.matches("b", "click", Some("r")));
-        assert!(!b.matches("a", "move", Some("r")));
-        assert!(!b.matches("a", "click", Some("other")));
-        assert!(!b.matches("a", "click", None));
+        let right = Some("right");
+        assert!(b.matches("a", "click", Some("r"), right, (0, 0)));
+        assert!(!b.matches("b", "click", Some("r"), right, (0, 0)));
+        assert!(!b.matches("a", "move", Some("r"), right, (0, 0)));
+        assert!(!b.matches("a", "click", Some("other"), right, (0, 0)));
+        assert!(!b.matches("a", "click", None, right, (0, 0)));
+        assert!(!b.matches("a", "click", Some("r"), None, (0, 0)));
+        assert!(!b.matches("a", "double_click", Some("r"), right, (0, 0)));
+        assert!(!b.matches("a", "click", Some("r"), right, (0, 100)));
     }
 
     #[test]
@@ -299,6 +326,8 @@ mod tests {
                             map.content.1,
                         );
                         let (_,x,y)=map.point(json!({"action":"click","frame":1001,"x":nx*1000.,"y":banded*1000.})).unwrap();
+                        let (_,wheel_x,wheel_y)=map.point(json!({"action":"scroll","frame":1001,"x":nx*1000.,"y":banded*1000.})).unwrap();
+                        assert_eq!((wheel_x, wheel_y), (x, y));
                         let css = BrowserCoordinateSpace::Unit
                             .project(BrowserViewportPoint { x, y }, &viewport, capture)
                             .unwrap();

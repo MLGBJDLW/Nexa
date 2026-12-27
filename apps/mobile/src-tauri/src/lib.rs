@@ -913,6 +913,7 @@ async fn mobile_speech(
     speech_runtime: State<'_, speech::SpeechRuntime>,
     action: String,
     request_id: Option<uuid::Uuid>,
+    control: Option<bool>,
     text: Option<String>,
     language: Option<String>,
     mode: Option<String>,
@@ -952,6 +953,9 @@ async fn mobile_speech(
         return Err("Load and read a smaller message section.".into());
     }
     let mut args = json!({"action":action,"text":text.unwrap_or_default()});
+    if action == "listen" && control == Some(true) {
+        args["control"] = json!(true);
+    }
     if let Some(id) = request_id {
         args["requestId"] = json!(id);
     }

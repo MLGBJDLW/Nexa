@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFastActivity } from './FastWorkspace';
 import { toast } from 'sonner';
 import { ComputerUseGlyph } from '../../components/ComputerUseGlyph';
+import { railIconMotion } from '../../components/railIconMotion';
 import { useTranslation } from '../../i18n';
 import { useAppCommand } from '../../lib/appCommands';
 import { readComputerShortcut, usePaletteShortcut, validComputerShortcut } from '../../lib/shortcuts';
@@ -109,9 +110,8 @@ export function ComputerUseLauncher() {
       type="button"
       data-testid="open-computer-use-panel"
       onClick={toggle}
-      onPointerEnter={() => setHovered(true)}
+      {...(pet ? { onPointerEnter: () => setHovered(true) } : railIconMotion('pointer'))}
       onPointerLeave={() => setHovered(false)}
-      title={label}
       aria-label={label}
       aria-expanded={expanded}
       className="cu-launcher grid size-10 shrink-0 place-items-center rounded-md transition-colors"

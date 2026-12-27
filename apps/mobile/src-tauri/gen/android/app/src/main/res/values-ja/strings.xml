@@ -13,7 +13,7 @@
     <string name="phone_remote_control">接続したコンピューターがこの端末を操作できます。停止をタップすると終了します。</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>
-    <string name="accessibility_description">端末操作は任意です。表示された操作項目を読み、パスワード欄を除外し、操作前に許可を求めます。通知から停止できます。</string>
+    <string name="accessibility_description">端末操作は任意です。Nexa は画面に表示された操作項目を読み取り、パスワード欄は除外します。Nexa Mode ではフォームの送信を含む操作を、手順ごとに確認せずに実行します。通知からタスクを停止できます。</string>
     <string name="task_channel">端末のタスク</string>
     <string name="task_running">スマートフォンのタスクを実行中</string>
     <string name="task_progress">Nexa を開くと進捗を確認したり、個別のタスクを停止したりできます。</string>

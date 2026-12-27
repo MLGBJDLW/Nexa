@@ -14,6 +14,38 @@ use tokio_util::sync::CancellationToken;
 // Serialize read-modify-write updates to the encrypted host collection.
 static HOST_STORE: Mutex<()> = Mutex::const_new(());
 
+// The base capability remains phone-control-v1. Negotiate gestures from
+// this socket's authenticated ready event, never a cached pairing record.
+pub(crate) const PHONE_CONTROL_VERSION: u64 = 2;
+
+fn control_version(payload: &Value) -> u64 {
+    payload["phoneControlVersion"]
+        .as_u64()
+        .unwrap_or(1)
+        .clamp(1, PHONE_CONTROL_VERSION)
+}
+
+pub(crate) fn gesture_rejection(args: &Value, version: u64) -> Option<Value> {
+    let action = args["action"].as_str().unwrap_or_default();
+    let extended = action == "recents"
+        || args["tapCount"] == 2
+        || (matches!(action, "scroll_forward" | "scroll_backward")
+            && (args.get("x").is_some() || args.get("y").is_some()));
+    let code = if extended && version < 2 {
+        "phone_gesture_unsupported"
+    } else if action == "open_app" && args["nexaFastFeedback"] == true
+        || nexa_core::tools::phone_control_tool::validate_phone_gesture(args).is_err()
+    {
+        "invalid_phone_gesture"
+    } else {
+        return None;
+    };
+    Some(
+        json!({"code":code, "actionAccepted":false, "actionPerformed":false,
+        "retryable":false, "message":"The requested gesture is unavailable. No phone input was sent."}),
+    )
+}
+
 type AudioReply = tokio::sync::oneshot::Sender<Result<(), String>>;
 struct AudioFrame {
     session: String,
@@ -640,6 +672,7 @@ impl RemoteHosts {
                     let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
                     let mut last_message = tokio::time::Instant::now();
                     let mut control_session = String::new();
+                    let mut gesture_version = 1;
                     let mut control_advertised = None;
                     let (audio_sender, mut audio_frames) =
                         tokio::sync::mpsc::channel::<AudioFrame>(16);
@@ -677,7 +710,7 @@ impl RemoteHosts {
                                         return Ok(true);
                                     }
                                     if control_advertised != Some(enabled) {
-                                        socket.send(Message::Text(json!({"type":"phoneControl","version":1,"enabled":enabled}).to_string().into())).await.map_err(|e|e.to_string())?;
+                                        socket.send(Message::Text(json!({"type":"phoneControl","version":gesture_version,"enabled":enabled}).to_string().into())).await.map_err(|e|e.to_string())?;
                                         control_advertised=Some(enabled);
                                     }
                                 }
@@ -713,8 +746,9 @@ impl RemoteHosts {
                                     if ready {
                                         if saved["manifest"]["capabilities"].as_array().is_some_and(|items|items.iter().any(|item|item == "phone-control-v1")) {
                                             control_session=event["payload"]["controlSessionId"].as_str().unwrap_or_default().to_owned();
+                                            gesture_version=control_version(&event["payload"]);
                                             let enabled=phone_control_enabled(&app,&id).await;
-                                            socket.send(Message::Text(json!({"type":"phoneControl","version":1,"enabled":enabled}).to_string().into())).await.map_err(|e|e.to_string())?;
+                                            socket.send(Message::Text(json!({"type":"phoneControl","version":gesture_version,"enabled":enabled}).to_string().into())).await.map_err(|e|e.to_string())?;
                                             control_advertised=Some(enabled);
                                         }
                                         *audio.lock().await = Some(audio_sender.clone());
@@ -741,10 +775,22 @@ impl RemoteHosts {
                                         let Some(request_id)=event["payload"]["id"].as_str().filter(|value|uuid::Uuid::parse_str(value).is_ok()) else {continue};
                                         if seen_control_ids.iter().any(|id|id == request_id) { continue; }
                                         seen_control_ids.push_back(request_id.to_owned()); if seen_control_ids.len()>256 {seen_control_ids.pop_front();}
-                                        let arguments=event["payload"]["arguments"].clone();
+                                        let mut arguments=event["payload"]["arguments"].clone();
                                         if !arguments.is_object() {continue;}
+                                        // Original screen viewers sent the last visible app
+                                        // with Home even though Home has no target control.
+                                        if gesture_version == 1 && arguments["action"] == "home" {
+                                            if let Some(fields) = arguments.as_object_mut() {
+                                                fields.remove("observationId");
+                                                fields.remove("packageName");
+                                            }
+                                        }
                                         let control_app=app.clone(); let host=id.clone(); let request_id=request_id.to_owned(); let session_id=control_session.clone();
                                         control_calls.spawn(async move {
+                                            if let Some(result) = gesture_rejection(&arguments, gesture_version) {
+                                                let _=rpc(&control_app,&host,"device.control.result".into(),Some(json!({"requestId":request_id,"sessionId":session_id,"result":result}))).await;
+                                                return;
+                                            }
                                             let mut guard=PhoneRequestGuard{app:control_app.clone(),host:host.clone(),id:request_id.clone(),active:true};
                                             let reply=tokio::time::timeout(Duration::from_secs(25),platform::call(&control_app,"remoteControl",json!({"action":"execute","hostId":host,"requestId":request_id,"arguments":arguments}))).await;
                                             let result=match reply {
@@ -780,6 +826,25 @@ impl RemoteHosts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_control_negotiates_per_connection_and_never_reduces_tap_count() {
+        assert_eq!(control_version(&json!({})), 1);
+        assert_eq!(control_version(&json!({"phoneControlVersion": 2})), 2);
+        for gesture in [
+            json!({"action":"tap","tapCount":2,"x":2,"y":3}),
+            json!({"action":"recents"}),
+            json!({"action":"scroll_forward","x":2,"y":3}),
+        ] {
+            assert_eq!(
+                gesture_rejection(&gesture, 1).unwrap()["actionPerformed"],
+                false
+            );
+            assert!(gesture_rejection(&gesture, 2).is_none());
+        }
+        assert!(gesture_rejection(&json!({"action":"tap","x":2,"y":3}), 1).is_none());
+        assert!(gesture_rejection(&json!({"action":"scroll_backward","nodeId":3}), 1).is_none());
+    }
 
     #[test]
     fn only_long_host_jobs_share_the_paired_route_lifetime() {

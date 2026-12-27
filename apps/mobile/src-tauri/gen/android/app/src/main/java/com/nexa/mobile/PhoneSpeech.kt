@@ -144,7 +144,16 @@ class PhoneSpeech(private val activity: Activity) {
                     finishRecognition(error = message)
                 }
                 override fun onResults(results: Bundle?) {
-                    if (current()) finishRecognition(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull { it.isNotBlank() } ?: partialText)
+                    if (!current()) return
+                    val control = invoke.getArgs().optBoolean("control", false)
+                    val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    val index = candidates?.indexOfFirst { it.isNotBlank() } ?: -1
+                    // A draft can keep the last partial. A device command must
+                    // have an actual final hypothesis from this recognition.
+                    val text = candidates?.getOrNull(index) ?: if (control) "" else partialText
+                    val confidence = if (control) results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+                        ?.getOrNull(index)?.takeIf { it in 0f..1f } else null
+                    finishRecognition(text, confidence = confidence)
                 }
                 override fun onPartialResults(partialResults: Bundle?) { if (current()) {
                     partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull { it.isNotBlank() }?.takeIf { it != partialText }?.let {
@@ -163,12 +172,15 @@ class PhoneSpeech(private val activity: Activity) {
         } catch (error: Exception) { finishRecognition(error = "speech_failed") }
     }
     private fun armRecognitionTimeout() { main.removeCallbacks(recognitionTimeout); main.postDelayed(recognitionTimeout, 15_000) }
-    private fun finishRecognition(text: String = "", error: String? = null) {
+    private fun finishRecognition(text: String = "", error: String? = null, confidence: Float? = null) {
         val pending = listening; listening = null
         main.removeCallbacks(recognitionTimeout)
         recognizer?.cancel(); recognizer?.destroy(); recognizer = null
         val failure = error ?: if (text.isBlank()) "speech_no_match" else null
-        if (failure == null) pending?.resolve(JSObject().apply { put("text", text) }) else pending?.reject(failure)
+        if (failure == null) pending?.resolve(JSObject().apply {
+            put("text", text)
+            confidence?.let { put("confidence", it.toDouble()) }
+        }) else pending?.reject(failure)
     }
     fun finishListening() = activity.runOnUiThread { if (recorder.active) recorder.finish() else recognizer?.stopListening() }
     fun cancelListening() = activity.runOnUiThread { recorder.cancel(); finishRecognition(error = "speech_cancelled") }

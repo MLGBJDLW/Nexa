@@ -941,7 +941,7 @@
   const dispatchPointer = (el, type, input, point, detail = 1, pressed = false) => {
     const realm = el.ownerDocument?.defaultView || window;
     const EventType = type.startsWith('pointer') && realm.PointerEvent ? realm.PointerEvent : realm.MouseEvent;
-    el.dispatchEvent(new EventType(type, pointerOptions(input, point, detail, pressed)));
+    return el.dispatchEvent(new EventType(type, pointerOptions(input, point, detail, pressed)));
   };
   // The fixed containing block can be a transformed dialog or a zoomed root.
   // Map the glyph's own hotspot into viewport CSS pixels, just like input.
@@ -1183,10 +1183,23 @@
     const point = pointInOwnerDocument(el, { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
     hoverAt(el, input, point);
     if (input.observedPoint) validateAction(input);
-    dispatchPointer(el, 'pointerdown', input, point, detail, true);
-    dispatchPointer(el, 'mousedown', input, point, detail, true);
-    dispatchPointer(el, 'pointerup', input, point, detail);
-    dispatchPointer(el, 'mouseup', input, point, detail);
+    const beforeFocus = deepActiveElement(el.ownerDocument);
+    const pointerDown = dispatchPointer(el, 'pointerdown', input, point, detail, true);
+    const mouseDown = dispatchPointer(el, 'mousedown', input, point, detail, true);
+    // Portable WebViews do not perform the default focus step for a
+    // synthetic mousedown. Respect cancellation, never refocus another
+    // element, and keep the verified viewport point stationary.
+    try {
+      if (pointerDown && mouseDown && mouseButtonOf(input) === 0 && el.isConnected && enabledOf(el)
+        && (el.matches('input,textarea,select') || el.isContentEditable)
+        && !privateControl(el) && beforeFocus !== el && deepActiveElement(el.ownerDocument) === beforeFocus) {
+        if (input.observedPoint) validateAction(input);
+        el.focus({ preventScroll: true });
+      }
+    } finally {
+      dispatchPointer(el, 'pointerup', input, point, detail);
+      dispatchPointer(el, 'mouseup', input, point, detail);
+    }
     const button = mouseButtonOf(input);
     if (el.isConnected && enabledOf(el)) dispatchPointer(el, button === 1 ? 'auxclick' : button === 2 ? 'contextmenu' : 'click', input, point, detail);
     pulseAt(el, point);
@@ -1632,11 +1645,20 @@
     const view = doc.defaultView;
     for (let node = target; node && node !== doc.scrollingElement; node = composedParent(node)) {
       const style = view.getComputedStyle(node);
-      if ((dy && /^(auto|scroll|overlay)$/.test(style.overflowY) && node.scrollHeight > node.clientHeight)
-          || (dx && /^(auto|scroll|overlay)$/.test(style.overflowX) && node.scrollWidth > node.clientWidth)) {
+      const vertical = dy && /^(auto|scroll|overlay)$/.test(style.overflowY) && node.scrollHeight > node.clientHeight;
+      const horizontal = dx && /^(auto|scroll|overlay)$/.test(style.overflowX) && node.scrollWidth > node.clientWidth;
+      // At a nested pane's edge the wheel belongs to its ancestor, unless
+      // the page explicitly prevents scroll chaining. Move one surface only.
+      const canMove = (position, range, delta, reverse) => reverse
+        ? (delta > 0 ? position < 0 : position > -range)
+        : (delta > 0 ? position < range : position > 0);
+      if ((vertical && canMove(node.scrollTop, node.scrollHeight - node.clientHeight, dy, style.flexDirection === 'column-reverse'))
+          || (horizontal && canMove(node.scrollLeft, node.scrollWidth - node.clientWidth, dx, style.direction === 'rtl'))) {
         node.scrollBy(dx, dy);
         return;
       }
+      if ((vertical && /^(contain|none)$/.test(style.overscrollBehaviorY))
+          || (horizontal && /^(contain|none)$/.test(style.overscrollBehaviorX))) return;
     }
     view.scrollBy(dx, dy);
   };

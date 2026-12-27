@@ -17,7 +17,7 @@ export function usePanelDictation(options: {
 }) {
   const { t } = useTranslation();
   const meter = useRef<ReturnType<typeof captureMeter> | null>(null);
-  const onCapturePcm=useCallback((pcm:Uint8Array)=>meter.current?.pcm(pcm),[]);
+  const onCapturePcm=useCallback((pcm:Uint8Array, rate:number)=>meter.current?.pcm(pcm, rate),[]);
   const runtime = useVoiceInputRuntime({freshRecordingOnly:true, echoCancellation:true,onCapturePcm});
   const latest = useRef({runtime, options});
   latest.current = {runtime, options};
@@ -43,7 +43,7 @@ export function usePanelDictation(options: {
     if (result.status === 'transcribed') latest.current.options.onFinal(id, result.text.trim(), interrupted, playback.current);
     else if (result.status === 'error') latest.current.options.onError(result.code === 'permission_denied'
       ? t('voice.permissionDenied') : t(panelErrorKey(result.message,true)));
-    else latest.current.options.onFinal(id, '', true, playback.current);
+    else latest.current.options.onFinal(id, '', interrupted, playback.current);
   }, [t]);
   useEffect(() => {
     if (!runtime.automaticResult) return;
@@ -66,7 +66,7 @@ export function usePanelDictation(options: {
       const result = await (finish ? runtime.finishActiveRecording() : runtime.toggleRecording());
       // A manual mic stop leaves the final wording for review. Only the
       // explicit pause policy may send or start another utterance.
-      publish(id, result, finish && !detectedPause);
+      publish(id, result, !detectedPause);
     } catch (cause) {
       if (owner.current === id) { cancel(); latest.current.options.onError(t(panelErrorKey(cause,true))); }
     } finally {
@@ -75,25 +75,21 @@ export function usePanelDictation(options: {
     }
   }, [cancel, publish, t]);
 
-  // One sample drives both the symmetric volume meter and pause detection.
+  // Only incoming microphone PCM may trigger an automatic pause.
   // Only normalized levels cross to the small native bar, never microphone PCM.
   useEffect(() => {
     const analyser = runtime.analyser;
     if (!options.enabled || !runtime.isRecording || !analyser) return;
-    let speech = 0;
-    let lastVoice = 0;
     let lastProbe = -Infinity;
     let probing:Promise<void> | undefined;
     let active = true;
     let ending=false;
-    const current=captureMeter(setLevels,rms=>{
+    const current=captureMeter(setLevels,options.autoFinish ? edge=>{
       const id = owner.current;
       if (!id || operating.current) return;
-      if (!options.autoFinish || ending) return;
+      if (ending) return;
       const now = performance.now();
-      if (rms >= .006) {
-        lastVoice = now;
-        speech++;
+      if (edge === 'speech') {
         if (isTauri() && !probing && !playback.current && now - lastProbe >= 135) {
           lastProbe = now;
           probing = invoke<boolean>('computer_use_playback_active_cmd').then(result => {
@@ -102,9 +98,7 @@ export function usePanelDictation(options: {
             if (active && owner.current === id) playback.current = true;
           }).finally(() => { probing = undefined; });
         }
-      } else if (speech < 4 && now - lastVoice > 180) {
-        speech = 0;
-      } else if (speech >= 4 && now - lastVoice >= 495) {
+      } else {
         ending=true;
         // A pending meter read is not evidence of sound. Finish only the
         // original dictation once its final probe has settled.
@@ -112,7 +106,7 @@ export function usePanelDictation(options: {
           if (active && owner.current===id && !operating.current) void record(id,true,true);
         });
       }
-    });
+    } : undefined);
     meter.current=current;
     const close=current.fallback(analyser);
     return () => { active=false;close();if(meter.current===current)meter.current=null; };

@@ -66,6 +66,22 @@ impl OutputBudgetPlan {
         })
     }
 
+    /// A short action can lower an automatic wire ceiling, never create one
+    /// or change the reserve used to admit the prompt and the final answer.
+    pub(super) fn wire_max_tokens_for_step(
+        self,
+        prompt_tokens: u32,
+        tool_limit: Option<u32>,
+    ) -> Option<u32> {
+        let wire = self.wire_max_tokens_for_prompt(prompt_tokens);
+        match (self.authority, wire, tool_limit) {
+            (OutputBudgetAuthority::VerifiedCatalogCapability, Some(max), Some(limit)) => {
+                Some(max.min(limit))
+            }
+            _ => wire,
+        }
+    }
+
     pub(super) fn diagnostic(self) -> String {
         format!(
             "per-request output budget: requested={}, effective_reserve={}, wire_max={:?}, authority={}, catalog_cap={:?}, context_cap={:?}",

@@ -70,11 +70,11 @@ fn windows_app_names(out: &mut Vec<InstalledApplication>) {
         if name.is_empty() || name.len() > 180 || name.chars().any(char::is_control) {
             continue;
         }
-        if let Some(id) = (unsafe { details.GetString(&APP_ID) })
+        let app_id = (unsafe { details.GetString(&APP_ID) })
             .ok()
-            .and_then(shell_text)
-            .filter(|id| valid_package_id(id))
-        {
+            .and_then(shell_text);
+        if let Some(id) = app_id.as_ref().filter(|id| valid_package_id(id)) {
+            let id = id.clone();
             packages.push((name.clone(), id));
             continue;
         }
@@ -194,30 +194,6 @@ fn package_match(
         found = Some(id.clone());
     }
     Ok(found)
-}
-
-pub(in crate::tools) fn activate_package(id: &str) -> Result<u32, String> {
-    use windows::Win32::UI::Shell::{
-        ApplicationActivationManager, IApplicationActivationManager, AO_NONE,
-    };
-    if !valid_package_id(id) {
-        return Err("Invalid registered application".into());
-    }
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED)
-            .ok()
-            .map_err(|e| e.to_string())?;
-        let result = (|| -> windows::core::Result<u32> {
-            let manager: IApplicationActivationManager = CoCreateInstance(
-                &ApplicationActivationManager,
-                None,
-                windows::Win32::System::Com::CLSCTX_ALL,
-            )?;
-            manager.ActivateApplication(&HSTRING::from(id), windows::core::PCWSTR::null(), AO_NONE)
-        })();
-        CoUninitialize();
-        result.map_err(|e| e.to_string())
-    }
 }
 
 fn maintenance(exe: &str, label: &str) -> bool {
@@ -350,15 +326,14 @@ pub(super) fn append(out: &mut Vec<InstalledApplication>) {
         .collect();
     // The pinned taskbar is a second source even for apps that do not
     // publish a conventional Start Menu item.
-    if let Some(root) = std::env::var_os("APPDATA") {
-        todo.push((
-            PathBuf::from(root)
-                .join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"),
-            6,
-        ));
+    let pinned = std::env::var_os("APPDATA").map(|root| {
+        PathBuf::from(root).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
+    });
+    if let Some(root) = &pinned {
+        todo.push((root.clone(), 6));
     }
     while let Some((dir, depth)) = todo.pop() {
-        let Ok(files) = std::fs::read_dir(dir) else {
+        let Ok(files) = std::fs::read_dir(&dir) else {
             continue;
         };
         for file in files.flatten() {

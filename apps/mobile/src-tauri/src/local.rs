@@ -346,17 +346,25 @@ impl LocalRuntime {
         } else {
             None
         };
-        if options.fast_mode && options.spoken && continuation.is_none() {
-            match nexa_core::live_analysis::voice_input::route_final(
+        if options.fast_mode && continuation.is_none() {
+            let read_only = if options.spoken {
+                nexa_core::live_analysis::voice_input::route_final(
+                    &text,
+                    conversation_id
+                        .as_deref()
+                        .is_some_and(|id| self.db.recent_fast_selection(id).unwrap_or(false)),
+                )
+                .ok_or("No actionable voice instruction.")?
+            } else {
+                false
+            };
+            // A fresh request may narrow the selected mode, never expand
+            // an explicit Plan selection or a saved continuation's scope.
+            options.execution_mode = nexa_core::nexa_mode::control_execution_mode(
+                options.execution_mode,
                 &text,
-                conversation_id
-                    .as_deref()
-                    .is_some_and(|id| self.db.recent_fast_selection(id).unwrap_or(false)),
-            ) {
-                Some(true) => options.execution_mode = AgentExecutionMode::Plan,
-                Some(false) => (),
-                None => return Err("No actionable voice instruction.".into()),
-            }
+                read_only,
+            );
         }
         if options.fast_mode
             && (scheduled.is_some()
@@ -846,9 +854,11 @@ impl LocalRuntime {
         } else {
             config.volatile_system_sections.push(format!("You run on the user's Android phone. Files are confined to {}. Only advertise the registered tools. Use computer_use with target.kind=phone and target.device_id=local for Android accessibility. The user must explicitly enable accessibility. Use the current observation and package for targeted input, then verify the result. Ask in chat when more user input is needed.", self.workspace.roots[0]));
         }
-        config
-            .volatile_system_sections
-            .push(options.tool_approval_mode.prompt_guidance().into());
+        if !options.fast_mode {
+            config
+                .volatile_system_sections
+                .push(options.tool_approval_mode.prompt_guidance().into());
+        }
         let runtime = self.clone();
         let approval_runtime = self.clone();
         let confirmation_runtime = self.clone();

@@ -19,8 +19,26 @@ data class PhoneCapture(
     val state: JSObject, val fingerprint: String,
     val width: Int, val height: Int, val displayWidth: Int, val displayHeight: Int,
     val visibleBounds: List<Int>,
-)
+) {
+    internal var grid: PhonePixelGrid? = null
+    internal var sameNativeTarget = false
+}
 class PhoneCaptureChanged(message: String) : IllegalStateException(message)
+
+internal fun Rect.touchBox() = TouchBox(left, top, right, bottom)
+
+/** Shared physical viewport for observation, masking and pointer dispatch.
+ * In immersive mode hidden navigation bars do not occupy app pixels. */
+internal fun AccessibilityService.phoneViewport(bounds: Rect): TouchBox? {
+    val root = bounds.touchBox().takeIf { it.valid } ?: return null
+    if (Build.VERSION.SDK_INT < 30) return root
+    val metrics = getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics
+    val insets = metrics.windowInsets.getInsets(android.view.WindowInsets.Type.systemBars() or
+        android.view.WindowInsets.Type.displayCutout())
+    val display = metrics.bounds
+    if (display.left != 0 || display.top != 0) return null
+    return root.intersect(TouchBox(insets.left, insets.top, display.right-insets.right, display.bottom-insets.bottom))
+}
 
 /** Current-call pixels only. The shared Rust tool path strips bytes before persistence. */
 class PhoneScreenCapture(private val service: AccessibilityService) {
@@ -32,18 +50,18 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
     fun capture(observation: JSObject, bounds: Rect, redactions: List<Rect>, knownFrameId: String?, valid: () -> Boolean, complete: (Result<PhoneCapture>) -> Unit) {
         if (Build.VERSION.SDK_INT < 30) { complete(Result.failure(IllegalStateException("Screenshots require Android 11 or newer. Use accessibility nodes."))); return }
         if (cancel != null) { complete(Result.failure(IllegalStateException("A screenshot is already in progress."))); return }
-        val appBounds = Rect(bounds)
-        // Edge-to-edge app roots may cover the clock and navigation bar.
-        // Exclude system insets; keyboard rectangles are separately redacted.
         val metrics = service.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics
-        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
-        if (!appBounds.intersect(metrics.bounds.left + insets.left, metrics.bounds.top + insets.top,
-                metrics.bounds.right - insets.right, metrics.bounds.bottom - insets.bottom)) {
+        val displayWidth = metrics.bounds.width()
+        val displayHeight = metrics.bounds.height()
+        val appBounds = service.phoneViewport(bounds)
+        if (appBounds == null || displayWidth <= 0 || displayHeight <= 0) {
             complete(Result.failure(PhoneCaptureChanged("The active app has no visible capture area.")))
             return
         }
         val settled = AtomicBoolean(false)
-        fun current() = try { valid() } catch (_: Exception) { false }
+        fun current() = try { valid() && service.phoneViewport(bounds) == appBounds &&
+            service.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds == metrics.bounds
+        } catch (_: Exception) { false }
         fun finish(error: String?, frame: PhoneCapture? = null, changed: Boolean = false) {
             if (!settled.compareAndSet(false, true)) return
             main.removeCallbacksAndMessages(settled)
@@ -81,8 +99,15 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
                             // Only the observed app may leave the phone. Keep
                             // full-display coordinates but mask unrelated bars
                             // and content outside its accessibility bounds.
-                            val visible = Rect(appBounds)
-                            check(visible.intersect(0,0,bitmap.width,bitmap.height) && !visible.isEmpty) { "The active app capture area is unavailable." }
+                            // Some devices return a compositor buffer at a
+                            // different resolution from accessibility pixels.
+                            val scaleX = bitmap.width.toDouble()/displayWidth
+                            val scaleY = bitmap.height.toDouble()/displayHeight
+                            if (kotlin.math.abs(scaleX-scaleY) > 2.0/minOf(displayWidth,displayHeight)) {
+                                finish("Display orientation changed during capture.", changed = true)
+                                return@execute
+                            }
+                            val visible = checkNotNull(appBounds.scale(scaleX,scaleY))
                             val canvas = android.graphics.Canvas(bitmap)
                             val paint = android.graphics.Paint().apply { color = android.graphics.Color.BLACK }
                             canvas.drawRect(0f,0f,bitmap.width.toFloat(),visible.top.toFloat(),paint)
@@ -91,29 +116,37 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
                             canvas.drawRect(visible.right.toFloat(),visible.top.toFloat(),bitmap.width.toFloat(),visible.bottom.toFloat(),paint)
                             // Keep focused app editors usable while excluding
                             // keyboard suggestions and third-party IME pixels.
-                            redactions.forEach { canvas.drawRect(it, paint) }
+                            redactions.forEach { mask ->
+                                mask.touchBox().scale(scaleX, scaleY, mask = true)?.let {
+                                    canvas.drawRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat(), paint)
+                                }
+                            }
                             val ratio = minOf(1.0, 1280.0 / maxOf(bitmap.width, bitmap.height))
                             scaled = Bitmap.createScaledBitmap(bitmap, maxOf(1, (bitmap.width * ratio).toInt()), maxOf(1, (bitmap.height * ratio).toInt()), true)
                             val width = scaled!!.width; val height = scaled!!.height
-                            val displayWidth = bitmap.width; val displayHeight = bitmap.height
                             // Hash actual app pixels, excluding unrelated system bars.
                             // A model delay alone cannot invalidate unchanged content.
-                            val left = (appBounds.left * ratio).toInt().coerceIn(0, width - 1)
-                            val top = (appBounds.top * ratio).toInt().coerceIn(0, height - 1)
-                            val right = (appBounds.right * ratio).toInt().coerceIn(left + 1, width)
-                            val bottom = (appBounds.bottom * ratio).toInt().coerceIn(top + 1, height)
-                            val stride = right - left
-                            val pixels = IntArray(stride * minOf(32, bottom - top))
+                            val toX = width.toDouble()/displayWidth
+                            val toY = height.toDouble()/displayHeight
+                            val tile = PhonePixelGrid.TILE
+                            val pixels = IntArray(tile * tile)
                             val pixelBytes = ByteBuffer.allocate(pixels.size * 4)
                             val ints = pixelBytes.asIntBuffer()
                             val digest = MessageDigest.getInstance("SHA-256")
-                            digest.update("$left,$top,$right,$bottom,$width,$height".toByteArray())
-                            for (y in top until bottom step 32) {
-                                val rows = minOf(32, bottom - y)
-                                scaled!!.getPixels(pixels, 0, stride, left, y, stride, rows)
-                                ints.position(0); ints.put(pixels, 0, rows * stride)
-                                digest.update(pixelBytes.array(), 0, rows * stride * 4)
+                            val cell = MessageDigest.getInstance("SHA-256")
+                            val hashes = ArrayList<ByteArray>()
+                            digest.update("$appBounds,$width,$height,$displayWidth,$displayHeight".toByteArray())
+                            for (y in 0 until height step tile) for (x in 0 until width step tile) {
+                                val rows = minOf(tile,height-y)
+                                val columns = minOf(tile,width-x)
+                                scaled!!.getPixels(pixels,0,columns,x,y,columns,rows)
+                                ints.position(0); ints.put(pixels,0,rows*columns)
+                                cell.update(pixelBytes.array(),0,rows*columns*4)
+                                val hash = cell.digest()
+                                digest.update(hash)
+                                hashes.add(hash)
                             }
+                            val grid = PhonePixelGrid(width,height,hashes)
                             val fingerprint = Base64.encodeToString(digest.digest(), Base64.NO_WRAP)
                             if (settled.get()) return@execute
                             val frameId = observation.getString("packageName") + ":" + fingerprint
@@ -127,13 +160,21 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
                                 if (!current()) finish("The active screen changed during capture. Observe again.", changed = true)
                                 else {
                                     observation.put("frameId", frameId)
+                                    val nodes = observation.optJSONArray("nodes")
+                                    if (nodes != null) for (index in 0 until nodes.length()) {
+                                        val node = nodes.getJSONObject(index)
+                                        val b = node.optJSONArray("visibleBounds") ?: continue
+                                        val box = TouchBox(b.getInt(0),b.getInt(1),b.getInt(2),b.getInt(3)).scale(toX,toY) ?: continue
+                                        node.put("screenshotBounds",org.json.JSONArray(box.edges()))
+                                        node.put("tapPoint",org.json.JSONArray(listOf((box.left+box.right)/2,(box.top+box.bottom)/2)))
+                                    }
                                     if (encoded == null) observation.put("unchanged", true)
                                     else observation.put("image", JSObject().apply {
                                         put("base64", encoded); put("mimeType", "image/jpeg"); put("width", width); put("height", height)
                                         put("displayWidth", displayWidth); put("displayHeight", displayHeight); put("coordinateSystem", "screenshot_pixels")
                                     })
                                     finish(null, PhoneCapture(observation, fingerprint, width, height, displayWidth, displayHeight,
-                                        listOf(visible.left, visible.top, visible.right, visible.bottom)))
+                                        appBounds.edges()).also { it.grid = grid })
                                 }
                             }
                         } catch (error: Exception) { finish(error.message ?: "Screenshot encoding failed.") }

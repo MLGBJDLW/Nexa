@@ -39,6 +39,17 @@ pub(super) fn key(text: &str) -> String {
         .collect()
 }
 
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(crate) fn matches_running_app(label: &str, executable: &str) -> bool {
+    let name = key(label);
+    let exe = executable.to_ascii_lowercase();
+    !name.is_empty()
+        && (name == key(&exe)
+            || aliases(&exe).contains(&name.as_str())
+            || (matches!(exe.as_str(), "chrome.exe" | "msedge.exe" | "firefox.exe")
+                && matches!(name.as_str(), "浏览器" | "browser")))
+}
+
 fn aliases(exe: &str) -> &'static [&'static str] {
     match exe {
         "chrome.exe" => &[
@@ -101,10 +112,17 @@ pub(crate) fn literal_open(words: &str) -> Option<String> {
     }
     let rest = [
         "麻烦你帮我",
+        "麻煩你幫我",
+        "你帮我",
+        "你幫我",
         "请帮我",
+        "請幫我",
         "请你",
+        "請你",
         "帮我",
+        "幫我",
         "请",
+        "請",
         "麻烦",
         "please ",
     ]
@@ -116,7 +134,15 @@ pub(crate) fn literal_open(words: &str) -> Option<String> {
         .iter()
         .find_map(|prefix| rest.strip_prefix(prefix))?
         .trim();
-    let name = app_request(words)?;
+    // Speech recognition often inserts a possessive before a product
+    // name. Only accept a complete command and the same known-app list
+    // below. Never extract a command from a sentence or a quoted request.
+    let target = ["我们的", "我們的", "我们", "我們", "我的"]
+        .iter()
+        .find_map(|p| target.strip_prefix(p))
+        .unwrap_or(target)
+        .trim();
+    let name = app_request(&format!("打开{target}"))?;
     // Reject paths, punctuation, pronouns, qualifiers and multi-step tasks.
     if target != name || !name.chars().all(|c| c.is_alphanumeric() || c == ' ') {
         return None;
@@ -142,6 +168,7 @@ pub(crate) fn literal_open(words: &str) -> Option<String> {
         "feishu.exe",
         "cloudmusic.exe",
         "qq.exe",
+        "chatgpt.exe",
         "code.exe",
     ]
     .iter()
@@ -150,6 +177,109 @@ pub(crate) fn literal_open(words: &str) -> Option<String> {
             || (exe.trim_end_matches(".exe") == normalized && normalized != "code")
     });
     recognized.then_some(name)
+}
+
+/// "Open WeChat and check …" has a deterministic first step. Keep the
+/// whole original request for the visual model. Never interpret the tail as
+/// an input or strip a condition, preference, negation or quoted command.
+pub(crate) fn open_for_inspection(words: &str) -> Option<String> {
+    if words.len() > 300
+        || words.contains([
+            '\n', '\r', '“', '”', '「', '」', '"', '\'', '?', '？', ':', '：', ';', '；',
+        ])
+    {
+        return None;
+    }
+    let lower = words.trim().to_lowercase();
+    if [
+        "别",
+        "不要",
+        "不用",
+        "无需",
+        "不许",
+        "如果",
+        "假如",
+        "能否",
+        "翻译",
+        "复述",
+        "禁止",
+        "先等",
+        "等我",
+        "don't",
+        " do not",
+        " not ",
+        " if ",
+        " unless ",
+        " without ",
+    ]
+    .iter()
+    .any(|x| lower.contains(x))
+    {
+        return None;
+    }
+    [
+        "看看",
+        "看一下",
+        "查看",
+        "看下",
+        " and check ",
+        " and look at ",
+        " and read ",
+    ]
+    .iter()
+    .find_map(|separator| {
+        let (start, _) = lower.split_once(separator)?;
+        let start = start.trim_end();
+        let start = ["然后", "帮我", "并", "再", "给我"]
+            .iter()
+            .find_map(|suffix| start.strip_suffix(suffix))
+            .unwrap_or(start);
+        literal_open(start.trim_end_matches(['，', ',', ' ']))
+    })
+}
+
+#[test]
+fn fast_literal_open_then_inspect_does_not_swallow_continuations_or_conditions() {
+    for t in [
+        "打开我们的Chrome。",
+        "打開我們的Chrome",
+        "你帮我打开我们Chrome。",
+        "請幫我打開我們的 Chrome",
+    ] {
+        assert_eq!(literal_open(t).as_deref(), Some("chrome"), "{t}");
+    }
+    for t in [
+        "打开我们的Chrome再发邮件",
+        "你帮我打开我们共享的文件",
+        "打开我们的 Chrome？",
+        "不要打开我们的 Chrome",
+        "告诉我怎么打开我们的 Chrome",
+    ] {
+        assert!(literal_open(t).is_none(), "{t}");
+    }
+    for (request, app) in [
+        ("打开微信看看有没有新消息", "微信"),
+        ("请打开微信，帮我看一下窗口", "微信"),
+        ("Open WeChat and check the current view", "wechat"),
+    ] {
+        assert_eq!(open_for_inspection(request).as_deref(), Some(app));
+        assert!(literal_open(request).is_none());
+    }
+    for request in [
+        "不要打开微信看看",
+        "打开微信看看，但别真的打开",
+        "打开微信然后发送",
+        "打开微信看看？",
+        "如果可以打开微信看看",
+        "打开微信\n看看桌面",
+        "打开微信看看这句话怎么翻译",
+        "Open WeChat and check if approved",
+        "打开微信",
+        "打开微信客户端并执行命令",
+        "打开微信或QQ看看",
+    ] {
+        assert!(open_for_inspection(request).is_none(), "{request}");
+    }
 }
 
 #[test]

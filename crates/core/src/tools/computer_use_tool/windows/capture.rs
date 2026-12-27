@@ -495,6 +495,97 @@ pub(super) fn desktop_mapping() -> Option<super::super::monitors::DesktopMapping
     ACTION_CAPTURE.with_borrow(|active| active.as_ref()?.desktop)
 }
 
+/// Only an independent image of this exact HWND may fill the foreground.
+/// The ordinary GDI path paints into its own blank bitmap. It has no alpha
+/// channel, so never use it for a layered surface or outside the client.
+pub(super) fn foreground_only(window: Window, expected: &WindowSnapshot) -> Option<RgbaImage> {
+    let gdi = expected.window_class.starts_with("WindowsForms10.Window.")
+        || expected.window_class == "#32770";
+    let texture = || {
+        let raw = run_capture_job(
+            CaptureBackend::GraphicsCapture,
+            move |sender| wgc(window, sender),
+            Duration::from_millis(400),
+        )
+        .ok()?;
+        let image = visible_wgc_frame(raw, expected);
+        (image.dimensions() == (expected.width, expected.height)).then_some(image)
+    };
+    if gdi {
+        if let Some(image) = foreground_gdi(expected) {
+            return Some(image);
+        }
+    }
+    texture()
+}
+
+fn foreground_gdi(expected: &WindowSnapshot) -> Option<RgbaImage> {
+    use windows::Win32::{
+        Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgn, RGN_ERROR},
+        UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+        },
+    };
+    let handle = hwnd(expected.id);
+    // PrintWindow cannot preserve alpha. Refuse transparent styles and
+    // custom clipping even on traditional GDI controls.
+    let rectangular = || unsafe {
+        if GetWindowLongPtrW(handle, GWL_EXSTYLE) as u32 & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0)
+            != 0
+        {
+            return false;
+        }
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region.0.is_null() {
+            return false;
+        }
+        let no_region = GetWindowRgn(handle, region) == RGN_ERROR;
+        let _ = DeleteObject(region.into());
+        no_region
+    };
+    if !rectangular() {
+        return None;
+    }
+    let target = expected.clone();
+    let mut image = run_capture_job(
+        CaptureBackend::PrintWindow,
+        move |sender| {
+            let _ = sender.try_send(
+                print_window(&target).map_err(|_| "Foreground rendering unavailable.".into()),
+            );
+            Ok(())
+        },
+        Duration::from_millis(180),
+    )
+    .ok()?;
+    if image.dimensions() != (expected.width, expected.height) || !rectangular() {
+        return None;
+    }
+    use windows::Win32::{
+        Foundation::POINT, Graphics::Gdi::ClientToScreen, UI::WindowsAndMessaging::GetClientRect,
+    };
+    let mut origin = POINT::default();
+    let mut client = RECT::default();
+    unsafe {
+        GetClientRect(handle, &mut client).ok()?;
+        if !ClientToScreen(handle, &mut origin).as_bool() {
+            return None;
+        }
+    }
+    // Keep non-client shadows, borders and rounded corners masked.
+    let inset = (expected.dpi / 8).max(12) as i64;
+    let left = i64::from(origin.x) - i64::from(expected.x);
+    let top = i64::from(origin.y) - i64::from(expected.y);
+    let x_range = left + inset..left + i64::from(client.right) - inset;
+    let y_range = top + inset..top + i64::from(client.bottom) - inset;
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        if !x_range.contains(&i64::from(x)) || !y_range.contains(&i64::from(y)) {
+            pixel[3] = 0;
+        }
+    }
+    Some(image)
+}
+
 pub(super) fn capture_rgba(
     window: Window,
     expected: &WindowSnapshot,

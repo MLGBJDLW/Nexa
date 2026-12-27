@@ -8,7 +8,6 @@ import type { ComputerPanelAction, ComputerPanelCommand, ComputerPanelView, Spee
 import { usePanelAvatar } from './PanelAvatar';
 import { panelErrorKey } from './panel';
 import { panelWidth, usePillMotion, type PanelLayout } from './panelGeometry';
-import { GestureTrail } from './GestureTrail';
 import './computerUsePanel.css';
 
 const speechMessages = {
@@ -68,12 +67,6 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const editor = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
   const lastRecall=useRef('');
-  useEffect(()=>{
-    const prior=data.recovered;
-    if(!prior||prior.id===lastRecall.current||collapsed)return;
-    lastRecall.current=prior.id;
-    setDraft(value=>value||prior.text);
-  },[data.recovered,collapsed]);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [editingVoice, setEditingVoice] = useState(false);
@@ -92,7 +85,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const listening = !collapsed && !!data.realtime && !!dictation?.recording && !editingVoice && !draft &&
     !nativeControl && !warning && !data.review && !data.approval && !data.notice && !error;
   const layout = data.review ? 'review' : listening ? 'listening'
-    : nativeControl || warning || data.notice || error || (data.progress && !listening) || draft.length > 24 || draft.includes('\n') ? 'expanded' : 'idle';
+    : nativeControl || warning || data.notice || error || draft.length > 24 || draft.includes('\n') ? 'expanded' : 'idle';
   const position = useCallback(() => {
     const element = root.current;
     const at = parked.current;
@@ -123,6 +116,15 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
       setError(t(panelErrorKey(cause, command.kind==='startDictation')));
     });
   }, [data.epoch, dispatch, t]);
+  useLayoutEffect(()=>{
+    const prior=data.recovered;
+    if(!prior||prior.id===lastRecall.current||collapsed)return;
+    lastRecall.current=prior.id;
+    // A checkpoint can finish loading after the user started another
+    // command. Never attach review mode to that unrelated draft.
+    if(draft.trim() || pending || dictation || startingMic) act({kind:'clear',recoveryId:prior.id});
+    else setDraft(prior.text);
+  },[data.recovered,collapsed,draft,pending,dictation,startingMic,act]);
   const startMic = useCallback((empty:boolean, after?:string, liveView=false) => {
     const id = crypto.randomUUID();
     const continuous = !liveView && !!data.continuous && empty;
@@ -238,7 +240,9 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   }, [act, collapsed, active, stop, toggleMic, startLiveView, inline, data.realtime, dictation, startingMic]);
   useLayoutEffect(() => {
     if (collapsed) { recording.current = null; setStartingMic(undefined); }
-    else editor.current?.focus({preventScroll:true});
+    // Reattaching the native surface mid-task must neither steal the
+    // foreground app's keyboard nor expand the compact pill into an editor.
+    else if (!data.busy && !dictation?.recording) editor.current?.focus({preventScroll:true});
   }, [collapsed]);
   useLayoutEffect(() => {
     const field = editor.current;
@@ -261,44 +265,46 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     : data.realtime?.app==='Windows desktop' ? t('settings.computerUseDesktop')
     : data.realtime?.app || t('live.connecting');
   const micLabel = t(dictation?.recording ? 'voice.stopRecording' : data.realtime ? 'settings.computerUseRealtime' : data.continuous && !draft ? 'settings.computerUseContinuous' : 'voice.startRecording');
-  const phase=data.progress && t(({
-    accepted:'settings.fastAccepted',viewing:'settings.fastViewing',checking:'settings.fastChecking',
-    operating:'chat.computerUseOperating',draining:'settings.fastDraining',recognizing:'settings.fastRecognizing',
-    connecting:'settings.fastConnecting',discarded:'settings.fastDiscarded'
-  } as const)[data.progress]);
-  const status = data.approval?t('settings.toolApproval'):phase || (dictation?.recording ? t(data.handsFree ? 'settings.computerUseContinuous' : 'live.listening')
-    : dictation?.processing ? t('live.analyzing')
-    : data.approval ? t('settings.toolApproval')
-    : data.path?.length && data.path[data.path.length-1] === 'highlight' ? t('chat.computerUseGuiding')
-    : data.busy || pending ? t('chat.computerUseOperating') : 'Nexa');
+  // One stable, non-verbal indicator spans planning, input and readback.
+  // Keep a single live announcement instead of narrating every tool step.
+  const discarded = data.progress === 'discarded';
+  const working = !discarded && !!(pending || data.busy || data.progress);
+  const status = data.approval ? t('settings.toolApproval')
+    : discarded ? t('settings.fastDiscarded')
+    : data.progress === 'connecting' ? t('settings.fastConnecting')
+    : data.progress === 'recognizing' ? t('settings.fastRecognizing')
+    : working ? t('settings.fastAccepted')
+    : dictation?.recording ? t(data.handsFree ? 'settings.computerUseContinuous' : 'live.listening')
+    : dictation?.processing ? t('live.analyzing') : 'Nexa';
   const pose = data.approval ? 'waitingForApproval' : data.notice || error ? 'failed'
     : data.progress==='checking'?'reviewing':data.progress==='viewing'?'searching'
     : nativeControl || data.path?.length ? 'runningTool' : data.busy || pending || data.progress==='recognizing' ? 'thinking' : dictation ? 'waitingForUser' : 'idle';
   const shareHelp = [t('settings.fastLiveScope'),data.realtime?.model,'Ctrl+Shift+D'].filter(Boolean).join(' · ');
   const pet=usePanelAvatar(data.pet,pose,!!data.answered,close=>data.realtime && !active && !collapsed &&
     !draft.trim() && !data.approval && !data.plan && (
-      <button type="button" className="cu-share-action" title={shareHelp} disabled={data.micBlocked}
+      <button type="button" className="cu-share-action" aria-description={shareHelp} disabled={data.micBlocked}
         onClick={()=>{close();startLiveView();}}>
         <MonitorPlay size={15}/>{t('settings.fastLiveView')}
       </button>
     ));
   const compact = listening || !!(!collapsed && !draft && !editingVoice && !dictation && !nativeControl &&
-    !data.review && !data.approval && !data.notice && !error && (pending || data.busy));
-  const voiceHint = listening && !data.busy && data.realtime?.hint;
-  const shortStatus = voiceHint || phase || (listening ? t('live.listening') : status);
-  const baseWidth = panelWidth(layout, draft, shortStatus, collapsed, pet.open, compact, pet.enabled, active, !!data.plan || !!data.recovered);
+    !data.review && !data.approval && !data.notice && !error && working);
+  const voiceHint = listening && !working && !discarded && data.realtime?.hint;
+  const shortStatus = voiceHint || (discarded ? status : listening ? t('live.listening') : '');
+  const baseWidth = panelWidth(layout, draft, collapsed ? 'Nexa' : shortStatus, collapsed, pet.open, compact, pet.enabled, active, !!data.plan || !!data.recovered);
   const sharing = !!data.realtime?.sharing && !!dictation && !collapsed;
-  const width = Math.min(530, baseWidth + (data.guideVisible && compact && !collapsed ? 30 : 0) + (sharing ? 93 : 0));
+  const canClear = !!(data.guideVisible || data.path?.includes('highlight'));
+  const width = Math.min(530, baseWidth + (canClear && compact && !collapsed ? 30 : 0) + (sharing ? 93 : 0));
   useFitPanel(root, owner, collapsed, layout, width, inline);
   usePillMotion(root, !!pet.reduced);
   const peak = dictation?.recording ? Math.max(0,...dictation.levels.slice(12,23)) : 0;
   const strength = Number.isFinite(peak) ? Math.min(1,peak) : 0;
-  const pinpoint = data.path?.includes('highlight');
   const detail = !!(!collapsed && (data.review || data.notice || error || nativeControl || warning ||
-    (dictation && !dictation.recording && data.realtime) || data.approval || pinpoint || (!compact && phase)));
-  const button = (name:string, icon:ReactNode, onClick:()=>void, disabled=false, tone='', help=name) => (
-    <button type="button" title={help} aria-label={name} className={`cu-button ${tone}`} onClick={onClick} disabled={disabled}>{icon}</button>
+    (dictation && !dictation.recording && data.realtime) || data.approval || (!compact && discarded)));
+  const button = (name:string, icon:ReactNode, onClick:()=>void, disabled=false, tone='', help?:string) => (
+    <button type="button" aria-description={help} aria-label={name} className={`cu-button ${tone}`} onClick={onClick} disabled={disabled}>{icon}</button>
   );
+  const activity = <span className="cu-activity" data-testid="fast-activity" aria-hidden="true"><i/><i/><i/></span>;
   const meter = dictation?.recording && (
     <div className="cu-meter" data-compact={listening || !!draft || editingVoice} data-testid="computer-use-meter" aria-hidden="true">
       {dictation.levels.map((height, index) => <i key={index} style={{height: 3 + height * 29}}/>)}
@@ -307,7 +313,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const mic = button(micLabel, startingMic || dictation?.processing ? <Loader2 size={17} className="animate-spin"/> :
     <><Mic size={17}/>{dictation?.recording && <MicOff size={17} className="cu-mic-off"/>}</>,
     toggleMic, !!startingMic || !!dictation?.processing || data.micBlocked || pending,
-    dictation?.recording ? 'cu-record' : 'cu-mic', [micLabel,data.realtime?.model,formatPaletteShortcut('Mod+D')].filter(Boolean).join(' · '));
+    dictation?.recording ? 'cu-record' : 'cu-mic', [data.realtime?.model,formatPaletteShortcut('Mod+D')].filter(Boolean).join(' · '));
   const stopButton = active && button(t('settings.computerUseStopPanel'),<Square size={12} fill="currentColor"/>,stop,false,'cu-stop');
   const clear = button(t('settings.computerUseClear'),<Eraser size={15}/>,()=>{setError('');act({kind:'clear'});});
   const minimize = button(t(collapsed ? 'nav.expand' : 'app.minimizeWindow'),
@@ -315,7 +321,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     () => act({kind:collapsed ? 'expand' : 'collapse'}),false,'cu-minimize');
   const grip = <button ref={gripRef} className="cu-avatar" type="button"
     aria-label={t(pet.enabled?'companion.pet':'settings.computerUseMotion')} aria-expanded={pet.enabled?pet.open:undefined}
-    title={[pet.name,t('settings.computerUseMotion'),pet.enabled&&t('companion.actions')].filter(Boolean).join(' · ')}
+    aria-description={[pet.name,pet.enabled&&t('settings.computerUseMotion'),pet.enabled&&t('companion.actions')].filter(Boolean).join(' · ')}
     onContextMenu={event=>{
       if(!pet.enabled || data.approval)return;
       event.preventDefault();event.stopPropagation();pet.setOpen(true);
@@ -379,23 +385,27 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
       <div className="cu-skin" aria-hidden="true"><div className="cu-glass"/></div>
       <div className="cu-bar">
         {!pet.enabled && grip}
-        {sharing && <span className="cu-sharing" title={shareHelp} role="status" data-testid="fast-live-sharing">
+        {sharing && <span className="cu-sharing" aria-description={shareHelp} role="status" data-testid="fast-live-sharing">
           <MonitorPlay size={14}/><span>{t('settings.fastLiveSharing')}</span>
         </span>}
         {collapsed ? <button type="button" className="cu-summary" onClick={() => act({kind:'expand'})} aria-label={t('settings.computerUseOpen')} aria-describedby={summaryId}>
-          <strong id={summaryId}>{status}</strong>
+          {working && !data.approval && !warning && !data.notice && !error ? activity : <strong aria-hidden>{status}</strong>}
+          <span className="sr-only" id={summaryId}>{status}</span>
         </button> : <>
           <div className="cu-input" data-recording={!!dictation?.recording && !draft && !editingVoice}>
             {(!pet.enabled || !listening) && meter}
             <textarea ref={editor} aria-label={t('live.typeMessage')} rows={1} value={draft} dir="auto"
-              title={listening ? [t('live.typeMessage'),liveStatus,data.realtime?.model].join(' · ') : undefined}
-              placeholder={compact ? shortStatus : dictation?.recording ? '' : t('settings.computerUseTap')}
+              aria-description={listening ? [liveStatus,data.realtime?.model].filter(Boolean).join(' · ') : undefined}
+              placeholder={compact ? working ? '' : shortStatus : dictation?.recording ? '' : t('settings.computerUseTap')}
               onFocus={() => { if (compact || (data.realtime && dictation)) setEditingVoice(true); }}
               onBlur={event => {
                 // Keep the mic and stop targets still during a click inside the bar.
                 if (!root.current?.contains(event.relatedTarget)) setEditingVoice(false);
               }}
               onChange={event => {
+                if(data.recovered && !event.target.value.trim()) {
+                  act({kind:'clear',recoveryId:data.recovered.id});
+                }
                 if (submission.current) submission.current.recordingId = undefined;
                 const recordingId = recording.current?.id ?? dictation?.id;
                 if (recordingId && ((data.realtime && !liveCapture) || data.handsFree || recording.current?.continuous)) {
@@ -409,6 +419,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
                 if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
                 event.preventDefault(); void send(draft);
               }}/>
+            {compact && working && activity}
           </div>
           {data.canRecall && !draft && !active && button(t('settings.fastContinue'),<History size={16}/>,()=>act({kind:'recall'}),!ready,'cu-recall')}
           {(data.plan || data.recovered) && <span className="cu-plan">{t('chat.planLabel')}</span>}
@@ -416,21 +427,19 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
           {draft.trim() && button(t('chat.send'), pending ? <Loader2 size={17} className="animate-spin"/> : <ArrowUp size={18} strokeWidth={2.4}/>,
             () => void send(draft), !ready, 'cu-send')}
         </>}
-        {data.guideVisible && !pinpoint && !collapsed && clear}
+        {canClear && !collapsed && clear}
         {stopButton}
         {!pet.enabled && minimize}
         {collapsed && !active && button(t('common.close'),<X size={15}/>,()=>act({kind:'close'}))}
       </div>
       {voiceHint && <span className="sr-only" role="status" data-testid="fast-voice-preview">{voiceHint}</span>}
       {!collapsed && data.realtime && dictation && !nativeControl && !data.review && !data.notice && !error && <div className={warning || !dictation.recording ? 'cu-state' : 'sr-only'} data-testid="fast-voice-status">
-        <span role="status" title={data.realtime.model}>{liveStatus}{!warning && <> · {data.realtime.model}</>}</span>
+        <span role="status">{liveStatus}{!warning && <> · {data.realtime.model}</>}</span>
       </div>}
       {!collapsed && data.review && <div className="cu-approval"><ApprovalDialog request={data.review} embedded/></div>}
       {nativeControl}
-      {!collapsed && !nativeControl && !data.review && !data.notice && !error && (phase || data.busy || pending || data.approval) && <div data-testid="fast-progress" className={data.approval || pinpoint || (phase && !compact) ? 'cu-state' : 'sr-only'}>
-        {!!data.path?.length && <GestureTrail path={data.path}/>}
+      {!collapsed && !nativeControl && !data.review && !data.notice && !error && (working || discarded || data.approval) && <div data-testid="fast-progress" className={data.approval || (discarded && !compact) ? 'cu-state' : 'sr-only'}>
         <span role="status">{status}</span>
-        {data.path?.includes('highlight') && clear}
       </div>}
       {!collapsed && (error || data.notice) && <div role="alert" className="cu-notice">{error || data.notice}</div>}
     </div>

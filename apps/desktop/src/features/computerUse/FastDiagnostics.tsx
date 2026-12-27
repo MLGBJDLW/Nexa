@@ -11,6 +11,9 @@ export function FastDiagnostics() {
     return () => window.removeEventListener('nexa:fast-measurements', refresh);
   }, []);
   if (!samples.length) return null;
+  // One row per native worker. Combining these offsets with session
+  // timings would mix two different clock origins and units.
+  const pointers = samples.flatMap((item) => item.pointer ?? []).slice(-12).reverse();
   const rows = [
     ['voiceConnectMs', 'settings.fastInitialConnection'],
     ['connectionOverlapMs','settings.fastConnectionOverlap'],
@@ -53,6 +56,39 @@ export function FastDiagnostics() {
           })}
         </tbody>
       </table>
+      {pointers.length > 0 && (
+        <section data-testid="fast-pointer-dispatch" className="my-3 border-t border-border pt-3">
+          <h4 className="font-medium">{t('settings.fastPointerDispatch')}</h4>
+          <p className="mt-1 text-xs leading-relaxed text-text-secondary">{t('settings.fastPointerTiming')}</p>
+          <ol className="mt-2 max-h-64 divide-y divide-border overflow-y-auto text-xs tabular-nums">
+            {pointers.map((sample, index) => (
+              <li key={index} className="space-y-1 py-2 pr-2">
+                <div className="flex flex-wrap justify-between gap-1">
+                  <code>{sample.action}{sample.button && ` · ${sample.button}`}</code>
+                  <span className={sample.requestedDelivered === true ? 'text-text-secondary' : 'font-medium'}>
+                    {t(sample.requestedDelivered === true ? 'settings.fastPointerSent'
+                      : sample.requestedDelivered === false ? 'settings.fastPointerNotSent' : 'settings.fastPointerUnknown')}
+                  </span>
+                </div>
+                <dl className="flex flex-wrap gap-x-4 gap-y-1">
+                  {([
+                    ['settings.fastPointerMoves', sample.moveEvents],
+                    ['settings.fastPointerButtons', `${sample.buttonDown} / ${sample.buttonUp}`],
+                    ['settings.fastPointerWheel', `${sample.wheelX} / ${sample.wheelY}`],
+                    ['settings.fastPointerFirstDown', sample.firstButtonDownUs === null ? '—' : `${sample.firstButtonDownUs} µs`],
+                    ['settings.fastPointerFirstWheel', sample.firstWheelUs === null ? '—' : `${sample.firstWheelUs} µs`],
+                  ] as const).map(([label, value]) => (
+                    <div key={label} className="flex gap-1">
+                      <dt className="text-text-secondary">{t(label)}</dt>
+                      <dd className="whitespace-nowrap">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
       <button type="button" className="text-xs text-text-secondary" onClick={clearFastMeasurements}>
         {t('settings.fastClearTiming')}
       </button>

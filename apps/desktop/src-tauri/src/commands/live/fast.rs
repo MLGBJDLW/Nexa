@@ -4,9 +4,8 @@ use super::*;
 use crate::desktop_control_status::panel;
 use nexa_core::approval::ToolApprovalMode;
 use nexa_core::live_analysis::control_session;
-use nexa_core::live_analysis::control_session::{sensitive_action, EditIntent};
 #[cfg(windows)]
-use nexa_core::tools::computer_use_tool::fast_live::Desktop;
+use nexa_core::tools::computer_use_tool::fast_live::{Desktop, FrameHints};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tauri::Webview;
@@ -47,11 +46,35 @@ fn main_view(view: &Webview) -> Result<(), String> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VoicePath {
+    SharedAgent,
+    Native,
+}
+
+impl VoicePath {
+    // A microphone-only gesture keeps the existing transcript handoff. A
+    // visual gesture prefers the same realtime socket for audio and images.
+    // If the transport has no correlated ASR (e.g. Gemini), the native path
+    // still requires its own explicit screen-sharing consent before connect.
+    fn select(live_view: bool, correlated_asr: bool, frames: bool) -> Result<Self, String> {
+        if correlated_asr && (!live_view || !frames) {
+            Ok(Self::SharedAgent)
+        } else if frames {
+            Ok(Self::Native)
+        } else {
+            Err("This realtime model cannot receive desktop images.".into())
+        }
+    }
+}
+
 fn route(
     config: DbAgentConfig,
     model: String,
     protocol: NativeLiveProtocol,
-) -> Result<NativeLiveConfig, String> {
+    live_view: bool,
+    desktop: bool,
+) -> Result<(NativeLiveConfig, VoicePath), String> {
     let available = connection(&config);
     if available.external_agent
         || !available
@@ -65,12 +88,37 @@ fn route(
             "Choose a visual realtime model with native tools in Nexa Mode settings.".into(),
         );
     }
-    Ok(NativeLiveConfig {
+    // The connection's default chat model and the pinned text agent can
+    // differ from the realtime model. Neither grants it frame access.
+    let path = VoicePath::select(
+        live_view,
+        desktop && voice_input::supported(protocol, &model),
+        protocol.supports_frame_input(&model),
+    )?;
+    let native = NativeLiveConfig {
         model,
         protocol,
         api_key: config.api_key,
         base_url: protocol.connection_endpoint(config.base_url.as_deref(), None)?,
-    })
+    };
+    Ok((native, path))
+}
+
+fn input_recognizer(
+    speech: &nexa_core::app_settings::SpeechToTextConfig,
+    account: &str,
+    protocol: NativeLiveProtocol,
+) -> Option<String> {
+    (speech.connection_id.as_deref() == Some(account)
+        && matches!(
+            (protocol, speech.api_style.as_str()),
+            (
+                NativeLiveProtocol::OpenAiRealtime,
+                "openai_realtime_transcription"
+            ) | (NativeLiveProtocol::QwenRealtime, "dashscope_realtime_asr")
+        ))
+    .then(|| speech.model.trim().to_owned())
+    .filter(|s| !s.is_empty())
 }
 
 pub(super) struct Active {
@@ -124,14 +172,167 @@ impl Surface {
     }
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+enum ReadbackHints {
+    #[default]
+    Off,
+    Requested,
+    Ready(Box<FrameHints>),
+}
+
+#[cfg(windows)]
+impl ReadbackHints {
+    fn for_look(args: &serde_json::Value) -> Self {
+        if args["action"] == "look" && args["view"] == "active" {
+            Self::Requested
+        } else {
+            Self::Off
+        }
+    }
+    fn take_request(&mut self) -> bool {
+        matches!(std::mem::take(self), Self::Requested)
+    }
+}
+
+// Only the next matching readback can establish a Start transition. Neither
+// an accepted key nor a change of pixels grants permission to type.
+#[cfg(windows)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum StartStep {
+    #[default]
+    Off,
+    Win,
+    SearchKey,
+    StartClick,
+    Query,
+    Inspect,
+    Probe,
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct StartNavigation {
+    pending: Option<(StartStep, u64)>,
+    active: bool,
+    typed: bool,
+    frame: u64,
+    source: u64,
+    key_sent: bool,
+    search_revealed: bool,
+    surface: Option<&'static str>,
+    ready: bool,
+    transition: bool,
+}
+
+#[cfg(windows)]
+impl StartNavigation {
+    fn plan(&self, args: &serde_json::Value) -> Result<StartStep, &'static str> {
+        use StartStep::*;
+        let action = args["action"].as_str().unwrap_or_default();
+        let key = args["key_sequence"].as_str().unwrap_or_default();
+        if matches!(action, "open_app" | "open_url") {
+            return Err("Use visible Start or the browser address bar. No input sent.");
+        }
+        if action == "press" && !fast_control::desktop_shortcut_allowed(key) {
+            return Err("Unsupported desktop shortcut. No input sent.");
+        }
+        if action == "look" {
+            return Ok(if self.active { Inspect } else { Probe });
+        }
+        if !self.active {
+            return match (action, key) {
+                ("press", "win") => Ok(Win),
+                ("press", "win+s") => Err(control_session::STALE_VIEW),
+                ("click", _) => Ok(Probe),
+                _ => Ok(Off),
+            };
+        }
+        if args["frame"].as_u64() != Some(self.frame) || self.surface.is_none() {
+            return Err(control_session::STALE_VIEW);
+        }
+        match (action, key) {
+            ("press", "escape" | "esc") => Ok(Probe),
+            ("press", "win+s") if !self.search_revealed && (self.surface == Some("start")
+                || (self.surface==Some("search") && !self.ready && !self.typed && self.key_sent && self.transition)) => Ok(SearchKey),
+            ("highlight" | "move" | "scroll", _) => Ok(Inspect),
+            ("click", _)
+                if args["text"].is_null()
+                    && args["intent"].is_null()
+                    && args["modifiers"].is_null()
+                    && args["button"].as_str().unwrap_or("left") == "left"
+                    && args["click_count"].as_u64().unwrap_or(1) == 1 =>
+            {
+                Ok(if self.surface == Some("start") { StartClick } else { Probe })
+            }
+            ("type", _)
+                if self.surface == Some("search")
+                    && self.ready
+                    && !self.typed
+                    && args["submit"] != true
+                    && args["intent"].is_null()
+                    && args["text"].as_str().is_some_and(|s| {
+                        !s.trim().is_empty()
+                            && s.chars().count() <= 100
+                            && !s.chars().any(char::is_control)
+                            && !s.contains(['\\', '/', ':', '|', ';', '"', '<', '>'])
+                    }) => Ok(Query),
+            _ => Err("Inspect Start or Search. Type only in verified Search, then click a visible result. No input sent."),
+        }
+    }
+
+    fn delivered(&mut self, step: StartStep, frame: u64) {
+        self.pending = (step != StartStep::Off).then_some((step, frame));
+    }
+
+    fn observed(&mut self, frame: u64, surface: Option<&'static str>, ready: bool) {
+        use StartStep::*;
+        let Some((step, source)) = self.pending.take() else {
+            return;
+        };
+        self.frame = frame;
+        self.source = source;
+        self.key_sent = matches!(step, Win | SearchKey);
+        self.search_revealed = step == SearchKey || (self.search_revealed && step != Win);
+        self.surface = surface.filter(|kind| frame > source && matches!(*kind, "start" | "search"));
+        self.ready = self.surface == Some("search") && ready;
+        self.active = self.surface.is_some() || matches!(step, Win | SearchKey | Query | Inspect);
+        self.typed = self.active && (step == Query || self.typed);
+        self.transition = source != 0
+            && matches!(
+                (step, self.surface),
+                (Win, Some("start" | "search")) | (SearchKey | StartClick, Some("search"))
+            );
+    }
+
+    fn annotate(&self, frame: u64, metadata: &mut serde_json::Value) {
+        if self.frame == frame && self.active && metadata["frame"] == frame {
+            metadata["startSurface"] = serde_json::json!(self.surface);
+            metadata["startSearchReady"] = serde_json::json!(self.ready);
+            metadata["startKeySent"] = serde_json::json!(self.key_sent);
+            metadata["startTransitionVerified"] = serde_json::json!(
+                self.transition
+                    && metadata["inputEpochMatched"] == true
+                    && metadata["sameView"] == true
+                    && metadata["baselineFrame"] == self.source
+            );
+        }
+    }
+}
+
 struct Host {
     prior: Vec<(String, String)>,
+    recognizer: Option<String>,
     updates: tauri::ipc::Channel<serde_json::Value>,
     desktop: DesktopLiveTools,
     permission: ToolApprovalMode,
     owner: String,
     capture_id: String,
     target: Surface,
+    #[cfg(windows)]
+    readback_hints: Mutex<ReadbackHints>,
+    #[cfg(windows)]
+    start_navigation: Mutex<StartNavigation>,
     refresh: tokio::sync::Notify,
     published: tokio::sync::watch::Sender<Option<Instant>>,
     stale_notice: AtomicBool,
@@ -327,6 +528,9 @@ impl Host {
 
 #[async_trait::async_trait]
 impl LiveToolBridge for Host {
+    fn input_recognizer(&self) -> Option<&str> {
+        self.recognizer.as_deref()
+    }
     fn panel_dialogue(&self) -> &[(String, String)] {
         &self.prior
     }
@@ -381,7 +585,44 @@ impl LiveToolBridge for Host {
         }
         let view = match &self.target {
             #[cfg(windows)]
-            Surface::Native(desktop) => desktop.readback().await.ok()?,
+            Surface::Native(desktop) => {
+                // Consume before awaiting so a failed/cancelled readback
+                // cannot add a UIA lookup to the next gesture.
+                let probe = self
+                    .readback_hints
+                    .lock()
+                    .is_ok_and(|mut pending| pending.take_request());
+                let view = desktop.readback().await.ok()?;
+                if self.start_navigation.lock().ok()?.pending.is_some() {
+                    let screen = desktop.clone();
+                    let frame = view.number;
+                    let (surface, ready) = tokio::task::spawn_blocking(move || {
+                        let surface = screen.start_surface(frame);
+                        (
+                            surface,
+                            surface == Some("search") && screen.start_search_ready(frame),
+                        )
+                    })
+                    .await
+                    .ok()?;
+                    self.start_navigation
+                        .lock()
+                        .ok()?
+                        .observed(frame, surface, ready);
+                }
+                if probe {
+                    self.check().ok()?;
+                    if !self.mic.lock().ok()?.current() {
+                        return None;
+                    }
+                    let db = self.desktop.app.state::<AppState>().db.clone();
+                    let hints = desktop.probe_control_hints(view.number, &db).await;
+                    if let Ok(mut pending) = self.readback_hints.lock() {
+                        *pending = ReadbackHints::Ready(Box::new(hints));
+                    }
+                }
+                view
+            }
             Surface::Browser(tab) => {
                 let _guard = tab.gate.lock().await;
                 self.check().ok()?;
@@ -401,7 +642,22 @@ impl LiveToolBridge for Host {
     fn control_view_metadata(&self, frame: u64) -> Option<serde_json::Value> {
         match &self.target {
             #[cfg(windows)]
-            Surface::Native(screen) => screen.frame_metadata(frame),
+            Surface::Native(screen) => {
+                let hints = self
+                    .readback_hints
+                    .lock()
+                    .ok()
+                    .map(|mut h| std::mem::take(&mut *h));
+                let mut metadata = match hints {
+                    Some(ReadbackHints::Ready(hints)) => screen.observation_metadata(frame, *hints),
+                    _ => screen.frame_metadata(frame),
+                }?;
+                self.start_navigation
+                    .lock()
+                    .ok()?
+                    .annotate(frame, &mut metadata);
+                Some(metadata)
+            }
             Surface::Browser(tab) => tab.metadata(frame),
         }
     }
@@ -423,12 +679,15 @@ impl LiveToolBridge for Host {
         }
     }
     async fn finish_control_turn(&self) {
+        #[cfg(windows)]
+        if let Ok(mut navigation) = self.start_navigation.lock() {
+            *navigation = StartNavigation::default();
+        }
+        #[cfg(windows)]
+        if let Ok(mut pending) = self.readback_hints.lock() {
+            *pending = ReadbackHints::Off;
+        }
         self.desktop.direct.finish_fast_action().await;
-    }
-    fn allows_desktop_open(&self) -> bool {
-        cfg!(windows)
-            && !self.browser_surface()
-            && self.desktop.direct.contains("desktop_automation")
     }
     fn definitions(&self) -> Vec<nexa_core::llm::ToolDefinition> {
         vec![fast_control::definition()]
@@ -444,12 +703,9 @@ impl LiveToolBridge for Host {
         speech: Option<(String, String)>,
     ) -> Result<String, String> {
         self.check()?;
-        let (_, words) = speech.as_ref().ok_or(ENDED)?;
-        if name != "computer_use" || !self.mic.lock().unwrap().current() {
+        if speech.is_none() || name != "computer_use" || !self.mic.lock().unwrap().current() {
             return Err(ENDED.into());
         }
-        let intent = EditIntent::read(&args);
-        let review_action = sensitive_action(words, &args);
         let draft_input = control_session::draft_input(&args);
         let gesture = args["action"].as_str().unwrap_or_default().to_owned();
         let _tab_guard = match &self.target {
@@ -458,9 +714,20 @@ impl LiveToolBridge for Host {
             Surface::Native(_) => None,
         };
         let mut button_submit = false;
+        #[cfg(windows)]
+        let mut start = None;
         let action = match &self.target {
             #[cfg(windows)]
             Surface::Native(screen) => {
+                let step = self
+                    .start_navigation
+                    .lock()
+                    .map_err(|_| ENDED)?
+                    .plan(&args)?;
+                let frame = args["frame"].as_u64().unwrap_or(0);
+                if let Ok(mut pending) = self.readback_hints.lock() {
+                    *pending = ReadbackHints::Off;
+                }
                 if gesture == "look" {
                     if let Some(wait) = args["wait_ms"].as_u64() {
                         let watch = nexa_core::browser_runtime::ForegroundInputWatch::start()
@@ -474,19 +741,23 @@ impl LiveToolBridge for Host {
                     screen
                         .look(&args)
                         .map_err(|_| control_session::STALE_VIEW)?;
+                    if let Ok(mut pending) = self.readback_hints.lock() {
+                        *pending = ReadbackHints::for_look(&args);
+                    }
+                    self.start_navigation
+                        .lock()
+                        .map_err(|_| ENDED)?
+                        .delivered(step, frame);
                     self.refresh.notify_one();
                     return Ok(control_session::INSPECTED.into());
                 }
-                if matches!(gesture.as_str(), "open_app" | "open_url")
-                    && !self.allows_desktop_open()
-                {
-                    return Err("App and URL launch are disabled.".into());
-                }
+                start = Some((step, frame));
                 let window = screen.receiver(&args).map(|w| w.0);
                 let global = matches!(
                     args["key_sequence"].as_str(),
                     Some(
                         "win"
+                            | "win+s"
                             | "alt+tab"
                             | "volume_up"
                             | "volume_down"
@@ -494,10 +765,7 @@ impl LiveToolBridge for Host {
                             | "media_play_pause"
                     )
                 );
-                if window.is_none()
-                    && !global
-                    && !matches!(gesture.as_str(), "open_app" | "open_url")
-                {
+                if window.is_none() && !global {
                     self.refresh.notify_one();
                     return Err(control_session::STALE_VIEW.into());
                 }
@@ -515,46 +783,8 @@ impl LiveToolBridge for Host {
                 }
             },
         };
-        // Native voice and text go through the same workspace guard in
-        // tool dispatch. Browser-only sessions still use the native dialog.
-        let review_draft = button_submit || intent == Some(EditIntent::Submit);
-        if self.browser_surface() && (review_draft || review_action) {
-            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let op = action["key_sequence"].as_str().unwrap_or(&gesture);
-            let request: String = words
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(160)
-                .collect();
-            let prompt = if review_draft {
-                if request
-                    .chars()
-                    .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
-                {
-                    format!("Nexa Mode · {op}\n{request}\n\n请核对当前收件人和草稿。允许执行这一次发送操作吗？")
-                } else {
-                    format!("Nexa Mode · {op}\n{request}\n\nCheck the visible recipient and draft. Allow this single submission?")
-                }
-            } else {
-                format!("Nexa Mode · {op}\n{request}\n\nThis may send, delete, overwrite or commit a transaction. Allow this single action?")
-            };
-            self.desktop
-                .app
-                .dialog()
-                .message(prompt)
-                .title("Confirm sensitive desktop action")
-                .buttons(MessageDialogButtons::OkCancel)
-                .show(move |yes| {
-                    let _ = tx.send(yes);
-                });
-            if !tokio::time::timeout(nexa_core::approval::TOOL_APPROVAL_TIMEOUT, rx)
-                .await
-                .is_ok_and(|answer| answer.unwrap_or(false))
-            {
-                return Err("The user declined the action.".into());
-            }
-        }
+        // The same Nexa Mode dispatch policy covers the browser and desktop.
+        // Tab ownership and the microphone can change during action resolution.
         self.check()?;
         if !self.mic.lock().unwrap().current() {
             return Err(ENDED.into());
@@ -564,6 +794,15 @@ impl LiveToolBridge for Host {
             .direct
             .execute(desktop, call_id, "computer_use", action, speech)
             .await;
+        #[cfg(windows)]
+        if result.is_ok() {
+            if let Some((step, frame)) = start {
+                self.start_navigation
+                    .lock()
+                    .map_err(|_| ENDED)?
+                    .delivered(step, frame);
+            }
+        }
         self.refresh.notify_one();
         if result
             .as_deref()
@@ -648,43 +887,38 @@ pub async fn start_fast_voice_cmd(
             return Err(ENDED.into());
         }
         let updates: tauri::ipc::Channel<serde_json::Value> = updates.channel_on(webview);
-        let target = Surface::select(&app, &request.conversation_id)?;
         let cid = request.conversation_id.clone();
         let account = profile.connection_id.clone();
         let instructions = profile.instructions.clone();
         if instructions.chars().count() > 4000 {
             return Err("Nexa Mode instructions must fit within 4000 characters.".into());
         }
-        // Spatial decisions belong to the selected visual actor. Even
-        // during opt-in live viewing, never give a transcription model
-        // input authority over the desktop.
-        let relay = cfg!(windows) && voice_input::supported(profile.protocol, &profile.model);
         let choice = profile.fast_model.clone();
-        let (saved, mode, permission, archived, preferences, (after, prior), recognizer, actor) =
+        let primary_id = primary.clone();
+        let (native, mode, permission, archived, preferences, (after, prior), recognizer, actor) =
             app.state::<AppState>()
                 .db_executor
                 .read(move |db| {
                     let settings = db.load_app_config()?;
-                    let speech = &settings.speech_to_text;
-                    let recognizer = (speech.connection_id.as_deref() == Some(account.as_str())
-                        && matches!(
-                            (request.protocol, speech.api_style.as_str()),
-                            (
-                                NativeLiveProtocol::OpenAiRealtime,
-                                "openai_realtime_transcription"
-                            ) | (NativeLiveProtocol::QwenRealtime, "dashscope_realtime_asr")
-                        ))
-                    .then(|| speech.model.trim().to_owned())
-                    .filter(|s| !s.is_empty());
-                    Ok((
+                    let (native, path) = route(
                         db.get_live_connection(&account)?,
+                        request.model,
+                        request.protocol,
+                        request.live_view,
+                        cfg!(windows),
+                    )
+                    .map_err(nexa_core::error::CoreError::InvalidInput)?;
+                    let recognizer =
+                        input_recognizer(&settings.speech_to_text, &account, native.protocol);
+                    Ok((
+                        native,
                         db.load_computer_use_mode()?,
                         settings.tool_approval_mode,
                         db.get_conversation(&cid)?.archived_at.is_some(),
                         db.preview_chat_disclosure(instructions.trim())?.0,
                         crate::commands::panel_dialogue::snapshot(db, &cid)?,
                         recognizer,
-                        if relay {
+                        if path == VoicePath::SharedAgent {
                             Some(crate::commands::agent_chat::resolve_voice_actor(
                                 db,
                                 &primary,
@@ -701,10 +935,8 @@ pub async fn start_fast_voice_cmd(
         if !mode.is_fast() || archived || permission == ToolApprovalMode::DenyAll {
             return Err(ENDED.into());
         }
-        let native = route(saved, request.model, request.protocol)?;
-        // The selected desktop model is resolved by the normal Agent turn.
-        // Only an isolated tab or a transport without correlated transcripts
-        // still needs the native multimodal bridge below.
+        // Only one host owns the microphone and desktop for the session.
+        // The transcript path never publishes a frame to the speech socket.
         if let Some(actor) = actor {
             if request.live_view {
                 let permissions = DesktopLiveTools::new(
@@ -731,6 +963,7 @@ pub async fn start_fast_voice_cmd(
                 recognizer,
                 request.live_view,
                 relay::Policy {
+                    primary_id,
                     actor,
                     profile,
                     disclosed: preferences,
@@ -745,6 +978,7 @@ pub async fn start_fast_voice_cmd(
             )
             .await;
         }
+        let target = Surface::select(&app, &request.conversation_id)?;
         let mut desktop = DesktopLiveTools::new(
             &app,
             &request.conversation_id,
@@ -777,6 +1011,11 @@ pub async fn start_fast_voice_cmd(
             .store(after, Ordering::Release);
         let host = Arc::new(Host {
             prior,
+            recognizer,
+            #[cfg(windows)]
+            readback_hints: Default::default(),
+            #[cfg(windows)]
+            start_navigation: Default::default(),
             refresh: Default::default(),
             published: tokio::sync::watch::channel(None).0,
             stale_notice: AtomicBool::new(false),
@@ -809,8 +1048,8 @@ pub async fn start_fast_voice_cmd(
             };
             let disclosure=match &host.target {
                 #[cfg(windows)]
-                Surface::Native(_) => format!("允许 {} 在本次会话中持续接收麦克风音频、所有显示器的桌面画面和最近最多五轮对话，并直接执行电脑操作吗？切换应用后仍会共享，可能产生模型费用。操作仍受现有权限与审批约束。按停止即可结束共享。\n\nAllow the same model to receive microphone audio, images of {} and up to five recent exchanges, and control the desktop directly? Model usage may incur charges. Existing approval rules apply. Stop ends sharing.", native.model, scope),
-                Surface::Browser(_)=>format!("Allow {} to receive microphone audio, images of {} and up to five recent exchanges from this bar until Nexa Mode stops? Input still follows your approval settings.",native.model,scope),
+                Surface::Native(_) => format!("允许实时模型 {} 在本次会话中接收麦克风音频、所有显示器的桌面画面和最近最多五轮对话，并直接操作电脑吗？切换应用后仍会共享，画面仅发给该实时模型。发送或提交也不会逐次确认。使用模型可能产生费用。按停止即可结束共享。\n\nAllow this realtime model to receive microphone audio, images of {} and up to five recent exchanges, and control the desktop without per-action prompts, including submissions? Only this model receives screen images. Model usage may incur charges. Stop ends sharing.", native.model, scope),
+                Surface::Browser(_)=>format!("Allow {} to receive microphone audio, images of {} and up to five recent exchanges from this bar and control the tab without per-action prompts, including submissions? Stop ends sharing.",native.model,scope),
             };
             app.dialog()
                 .message(disclosure)
@@ -894,14 +1133,25 @@ async fn connect(
     let id = opened.id.clone();
     let task = manager.clone();
     tauri::async_runtime::spawn(async move {
-        let result = match host {
-            VoiceHost::Listener(h) => {
-                let result = h.watch(&task, &id, connecting_since).await;
-                h.close();
-                result
-            }
-            VoiceHost::Direct(h, _) => h.watch(&task, &id).await,
+        let result = tokio::select! {
+            result = async {
+                match &host {
+                    VoiceHost::Listener(h) => h.watch(&task, &id, connecting_since).await,
+                    VoiceHost::Direct(h, _) => h.watch(&task, &id).await,
+                }
+            } => result,
+            _ = nexa_core::tools::computer_use_tool::wait_for_desktop_stop_gesture() => {
+                if let Some(active)=live.fast.lock().unwrap().as_ref().filter(|a| a.id==id) {
+                    active.mic.lock().unwrap().latest=None;
+                }
+                if let VoiceHost::Listener(h)=&host { h.close(); }
+                let _=task.stop(OWNER,&id).await;
+                Ok(())
+            },
         };
+        if let VoiceHost::Listener(h) = &host {
+            h.close();
+        }
         if let Err(reason) = result {
             task.fail(OWNER, &id, &reason);
         }
@@ -1054,9 +1304,246 @@ pub async fn stop_fast_voice_cmd(
         }
     };
     if let Some(link) = retired {
+        // Fence any capture still in the compositor while stop retires the
+        // manager session. No subsequent audio packet can renew this lease.
+        link.mic.lock().unwrap().latest = None;
         if let Some(listener) = link.relay {
             listener.close();
         }
     }
     live.manager.stop(OWNER, &session_id).await.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use NativeLiveProtocol::{GeminiLive, OpenAiRealtime, QwenAudioLive, QwenRealtime};
+
+    fn saved(provider: &str) -> DbAgentConfig {
+        let base = (provider == "alibaba_model_studio")
+            .then_some("https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1");
+        serde_json::from_value(serde_json::json!({
+            "id":"voice", "name":"Voice", "provider":provider, "model":"text-only",
+            "apiKey":"fixture", "isDefault":false, "createdAt":"", "updatedAt":"",
+            "baseUrl":base
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn desktop_sharing_uses_the_selected_realtime_model_independently_of_chat() {
+        for (provider, protocol, model) in [
+            ("open_ai", OpenAiRealtime, "gpt-realtime-2.1"),
+            (
+                "alibaba_model_studio",
+                QwenRealtime,
+                "qwen3.8-omni-flash-realtime",
+            ),
+        ] {
+            let (native, path) =
+                route(saved(provider), model.into(), protocol, true, true).unwrap();
+            assert_eq!(path, VoicePath::Native);
+            assert_eq!(native.protocol, protocol);
+            assert_eq!(native.model, model);
+            assert_eq!(native.api_key, "fixture");
+            let (_, mic) = route(saved(provider), model.into(), protocol, false, true).unwrap();
+            assert_eq!(mic, VoicePath::SharedAgent);
+        }
+    }
+
+    #[test]
+    fn native_session_requires_a_verified_visual_transport() {
+        let (_, path) = route(
+            saved("google"),
+            "gemini-3.8-live".into(),
+            GeminiLive,
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(path, VoicePath::Native);
+        // The browser-only host does not expose the Windows actor.
+        let (_, tab) = route(
+            saved("open_ai"),
+            "gpt-realtime".into(),
+            OpenAiRealtime,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(tab, VoicePath::Native);
+        assert_eq!(
+            VoicePath::select(true, true, false),
+            Ok(VoicePath::SharedAgent)
+        );
+        assert!(VoicePath::select(true, false, false).is_err());
+    }
+
+    #[test]
+    fn invalid_models_and_foreign_authorities_never_gain_a_visual_route() {
+        for (provider, protocol, model) in [
+            ("open_ai", OpenAiRealtime, "gpt-live-1.1"),
+            ("open_ai", OpenAiRealtime, "gpt-realtime-translate"),
+            ("open_ai", OpenAiRealtime, "gpt-realtime-unknown"),
+            ("open_ai", QwenRealtime, "qwen3.5-omni-plus-realtime"),
+            (
+                "alibaba_model_studio",
+                QwenRealtime,
+                "qwen-audio-3.1-realtime-plus",
+            ),
+            (
+                "alibaba_model_studio",
+                QwenAudioLive,
+                "qwen-audio-4.0-realtime-preview",
+            ),
+        ] {
+            assert!(
+                route(saved(provider), model.into(), protocol, true, true).is_err(),
+                "{model}"
+            );
+        }
+        let mut config = saved("open_ai");
+        config.api_key.clear();
+        assert!(route(config, "gpt-realtime".into(), OpenAiRealtime, true, true).is_err());
+        let mut config = saved("alibaba_model_studio");
+        config.base_url = Some("https://dashscope.aliyuncs.com/compatible-mode/v1".into());
+        assert!(route(
+            config,
+            "qwen3.8-omni-flash-realtime".into(),
+            QwenRealtime,
+            true,
+            true
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn recognition_override_is_bound_to_account_and_protocol() {
+        let mut speech = nexa_core::app_settings::SpeechToTextConfig {
+            connection_id: Some("voice".into()),
+            api_style: "openai_realtime_transcription".into(),
+            model: " selected-asr ".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            input_recognizer(&speech, "voice", OpenAiRealtime).as_deref(),
+            Some("selected-asr")
+        );
+        assert_eq!(input_recognizer(&speech, "other", OpenAiRealtime), None);
+        assert_eq!(input_recognizer(&speech, "voice", QwenRealtime), None);
+        speech.api_style = "dashscope_realtime_asr".into();
+        assert_eq!(
+            input_recognizer(&speech, "voice", QwenRealtime).as_deref(),
+            Some("selected-asr")
+        );
+        assert_eq!(input_recognizer(&speech, "voice", GeminiLive), None);
+        speech.model = " ".into();
+        assert_eq!(input_recognizer(&speech, "voice", QwenRealtime), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_start_search_requires_fresh_verified_surfaces_and_one_visible_result_click() {
+        use serde_json::json;
+        let mut nav = StartNavigation::default();
+        for blocked in [
+            json!({"action":"open_app","app":"Editor"}),
+            json!({"action":"open_url","url":"https://example.org"}),
+            json!({"action":"press","key_sequence":"win+r","frame":1}),
+            json!({"action":"press","key_sequence":"win+s","frame":1}),
+        ] {
+            assert!(nav.plan(&blocked).is_err(), "{blocked}");
+        }
+        let win = json!({"action":"press","key_sequence":"win","frame":1});
+        assert_eq!(nav.plan(&win), Ok(StartStep::Win));
+        nav.delivered(StartStep::Win, 1);
+        nav.observed(2, Some("start"), false);
+        let mut meta =
+            json!({"frame":2,"baselineFrame":1,"inputEpochMatched":true,"sameView":true});
+        nav.annotate(2, &mut meta);
+        assert_eq!(meta["startTransitionVerified"], true);
+        assert_eq!(meta["startSurface"], "start");
+        assert_eq!(meta["startKeySent"], true);
+        meta["inputEpochMatched"] = json!(false);
+        nav.annotate(2, &mut meta);
+        assert_eq!(meta["startTransitionVerified"], false);
+        assert!(nav.plan(&win).is_err());
+        assert!(nav
+            .plan(&json!({"action":"type","text":"Editor","frame":2}))
+            .is_err());
+        let search = json!({"action":"press","key_sequence":"win+s","frame":2});
+        assert_eq!(nav.plan(&search), Ok(StartStep::SearchKey));
+        nav.delivered(StartStep::SearchKey, 2);
+        nav.observed(3, Some("search"), false);
+        let mut query = json!({"action":"type","text":"Editor","frame":3});
+        assert!(nav.plan(&query).is_err());
+        nav.delivered(StartStep::Inspect, 3);
+        nav.observed(4, Some("search"), true);
+        assert!(nav.plan(&query).is_err());
+        query["frame"] = json!(4);
+        assert_eq!(nav.plan(&query), Ok(StartStep::Query));
+        for args in [
+            json!({"action":"type","text":"Editor","frame":4,"submit":true}),
+            json!({"action":"type","text":"Editor\n","frame":4}),
+            json!({"action":"click","text":"Editor","frame":4}),
+            json!({"action":"press","key_sequence":"enter","frame":4}),
+        ] {
+            assert!(nav.plan(&args).is_err(), "{args}");
+        }
+        nav.delivered(StartStep::Query, 4);
+        nav.observed(5, Some("search"), true);
+        query["frame"] = json!(5);
+        assert!(nav.plan(&query).is_err());
+        let icon = json!({"action":"click","x":300,"y":250,"frame":5});
+        assert_eq!(nav.plan(&icon), Ok(StartStep::Probe));
+        nav.delivered(StartStep::Probe, 5);
+        nav.observed(6, None, false);
+        assert_eq!(
+            nav.plan(&json!({"action":"press","key_sequence":"ctrl+l","frame":6})),
+            Ok(StartStep::Off)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn start_click_transition_never_attests_to_unrelated_foreground_or_old_frame() {
+        use serde_json::json;
+        for (frame, target, verified) in [
+            (11, Some("search"), true),
+            (11, Some("start"), false),
+            (11, None, false),
+            (10, Some("search"), false),
+        ] {
+            let mut nav = StartNavigation::default();
+            nav.delivered(StartStep::Win, 9);
+            nav.observed(10, Some("start"), false);
+            let click = json!({"action":"click","frame":10,"x":60,"y":20});
+            let step = nav.plan(&click).unwrap();
+            assert_eq!(step, StartStep::StartClick);
+            nav.delivered(step, 10);
+            nav.observed(frame, target, true);
+            assert_eq!(nav.transition, verified);
+            let mut unrelated = json!({"frame":23});
+            nav.annotate(23, &mut unrelated);
+            assert!(unrelated.get("startSurface").is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn control_hints_are_single_use_and_only_for_explicit_active_look() {
+        use serde_json::json;
+        let mut active = ReadbackHints::for_look(&json!({"action":"look","view":"active"}));
+        assert!(active.take_request());
+        assert!(!active.take_request());
+        for args in [
+            json!({"action":"look"}),
+            json!({"action":"look","view":"desktop"}),
+            json!({"action":"look","view":"detail"}),
+            json!({"action":"click","view":"active"}),
+            json!({"action":"type"}),
+        ] {
+            assert!(!ReadbackHints::for_look(&args).take_request());
+        }
+    }
 }

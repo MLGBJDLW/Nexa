@@ -778,6 +778,27 @@ fn fast_computer_use_inventory_is_title_free_and_cannot_authorize_clicks() {
     let mut excluded = target.clone();
     excluded.observation_only = true;
     assert!(compact_inventory("fast-empty", vec![excluded.clone()]).is_none());
+    let mut minimized = target.clone();
+    minimized.id = 91;
+    minimized.minimized = true;
+    let mut many: Vec<_> = (0..15)
+        .map(|i| {
+            let mut w = target.clone();
+            w.id = 1000 + i;
+            w
+        })
+        .collect();
+    many.push(minimized);
+    let complete: serde_json::Value =
+        serde_json::from_str(&compact_inventory("fast-many", many).unwrap()).unwrap();
+    assert_eq!(complete["visibleWindows"].as_array().unwrap().len(), 15);
+    assert_eq!(complete["minimizedApps"], serde_json::json!(["Editor"]));
+    assert!(observed_window(
+        Some("fast-many"),
+        complete["observation_id"].as_str().unwrap(),
+        91
+    )
+    .is_err());
     let inventory = compact_inventory("fast-test", vec![excluded, target]).unwrap();
     assert!(!inventory.contains("RÉSUMÉ"));
     let view: serde_json::Value = serde_json::from_str(&inventory).unwrap();
@@ -2240,6 +2261,8 @@ fn target_patch_guard_detects_local_changes_without_rejecting_distant_changes() 
         frame_hashes: None,
         #[cfg(all(windows, feature = "desktop-control"))]
         desktop: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
+        search_box: None,
         #[cfg(all(windows, feature = "desktop-control"))]
         route: Vec::new(),
         #[cfg(all(windows, feature = "desktop-control"))]

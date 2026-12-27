@@ -49,6 +49,7 @@ async fn reverse_phone_control_requires_opt_in_and_authenticates_results() {
     let ready: Value =
         serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     let session = ready["payload"]["controlSessionId"].as_str().unwrap();
+    assert_eq!(ready["payload"]["phoneControlVersion"], 2);
     assert!(ready["payload"]["manifest"]["capabilities"]
         .as_array()
         .unwrap()
@@ -74,6 +75,7 @@ async fn reverse_phone_control_requires_opt_in_and_authenticates_results() {
             serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         if event["event"] == "connection:control" {
             assert_eq!(event["payload"]["enabled"], true);
+            assert_eq!(event["payload"]["phoneControlVersion"], 1);
             break;
         }
     }
@@ -114,6 +116,41 @@ async fn reverse_phone_control_requires_opt_in_and_authenticates_results() {
         assert_eq!(response.status().as_u16(), expected);
     }
     assert_eq!(waiting.await.unwrap().unwrap(), result);
+    let blocked = server
+        .control_phone(
+            &owner,
+            json!({"action":"tap","tapCount":2,"x":70,"y":80}),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked["actionPerformed"], false);
+    assert_eq!(blocked["code"], "phone_gesture_unsupported");
+    socket
+        .send(Message::Text(
+            json!({"type":"phoneControl","version":2,"enabled":true})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    loop {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let event: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        assert_ne!(event["event"], "device:control");
+        if event["event"] == "connection:control" {
+            assert_eq!(event["payload"]["phoneControlVersion"], 2);
+            break;
+        }
+    }
+    assert_eq!(
+        server.phone_control_devices()["devices"][0]["phoneControlVersion"],
+        2
+    );
     assert_eq!(
         host.calls.load(Ordering::SeqCst),
         0,

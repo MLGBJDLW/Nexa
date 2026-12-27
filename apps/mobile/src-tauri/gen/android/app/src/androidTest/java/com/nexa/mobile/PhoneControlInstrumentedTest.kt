@@ -299,6 +299,76 @@ class PhoneControlInstrumentedTest {
         assertEquals("Applied 1", node(tapped, "Applied 1").getString("text"))
     }
 
+    @Test fun explicitDoubleTapUsesTheProjectedPointOfOneScreenshot() {
+        val before = call(JSONObject().put("action","screenshot"))
+        val button = node(before,"Apply message")
+        val bounds = button.getJSONArray("screenshotBounds")
+        val point = button.getJSONArray("tapPoint")
+        assertTrue(point.getInt(0) in bounds.getInt(0) until bounds.getInt(2))
+        assertTrue(point.getInt(1) in bounds.getInt(1) until bounds.getInt(3))
+        val result = call(args(before,"tap").put("x",point.getInt(0)).put("y",point.getInt(1))
+            .put("tapCount",2).put("nexaFastFeedback",true))
+        assertTrue(summary(result),result.optBoolean("actionPerformed"))
+        assertFalse(result.getBoolean("actionOutcomeUnknown"))
+        assertTrue(result.getBoolean("screenChanged"))
+        assertEquals("double_tap",result.getString("inputMethod"))
+        assertEquals("Applied 2",node(result,"Applied 2").getString("text"))
+    }
+
+    @Test fun captionFindsItsOriginalClickableRowAndScrollContainer() {
+        lateinit var scroll: android.widget.ScrollView
+        val count = java.util.concurrent.atomic.AtomicInteger()
+        instrumentation.runOnMainSync {
+            val activity = requireNotNull(PhoneControlFixtureActivity.current)
+            val list = android.widget.LinearLayout(activity).apply { orientation = android.widget.LinearLayout.VERTICAL }
+            repeat(60) { i ->
+                val row = android.widget.LinearLayout(activity).apply {
+                    minimumHeight = 150
+                    setOnClickListener { count.incrementAndGet() }
+                    addView(android.widget.TextView(activity).apply {
+                        text = "Synthetic row $i"
+                        minimumHeight = 130
+                        importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    })
+                }
+                list.addView(row)
+            }
+            scroll = android.widget.ScrollView(activity).apply { addView(list) }
+            activity.setContentView(scroll)
+        }
+        instrumentation.waitForIdleSync()
+        val state = call(JSONObject().put("action","observe"))
+        val row = node(state,"Synthetic row 2")
+        val id = row.getInt("nodeId")
+        assertNotEquals(id,row.getInt("clickNodeId"))
+        assertNotEquals(id,row.getInt("scrollNodeId"))
+        val clicked = call(args(state,"click").put("nodeId",id))
+        assertEquals(summary(clicked),"accessibility_click_ancestor",clicked.optString("inputMethod"))
+        assertEquals(1,count.get())
+        val moved = call(args(clicked,"scroll_forward").put("nodeId",node(clicked,"Synthetic row 2").getInt("nodeId")))
+        assertTrue(summary(moved),moved.optBoolean("actionPerformed"))
+        assertTrue(summary(moved),moved.optBoolean("screenChanged"))
+        var offset = 0
+        instrumentation.runOnMainSync { offset = scroll.scrollY }
+        assertTrue(offset > 0)
+        val screen = call(JSONObject().put("action","screenshot"))
+        val image = screen.getJSONObject("image")
+        val back = call(args(screen,"scroll_backward").put("x",image.getInt("width")/2)
+            .put("y",image.getInt("height")/2))
+        assertEquals(summary(back),"swipe",back.optString("inputMethod"))
+        assertTrue(summary(back),back.optBoolean("screenChanged"))
+        instrumentation.runOnMainSync { assertTrue(scroll.scrollY < offset) }
+        assertEquals(1,count.get())
+    }
+
+    @Test fun fastModeNeverLaunchesAPackageDirectly() {
+        val result = call(JSONObject().put("action","open_app").put("packageName","com.nexa.mobile")
+            .put("nexaFastFeedback", true))
+        assertEquals("phone_action_unavailable",result.optString("code"))
+        assertFalse(result.getBoolean("actionPerformed"))
+        instrumentation.runOnMainSync { assertTrue(PhoneControlFixtureActivity.current?.hasWindowFocus() == true) }
+    }
+
     @Test fun interruptCancelsPendingCaptureAndReleasesTheNextRequest() {
         val stopped = call(JSONObject().put("action", "screenshot"), interrupt = true)
         assertEquals(summary(stopped), "phone_control_cancelled", stopped.optString("code"))
