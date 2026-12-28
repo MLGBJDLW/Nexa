@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.22.30](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.29...nexa-monorepo-v0.22.30) (2026-12-28)
+
+### Highlights
+
+- In Nexa Mode on Windows, select a named option, focus a blank field and enter text in one request. Nexa checks the foreground window and reads back each step. If you take over or the target changes, it stops before sending more input.
+- Continue unfinished steps from the same control session. The progress summary distinguishes verified, unconfirmed and skipped actions. Pending workers now finish before the main agent publishes its final answer.
+- Live Fleet opens cleanly over custom backgrounds. Late reasoning updates no longer restart the thinking indicator after an answer.
+- Pin personal preferences in Settings and keep named notes with a goal. On Windows, new checkpoints, archived context, selected diagnostics and large image chunks use local protection. Back up your data before moving to a different device.
+- Compatible live observation sessions can send the next screen image while an answer is being generated. Disconnecting a paired device stops its own active control request.
+- The model picker includes additional Step and account-specific OpenAI configurations. Existing custom routes keep their own protocol settings.
+
+### Features
+
+* **nexa-mode:** verify desktop actions and resume work across agent and device handoffs ([#717](https://github.com/MLGBJDLW/Nexa/issues/717)) ([e8d7c05](https://github.com/MLGBJDLW/Nexa/commit/e8d7c05cfe3fdbc482b065d316f61c47e80077d0))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at e8d7c05cfe3fdbc482b065d316f61c47e80077d0 -->
+
+### What's Changed
+* chore(catalog): refresh verified ACP release pins by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/716
+* feat(nexa-mode): verify desktop actions and resume work across agent and device handoffs by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/717
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.29...nexa-monorepo-v0.22.30
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.29](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.28...nexa-monorepo-v0.22.29) (2026-12-27)
 
 ### Highlights
