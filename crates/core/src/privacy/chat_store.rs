@@ -81,11 +81,16 @@ fn assignments(
                 format!("nexa_read_history({keys},{row}{column})")
             } else if packed { format!("nexa_snapshot_json_v1({row}{column})") } else { format!("{row}{column}") };
             let mut safe = format!("nexa_chat_privacy_v1({POLICY},'{kind}',{raw},{extra})");
-            if local_history && matches!(projection.name,"archive_text"|"context_item") {
-                safe = format!("CASE WHEN {row}role='user' THEN {raw} ELSE {safe} END");
-            }
             if let Some(keys) = owner {
+                if matches!(projection.name,"archive_text"|"context_item") {
+                    // Another AFTER trigger can have replaced a row in the
+                    // same statement. Never resurrect NEW's stale input and
+                    // accidentally validate a corrupted checkpoint at readback.
+                    safe = format!("CASE WHEN {row}role='user' THEN nexa_read_history({keys},{column}) ELSE {safe} END");
+                }
                 safe = format!("nexa_seal_history({keys},{safe})");
+            } else if local_history && projection.name == "archive_text" {
+                safe = format!("CASE WHEN {row}role='user' THEN {column} ELSE {safe} END");
             }
             let unchanged = if update {
                 let was_in_scope = projection.condition.replace("{row}", "OLD.");
