@@ -55,12 +55,12 @@ impl Database {
               SELECT t.model_id,c.project_id,t.outcome,t.total_tool_calls,
                 t.total_input_tokens+t.total_output_tokens AS tokens,
                 (julianday(t.finished_at)-julianday(t.started_at))*86400 AS seconds,
-                json_extract(t.trace_json,'$.route_kind') AS route,
-                json_extract(t.trace_json,'$.loaded_skill_revisions') AS revisions
+                json_extract(nexa_read_history(t.conversation_id,t.id,'trace.trace_json',t.trace_json),'$.route_kind') AS route,
+                json_extract(nexa_read_history(t.conversation_id,t.id,'trace.trace_json',t.trace_json),'$.loaded_skill_revisions') AS revisions
               FROM agent_traces t JOIN conversations c ON c.id=t.conversation_id
               WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL
                 AND t.cache_hit=0 AND t.finished_at IS NOT NULL AND t.outcome<>'cancelled'
-                AND json_valid(t.trace_json) AND julianday(t.started_at)>julianday(?1)
+                AND json_valid(nexa_read_history(t.conversation_id,t.id,'trace.trace_json',t.trace_json)) AND julianday(t.started_at)>julianday(?1)
               ORDER BY t.created_at DESC,t.rowid DESC LIMIT 256
             ), comparable AS (
               SELECT *,revisions<>'[]' AS active,

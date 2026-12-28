@@ -362,7 +362,7 @@ fn voice_history(
             offset,
         } => {
             let (role, text) = conn.query_row(
-                "SELECT i.role,i.content FROM context_history_items i
+                "SELECT i.role,i.content FROM readable_context_items i
                  JOIN context_history_windows w ON w.id=i.window_id
                  WHERE w.conversation_id=?1 AND w.id=?2 AND i.ordinal=?3
                  AND i.role IN ('user','assistant')

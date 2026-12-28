@@ -2961,6 +2961,10 @@ Every answer that uses knowledge base search results.
     ("v190_task_launch_route", "ALTER TABLE agent_task_runs ADD COLUMN launch_route_json TEXT;"),
     ("v191_goal_continuation", include_str!("v191_goal_continuation.sql")),
     ("v192_control_resume", include_str!("v192_control_resume.sql")),
+    ("v193_control_progress", include_str!("v193_control_progress.sql")),
+    ("v194_task_notes", include_str!("v194_task_notes.sql")),
+    ("v195_image_chunks", include_str!("v195_image_chunks.sql")),
+    ("v196_local_history", include_str!("v196_local_history.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3251,6 +3255,7 @@ fn apply_migrations(
     crate::lexical::register(conn)?;
     crate::privacy::chat::register(conn)?;
     crate::snapshot_store::register(conn)?;
+    crate::control_history::register(conn)?;
     crate::search::quantized::register(conn)?;
     ensure_migrations_table(conn)?;
 
@@ -3443,6 +3448,9 @@ fn apply_migrations(
             }
             if *name == "v186_memory_learning" {
                 crate::privacy::chat_store::install_learning_projection(&transaction)?;
+            }
+            if *name == "v196_local_history" {
+                crate::privacy::chat_store::install_local_history(&transaction)?;
             }
             if *name == "v185_cold_journal_frames" {
                 crate::privacy::chat_store::install_journal_projections(&transaction)?;

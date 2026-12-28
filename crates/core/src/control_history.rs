@@ -1,13 +1,59 @@
-//! The control bar has a private history. Never encrypt ordinary chats,
-//! rewrite historical records, or save a desktop picture as recovery state.
+//! Host-bound storage for private controls, history and audit records.
+//! No picture or action arguments enter a control recovery note.
 use crate::{db::Database, error::CoreError};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
+pub(crate) mod task;
 
 const PREFIX: &str = "nexa-bar:v1:";
 const TTL: i64 = 30 * 86400;
+
+/// Archived text and audit records use SQLite BLOBs so user text cannot
+/// impersonate ciphertext. Old TEXT and empty fields remain readable.
+pub(crate) fn register(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    use rusqlite::{
+        functions::FunctionFlags,
+        types::{Value as SqlValue, ValueRef},
+    };
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
+    let supported =
+        cfg!(any(windows, target_os = "android")) && conn.path().is_some_and(|s| !s.is_empty());
+    conn.create_scalar_function("nexa_seal_history", 4, flags, move |ctx| {
+        let Some(raw) = ctx.get::<Option<String>>(3)? else {
+            return Ok(SqlValue::Null);
+        };
+        if !supported || raw.is_empty() {
+            return Ok(SqlValue::Text(raw));
+        }
+        let text = seal(
+            ctx.get_raw(0).as_str()?,
+            ctx.get_raw(1).as_str()?,
+            ctx.get_raw(2).as_str()?,
+            &raw,
+        )
+        .map_err(|_| rusqlite::Error::UserFunctionError("Cannot seal local history".into()))?;
+        Ok(SqlValue::Blob(text.into_bytes()))
+    })?;
+    conn.create_scalar_function("nexa_read_history", 4, flags, |ctx| match ctx.get_raw(3) {
+        ValueRef::Null => Ok(None),
+        ValueRef::Blob(bytes) => {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| rusqlite::Error::UserFunctionError("Invalid local history".into()))?;
+            open(
+                ctx.get_raw(0).as_str()?,
+                ctx.get_raw(1).as_str()?,
+                ctx.get_raw(2).as_str()?,
+                text,
+            )
+            .map(Some)
+            .map_err(|_| rusqlite::Error::UserFunctionError("Cannot open local history".into()))
+        }
+        _ => ctx.get::<String>(3).map(Some),
+    })?;
+    Ok(())
+}
 fn failed() -> CoreError {
     CoreError::Internal("Private control history is unavailable on this device.".into())
 }
@@ -61,7 +107,7 @@ fn protect(bytes: &[u8], opening: bool) -> Result<Vec<u8>, CoreError> {
     }
 }
 
-fn seal(chat: &str, id: &str, field: &str, text: &str) -> Result<String, CoreError> {
+pub(crate) fn seal(chat: &str, id: &str, field: &str, text: &str) -> Result<String, CoreError> {
     let clear = serde_json::to_string(&(chat, id, field, text))?;
     #[cfg(windows)]
     {
@@ -81,13 +127,17 @@ fn seal(chat: &str, id: &str, field: &str, text: &str) -> Result<String, CoreErr
     }
 }
 
-fn open(chat: &str, id: &str, field: &str, stored: &str) -> Result<String, CoreError> {
+pub(crate) fn open(chat: &str, id: &str, field: &str, stored: &str) -> Result<String, CoreError> {
     let encoded = stored.strip_prefix(PREFIX).ok_or_else(failed)?;
     #[cfg(windows)]
     let clear = {
         use base64::{engine::general_purpose::STANDARD, Engine};
         protect(&STANDARD.decode(encoded).map_err(|_| failed())?, true)?
     };
+    #[cfg(not(windows))]
+    if !encoded.starts_with("enc:v2:") {
+        return Err(failed());
+    }
     #[cfg(not(windows))]
     let clear = crate::crypto::decrypt_api_key(encoded)?.into_bytes();
     let (owner, row, kind, text): (String, String, String, String) =
@@ -190,6 +240,8 @@ pub(crate) fn prune(conn: &rusqlite::Connection) -> Result<(), CoreError> {
 /// A reset note records progress, never previous action arguments or tokens.
 #[derive(Default, Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub(crate) struct Note {
+    #[serde(default)]
+    pub task: task::Checklist,
     pub completed: u32,
     pub failed: u32,
     pub uncertain: bool,
@@ -254,7 +306,11 @@ impl Note {
         let uncertain = artifacts.is_some_and(|a| {
             a["data"]["evidence"]["uncertain"] == true
                 || a["actionOutcomeUnknown"] == true
-                || a["sideEffect"] == "may_have_occurred"
+                || (a["sideEffect"] == "may_have_occurred"
+                    && !a
+                        .get("sequence")
+                        .and_then(BatchProgress::read)
+                        .is_some_and(|b| b.verified > 0 && b.withheld == 1 && b.unverified == 0))
         });
         self.uncertain |= uncertain;
         let state = if uncertain {
@@ -279,6 +335,10 @@ impl Note {
         if let Some(b) = &self.last_batch {
             text.push_str(&format!(" Last batch in order: {} verified, {} unverified, {} withheld, {} not started. Check unverified effects first. Replan only remaining work from the current request.", b.verified, b.unverified, b.withheld, b.not_started));
         }
+        if self.task.pending() && !self.uncertain {
+            text.push(' ');
+            text.push_str(&self.task.prompt());
+        }
         text
     }
 }
@@ -293,10 +353,10 @@ impl Database {
         let sealed = seal(chat, turn, "note", &serde_json::to_string(note)?)?;
         let db = self.conn();
         prune_notes(&db)?;
-        db.execute("INSERT INTO control_resume_notes(conversation_id,turn_id,sealed_note,expires_at)
-            SELECT ?1,?2,?3,unixepoch()+?4 FROM conversation_turns WHERE id=?2 AND conversation_id=?1
-            ON CONFLICT(conversation_id,turn_id) DO UPDATE SET sealed_note=excluded.sealed_note, expires_at=excluded.expires_at",
-            params![chat,turn,sealed,TTL])?;
+        db.execute("INSERT INTO control_resume_notes(conversation_id,turn_id,sealed_note,expires_at,pending,resumed)
+            SELECT ?1,?2,?3,unixepoch()+?4,?5,?6 FROM conversation_turns WHERE id=?2 AND conversation_id=?1
+            ON CONFLICT(conversation_id,turn_id) DO UPDATE SET sealed_note=excluded.sealed_note, expires_at=excluded.expires_at, pending=excluded.pending,resumed=excluded.resumed",
+            params![chat,turn,sealed,TTL,note.task.pending() || note.uncertain,note.task.resumed])?;
         Ok(())
     }
     pub(crate) fn control_note(&self, chat: &str, turn: &str) -> Result<Option<Note>, CoreError> {
@@ -318,6 +378,44 @@ pub(crate) fn read_note(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn control_history_archive_and_audit_survive_restart_and_reject_cross_owner_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("history.db");
+        let db = Database::new(&path).unwrap();
+        db.conn().execute_batch("INSERT INTO conversations(id,provider,model) VALUES('c','p','m');
+            INSERT INTO conversation_checkpoints(id,conversation_id,label,message_count,estimated_tokens) VALUES('cp','c','fixture',1,30);
+            INSERT INTO archived_messages(id,checkpoint_id,conversation_id,role,content)
+              VALUES('a','cp','c','user','ordinary message');
+            INSERT INTO agent_traces(id,conversation_id,started_at,model_id,trace_json,error_message)
+              VALUES('t','c','2026-12-26','model','{}','private error');").unwrap();
+        let p = db.create_user_preference("Use metric units").unwrap();
+        assert!(p.pinned);
+        let conn = db.conn();
+        let protected: bool = conn.query_row("SELECT
+            (SELECT typeof(content)='blob' FROM archived_messages WHERE id='a') AND
+            (SELECT typeof(trace_json)='blob' AND typeof(error_message)='blob' FROM agent_traces WHERE id='t') AND
+            (SELECT typeof(content)='blob' FROM user_memories WHERE id=?1)",[&p.id],|r| r.get(0)).unwrap();
+        assert!(protected);
+        assert!(conn.query_row("SELECT nexa_read_history('other',id,'archive.content',content) FROM archived_messages",[], |r|r.get::<_,String>(0)).is_err());
+        drop(conn);
+        drop(db);
+        let db = Database::new(&path).unwrap();
+        assert_eq!(
+            db.restore_checkpoint("cp").unwrap()[0].content,
+            "ordinary message"
+        );
+        assert_eq!(
+            db.list_user_memories().unwrap()[0].content,
+            "Use metric units"
+        );
+        let branch = db.branch_checkpoint("cp").unwrap().conversation;
+        assert_eq!(
+            db.get_messages(&branch.id).unwrap()[0].content,
+            "ordinary message"
+        );
+    }
     #[cfg(windows)]
     #[test]
     fn control_history_separates_messages_fields_and_legacy_chats() {

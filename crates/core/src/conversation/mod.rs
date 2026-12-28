@@ -1851,6 +1851,7 @@ impl Database {
         let error: bool = row.get(3)?;
         let turn: String = row.get(5)?;
         let note = crate::control_history::read_note(&db, workspace, &turn)?;
+        let remaining = note.as_ref().map_or(0, |note| note.task.remaining());
         let (views,delivered,uncertain):(i64,i64,i64)=db.query_row(
             "SELECT count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.status')='inspection'),
                coalesce(sum(CASE
@@ -1866,7 +1867,7 @@ impl Database {
             [&run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         Ok(Some(
             serde_json::json!({"request":request,"views":views,"delivered":delivered,
-            "uncertain":error||uncertain>0||state!="completed"||note.as_ref().is_some_and(|n| n.uncertain),
+            "remaining":remaining, "uncertain":error||uncertain>0||state!="completed"||note.as_ref().is_some_and(|n| n.uncertain),
             "lastBatch":note.and_then(|n| n.last_batch)}),
         ))
     }
@@ -5065,7 +5066,7 @@ fn copy_checkpoint_messages(
         && !live.iter().any(|(_, summary)| *summary)
     {
         let mut identical = tx.prepare(
-            "SELECT m.role=a.role AND m.content=a.content AND m.tool_call_id IS a.tool_call_id
+            "SELECT m.role=a.role AND m.content=nexa_read_history(a.conversation_id,a.id,'archive.content',a.content) AND m.tool_call_id IS a.tool_call_id
                  AND m.tool_calls_json IS a.tool_calls_json AND m.artifacts_json IS a.artifacts_json
                  AND m.image_attachments_json IS a.image_attachments_json
              FROM messages m, archived_messages a WHERE m.id=?1 AND a.id=?2",
@@ -5088,9 +5089,14 @@ fn copy_checkpoint_messages(
         let mut read_images = tx.prepare(&format!(
             "SELECT image_attachments_json FROM {table} WHERE id=?1"
         ))?;
+        let body = if table == "archived_messages" {
+            "nexa_read_history(conversation_id,id,'archive.content',content)"
+        } else {
+            "content"
+        };
         let mut copy = tx.prepare(&format!(
             "INSERT INTO messages(id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,sort_order,thinking,image_attachments_json)
-             SELECT ?1,?2,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,?3,{thinking},?4 FROM {table} WHERE id=?5"
+             SELECT ?1,?2,role,{body},tool_call_id,tool_calls_json,artifacts_json,token_count,?3,{thinking},?4 FROM {table} WHERE id=?5"
         ))?;
         let mut insert = |id: &str, target: &str, order: usize| -> Result<(), CoreError> {
             // Existing manifests contain references only. Historical inline images
@@ -5343,7 +5349,7 @@ impl Database {
         )?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, original_sort_order,
+            "SELECT id, conversation_id, role, nexa_read_history(conversation_id,id,'archive.content',content), tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, original_sort_order,
                     (SELECT payload FROM archived_message_images WHERE message_id=archived_messages.id)
              FROM archived_messages
              WHERE checkpoint_id = ?1 AND conversation_id = ?2

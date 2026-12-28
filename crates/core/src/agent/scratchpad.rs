@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::db::Database;
 use crate::error::CoreError;
 
+mod pages;
+pub(crate) use pages::{goal_notes_prompt, prune_task_notes, TaskNotes};
+
 /// Maximum number of Unicode scalar values retained in the working note.
 pub const MAX_SCRATCHPAD_CHARS: usize = 4_000;
 

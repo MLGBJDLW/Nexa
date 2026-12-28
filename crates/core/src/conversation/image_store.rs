@@ -1,17 +1,173 @@
 use crate::error::CoreError;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use rusqlite::Connection;
+use rusqlite::{
+    functions::{Aggregate, Context, FunctionFlags},
+    params, Connection,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 // A small inline thumbnail is cheaper than a separate lookup. Larger images
 // keep a compact manifest on the message and one binary copy per database.
 const MIN_ENCODED_BYTES: usize = 16 * 1024;
+const CHUNK_THRESHOLD: usize = 256 * 1024;
+// Whole base64 triples allow each piece to append directly to the final
+// wire string, with no assembly of a second full-size binary image.
+const CHUNK_BYTES: usize = CHUNK_THRESHOLD / 3 * 3;
+const ENCODED_CHUNK: usize = CHUNK_BYTES / 3 * 4;
+const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+const DEVICE_SEALED: bool = cfg!(any(windows, target_os = "android"));
+const CHUNK_OWNER: &str = "nexa-shared-chat-image-v1";
+
+fn chunk_field(index: usize, count: usize, size: usize) -> String {
+    format!("image/{index}/{count}/{size}")
+}
+
+fn store_blob(
+    conn: &Connection,
+    digest: &str,
+    encoded: &str,
+    size: usize,
+) -> Result<(), CoreError> {
+    let chunked = size > CHUNK_THRESHOLD;
+    let stored = if chunked {
+        Vec::new()
+    } else {
+        STANDARD.decode(encoded).map_err(|_| corrupt())?
+    };
+    let inserted = conn.execute(
+        "INSERT INTO chat_image_blobs(digest,data) VALUES(?1,?2) ON CONFLICT(digest) DO NOTHING",
+        params![digest, stored],
+    )?;
+    if !chunked || inserted == 0 {
+        // Never rewrite an older blob or re-seal an existing chunk set.
+        return Ok(());
+    }
+    let count = size.div_ceil(CHUNK_BYTES);
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO chat_image_chunks(digest,ordinal,parts,bytes,sealed,data) VALUES(?1,?2,?3,?4,?5,?6)",
+    )?;
+    for (index, chunk) in encoded.as_bytes().chunks(ENCODED_CHUNK).enumerate() {
+        let data = if DEVICE_SEALED {
+            crate::control_history::seal(
+                CHUNK_OWNER,
+                digest,
+                &chunk_field(index, count, size),
+                std::str::from_utf8(chunk).map_err(|_| corrupt())?,
+            )?
+            .into_bytes()
+        } else {
+            STANDARD.decode(chunk).map_err(|_| corrupt())?
+        };
+        insert.execute(params![digest, index, count, size, DEVICE_SEALED, data])?;
+    }
+    Ok(())
+}
+
+struct Assemble;
+
+#[derive(Default)]
+struct ImageChunks {
+    digest: String,
+    hash: Sha256,
+    bytes: usize,
+    count: usize,
+    index: usize,
+    sealed: bool,
+    encoded: String,
+}
+
+fn corrupt() -> rusqlite::Error {
+    rusqlite::Error::UserFunctionError(Box::new(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "Stored image is incomplete or unavailable on this device",
+    )))
+}
+
+impl Aggregate<ImageChunks, String> for Assemble {
+    fn init(&self, _: &mut Context<'_>) -> rusqlite::Result<ImageChunks> {
+        Ok(ImageChunks::default())
+    }
+
+    fn step(&self, ctx: &mut Context<'_>, state: &mut ImageChunks) -> rusqlite::Result<()> {
+        let digest = ctx.get_raw(0).as_str()?;
+        let index: usize = ctx.get(1)?;
+        let count: usize = ctx.get(2)?;
+        let bytes: usize = ctx.get(3)?;
+        let sealed: bool = ctx.get(4)?;
+        let data = ctx.get_raw(5).as_blob()?;
+        if digest.len() != 64
+            || !digest.bytes().all(|c| c.is_ascii_hexdigit())
+            || !(CHUNK_THRESHOLD + 1..=MAX_IMAGE_BYTES).contains(&bytes)
+            || count != bytes.div_ceil(CHUNK_BYTES)
+            || index != state.index
+            || index >= count
+            || data.is_empty()
+            || data.len() > 1024 * 1024
+        {
+            return Err(corrupt());
+        }
+        if index == 0 {
+            state.digest = digest.to_owned();
+            state.bytes = bytes;
+            state.count = count;
+            state.sealed = sealed;
+        } else if state.digest != digest
+            || state.count != count
+            || state.bytes != bytes
+            || state.sealed != sealed
+        {
+            return Err(corrupt());
+        }
+        let raw;
+        let chunk = if sealed {
+            let encoded = crate::control_history::open(
+                CHUNK_OWNER,
+                digest,
+                &chunk_field(index, count, bytes),
+                std::str::from_utf8(data).map_err(|_| corrupt())?,
+            )
+            .map_err(|_| corrupt())?;
+            raw = STANDARD.decode(encoded).map_err(|_| corrupt())?;
+            raw.as_slice()
+        } else {
+            data
+        };
+        if chunk.len() != (bytes - index * CHUNK_BYTES).min(CHUNK_BYTES) {
+            return Err(corrupt());
+        }
+        state.hash.update(chunk);
+        STANDARD.encode_string(chunk, &mut state.encoded);
+        state.index += 1;
+        Ok(())
+    }
+
+    fn finalize(
+        &self,
+        _: &mut Context<'_>,
+        state: Option<ImageChunks>,
+    ) -> rusqlite::Result<String> {
+        let state = state.ok_or_else(corrupt)?;
+        if state.index != state.count || format!("{:x}", state.hash.finalize()) != state.digest {
+            return Err(corrupt());
+        }
+        Ok(state.encoded)
+    }
+}
+
+pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_aggregate_function(
+        "nexa_image_chunks_v1",
+        6,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
+        Assemble,
+    )
+}
 
 pub(crate) struct PreparedImages {
     original: Option<String>,
     manifest: Option<String>,
-    blobs: Vec<(String, Vec<u8>)>,
+    blobs: Vec<(String, String, usize)>,
 }
 
 impl PreparedImages {
@@ -40,7 +196,7 @@ impl PreparedImages {
             return Ok(packed);
         };
         let mut images: Vec<Value> = serde_json::from_str(wire)?;
-        for image in &mut images {
+        'images: for image in &mut images {
             let Some(object) = image.as_object_mut() else {
                 continue;
             };
@@ -51,13 +207,38 @@ impl PreparedImages {
             else {
                 continue;
             };
-            let Ok(bytes) = STANDARD.decode(data) else {
-                continue;
+            if data.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+                return Err(CoreError::InvalidInput(
+                    "Image exceeds the 64 MiB storage limit".into(),
+                ));
+            }
+            let mut size = 0;
+            let mut hash = Sha256::new();
+            for (index, chunk) in data.as_bytes().chunks(ENCODED_CHUNK).enumerate() {
+                let Ok(raw) = STANDARD.decode(chunk) else {
+                    continue 'images;
+                };
+                if (index + 1) * ENCODED_CHUNK < data.len() && raw.len() != CHUNK_BYTES {
+                    continue 'images;
+                }
+                size += raw.len();
+                hash.update(raw);
+            }
+            if size > MAX_IMAGE_BYTES {
+                return Err(CoreError::InvalidInput(
+                    "Image exceeds the 64 MiB storage limit".into(),
+                ));
+            }
+            let digest = format!("{:x}", hash.finalize());
+            let Some(Value::String(encoded)) =
+                object.insert("base64Data".into(), Value::String(String::new()))
+            else {
+                unreachable!()
             };
-            let digest = format!("{:x}", Sha256::digest(&bytes));
-            object.insert("base64Data".into(), Value::String(String::new()));
             object.insert("_nexaImageSha256".into(), Value::String(digest.clone()));
-            packed.blobs.push((digest, bytes));
+            if !packed.blobs.iter().any(|(known, _, _)| *known == digest) {
+                packed.blobs.push((digest, encoded, size));
+            }
         }
         if !packed.blobs.is_empty() {
             packed.manifest = Some(serde_json::to_string(&images)?);
@@ -68,11 +249,8 @@ impl PreparedImages {
     // Reserve bytes only once the caller has admitted the operation. The
     // message and the reference-counting triggers commit in this transaction.
     pub(crate) fn store(&self, tx: &Connection) -> Result<Option<&str>, CoreError> {
-        for (digest, bytes) in &self.blobs {
-            tx.execute(
-                "INSERT INTO chat_image_blobs(digest,data) VALUES(?1,?2) ON CONFLICT(digest) DO NOTHING",
-                rusqlite::params![digest, bytes],
-            )?;
+        for (digest, encoded, size) in &self.blobs {
+            store_blob(tx, digest, encoded, *size)?;
         }
         Ok(self.manifest.as_deref().or(self.original.as_deref()))
     }
@@ -91,13 +269,22 @@ mod tests {
 
     #[test]
     fn shared_image_survives_restart_rollback_and_owner_deletion() {
+        shared_image(CHUNK_THRESHOLD);
+    }
+
+    #[test]
+    fn chunked_image_survives_restart_rollback_branch_and_owner_deletion() {
+        shared_image(CHUNK_BYTES * 2 + 7);
+    }
+
+    fn shared_image(size: usize) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("chat.sqlite");
         let db = Database::new(&path).unwrap();
         db.conn().execute_batch(
             "INSERT INTO conversations(id,provider,model) VALUES('a','test','m'),('b','test','m')"
         ).unwrap();
-        let bytes = vec![37; 96 * 1024];
+        let bytes = vec![37; size];
         let encoded = STANDARD.encode(&bytes);
         let attachment = ImageAttachment {
             base64_data: encoded.clone(),
@@ -126,13 +313,34 @@ mod tests {
         message.conversation_id = "b".into();
         db.add_message(&message).unwrap();
         message.image_attachments.as_mut().unwrap()[0].base64_data =
-            STANDARD.encode(vec![80; 96 * 1024]);
+            STANDARD.encode(vec![80; size]);
         assert!(db.add_message(&message).is_err());
         let layout: (i64,i64,i64) = db.conn().query_row(
             "SELECT (SELECT count(*) FROM chat_image_blobs), (SELECT sum(length(data)) FROM chat_image_blobs),
               (SELECT max(length(image_attachments_json)) FROM messages)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))
         ).unwrap();
-        assert_eq!((layout.0, layout.1), (1, bytes.len() as i64));
+        let chunked = size > CHUNK_THRESHOLD;
+        assert_eq!(
+            (layout.0, layout.1),
+            (1, if chunked { 0 } else { bytes.len() as i64 })
+        );
+        let chunk_layout: (usize, usize) = db
+            .conn()
+            .query_row(
+                "SELECT count(*), coalesce(sum(sealed),0) FROM chat_image_chunks",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let expected = if chunked {
+            size.div_ceil(CHUNK_BYTES)
+        } else {
+            0
+        };
+        assert_eq!(
+            chunk_layout,
+            (expected, if DEVICE_SEALED { expected } else { 0 })
+        );
         assert!(layout.2 < 512);
         drop(db);
         let db = Database::new(&path).unwrap();
@@ -244,5 +452,65 @@ mod tests {
         );
         db.delete_messages(&branch.id).unwrap();
         assert_eq!(digest_count(), 0);
+        assert_eq!(
+            db.conn()
+                .query_row("SELECT count(*) FROM chat_image_chunks", [], |r| r
+                    .get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn chunked_image_rejects_missing_swapped_and_mismatched_parts() {
+        let db = Database::open_memory().unwrap();
+        let conn = db.conn();
+        let bytes: Vec<u8> = (0..CHUNK_BYTES * 2 + 3).map(|i| (i % 251) as u8).collect();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let second = vec![0; bytes.len()];
+        let other = format!("{:x}", Sha256::digest(&second));
+        store_blob(&conn, &digest, &STANDARD.encode(&bytes), bytes.len()).unwrap();
+        store_blob(&conn, &other, &STANDARD.encode(&second), second.len()).unwrap();
+        let load = |key: &str| {
+            conn.query_row(
+                "SELECT base64_data FROM chat_image_payloads WHERE digest=?1",
+                [key],
+                |r| r.get::<_, String>(0),
+            )
+        };
+        assert_eq!(load(&digest).unwrap(), STANDARD.encode(&bytes));
+        if DEVICE_SEALED {
+            let data: Vec<u8> = conn
+                .query_row(
+                    "SELECT data FROM chat_image_chunks WHERE digest=?1 AND ordinal=0",
+                    [&digest],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(data.starts_with(b"nexa-bar:v1:"));
+            let value = std::str::from_utf8(&data).unwrap();
+            for (key, index, count) in [(&other, 0, 3), (&digest, 1, 3), (&digest, 0, 2)] {
+                assert!(crate::control_history::open(
+                    CHUNK_OWNER,
+                    key,
+                    &chunk_field(index, count, bytes.len()),
+                    value
+                )
+                .is_err());
+            }
+        }
+        for sql in [
+            "DELETE FROM chat_image_chunks WHERE digest=?1 AND ordinal=1",
+            "DELETE FROM chat_image_chunks WHERE digest=?1",
+            "UPDATE chat_image_chunks SET data=(SELECT data FROM chat_image_chunks WHERE digest=?1 AND ordinal=1) WHERE digest=?1 AND ordinal=0",
+            "UPDATE chat_image_chunks SET data=(SELECT data FROM chat_image_chunks WHERE digest<>?1 AND ordinal=0 LIMIT 1) WHERE digest=?1 AND ordinal=0",
+            "UPDATE chat_image_chunks SET bytes=bytes+1 WHERE digest=?1 AND ordinal=0",
+        ] {
+            conn.execute_batch("SAVEPOINT tamper").unwrap();
+            conn.execute(sql,[&digest]).unwrap();
+            assert!(load(&digest).is_err(),"{sql}");
+            assert_eq!(load(&other).unwrap(),STANDARD.encode(&second));
+            conn.execute_batch("ROLLBACK TO tamper; RELEASE tamper").unwrap();
+        }
     }
 }
