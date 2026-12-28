@@ -731,6 +731,9 @@ impl LocalRuntime {
             tools.register(Box::new(
                 nexa_core::tools::record_verification_tool::RecordVerificationTool,
             ));
+            tools.register(Box::new(
+                nexa_core::tools::scratchpad_tool::UpdateScratchpadTool,
+            ));
         }
         tools.register(Box::new(
             nexa_core::tools::request_user_input_tool::RequestUserInputTool,
