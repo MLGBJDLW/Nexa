@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.27](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.26...nexa-mobile-v0.6.27) (2026-12-28)
+
+
+### Features
+
+* **nexa-mode:** verify desktop actions and resume work across agent and device handoffs ([#717](https://github.com/MLGBJDLW/Nexa/issues/717)) ([e8d7c05](https://github.com/MLGBJDLW/Nexa/commit/e8d7c05cfe3fdbc482b065d316f61c47e80077d0))
+
 ## [0.6.26](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.25...nexa-mobile-v0.6.26) (2026-12-27)
 
 ### Highlights
