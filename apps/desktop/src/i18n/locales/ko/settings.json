@@ -1,4 +1,7 @@
 {
+  "fastCheckpointRemaining": "확인하지 않은 단계가 {count}개 있습니다. 현재 화면을 확인하고 미완료 작업만 이어가세요.",
+  "pinnedPreference": "고정된 선호 사항",
+  "pinPreference": "개인 메모리가 켜진 채팅에서 이 선호 사항 우선 적용",
   "fastCheckpointBatch": "마지막 일괄 작업 · 검증 완료 {verified}단계 · 미확인 {unverified}단계 · 미실행 {skipped}단계.",
   "fastCheckpointSummary": "이전 작업 · 관찰 {views}회 · 입력 전달 {actions}회. 반복하지 말고 확인하세요.",
   "fastSpeechDuration": "발화 시간",

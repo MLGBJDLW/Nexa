@@ -50,7 +50,7 @@ interface DataPrivacySettingsTabProps {
   onDeleteMemory: (id: string) => void;
   onDeleteAgentMemory: (id: string) => void;
   onNewMemoryChange: (value: string) => void;
-  onAddMemory: () => void;
+  onAddMemory: (pinned: boolean) => void;
   onSavePrivacy: () => void;
 }
 
@@ -140,6 +140,7 @@ export function DataPrivacySettingsTab({
 }: DataPrivacySettingsTabProps) {
   const { t } = useTranslation();
   const [memoryQuery, setMemoryQuery] = useState('');
+  const [pinPreference, setPinPreference] = useState(false);
   const [memoryLimit, setMemoryLimit] = useState(25);
   const query = memoryQuery.trim().toLocaleLowerCase();
   const matchingMemories = userMemories.filter(memory =>
@@ -421,6 +422,7 @@ export function DataPrivacySettingsTab({
                             >
                               {memorySourceLabel(memory.source, t)}
                             </Badge>
+                            {memory.pinned && <Badge variant="default">{t('settings.pinnedPreference')}</Badge>}
                             {memory.validUntil && (
                               <span className="text-xs text-text-tertiary">
                                 {t('settings.memorySuperseded', { date: memory.validUntil.slice(0, 10) })}
@@ -476,13 +478,17 @@ export function DataPrivacySettingsTab({
                   value={newMemory}
                   onChange={(event) => onNewMemoryChange(event.target.value)}
                   maxLength={memoryCharLimit}
-                  onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); onAddMemory(); } }}
+                  onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && !memoryLoading) { event.preventDefault(); onAddMemory(pinPreference); } }}
                   className="flex-1"
                 />
-                <Button variant="ghost" size="md" icon={<Plus size={16} />} onClick={onAddMemory} loading={memoryLoading} disabled={!newMemory.trim()}>
+                <Button variant="ghost" size="md" icon={<Plus size={16} />} onClick={() => onAddMemory(pinPreference)} loading={memoryLoading} disabled={!newMemory.trim()}>
                   {t('settings.addMemory')}
                 </Button>
               </div>
+              <label className="mt-2 flex items-center gap-2 text-xs text-text-secondary">
+                <input type="checkbox" checked={pinPreference} onChange={event => setPinPreference(event.target.checked)} />
+                {t('settings.pinPreference')}
+              </label>
               <p className="mt-2 text-xs text-text-tertiary">
                 {t('settings.memoryCharHelper', { length: String(newMemory.length), limit: String(memoryCharLimit) })}
               </p>

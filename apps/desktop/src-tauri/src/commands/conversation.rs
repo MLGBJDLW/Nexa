@@ -2068,10 +2068,17 @@ pub async fn get_agent_scratchpad_cmd(
 pub async fn create_user_memory_cmd(
     state: tauri::State<'_, AppState>,
     content: String,
+    pinned: Option<bool>,
 ) -> Result<nexa_core::personalization::UserMemory, String> {
     state
         .db_executor
-        .write(move |db| db.create_user_memory(&content))
+        .write(move |db| {
+            if pinned.unwrap_or(false) {
+                db.create_user_preference(&content)
+            } else {
+                db.create_user_memory(&content)
+            }
+        })
         .await
         .map(|execution| execution.value)
         .map_err(|error| error.to_string())

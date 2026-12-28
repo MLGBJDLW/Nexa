@@ -13,6 +13,11 @@
         "type": "string",
         "description": "User memory id for update or delete."
       },
+      "path": {
+        "type": "string",
+        "enum": ["preferences.md", "memory.md"],
+        "description": "Optional global view for list or search. preferences.md contains owner-pinned preferences. memory.md contains other active owner-authored global facts. Omit for all allowed memories. A view cannot change permissions."
+      },
       "content": {
         "type": "string",
         "description": "Durable user preference or stable personal fact."

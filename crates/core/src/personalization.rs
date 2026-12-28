@@ -47,6 +47,8 @@ fn parse_memory_source(s: &str) -> MemorySource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserMemory {
+    #[serde(default)]
+    pub pinned: bool,
     pub id: String,
     pub content: String,
     pub source: MemorySource,
@@ -129,15 +131,16 @@ pub fn build_memory_summary_for_project(
     query: &str,
 ) -> Result<String, CoreError> {
     let query_terms = extract_query_terms(query);
-    if query_terms.is_empty() {
-        return Ok(String::new());
-    }
     let memories = db.personal_memories_for_agent(project_id, false)?;
     let mut ranked = memories
         .iter()
         .enumerate()
         .filter_map(|(index, memory)| {
-            let score = text_relevance_score(&memory.content, &query_terms);
+            let score = if memory.pinned {
+                i32::MAX
+            } else {
+                text_relevance_score(&memory.content, &query_terms)
+            };
             (score > 0).then_some((score, index))
         })
         .collect::<Vec<_>>();
@@ -203,10 +206,12 @@ pub(crate) fn preferred_source_ids(
     Ok(ids)
 }
 
-const MEMORY_FIELDS:&str="m.id, m.content, m.source, m.created_at, m.updated_at, m.valid_until,
-    m.origin_message_id,(SELECT conversation_id FROM messages WHERE id=m.origin_message_id),m.source_project_id";
+const MEMORY_FIELDS:&str="m.id, nexa_read_history('personal',m.id,'memory.content',m.content), m.source, m.created_at, m.updated_at, m.valid_until,
+    m.origin_message_id,(SELECT conversation_id FROM messages WHERE id=m.origin_message_id),m.source_project_id,
+    m.pinned=1 AND m.source='manual' AND m.source_project_id IS NULL AND m.valid_until IS NULL";
 fn memory_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserMemory> {
     Ok(UserMemory {
+        pinned: row.get(9)?,
         id: row.get(0)?,
         content: row.get(1)?,
         source: parse_memory_source(&row.get::<_, String>(2)?),
@@ -298,7 +303,7 @@ impl Database {
             .flatten();
         if let Some(id) = id {
             let visible: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM user_memories WHERE id=?1
+                "SELECT EXISTS(SELECT 1 FROM user_memories WHERE id=?1 AND pinned=0
                     AND source_project_id IS ?2 AND valid_until IS NULL)",
                 params![id, project],
                 |r| r.get(0),
@@ -356,6 +361,20 @@ impl Database {
         self.create_user_memory_with_source(content, MemorySource::Manual)
     }
 
+    /// Only the owner-facing settings path may create a standing preference.
+    /// The normal memory permission and redaction policy still govern reads.
+    pub fn create_user_preference(&self, content: &str) -> Result<UserMemory, CoreError> {
+        let normalized = validate_user_memory_content(content)?;
+        let id = Uuid::new_v4().to_string();
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO user_memories(id,content,source,pinned) VALUES
+            (?1,nexa_seal_history('personal',?1,'memory.content',?2),'manual',1)",
+            params![&id, normalized],
+        )?;
+        memory_on(&conn, &id)
+    }
+
     /// Create a new user memory note with explicit source.
     pub fn create_user_memory_with_source(
         &self,
@@ -402,7 +421,7 @@ impl Database {
         let conn = self.conn();
         let affected = conn.execute(
             "UPDATE user_memories
-             SET content = ?2, updated_at = datetime('now'),source='manual',
+             SET content = CASE WHEN pinned THEN nexa_seal_history('personal',id,'memory.content',?2) ELSE ?2 END, updated_at = datetime('now'),source='manual',
                  origin_message_id=NULL,fact_key=NULL
              WHERE id = ?1",
             rusqlite::params![id, &normalized],
@@ -703,6 +722,28 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn standing_preference_is_owner_only_and_respects_personal_memory_reads() {
+        let db = Database::open_memory().unwrap();
+        let pref = db
+            .create_user_preference("Answer with metric units")
+            .unwrap();
+        assert!(pref.pinned);
+        assert!(build_memory_summary_for_project(&db, None, "Mercury")
+            .unwrap()
+            .contains("metric units"));
+        assert!(db
+            .agent_memory_change(None, None, Some(&pref.id), Some("replace it"))
+            .is_err());
+        assert!(
+            db.update_user_memory(&pref.id, "Use metric units")
+                .unwrap()
+                .pinned
+        );
+        db.delete_user_memory(&pref.id).unwrap();
+        assert!(db.list_user_memories().unwrap().is_empty());
     }
 
     #[test]

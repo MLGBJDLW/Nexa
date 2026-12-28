@@ -22,6 +22,8 @@ pub struct UserMemoryTool;
 struct UserMemoryArgs {
     action: String,
     #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
     id: Option<String>,
     #[serde(default)]
     content: Option<String>,
@@ -184,12 +186,36 @@ impl Tool for UserMemoryTool {
             }
         }
         let action = args.action.trim();
+        if args.path.is_some() && !matches!(action, "search" | "list") {
+            return Err(CoreError::InvalidInput(
+                "Memory views are read-only.".into(),
+            ));
+        }
         let read = || {
             let project = conversation_id
                 .map(|id| db.get_conversation(id))
                 .transpose()?
                 .and_then(|c| c.project_id);
-            db.personal_memories_for_agent(project.as_deref(), args.include_history)
+            let mut memories =
+                db.personal_memories_for_agent(project.as_deref(), args.include_history)?;
+            if let Some(path) = args.path.as_deref() {
+                let pinned = match path {
+                    "preferences.md" => true,
+                    "memory.md" => false,
+                    _ => {
+                        return Err(CoreError::InvalidInput(
+                            "Unknown personal memory view.".into(),
+                        ))
+                    }
+                };
+                memories.retain(|m| {
+                    m.source == crate::personalization::MemorySource::Manual
+                        && m.source_project_id.is_none()
+                        && m.valid_until.is_none()
+                        && m.pinned == pinned
+                });
+            }
+            Ok::<_, CoreError>(memories)
         };
 
         match action {

@@ -1,4 +1,7 @@
 {
+  "fastCheckpointRemaining": "上次任務還有 {count} 步未核實。請依目前畫面只繼續未完成的部分。",
+  "pinnedPreference": "常用偏好",
+  "pinPreference": "設為跨對話偏好，開啟個人記憶時優先使用",
   "fastCheckpointBatch": "上個批次已驗證 {verified} 步，待確認 {unverified} 步，未執行 {skipped} 步。",
   "fastCheckpointSummary": "上次已觀察 {views} 次，送達 {actions} 次輸入。請先核對，勿重複執行。",
   "fastSpeechDuration": "語音長度",

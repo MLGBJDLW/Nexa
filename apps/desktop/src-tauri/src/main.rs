@@ -1226,7 +1226,7 @@ fn main() {
             async commands::get_conversation_sources_cmd(state, conversation_id),
             // User memories
             async commands::list_user_memories_cmd(state),
-            async commands::create_user_memory_cmd(state, content),
+            async commands::create_user_memory_cmd(state, content, pinned),
             async commands::update_user_memory_cmd(state, id, content),
             async commands::delete_user_memory_cmd(state, id),
             async commands::list_agent_procedural_memories_cmd(state, limit, query),

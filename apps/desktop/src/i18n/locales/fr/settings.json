@@ -1,4 +1,7 @@
 {
+  "fastCheckpointRemaining": "Il reste {count} étapes à vérifier. Vérifiez l’écran et reprenez uniquement le travail inachevé.",
+  "pinnedPreference": "Préférence épinglée",
+  "pinPreference": "Privilégier cette préférence dans les conversations avec mémoire personnelle",
   "fastCheckpointBatch": "Dernier lot · {verified} étapes vérifiées · {unverified} à confirmer · {skipped} ignorées.",
   "fastCheckpointSummary": "Tâche précédente · {views} vues · {actions} entrées envoyées. Vérifier sans répéter.",
   "fastSpeechDuration": "Durée de parole",

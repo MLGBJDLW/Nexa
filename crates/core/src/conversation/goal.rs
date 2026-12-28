@@ -420,7 +420,11 @@ pub fn build_conversation_goal_prompt_section(
     let Ok(Some(goal)) = db.get_conversation_goal(conversation_id) else {
         return String::new();
     };
-    goal.prompt(autonomous_execution)
+    let mut prompt = goal.prompt(autonomous_execution);
+    if autonomous_execution && !prompt.is_empty() {
+        prompt.push_str(&crate::agent::scratchpad::goal_notes_prompt(db, &goal));
+    }
+    prompt
 }
 
 impl ConversationGoal {

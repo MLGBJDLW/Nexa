@@ -1166,6 +1166,42 @@ return count"#;
     }
 
     #[tokio::test]
+    async fn advisor_text_is_bound_to_the_current_turn_and_privacy_lease() {
+        let (mut actor, _, _rx) = session(5);
+        actor.input.user_prompt = "private document text".into();
+        assert_eq!(
+            actor.advisor_message_text().unwrap(),
+            "Record the requested count"
+        );
+        let other = actor
+            .input
+            .db
+            .create_conversation(&crate::conversation::CreateConversationInput {
+                provider: "subscription".into(),
+                model: "native".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let original = std::mem::replace(&mut actor.input.conversation_id, other.id);
+        assert!(actor.advisor_message_text().is_err());
+        actor.input.conversation_id = original;
+        let mut policy = actor.input.db.load_privacy_config().unwrap();
+        policy.redact_patterns.push(crate::privacy::RedactRule {
+            name: "private token".into(),
+            pattern: "requested count".into(),
+            replacement: "[PRIVATE]".into(),
+        });
+        actor.input.db.save_privacy_config(&policy).unwrap();
+        assert!(matches!(
+            actor.advisor_message_text(),
+            Err(CoreError::Cancelled(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn privacy_revocation_invalidates_external_tool_receipts_before_replay() {
         let (session, effects, _events) = session(5);
         session.execute(call("cached-call", 1)).await.unwrap();
@@ -2441,6 +2477,25 @@ impl ExternalToolSession {
         &self.routing_prompt
     }
 
+    /// Advisor review has a narrower disclosure boundary than the actor.
+    /// Read only this turn's displayed user text. Neither replay artifacts
+    /// nor document/OCR text from the prepared prompt belong to the advisor.
+    pub fn advisor_message_text(&self) -> Result<String, CoreError> {
+        self.privacy_lease.ensure_current()?;
+        let chat = self.input.conversation_id.as_str();
+        let (id, content): (String, String) = self.input.db.conn().query_row(
+            &format!("SELECT m.id,m.content FROM conversation_turns t
+                      JOIN messages m ON m.id=t.user_message_id AND m.conversation_id=t.conversation_id
+                      WHERE t.conversation_id=?1 AND t.id=?2 AND {}",
+                     crate::conversation::ROOT_PREDICATE),
+            [chat, self.input.turn_id.as_str()],
+            |row| Ok((row.get(0)?,row.get(1)?)),
+        )?;
+        let text = crate::control_history::load(chat, &id, "content", content)?;
+        self.privacy_lease.ensure_current()?;
+        Ok(self.privacy_lease.policy.redact_text(&text))
+    }
+
     pub fn has_uncollected_workers(&self) -> bool {
         delegation::outstanding(&self.input.tools)
     }
@@ -2743,7 +2798,7 @@ impl ExternalToolSession {
         };
         let owner = goal
             .as_ref()
-            .filter(|_| call.name == "update_goal")
+            .filter(|_| matches!(call.name.as_str(), "update_goal" | "update_scratchpad"))
             .map(|run| (run.goal.id.clone(), run.goal.generation));
         let dispatch = crate::tools::conversation_goal_tool::GOAL_OWNER.scope(
             owner,

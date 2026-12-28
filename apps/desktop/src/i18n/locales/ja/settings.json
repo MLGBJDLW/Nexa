@@ -1,4 +1,7 @@
 {
+  "fastCheckpointRemaining": "未確認の手順は {count} 件です。現在の画面で確認し、未完了分だけ続けてください。",
+  "pinnedPreference": "固定した設定",
+  "pinPreference": "個人メモリが有効なとき、すべてのチャットでこの設定を優先する",
   "fastCheckpointBatch": "前回の一括操作は確認済み {verified} 件、未確認 {unverified} 件、未実行 {skipped} 件です。",
   "fastCheckpointSummary": "前のタスクで確認 {views} 回、入力送信 {actions} 回。繰り返さず確認してください。",
   "fastSpeechDuration": "発話時間",

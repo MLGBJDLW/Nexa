@@ -1,4 +1,7 @@
 {
+  "fastCheckpointRemaining": "Noch {count} Schritte ungeprüft. Aktuelle Ansicht prüfen und nur offene Schritte fortsetzen.",
+  "pinnedPreference": "Angeheftete Präferenz",
+  "pinPreference": "Bei aktiviertem Gedächtnis in allen Chats bevorzugen",
   "fastCheckpointBatch": "Letzter Durchlauf · {verified} überprüft · {unverified} unbestätigt · {skipped} übersprungen.",
   "fastCheckpointSummary": "Letzte Aufgabe · {views} Ansichten · {actions} Eingaben. Prüfen, nicht wiederholen.",
   "fastSpeechDuration": "Sprechdauer",

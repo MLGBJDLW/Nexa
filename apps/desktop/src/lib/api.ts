@@ -2307,8 +2307,8 @@ export const deleteFileCheckpoint = (checkpointId: string) =>
 export const listUserMemories = () =>
   invoke<UserMemory[]>('list_user_memories_cmd');
 
-export const createUserMemory = (content: string) =>
-  invoke<UserMemory>('create_user_memory_cmd', { content });
+export const createUserMemory = (content: string, pinned = false) =>
+  invoke<UserMemory>('create_user_memory_cmd', { content, pinned });
 
 export const updateUserMemory = (id: string, content: string) =>
   invoke<UserMemory>('update_user_memory_cmd', { id, content });

@@ -1302,6 +1302,7 @@ export interface FileCheckpointRestore {
 }
 
 export interface UserMemory {
+  pinned?: boolean;
   id: string;
   content: string;
   source?: 'manual' | 'auto_extracted' | 'dream' | 'imported' | 'agent_tool';

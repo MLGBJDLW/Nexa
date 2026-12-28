@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use serde::Deserialize;
 
-use crate::agent::scratchpad::MAX_SCRATCHPAD_CHARS;
+use crate::agent::scratchpad::{TaskNotes, MAX_SCRATCHPAD_CHARS};
 use crate::db::Database;
 use crate::error::CoreError;
 
@@ -23,6 +23,10 @@ pub struct UpdateScratchpadTool;
 #[derive(Deserialize)]
 struct UpdateScratchpadArgs {
     action: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    offset: u32,
     #[serde(default)]
     content: Option<String>,
 }
@@ -43,19 +47,35 @@ impl Tool for UpdateScratchpadTool {
     }
 
     fn description(&self) -> &str {
-        &ToolDef::from_json(&DEF, DEF_JSON).description
+        if TaskNotes::available() {
+            &ToolDef::from_json(&DEF, DEF_JSON).description
+        } else {
+            "Save a concise conversation handoff of verified facts, decisions or evidence IDs. The newest 4000 characters are retained. Skip secrets, reasoning and checklists."
+        }
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
-        ToolDef::from_json(&DEF, DEF_JSON).parameters.clone()
+        let mut schema = ToolDef::from_json(&DEF, DEF_JSON).parameters.clone();
+        if !TaskNotes::available() {
+            let fields = schema["properties"]
+                .as_object_mut()
+                .expect("scratchpad properties");
+            fields.remove("path");
+            fields.remove("offset");
+            fields["action"]["enum"] = serde_json::json!(["append", "replace", "clear"]);
+            fields["action"]["description"] = serde_json::json!(
+                "Append a timestamped entry, replace the conversation scratchpad or clear it."
+            );
+        }
+        schema
     }
 
     fn categories(&self) -> &'static [ToolCategory] {
         &[ToolCategory::Knowledge]
     }
 
-    fn is_read_only(&self, _args: &serde_json::Value) -> bool {
-        false
+    fn is_read_only(&self, args: &serde_json::Value) -> bool {
+        matches!(args["action"].as_str(), Some("list" | "read"))
     }
 
     fn is_concurrency_safe(&self, _args: &serde_json::Value) -> bool {
@@ -76,6 +96,9 @@ impl Tool for UpdateScratchpadTool {
             db,
             source_scope: _source_scope,
             conversation_id,
+            turn_id,
+            cancel_token,
+            tool_registry,
             ..
         } = context;
         let Some(conversation_id) = conversation_id else {
@@ -90,6 +113,41 @@ impl Tool for UpdateScratchpadTool {
         })?;
 
         let action = args.action.to_lowercase();
+        if args.path.is_some() || matches!(action.as_str(), "list" | "read") {
+            if tool_registry.is_some_and(|r| r.is_worker_workspace() || r.is_read_only_worker()) {
+                return Ok(error_result(
+                    call_id,
+                    "Task notes belong to the parent conversation.",
+                ));
+            }
+            let owner = TaskNotes::admitted(conversation_id, turn_id)?;
+            let database = db.clone();
+            let cancellation = cancel_token.cloned();
+            let result = tokio::task::spawn_blocking(move || {
+                owner.execute(
+                    &database,
+                    &action,
+                    args.path.as_deref(),
+                    args.content.as_deref(),
+                    args.offset,
+                    cancellation.as_ref(),
+                )
+            })
+            .await
+            .map_err(|_| CoreError::Internal("Task note operation interrupted".into()))?;
+            return match result {
+                Ok(receipt) => Ok(ToolResult {
+                    call_id: call_id.to_owned(),
+                    content: receipt.to_string(),
+                    is_error: false,
+                    artifacts: None,
+                }),
+                Err(CoreError::InvalidInput(reason)) => Ok(error_result(call_id, reason)),
+                Err(CoreError::Internal(_)) => Ok(error_result(call_id,
+                    "Secure task notes are unavailable on this host. The conversation scratchpad remains separate.")),
+                Err(error) => Err(error),
+            };
+        }
         match action.as_str() {
             "append" => {
                 let content = args.content.unwrap_or_default();
@@ -138,7 +196,7 @@ impl Tool for UpdateScratchpadTool {
             }
             other => Ok(error_result(
                 call_id,
-                format!("Unknown action '{other}'. Use 'append', 'replace', or 'clear'."),
+                format!("Unknown action '{other}'. Use list, read, append, replace or clear."),
             )),
         }
     }
@@ -260,5 +318,14 @@ mod tests {
         assert!(!caps.read_only);
         assert!(!caps.concurrency_safe);
         assert_eq!(caps.resource_keys, vec!["conversation:scratchpad"]);
+        let fields = &tool.parameters_schema()["properties"];
+        assert_eq!(fields.get("path").is_some(), TaskNotes::available());
+        assert_eq!(
+            fields["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("read")),
+            TaskNotes::available()
+        );
     }
 }

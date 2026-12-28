@@ -967,7 +967,7 @@ export function SettingsPage() {
     };
   }, [activeTab, agentMemoryLoading, agentMemoryQuery]);
 
-  const handleAddUserMemory = async () => {
+  const handleAddUserMemory = async (pinned: boolean) => {
     const trimmed = newMemory.trim();
     if (!trimmed) return;
     if (trimmed.length > MEMORY_CHAR_LIMIT) {
@@ -976,7 +976,7 @@ export function SettingsPage() {
     }
     setMemoryLoading(true);
     try {
-      const created = await api.createUserMemory(trimmed);
+      const created = await api.createUserMemory(trimmed, pinned);
       setUserMemories((prev) => [created, ...prev]);
       setNewMemory('');
       toast.success(t('settings.memorySaved'));

@@ -1,4 +1,7 @@
 {
+  "fastCheckpointRemaining": "Quedan {count} pasos por verificar. Comprueba la pantalla y continúa solo con lo pendiente.",
+  "pinnedPreference": "Preferencia fijada",
+  "pinPreference": "Priorizar esta preferencia en los chats con memoria personal activada",
   "fastCheckpointBatch": "Último lote · {verified} pasos verificados · {unverified} sin confirmar · {skipped} omitidos.",
   "fastCheckpointSummary": "Tarea anterior · {views} vistas · {actions} acciones enviadas. Verifica sin repetir.",
   "fastSpeechDuration": "Duración del habla",

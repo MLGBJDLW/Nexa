@@ -1,4 +1,7 @@
 {
+  "fastCheckpointRemaining": "{count} steps remain unverified. Check the current screen and continue only unfinished work.",
+  "pinnedPreference": "Pinned preference",
+  "pinPreference": "Prioritize this preference across chats when personal memory is on",
   "fastCheckpointBatch": "Last batch · {verified} verified · {unverified} unconfirmed · {skipped} skipped.",
   "fastCheckpointSummary": "Previous task · {views} views · {actions} inputs delivered. Check without repeating.",
   "fastSpeechDuration": "Speech duration",
