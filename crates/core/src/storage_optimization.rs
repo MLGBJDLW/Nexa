@@ -230,6 +230,7 @@ impl Database {
         crate::lexical::register(&conn)?;
         crate::privacy::chat::register(&conn)?;
         snapshot_store::register(&conn)?;
+        crate::control_history::register(&conn)?;
         conn.busy_timeout(Duration::from_millis(150))?;
         conn.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE; PRAGMA cache_size=-8192;",
@@ -241,6 +242,12 @@ impl Database {
         if available_bytes(directory)? < required {
             result.status = OptimizationStatus::LowSpace;
             return Ok(result);
+        }
+        if cfg!(any(windows, target_os = "android")) {
+            result.status = protect_legacy_history(self, &conn, &idle, directory)?;
+            if result.status != OptimizationStatus::Complete {
+                return Ok(result);
+            }
         }
         for &(table, column) in snapshot_store::JOURNAL_FIELDS {
             result.status = pack_table(self, &conn, table, column, &idle, directory, &mut result)?;
@@ -499,25 +506,7 @@ fn pack_table(
         }
         // Serialize only this small CAS with regular writes. A second SQLite
         // writer must not invalidate an interactive read-modify-write snapshot.
-        let mut writer = database.conn();
-        let tx = match writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
-            Ok(tx) => tx,
-            Err(err) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
-                return Ok(OptimizationStatus::InUse)
-            }
-            Err(err) => return Err(err.into()),
-        };
-        // The bytes came from the privacy-projected row. A second application
-        // of a non-idempotent redaction would alter history. The guard, CAS
-        // and restoration are atomic, including on interruption.
-        if tx.execute(
-            "UPDATE privacy_chat_state SET guard=1 WHERE id=1 AND guard=0",
-            [],
-        )? != 1
-        {
-            return Err(CoreError::Conflict("Storage privacy guard is busy".into()));
-        }
-        {
+        if !commit_if_idle(database, idle, |tx| {
             let mut update = tx.prepare_cached(&replace)?;
             for (rowid, saving, frame) in batch {
                 if update.execute(rusqlite::params![frame, rowid])? == 1 {
@@ -525,9 +514,202 @@ fn pack_table(
                     result.packed_bytes += saving as u64;
                 }
             }
+            Ok(())
+        })? {
+            return Ok(OptimizationStatus::InUse);
         }
-        tx.execute("UPDATE privacy_chat_state SET guard=0 WHERE id=1", [])?;
-        tx.commit()?;
+    }
+    Ok(OptimizationStatus::Complete)
+}
+
+fn commit_if_idle(
+    database: &Database,
+    idle: &impl Fn() -> bool,
+    write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), CoreError>,
+) -> Result<bool, CoreError> {
+    if !idle() {
+        return Ok(false);
+    }
+    let mut writer = database.conn();
+    if !idle() {
+        return Ok(false);
+    }
+    let tx = match writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
+        Ok(tx) => tx,
+        Err(err) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+            return Ok(false)
+        }
+        Err(err) => return Err(err.into()),
+    };
+    // The bytes came from the privacy-projected row. A second application
+    // of a non-idempotent redaction would alter history. The guard, CAS
+    // and restoration are atomic, including on interruption.
+    if tx.execute(
+        "UPDATE privacy_chat_state SET guard=1 WHERE id=1 AND guard=0",
+        [],
+    )? != 1
+    {
+        return Err(CoreError::Conflict("Storage privacy guard is busy".into()));
+    }
+    write(&tx)?;
+    tx.execute("UPDATE privacy_chat_state SET guard=0 WHERE id=1", [])?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Explicit local maintenance is also the migration boundary for older
+/// history. Never run a table rewrite at app startup. Protect small batches
+/// outside the writer lock and compare its identity and original text on
+/// write. An interruption leaves a readable mix of TEXT and BLOB rows.
+fn protect_legacy_history(
+    database: &Database,
+    conn: &Connection,
+    idle: &impl Fn() -> bool,
+    directory: &Path,
+) -> Result<OptimizationStatus, CoreError> {
+    use crate::control_history::{open, seal};
+    for (table, owner, key, column, kind) in [
+        (
+            "agent_traces",
+            "conversation_id",
+            "id",
+            "trace_json",
+            "trace.trace_json",
+        ),
+        (
+            "agent_traces",
+            "conversation_id",
+            "id",
+            "error_message",
+            "trace.error_message",
+        ),
+        (
+            "agent_trajectories",
+            "'trajectory'",
+            "trajectory_id",
+            "trajectory_json",
+            "trajectory.json",
+        ),
+        (
+            "agent_trajectories",
+            "'trajectory'",
+            "trajectory_id",
+            "user_input_summary",
+            "trajectory.summary",
+        ),
+        (
+            "archived_messages",
+            "conversation_id",
+            "id",
+            "content",
+            "archive.content",
+        ),
+        (
+            "context_history_items",
+            "window_id",
+            "CAST(ordinal AS TEXT)",
+            "content",
+            "history.content",
+        ),
+        (
+            "context_history_windows",
+            "conversation_id",
+            "id",
+            "notes",
+            "history.notes",
+        ),
+    ] {
+        let end: i64 = conn.query_row(
+            &format!("SELECT coalesce(max(rowid),0) FROM {table}"),
+            [],
+            |r| r.get(0),
+        )?;
+        let mut select = conn.prepare(&format!(
+            "SELECT rowid,{owner},{key},{column} FROM {table}
+            WHERE rowid>?1 AND rowid<=?2 AND typeof({column})='text' AND {column}!=''
+            AND octet_length({column})<=?3
+            ORDER BY rowid LIMIT 32"
+        ))?;
+        let replace=format!("UPDATE {table} SET {column}=?1 WHERE rowid=?2 AND {owner}=?3 AND {key}=?4 AND {column}=?5");
+        let verify=format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE rowid=?2 AND {owner}=?3 AND {key}=?4 AND {column}=?1)");
+        let mut cursor = i64::MIN;
+        while cursor < end {
+            if !idle() {
+                return Ok(OptimizationStatus::InUse);
+            }
+            let mut batch = Vec::new();
+            let mut bytes = 0u64;
+            {
+                // Larger legacy rows stay in their original representation
+                // instead of allocating several very large copies on a phone.
+                let max = if cfg!(target_os = "android") {
+                    2 * 1024 * 1024
+                } else {
+                    snapshot_store::MAX_JOURNAL_BYTES
+                };
+                let mut rows = select.query(rusqlite::params![cursor, end, max])?;
+                while let Some(row) = rows.next()? {
+                    if !idle() {
+                        return Ok(OptimizationStatus::InUse);
+                    }
+                    cursor = row.get(0)?;
+                    let chat: String = row.get(1)?;
+                    let id: String = row.get(2)?;
+                    let raw: String = row.get(3)?;
+                    let encoded = seal(&chat, &id, kind, &raw)?;
+                    if open(&chat, &id, kind, &encoded)? != raw {
+                        return Err(CoreError::Internal(
+                            "Local history verification failed".into(),
+                        ));
+                    }
+                    bytes += (raw.len() + encoded.len()) as u64;
+                    batch.push((cursor, chat, id, raw, encoded));
+                    if bytes >= 2 * 1024 * 1024 {
+                        break;
+                    }
+                }
+            }
+            if batch.is_empty() {
+                break;
+            }
+            if available_bytes(directory)?
+                < bytes.saturating_mul(2).saturating_add(16 * 1024 * 1024)
+            {
+                return Ok(OptimizationStatus::LowSpace);
+            }
+            let mut stale = false;
+            if !commit_if_idle(database, idle, |tx| {
+                let mut update = tx.prepare_cached(&replace)?;
+                let mut readback = tx.prepare_cached(&verify)?;
+                for (rowid, chat, id, raw, encoded) in batch {
+                    if update.execute(rusqlite::params![
+                        encoded.as_bytes(),
+                        rowid,
+                        chat,
+                        id,
+                        raw
+                    ])? == 0
+                    {
+                        // Another writer may have edited or removed the row
+                        // after the read snapshot. Retry during the next idle pass.
+                        stale = true;
+                        break;
+                    }
+                    if !readback.query_row(
+                        rusqlite::params![encoded.as_bytes(), rowid, chat, id],
+                        |r| r.get::<_, bool>(0),
+                    )? {
+                        return Err(CoreError::Internal(
+                            "History changed during protected storage verification.".into(),
+                        ));
+                    }
+                }
+                Ok(())
+            })? || stale
+            {
+                return Ok(OptimizationStatus::InUse);
+            }
+        }
     }
     Ok(OptimizationStatus::Complete)
 }
@@ -535,6 +717,65 @@ fn pack_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn legacy_audit_sealing_is_idle_only_owner_bound_and_idempotent() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("audit.db");
+        let db = Database::new(&path).unwrap();
+        db.conn().execute_batch("BEGIN;
+            UPDATE privacy_chat_state SET guard=1;
+            INSERT INTO agent_traces(id,conversation_id,started_at,model_id,error_message,trace_json)
+              VALUES('one','chat','2026','test','old diagnostic','{}');
+            UPDATE privacy_chat_state SET guard=0;
+            COMMIT;").unwrap();
+        let reader = Connection::open(&path).unwrap();
+        db.conn().execute_batch("CREATE TEMP TRIGGER corrupt_history AFTER UPDATE OF trace_json ON agent_traces BEGIN
+            UPDATE agent_traces SET trace_json='damaged' WHERE id=NEW.id; END;").unwrap();
+        assert!(protect_legacy_history(&db, &reader, &|| true, directory.path()).is_err());
+        let intact: bool = db
+            .conn()
+            .query_row(
+                "SELECT trace_json='{}' AND (SELECT guard=0 FROM privacy_chat_state WHERE id=1)
+            FROM agent_traces WHERE id='one'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(intact);
+        db.conn()
+            .execute_batch("DROP TRIGGER corrupt_history;")
+            .unwrap();
+        assert_eq!(
+            protect_legacy_history(&db, &reader, &|| false, directory.path()).unwrap(),
+            OptimizationStatus::InUse
+        );
+        let seal = || {
+            assert_eq!(
+                protect_legacy_history(&db, &reader, &|| true, directory.path()).unwrap(),
+                OptimizationStatus::Complete
+            );
+            db.conn()
+                .query_row(
+                    "SELECT error_message FROM agent_traces WHERE id='one'",
+                    [],
+                    |r| r.get::<_, Vec<u8>>(0),
+                )
+                .unwrap()
+        };
+        let bytes = seal();
+        assert_eq!(seal(), bytes);
+        assert_eq!(
+            crate::control_history::open(
+                "chat",
+                "one",
+                "trace.error_message",
+                std::str::from_utf8(&bytes).unwrap()
+            )
+            .unwrap(),
+            "old diagnostic"
+        );
+    }
     use crate::{
         activity::{ActivityRuntime, ActivitySpec, ActivitySurface},
         agent_run::{AgentRunEvent, AgentRunPhase},

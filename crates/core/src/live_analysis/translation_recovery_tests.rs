@@ -146,6 +146,14 @@ async fn recover(protocol: NativeLiveProtocol) {
     let stopped = result.unwrap();
     assert_eq!(stopped.id, id);
     assert_eq!(stopped.phase, LivePhase::Stopped);
+    let transport = &stopped.metrics.transport;
+    assert!(transport.setup_ms.is_some());
+    assert_eq!(transport.reconnects, 1);
+    assert!(transport.last_reconnect_ms.is_some());
+    eprintln!(
+        "live_translation_reconnect protocol={protocol:?} elapsed_ms={}",
+        transport.last_reconnect_ms.unwrap()
+    );
     assert_eq!(
         stopped
             .entries

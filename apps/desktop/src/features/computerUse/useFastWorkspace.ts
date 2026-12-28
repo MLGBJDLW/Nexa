@@ -6,7 +6,7 @@ import { useApprovalQueue } from '../../lib/useApprovalQueue';
 import { modelSelectionForConfig } from '../../lib/conversationModelSelection';
 import { streamStore } from '../../lib/streamStore';
 import type { AgentConfig } from '../../types/conversation';
-import { supportsRapidReply, type ComputerPreferences, type PanelSubmit } from './panel';
+import { controlSurface, supportsRapidReply, type ComputerPreferences, type PanelSubmit } from './panel';
 import { firstControlSentence, visibleControlReply } from './fastReply';
 import { useFastVoiceChoice } from './voiceRoute';
 
@@ -23,22 +23,27 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
   const mounted=useRef(false);
   const stream=useAgentStream(activeId??null);
   const voice=useFastVoiceChoice(preferences,agentConfig?.id);
+  const surface=controlSurface(preferences);
   const rapid=preferences.rapidReply!==false && supportsRapidReply(agentConfig,preferences);
   // Rotate the host-issued workspace on a route change. No previous
   // microphone ticket, conversation or pending allocation crosses accounts.
   const scope=JSON.stringify([owner,agentConfig?.id,agentConfig?.provider,agentConfig?.baseUrl,
     modelSelectionForConfig(agentConfig),voice.revision,preferences.voiceMode,preferences.realtime,preferences.fastModel,preferences.instructions,
-    preferences.useModelReasoning,preferences.adaptive,rapid]);
+    preferences.useModelReasoning,preferences.adaptive,rapid,
+    preferences.surfaceMode ?? 'auto',preferences.surfaceProjectId]);
   const actor=preferences.fastModel?.connectionId??agentConfig?.id;
   const model=preferences.fastModel?.model??agentConfig?.model;
-  const slot=JSON.stringify(['nexa.control.previous',actor,model]);
+  // Do not offer a previous project's request after changing the control
+  // boundary. The unbound automatic mode keeps the legacy recovery slot.
+  const slot=JSON.stringify(['nexa.control.previous',actor,model,...(surface ? [surface] : [])]);
   const previous=useMemo(()=>{
     try{return localStorage.getItem(slot);}catch{return null;}
   },[slot]);
   const canRecall=!!previous && !activeId && !!actor && !!model;
   const recall=async()=>{
     if(!canRecall || session.current || !previous || !actor || !model)return null;
-    return invoke<{request:string;views:number;delivered:number;uncertain:boolean}|null>(
+    return invoke<{request:string;views:number;delivered:number;uncertain:boolean;remaining?:number;
+      lastBatch?:{verified:number;unverified:number;withheld:number;notStarted:number}|null}|null>(
       'fast_bar_checkpoint_cmd',{workspace:previous,connectionId:actor,model});
   };
   const epoch=useMemo(()=>crypto.randomUUID(),[scope]);
@@ -107,6 +112,7 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
     setError('');
     const id=await ensure(launch.signal);
     launch.signal.throwIfAborted();
+    if (!mounted.current || currentEpoch.current !== epoch || (launch.voiceTicket && !voice.choice)) return false;
     const active=streamStore.selectStream(id,s=>s);
     if(active?.isStreaming){
       // A spoken correction owns a fresh, revocable native handoff. It
@@ -120,6 +126,7 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
       executionMode:'normal',powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced',
       userArtifacts:{
         kind:'fastComputerUse',computerUseFast:true,skipPersonalMemory:true,
+        ...(!launch.voiceTicket && surface && {computerUseSurface:surface}),
         ...(launch.voiceTicket && {computerUseTicket:launch.voiceTicket}),
         ...(launch.fastModel && {computerUseModel:launch.fastModel}),
         ...(launch.useModelReasoning && {computerUseModelReasoning:true}),

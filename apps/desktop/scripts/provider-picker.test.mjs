@@ -94,6 +94,13 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   assert.equal(teeGlimmer.capabilities.reasoning.defaultEffort, 'medium');
   assert.equal(find({ provider: 'open_ai', baseUrl: 'https://api.meta.ai/v1', model: glimmer.id }), null);
   const helium = find({ provider: 'open_ai', baseUrl: 'https://zenmux.ai/api/v1', model: 'google/gemini-helium' });
+  const fugu = find({ provider: 'open_ai', baseUrl: 'https://zenmux.ai/api/v1', model: 'sakana/fugu-max-v2' });
+  assert.deepEqual(fugu.descriptor.inputModalities, ['text', 'image']);
+  assert.equal(fugu.descriptor.capabilities.vision, true);
+  const directStep = find({ provider: 'alibaba_model_studio', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'stepfun/step-5' });
+  assert.deepEqual(directStep.capabilities.reasoning.effortLevels, ['low', 'medium', 'high']);
+  assert.equal(directStep.descriptor.limits.maxOutputTokens, 65_536);
+  assert.equal(find({ provider: 'alibaba_model_studio', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', model: 'stepfun/step-5' }), null);
   assert.equal(helium.descriptor.limits.maxOutputTokens, 65_536);
   assert.deepEqual(helium.capabilities.reasoning.effortLevels, []);
   const flash = find({ provider: 'open_ai', baseUrl: 'https://api.qnaigc.com/v1', model: 'kimi-k3.2-flash' });

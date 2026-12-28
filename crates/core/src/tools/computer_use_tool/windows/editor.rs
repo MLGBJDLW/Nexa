@@ -1,5 +1,6 @@
 //! Visual selection remains authoritative. Inspect only accessibility
-//! metadata for protection. Read actual text only for explicit query checks.
+//! metadata for protection. Text comparisons require a user-supplied query
+//! or an exact, individually named form assignment.
 use super::*;
 use windows::Win32::UI::Accessibility::{
     AutomationElementMode_None, IUIAutomationTextRange, TextPatternRangeEndpoint_End,
@@ -7,6 +8,10 @@ use windows::Win32::UI::Accessibility::{
 };
 
 type Receiver = (u64, u32, u64);
+
+#[path = "form.rs"]
+mod form;
+pub(in crate::tools) use form::FormField;
 
 /// Inspect password flags only. Never request the focused control's
 /// contents, accessible name, value pattern or descendants for a frame.

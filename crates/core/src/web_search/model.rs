@@ -7,6 +7,7 @@ pub const MAX_SEARCH_LIMIT: usize = 20;
 #[serde(rename_all = "snake_case")]
 pub enum SearchEngine {
     Deepseek,
+    Bailian,
     Baidu,
     Sogou,
     Google,
@@ -25,6 +26,7 @@ impl SearchEngine {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Deepseek => "deepseek",
+            Self::Bailian => "bailian",
             Self::Baidu => "baidu",
             Self::Sogou => "sogou",
             Self::Google => "google",
@@ -48,6 +50,7 @@ impl SearchEngine {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "deepseek" => Some(Self::Deepseek),
+            "bailian" | "dashscope" => Some(Self::Bailian),
             "baidu" | "百度" => Some(Self::Baidu),
             "sogou" | "搜狗" => Some(Self::Sogou),
             "google" | "谷歌" => Some(Self::Google),
@@ -154,9 +157,62 @@ impl WebSearchReranker {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchType {
+    #[default]
+    Text,
+    TextToImage,
+    ImageToImage,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ImageRegion {
+    pub x_min: f64,
+    pub y_min: f64,
+    pub x_max: f64,
+    pub y_max: f64,
+}
+
+impl Default for ImageRegion {
+    fn default() -> Self {
+        Self {
+            x_min: 0.0,
+            y_min: 0.0,
+            x_max: 1.0,
+            y_max: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryImage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<ImageRegion>,
+}
+
+impl std::fmt::Debug for QueryImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueryImage")
+            .field("region", &self.region)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct WebSearchArgs {
+    #[serde(default)]
     pub query: String,
+    #[serde(default, rename = "type", alias = "search_type")]
+    pub search_type: SearchType,
+    #[serde(default)]
+    pub image: Option<QueryImage>,
     #[serde(default = "default_limit")]
     pub limit: usize,
     #[serde(default)]
@@ -188,6 +244,10 @@ fn default_include_snippets() -> bool {
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchRequest {
     pub query: String,
+    #[serde(rename = "type")]
+    pub search_type: SearchType,
+    #[serde(skip)]
+    pub image: Option<std::sync::Arc<QueryImage>>,
     pub effective_query: String,
     pub limit: usize,
     pub region: SearchRegion,
@@ -228,7 +288,17 @@ impl SearchProviderFailure {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SearchImageResult {
+    pub originurl: Option<String>,
+    pub url: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub image_alt: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SearchResultItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<SearchImageResult>,
     pub rank: usize,
     pub title: String,
     pub url: String,
@@ -299,6 +369,8 @@ pub struct WebSearchProviderStatus {
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchResponse {
     pub query: String,
+    #[serde(rename = "type")]
+    pub search_type: SearchType,
     pub region: SearchRegion,
     pub language: SearchLanguage,
     pub provider_profile: WebSearchProviderProfile,

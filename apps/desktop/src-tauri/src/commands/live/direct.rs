@@ -57,6 +57,8 @@ struct VoiceTurn {
     allowed_tools: Vec<String>,
     package_state: Vec<nexa_core::package_host::PackageHostStateRecord>,
     approval_mode: nexa_core::approval::ToolApprovalMode,
+    #[cfg(windows)]
+    installed_apps: bool,
     workspace: Workspace,
     ledger: TurnLedger,
 }
@@ -269,6 +271,9 @@ impl VoiceDirect {
     ) -> Result<String, String> {
         let (utterance, prompt) =
             speech.ok_or("Please repeat the spoken request before using this tool.")?;
+        let opening = nexa_core::live_analysis::fast_control::SpokenOpening::take(
+            &utterance, call_id, &prompt, &arguments,
+        );
         #[cfg(windows)]
         if self.camera.is_some() && name == "computer_use" {
             let existing = self
@@ -306,7 +311,7 @@ impl VoiceDirect {
                     turn.cancellation.cancel();
                     return Err("The desktop tool scope changed or could not be verified.".into());
                 }
-                return Self::dispatch(turn, call_id, name, arguments).await;
+                return Self::dispatch(turn, call_id, name, arguments, opening).await;
             }
         }
         let state = parent.app.state::<AppState>();
@@ -333,11 +338,13 @@ impl VoiceDirect {
             .map_err(|e| e.to_string())?
             .value;
         #[cfg(windows)]
+        let installed_apps = self.camera.is_some() && tools.contains("desktop_automation");
+        #[cfg(windows)]
         let tools = if let Some(camera) = &self.camera {
             if !tools.contains("computer_observe") || !tools.contains("computer_control") {
                 return Err("Desktop control was disabled".into());
             }
-            tools.with_nexa_desktop(camera.clone(), true)
+            tools.with_voice_desktop(camera.clone(), &prompt)
         } else {
             tools
         };
@@ -351,6 +358,7 @@ impl VoiceDirect {
         let mut current = self.current.lock().await;
         let turn = if let Some((_, turn)) = current.as_ref().filter(|(id, _)| id == &utterance) {
             if turn.scope != scope
+                || turn.package_state != package_state
                 || turn.workspace != workspace
                 || turn.allowed_tools != allowed_tools
                 || turn.approval_mode != app_cfg.tool_approval_mode
@@ -480,6 +488,8 @@ impl VoiceDirect {
             let turn = Arc::new(VoiceTurn {
                 host,
                 allowed_tools,
+                #[cfg(windows)]
+                installed_apps,
                 package_state,
                 approval_mode: app_cfg.tool_approval_mode,
                 cancellation,
@@ -491,7 +501,7 @@ impl VoiceDirect {
             turn
         };
         drop(current);
-        Self::dispatch(turn, call_id, name, arguments).await
+        Self::dispatch(turn, call_id, name, arguments, opening).await
     }
 
     async fn dispatch(
@@ -499,6 +509,7 @@ impl VoiceDirect {
         call_id: &str,
         name: &str,
         arguments: serde_json::Value,
+        opening: Option<nexa_core::live_analysis::fast_control::SpokenOpening>,
     ) -> Result<String, String> {
         let guard = turn.cancellation.clone().drop_guard();
         let call = ToolCallRequest {
@@ -513,11 +524,14 @@ impl VoiceDirect {
             turn.ledger
                 .delivered
                 .store(false, std::sync::atomic::Ordering::Release);
-            let output = turn
-                .host
-                .execute(call)
-                .await
-                .map_err(|_| "The host tool could not complete".to_string())?;
+            let output = match opening {
+                #[cfg(windows)]
+                Some(ticket) if turn.installed_apps => {
+                    turn.host.execute_spoken_opening(call, ticket).await
+                }
+                _ => turn.host.execute(call).await,
+            }
+            .map_err(|_| "The host tool could not complete".to_string())?;
             if output.result.is_error
                 && output
                     .result

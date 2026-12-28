@@ -104,8 +104,22 @@ function drainReplayEvents(state: DurableReplayProjectionState): boolean {
 
 /** Buffered live events do not authorize skipping missing sequence numbers. */
 export function applyBufferedRunEventsToState(state: DurableReplayProjectionState, events: AgentRunEvent[]): void {
+  if (state._terminalRunId) return;
   for (const event of events) enqueueStreamRunEvent(state, event);
   drainReplayEvents(state);
+}
+
+function beginReplayProjection(
+  taskRun: AgentTaskRun,
+  runEvents: AgentRunEvent[],
+  taskEvents: AgentTaskRunEvent[],
+): DurableReplayProjectionState {
+  const state = createDefaultState();
+  state.isStreaming = taskRunIsActive(taskRun);
+  state.taskRun = taskRun;
+  state.turnTiming = turnTimingFromTaskRun(taskRun, runEvents);
+  state.taskEvents = taskTimelineEventsFromReplaySource(taskEvents);
+  return state;
 }
 
 export function projectRunEventsToStreamState(
@@ -114,26 +128,9 @@ export function projectRunEventsToStreamState(
   taskEvents: AgentTaskRunEvent[] = [],
   options: { interruptActive?: boolean } = {},
 ): DurableReplayProjectionState {
-  const state = createDefaultState();
-  state.isStreaming = taskRunIsActive(taskRun);
-  state.taskRun = taskRun;
-  state.turnTiming = turnTimingFromTaskRun(taskRun, runEvents);
-  state.taskEvents = taskTimelineEventsFromReplaySource(taskEvents);
+  const state = beginReplayProjection(taskRun, runEvents, taskEvents);
   applyDurableRunEventsToState(state, runEvents);
-
   finishReplayProjection(state, taskRun, options.interruptActive === true);
-  if (!taskRunIsActive(state.taskRun!) && !taskRunIsSuspended(state.taskRun!)) {
-    state._terminalRunId = taskRun.id;
-    if (state.isStreaming || state.isThinking || state.pendingApprovals.length > 0) {
-      applyTerminalProjection(state, {
-        toolStatus: taskRun.status === 'completed' ? 'done' : taskRun.status === 'cancelled' ? 'cancelled' : 'error',
-        message: '',
-        traceTone: taskRun.status === 'failed' ? 'error' : 'success',
-        errorMessage: taskRun.status === 'cancelled' ? null : taskRun.errorMessage ?? null,
-      });
-    }
-  }
-
   return state;
 }
 
@@ -153,8 +150,20 @@ function finishReplayProjection(state: DurableReplayProjectionState, taskRun: Ag
       summary: taskRun.summary ?? 'Interrupted because the app was closed.',
       finishedAt: taskRun.finishedAt ?? taskRun.updatedAt,
     };
+    state._terminalRunId = taskRun.id;
+    return;
   }
 
+  // A partial journal can contain the initial running status but no Done.
+  // The durable task snapshot must settle both sync and batched projections.
+  if (state._terminalRunId || taskRunIsActive(taskRun) || taskRunIsSuspended(taskRun)) return;
+  state._terminalRunId = taskRun.id;
+  applyTerminalProjection(state, {
+    toolStatus: taskRun.status === 'completed' ? 'done' : taskRun.status === 'cancelled' ? 'cancelled' : taskRun.status === 'timed_out' ? 'timedOut' : 'error',
+    message: '',
+    traceTone: taskRun.status === 'failed' ? 'error' : 'success',
+    errorMessage: taskRun.status === 'cancelled' ? null : taskRun.errorMessage ?? null,
+  });
 }
 
 function applyToolPreparingReplay(
@@ -184,8 +193,7 @@ export async function projectRunEventsToStreamStateAsync(
   taskEvents: AgentTaskRunEvent[],
   isCurrent: () => boolean,
 ): Promise<DurableReplayProjectionState | null> {
-  const state = projectRunEventsToStreamState(taskRun, [], taskEvents);
-  state.turnTiming = turnTimingFromTaskRun(taskRun, runEvents);
+  const state = beginReplayProjection(taskRun, runEvents, taskEvents);
   const ordered = [...runEvents].sort((a, b) => a.eventSeq - b.eventSeq);
   for (let index = 0; index < ordered.length; index += 256) {
     if (!isCurrent()) return null;

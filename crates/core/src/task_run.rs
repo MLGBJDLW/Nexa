@@ -427,6 +427,20 @@ impl<'a> AgentTaskRuntime<'a> {
         run_id: &str,
         event: &AgentRunEvent,
     ) -> Result<bool, CoreError> {
+        // Launch timings are diagnostics. They are durably sequenced, but
+        // must never rewind planning, review, generation or cancellation to
+        // "routing", or replace the last meaningful progress summary.
+        let internal = event.visibility == crate::agent_run::AgentRunEventVisibility::Internal;
+        if internal
+            && event.kind == AgentRunEventKind::Status
+            && event
+                .payload
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                == Some("turnLaunchMetric")
+        {
+            return Ok(false);
+        }
         let emits_snapshot = !matches!(
             event.kind,
             AgentRunEventKind::OutputDelta
@@ -531,13 +545,32 @@ impl<'a> AgentTaskRuntime<'a> {
                         _ => TaskRunStatus::Running,
                     },
                 };
+                let phase = match event
+                    .payload
+                    .get("code")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    Some("moa_review_started" | "moa_review_settled") => "reviewing",
+                    Some("moa_review_finished") => "awaiting_model",
+                    _ if internal && event.phase == crate::agent_run::AgentRunPhase::Responding => {
+                        match event
+                            .payload
+                            .get("phase")
+                            .and_then(serde_json::Value::as_str)
+                        {
+                            Some(phase @ ("reasoning" | "generating" | "awaiting_model")) => phase,
+                            _ => event.phase.as_str(),
+                        }
+                    }
+                    _ => event.phase.as_str(),
+                };
                 let artifacts = (event.phase == crate::agent_run::AgentRunPhase::Paused)
                     .then_some(&event.payload);
                 Database::project_agent_task_run_progress_on_connection(
                     connection,
                     run_id,
                     Some(status.as_str()),
-                    Some(event.phase.as_str()),
+                    Some(phase),
                     route_kind,
                     Some(&event.label),
                     None,
@@ -1000,6 +1033,53 @@ mod tests {
         let run = db.get_agent_task_run(&run.id).unwrap();
         assert_eq!(run.phase, "routing");
         assert_eq!(run.route_kind.as_deref(), Some("KnowledgeRetrieval"));
+    }
+
+    #[test]
+    fn launch_timings_do_not_rewind_review_or_generation_to_routing() {
+        use crate::agent_run::{AgentRunEventVisibility, AgentRunPhase};
+        let db = Database::open_memory().unwrap();
+        let (id, turn) = create_started_run(&db, "moa-metrics");
+        let runtime = AgentTaskRuntime::new(&db);
+        let mut events = vec![];
+        for (code, phase) in [
+            ("moa_review_started", "reviewing"),
+            ("moa_review_finished", "awaiting_model"),
+            ("", "generating"),
+        ] {
+            let seq = events.len() as u64 + 1;
+            let mut event = AgentRunEvent::status_update(
+                &id,
+                Some(&turn),
+                seq,
+                AgentRunPhase::Responding,
+                phase,
+                Some("running"),
+                Some(&serde_json::json!({"code":code,"phase":phase})),
+            );
+            event.visibility = AgentRunEventVisibility::Internal;
+            let mut metric = AgentRunEvent::status_update(
+                &id,
+                Some(&turn),
+                seq + 1,
+                AgentRunPhase::Routing,
+                "provider_connect_ms",
+                None,
+                Some(&serde_json::json!({"kind":"turnLaunchMetric"})),
+            );
+            metric.visibility = AgentRunEventVisibility::Internal;
+            events.extend([event, metric]);
+        }
+        let snapshots = runtime.commit_run_event_batch(&id, &events).unwrap();
+        assert_eq!(
+            snapshots
+                .iter()
+                .map(|s| s.phase.as_str())
+                .collect::<Vec<_>>(),
+            ["reviewing", "awaiting_model", "generating"]
+        );
+        assert_eq!(db.list_agent_run_events(&id).unwrap().len(), 6);
+        assert_eq!(db.get_agent_task_run(&id).unwrap().phase, "generating");
     }
 
     #[test]

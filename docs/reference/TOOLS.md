@@ -115,7 +115,7 @@ and [subscription execution](../guides/SUBSCRIPTION_AGENTS.md).
 | [`update_plan`](../../crates/core/prompts/tools/update_plan.json) | Show the user one execution checklist for substantial multi-step work |
 | [`update_scratchpad`](../../crates/core/prompts/tools/update_scratchpad.json) | Save a concise factual handoff note for this conversation |
 | [`web_research_context`](../../crates/core/prompts/tools/web_research_context.json) | For in-depth research, comparisons and source verification, search the configured web providers and read the top pages in parallel |
-| [`web_search`](../../crates/core/prompts/tools/web_search.json) | Search the public web through Nexa's built-in no-key providers |
+| [`web_search`](../../crates/core/prompts/tools/web_search.json) | Search public pages using the configured provider priority |
 | [`workspace_rules`](../../crates/core/prompts/tools/workspace_rules.json) | Read the user-owned AGENTS.md/AGENTS.override.md rules applying to a workspace file or directory |
 | [`write_note`](../../crates/core/prompts/tools/write_note.json) | Create or update a note file in the knowledge base |
 

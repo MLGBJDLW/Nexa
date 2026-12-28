@@ -21,7 +21,7 @@ import { WorkspaceSheet, desktopProjects, sharesWorkspace } from './WorkspaceShe
 const LocalChat = lazy(() => import('./LocalChat').then(module => ({ default: module.LocalChat })));
 const ComputerChat = lazy(() => import('./ComputerChat'));
 const PhoneSettingsSheet = lazy(() => import('./PhoneSettingsSheet'));
-export interface PhoneConnection { id: string; name: string; provider: string; model: string; defaultSelection?: { model: string }; baseUrl: string | null; supportsDeepseekSearch?: boolean; syncedWith?: string[] }
+export interface PhoneConnection { id: string; name: string; provider: string; model: string; defaultSelection?: { model: string }; baseUrl: string | null; supportsDeepseekSearch?: boolean; supportsBailianSearch?: boolean; syncedWith?: string[] }
 export interface ConnectionSyncSummary { supported: boolean; checkedAt: string; connections: number; received: number; sent: number; conflicts: number; deviceOnly: number }
 export interface PhoneCapabilities { accessibility: boolean; accessibilityEnabled?: boolean; accessibilityStatus?: 'connected' | 'disconnected' | 'disabled'; notifications: boolean; taskNotifications?: boolean; restrictedSettingsMayApply?: boolean; batteryOptimized?: boolean; backgroundRestricted?: boolean; manufacturer?: string; androidVersion?: number; screenCapture?: boolean; assistantOverlay?: boolean; remoteControlHost?: string }
 export type PhoneSettingsGroup = 'duplex' | 'computer' | 'permissions';
@@ -72,7 +72,7 @@ export function MobileApp() {
       }
       if (destination?.shortcut) {
         if (destination.shortcut === 'pair') { setTarget('pair'); scanShortcut.current = true; }
-        else if(destination.shortcut==='fast'){setTarget('phone');setSetupSkipped(true);setPendingControl(true);}
+        else if(destination.shortcut==='fast'){setSetupSkipped(true);setPendingControl(true);}
         else { setTarget('phone'); setSetupSkipped(true); setQuickAction(destination.shortcut); }
         setSettingsOpen(false); setTargetsOpen(false); setDrawerOpen(false); setFilesOpen(false);
         return;
@@ -165,15 +165,16 @@ export function MobileApp() {
     syncRequests.current.set(id, entry);
     return entry.promise;
   }, [refresh]);
-  const pairingIds = state?.hosts.map(item => `${item.id}:${item.device.id}`).sort().join('|') ?? '';
+  const pairingIds = JSON.stringify(state?.hosts.map(item => [item.id, item.device.id, item.manifest.serverId]) ?? []);
   useEffect(() => {
     const hosts = state?.hosts ?? [];
-    for (const [id, entry] of clients.current) if (!hosts.some(host => host.id === id && host.device.id === entry.client.paired.device.id)) { entry.stop(); clients.current.delete(id); }
+    for (const [id, entry] of clients.current) if (!hosts.some(host => host.id === id && host.device.id === entry.client.paired.device.id && host.manifest.serverId === entry.client.paired.manifest.serverId)) { entry.stop(); clients.current.delete(id); }
     for (const host of hosts) if (!clients.current.has(host.id)) {
       const client = new NativeClient(host);
       const changed = () => { void syncConnections(host.id, true).catch(() => {}); };
       const off = client.subscribe(event => { if (event.event === 'connections:changed' || event.event === 'connection:resync') changed(); });
-      clients.current.set(host.id, { client, stop: () => { off(); client.close(); } });
+      const offStatus = client.subscribeConnection(() => setClientVersion(version => version + 1));
+      clients.current.set(host.id, { client, stop: () => { offStatus(); off(); client.close(); } });
       void client.start().catch(error => setSyncErrors(current => ({ ...current, [host.id]: nativeErrorDetail(error) })));
     }
     setClientVersion(value => value + 1);
@@ -210,11 +211,13 @@ export function MobileApp() {
     setSettingsGroup(group); setSettingsLoaded(true); setSettingsOpen(true);
   }, [refresh]);
   useEffect(()=>{
-    if(!pendingControl||!state||target!=='phone')return;
+    if (!pendingControl || !state) return;
     setPendingControl(false);
-    if(state.computerUseMode==='fast')setControlTarget('phone');
+    if (host) setControlTarget(host.id);
+    else if (target !== 'phone') setTargetsOpen(true);
+    else if (state.computerUseMode === 'fast') setControlTarget('phone');
     else showSettings('computer');
-  },[pendingControl,state,target,showSettings]);
+  },[pendingControl,state,target,host,showSettings]);
   const openSettings = useCallback(() => showSettings(), [showSettings]);
   const openFiles = useCallback(() => setFilesOpen(true), []);
   const targetLabel = target === 'phone' ? t('remote.mobilePhone') : t('remote.mobileComputer');
@@ -239,6 +242,38 @@ export function MobileApp() {
   };
   const drawerFooter = <>{(state?.computerUseMode==='fast' || host) && <button onClick={()=>openControl()}><Radio size={18}/>{t('settings.computerUseFast')}</button>}<button onClick={() => setWorkspaceOpen(true)}><FolderOpen size={18}/>{t('remote.workingSets')}</button><button onClick={() => setTargetsOpen(true)}><Smartphone size={18}/>{t('remote.mobileTarget')}</button><button onClick={openFiles}><FolderOpen size={18}/>{t('remote.mobileFiles')}</button><button onClick={openSettings}><Settings size={18}/>{t('remote.mobileSettings')}</button></>;
   const projectStore = useMemo(() => client && sharesWorkspace(client.paired) ? desktopProjects(client) : phoneChatProjects(target === 'phone' ? null : target), [target,client]);
+  // A menu item identifies a pairing, not just a display name. A new
+  // pairing for the same server must not receive an earlier queued command.
+  const pairingKey = (item: NativeHost) => JSON.stringify([item.id, item.manifest.serverId, item.device.id]);
+  const destinations = {
+    selected: host ? pairingKey(host) : 'phone',
+    choices: [
+      {key:'phone', label:t('remote.mobilePhone'), disabled:state?.computerUseMode !== 'fast'},
+      ...(state?.hosts ?? []).map(item => {
+        const entry = clients.current.get(item.id)?.client;
+        const phase = entry?.state.phase;
+        const ready = phase === 'connected' && entry && pairingKey(entry.paired) === pairingKey(item);
+        const status = t(ready ? 'remote.online' : phase === 'revoked' ? 'remote.revoked' : 'remote.reconnecting');
+        return {key:pairingKey(item), label:hostLabel(item) + ' · ' + status, disabled:!ready};
+      }),
+    ],
+    select: (key: string) => {
+      let id: string;
+      if (key === 'phone') {
+        if (state?.computerUseMode !== 'fast') return false;
+        id = 'phone';
+        setSetupSkipped(true);
+      } else {
+        const item = state?.hosts.find(candidate => pairingKey(candidate) === key);
+        const entry = item && clients.current.get(item.id)?.client;
+        if (!item || !entry || pairingKey(entry.paired) !== key || entry.state.phase !== 'connected') return false;
+        id = item.id;
+      }
+      setTarget(id);
+      setControlTarget(id);
+      return true;
+    },
+  };
   const presentation: MobileChatPresentation = { heading, drawerFooter, projectStore, saveCapture: (relativePath,content,photo) => invoke('mobile_files', {action:photo?'savePhoto':'saveNote',relativePath,content}),
     readCapturePhoto: target === 'phone' ? undefined : (relativePath,expectedHash) => invoke('mobile_files',{action:'data',relativePath,expectedHash}),
     quickAction, onQuickActionHandled: () => setQuickAction(null), notificationTarget:target==='phone'?notificationTarget:null, onNotificationHandled, caption: target === 'phone' ? t('remote.mobileLocalBoundary') : t('remote.mobileRemoteBoundary'), onConfigure: openSettings,
@@ -246,6 +281,8 @@ export function MobileApp() {
     fastControl: {enabled: !!host || state?.computerUseMode==='fast', open: controlTarget===target, local:target==='phone',
       label:host ? hostLabel(host) : targetLabel, accessible: !!state?.capabilities.accessibility,
       accessibilityEnabled: state?.capabilities.accessibilityEnabled,
+      screenCapture: state?.capabilities.screenCapture,
+      destinations,
       taskNotifications: !!state?.capabilities.notifications && state.capabilities.taskNotifications !== false,
       permissions: () => showSettings('permissions'),
       launch:()=>openControl(), close:()=>setControlTarget(undefined)} };
@@ -289,7 +326,7 @@ export function MobileApp() {
       <button onClick={() => { setTarget('pair'); setTargetsOpen(false); }}><Plus size={21}/><span>{t('remote.addDevice')}</span><ArrowRight size={17}/></button>
     </div></MobileDialog>
     {workspaceOpen && <WorkspaceSheet hosts={state?.hosts ?? []} initialHost={target} onClose={()=>setWorkspaceOpen(false)}/>}
-    {settingsLoaded && state && <Suspense fallback={null}><PhoneSettingsSheet open={settingsOpen} initialGroup={settingsGroup} onOpenControl={openControl} state={{ ...state, connectionSync: { ...state.connectionSync, ...syncResults } }} host={host} syncBusy={syncBusy} syncErrors={syncErrors} onSync={id => syncConnections(id)} onClose={() => setSettingsOpen(false)} onChanged={refresh} onForgot={() => { setTarget('phone'); void refresh(); }}/></Suspense>}
+    {settingsLoaded && state && <Suspense fallback={null}><PhoneSettingsSheet open={settingsOpen} initialGroup={settingsGroup} onOpenControl={openControl} state={{ ...state, connectionSync: { ...state.connectionSync, ...syncResults } }} host={host} syncBusy={syncBusy} syncErrors={syncErrors} onSync={id => syncConnections(id)} onClose={() => setSettingsOpen(false)} onChanged={refresh} onForgot={() => { setControlTarget(undefined); setTarget('pair'); setTargetsOpen(true); void refresh(); }}/></Suspense>}
     <MobileDialog open={sharePending} title={t('remote.mobileFiles')} onClose={() => setSharePending(false)}>
       <button className="mobile-primary" disabled={busy} onClick={() => void action(async () => {
         await invoke('mobile_files', {action:'receive'}); setSharePending(false); setFilesOpen(true);

@@ -92,12 +92,12 @@ fn storage(db: &Database, conversation: &str) -> Result<PathBuf, CoreError> {
         .join(blake3::hash(conversation.as_bytes()).to_hex().as_str()))
 }
 
-fn single_root(workspace: &Workspace) -> Result<PathBuf, CoreError> {
-    let [root] = workspace.roots.as_slice() else {
-        return Err(invalid(
-            "Select one workspace folder for the delegated writer",
-        ));
-    };
+/// Candidate storage, dependency resolution and publication are pinned to
+/// the same primary root. Additional read grants must never retarget a patch.
+fn primary_root(workspace: &Workspace) -> Result<PathBuf, CoreError> {
+    let root = workspace
+        .cwd()
+        .ok_or_else(|| invalid("Select a workspace folder for the delegated writer"))?;
     Ok(std::fs::canonicalize(root)?)
 }
 
@@ -200,7 +200,7 @@ impl WorkerIsolationLease {
         workspace: &Workspace,
         files: &[String],
     ) -> Result<Self, CoreError> {
-        let source = single_root(workspace)?;
+        let source = primary_root(workspace)?;
         let staging = staging_root(db)?;
         std::fs::create_dir_all(&staging)?;
         if std::fs::canonicalize(&staging)?.starts_with(&source) {
@@ -603,7 +603,7 @@ async fn decide_inner(
         let workspace = db
             .conversation_workspace(conversation)?
             .ok_or_else(|| invalid("The conversation workspace is unavailable"))?;
-        if single_root(&workspace)? != record.source {
+        if primary_root(&workspace)? != record.source {
             return Err(invalid("The workspace changed since the worker started"));
         }
         let base = storage(db, conversation)?;

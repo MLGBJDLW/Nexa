@@ -10,7 +10,7 @@ import { STT_PROVIDER_PRESETS, defaultSttItem, sttModelsForEndpoint } from './st
 import { TTS_PROVIDER_PRESETS, defaultTtsItem, ttsSpeedRange, ttsVoiceForModel } from './ttsProviderPresets';
 import { EMBEDDING_PROVIDER_PRESETS, defaultEmbeddingModel } from './embeddingProviderPresets';
 import { SYSTEM_ONE_PROVIDERS, DEFAULT_SYSTEM_ONE_CONFIG, changeSystemOneProvider, systemOneBaseUrl, systemOneConfigured } from './systemOneProviders';
-import { deepSeekSearchProvider } from './webSearchConnections';
+import { accountSearchProviders } from './webSearchConnections';
 import videos from '../../../../shared/video-provider-presets.json';
 
 export interface CapabilityPatch {
@@ -20,6 +20,7 @@ export interface CapabilityPatch {
   embedding?: EmbedderConfig;
   systemOne?: SystemOneConfig;
   deepSeekSearch?: boolean;
+  bailianSearch?: boolean;
   nativeSearch?: boolean;
 }
 
@@ -103,11 +104,15 @@ export function providerCapabilityLinks(source: AgentConfig, app: AppConfig, emb
     add('systemOne', preset.id, preset.name, 'settings.systemOneTitle', endpoint, model,
       current.enabled ? current : undefined, { systemOne: { ...config, ...binding, enabled: true, baseUrl: endpoint, model } });
   }
-  const search = credentialFeatureEndpoint(source, 'webSearch', { ...deepSeekSearchProvider, provider: 'deep_seek' });
-  if (search && app.webSearch) {
-    const current = app.webSearch.customProviders.find(row => row.preset === 'deepseek');
-    add('search', 'deepseek', deepSeekSearchProvider.name, 'settings.webSearchTitle', search, 'Search & Fetch',
-      current?.enabled && app.webSearch.executionMode === 'nexaRouter' && app.webSearch.providerMode === 'custom_first' ? current : undefined, { deepSeekSearch: true });
+  for (const preset of accountSearchProviders) {
+    const search = credentialFeatureEndpoint(source, 'webSearch', preset);
+    if (!search || !app.webSearch) continue;
+    const current = app.webSearch.customProviders.find(row => row.preset === preset.preset);
+    const bailian = preset.preset === 'bailian';
+    const active = current?.enabled && app.webSearch.executionMode === 'nexaRouter' && app.webSearch.providerMode === 'custom_first';
+    add('search', preset.id, preset.name, 'settings.webSearchTitle', search, bailian ? 'qwen3.5-flash · turbo' : 'Search & Fetch',
+      active ? current : undefined, bailian ? { bailianSearch: true } : { deepSeekSearch: true },
+      bailian ? t('settings.webSearchCustomProvider.bailian.desc') : '');
   }
   for (const preset of videos) {
     const endpoint = credentialFeatureEndpoint(source, 'video', preset);

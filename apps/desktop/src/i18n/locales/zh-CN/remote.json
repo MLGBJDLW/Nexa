@@ -194,6 +194,8 @@
   "voiceReconnecting": "正在重新连接麦克风…已保留输入框文字。",
   "mobilePhone": "此手机",
   "mobileComputer": "我的电脑",
+  "fastLegacyTarget": "旧版电脑端 · 无法核验具体能力",
+  "fastTargetUnavailable": "无法确认所选电脑的控制权限，未发送指令。",
   "mobileTarget": "执行位置",
   "mobileLocalBoundary": "任务与文件保存在此手机",
   "mobileRemoteBoundary": "任务在电脑上运行，文件保留在电脑",

@@ -27,7 +27,7 @@ export function ChatWorkspaceDock({ host, title, onClose, children, focusOnOpen 
   }, [narrow, focusOnOpen]);
   return createPortal(narrow
     ? <MobileDialog title={title} onClose={onClose}><div className="chat-dock-body">{children}</div></MobileDialog>
-    : <section data-testid={worker ? 'chat-worker-capsule' : 'fleet-dock'} aria-label={title} className="chat-workspace-capsule pointer-events-auto absolute right-0 top-0 flex max-h-full w-[min(30rem,100%)] flex-col overflow-hidden rounded-2xl border border-border/70 bg-surface-1 shadow-lg"
+    : <section data-testid={worker ? 'chat-worker-capsule' : 'fleet-dock'} data-theme-surface="overlay" aria-label={title} className="chat-workspace-capsule pointer-events-auto absolute right-0 top-0 flex max-h-full w-[min(30rem,100%)] flex-col overflow-hidden rounded-2xl border border-border/70 bg-surface-1 shadow-lg"
         onKeyDown={event => { if (!event.defaultPrevented && event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
         {!worker && <header className="flex min-h-10 shrink-0 items-center justify-between border-b border-border px-3">
           <h2 className="flex items-center gap-2 text-sm font-semibold"><Layers3 size={16} className="text-accent"/>{title}</h2>

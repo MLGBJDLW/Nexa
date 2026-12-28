@@ -103,7 +103,12 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         microphonePrompt = null
         invoke.resolve(JSObject().apply { put("granted", hasAudioPermission()) })
     }
+    @Command fun liveScreen(invoke: Invoke) = activity.runOnUiThread {
+        LiveScreenSession.command(activity, instance === this && foreground, invoke)
+    }
+
     override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) {
+        LiveScreenSession.destroyOwner(activity)
         if (instance === this) { MeetingCaptureService.cancelVoice(); instance = null }
         cancelMeetingStart(); cancelPendingSpeech("speech_interrupted"); speech.destroy(); imports.shutdown()
     }

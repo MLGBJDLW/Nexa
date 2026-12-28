@@ -155,6 +155,7 @@
   "phoneSpeech": "Transcripción con hablantes en el móvil",
   "phoneSpeechHint": "El audio se envía al servicio de voz del móvil. El modelo elegido traduce o analiza el texto. Comprueba los hablantes.",
   "phoneBackground": "Las reuniones de audio pueden continuar con la pantalla bloqueada. Permite las notificaciones para silenciar o detener la grabación.",
+  "phoneProjection": "Con el permiso de Android, el modelo recibe la pantalla elegida a este intervalo, incluso al cambiar de app. El micrófono sigue apagado. Puedes detener el uso compartido desde la notificación.",
   "phoneForeground": "Mantén abierta la aplicación. Con vídeo o sin notificaciones, el bloqueo puede interrumpir la grabación.",
   "phoneSetup": "Configura la transcripción de reuniones en los ajustes de voz para distinguir hablantes.",
   "phoneQueue": "Audio pendiente de transcripción",

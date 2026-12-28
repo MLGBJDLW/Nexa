@@ -21,7 +21,7 @@ import {
 } from './streaming/ordering';
 import { applyAgentRunEvent } from './streaming/runEventReducer';
 import { durableRunReconciler } from './streaming/runReconciliationRuntime';
-import type { DurableRunReconciliationOutcome } from './streaming/runReconciliation';
+import { taskRunIsActive, taskRunIsSuspended, type DurableRunReconciliationOutcome } from './streaming/runReconciliation';
 import { applyDoneEvent } from './streaming/liveProjection';
 import {
   clearToolPreparingTimers,
@@ -175,6 +175,7 @@ class StreamStoreImpl {
     return {
       turnHandle: s.turnHandle,
       isStreaming: s.isStreaming,
+      waitingForSubagents: s.waitingForSubagents === true,
       streamText: s.streamText,
       streamRounds: s.streamRounds,
       traceEvents: s.traceEvents,
@@ -259,7 +260,8 @@ class StreamStoreImpl {
     // Fetch may have started before live delivery advanced or completed this
     // turn. Admission must protect that state before claiming a restore ID.
     if (original && (
-      (original._orderedRunId !== null && original._orderedRunId !== taskRun.id
+      (original._terminalRunId === taskRun.id && (taskRunIsActive(taskRun) || taskRunIsSuspended(taskRun)))
+      || (original._orderedRunId !== null && original._orderedRunId !== taskRun.id
         && (original.isStreaming || original._pendingRunEvents.size > 0))
       || (original._orderedRunId === taskRun.id && original._lastEventSeq > highWater)
       || stateHasVisiblePreview(original)
@@ -981,7 +983,7 @@ class StreamStoreImpl {
     if (!state.isStreaming && !isTerminalEvent && !reopensSuspendedStream) return false;
 
     this.markFirstEventTiming(state);
-    if (reopensSuspendedStream) {
+    if (reopensSuspendedStream && !state.isStreaming) {
       state.isStreaming = true;
       state.isThinking = false;
     }
@@ -989,6 +991,21 @@ class StreamStoreImpl {
 
     const hadOutput = state._frontendPaintScheduled || state._frontendPaintReported || stateHasVisibleGeneratedContent(state);
     const hadAnswer = !!state.streamText;
+    // The approval command only sends a decision. The resolved event arrives
+    // after the host has persisted the project roots, including worker grants.
+    if (runEvent.kind === 'approvalResolved' && typeof window !== 'undefined') {
+      const payload = Array.isArray(runEvent.payload) ? null : runEvent.payload;
+      const decision = payload?.decision;
+      if (decision && typeof decision === 'object' && 'select_option' in decision && decision.select_option === 0) {
+        const request = state.pendingApprovals.find(item => item.id === payload?.requestId)
+          ?? attentionInbox.getApprovals(conversationId).find(item => item.id === payload?.requestId);
+        if (request?.toolName === 'add_workspace_folder' && request.targetKind === 'workspace_folder') {
+          window.dispatchEvent(new CustomEvent('nexa:workspace-changed', {
+            detail: { conversationId, projectFoldersChanged: true },
+          }));
+        }
+      }
+    }
     applyAgentRunEvent(state, runEvent, {
         scheduleToolPreparing: payload => {
           this.scheduleToolPreparing(

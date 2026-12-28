@@ -131,6 +131,20 @@ fn redacted_invalid_value(kind: &str, value: &Value) -> Value {
 
 /// Return the audit-safe form of a parsed tool argument object.
 pub fn audit_safe_arguments(tool_name: &str, arguments: &Value) -> Value {
+    // The batch name and count are host facts. Never retain child field
+    // values, accessibility identifiers or a replayable command list.
+    if matches!(tool_name.trim(), "phone_control" | "nexa_desktop")
+        && arguments["action"] == crate::tools::verified_sequence::ACTION
+    {
+        let count = arguments["commands"]
+            .as_array()
+            .map(Vec::len)
+            .filter(|n| (2..=3).contains(n));
+        if let Some(count) = count {
+            return json!({"action":crate::tools::verified_sequence::ACTION,"stepCount":count});
+        }
+        return redacted_invalid_value("invalidSequence", arguments);
+    }
     if tool_name.eq_ignore_ascii_case("nexa_desktop") {
         let mut result = audit_safe_computer_control_arguments(arguments);
         if let Some(map) = result.as_object_mut() {

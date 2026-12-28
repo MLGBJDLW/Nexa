@@ -1,4 +1,5 @@
 <resources>
+    <string name="overlay_system_prompt">Android 系统提示挡住了应用。请在手机上处理全屏引导或其他系统提示，再让 Nexa 重新查看。未发送操作。</string>
     <string name="overlay_continue_chat">在 Nexa 中继续追问</string>
     <string name="overlay_ready">就绪</string>
     <string name="overlay_capturing">正在截屏</string>

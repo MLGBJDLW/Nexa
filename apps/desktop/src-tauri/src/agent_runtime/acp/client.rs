@@ -2,9 +2,10 @@
 //! ownership; filesystem requests share Nexa's path policy and file journal.
 use super::{error, terminals::Terminals, Result};
 use nexa_core::{
-    agent::CancellationToken,
+    agent::{AgentEvent, CancellationToken},
+    approval::{ApprovalCallback, ApprovalRequest, ApprovalRisk, ToolApprovalMode},
     db::Database,
-    tools::{Tool, ToolExecutionContext},
+    tools::{workspace_access::Access, Tool, ToolExecutionContext, ToolRegistry},
     workspace::Workspace,
 };
 use serde_json::{json, Value};
@@ -22,6 +23,10 @@ pub(crate) struct FileContext {
     pub source_scope: Vec<String>,
     pub cancellation: CancellationToken,
     pub native_provider: Option<String>,
+    pub registry: ToolRegistry,
+    pub approval: ApprovalCallback,
+    pub approval_mode: ToolApprovalMode,
+    pub events: tokio::sync::mpsc::Sender<AgentEvent>,
 }
 impl FileContext {
     fn context<'a>(&'a self, id: &'a str, args: &'a str) -> ToolExecutionContext<'a> {
@@ -29,6 +34,7 @@ impl FileContext {
             .with_conversation_id(Some(&self.conversation))
             .with_turn_id(Some(&self.turn));
         context.workspace = self.workspace.as_ref();
+        context.tool_registry = Some(&self.registry);
         context.cancel_token = Some(&self.cancellation);
         context
     }
@@ -58,7 +64,7 @@ impl FileContext {
             .ok_or_else(|| error("Invalid ACP terminal cwd"))
     }
     pub(super) async fn handle(
-        &self,
+        mut self,
         id: &str,
         method: &str,
         params: &Value,
@@ -67,6 +73,104 @@ impl FileContext {
     ) -> Result<Value> {
         if self.cancellation.is_cancelled() {
             return Err(error("ACP client request cancelled"));
+        }
+        let mutation = matches!(method, "fs/write_text_file" | "terminal/create");
+        if mutation && self.approval_mode == ToolApprovalMode::DenyAll {
+            return Err(error("Host policy denies ACP writes and terminal creation"));
+        }
+        // ACP reverse services bypass the normal model tool dispatcher.
+        // Apply its exact per-turn folder boundary to a request-local copy.
+        let target = match method {
+            "fs/read_text_file" => Some(("read_file", json!({"path":Self::path(params)?}))),
+            "fs/write_text_file" => Some(("create_file", json!({"path":Self::path(params)?}))),
+            "terminal/create" => Some((
+                "run_shell",
+                json!({"cwd":params["cwd"].as_str().unwrap_or(cwd), "program":params["command"], "args":params["args"]}),
+            )),
+            _ => None,
+        };
+        if let Some((tool, args)) = target {
+            let registry = self.registry.clone().with_workspace(self.workspace.clone());
+            if let Some(scoped) = registry
+                .with_approved_workspace(
+                    tool,
+                    &args,
+                    Access {
+                        db: &self.db,
+                        chat: Some(&self.conversation),
+                        turn: Some(&self.turn),
+                        sources: &self.source_scope,
+                        mode: self.approval_mode,
+                        approval: Some(&self.approval),
+                        events: &self.events,
+                        cancel: &self.cancellation,
+                    },
+                )
+                .await?
+            {
+                self.workspace = scoped.workspace().cloned();
+                self.registry = scoped;
+            }
+            // A folder grant constrains the location. Reverse services also
+            // need approval for the actual host effect, even when the peer
+            // never requested a native permission.
+            if mutation && self.approval_mode == ToolApprovalMode::Ask {
+                let mut request = ApprovalRequest::new(
+                    uuid::Uuid::new_v4().to_string(),
+                    tool,
+                    &args,
+                    ApprovalRisk::High,
+                    if method == "terminal/create" {
+                        "External agent requests a host terminal command."
+                    } else {
+                        "External agent requests a host file write."
+                    },
+                )
+                .with_default_deadline();
+                // Do not reuse an unrelated host/file approval for a different
+                // provider, command environment, body or target.
+                let target = blake3::hash(
+                    serde_json::to_string(&(
+                        &self.conversation,
+                        &self.turn,
+                        &self.native_provider,
+                        method,
+                        params,
+                        &args,
+                    ))?
+                    .as_bytes(),
+                )
+                .to_string();
+                let key =
+                    nexa_core::approval::ToolPermissionKey::new(tool, "acp_host_effect", target);
+                request.permission_key = key.permission_key();
+                request.target_kind = key.target_kind;
+                request.target_value = key.target_value;
+                self.events
+                    .send(AgentEvent::ApprovalRequested {
+                        request: request.clone(),
+                    })
+                    .await
+                    .map_err(error)?;
+                let decision = tokio::select! {
+                    biased;
+                    _ = self.cancellation.cancelled() => return Err(error("ACP client request cancelled")),
+                    answer = (self.approval)(request.clone()) => answer,
+                };
+                self.events
+                    .send(AgentEvent::ApprovalResolved {
+                        request_id: request.id,
+                        decision,
+                    })
+                    .await
+                    .map_err(error)?;
+                if !decision.is_allowed() {
+                    return Err(error("Host action declined"));
+                }
+            }
+            if self.cancellation.is_cancelled() {
+                return Err(error("ACP client request cancelled"));
+            }
         }
         match method {
             "fs/read_text_file" => {
@@ -175,6 +279,78 @@ pub(super) fn is_service(method: &str) -> bool {
             | "terminal/kill"
             | "terminal/release"
     )
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn acp_folder_access_uses_turn_permissions_and_preserves_transient_cwd() {
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open_memory().unwrap());
+    let chat = db
+        .create_conversation(
+            &serde_json::from_value(json!({
+                "provider":"open_ai","model":"test"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let (events, _rx) = tokio::sync::mpsc::channel(4);
+    let files = FileContext {
+        db,
+        conversation: chat.id,
+        turn: "turn".into(),
+        workspace: Some(Workspace::validate(&[root.path().display().to_string()]).unwrap()),
+        source_scope: vec![],
+        cancellation: CancellationToken::new(),
+        native_provider: None,
+        registry: ToolRegistry::new(),
+        approval: Arc::new(|_| panic!("No persistent project or prompt here")),
+        approval_mode: ToolApprovalMode::Ask,
+        events,
+    };
+    let terminals = Terminals::default();
+    let mut denied = files.clone();
+    denied.approval_mode = ToolApprovalMode::DenyAll;
+    let path = root.path().join("must-not-write.txt");
+    for (method, args) in [
+        (
+            "fs/write_text_file",
+            json!({"path":path,"content":"denied"}),
+        ),
+        (
+            "terminal/create",
+            json!({"command":"must-not-start","cwd":root.path()}),
+        ),
+    ] {
+        let refusal = denied
+            .clone()
+            .handle("denied", method, &args, "", &terminals)
+            .await
+            .unwrap_err();
+        assert!(refusal.to_string().contains("policy denies"));
+        assert!(!path.exists());
+    }
+    for (mode, dir, success) in [
+        (ToolApprovalMode::Ask, root.path(), true),
+        (ToolApprovalMode::Ask, other.path(), false),
+        (ToolApprovalMode::AllowAll, other.path(), true),
+    ] {
+        let mut file_context = files.clone();
+        file_context.approval_mode = mode;
+        let path = dir.join("note.txt");
+        std::fs::write(&path, "ok").unwrap();
+        let result = file_context
+            .handle(
+                "id",
+                "fs/read_text_file",
+                &json!({"path":path}),
+                "",
+                &terminals,
+            )
+            .await;
+        assert_eq!(result.is_ok(), success, "{result:?}");
+    }
 }
 
 pub(super) fn rpc_error(cause: &nexa_core::error::CoreError) -> Value {

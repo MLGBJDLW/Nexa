@@ -155,6 +155,7 @@
   "phoneSpeech": "Transcription avec intervenants sur mobile",
   "phoneSpeechHint": "Le service vocal du téléphone reçoit le son. Le modèle choisi traduit ou analyse le texte. Vérifiez les intervenants.",
   "phoneBackground": "Les réunions audio peuvent continuer écran verrouillé. Autorisez les notifications pour couper le micro ou arrêter.",
+  "phoneProjection": "Après autorisation Android, le modèle sélectionné reçoit l’écran à cet intervalle, même si vous changez d’application. Le micro reste coupé. Arrêtez le partage depuis la notification.",
   "phoneForeground": "Gardez l’application ouverte. Avec la vidéo ou sans notifications, le verrouillage peut interrompre la capture.",
   "phoneSetup": "Configurez la transcription des réunions dans les réglages vocaux pour distinguer les intervenants.",
   "phoneQueue": "Audio en attente de transcription",

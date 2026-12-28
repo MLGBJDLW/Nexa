@@ -735,6 +735,17 @@ async fn rpc(
     if let Err(error) = input.command.validate() {
         return failure(StatusCode::BAD_REQUEST, error);
     }
+    // An authenticated caller can be paired with more than one computer.
+    // Reject a crossed route before handing the request to any host.
+    if let crate::RemoteCommand::StartFastTurn {
+        target_id: Some(target),
+        ..
+    } = &input.command
+    {
+        if target != &server.server_id() {
+            return failure(StatusCode::FORBIDDEN, "The paired computer target changed");
+        }
+    }
     if let crate::RemoteCommand::PhoneControlResult {
         request_id,
         session_id,

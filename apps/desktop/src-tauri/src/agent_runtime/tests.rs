@@ -335,6 +335,7 @@ pub(super) fn fixture_with_database(
     let (_steer, steering) = mpsc::unbounded_channel();
     let request = AgentRuntimeTurnRequest {
         kind,
+        advisors: None,
         external: None,
         config: AgentConfig {
             model: Some(model.into()),

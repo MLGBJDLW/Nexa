@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_screen_title">Nexa Live · 正在共享画面</string>
+    <string name="live_screen_body">所选画面正在共享给 Live 模型。</string>
+    <string name="live_screen_stop">停止共享</string>
+</resources>

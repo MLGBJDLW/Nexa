@@ -1,5 +1,6 @@
 //! Shared accent and reduced-motion preference for desktop interaction feedback.
 use crate::app_settings::ComputerUseMode;
+use crate::tools::computer_use_tool::pacing::DesktopActionPace;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -30,6 +31,18 @@ pub fn pointer_motion_path(
     scale: f64,
     mode: ComputerUseMode,
 ) -> (Duration, Vec<(i32, i32)>) {
+    paced_motion_path(from, to, scale, mode, DesktopActionPace::Fast)
+}
+
+/// Scale the whole approach by logical distance. Every point still passes
+/// through the native receiver, physical-input and cancellation guards.
+pub(crate) fn paced_motion_path(
+    from: (i32, i32),
+    to: (i32, i32),
+    scale: f64,
+    mode: ComputerUseMode,
+    pace: DesktopActionPace,
+) -> (Duration, Vec<(i32, i32)>) {
     let dx = f64::from(to.0) - f64::from(from.0);
     let dy = f64::from(to.1) - f64::from(from.1);
     let span = dx.hypot(dy);
@@ -41,7 +54,14 @@ pub fn pointer_motion_path(
         return (Duration::ZERO, vec![to]);
     }
     let millis = if mode.is_fast() {
-        (40.0 + (1.0 + distance / 85.0).log2() * 27.0).clamp(45.0, 164.0)
+        let travel = (1.0 + distance / 600.0).log2();
+        match pace {
+            DesktopActionPace::Fast => {
+                (40.0 + (1.0 + distance / 85.0).log2() * 27.0).clamp(45.0, 164.0)
+            }
+            DesktopActionPace::Standard => (85.0 + travel * 130.0).clamp(100.0, 350.0),
+            DesktopActionPace::Follow => (145.0 + travel * 255.0).clamp(180.0, 650.0),
+        }
     } else {
         (90.0 + distance.sqrt() * 8.0).clamp(100.0, 360.0)
     } as u64;
@@ -68,4 +88,29 @@ pub fn pointer_motion_path(
 pub fn browser_appearance() -> serde_json::Value {
     let [red, green, blue] = accent();
     serde_json::json!({ "accent": format!("rgb({red} {green} {blue})"), "reducedMotion": reduced_motion() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn flight_profiles_scale_with_logical_distance_and_end_exactly_on_target() {
+        let mut previous = Duration::ZERO;
+        for pace in [
+            DesktopActionPace::Fast,
+            DesktopActionPace::Standard,
+            DesktopActionPace::Follow,
+        ] {
+            let path =
+                |point, scale| paced_motion_path((0, 0), point, scale, ComputerUseMode::Fast, pace);
+            let (duration, points) = path((-480, 360), 1.);
+            assert!(duration > previous);
+            assert_eq!(duration, path((-960, 720), 2.).0);
+            assert_eq!(points.last(), Some(&(-480, 360)));
+            assert_eq!(path((6, 0), 1.).0, Duration::ZERO);
+            assert!(duration <= path((-8192, 4096), 1.).0);
+            assert!(path((-8192, 4096), 1.).0 <= Duration::from_millis(650));
+            previous = duration;
+        }
+    }
 }

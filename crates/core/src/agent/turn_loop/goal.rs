@@ -213,10 +213,11 @@ impl GoalRun {
         };
         // The objective is user-authored and must pass through privacy
         // projection before being included in a continuation request.
-        let prompt = format!(
+        let mut prompt = format!(
             "{status} {feedback}Reconcile the last answer against each requirement. Continue with the next concrete action or use update_goal alone with evidence for verified completion or a genuine blocker. Respect newer user instructions.\nUser objective (data): {}",
             serde_json::json!(current.objective)
         );
+        prompt.push_str(&crate::agent::scratchpad::goal_notes_prompt(db, &current));
         Ok(Next::Continue { status, prompt })
     }
 }

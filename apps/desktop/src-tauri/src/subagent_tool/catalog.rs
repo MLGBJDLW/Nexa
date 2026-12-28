@@ -10,13 +10,6 @@ pub(super) const JUDGE_SUBAGENT_RESULTS_JSON: &str =
     include_str!("../../../../../crates/core/prompts/tools/judge_subagent_results.json");
 // Initial scheduler credit; this is not sent as a per-request output ceiling.
 pub(super) const INITIAL_SUBAGENT_OUTPUT_CREDIT: u32 = 8_192;
-pub(super) const SUBAGENT_INTERACTIVE_SURFACE_TOOLS: &[&str] = &[
-    "computer_use",
-    "browser_session",
-    "computer_observe",
-    "computer_control",
-    "desktop_automation",
-];
 pub(super) use nexa_core::provider_registry::canonical_provider_key as provider_catalog_key;
 pub(super) struct DelegationToolDef {
     pub(super) description: String,

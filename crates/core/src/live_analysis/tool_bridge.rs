@@ -362,7 +362,7 @@ fn voice_history(
             offset,
         } => {
             let (role, text) = conn.query_row(
-                "SELECT i.role,i.content FROM context_history_items i
+                "SELECT i.role,i.content FROM readable_context_items i
                  JOIN context_history_windows w ON w.id=i.window_id
                  WHERE w.conversation_id=?1 AND w.id=?2 AND i.ordinal=?3
                  AND i.role IN ('user','assistant')
@@ -388,7 +388,8 @@ fn voice_history(
         }
         VoiceHistory::ReadNotes { window_id, offset } => {
             let notes = conn.query_row(
-                "SELECT notes FROM context_history_windows WHERE conversation_id=?1 AND id=?2",
+                "SELECT nexa_read_history(conversation_id,id,'history.notes',notes)
+                 FROM context_history_windows WHERE conversation_id=?1 AND id=?2",
                 [conversation, &window_id],
                 |row| row.get::<_, String>(0),
             )?;
@@ -445,7 +446,8 @@ mod tests {
 
     #[tokio::test]
     async fn voice_history_requires_speech_and_redacts_before_paging_in_the_bound_chat() {
-        let db = Arc::new(Database::open_memory().unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::new(temp.path().join("voice.db")).unwrap());
         let chat = || {
             db.create_conversation(&crate::conversation::CreateConversationInput {
                 provider: "openai".into(),

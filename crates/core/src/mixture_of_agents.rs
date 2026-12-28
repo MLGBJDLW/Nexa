@@ -181,7 +181,7 @@ pub struct MoaPreset {
     pub fanout: MoaFanoutCadence,
     #[serde(default)]
     pub reference_max_tokens: Option<u32>,
-    /// Liveness deadline for optional advice, separate from the acting model.
+    /// Whole-round deadline including admission, separate from the acting model.
     /// Null allows the configured advisor provider to own its timeout.
     #[serde(default = "default_reference_timeout")]
     pub reference_timeout_secs: Option<u64>,
@@ -192,7 +192,7 @@ pub struct MoaPreset {
 }
 
 fn default_reference_timeout() -> Option<u64> {
-    Some(90)
+    Some(45)
 }
 
 impl MoaPreset {
@@ -312,7 +312,34 @@ pub struct MoaUsageSnapshot {
 
 pub struct MoaProvider {
     aggregator: Arc<dyn LlmProvider>,
+    group: MoaReviewGroup,
+}
+
+/// No prompt or generated text leaves the private advisor pipeline.
+pub enum MoaProgress<'a> {
+    Started {
+        slots: usize,
+        timeout_secs: Option<u64>,
+    },
+    Settled {
+        slot: &'a MoaReferenceSlot,
+        usage: &'a Usage,
+        accepted: bool,
+    },
+    Finished {
+        accepted: usize,
+        timed_out: bool,
+    },
+}
+
+type ProgressSink = Box<dyn Fn(MoaProgress<'_>) + Send + Sync>;
+
+/// A shared, turn-scoped review pipeline for API and externally driven actors.
+/// Only the actor gets tools. Native actors can request a single private pass
+/// without implementing a second model loop or inventing an API endpoint.
+pub struct MoaReviewGroup {
     preset: MoaPreset,
+    progress: Option<ProgressSink>,
     advisors: Vec<MoaAdvisor>,
     advisor_slots: Semaphore,
     advisor_calls_reserved: AtomicU64,
@@ -348,12 +375,8 @@ fn fingerprint(value: &impl Serialize) -> Result<blake3::Hash, CoreError> {
     Ok(hasher.finalize())
 }
 
-impl MoaProvider {
-    pub fn new(
-        aggregator: Arc<dyn LlmProvider>,
-        mut preset: MoaPreset,
-        advisors: Vec<MoaAdvisor>,
-    ) -> Result<Self, CoreError> {
+impl MoaReviewGroup {
+    pub fn new(mut preset: MoaPreset, advisors: Vec<MoaAdvisor>) -> Result<Self, CoreError> {
         if !preset.enabled {
             return Err(CoreError::InvalidInput(
                 "The selected MoA preset is disabled.".to_string(),
@@ -378,7 +401,7 @@ impl MoaProvider {
             .max_parallel
             .clamp(1, Semaphore::MAX_PERMITS);
         Ok(Self {
-            aggregator,
+            progress: None,
             preset,
             advisors,
             advisor_slots: Semaphore::new(parallel),
@@ -395,8 +418,29 @@ impl MoaProvider {
         snapshot
     }
 
-    pub fn preset(&self) -> &MoaPreset {
-        &self.preset
+    pub fn with_progress(mut self, sink: impl Fn(MoaProgress<'_>) + Send + Sync + 'static) -> Self {
+        self.progress = Some(Box::new(sink));
+        self
+    }
+
+    fn report(&self, progress: MoaProgress<'_>) {
+        if let Some(sink) = &self.progress {
+            sink(progress);
+        }
+    }
+
+    pub async fn review_user_text(&self, text: &str) -> Result<Option<String>, CoreError> {
+        if self.preset.fanout != MoaFanoutCadence::UserTurn || text.trim().is_empty() {
+            return Err(CoreError::InvalidInput(
+                "External review requires a text request and a once-per-turn preset.".into(),
+            ));
+        }
+        let request = CompletionRequest {
+            messages: vec![Message::text(Role::User, text)],
+            ..Default::default()
+        };
+        let round = self.review(&request, &mut ReviewState::default()).await?;
+        Ok(round.tail.map(|message| message.text_content()))
     }
 
     fn request_for_aggregator(&self, request: &CompletionRequest) -> CompletionRequest {
@@ -546,7 +590,11 @@ impl MoaProvider {
             });
         } else if self.preset.failure_policy == MoaFailurePolicy::RequireOneAdvisor {
             return Err(CoreError::Llm(
-                "MoA could not obtain a response from any advisor.".to_string(),
+                if self.budget_exhausted() {
+                    "MoA exhausted the advisor budget without a usable review. Adjust the limits in Architecture or select a single model."
+                } else {
+                    "MoA received no complete review from the assigned advisors. Check their model access or select a single model in Architecture."
+                }.into(),
             ));
         }
         Ok(round)
@@ -576,21 +624,18 @@ impl MoaProvider {
             .budget_policy
             .max_advisor_calls_per_turn
             .unwrap_or(usize::MAX) as u64;
-        // Fast Review is a bounded optional pass. Its queue and requests
-        // share one deadline. Other presets wait for the selected roles.
-        let mut deadline = self
-            .preset
-            .reference_timeout_secs
-            .filter(|_| self.preset.id == MoaPresetId::FastReview)
-            .and_then(|seconds| {
-                tokio::time::Instant::now().checked_add(std::time::Duration::from_secs(seconds))
-            });
+        // The deadline covers queueing, including shared slots held by other
+        // rounds. Never multiply a timeout by the number of advisor waves.
+        let mut deadline = self.preset.reference_timeout_secs.and_then(|seconds| {
+            tokio::time::Instant::now().checked_add(std::time::Duration::from_secs(seconds))
+        });
         let started = AtomicU64::new(0);
         let started_calls = &started;
-        let per_advisor_timeout = self
-            .preset
-            .reference_timeout_secs
-            .filter(|_| deadline.is_none());
+        self.report(MoaProgress::Started {
+            slots: self.advisors.len(),
+            timeout_secs: self.preset.reference_timeout_secs,
+        });
+        let mut timed_out = false;
         let mut results = stream::iter(0..self.advisors.len())
             .map(|index| async move {
                 if self.budget_exhausted() {
@@ -630,13 +675,7 @@ impl MoaProvider {
                     reasoning_effort: advisor.slot.reasoning_effort.clone(),
                     ..Default::default()
                 };
-                let response = advisor.provider.advise(&advisor_request);
-                let result = if let Some(seconds) = per_advisor_timeout {
-                    tokio::time::timeout(std::time::Duration::from_secs(seconds), response).await
-                        .unwrap_or_else(|_| Err(CoreError::Llm("MoA advisor response deadline exceeded".into())))
-                } else {
-                    response.await
-                };
+                let result = advisor.provider.advise(&advisor_request).await;
                 Some((index, result))
             })
             .buffer_unordered(self.preset.budget_policy.max_parallel.max(1))
@@ -649,6 +688,7 @@ impl MoaProvider {
                 match tokio::time::timeout_at(until, results.next()).await {
                     Ok(next) => next,
                     Err(_) => {
+                        timed_out = true;
                         let unfinished = started.load(Ordering::Relaxed).saturating_sub(settled);
                         if unfinished > 0 {
                             let mut usage = self.usage.write().await;
@@ -692,13 +732,22 @@ impl MoaProvider {
                     // Once useful advice is available, accept near-ready
                     // siblings without holding the actor for a stalled model.
                     if let Some(until) = deadline {
-                        deadline =
-                            Some(until.min(
-                                tokio::time::Instant::now() + std::time::Duration::from_secs(2),
-                            ));
+                        let grace = if self.preset.id == MoaPresetId::FastReview {
+                            2
+                        } else {
+                            8
+                        };
+                        deadline = Some(until.min(
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(grace),
+                        ));
                     }
                 }
             }
+            self.report(MoaProgress::Settled {
+                slot: &self.advisors[index].slot,
+                usage: &receipt,
+                accepted: suggestions[index].is_some(),
+            });
             let mut usage = self.usage.write().await;
             if settled == 0 {
                 usage.fanout_rounds = usage.fanout_rounds.saturating_add(1);
@@ -710,6 +759,10 @@ impl MoaProvider {
             add_usage(&mut usage.advisor_usage, &receipt);
         }
         let suggestions: Vec<_> = suggestions.into_iter().flatten().collect();
+        self.report(MoaProgress::Finished {
+            accepted: suggestions.len(),
+            timed_out,
+        });
         let tail = (!suggestions.is_empty()).then(|| {
             Message::text(Role::System, format!(
                 "## Private MoA Advisor Tail\n\
@@ -724,8 +777,44 @@ impl MoaProvider {
     }
 }
 
+impl MoaProvider {
+    pub fn new(
+        aggregator: Arc<dyn LlmProvider>,
+        preset: MoaPreset,
+        advisors: Vec<MoaAdvisor>,
+    ) -> Result<Self, CoreError> {
+        Ok(Self::from_group(
+            aggregator,
+            MoaReviewGroup::new(preset, advisors)?,
+        ))
+    }
+
+    pub fn from_group(aggregator: Arc<dyn LlmProvider>, group: MoaReviewGroup) -> Self {
+        Self { aggregator, group }
+    }
+
+    pub fn preset(&self) -> &MoaPreset {
+        &self.group.preset
+    }
+
+    pub async fn usage_snapshot(&self) -> MoaUsageSnapshot {
+        self.group.usage_snapshot().await
+    }
+
+    async fn aggregator_request(
+        &self,
+        request: &CompletionRequest,
+    ) -> Result<(CompletionRequest, Usage), CoreError> {
+        self.group.aggregator_request(request).await
+    }
+}
+
 #[async_trait]
 impl LlmProvider for MoaProvider {
+    fn stream_max_retries(&self) -> Option<u32> {
+        self.aggregator.stream_max_retries()
+    }
+
     fn manages_request_timeout(&self) -> bool {
         // Advisor policy and the aggregator's configured transport own their
         // deadlines; neither is capped by a second whole-fanout timer.
@@ -738,14 +827,14 @@ impl LlmProvider for MoaProvider {
 
     fn prompt_cache_profile(&self, _model: &str) -> crate::llm::prompt_cache::PromptCacheProfile {
         self.aggregator
-            .prompt_cache_profile(&self.preset.aggregator_model)
+            .prompt_cache_profile(&self.group.preset.aggregator_model)
     }
 
     fn configured_model_contract(
         &self,
         model: &str,
     ) -> Option<Arc<crate::llm::model_contract::ResolvedModelContract>> {
-        if model != self.preset.aggregator_model {
+        if model != self.group.preset.aggregator_model {
             return None;
         }
         self.aggregator.configured_model_contract(model)
@@ -757,31 +846,31 @@ impl LlmProvider for MoaProvider {
         document: &crate::llm::document::DocumentInput,
     ) -> bool {
         self.aggregator
-            .supports_document_input(&self.request_for_aggregator(request), document)
+            .supports_document_input(&self.group.request_for_aggregator(request), document)
     }
 
     fn reasoning_replay_policy(&self, _model: &str) -> ReasoningReplayPolicy {
         self.aggregator
-            .reasoning_replay_policy(&self.preset.aggregator_model)
+            .reasoning_replay_policy(&self.group.preset.aggregator_model)
     }
 
     fn reasoning_replay_history_policy(&self, _model: &str) -> ReasoningReplayPolicy {
         self.aggregator
-            .reasoning_replay_history_policy(&self.preset.aggregator_model)
+            .reasoning_replay_history_policy(&self.group.preset.aggregator_model)
     }
 
     fn replay_history_projection(&self, request: &CompletionRequest) -> ReplayHistoryProjection {
-        let request = self.request_for_aggregator(request);
+        let request = self.group.request_for_aggregator(request);
         self.aggregator.replay_history_projection(&request)
     }
 
     fn route_snapshot(&self, request: &CompletionRequest) -> RouteSnapshot {
-        let request = self.request_for_aggregator(request);
+        let request = self.group.request_for_aggregator(request);
         self.aggregator.route_snapshot(&request)
     }
 
     async fn list_models(&self) -> Result<Vec<String>, CoreError> {
-        Ok(vec![format!("moa/{}", self.preset.id.as_str())])
+        Ok(vec![format!("moa/{}", self.group.preset.id.as_str())])
     }
 
     async fn model_catalog_snapshot(
@@ -795,7 +884,7 @@ impl LlmProvider for MoaProvider {
         model: &str,
         include_limits: bool,
     ) -> Result<crate::llm::ModelPreflight, CoreError> {
-        if model != self.preset.aggregator_model {
+        if model != self.group.preset.aggregator_model {
             return Ok(Default::default());
         }
         self.aggregator.model_preflight(model, include_limits).await
@@ -803,7 +892,7 @@ impl LlmProvider for MoaProvider {
 
     fn permits_client_tools(&self, _model: &str) -> bool {
         self.aggregator
-            .permits_client_tools(&self.preset.aggregator_model)
+            .permits_client_tools(&self.group.preset.aggregator_model)
     }
 
     async fn model_limits(
@@ -894,17 +983,17 @@ impl LlmProvider for MoaProvider {
         let usage = self.usage_snapshot().await;
         Some(serde_json::json!({
             "kind": "mixtureOfAgents",
-            "presetId": self.preset.id.as_str(),
-            "presetName": self.preset.name,
-            "aggregatorProvider": self.preset.aggregator_provider,
-            "aggregatorModel": self.preset.aggregator_model,
-            "fanout": self.preset.fanout,
-            "referenceMaxTokens": self.preset.reference_max_tokens,
-            "referenceTimeoutSecs": self.preset.reference_timeout_secs,
-            "privacyFilter": self.preset.privacy_filter,
-            "failurePolicy": self.preset.failure_policy,
-            "budgetPolicy": self.preset.budget_policy,
-            "references": self.preset.references,
+            "presetId": self.group.preset.id.as_str(),
+            "presetName": self.group.preset.name,
+            "aggregatorProvider": self.group.preset.aggregator_provider,
+            "aggregatorModel": self.group.preset.aggregator_model,
+            "fanout": self.group.preset.fanout,
+            "referenceMaxTokens": self.group.preset.reference_max_tokens,
+            "referenceTimeoutSecs": self.group.preset.reference_timeout_secs,
+            "privacyFilter": self.group.preset.privacy_filter,
+            "failurePolicy": self.group.preset.failure_policy,
+            "budgetPolicy": self.group.preset.budget_policy,
+            "references": self.group.preset.references,
             "usage": usage,
         }))
     }
@@ -1504,6 +1593,61 @@ mod tests {
         assert_eq!(start.elapsed(), std::time::Duration::from_secs(2));
         assert_eq!(moa.usage_snapshot().await.advisor_failures, 1);
         assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn research_and_pinned_roles_release_the_actor_after_useful_advice() {
+        for id in [MoaPresetId::Custom, MoaPresetId::DeepResearch] {
+            let active = Arc::new(AtomicUsize::new(0));
+            let slot = MoaPreset::builtin(MoaPresetId::FastReview, "open_ai", "actor").references;
+            let mut preset = MoaPreset::builtin(id, "open_ai", "actor");
+            preset.failure_policy = MoaFailurePolicy::RequireOneAdvisor;
+            let group = MoaReviewGroup::new(
+                preset,
+                vec![
+                    MoaAdvisor {
+                        slot: slot[0].clone(),
+                        provider: Arc::new(SlowAdvisor(active.clone())),
+                    },
+                    MoaAdvisor {
+                        slot: slot[1].clone(),
+                        provider: provider("quick", false),
+                    },
+                ],
+            )
+            .unwrap();
+            let start = tokio::time::Instant::now();
+            let moa = MoaProvider::from_group(provider("aggregator", false), group);
+            assert_eq!(
+                moa.complete(&request()).await.unwrap().content,
+                "aggregator"
+            );
+            assert_eq!(start.elapsed(), std::time::Duration::from_secs(8));
+            assert_eq!(active.load(Ordering::SeqCst), 0);
+            assert_eq!(moa.usage_snapshot().await.advisor_failures, 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn external_review_uses_one_deadline_and_never_silently_changes_pinned_roles() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let mut preset = MoaPreset::builtin(MoaPresetId::Custom, "gemini_cli", "actor");
+        preset.budget_policy.max_parallel = 1;
+        preset.failure_policy = MoaFailurePolicy::RequireOneAdvisor;
+        let advisors = MoaPreset::builtin(MoaPresetId::FastReview, "open_ai", "reviewer")
+            .references
+            .into_iter()
+            .map(|slot| MoaAdvisor {
+                slot,
+                provider: Arc::new(SlowAdvisor(active.clone())),
+            })
+            .collect();
+        let group = MoaReviewGroup::new(preset, advisors).unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(group.review_user_text("inspect").await.is_err());
+        assert_eq!(start.elapsed(), std::time::Duration::from_secs(45));
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(group.usage_snapshot().await.advisor_calls, 1);
     }
 
     #[tokio::test]

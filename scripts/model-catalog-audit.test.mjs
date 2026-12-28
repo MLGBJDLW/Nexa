@@ -646,7 +646,7 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
     ['codebuddy-code', '2.192.0', 'npx', '@tencent-ai/codebuddy-code'],
     ['codex-acp', '2.18.0', 'codex-acp', '@agentclientprotocol/codex-acp'],
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
-    ['qwen-code', '0.32.0', 'qwen', '@qwen-code/qwen-code'],
+    ['qwen-code', '0.33.1', 'qwen', '@qwen-code/qwen-code'],
   ]) {
     const row = agents.find(item => item.registryId === id);
     const pin = pack + '@' + version;

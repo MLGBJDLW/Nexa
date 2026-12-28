@@ -194,6 +194,8 @@
   "voiceReconnecting": "マイクを再接続中…入力したテキストは保持されています。",
   "mobilePhone": "このスマートフォン",
   "mobileComputer": "マイコンピューター",
+  "fastLegacyTarget": "旧バージョンのため機能の確認不可",
+  "fastTargetUnavailable": "選択したパソコンを確認できません。指示は送信されませんでした。",
   "mobileTarget": "実行場所",
   "mobileLocalBoundary": "タスクとファイルはこの端末に保存",
   "mobileRemoteBoundary": "タスクとファイルはコンピューターで管理",

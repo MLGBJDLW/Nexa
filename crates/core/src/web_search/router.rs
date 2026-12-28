@@ -3,21 +3,60 @@ use std::collections::HashSet;
 use reqwest::Url;
 
 use super::model::{
-    SearchEngine, SearchLanguage, SearchRegion, SearchRequest, TimeRange, WebSearchArgs,
-    WebSearchProviderProfile, WebSearchReranker, MAX_SEARCH_LIMIT,
+    QueryImage, SearchEngine, SearchLanguage, SearchRegion, SearchRequest, SearchType, TimeRange,
+    WebSearchArgs, WebSearchProviderProfile, WebSearchReranker, MAX_SEARCH_LIMIT,
 };
+
+fn validate_query_image(image: &QueryImage) -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+    match (&image.url, &image.base64) {
+        (Some(url), None) if url.chars().count() <= 8192
+            && !url.chars().any(char::is_control)
+            && super::providers::public_url_info(url).is_some() => {},
+        (None, Some(encoded)) if !encoded.is_empty()
+            && encoded.len() <= MAX_BYTES.div_ceil(3) * 4
+            && STANDARD.decode(encoded).is_ok_and(|bytes| bytes.len() <= MAX_BYTES) => {},
+        _ => return Err("image_to_image requires exactly one public HTTP(S) image.url or raw image.base64 (up to 32 MiB decoded, no data: prefix).".into()),
+    }
+    if let Some(r) = &image.region {
+        if !(0.0 <= r.x_min
+            && r.x_min < r.x_max
+            && r.x_max <= 1.0
+            && 0.0 <= r.y_min
+            && r.y_min < r.y_max
+            && r.y_max <= 1.0)
+        {
+            return Err("image.region must be a nonempty rectangle inside [0, 1].".into());
+        }
+    }
+    Ok(())
+}
 
 pub fn build_search_request(args: WebSearchArgs) -> Result<SearchRequest, String> {
     let query = args.query.trim();
-    if query.is_empty() {
+    if query.is_empty() && args.search_type != SearchType::ImageToImage {
         return Err("web_search requires a non-empty query".to_string());
+    }
+    match (args.search_type, &args.image) {
+        (SearchType::ImageToImage, Some(image)) => validate_query_image(image)?,
+        (SearchType::ImageToImage, None) => return Err("image_to_image requires an image".into()),
+        (_, Some(_)) => return Err("Only image_to_image accepts an image".into()),
+        _ => {}
+    }
+    if args.search_type != SearchType::Text && !args.engines.is_empty() {
+        return Err("Image search uses configured DeepSeek Search only. Omit engines.".into());
     }
 
     let language = resolve_language(query, args.language);
     let region = resolve_region(language, args.region);
     let provider_profile = args.provider_profile.unwrap_or_default();
     let explicit_engines = !args.engines.is_empty();
-    let engines = resolve_engines(language, region, provider_profile, &args.engines)?;
+    let engines = if args.search_type == SearchType::Text {
+        resolve_engines(language, region, provider_profile, &args.engines)?
+    } else {
+        Vec::new()
+    };
     let site = normalize_site(args.site.as_deref())?;
     let effective_query = match site.as_deref() {
         Some(site) => format!("site:{site} {query}"),
@@ -26,6 +65,8 @@ pub fn build_search_request(args: WebSearchArgs) -> Result<SearchRequest, String
     let reranker = resolve_reranker(query, args.time_range, args.reranker.unwrap_or_default());
 
     Ok(SearchRequest {
+        search_type: args.search_type,
+        image: args.image.map(std::sync::Arc::new),
         query: query.to_string(),
         effective_query,
         limit: args.limit.clamp(1, MAX_SEARCH_LIMIT),
@@ -85,7 +126,7 @@ fn resolve_engines(
 
     if !unknown.is_empty() {
         return Err(format!(
-            "Unsupported search engine(s): {}. Allowed in tool arguments: baidu, sogou, google, bing, duckduckgo. Configure DeepSeek, Brave, Tavily, AnySearch, SerpAPI, or SearXNG in settings instead.",
+            "Unsupported search engine(s): {}. Allowed in tool arguments: baidu, sogou, google, bing, duckduckgo. Configure DeepSeek, Bailian, Brave, Tavily, AnySearch, SerpAPI, or SearXNG in settings instead.",
             unknown.join(", ")
         ));
     }
@@ -102,6 +143,7 @@ fn resolve_engines(
             SearchEngine::DuckDuckGo => 4,
             SearchEngine::Brave
             | SearchEngine::Deepseek
+            | SearchEngine::Bailian
             | SearchEngine::Tavily
             | SearchEngine::AnySearch
             | SearchEngine::SerpApiGoogle
@@ -271,6 +313,8 @@ mod tests {
 
     fn args(query: &str) -> WebSearchArgs {
         WebSearchArgs {
+            search_type: SearchType::Text,
+            image: None,
             query: query.to_string(),
             limit: 8,
             region: SearchRegion::Auto,
@@ -281,6 +325,26 @@ mod tests {
             include_snippets: true,
             provider_profile: None,
             reranker: None,
+        }
+    }
+
+    #[test]
+    fn image_queries_reject_wrong_modes_invalid_crops_and_non_public_images() {
+        use serde_json::json;
+        for invalid in [
+            json!({"query":"foo","image":{"url":"https://example.com/"}}),
+            json!({"type":"text_to_image","query":"foo","image":{"base64":"YQ=="}}),
+            json!({"type":"text_to_image","query":"foo","engines":["bing"]}),
+            json!({"type":"text_to_image"}),
+            json!({"type":"image_to_image"}),
+            json!({"type":"image_to_image","image":{"base64":"YQ==","url":"https://example.com/"}}),
+            json!({"type":"image_to_image","image":{"url":"http://localhost/"}}),
+            json!({"type":"image_to_image","image":{"url":"https://name:pw@example.com/"}}),
+            json!({"type":"image_to_image","image":{"base64":"data:image/png;base64,YQ=="}}),
+            json!({"type":"image_to_image","image":{"base64":"YQ==","region":{"x_max":0.5,"x_min":0.6}}}),
+            json!({"type":"image_to_image","image":{"base64":"YQ==","region":{"y_max":1.1}}}),
+        ] {
+            assert!(build_search_request(serde_json::from_value(invalid).unwrap()).is_err());
         }
     }
 

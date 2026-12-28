@@ -321,6 +321,28 @@ async fn interrupted_worker_handoff_uses_latest_receipts_without_claiming_task_c
     }
 }
 
+#[test]
+fn worker_recovery_retains_structured_denials_before_partial_prose() {
+    let capture = EventCapture {
+        partial_output: "irrelevant".repeat(1_000),
+        tool_events: ["worker_path_out_of_scope", "invalid_worker_shell_arguments"]
+            .iter()
+            .map(|code| {
+                serde_json::json!({"run":{
+                    "callId":code, "isError":true, "content":"error".repeat(100),
+                    "artifacts":{"code":code,"retryable":false,"sideEffect":"not_started"}
+                }})
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let handoff = interrupted_subagent_result(&capture, Some("loop guard"));
+    let visible = truncate_excerpt(&handoff, 1600);
+    assert!(visible.contains("program and args"));
+    assert!(visible.contains("parent handoff"));
+    assert!(visible.contains(r#""sideEffect":"not_started""#));
+}
+
 #[tokio::test]
 async fn explicit_worker_shell_request_uses_the_parent_registry_without_a_saved_allowlist() {
     let db = Database::open_memory().unwrap();
@@ -341,11 +363,127 @@ async fn explicit_worker_shell_request_uses_the_parent_registry_without_a_saved_
         .to_string()
         .contains("worker_isolation_required"));
     let mut args = args;
-    args.route.isolation = nexa_core::workspace::worker::WorkerIsolationMode::GitWorktree;
+    args.route.isolation = Some(nexa_core::workspace::worker::WorkerIsolationMode::GitWorktree);
     let worker = prepare_subagent_worker(&runtime, &db, vec![], &args, "verify-static", None)
         .await
         .expect("explicitly requested parent tools must remain delegable");
     assert_eq!(worker.effective_allowed_tools, vec!["run_shell"]);
+}
+
+#[tokio::test]
+async fn single_and_batch_workers_share_automatic_checkout_and_explicit_read_only_policy() {
+    use nexa_core::workspace::worker::WorkerIsolationMode::*;
+    let db = Database::open_memory().unwrap();
+    let mut runtime = test_runtime();
+    runtime.base_config.model = Some("test-model".into());
+    runtime.base_config.tool_approval_mode = nexa_core::approval::ToolApprovalMode::AllowAll;
+    runtime.parent_conversation_id = Some("test-parent".into());
+    let dir = tempfile::tempdir().unwrap();
+    let workspace =
+        nexa_core::workspace::Workspace::validate(&[dir.path().to_string_lossy().into_owned()])
+            .unwrap();
+    let mut registry = ToolRegistry::new().with_workspace(Some(workspace));
+    registry.register(Box::new(nexa_core::tools::run_shell_tool::RunShellTool));
+    runtime.set_tool_registry(registry);
+    let input = serde_json::json!({"task":"Run tests", "role_id":"verifier", "allowed_tools":["run_shell"]});
+    let single = normalize_spawn_args(serde_json::from_value(input.clone()).unwrap()).unwrap();
+    let (_, batch) = normalize_batch_task_args(serde_json::from_value(input).unwrap()).unwrap();
+    for args in [&single, &batch] {
+        let prepared = prepare_subagent_worker(&runtime, &db, vec![], args, "stage", None)
+            .await
+            .unwrap();
+        assert_eq!(prepared.isolation, ArtifactStaging);
+        assert_eq!(prepared.subtask_input["isolation"], "artifact_staging");
+        assert_eq!(prepared.effective_allowed_tools, ["run_shell"]);
+        assert_eq!(
+            prepared.config.tool_approval_mode,
+            nexa_core::approval::ToolApprovalMode::AllowAll
+        );
+        assert!(prepared
+            .config
+            .tool_approval_guidance()
+            .contains("Full Access"));
+    }
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    let prepared = prepare_subagent_worker(&runtime, &db, vec![], &single, "git", None)
+        .await
+        .unwrap();
+    assert_eq!(prepared.isolation, GitWorktree);
+    let mut seeded = single.clone();
+    seeded.route.staged_files = vec!["fixture.py".into()];
+    assert_eq!(
+        prepare_subagent_worker(&runtime, &db, vec![], &seeded, "stage", None)
+            .await
+            .unwrap()
+            .isolation,
+        ArtifactStaging
+    );
+    let mut read_only = single.clone();
+    read_only.route.isolation = Some(Inherit);
+    let failure = prepare_subagent_worker(&runtime, &db, vec![], &read_only, "read-only", None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        subagent_preflight_failure_from_error(&failure)
+            .unwrap()
+            .code,
+        "worker_isolation_required"
+    );
+    let mut implicit = single.clone();
+    implicit.allowed_tools = None;
+    let prepared = prepare_subagent_worker(&runtime, &db, vec![], &implicit, "implicit", None)
+        .await
+        .unwrap();
+    assert_eq!(prepared.isolation, Inherit);
+    assert!(!prepared.tools.contains("run_shell"));
+    implicit.route.required_checks.push("tests".into());
+    let prepared = prepare_subagent_worker(&runtime, &db, vec![], &implicit, "checks", None)
+        .await
+        .unwrap();
+    assert!(prepared.tools.contains("run_shell"));
+    implicit.allowed_tools = Some(vec![]);
+    let prepared = prepare_subagent_worker(&runtime, &db, vec![], &implicit, "empty", None)
+        .await
+        .unwrap();
+    assert!(!prepared.tools.contains("run_shell"));
+    runtime.allowed_tools = Some(vec![]);
+    let failure = prepare_subagent_worker(&runtime, &db, vec![], &single, "denied", None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        subagent_preflight_failure_from_error(&failure)
+            .unwrap()
+            .code,
+        "tool_scope_widening"
+    );
+}
+
+#[test]
+fn all_control_backends_and_delegation_tools_stay_with_parent() {
+    for name in nexa_core::tools::unified_control::BACKEND_NAMES
+        .iter()
+        .copied()
+        .chain([
+            "nexa_desktop",
+            "desktop_automation",
+            "computer_use",
+            "list_subagent_models",
+            "spawn_subagent",
+            "spawn_subagent_batch",
+            "observe_subagent_batch",
+            "judge_subagent_results",
+            "wait_subagent",
+            "cancel_subagent",
+            "send_subagent_input",
+            "close_subagent",
+            "observe_subagent",
+        ])
+    {
+        assert!(!can_delegate(name), "{name}");
+    }
+    assert!(can_delegate("read_files"));
 }
 
 #[test]
@@ -436,6 +574,24 @@ fn model_tool_schema_advertises_only_effective_delegated_permissions() {
     registry.register(Box::new(nexa_core::tools::run_shell_tool::RunShellTool));
     runtime.set_tool_registry(registry);
     let tool = SubagentTool::from_runtime(runtime.clone());
+    let unavailable = tool.parameters_schema();
+    assert_eq!(unavailable["properties"]["allowed_tools"]["maxItems"], 0);
+    assert_eq!(
+        unavailable["properties"]["isolation"]["enum"],
+        serde_json::json!(["inherit"])
+    );
+    let root = tempfile::tempdir().unwrap();
+    runtime.parent_conversation_id = Some("test-parent".into());
+    runtime.set_tool_registry(
+        runtime.get_tool_registry().unwrap().with_workspace(Some(
+            nexa_core::workspace::Workspace::validate(&[root
+                .path()
+                .to_string_lossy()
+                .into_owned()])
+            .unwrap(),
+        )),
+    );
+    let tool = SubagentTool::from_runtime(runtime.clone());
     assert_eq!(
         tool.parameters_schema()["properties"]["allowed_tools"]["items"]["enum"],
         serde_json::json!(["run_shell"])
@@ -456,6 +612,13 @@ fn model_tool_schema_advertises_only_effective_delegated_permissions() {
 
 #[test]
 fn explicit_empty_delegated_tools_remain_empty_and_long_lists_are_preserved() {
+    let aliases = normalize_spawn_args(serde_json::from_value(serde_json::json!({
+        "task": "Inspect", "allowed_tools": ["grep_files", "search_files", "date_search", "compare"]
+    })).unwrap()).unwrap();
+    assert_eq!(
+        aliases.allowed_tools.unwrap(),
+        ["search_files", "search_by_date", "compare_documents"]
+    );
     for names in [
         Vec::new(),
         (0..32).map(|index| format!("tool_{index}")).collect(),
@@ -1773,6 +1936,135 @@ fn register_test_worker(
             activity_runtime: nexa_core::activity::ActivityRuntime::new(),
         })
         .unwrap()
+}
+
+#[tokio::test]
+async fn delegation_completion_waits_through_timeout_and_cancelling_without_losing_results() {
+    use nexa_core::tools::DelegationCompletion;
+    let runtime = test_runtime();
+    let one = register_test_worker(&runtime, "one");
+    let two = register_test_worker(&runtime, "two");
+    one.events.start().await.unwrap();
+    two.events.start().await.unwrap();
+    let owner = &runtime.worker_handles;
+    let db = Database::open_memory().unwrap();
+    let wait = SubagentLifecycleTool {
+        runtime: runtime.clone(),
+        action: SubagentLifecycleAction::Wait,
+    };
+    let args = r#"{"agentId":"one","waitMs":0}"#;
+    let result = wait
+        .execute(nexa_core::tools::ToolExecutionContext::new(
+            "wait",
+            args,
+            &db,
+            &[],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(result.artifacts.unwrap()["timedOut"], true);
+    runtime.lifecycle.finish("one", SubagentLifecycleStatus::Completed,
+        Some(serde_json::json!({"result":"first finding","thinking":["private"],"toolEvents":["sensitive"]})), None).await.unwrap();
+    runtime.lifecycle.cancel("two").unwrap();
+    {
+        let mut join = owner.collect(true);
+        assert!(futures::poll!(&mut join).is_pending());
+        // Simulate steering interrupting the join.
+    }
+    assert!(owner.outstanding());
+    let first = owner.collect(false).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["result"], "first finding");
+    assert!(!first[0].to_string().contains("private"));
+    assert!(!first[0].to_string().contains("sensitive"));
+    assert!(owner.outstanding());
+    runtime
+        .lifecycle
+        .finish(
+            "two",
+            SubagentLifecycleStatus::Cancelled,
+            None,
+            Some("stopped".into()),
+        )
+        .await
+        .unwrap();
+    let last = owner.collect(true).await.unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0]["status"], "cancelled");
+    assert!(!owner.outstanding());
+    assert!(owner.collect(false).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn delegation_completion_accounts_only_for_the_batch_snapshot_returned() {
+    use nexa_core::tools::DelegationCompletion;
+    let runtime = test_runtime();
+    runtime.register_batch("batch", 2);
+    for id in ["one", "two"] {
+        let registration = register_test_worker(&runtime, id);
+        registration.events.start().await.unwrap();
+        runtime.add_batch_worker("batch", id, registration.cancel_token);
+    }
+    let failed = || {
+        failed_subagent_run_artifact(
+            "result".into(),
+            serde_json::from_value(serde_json::json!({"task":"inspect"})).unwrap(),
+            None,
+            &CoreError::Agent("incomplete".into()),
+        )
+    };
+    runtime
+        .lifecycle
+        .finish(
+            "two",
+            SubagentLifecycleStatus::Failed,
+            None,
+            Some("incomplete".into()),
+        )
+        .await
+        .unwrap();
+    runtime.record_batch_result("batch", 1, failed());
+    let db = Database::open_memory().unwrap();
+    let observe = ObserveSubagentBatchTool::from_runtime(runtime.clone());
+    let report = observe
+        .execute(nexa_core::tools::ToolExecutionContext::new(
+            "read",
+            r#"{"batchId":"batch","waitMs":0}"#,
+            &db,
+            &[],
+        ))
+        .await
+        .unwrap();
+    assert!(report.content.contains("incomplete"));
+    assert!(report.content.contains("[result | error]"));
+    assert!(runtime.worker_handles.outstanding());
+    assert!(runtime
+        .worker_handles
+        .collect(false)
+        .await
+        .unwrap()
+        .is_empty());
+    runtime
+        .lifecycle
+        .finish(
+            "one",
+            SubagentLifecycleStatus::Failed,
+            None,
+            Some("incomplete".into()),
+        )
+        .await
+        .unwrap();
+    runtime.record_batch_result("batch", 0, failed());
+    observe
+        .execute(nexa_core::tools::ToolExecutionContext::new(
+            "read2",
+            r#"{"batchId":"batch","afterSeq":1,"waitMs":0}"#,
+            &db,
+            &[],
+        ))
+        .await
+        .unwrap();
+    assert!(!runtime.worker_handles.outstanding());
 }
 
 #[tokio::test]
@@ -3805,6 +4097,7 @@ fn resuming_a_worker_inherits_its_name_unless_explicitly_renamed() {
 
 #[tokio::test]
 async fn resumed_delegation_restores_owned_spend_once_and_inherits_durable_names() {
+    use nexa_core::tools::DelegationCompletion;
     let db = Database::open_memory().unwrap();
     let conversation = db
         .create_conversation(&CreateConversationInput {
@@ -3869,6 +4162,10 @@ async fn resumed_delegation_restores_owned_spend_once_and_inherits_durable_names
     runtime.parent_task_run_id = Some(parent.id.clone());
     runtime.parent_conversation_id = Some(conversation.id.clone());
     runtime.restore_accounting(&db);
+    let earlier = runtime.worker_handles.collect(false).await.unwrap();
+    assert_eq!(earlier.len(), 1);
+    assert_eq!(earlier[0]["result"], "Owned evidence");
+    assert!(runtime.worker_handles.outstanding());
     let initial = runtime.budget.snapshot().await;
     assert_eq!(initial.calls_started, 2);
     assert_eq!(initial.remaining_calls, Some(1));
@@ -3892,6 +4189,10 @@ async fn resumed_delegation_restores_owned_spend_once_and_inherits_durable_names
     )
     .unwrap();
     assert_eq!(runtime.budget.snapshot().await.tokens_spent, 100);
+    let late = runtime.worker_handles.collect(true).await.unwrap();
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0]["result"], "Late evidence");
+    assert!(!runtime.worker_handles.outstanding());
     assert_eq!(runtime.budget.snapshot().await.tokens_spent, 100);
     assert_eq!(runtime.budget.snapshot().await.tokens_reserved, 0);
     let mut last = runtime

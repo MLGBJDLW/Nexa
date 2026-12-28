@@ -13,6 +13,7 @@ mod command_dispatch;
 mod commands;
 mod companion_window;
 mod computer_use_shortcut;
+mod control_standby;
 use nexa_agent_runtime::delegation_scheduler;
 mod desktop_agent_session;
 mod desktop_control_status;
@@ -308,6 +309,7 @@ fn request_application_exit(app: &tauri::AppHandle) {
         if let Some(browser) = app.try_state::<browser::BrowserState>() {
             browser.close_all_sessions().await;
         }
+        control_standby::handoff(&app);
         app.exit(0);
     });
 }
@@ -865,6 +867,9 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
 }
 
 fn main() {
+    if control_standby::helper_requested() {
+        return;
+    }
     #[cfg(windows)]
     if std::env::args_os()
         .nth(1)
@@ -882,6 +887,7 @@ fn main() {
         }
         return;
     }
+    control_standby::starting();
     let (ready, receiver) = tokio::sync::watch::channel(None);
     let app = tauri::Builder::default()
         .manage(DesktopStartup(receiver))
@@ -1161,7 +1167,7 @@ fn main() {
             commands::list_task_resume_checkpoints_cmd,
             commands::get_task_resume_prompt_cmd,
             commands::get_investigation_graph_cmd,
-            async commands::list_tool_access_map_cmd(state, mcp_state),
+            async commands::list_tool_access_map_cmd(state, mcp_state, worker_only),
             commands::list_capability_packages_cmd,
             async commands::get_package_host_snapshot_cmd(state, project_id),
             async commands::approve_knowledge_export(window, state, exports, source_ids),
@@ -1220,7 +1226,7 @@ fn main() {
             async commands::get_conversation_sources_cmd(state, conversation_id),
             // User memories
             async commands::list_user_memories_cmd(state),
-            async commands::create_user_memory_cmd(state, content),
+            async commands::create_user_memory_cmd(state, content, pinned),
             async commands::update_user_memory_cmd(state, id, content),
             async commands::delete_user_memory_cmd(state, id),
             async commands::list_agent_procedural_memories_cmd(state, limit, query),
@@ -1338,6 +1344,8 @@ fn main() {
             commands::remove_appearance_cmd,
             update_tray_menu_cmd,
             computer_use_shortcut::set_computer_use_shortcut_cmd,
+            control_standby::control_standby_cmd,
+            control_standby::take_control_launch_cmd,
             async commands::synthesize_speech_preview_cmd(app_handle, state, text, config),
             async commands::refresh_tts_voice_catalog_cmd(config),
             commands::clear_speech_cache_cmd,
@@ -1423,6 +1431,8 @@ fn main() {
             desktop_control_status::desktop_control_status_cmd,
             desktop_control_status::panel::open_computer_use_panel_cmd,
             desktop_control_status::panel::computer_use_bar_enabled_cmd,
+            desktop_control_status::panel::computer_use_action_pace_cmd,
+            desktop_control_status::panel::computer_use_click_review_cmd,
             desktop_control_status::panel::create_fast_workspace_cmd,
             desktop_control_status::panel::fast_bar_checkpoint_cmd,
             desktop_control_status::panel::fast_local_answer_cmd,

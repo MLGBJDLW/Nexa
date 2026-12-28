@@ -458,6 +458,62 @@ async fn desktop_stop_rejects_queued_and_future_approvals_without_cancelling_cha
 }
 
 #[tokio::test]
+async fn desktop_review_stop_and_abandoned_folder_prompts_release_pending_requests() {
+    let pending: PendingToolApprovals = Default::default();
+    let stop = CancellationToken::new();
+    let chat = CancellationToken::new();
+    let callback = build_desktop_approval_callback(DesktopApprovalCallbackInput {
+        db: Arc::new(Database::open_memory().unwrap()),
+        task_run_id: "review-stop".into(),
+        approval_runtime: DesktopAgentApprovalRuntime {
+            pending: pending.clone(),
+            session_store: SessionApprovalStore::default(),
+            approval_mode: ToolApprovalMode::Ask,
+        },
+        cancellation: chat.clone(),
+        desktop_stop: stop.clone(),
+    });
+    let request = |name: &str| {
+        let mut req = ApprovalRequest::new(
+            name,
+            name,
+            &serde_json::json!({}),
+            ApprovalRisk::High,
+            "Review",
+        )
+        .with_default_deadline();
+        req.choices = vec!["Continue".into(), "Decline".into()];
+        req
+    };
+    let mut folder = callback(request("add_workspace_folder"));
+    let mut review = callback(request("desktop_review"));
+    assert!(futures::poll!(&mut folder).is_pending());
+    assert!(futures::poll!(&mut review).is_pending());
+    stop.cancel();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), review)
+            .await
+            .unwrap(),
+        ApprovalDecision::Deny
+    );
+    assert!(!chat.is_cancelled());
+    assert!(futures::poll!(&mut folder).is_pending());
+    // The outer timeout drops the callback while a snapshot holds its lock.
+    let guard = pending.lock().await;
+    assert_eq!(guard.len(), 1);
+    drop(folder);
+    assert!(guard["add_workspace_folder"].sender.is_closed());
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !pending.lock().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn explicitly_granted_window_task_reuses_only_its_exact_permission() {
     let pending = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
     let store = SessionApprovalStore::default();

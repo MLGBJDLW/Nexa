@@ -7,6 +7,26 @@ use nexa_core::{
     mixture_of_agents::MoaAdvisorModel,
 };
 
+pub(crate) fn record_usage(
+    db: &std::sync::Arc<nexa_core::db::Database>,
+    conversation: &str,
+    turn: &str,
+    cancel: &nexa_core::agent::CancellationToken,
+    slot: &nexa_core::mixture_of_agents::MoaReferenceSlot,
+    usage: &Usage,
+    accepted: bool,
+) -> Result<(), CoreError> {
+    super::usage_accounting::RuntimeUsageAccounting::new(
+        db.clone(),
+        conversation.into(),
+        turn.into(),
+        &slot.provider,
+        cancel.clone(),
+        None,
+    )?
+    .finish_advisor(&slot.model, usage, accepted)
+}
+
 pub(crate) enum SubscriptionAdvisor {
     Codex,
     Copilot,

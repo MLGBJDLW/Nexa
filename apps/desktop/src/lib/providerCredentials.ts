@@ -107,10 +107,10 @@ export function credentialFeatureEndpoint(
   if (!targetScope) return null;
   const sourceScope = providerCredentialScope(source.provider, source.baseUrl);
   if (sourceScope === targetScope) return preset.baseUrl ?? null;
-  // The Singapore speech adapter uses the corresponding regional operations on
+  // Singapore speech and search adapters use the corresponding regional operations on
   // the Singapore authority. Individual model/voice availability is regional.
   if (sourceUrl && sourceScope === 'alibaba-model-studio:singapore' && targetScope === 'alibaba-model-studio:beijing'
-    && (feature === 'stt' || feature === 'tts') && WORKSPACE_ROUTES['ap-southeast-1'][`${feature}:${preset.id}`]) {
+    && (feature === 'stt' || feature === 'tts' || feature === 'webSearch') && WORKSPACE_ROUTES['ap-southeast-1'][`${feature}:${preset.id}`]) {
     return new URL(target.pathname, sourceUrl.origin).href;
   }
   return null;

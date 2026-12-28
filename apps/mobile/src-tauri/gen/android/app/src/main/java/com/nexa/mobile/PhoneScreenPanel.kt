@@ -218,6 +218,7 @@ class PhoneScreenPanel(private val service: PhoneAccessibilityService) {
         } catch (_: Exception) { status?.setText(R.string.overlay_translation_unpositioned) }
     }
 
+    internal fun overlayId() = root.phoneOverlayId()
     fun suspend() { root?.visibility = View.GONE }
     fun restore() { root?.visibility = View.VISIBLE }
     fun close() {

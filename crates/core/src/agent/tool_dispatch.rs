@@ -1219,6 +1219,21 @@ impl ToolDispatchRuntime<'_> {
             .flatten();
         #[cfg(all(windows, feature = "desktop-control"))]
         let desktop_prompt = desktop_prompt.as_deref().unwrap_or_default();
+        let phone_request = self
+            .tools
+            .contains("phone_control")
+            .then(|| {
+                messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.is_user_request())
+                    .map(|m| m.text_content())
+            })
+            .flatten()
+            .unwrap_or_default();
+        let phone_prompt = phone_request.as_str();
+        #[cfg(not(all(windows, feature = "desktop-control")))]
+        let desktop_prompt = "";
         let mut cell = CellDispatch::default();
         let execution_conversation_id = self
             .tool_scope
@@ -1420,6 +1435,16 @@ impl ToolDispatchRuntime<'_> {
                         let mut invocation = scheduling.invocation;
                         let parsed_args = &invocation.arguments;
                         let tool_timeout = scheduling.timeout;
+                        let verified_sequence = parsed_args["action"] == crate::tools::verified_sequence::ACTION
+                            && matches!(execution_call.name.as_str(), "phone_control" | "nexa_desktop");
+                        if verified_sequence && (tool_calls.len() != 1 || self.live_voice || workspace_isolation
+                            || self.config.execution_mode.is_plan() || !self.config.nexa_mode_control()) {
+                            let error = crate::tools::structured_tool_error_result_with_side_effect(
+                                &tc.id, "sequence_not_allowed", "Use a single verified navigation request in an interactive Nexa Mode turn. No input sent.",
+                                serde_json::json!({"tool":"computer_use"}), false, crate::tools::ToolSideEffect::NotStarted, None);
+                            return FinishedToolExecution { index, call:tc, timeout:tool_timeout,
+                                outcome:ToolExecutionOutcome::Result(error,ToolRunStatus::Declined), elapsed:Duration::ZERO };
+                        }
                         #[cfg(all(windows, feature = "desktop-control"))]
                         if execution_call.name == "nexa_desktop"
                             && (!crate::live_analysis::fast_control::valid_proposal(parsed_args)
@@ -1539,6 +1564,36 @@ impl ToolDispatchRuntime<'_> {
                         #[cfg(not(all(windows, feature = "desktop-control")))]
                         let submission_review = false;
                         let submission_review = submission_review || (execution_call.name=="nexa_desktop" && parsed_args.get("confirm_ms").is_some());
+                        if delegated && self.config.tool_approval_mode == ToolApprovalMode::Ask {
+                            let phone = execution_call.name=="phone_control";
+                            let host_sensitive = submission_review || (phone && self.tools.get("phone_control")
+                                .is_some_and(|tool|tool.sensitive_control_target(parsed_args)));
+                            if let Some(reason)=super::desktop_review::classify(
+                                &execution_call.name,if phone{phone_prompt}else{desktop_prompt},parsed_args,host_sensitive
+                            ) {
+                                #[cfg(all(windows,feature="desktop-control"))]
+                                let reservation=if !phone {
+                                    self.tools.get("nexa_desktop").and_then(|tool|tool.desktop_camera(execution_conversation_id?))
+                                        .and_then(|camera|camera.review(parsed_args).ok().flatten())
+                                } else {None};
+                                let approved=super::desktop_review::review(self.approval_callback.as_ref(),&approval_tx,
+                                    self.cancel_token,parsed_args,"before",reason).await;
+                                if !approved || steering_pending(self.steering) {
+                                    #[cfg(all(windows,feature="desktop-control"))]
+                                    if let (Some(chat),Some(turn))=(execution_conversation_id,execution_turn_id){
+                                        crate::tools::computer_use_tool::stop_desktop_session(chat,turn);
+                                    }
+                                    let result=crate::tools::structured_tool_error_result_with_side_effect(
+                                        &tc.id,"control_review_declined","Control returned to the user. No input was sent.",
+                                        serde_json::json!({"recovery":"Stop this turn. Do not request another gesture."}),
+                                        false,crate::tools::ToolSideEffect::NotStarted,None);
+                                    return FinishedToolExecution {index,call:tc,timeout:tool_timeout,
+                                        outcome:ToolExecutionOutcome::Result(result,ToolRunStatus::Declined),elapsed:Duration::ZERO};
+                                }
+                                #[cfg(all(windows,feature="desktop-control"))]
+                                if let Some(reservation)=reservation {reservation.approved();}
+                            }
+                        }
                         // Keep the draft/recipient, close-count and freshness checks even
                         // when this turn already authorizes the requested submission.
                         let needs_human_review = submission_review && !delegated;
@@ -1964,9 +2019,32 @@ impl ToolDispatchRuntime<'_> {
                             }
                         }
 
+                        let workspace_tools = if workspace_isolation {
+                            None
+                        } else {
+                            match self.tools.with_approved_workspace(
+                                &execution_call.name, parsed_args,
+                                crate::tools::workspace_access::Access {
+                                    db, chat:execution_conversation_id, turn:execution_turn_id, sources:source_scope,
+                                    mode:self.config.tool_approval_mode, approval:self.approval_callback.as_ref(),
+                                    events:&approval_tx, cancel:self.cancel_token,
+                                },
+                            ).await {
+                                Ok(registry) => registry,
+                                Err(error) => {
+                                    let denied = crate::tools::structured_tool_error_result_with_side_effect(
+                                        &tc.id,"workspace_access_denied",error.to_string(),
+                                        serde_json::json!({"tool":tc.name,"recovery":"Use the approved workspace. Do not retry a denied request through another tool."}),
+                                        false,crate::tools::ToolSideEffect::NotStarted,None);
+                                    return FinishedToolExecution {index,call:tc,timeout:tool_timeout,
+                                        outcome:ToolExecutionOutcome::Result(denied,ToolRunStatus::Declined),elapsed:Duration::ZERO};
+                                }
+                            }
+                        };
+
                         // The user may have corrected a desktop command while
                         // its approval dialog was open. Yield before injection.
-                        if execution_call.name == "nexa_desktop"
+                        if (execution_call.name == "nexa_desktop" || verified_sequence)
                             && self.config.request_kind.is_fast_computer_use()
                             && action_reconciliation_blocks(&execution_call.name, parsed_args)
                             && steering_pending(self.steering)
@@ -2008,7 +2086,7 @@ impl ToolDispatchRuntime<'_> {
                             // queued. Cancel only that gesture, not the turn
                             // which must read the correction and reconcile.
                             let gesture = (self.steering.is_some()
-                                && execution_call.name=="nexa_desktop"
+                                && (execution_call.name=="nexa_desktop" || verified_sequence)
                                 && self.config.request_kind.is_fast_computer_use())
                                 .then(||self.cancel_token.child_token());
                             let dispatch_token=gesture.as_ref().unwrap_or(self.cancel_token);
@@ -2019,7 +2097,7 @@ impl ToolDispatchRuntime<'_> {
                             // registry's sole execution entry. The immutable
                             // registry resolves the same admitted backend and
                             // can return repair guidance in the public shape.
-                            let exec_fut = self.tools.execute(
+                            let exec_fut = workspace_tools.as_ref().unwrap_or(self.tools).execute(
                                 &tc.name,
                                 crate::tools::ToolExecutionContext {
                                     workspace: execution_workspace,
@@ -2031,7 +2109,7 @@ impl ToolDispatchRuntime<'_> {
                                     conversation_id: execution_conversation_id,
                                     turn_id: execution_turn_id,
                                     execution_id: Some(&execution_id),
-                                    tool_registry: Some(discovery_tools),
+                                    tool_registry: Some(workspace_tools.as_ref().unwrap_or(discovery_tools)),
                                     cancel_token: Some(dispatch_token),
                                     activity_runtime: Some(&scoped_activity_runtime),
                                     event_tx: Some(&progress_tx),
@@ -2205,6 +2283,32 @@ impl ToolDispatchRuntime<'_> {
                             }
                         }
                         let tool_elapsed = tool_start.elapsed();
+                        #[cfg(all(windows, feature = "desktop-control"))]
+                        let mut outcome = outcome;
+                        // Review a delivered click outside its execution timeout.
+                        // Taking over withdraws future input authority, never the
+                        // already-completed receipt. A session grant is not a
+                        // review decision and full access remains uninterrupted.
+                        #[cfg(all(windows, feature = "desktop-control"))]
+                        if execution_call.name == "nexa_desktop"
+                            && self.config.tool_approval_mode == ToolApprovalMode::Ask
+                            && self.approval_callback.is_some()
+                        {
+                            if let (Some(chat),Some(turn),ToolExecutionOutcome::Result(result, ToolRunStatus::Completed))
+                                = (execution_conversation_id,execution_turn_id,&mut outcome) {
+                                if let Some(reason) = crate::tools::computer_use_tool::pacing::review_reason(
+                                    db, parsed_args, result.artifacts.as_ref()
+                                ) {
+                                    let keep_control=super::desktop_review::review(
+                                        self.approval_callback.as_ref(), &approval_tx, self.cancel_token, parsed_args, "after", reason
+                                    ).await;
+                                    if !keep_control {
+                                        crate::tools::computer_use_tool::stop_desktop_session(chat,turn);
+                                    }
+                                    crate::tools::computer_use_tool::pacing::record_review(result,keep_control);
+                                }
+                            }
+                        }
                         FinishedToolExecution {
                             index,
                             call: tc,

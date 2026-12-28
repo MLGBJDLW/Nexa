@@ -1785,6 +1785,7 @@ impl Database {
     /// evidence and cancellation. It never adopts the mounted chat, its
     /// sources, persona, prompt, draft, or a previous bar's turn.
     pub fn create_fast_workspace(&self, connection_id: &str) -> Result<String, CoreError> {
+        crate::control_history::prune(&self.conn())?;
         let id = format!("fast-control-{}", new_id());
         let rows = self.conn().execute(
             "INSERT INTO conversations(id,title,provider,model,agent_config_id,title_is_auto)
@@ -1823,14 +1824,14 @@ impl Database {
         }
         let db = self.conn();
         let mut stmt=db.prepare(
-            "SELECT r.id,r.status,substr(m.content,1,480),r.error_message IS NOT NULL
+            "SELECT r.id,r.status,m.content,r.error_message IS NOT NULL,m.id,r.turn_id
              FROM agent_task_runs r
              JOIN conversations c ON c.id=r.conversation_id
              JOIN messages m ON m.id=r.user_message_id AND m.conversation_id=c.id
              WHERE c.id=?1 AND c.archived_at IS NULL AND m.role='user'
              AND m.display_artifact_kind='fastComputerUse'
              AND coalesce(json_extract(m.artifacts_json,'$.computerUseModel.connectionId'),c.agent_config_id)=?2
-             AND r.model=?3 AND r.finished_at IS NOT NULL
+             AND r.model=?3 AND r.finished_at IS NOT NULL AND unixepoch(m.created_at)>unixepoch()-2592000
              ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1")?;
         let mut rows = stmt.query(rusqlite::params![workspace, connection, model])?;
         let Some(row) = rows.next()? else {
@@ -1838,18 +1839,37 @@ impl Database {
         };
         let run: String = row.get(0)?;
         let state: String = row.get(1)?;
-        let request: String = row.get(2)?;
+        let request: String = crate::control_history::load(
+            workspace,
+            &row.get::<_, String>(4)?,
+            "content",
+            row.get(2)?,
+        )?
+        .chars()
+        .take(480)
+        .collect();
         let error: bool = row.get(3)?;
+        let turn: String = row.get(5)?;
+        let note = crate::control_history::read_note(&db, workspace, &turn)?;
+        let remaining = note.as_ref().map_or(0, |note| note.task.remaining());
         let (views,delivered,uncertain):(i64,i64,i64)=db.query_row(
             "SELECT count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.status')='inspection'),
-               count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.evidence.delivery')='delivered'),
+               coalesce(sum(CASE
+                 WHEN json_type(payload_json,'$.run.artifacts.sequence.steps')='array' THEN
+                   (SELECT count(*) FROM json_each(payload_json,'$.run.artifacts.sequence.steps') AS step
+                    WHERE step.type='object' AND json_extract(step.value,'$.status')='verified'
+                      AND json_extract(step.value,'$.action') IN ('move','scroll','click','type','set_text','scroll_forward','scroll_backward'))
+                 WHEN json_extract(payload_json,'$.run.artifacts.data.evidence.delivery')='delivered' THEN 1
+                 ELSE 0 END),0),
                count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.evidence.uncertain')=1 OR
                                       json_extract(payload_json,'$.run.artifacts.sideEffect')='may_have_occurred')
-             FROM agent_run_events WHERE run_id=?1 AND kind='toolCompleted'",
+             FROM (SELECT nexa_snapshot_json_v1(payload_json) AS payload_json
+                   FROM agent_run_events WHERE run_id=?1 AND kind='toolCompleted')",
             [&run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         Ok(Some(
             serde_json::json!({"request":request,"views":views,"delivered":delivered,
-            "uncertain":error||uncertain>0||state!="completed"}),
+            "remaining":remaining, "uncertain":error||state!="completed"||note.as_ref().map_or(uncertain>0,|n|n.uncertain),
+            "lastBatch":note.and_then(|n| n.last_batch)}),
         ))
     }
 
@@ -3008,6 +3028,18 @@ impl Database {
             existing_sort_order,
         )) = existing
         {
+            let existing_content = crate::control_history::load(
+                &message.conversation_id,
+                &existing_message_id,
+                "content",
+                existing_content,
+            )?;
+            let existing_artifacts = crate::control_history::artifacts(
+                &message.conversation_id,
+                &existing_message_id,
+                existing_artifacts,
+                false,
+            )?;
             let same_request = existing_content == message.content
                 && existing_artifacts == artifacts_json
                 && images.matches(existing_attachments.as_deref())
@@ -3054,10 +3086,10 @@ impl Database {
                 &message.id,
                 &message.conversation_id,
                 role,
-                &message.content,
+                crate::control_history::store(&message.conversation_id,&message.id,"content",&message.content)?.as_ref(),
                 &message.tool_call_id,
                 &tool_calls_json,
-                &artifacts_json,
+                crate::control_history::artifacts(&message.conversation_id,&message.id,artifacts_json,true)?,
                 message.token_count,
                 next,
                 &message.thinking,
@@ -4564,13 +4596,13 @@ fn insert_message(
                 &msg.id,
                 &msg.conversation_id,
                 role_str,
-                &msg.content,
+                crate::control_history::store(&msg.conversation_id,&msg.id,"content",&msg.content)?.as_ref(),
                 &msg.tool_call_id,
                 &tool_calls_json,
-                &artifacts_json,
+                crate::control_history::artifacts(&msg.conversation_id,&msg.id,artifacts_json,true)?,
                 msg.token_count,
                 msg.sort_order,
-                &msg.thinking,
+                msg.thinking.as_deref().map(|text|crate::control_history::store(&msg.conversation_id,&msg.id,"thinking",text)).transpose()?.as_deref(),
                 images.store(conn)?,
             ],
         )?;
@@ -4600,6 +4632,14 @@ impl Database {
             Some(json) => serde_json::from_str::<serde_json::Value>(&json)?,
             None => serde_json::json!({}),
         };
+        let content =
+            crate::control_history::load(&conversation_id, message_id, "content", content)?;
+        crate::control_history::project_artifacts(
+            &conversation_id,
+            message_id,
+            &mut artifacts,
+            false,
+        )?;
         let replay_changed = artifacts
             .get(LLM_CONTEXT_CONTENT_ARTIFACT_KEY)
             .and_then(serde_json::Value::as_str)
@@ -4636,6 +4676,12 @@ impl Database {
             }
         }
 
+        crate::control_history::project_artifacts(
+            &conversation_id,
+            message_id,
+            &mut artifacts,
+            true,
+        )?;
         let artifacts_json = serde_json::to_string(&artifacts)?;
         let affected = conn.execute(
             "UPDATE messages SET artifacts_json = ?2 WHERE id = ?1",
@@ -4832,6 +4878,12 @@ impl Database {
                 thinking,
                 image_attachments_json,
             ) = row?;
+            let content = crate::control_history::load(&conv_id, &id, "content", content)?;
+            let thinking = thinking
+                .map(|v| crate::control_history::load(&conv_id, &id, "thinking", v))
+                .transpose()?;
+            let artifacts_json =
+                crate::control_history::artifacts(&conv_id, &id, artifacts_json, false)?;
             let tool_calls: Vec<ToolCallRequest> = match tc_json {
                 Some(json) => serde_json::from_str(&json)?,
                 None => Vec::new(),
@@ -4957,8 +5009,11 @@ fn insert_archived_messages(
             .transpose()?;
         let images =
             image_store::PreparedImages::from_attachments(msg.image_attachments.as_deref())?;
+        let archive_id = new_id();
+        let artifacts =
+            crate::control_history::artifacts(conversation_id, &archive_id, artifacts, true)?;
         stmt.execute(rusqlite::params![
-            new_id(),
+            archive_id,
             checkpoint_id,
             conversation_id,
             role_to_str(&msg.role),
@@ -4998,7 +5053,7 @@ fn copy_checkpoint_messages(
         ));
     }
     let mut live_ids = tx.prepare(
-        "SELECT id,role,CASE WHEN role='system' THEN content ELSE '' END FROM messages WHERE conversation_id=?1 ORDER BY sort_order,id"
+        "SELECT id,role,CASE WHEN role='system' THEN nexa_copy_control(conversation_id,id,'content',content,'','') ELSE '' END FROM messages WHERE conversation_id=?1 ORDER BY sort_order,id"
     )?;
     let live = live_ids
         .query_map([&checkpoint.conversation_id], |row| {
@@ -5015,8 +5070,9 @@ fn copy_checkpoint_messages(
         && !live.iter().any(|(_, summary)| *summary)
     {
         let mut identical = tx.prepare(
-            "SELECT m.role=a.role AND m.content=a.content AND m.tool_call_id IS a.tool_call_id
-                 AND m.tool_calls_json IS a.tool_calls_json AND m.artifacts_json IS a.artifacts_json
+            "SELECT m.role=a.role AND nexa_copy_control(m.conversation_id,m.id,'content',m.content,'','')=nexa_read_history(a.conversation_id,a.id,'archive.content',a.content) AND m.tool_call_id IS a.tool_call_id
+                 AND m.tool_calls_json IS a.tool_calls_json
+                 AND nexa_copy_control(m.conversation_id,m.id,'artifacts',m.artifacts_json,'','') IS nexa_copy_control(a.conversation_id,a.id,'artifacts',a.artifacts_json,'','')
                  AND m.image_attachments_json IS a.image_attachments_json
              FROM messages m, archived_messages a WHERE m.id=?1 AND a.id=?2",
         )?;
@@ -5038,9 +5094,30 @@ fn copy_checkpoint_messages(
         let mut read_images = tx.prepare(&format!(
             "SELECT image_attachments_json FROM {table} WHERE id=?1"
         ))?;
+        let body = if table == "archived_messages" {
+            "nexa_read_history(conversation_id,id,'archive.content',content)"
+        } else {
+            "content"
+        };
+        let (body, artifacts, thought) = if checkpoint.conversation_id.starts_with("fast-control-")
+            || destination.starts_with("fast-control-")
+        {
+            let kind = if table == "archived_messages" {
+                "archive.content"
+            } else {
+                "content"
+            };
+            (
+                format!("nexa_copy_control(conversation_id,id,'{kind}',{body},?2,?1)"),
+                "nexa_copy_control(conversation_id,id,'artifacts',artifacts_json,?2,?1)",
+                format!("nexa_copy_control(conversation_id,id,'thinking',{thinking},?2,?1)"),
+            )
+        } else {
+            (body.to_owned(), "artifacts_json", thinking.to_owned())
+        };
         let mut copy = tx.prepare(&format!(
             "INSERT INTO messages(id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,sort_order,thinking,image_attachments_json)
-             SELECT ?1,?2,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,?3,{thinking},?4 FROM {table} WHERE id=?5"
+             SELECT ?1,?2,role,{body},tool_call_id,tool_calls_json,{artifacts},token_count,?3,{thought},?4 FROM {table} WHERE id=?5 AND conversation_id=?6"
         ))?;
         let mut insert = |id: &str, target: &str, order: usize| -> Result<(), CoreError> {
             // Existing manifests contain references only. Historical inline images
@@ -5052,7 +5129,8 @@ fn copy_checkpoint_messages(
                 destination,
                 order,
                 images.store(tx)?,
-                id
+                id,
+                checkpoint.conversation_id
             ])?;
             Ok(())
         };
@@ -5293,7 +5371,7 @@ impl Database {
         )?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, original_sort_order,
+            "SELECT id, conversation_id, role, nexa_read_history(conversation_id,id,'archive.content',content), tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, original_sort_order,
                     (SELECT payload FROM archived_message_images WHERE message_id=archived_messages.id)
              FROM archived_messages
              WHERE checkpoint_id = ?1 AND conversation_id = ?2
@@ -5333,6 +5411,8 @@ impl Database {
                 sort_order,
                 images,
             ) = row?;
+            let artifacts_json =
+                crate::control_history::artifacts(&conv_id, &id, artifacts_json, false)?;
             let tool_calls: Vec<ToolCallRequest> = match tc_json {
                 Some(json) => serde_json::from_str(&json)?,
                 None => Vec::new(),
@@ -6759,6 +6839,161 @@ mod tests {
         db.archive_conversation(&a).unwrap();
         assert!(db.list_archived_conversations().unwrap().is_empty());
         assert!(db.create_fast_workspace("missing").is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn protected_checkpoint_branch_rekeys_live_tail_and_restored_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::new(temp.path().join("branch.db")).unwrap();
+        let chat = "fast-control-branch";
+        db.conn()
+            .execute(
+                "INSERT INTO conversations(id,provider,model) VALUES(?1,'test','model')",
+                [chat],
+            )
+            .unwrap();
+        let mut head = title_test_message("head", Role::User, "first", Some("fastComputerUse"));
+        head.conversation_id = chat.into();
+        head.artifacts.as_mut().unwrap()["computerUseInstructions"] =
+            serde_json::json!("private rules");
+        db.add_message(&head).unwrap();
+        let checkpoint = db
+            .create_checkpoint_with_messages(chat, "test", 1, &[head.clone()])
+            .unwrap();
+        // Simulate compaction, leaving a live tail behind the archive.
+        db.delete_messages(chat).unwrap();
+        let mut tail = title_test_message(
+            "tail",
+            Role::Assistant,
+            "tail reply",
+            Some("assistantArtifacts"),
+        );
+        tail.conversation_id = chat.into();
+        tail.sort_order = 1;
+        tail.thinking = Some("tail reasoning".into());
+        tail.artifacts.as_mut().unwrap()["llmContextContent"] = serde_json::json!("tail context");
+        db.add_message(&tail).unwrap();
+        let branch = db.branch_checkpoint(&checkpoint).unwrap().conversation;
+        let copies = db.get_messages(&branch.id).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_ne!(copies[1].id, tail.id);
+        assert_eq!(copies[0].content, head.content);
+        assert_eq!(copies[0].artifacts, head.artifacts);
+        assert_eq!(copies[1].content, tail.content);
+        assert_eq!(copies[1].thinking, tail.thinking);
+        assert_eq!(copies[1].artifacts, tail.artifacts);
+        let restored = db
+            .restore_checkpoint_into_conversation(&checkpoint)
+            .unwrap();
+        assert_eq!(restored[0].content, head.content);
+        assert_eq!(restored[0].artifacts, head.artifacts);
+        assert!(db.conn().query_row("SELECT content LIKE 'nexa-bar:v1:%' AND instr(artifacts_json,'private rules')=0 FROM messages WHERE id='head'",[],|r|r.get::<_,bool>(0)).unwrap());
+        db.conn().execute("UPDATE messages SET content=(SELECT content FROM messages WHERE id='head') WHERE id='tail'",[]).unwrap();
+        let count = || {
+            db.conn()
+                .query_row("SELECT count(*) FROM conversations", [], |r| {
+                    r.get::<_, usize>(0)
+                })
+                .unwrap()
+        };
+        let before = count();
+        assert!(db.branch_checkpoint(&checkpoint).is_err());
+        assert_eq!(before, count());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn control_history_real_launch_replay_reset_and_retention() {
+        let db = Database::open_memory().unwrap();
+        db.conn().execute("INSERT INTO agent_configs(id,name,provider,model,api_key) VALUES('fixture','Fixture','open_ai','test','')",[]).unwrap();
+        let chat = db.create_fast_workspace("fixture").unwrap();
+        let mut msg = title_test_message(
+            "control-id",
+            Role::User,
+            "personal bar request",
+            Some("fastComputerUse"),
+        );
+        msg.conversation_id = chat.clone();
+        msg.artifacts.as_mut().unwrap()["llmContextContent"] =
+            serde_json::json!("private projection");
+        msg.artifacts.as_mut().unwrap()["computerUseInstructions"] =
+            serde_json::json!("private instructions");
+        let send = || {
+            db.create_agent_turn_and_run(
+                &msg,
+                "Fixture",
+                Some("open_ai"),
+                Some("test"),
+                "test-turn",
+            )
+            .unwrap()
+        };
+        let run = send();
+        assert!(send().reused);
+        let raw: String = db
+            .conn()
+            .query_row(
+                "SELECT content || artifacts_json FROM messages WHERE id='control-id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!raw.contains("personal bar request") && !raw.contains("private projection"));
+        assert!(!raw.contains("private instructions"));
+        let history = db.get_messages(&chat).unwrap();
+        assert_eq!(history[0].content, msg.content);
+        assert_eq!(history[0].artifacts, msg.artifacts);
+        let mut note = crate::control_history::Note::default();
+        note.record("web_search", false, None);
+        note.record(
+            "computer_use",
+            true,
+            Some(&serde_json::json!({"sequence":{
+                "total":2, "completed":1, "replay":false,
+                "steps":[{"status":"verified"},{"status":"unverified"}]
+            }})),
+        );
+        db.save_control_note(&chat, &run.turn_id, &note).unwrap();
+        db.conn()
+            .execute("UPDATE control_resume_notes SET expires_at=0", [])
+            .unwrap();
+        crate::control_history::prune(&db.conn()).unwrap();
+        assert_eq!(
+            db.control_note(&chat, &run.turn_id).unwrap(),
+            Some(note.clone())
+        );
+        db.save_control_note(&chat, &run.turn_id, &note).unwrap();
+        db.finish_agent_task_run(&run.run_id, "completed", None, None, None)
+            .unwrap();
+        let checkpoint = db
+            .fast_bar_checkpoint(&chat, "fixture", "test")
+            .unwrap()
+            .unwrap();
+        assert_eq!(checkpoint["lastBatch"]["verified"], 1);
+        assert_eq!(checkpoint["uncertain"], true);
+        assert_eq!(
+            db.fast_bar_checkpoint(&chat, "fixture", "test")
+                .unwrap()
+                .unwrap()["request"],
+            msg.content
+        );
+        db.conn()
+            .execute("UPDATE control_resume_notes SET expires_at=0", [])
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE messages SET created_at=datetime('now','-31 days')",
+                [],
+            )
+            .unwrap();
+        crate::control_history::prune(&db.conn()).unwrap();
+        assert!(db.control_note(&chat, &run.turn_id).unwrap().is_none());
+        assert!(db.get_messages(&chat).unwrap()[0].content.is_empty());
+        assert!(db
+            .fast_bar_checkpoint(&chat, "fixture", "test")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

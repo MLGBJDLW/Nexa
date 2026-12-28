@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_screen_title">Nexa Live · Показ экрана</string>
+    <string name="live_screen_body">Выбранный экран передаётся модели Live.</string>
+    <string name="live_screen_stop">Остановить показ</string>
+</resources>

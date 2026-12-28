@@ -607,6 +607,13 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       runEvents.length = 0;
       eventSequence = 0; runStatus = 'running'; finalAnswer = null; interrupted = null;
     },
+    reviewClick: () => {
+      approvalItems=[{runId:"run-1",request:{
+        id:"review-1",toolName:"desktop_review",targetKind:"desktop_after_review",targetValue:"private-id",
+        argumentsPreview: JSON.stringify({stage:"after",action:"click",reason:"follow",frame:18}),
+        reason:"internal-review",choices:["Continue","Take over"],
+      }}];
+    },
     requests: (questionType = "single_choice", choices?: string[], status?: 'submitted' | 'acknowledged') => {
       if (status) runStatus = 'awaiting_user_input';
       approvalItems = [
@@ -1746,6 +1753,21 @@ test("revoking the phone releases capture and exposes the pairing recovery actio
   await expect(
     page.getByRole("heading", { name: "Your agent, within reach" }),
   ).toBeVisible();
+});
+
+test('phone reviews a completed click with no reusable grant or raw diagnostic', async ({page})=>{
+  const app=await fixture(page);
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  await selectControl(page.getByLabel('Conversation',{exact:true}),'chat-1');
+  app.reviewClick();
+  app.emit('approvalRequested',{});
+  const card=page.getByTestId('desktop-review');
+  await expect(card).toContainText('cannot undo');
+  await expect(card).not.toContainText('private-id');
+  await expect(card.getByRole('button',{name:'Allow once'})).toHaveCount(0);
+  await card.getByRole('button',{name:'Continue',exact:true}).click();
+  await expect.poll(()=>app.counts().actions.find(action=>action.method==='approvals.respond')?.params)
+    .toEqual({requestId:'review-1',decision:'select_option:0'});
 });
 
 test('phone sends the selected native answer without granting generic tool permission', async ({ page }) => {

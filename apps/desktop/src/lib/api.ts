@@ -1745,6 +1745,9 @@ export const getInvestigationGraph = (runId: string) =>
 export const listToolAccessMap = () =>
   invoke<ToolAccessInfo[]>('list_tool_access_map_cmd');
 
+export const listWorkerToolAccess = () =>
+  invoke<ToolAccessInfo[]>('list_tool_access_map_cmd', { workerOnly: true });
+
 export const getLearningGovernanceSnapshot = () =>
   invoke<LearningGovernanceSnapshot>('get_learning_governance_snapshot_cmd');
 
@@ -2304,8 +2307,8 @@ export const deleteFileCheckpoint = (checkpointId: string) =>
 export const listUserMemories = () =>
   invoke<UserMemory[]>('list_user_memories_cmd');
 
-export const createUserMemory = (content: string) =>
-  invoke<UserMemory>('create_user_memory_cmd', { content });
+export const createUserMemory = (content: string, pinned = false) =>
+  invoke<UserMemory>('create_user_memory_cmd', { content, pinned });
 
 export const updateUserMemory = (id: string, content: string) =>
   invoke<UserMemory>('update_user_memory_cmd', { id, content });

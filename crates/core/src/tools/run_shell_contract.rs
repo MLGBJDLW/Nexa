@@ -90,6 +90,45 @@ pub(crate) fn tool_description() -> &'static str {
     })
 }
 
+/// A delegated checkout owns only finite, foreground invocations. Derive
+/// the schema from the normal shell contract so validation limits stay shared.
+pub(super) fn project_worker_definition(definition: &mut crate::llm::ToolDefinition) {
+    definition.description = WORKER_GUIDANCE.into();
+    let schema = &mut definition.parameters;
+    let Some(properties) = schema["properties"].as_object_mut() else {
+        return;
+    };
+    properties.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "program" | "args" | "cwd" | "stdin" | "timeout_secs" | "wait_for_previous"
+        )
+    });
+    for (name, description) in [
+        (
+            "program",
+            "Executable available in the private checkout sandbox. Use a bare program name.",
+        ),
+        (
+            "args",
+            "Exact argument strings, one per array item. Use checkout-relative paths.",
+        ),
+        (
+            "cwd",
+            "Optional checkout-relative directory. Defaults to the checkout root.",
+        ),
+        ("stdin", "Optional input text for the process."),
+    ] {
+        if let Some(field) = properties.get_mut(name) {
+            field["description"] = json!(description);
+        }
+    }
+    schema.as_object_mut().unwrap().remove("oneOf");
+    schema["required"] = json!(["program", "args"]);
+}
+
+pub(crate) const WORKER_GUIDANCE: &str = r#"Run one synchronous sandboxed check with exact argv, e.g. {"program":"python3","args":["--version"]}. Use relative checkout paths and omit cwd unless changing subdirectories. No host shell, network, detached jobs, service management or activity waits. Use file readers for linked references. Return unavailable checks to the parent."#;
+
 pub(crate) fn parameters_schema() -> Value {
     json!({
         "type": "object",

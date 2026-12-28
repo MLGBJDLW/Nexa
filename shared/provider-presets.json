@@ -1388,6 +1388,15 @@
           "vision": true
         }
       },
+      {"id":"gpt-6.3-astra-law","name":"GPT-6.3 Astra Law","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://developers.openai.com/api/reference/resources/responses/methods/create","inputModalities":["text"],"outputModalities":["text"],"capabilities":{"vision":false,"reasoning":null}},
+      {"id":"gpt-6.2-astra-law","name":"GPT-6.2 Astra Law","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://developers.openai.com/api/reference/resources/responses/methods/create","inputModalities":["text"],"outputModalities":["text"],"capabilities":{"vision":false,"reasoning":null}},
+      {"id":"gpt-6.3-astra-healthcare","name":"GPT-6.3 Astra Healthcare","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api","inputModalities":["text"],"outputModalities":["text"],"capabilities":{"vision":false,"reasoning":null}},
+      {"id":"gpt-6.2-astra-healthcare","name":"GPT-6.2 Astra Healthcare","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api","inputModalities":["text"],"outputModalities":["text"],"capabilities":{"vision":false,"reasoning":null}},
+      {"id":"gpt-6.2-sol-healthcare","name":"GPT-6.2 Sol Healthcare","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api","inputModalities":["text"],"outputModalities":["text"],"capabilities":{"vision":false,"reasoning":null}},
+      {"id":"gpt-6.1-sol-healthcare","name":"GPT-6.1 Sol Healthcare","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api","inputModalities":["text"],"outputModalities":["text"],"capabilities":{"vision":false,"reasoning":null}},
+      {"id":"gpt-6-astra-healthcare","name":"GPT-6 Astra Healthcare","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api","inputModalities":["text"],"outputModalities":["text"],"capabilities":{"vision":false,"reasoning":null}},
+      {"id":"gpt-6.1-terra-healthcare","name":"GPT-6.1 Terra Healthcare","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api","inputModalities":["text"],"outputModalities":["text"],"capabilities":{"vision":false,"reasoning":null}},
+      {"id":"gpt-6-luna-healthcare","name":"GPT-6 Luna Healthcare","source":"official","status":"gated","access":"account_enablement","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api","inputModalities":["text"],"outputModalities":["text"],"capabilities":{"vision":false,"reasoning":null}},
       {
         "id": "gpt-3.5-turbo",
         "name": "GPT-3.5 Turbo",
@@ -1967,7 +1976,7 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-16",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen4-max",
         "contextTokens": 1000000,
         "maxOutputTokens": 131072,
@@ -1986,6 +1995,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -2294,7 +2304,7 @@
         "status": "active",
         "access": "public",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-27",
+        "lastVerifiedAt": "2026-12-28",
         "inputModalities": [
           "text"
         ],
@@ -2308,6 +2318,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -2460,7 +2471,7 @@
         "status": "active",
         "access": "public",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-27",
+        "lastVerifiedAt": "2026-12-28",
         "inputModalities": [
           "text"
         ],
@@ -2474,6 +2485,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -2890,7 +2902,7 @@
         "status": "deprecated",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-24",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/api/v1/models",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
@@ -2927,6 +2939,7 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -3846,7 +3859,7 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-21",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/xiaomi/mimo-v2.6-pro",
         "contextTokens": 1048576,
         "maxOutputTokens": 131072,
@@ -3879,6 +3892,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -3900,7 +3914,7 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.8-omni-flash",
         "contextTokens": 1000000,
         "maxOutputTokens": 131072,
@@ -3932,6 +3946,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "response_format",
@@ -3952,7 +3967,7 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/prism-ml/ternary-bonsai-2-27b",
         "contextTokens": 262144,
         "maxOutputTokens": 32768,
@@ -3987,6 +4002,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -5006,7 +5022,7 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.8-max-0902",
         "contextTokens": 1000000,
         "maxOutputTokens": 131072,
@@ -5044,6 +5060,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -6422,7 +6439,7 @@
         "maxOutputTokens": 131072,
         "source": "official",
         "status": "active",
-        "lastVerifiedAt": "2026-12-06",
+        "lastVerifiedAt": "2026-12-28",
         "modalities": [
           "text",
           "image",
@@ -6455,6 +6472,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "response_format",
@@ -6478,7 +6496,7 @@
         "maxOutputTokens": 900000,
         "source": "official",
         "status": "deprecated",
-        "lastVerifiedAt": "2026-12-24",
+        "lastVerifiedAt": "2026-12-28",
         "modalities": [
           "text"
         ],
@@ -6513,6 +6531,7 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -6953,7 +6972,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-09",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen3.8-27b:tee/endpoints",
         "contextTokens": 262144,
         "maxOutputTokens": 65536,
@@ -6972,6 +6991,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -7257,6 +7277,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -7273,7 +7294,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b",
         "maxOutputTokens": 235929
       },
@@ -7308,6 +7329,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "response_format",
@@ -7322,7 +7344,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.7-plus",
         "maxOutputTokens": 131072
       },
@@ -7563,6 +7585,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "response_format",
@@ -7577,7 +7600,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.7-max",
         "maxOutputTokens": 131072
       },
@@ -8002,6 +8025,7 @@
         "supportsStructuredOutput": true,
         "supportedParameters": [
           "max_tokens",
+          "parallel_tool_calls",
           "response_format",
           "seed",
           "structured_outputs",
@@ -8009,7 +8033,7 @@
           "tools"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/openai/gpt-chat-latest",
         "maxOutputTokens": 128000
       },
@@ -8111,6 +8135,7 @@
           "frequency_penalty",
           "include_reasoning",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -8124,7 +8149,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/api/v1/models/mistralai/mistral-medium-3-5/endpoints",
         "maxOutputTokens": 209715,
         "status": "active",
@@ -8855,6 +8880,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "response_format",
@@ -8869,7 +8895,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.5-plus-20260420",
         "maxOutputTokens": 65536
       },
@@ -9150,7 +9176,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-09",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen3.6-27b:tee/endpoints",
         "contextTokens": 262144,
         "maxOutputTokens": 65536,
@@ -9169,6 +9195,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -9226,6 +9253,7 @@
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
+          "parallel_tool_calls",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -9236,7 +9264,7 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/openai/gpt-5.5-pro",
         "maxOutputTokens": 128000
       },
@@ -10301,6 +10329,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "response_format",
@@ -10315,7 +10344,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.6-plus",
         "maxOutputTokens": 65536
       },
@@ -10807,6 +10836,7 @@
           "frequency_penalty",
           "include_reasoning",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -10820,7 +10850,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/mistralai/mistral-small-2603",
         "maxOutputTokens": 209715
       },
@@ -11465,7 +11495,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-09",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen3.5-27b:tee/endpoints",
         "contextTokens": 262144,
         "maxOutputTokens": 235929,
@@ -11484,6 +11514,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -11537,6 +11568,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "response_format",
@@ -11551,7 +11583,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.5-122b-a10b",
         "maxOutputTokens": 65536
       },
@@ -11897,6 +11929,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "response_format",
@@ -11911,7 +11944,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.5-plus-02-15",
         "maxOutputTokens": 65536
       },
@@ -12023,6 +12056,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "reasoning",
           "response_format",
           "structured_outputs",
@@ -12033,7 +12067,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-25",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/minimax/minimax-m2.5",
         "maxOutputTokens": 58982
       },
@@ -12213,6 +12247,7 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "repetition_penalty",
           "response_format",
@@ -12227,7 +12262,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3-coder-next",
         "maxOutputTokens": 235929
       },
@@ -12629,6 +12664,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -12644,7 +12680,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/z-ai/glm-4.7-flash",
         "maxOutputTokens": 117964
       },
@@ -12868,6 +12904,7 @@
           "logit_bias",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -12882,7 +12919,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-19",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/api/v1/models",
         "maxOutputTokens": 131072,
         "status": "active",
@@ -13113,6 +13150,7 @@
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
+          "parallel_tool_calls",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -13123,7 +13161,7 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/openai/gpt-5.2-pro",
         "maxOutputTokens": 128000
       },
@@ -13444,6 +13482,7 @@
         "supportedParameters": [
           "frequency_penalty",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "response_format",
           "seed",
@@ -13455,7 +13494,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/mistralai/ministral-14b-2512",
         "maxOutputTokens": 209715
       },
@@ -13479,6 +13518,7 @@
         "supportedParameters": [
           "frequency_penalty",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "response_format",
           "seed",
@@ -13490,7 +13530,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/mistralai/ministral-8b-2512",
         "maxOutputTokens": 209715
       },
@@ -13514,6 +13554,7 @@
         "supportedParameters": [
           "frequency_penalty",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "response_format",
           "seed",
@@ -13525,7 +13566,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/mistralai/ministral-3b-2512",
         "maxOutputTokens": 104857
       },
@@ -14485,6 +14526,7 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "repetition_penalty",
           "response_format",
@@ -14499,7 +14541,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-20",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3-vl-8b-instruct",
         "maxOutputTokens": 235929
       },
@@ -14822,6 +14864,7 @@
           "logit_bias",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -14836,7 +14879,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/z-ai/glm-4.6",
         "maxOutputTokens": 131072
       },
@@ -15093,6 +15136,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "repetition_penalty",
           "response_format",
@@ -15107,7 +15151,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3-vl-235b-a22b-instruct",
         "maxOutputTokens": 16384
       },
@@ -18015,6 +18059,7 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "repetition_penalty",
           "response_format",
@@ -18029,7 +18074,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/meta-llama/llama-4-maverick",
         "maxOutputTokens": 32768
       },
@@ -18804,6 +18849,7 @@
           "frequency_penalty",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "response_format",
           "seed",
@@ -18817,7 +18863,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen-plus",
         "maxOutputTokens": 32768
       },
@@ -19423,6 +19469,7 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "prediction",
           "presence_penalty",
           "response_format",
@@ -19437,7 +19484,7 @@
           "web_search_options"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/openai/gpt-4o-2024-11-20",
         "maxOutputTokens": 16384
       },
@@ -20322,6 +20369,7 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "prediction",
           "presence_penalty",
           "response_format",
@@ -20336,7 +20384,7 @@
           "web_search_options"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/openai/gpt-4o-mini-2024-07-18",
         "maxOutputTokens": 16384
       },
@@ -21179,6 +21227,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -21193,7 +21242,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-20",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/mistralai/mistral-large-4-0",
         "maxOutputTokens": 262144,
         "capabilities": {
@@ -21395,6 +21444,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -21411,7 +21461,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-04",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/ibm-granite/granite-4.2-8b",
         "maxOutputTokens": 117964,
         "capabilities": {
@@ -21684,6 +21734,7 @@
           "logit_bias",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -21699,7 +21750,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/deepseek/deepseek-v4-flash-vision-exp",
         "maxOutputTokens": 262144,
         "capabilities": {
@@ -22217,6 +22268,7 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -22232,7 +22284,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/liquid/lfm-3-1.7b:free",
         "maxOutputTokens": 8192,
         "capabilities": {
@@ -22271,6 +22323,7 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -22286,7 +22339,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/liquid/lfm-3-1.7b",
         "maxOutputTokens": 8192,
         "capabilities": {
@@ -22530,6 +22583,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -22546,7 +22600,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/meta/muse-glimmer-30b",
         "maxOutputTokens": 16384,
         "capabilities": {
@@ -22889,6 +22943,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "response_format",
@@ -22902,7 +22957,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-27",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.7-flash",
         "maxOutputTokens": 131072,
         "capabilities": {
@@ -23957,7 +24012,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-09",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/api/v1/models/amazon/ergo-1.0:tee/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 131072,
@@ -23974,6 +24029,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -24532,7 +24588,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-28",
         "inputModalities": [
           "text",
           "image",
@@ -24550,6 +24606,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -24820,7 +24877,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-10-18",
+        "lastVerifiedAt": "2026-12-28",
         "releaseDate": "2026-10-17",
         "inputModalities": [
           "text",
@@ -24853,6 +24910,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -25775,7 +25833,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-28",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/prism-ml/ternary-bonsai-2-9b",
         "contextTokens": 262144,
         "maxOutputTokens": 65536,
@@ -25805,6 +25863,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -26403,7 +26462,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-11",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/api/v1/models/inclusionai/ling-3.2-flash/endpoints",
         "contextTokens": 262144,
         "maxOutputTokens": 235929,
@@ -26422,6 +26481,7 @@
           "logit_bias",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -26761,7 +26821,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-22",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/api/v1/models/thinkingmachines/inkling-2-small:tee/endpoints",
         "contextTokens": 524288,
         "maxOutputTokens": 471859,
@@ -26778,6 +26838,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -26873,7 +26934,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://openrouter.ai/api/v1/models/z-ai/glm-5.1:tee/endpoints",
         "contextTokens": 202752,
         "maxOutputTokens": 65535,
@@ -26890,6 +26951,7 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -26968,18 +27030,18 @@
         }
       },
       {"id":"juice/juice-1","name":"MagicPath: Juice 1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/juice/juice-1/endpoints","contextTokens":32000,"maxOutputTokens":28800,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"supportedParameters":[],"capabilities":{"vision":true}},
-      {"id":"nex-agi/nex-ic","name":"Nex AGI: Nex-IC","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"documentationRef":"https://openrouter.ai/api/v1/models/nex-agi/nex-ic/endpoints","contextTokens":262144,"maxOutputTokens":235929,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_logprobs","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}},"lastVerifiedAt":"2026-12-19"},
+      {"id":"nex-agi/nex-ic","name":"Nex AGI: Nex-IC","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"documentationRef":"https://openrouter.ai/api/v1/models/nex-agi/nex-ic/endpoints","contextTokens":262144,"maxOutputTokens":235929,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","parallel_tool_calls","presence_penalty","reasoning","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_logprobs","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":[],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}},"lastVerifiedAt":"2026-12-28"},
       {"id":"scaledown/toolcall-fast:free","name":"ScaleDown: Toolcall Fast (free)","source":"official","status":"removed","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://openrouter.ai/scaledown/toolcall-fast","contextTokens":100000,"maxOutputTokens":90000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","tool_choice"]},
       {"id":"meta/muse-ember-1.1","name":"Meta: Muse Ember 1.1 (paid)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints","contextTokens":1048576,"maxOutputTokens":524288,"inputModalities":["text","image","video","file","audio"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"prime-intellect/intellect-4","name":"Prime Intellect: INTELLECT-4","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/prime-intellect/intellect-4/endpoints","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"prime-intellect/intellect-4:free","name":"Prime Intellect: INTELLECT-4 (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://openrouter.ai/api/v1/models/prime-intellect/intellect-4:free/endpoints","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
-      {"id":"meta/muse-glimmer-1.5","name":"Meta: Muse Glimmer 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-glimmer-1.5/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logit_bias","max_tokens","min_p","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh"],"defaultEffort":"medium","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
+      {"id":"meta/muse-glimmer-1.5","name":"Meta: Muse Glimmer 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","releaseDate":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-glimmer-1.5/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logit_bias","max_tokens","min_p","parallel_tool_calls","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh"],"defaultEffort":"medium","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"meta/muse-glimmer-1.5:tee","name":"Meta: Muse Glimmer 1.5 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-27","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-glimmer-1.5:tee/endpoints","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","repetition_penalty","response_format","seed","stop","structured_outputs","temperature","tool_choice","tools","top_k","top_logprobs","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh"],"defaultEffort":"medium","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true},"videoInput":true}},
       {"id":"anthropic/claude-opus-5.6","name":"Anthropic: Claude Opus 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://openrouter.ai/api/v1/models/anthropic/claude-opus-5.6/endpoints","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","verbosity","reasoning_effort"]},
       {"id":"anthropic/claude-sonnet-5.6","name":"Anthropic: Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-21","documentationRef":"https://openrouter.ai/api/v1/models/anthropic/claude-sonnet-5.6/endpoints","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"medium"}},"supportedParameters":["max_tokens","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs","verbosity","reasoning_effort"]},
       {"id":"moonshotai/kimi-k3.1-pro:tee","name":"MoonshotAI: Kimi K3.1 Pro (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-27","documentationRef":"https://openrouter.ai/api/v1/models/moonshotai/kimi-k3.1-pro:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true,"disabledMode":"effort"}}},
       {"id":"~moonshotai/kimi-pro-latest:tee","name":"MoonshotAI: Kimi Pro Latest (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-27","documentationRef":"https://openrouter.ai/api/v1/models","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true,"disabledMode":"effort"}}},
-      {"id":"z-ai/glm-5.3:tee","name":"Z.ai: GLM 5.3 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models/z-ai/glm-5.3:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
+      {"id":"z-ai/glm-5.3:tee","name":"Z.ai: GLM 5.3 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://openrouter.ai/api/v1/models/z-ai/glm-5.3:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","parallel_tool_calls","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"~z-ai/glm-latest:tee","name":"Z.ai: GLM Latest (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"subquadratic/subq-savant-1.5","name":"Subquadratic: SubQ Savant 1.5","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","documentationRef":"https://openrouter.ai/api/v1/models/subquadratic/subq-savant-1.5/endpoints","contextTokens":4194304,"maxOutputTokens":32768,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","max_tokens","parallel_tool_calls","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"defaultEffort":"high","thinkingBudget":{"enabled":false},"defaultEnabled":true,"effortBudgetExclusive":true}}},
       {"id":"moonshotai/kimi-k3.2-flash","name":"MoonshotAI: Kimi K3.2 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://openrouter.ai/api/v1/models/moonshotai/kimi-k3.2-flash/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","response_format","stop","structured_outputs","temperature","tool_choice","tools","top_logprobs","top_p"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEnabled":true,"defaultEffort":"max"}}},
@@ -27210,13 +27272,13 @@
       {"id":"qwen/qwen3.5-plus","name":"Qwen3.5-Plus","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.5-plus","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":64000,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
       {"id":"qwen/qwen3.6-plus","name":"Qwen3.6-Plus","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.6-plus","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":64000,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
       {"id":"qwen/qwen3.7-flash","name":"Qwen3.7 Flash","aliases":["qwen3.7-flash"],"source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.7-flash","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
-      {"id":"qwen/qwen3.7-max","name":"Qwen3.7-Max","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.7-max","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":64000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"capabilities":{"vision":false,"reasoning":null}},
-      {"id":"qwen/qwen3.7-plus","name":"Qwen3.7-Plus","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.7-plus","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":64000,"inputModalities":["text","audio","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"videoInput":true,"audioInput":true,"reasoning":{}}},
+      {"id":"qwen/qwen3.7-max","name":"Qwen3.7-Max","source":"official","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.7-max","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"capabilities":{"vision":false,"reasoning":null}},
+      {"id":"qwen/qwen3.7-plus","name":"Qwen3.7-Plus","source":"official","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.7-plus","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":131072,"inputModalities":["text","audio","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"videoInput":true,"audioInput":true,"reasoning":{}}},
       {"id":"qwen/qwen3.8-flash-next","name":"Qwen3.8 Flash","aliases":["qwen3.8-flash-next","qwen3.8-flash","qwen/qwen3.8-flash"],"source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.8-flash-next","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
-      {"id":"qwen/qwen3.8-max","name":"Qwen3.8-Max","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.8-max","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"capabilities":{"vision":true,"videoInput":true,"reasoning":null}},
+      {"id":"qwen/qwen3.8-max","name":"Qwen3.8-Max","source":"official","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.8-max","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"capabilities":{"vision":true,"videoInput":true,"reasoning":null}},
       {"id":"qwen/qwen3.8-omni-flash","name":"Qwen3.8-Omni-Flash","aliases":["qwen3.8-omni-flash"],"source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen3.8-omni-flash","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":131072,"inputModalities":["text","image","audio","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"capabilities":{"vision":true,"videoInput":true,"audioInput":true,"reasoning":{}}},
       {"id":"qwen/qwen4-max","name":"Qwen4-Max","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/qwen/qwen4-max","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":393000,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
-      {"id":"qwen3.5-397b-a17b","name":"Qwen3.5-397B-A17B","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/qwen3.5-397b-a17b","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":256000,"maxOutputTokens":64000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"capabilities":{"vision":true,"reasoning":null}},
+      {"id":"qwen3.5-397b-a17b","name":"Qwen3.5-397B-A17B","source":"official","recommended":false,"lastVerifiedAt":"2026-12-28","documentationRef":"https://www.qiniu.com/ai/model/qwen3.5-397b-a17b","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":262144,"maxOutputTokens":65536,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"capabilities":{"vision":true,"reasoning":null}},
       {"id":"sensenova/sensenova-6.8-flash","name":"SenseNova-6.8-Flash","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/sensenova/sensenova-6.8-flash","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{}}},
       {"id":"sensenova/sensenova-6.8-flash-lite","name":"SenseNova-6.8-Flash-Lite","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/sensenova/sensenova-6.8-flash-lite","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":262144,"maxOutputTokens":65536,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{}}},
       {"id":"sensenova/sensenova-6.9-flash","name":"SenseNova-6.9-Flash","source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/sensenova/sensenova-6.9-flash","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1000000,"maxOutputTokens":393216,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{}}},
@@ -38750,12 +38812,13 @@
         "status": "preview",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-09-30",
+        "lastVerifiedAt": "2026-12-28",
         "contextTokens": 1048576,
         "maxOutputTokens": 1048576,
         "inputModalities": [
           "text",
-          "image"
+          "image",
+          "video"
         ],
         "outputModalities": [
           "text"
@@ -38765,8 +38828,11 @@
         "supportsStructuredOutput": true,
         "capabilities": {
           "vision": true,
+          "videoInput": true,
+          "promptCache": true,
           "reasoning": {
-            "mode": "optional",
+            "mode": "always",
+            "defaultEnabled": true,
             "effortLevels": [
               "low",
               "medium",
@@ -38776,8 +38842,20 @@
               "enabled": false
             }
           }
-        }
+        },
+        "access": "account_enablement",
+        "regions": [
+          "cn-beijing"
+        ],
+        "supportedParameters": [
+          "max_tokens",
+          "reasoning_effort",
+          "response_format",
+          "stream",
+          "tools"
+        ]
       },
+      {"id":"stepfun/step-5","name":"Step 5","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"documentationRef":"https://help.aliyun.com/zh/model-studio/step-5","supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"promptCache":true,"reasoning":{"mode":"always","defaultEnabled":true,"effortLevels":["low","medium","high"],"thinkingBudget":{"enabled":false}}},"access":"account_enablement","regions":["cn-beijing"],"supportedParameters":["max_tokens","reasoning_effort","response_format","stream","tools"]},
       {
         "id": "ZHIPU/GLM-5.4",
         "name": "GLM-5.4 (Zhipu Direct)",
@@ -40447,7 +40525,7 @@
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-05",
+        "lastVerifiedAt": "2026-12-28",
         "documentationRef": "https://help.aliyun.com/zh/model-studio/step-3-7-flash",
         "regions": [
           "cn-beijing"
@@ -40466,8 +40544,29 @@
         "supportsStructuredOutput": true,
         "capabilities": {
           "vision": true,
-          "videoInput": true
-        }
+          "videoInput": true,
+          "promptCache": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "access": "account_enablement",
+        "supportedParameters": [
+          "max_tokens",
+          "reasoning_effort",
+          "response_format",
+          "stream",
+          "tools"
+        ]
       },
       {
         "id": "qwen4-35b-a3b",
@@ -42593,11 +42692,11 @@
       {"id":"mistralai/mistral-5-nano","name":"Mistral: Mistral 5 Nano","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-18","documentationRef":"https://zenmux.ai/mistralai/mistral-5-nano","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["image","text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["frequency_penalty","guardrails","max_tokens","messages","metadata","model","n","parallel_tool_calls","prediction","presence_penalty","prompt_mode","random_seed","reasoning_effort","response_format","safe_prompt","stop","stream","temperature","tool_choice","tools","top_p"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high"],"thinkingBudget":{"enabled":false}}}},
       {"id":"bytedance/doubao-seed-2.2-turbo","name":"ByteDance: Doubao-Seed-2.2-Turbo","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-16","documentationRef":"https://zenmux.ai/bytedance/doubao-seed-2.2-turbo","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","audio","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","top_p","temperature","max_completion_tokens","reasoning","stream","response_format","tool_choice","system","parallel_tool_calls"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["low","high"],"thinkingBudget":{"enabled":false}}}},
       {"id":"bytedance/coze-2.2-turbo","name":"ByteDance: Coze-2.2-Turbo","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-16","documentationRef":"https://zenmux.ai/bytedance/coze-2.2-turbo","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image","video","audio"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","top_p","temperature","max_completion_tokens","reasoning","stream","response_format","tool_choice","system","parallel_tool_calls"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["low","high"],"thinkingBudget":{"enabled":false}}}},
-      {"id":"sakana/fugu-max-v2","name":"SakanaAI: Fugu Max v2.0","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-15","documentationRef":"https://zenmux.ai/sakana/fugu-max-v2","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","stream","tools","tool_choice","reasoning","reasoning_effort"],"capabilities":{"vision":false,"reasoning":{"mode":"always","effortLevels":["low","medium","high"],"thinkingBudget":{"enabled":false}}}},
+      {"id":"sakana/fugu-max-v2","name":"SakanaAI: Fugu Max v2.0","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","releaseDate":"2026-12-15","documentationRef":"https://zenmux.ai/sakana/fugu-max-v2","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","stream","tools","tool_choice","reasoning","reasoning_effort"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","medium","high"],"thinkingBudget":{"enabled":false}}}},
       {"id":"meta/muse-ember-1.1","name":"Meta: Muse Ember 1.1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-08","documentationRef":"https://zenmux.ai/meta/muse-ember-1.1","contextTokens":1048576,"maxOutputTokens":524288,"inputModalities":["text","image","file","audio","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["response_format","tools","tool_choice","max_completion_tokens","prompt_cache_key","prompt_cache_retention"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
       {"id":"google/gemini-helium","name":"Google: Gemini Helium","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","releaseDate":"2026-12-19","documentationRef":"https://zenmux.ai/google/gemini-helium","contextTokens":1048576,"maxOutputTokens":65536,"inputModalities":["audio","file","image","text","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["temperature","top_p","top_k","max_completion_tokens","stop","logprobs","presence_penalty","frequency_penalty","seed","response_format","tools","web_search_options","tool_choice"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
-      {"id":"anthropic/claude-opus-5.6","name":"Anthropic: Claude Opus 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-22","documentationRef":"https://zenmux.ai/anthropic/claude-opus-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","response_format","stop","system","tools","tool_choice","parallel_tool_calls","web_search_options"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
-      {"id":"anthropic/claude-sonnet-5.6","name":"Anthropic: Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-22","releaseDate":"2026-12-22","documentationRef":"https://zenmux.ai/anthropic/claude-sonnet-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","response_format","stop","system","tools","tool_choice","parallel_tool_calls","web_search_options"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
+      {"id":"anthropic/claude-opus-5.6","name":"Anthropic: Claude Opus 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","releaseDate":"2026-12-22","documentationRef":"https://zenmux.ai/anthropic/claude-opus-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","response_format","stop","system","tools","tool_choice","parallel_tool_calls","web_search_options"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
+      {"id":"anthropic/claude-sonnet-5.6","name":"Anthropic: Claude Sonnet 5.6","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-28","releaseDate":"2026-12-22","documentationRef":"https://zenmux.ai/anthropic/claude-sonnet-5.6","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image","file"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","response_format","stop","system","tools","tool_choice","parallel_tool_calls","web_search_options"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
       {"id":"meituan/longcat-2.6-flash-preview","name":"Meituan: LongCat-2.6-Flash-Preview","source":"official","status":"preview","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-21","documentationRef":"https://zenmux.ai/meituan/longcat-2.6-flash-preview","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["max_completion_tokens","temperature","top_p","tools","tool_choice"],"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
       {"id":"tencent/hy4.1-flash","name":"Tencent: Hy4.1 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-26","documentationRef":"https://zenmux.ai/tencent/hy4.1-flash","contextTokens":1048576,"maxOutputTokens":64000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["model","messages","stream","max_tokens","seed","stop","temperature","top_p","tools","tool_choice"],"capabilities":{"vision":true,"reasoning":{}}}
     ]

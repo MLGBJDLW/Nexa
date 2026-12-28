@@ -1,3 +1,5 @@
+import { SurfaceModeSetting } from './SurfaceModeSetting';
+import { DesktopPaceSetting } from './DesktopPaceSetting';
 import { FastDiagnostics } from './FastDiagnostics';
 import { automaticVoice, fastVoiceModels } from './voiceRoute';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -11,7 +13,7 @@ import { desktopLiveTransport } from '../live/desktopLiveTransport';
 import type { ModelChoice } from '../models/modelChoices';
 import { SettingsToggle } from '../../components/settings/SettingsToggle';
 import { COMPUTER_USE_SHORTCUT_KEY, formatPaletteShortcut, readComputerShortcut, shortcutFromEvent, usePaletteShortcut, validComputerShortcut } from '../../lib/shortcuts';
-import { PANEL_PREFERENCES, supportsRapidReply, readComputerPreferences, type ComputerPreferences, type FastVoiceChoice } from './panel';
+import { PANEL_PREFERENCES, allowsRealtime, supportsRapidReply, readComputerPreferences, type ComputerPreferences, type FastVoiceChoice } from './panel';
 
 export function ComputerShortcutSetting() {
   const {t} = useTranslation();
@@ -20,6 +22,27 @@ export function ComputerShortcutSetting() {
   const [shortcut, setShortcut] = useState(readComputerShortcut);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const windows = isTauri() && navigator.platform.startsWith('Win');
+  const [standby, setStandby] = useState<boolean>();
+  useEffect(() => {
+    if (!windows) return;
+    let active = true;
+    void invoke<boolean>('control_standby_cmd', {}).then(value => {
+      if (active && typeof value === 'boolean') setStandby(value);
+    }).catch(() => { if (active) setError(t('common.error')); });
+    return () => { active = false; };
+  }, [windows, t]);
+  async function saveStandby(enabled: boolean) {
+    if (saving || standby == null) return;
+    setSaving(true);
+    setError('');
+    try {
+      const value = await invoke<boolean>('control_standby_cmd', { enabled });
+      if (value !== enabled) throw new Error();
+      setStandby(value);
+    } catch { setError(t('common.error')); }
+    finally { setSaving(false); }
+  }
   async function save(next: string) {
     if (saving || next === shortcut) return;
     if (next && !validComputerShortcut(next, palette)) {
@@ -56,6 +79,14 @@ export function ComputerShortcutSetting() {
       <button type="button" disabled={!shortcut || saving} className="rounded-lg px-3 py-2 text-xs text-text-secondary hover:bg-surface-2 disabled:opacity-50" onClick={() => void save('')}>{t('common.clear')}</button>
     </div>
     <p id={id+'-hint'} className="text-xs leading-5 text-text-secondary">{t('settings.computerUseShortcut')}</p>
+    {windows && <div data-testid="control-standby" className="flex items-start justify-between gap-4 pt-2">
+      <div>
+        <label htmlFor={id+'-standby'} className="text-sm font-medium">{t('settings.controlStandby')}</label>
+        <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.controlStandbyHint')}</p>
+      </div>
+      <SettingsToggle id={id+'-standby'} label={t('settings.controlStandby')} checked={standby === true}
+        disabled={saving || standby == null} onChange={value => void saveStandby(value)}/>
+    </div>}
     {error && <p role="alert" className="text-xs text-danger">{error}</p>}
   </div>;
 }
@@ -76,7 +107,8 @@ export function ComputerUsePreferences({connections}: {connections: AgentConfig[
     }).catch(()=>{if(current) setVoices([]);});
     return () => { current=false; };
   },[connections]);
-  const useDictation=!prefs.realtime && (prefs.voiceMode==='dictate' || !inherited);
+  const realtimeAllowed = allowsRealtime(prefs);
+  const useDictation=!realtimeAllowed || (!prefs.realtime && (prefs.voiceMode==='dictate' || !inherited));
   const voiceIndex=voices.findIndex(v=>v.connectionId===prefs.realtime?.connectionId &&
     v.protocol===prefs.realtime.protocol && v.model===prefs.realtime.model);
   const direct = connections.filter(connection => !findProviderPreset(connection)?.runtime);
@@ -104,6 +136,8 @@ export function ComputerUsePreferences({connections}: {connections: AgentConfig[
     } catch { setError(t('common.error')); }
   }
   return <div className="mt-4 space-y-4 border-t border-border pt-4">
+    <SurfaceModeSetting prefs={prefs} save={save}/>
+    {navigator.platform.startsWith('Win') && prefs.surfaceMode !== 'tools' && <DesktopPaceSetting/>}
     <div data-testid="fast-model-picker">
       <label htmlFor={id+'-provider'} className="text-sm font-medium">{t('settings.computerUseModel')}</label>
       <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseModelHint')}</p>
@@ -137,7 +171,7 @@ export function ComputerUsePreferences({connections}: {connections: AgentConfig[
           checked={prefs.rapidReply!==false} onChange={rapidReply=>save({rapidReply})}/>
       </div>
     )}
-    {(!!voices.length || prefs.realtime) && <div data-testid="fast-voice-picker">
+    {realtimeAllowed && (!!voices.length || prefs.realtime) && <div data-testid="fast-voice-picker">
       <label htmlFor={id+'-realtime'} className="text-sm font-medium">{t('settings.computerUseRealtime')}</label>
       <p className="mt-1 text-xs leading-5 text-text-secondary">{t('settings.computerUseRealtimeHint')}</p>
       <NexaSelect id={id+'-realtime'} className={picker} value={prefs.realtime ? voiceIndex : prefs.voiceMode==='dictate' ? 'dictate' : ''}
@@ -152,6 +186,7 @@ export function ComputerUsePreferences({connections}: {connections: AgentConfig[
       </NexaSelect>
       {!useDictation && <p className="mt-2 text-xs leading-5 text-text-secondary" data-testid="fast-voice-intent">
         {t('settings.computerUseIntentHint')}
+        <span className="mt-1 block">{t('settings.fastSurfaceRealtime')}</span>
         <span className="mt-1 block">{t('settings.fastLiveHow')}</span>
       </p>}
     </div>}

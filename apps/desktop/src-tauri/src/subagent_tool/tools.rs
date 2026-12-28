@@ -1,6 +1,9 @@
 use super::*;
 #[async_trait]
 impl Tool for SubagentTool {
+    fn delegation_completion(&self) -> Option<&dyn nexa_core::tools::DelegationCompletion> {
+        Some(self.runtime.worker_handles.as_ref())
+    }
     fn name(&self) -> &str {
         "spawn_subagent"
     }
@@ -88,6 +91,9 @@ impl Tool for SubagentTool {
 }
 #[async_trait]
 impl Tool for SubagentBatchTool {
+    fn delegation_completion(&self) -> Option<&dyn nexa_core::tools::DelegationCompletion> {
+        Some(self.runtime.worker_handles.as_ref())
+    }
     fn name(&self) -> &str {
         "spawn_subagent_batch"
     }
@@ -222,7 +228,6 @@ impl Tool for SubagentBatchTool {
             let batch_slots = Arc::clone(&batch_slots);
             worker_cancel_tokens.push(worker_cancel.clone());
             let lifecycle_cancellation_for_join = worker_cancel.clone();
-            runtime.add_batch_cancel_token(&batch_id, worker_cancel.clone());
             let worker_batch_id = batch_id.clone();
             let detached_label = worker_id
                 .clone()
@@ -231,6 +236,7 @@ impl Tool for SubagentBatchTool {
             let detached_parallel_group = batch_parallel_group.clone();
             let batch_call_id = call_id.to_string();
             let lifecycle_agent_id = format!("subagent-{}", uuid::Uuid::new_v4());
+            runtime.add_batch_worker(&batch_id, &lifecycle_agent_id, worker_cancel.clone());
             let registration = runtime.register_worker(RegisterSubagentRequest {
                 name: task_args.name.clone(),
                 agent_id: lifecycle_agent_id.clone(),
@@ -419,6 +425,7 @@ impl Tool for SubagentBatchTool {
             content.push_str(&summarize_subagent_run(run));
             content.push('\n');
         }
+        self.runtime.worker_handles.delivered(&snapshot.agent_ids);
         Ok(ToolResult {
             call_id: call_id.to_string(),
             content,
@@ -573,6 +580,7 @@ impl Tool for ObserveSubagentBatchTool {
             .batch_snapshot(batch_id, args.after_seq)
             .ok_or_else(|| CoreError::NotFound(format!("Delegated batch {batch_id}")))?;
         let DelegationBatchSnapshot {
+            agent_ids,
             expected_workers,
             completed_workers,
             cursor,
@@ -594,6 +602,7 @@ impl Tool for ObserveSubagentBatchTool {
             content.push_str(&summarize_subagent_run(run));
             content.push('\n');
         }
+        self.runtime.worker_handles.delivered(&agent_ids);
         Ok(ToolResult {
             call_id: context.call_id.to_string(),
             content,
@@ -778,6 +787,14 @@ impl Tool for SubagentLifecycleTool {
                     content.push_str("\n\n");
                     content.push_str(result_text);
                 }
+                if wait_result.worker.status.is_terminal() {
+                    if let Some(error) = wait_result.worker.error_message.as_deref() {
+                        content.push_str(&format!("\n{error}"));
+                    }
+                    self.runtime
+                        .worker_handles
+                        .delivered(std::slice::from_ref(&wait_result.worker.agent_id));
+                }
                 (
                     content,
                     serde_json::json!({
@@ -840,8 +857,12 @@ impl Tool for SubagentLifecycleTool {
             }
             SubagentLifecycleAction::Close => {
                 let snapshot = self.runtime.lifecycle.close(agent_id)?;
+                self.runtime
+                    .worker_handles
+                    .delivered(std::slice::from_ref(&snapshot.agent_id));
+                let receipt = completion::receipt(&snapshot, 4096);
                 (
-                    format!("Closed terminal subagent handle {agent_id}."),
+                    format!("Closed terminal subagent handle {agent_id}.\n{receipt}"),
                     serde_json::json!({
                         "kind": "subagent_closed",
                         "worker": snapshot,

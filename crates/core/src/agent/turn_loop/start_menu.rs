@@ -1,5 +1,5 @@
-//! An app request is a visible Windows navigation task. Never select a
-//! result based on its rank, a registered executable, or an old screenshot.
+//! A named app request begins with a fresh inventory. Prefer an existing
+//! window, then a host-bound installation, then visual navigation.
 use super::{tool_dispatch::ToolDispatchSummary, ToolCallRequest};
 use serde_json::{json, Value};
 
@@ -8,6 +8,8 @@ enum Phase {
     Desktop,
     Dismiss(u64),
     Switching(u64),
+    #[cfg(any(test, all(windows, feature = "desktop-control")))]
+    Launching(u64),
     Start(u64),
     Search(u64),
     Results,
@@ -18,6 +20,8 @@ pub(super) struct StartMenu {
     existing_only: bool,
     standalone: bool,
     phase: Phase,
+    #[cfg(all(windows, feature = "desktop-control"))]
+    launch: Option<crate::tools::nexa_desktop::native::Launch>,
 }
 
 impl StartMenu {
@@ -61,7 +65,49 @@ impl StartMenu {
             existing_only,
             standalone,
             phase: Phase::Desktop,
+            #[cfg(all(windows, feature = "desktop-control"))]
+            launch: None,
         })
+    }
+
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub(super) fn take_launch(&mut self) -> Option<crate::tools::nexa_desktop::native::Launch> {
+        self.launch.take()
+    }
+
+    // Only replace the first Win gesture for an explicitly absent app.
+    // Unknown inventory, an open menu and "switch back" never authorize it.
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub(super) async fn prefer_installed(
+        &mut self,
+        args: &mut Value,
+        words: &str,
+        results: &[ToolDispatchSummary],
+        scope: Option<&str>,
+    ) {
+        use crate::tools::nexa_desktop::native;
+        let (Phase::Start(n), [receipt], Some(scope)) = (&self.phase, results, scope) else {
+            return;
+        };
+        let n = *n;
+        let Some(d) = receipt.artifacts.as_ref().map(|a| &a["data"]) else {
+            return;
+        };
+        if self.existing_only
+            || d["requestedAppState"] != "absent"
+            || d["launchViewReady"] != true
+            || d["menuVisible"] == true
+            || !d["startSurface"].is_null()
+            || d["frame"] != n
+            || *args != json!({"action":"press","key_sequence":"win","frame":n})
+        {
+            return;
+        }
+        if let Some(launch) = native::prepare(words, n, scope).await {
+            self.launch = Some(launch);
+            self.phase = Phase::Launching(n);
+            *args = json!({"action":native::ACTION,"frame":n});
+        }
     }
 
     pub(super) fn reply(
@@ -85,9 +131,20 @@ impl StartMenu {
         if d["fullDesktop"] != true || d["cropped"] == true || d["evidence"]["uncertain"] != false {
             return None;
         }
-        let switched = matches!(self.phase, Phase::Switching(n) if args==json!({"action":"switch_app","frame":n}) &&
-            d["sourceFrame"]==n && d["baselineFrame"]==n && d["frame"].as_u64().is_some_and(|next|next>n))
-            && d["appForegroundVerified"] == true
+        let switched = match self.phase {
+            Phase::Switching(n) => Some((n, "switch_app")),
+            #[cfg(any(test, all(windows, feature = "desktop-control")))]
+            Phase::Launching(n) if d["activationPath"] == "installed_application" => {
+                Some((n, "activate_installed"))
+            }
+            _ => None,
+        }
+        .is_some_and(|(n, action)| {
+            args == json!({"action":action,"frame":n})
+                && d["sourceFrame"] == n
+                && d["baselineFrame"] == n
+                && d["frame"].as_u64().is_some_and(|next| next > n)
+        }) && d["appForegroundVerified"] == true
             && d["foregroundVerified"] == true
             && d["inputEpochMatched"] == true
             && d["status"] == "window_activated"
@@ -219,6 +276,8 @@ impl StartMenu {
                 }
                 return None;
             }
+            #[cfg(any(test, all(windows, feature = "desktop-control")))]
+            Phase::Launching(_) => return None,
             Phase::Results | Phase::Switching(_) => return None,
         }
         match surface {
@@ -392,6 +451,50 @@ mod tests {
     }
     fn view() -> Value {
         json!({"frame":1,"fullDesktop":true,"status":"inspection","evidence":{"delivery":"not_sent","uncertain":false}})
+    }
+
+    #[test]
+    fn native_launch_reply_requires_matching_verified_foreground_and_no_replay() {
+        let mut path = StartMenu::from_request("打开记事本").unwrap();
+        path.phase = Phase::Launching(1);
+        let args = json!({"action":"activate_installed","frame":1});
+        let call = ToolCallRequest {
+            id: "call".into(),
+            name: "computer_use".into(),
+            arguments: args.to_string(),
+            thought_signature: None,
+        };
+        let reply = |data| {
+            path.reply(
+                "打开记事本",
+                std::slice::from_ref(&call),
+                &[ToolDispatchSummary {
+                    call_id: "call".into(),
+                    content: "process started".into(),
+                    is_error: false,
+                    artifacts: Some(json!({"data":data})),
+                }],
+            )
+        };
+        let mut d = json!({"frame":2,"sourceFrame":1,"baselineFrame":1,"fullDesktop":true,
+            "status":"window_activated","appForegroundVerified":true,"foregroundVerified":true,
+            "inputEpochMatched":true,"activationPath":"installed_application",
+            "evidence":{"uncertain":false,"effectVerified":true}});
+        assert!(reply(d.clone()).is_some());
+        for k in [
+            "inputEpochMatched",
+            "activationPath",
+            "foregroundVerified",
+            "baselineFrame",
+            "evidence",
+        ] {
+            let mut missing = d.clone();
+            missing.as_object_mut().unwrap().remove(k);
+            assert!(reply(missing).is_none());
+        }
+        d["evidence"]["uncertain"] = json!(true);
+        assert!(reply(d.clone()).is_none());
+        assert!(advance(&mut path, args, d).is_none());
     }
     fn shown(n: u64, kind: &str) -> Value {
         json!({"frame":n+1,"baselineFrame":n,"sourceFrame":n,"fullDesktop":true,

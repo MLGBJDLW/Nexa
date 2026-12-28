@@ -145,6 +145,7 @@ pub async fn build_desktop_agent_session_dependencies(
     let image_model = executor_config.model.clone();
     let image_source = app_cfg.image_generation.source;
     let fast_control = executor_config.request_kind.is_fast_computer_use();
+    let panel_tools = executor_config.panel_plan.as_ref().map(|plan| plan.tools());
     let code_mode = !fast_control && app_cfg.experimental_code_mode;
 
     let skill_select_started = Instant::now();
@@ -459,7 +460,10 @@ pub async fn build_desktop_agent_session_dependencies(
         tools = tools.filtered_for_execution(&names);
     }
     if fast_control {
-        tools = tools.filtered(&["computer_use".into(), "desktop_automation".into()]);
+        tools = tools.filtered(
+            &panel_tools
+                .unwrap_or_else(|| vec!["computer_use".into(), "desktop_automation".into()]),
+        );
     }
     tools = tools.with_workspace(workspace);
     if code_mode {
@@ -511,6 +515,47 @@ pub(crate) fn requires_explicit_desktop_approval(req: &ApprovalRequest) -> bool 
         || req.target_kind == "browser_action"
 }
 
+pub(crate) fn is_desktop_approval(tool: &str) -> bool {
+    matches!(
+        tool,
+        "computer_control" | "computer_observe" | "nexa_desktop" | "desktop_review"
+    )
+}
+
+// The caller may time out or cancel its own select! before our callback
+// returns. Close the responder immediately and retire just this registration.
+struct ApprovalWait<'a> {
+    pending: &'a PendingToolApprovals,
+    id: &'a str,
+    receiver: tokio::sync::oneshot::Receiver<ApprovalDecision>,
+    registered: bool,
+}
+
+impl Drop for ApprovalWait<'_> {
+    fn drop(&mut self) {
+        if !self.registered {
+            return;
+        }
+        self.receiver.close();
+        fn retire(map: &mut HashMap<String, PendingToolApproval>, id: &str) {
+            // An older dropped waiter must never remove a new live response.
+            if map.get(id).is_some_and(|item| item.sender.is_closed()) {
+                map.remove(id);
+            }
+        }
+        if let Ok(mut map) = self.pending.try_lock() {
+            retire(&mut map, self.id);
+        } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let pending = Arc::clone(self.pending);
+            let id = self.id.to_owned();
+            runtime.spawn(async move {
+                let mut map = pending.lock().await;
+                retire(&mut map, &id);
+            });
+        }
+    }
+}
+
 pub(crate) fn build_desktop_approval_callback(
     input: DesktopApprovalCallbackInput,
 ) -> ApprovalCallback {
@@ -533,10 +578,7 @@ pub(crate) fn build_desktop_approval_callback(
         let cancellation = cancellation.clone();
         let desktop_stop = desktop_stop.clone();
         Box::pin(async move {
-            let desktop = matches!(
-                req.tool_name.as_str(),
-                "computer_control" | "computer_observe" | "nexa_desktop"
-            );
+            let desktop = is_desktop_approval(&req.tool_name);
             if desktop && desktop_stop.is_cancelled() {
                 return ApprovalDecision::Deny;
             }
@@ -590,14 +632,21 @@ pub(crate) fn build_desktop_approval_callback(
                 },
             );
             drop(guard);
+            let mut wait = ApprovalWait {
+                pending: &pending,
+                id: &req.id,
+                receiver: rx,
+                registered: true,
+            };
             let decision = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => ApprovalDecision::Deny,
                 _ = desktop_stop.cancelled(), if desktop => ApprovalDecision::Deny,
-                decision = rx => decision.unwrap_or(ApprovalDecision::Deny),
-                _ = tokio::time::sleep(req.remaining_timeout()), if req.choices.is_empty() => ApprovalDecision::Deny,
+                decision = &mut wait.receiver => decision.unwrap_or(ApprovalDecision::Deny),
+                _ = tokio::time::sleep(req.remaining_timeout()), if req.choices.is_empty() || req.expires_at.is_some() => ApprovalDecision::Deny,
             };
             pending.lock().await.remove(&req.id);
+            wait.registered = false;
             if desktop && desktop_stop.is_cancelled() {
                 return ApprovalDecision::Deny;
             }

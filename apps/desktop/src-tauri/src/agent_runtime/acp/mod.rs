@@ -191,7 +191,12 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
     let conversation = request.conversation_id.clone();
     // A bridge grants capabilities for precisely one turn. Such sessions,
     // workers and worktrees never enter the pool, even on a cache hit.
-    let pool_key = if !is_worker && bridge.is_none() && db.chat_worktree(&conversation)?.is_none() {
+    // Private per-request advice must not survive in a pooled actor's hidden context.
+    let pool_key = if request.advisors.is_none()
+        && !is_worker
+        && bridge.is_none()
+        && db.chat_worktree(&conversation)?.is_none()
+    {
         Some(
             blake3::hash(&serde_json::to_vec(&(
                 provider,
@@ -408,6 +413,36 @@ async fn run_configured(
     run_configured_with_tools(provider, request, connection, None).await
 }
 
+// The ACP actor owns its private iterations. Consult selected advisors once
+// after model negotiation, before session/prompt. The actor's prepared prompt
+// can include OCR text or a local document extraction. Never send those
+// fragments, history, credentials or native commands to a secondary model.
+async fn attach_review(
+    turn: &mut PreparedTurn,
+    advisors: nexa_core::mixture_of_agents::MoaReviewGroup,
+) -> Result<()> {
+    if turn.prompt.trim_start().starts_with('/') {
+        return Ok(());
+    }
+    let text = turn.transcript.nexa_tools().advisor_message_text()?;
+    if text.trim().is_empty() || text.trim_start().starts_with('/') {
+        return Ok(());
+    }
+    let advice = tokio::select! {
+        biased;
+        _ = turn.cancellation.cancelled() => return Err(CoreError::Cancelled("Stopped during advisor review".into())),
+        _ = turn.privacy_lease.cancelled() => return Err(CoreError::Cancelled("Privacy settings changed during advisor review".into())),
+        result = advisors.review_user_text(&text) => result?,
+    };
+    turn.privacy_lease.ensure_current()?;
+    if let Some(advice) = advice {
+        turn.system_prompt.push_str("\n\n");
+        turn.system_prompt
+            .push_str(&turn.privacy_lease.policy.redact_text(&advice));
+    }
+    Ok(())
+}
+
 async fn run_configured_with_tools(
     provider: &str,
     mut request: AgentRuntimeTurnRequest,
@@ -425,6 +460,7 @@ async fn run_configured_with_tools(
     if warm {
         request.history.clear();
     }
+    let advisors = request.advisors.take();
     let mut turn = request.prepare_with_tools(
         connection.session.images,
         tools,
@@ -432,6 +468,9 @@ async fn run_configured_with_tools(
     )?;
     if warm && connection.context == turn.context_fingerprint {
         turn.system_prompt.clear();
+    }
+    if let Some(advisors) = advisors {
+        attach_review(&mut turn, advisors).await?;
     }
     let mut output = super::projection::Projection::for_turn(&turn);
     let mut reports = projection::ToolReports::new(provider)?;
@@ -1102,6 +1141,25 @@ async fn drive(
         }
         output.select_answer_blocks(answer_blocks.iter().map(|(id, _)| id.clone()).collect())?;
         output.mark_persisted(&format!("acp:{segment}:{span}:thought"));
+        if let Some(results) = output
+            .join_delegates(turn, steering, |item| {
+                session.images && native_command(&item.content, &session.commands).is_none()
+            })
+            .await?
+        {
+            command = None;
+            waiting_for_idle = false;
+            cancelled_for_steering = false;
+            segment += 1;
+            answer_blocks.clear();
+            span = 0;
+            stage(&turn.events, "waiting").await?;
+            waiting = true;
+            prompt_started = std::time::Instant::now();
+            let next = prompt_params(&session.id, results, std::iter::empty());
+            prompt_id = wire.send("session/prompt", next).await?;
+            continue;
+        }
         // Cursor ACP emits its payment action as an ordinary answer, with no
         // structured error. Offer guidance on the standalone native message
         // while preserving the answer and its protocol completion status.

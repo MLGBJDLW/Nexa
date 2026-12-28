@@ -194,6 +194,8 @@
   "voiceReconnecting": "Reconectando o microfone… Seu texto foi preservado.",
   "mobilePhone": "Este telefone",
   "mobileComputer": "Meu computador",
+  "fastLegacyTarget": "Versão antiga · recursos não verificados",
+  "fastTargetUnavailable": "Não foi possível verificar o computador selecionado. Nenhum comando foi enviado.",
   "mobileTarget": "Local de execução",
   "mobileLocalBoundary": "Tarefas e arquivos neste telefone",
   "mobileRemoteBoundary": "O computador executa as tarefas e guarda os arquivos",

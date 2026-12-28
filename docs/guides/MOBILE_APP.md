@@ -86,9 +86,16 @@ Choose **This phone** and open **+ → Computer Use → Nexa Mode**. Selecting
 the mode opens a dedicated panel. Use the composer shortcut or the drawer
 to return to it. The device name at the top identifies the execution target.
 The panel keeps the normal chat draft and its Stop button independent.
+Use the target selector to move between this phone and paired computers.
+Switching stops the current command and clears the panel's draft, reply and
+approval. Wait for the previous run to stop before issuing a new request.
+A computer with `fast-target-v1` reports screen, input and Live capabilities
+through `chat.fastTarget`. The phone checks the paired server identity again
+at launch. A failed check blocks the request. A legacy computer shows a
+compatibility notice and uses its existing `chat-fast-v1` route.
 
-**Nexa Mode can control the selected device without prompting for each action,
-including sends and form submissions.** The execution host enforces **Deny all**,
+**Ask mode can require a separate decision for a sensitive action.** This
+decision applies to one operation. Full Access runs directly. The execution host enforces **Deny all**,
 disabled tools and explicit instructions such as “just show me where to tap.”
 System access must be enabled separately.
 Use **Stop** to interrupt the task. Input already sent can still take effect.
@@ -126,6 +133,14 @@ Use **Stop** to interrupt the task. Input already sent can still take effect.
   50 commands in this app session. Clearing the measurements leaves the
   conversation history unchanged.
 
+In **This phone → Nexa Live → Observation**, choose a visual connection that
+can work without audio, select **Android · Screen**, set the interval and press
+Start. Choose the app or screen in Android's consent dialog. The chosen view
+is sent to the model at that interval even after switching apps. Stop it from
+the notification or the Live panel. This source has no microphone, chat tools
+or input authority. Each session requires a new system grant. A local overlay
+preview, dictation or a one-time screenshot does not enable this stream.
+
 ## Optional phone control
 
 On **This phone**, say “Open Settings” using the name shown in your app
@@ -145,6 +160,31 @@ later, a screenshot tap uses the returned image's pixel grid. A node's
 display bounds may be larger than the screenshot. Use its `tapPoint` or
 `screenshotBounds` for a pixel gesture. Use `clickNodeId` to activate
 a row whose label is a child, and `scrollNodeId` for a scrolling parent.
+
+For a short form on this phone, type `Fill: Title=Example; City=Hangzhou`
+or `填写：标题=示例；城市=杭州` using the exact visible field labels. A
+`verified_sequence` can fill two or three blank native text fields. Each
+step checks the same app, window, field identity, focus and value before
+continuing. Missing evidence, sensitive fields or changed labels interrupt
+the sequence. Submission is a separate operation. The same tool can scroll
+an identified pane in one direction and return a final screenshot.
+Each step has its own receipt. Review partial results before resuming.
+
+For full-screen games, the feedback border follows the complete display,
+including the status-bar area. Only the app's visible area can receive taps.
+The assistant hides its own floating controls during capture. The phone masks
+keyboards, system bars and small passive system handles along an edge. If
+Android displays its full-screen tutorial, review it on the phone and request
+a fresh observation. A focused dialog, an unknown accessibility overlay,
+a protected screen or a change of foreground can still prevent capture.
+
+In a game identified by Android, a single tap on a canvas without an editor
+or actionable native controls can survive an unrelated background repaint.
+The original observation must be at most six seconds old. The target, contact
+tiles, 44 dp margin, masks, controls, display orientation and window must
+still match. A changed target returns the new image without tapping. Double
+taps retain the full-frame check. See [Android display cutouts](https://developer.android.com/develop/ui/views/layout/display-cutout)
+and [window capture](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#takeScreenshotOfWindow(int,%20java.util.concurrent.Executor,%20android.accessibilityservice.AccessibilityService.TakeScreenshotCallback)).
 
 The v2 pairing protocol supports a two-tap gesture, Recents and scrolling
 from a validated screenshot point. A legacy peer can still handle a
@@ -347,7 +387,10 @@ reasoning excerpt and opens the underlying steps on demand.
 The phone generates an initial chat title without replacing a manual rename.
 
 Phone settings support search and collapsible sections. Web settings use a touch layout of the shared web search panel, including provider-native
-search, provider ordering and DeepSeek Search & Fetch. Native requests share the
+search, provider ordering, DeepSeek Search & Fetch with image queries, and Alibaba Cloud
+Model Studio Search. Enabling Model Studio Search can link a single compatible
+pay-as-you-go connection. Expand the row to choose between several accounts.
+Native requests share the
 core search/fetch adapters. Saved keys are masked in the WebView and encrypted
 with a random settings key wrapped by Android Keystore; existing desktop
 ciphertext remains compatible. Connection sync still covers model connections

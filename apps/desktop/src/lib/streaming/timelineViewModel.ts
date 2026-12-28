@@ -623,7 +623,15 @@ export function isCurrentTraceActive(input: {
       toolCalls.some((toolCall) => isPendingToolCallStatus(toolCall.status))
     );
   }
-  return lastVisibleEvent.kind !== 'reply';
+  // Acknowledgements and accounting can trail an answer while the transport
+  // is still open. Only new work can start another live trace after it.
+  for (let index = visibleTraceEvents.length - 1; index >= 0; index--) {
+    const event = visibleTraceEvents[index];
+    if (event.kind === 'status' && event.displayKind !== 'steering') continue;
+    if (event.kind === 'thinking' && !event.text.trim()) continue;
+    return event.kind !== 'reply';
+  }
+  return true;
 }
 
 export function buildLiveTraceTimeline(input: {
@@ -763,6 +771,7 @@ export function projectLiveConversationTimeline(input: {
   traceEvents: TraceEvent[];
   streamRounds: StreamRoundEvent[];
   isStreaming: boolean;
+  waitingForSubagents?: boolean;
   isThinking: boolean;
   thinkingText: string;
   toolCalls: ToolCallEvent[];
@@ -781,8 +790,9 @@ export function projectLiveConversationTimeline(input: {
   const liveTimelineTraceEvents = input.isStreaming
     ? traceEventsAfterStreamRounds(visibleTraceEvents, input.streamRounds)
     : visibleTraceEvents;
+  const producingOutput = input.isStreaming && !input.waitingForSubagents;
   const currentTraceActive = isCurrentTraceActive({
-    isStreaming: input.isStreaming,
+    isStreaming: producingOutput,
     isThinking: input.isThinking,
     thinkingText: input.thinkingText,
     toolCalls: input.toolCalls,
@@ -791,7 +801,7 @@ export function projectLiveConversationTimeline(input: {
   const liveTraceTimeline = buildLiveTraceTimeline({
     visibleTraceEvents: liveTimelineTraceEvents,
     sourceTraceEvents: visibleTraceEvents,
-    isStreaming: input.isStreaming,
+    isStreaming: producingOutput,
     currentTraceActive,
     streamText: input.streamText,
     displayedText: input.displayedText,

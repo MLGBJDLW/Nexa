@@ -25,10 +25,11 @@ import { Input } from '../ui/Input';
 import { Section } from './SettingsSection';
 import { SettingsRow, settingsSelectClass } from './SettingsRow';
 import { PROVIDER_PRESETS } from '../../lib/providerPresets';
-import { deepSeekSearchProvider } from '../../lib/webSearchConnections';
+import { bailianSearchProvider, deepSeekSearchProvider, searchAccountOptions, searchActivation, type SearchAccount } from '../../lib/webSearchConnections';
 import type { NativeWebSearchCapability } from '../../lib/modelCatalog';
 
 interface WebSearchSettingsPanelProps {
+  accounts?: SearchAccount[];
   mobile?: boolean;
   appConfig: AppConfig;
   loading: boolean;
@@ -46,6 +47,7 @@ const DEFAULT_WEB_SEARCH_CONFIG: WebSearchConfig = {
   providerMode: 'built_in_first',
   customProviders: [
     deepSeekSearchProvider,
+    bailianSearchProvider,
     {
       id: 'brave',
       preset: 'brave',
@@ -231,6 +233,7 @@ const EXECUTION_MODE_DESC_KEYS: Record<WebSearchExecutionMode, TranslationKey> =
 
 const CUSTOM_PROVIDER_LABEL_KEYS: Record<WebSearchCustomProviderPreset, TranslationKey> = {
   deepseek: 'settings.webSearchCustomProvider.deepseek',
+  bailian: 'settings.webSearchCustomProvider.bailian',
   brave: 'settings.webSearchCustomProvider.brave',
   tavily: 'settings.webSearchCustomProvider.tavily',
   anysearch: 'settings.webSearchCustomProvider.anysearch',
@@ -240,6 +243,7 @@ const CUSTOM_PROVIDER_LABEL_KEYS: Record<WebSearchCustomProviderPreset, Translat
 
 const CUSTOM_PROVIDER_DESC_KEYS: Record<WebSearchCustomProviderPreset, TranslationKey> = {
   deepseek: 'settings.webSearchCustomProvider.deepseek.desc',
+  bailian: 'settings.webSearchCustomProvider.bailian.desc',
   brave: 'settings.webSearchCustomProvider.brave.desc',
   tavily: 'settings.webSearchCustomProvider.tavily.desc',
   anysearch: 'settings.webSearchCustomProvider.anysearch.desc',
@@ -293,7 +297,8 @@ function isCustomProviderConfigured(provider: WebSearchCustomProviderConfig, sta
 
 const SELECT_CLASS = settingsSelectClass;
 
-function SearchProviderRow({ provider, status, expanded, onExpand, onChange, mobile = false }: {
+function SearchProviderRow({ provider, accounts, status, expanded, onExpand, onChange, mobile = false }: {
+  accounts: SearchAccount[];
   mobile?: boolean;
   provider: WebSearchCustomProviderConfig;
   status?: WebSearchProviderStatus;
@@ -305,6 +310,8 @@ function SearchProviderRow({ provider, status, expanded, onExpand, onChange, mob
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: provider.id });
   const Select = mobile ? 'select' : NexaSelect;
   const label = t(CUSTOM_PROVIDER_LABEL_KEYS[provider.preset]);
+  const options = searchAccountOptions(provider, accounts);
+  const linked = options.find(option => option.id === provider.connectionId);
   const health = !provider.enabled ? 'disabled' : status?.health;
   return <div
     ref={setNodeRef}
@@ -329,7 +336,7 @@ function SearchProviderRow({ provider, status, expanded, onExpand, onChange, mob
             : health ? t(HEALTH_LABEL_KEYS[health]) : t('settings.webSearchCredentials')}
         </span>
       </button>
-      <Select aria-label={`${label}: ${t('settings.webSearchSourceState')}`} value={provider.enabled ? 'enabled' : 'disabled'} onChange={event => onChange({ enabled: event.target.value === 'enabled' })} className={`${SELECT_CLASS} ${mobile ? '' : '!w-28'}`}>
+      <Select aria-label={`${label}: ${t('settings.webSearchSourceState')}`} value={provider.enabled ? 'enabled' : 'disabled'} onChange={event => onChange(searchActivation(provider, accounts, event.target.value === 'enabled'))} className={`${SELECT_CLASS} ${mobile ? '' : '!w-28'}`}>
         <option value="enabled">{t('settings.packageHost.state.enabled')}</option>
         <option value="disabled">{t('settings.packageHost.state.disabled')}</option>
       </Select>
@@ -339,6 +346,17 @@ function SearchProviderRow({ provider, status, expanded, onExpand, onChange, mob
     </div>
     {expanded && <div id={`web-search-config-${provider.preset}`} className="space-y-3 px-4 pb-4 pt-1 sm:pl-11">
       <p className="text-xs leading-relaxed text-text-tertiary">{t(CUSTOM_PROVIDER_DESC_KEYS[provider.preset])}</p>
+      {(options.length > 0 || (provider.connectionId && !mobile)) && <label className="block space-y-1.5 text-xs text-text-secondary">
+        <span>{t('settings.webSearchAccount')}</span>
+        <Select aria-label={t('settings.webSearchAccount')} className={SELECT_CLASS} value={provider.connectionId || 'manual'} onChange={event => {
+          const account = options.find(option => option.id === event.target.value);
+          onChange({ apiKey: '', connectionId: account?.id ?? null, baseUrl: account?.endpoint ?? provider.baseUrl });
+        }}>
+          <option value="manual">{t('settings.webSearchProviderApiKey')}</option>
+          {provider.connectionId && !linked && <option disabled value={provider.connectionId}>{t('settings.webSearchProviderNeedsConfig')}</option>}
+          {options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+        </Select>
+      </label>}
       {provider.preset !== 'searxng' && <label className="block space-y-1.5 text-xs text-text-secondary">
         <span>{t('settings.webSearchProviderApiKey')}</span>
         <Input type="password" autoComplete="off" value={provider.apiKey} placeholder={t(provider.connectionId ? 'providers.capabilityLinked' : 'settings.webSearchProviderApiKeyPlaceholder')} onChange={event => onChange({ apiKey: event.target.value, connectionId: null })} />
@@ -353,6 +371,7 @@ function SearchProviderRow({ provider, status, expanded, onExpand, onChange, mob
 }
 
 export function WebSearchSettingsPanel({
+  accounts = [],
   mobile = false,
   appConfig,
   loading,
@@ -481,6 +500,7 @@ export function WebSearchSettingsPanel({
                   key={provider.id}
                   mobile={mobile}
                   provider={provider}
+                  accounts={accounts}
                   status={statusById.get(provider.id)}
                   expanded={expandedProvider === provider.id}
                   onExpand={() => setExpandedProvider(current => current === provider.id ? null : provider.id)}

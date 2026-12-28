@@ -176,6 +176,18 @@ pub(super) fn encode_marked(
     mode: &str,
     cross: Option<(i32, i32)>,
 ) -> Result<(String, u32), String> {
+    encode_with_overview(view, number, mode, cross, None)
+}
+
+/// The overview occupies only unused space in the non-interactive header.
+/// It never changes the frame size, coordinate transform or guard pixels.
+pub(super) fn encode_with_overview(
+    view: &RgbImage,
+    number: u64,
+    mode: &str,
+    cross: Option<(i32, i32)>,
+    overview: Option<&RgbImage>,
+) -> Result<(String, u32), String> {
     let (width, height) = view.dimensions();
     if width < 240 || height < 48 {
         return Err("The captured area is too small for Fast".into());
@@ -214,7 +226,11 @@ pub(super) fn encode_marked(
     // paired with the image even on audio transports without frame captions.
     let mut label = format!("FRAME {number}  {mode}");
     let geometry = format!("  {width}X{}  BAND {BAND}", height + BAND);
-    if (label.len() + geometry.len()) * 19 + 10 <= width as usize {
+    let overview = overview.filter(|strip| {
+        strip.height() <= BAND && strip.width() as usize + label.len() * 19 + 22 <= width as usize
+    });
+    let room = width - overview.map_or(0, |strip| strip.width() + 12);
+    if (label.len() + geometry.len()) * 19 + 10 <= room as usize {
         label.push_str(&geometry);
     }
     for (i, c) in label.chars().enumerate() {
@@ -258,6 +274,14 @@ pub(super) fn encode_marked(
                 }
             }
         }
+    }
+    if let Some(strip) = overview {
+        image::imageops::replace(
+            &mut canvas,
+            strip,
+            i64::from(width - strip.width() - 6),
+            i64::from((BAND - strip.height()) / 2),
+        );
     }
     for quality in [82, 60, 40, 24, 12] {
         let mut data = vec![];

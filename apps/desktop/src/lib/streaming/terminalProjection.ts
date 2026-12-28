@@ -15,6 +15,7 @@ export interface StreamTerminalProjectionState {
   _tools?: StreamToolEntities;
   pendingApprovals?: unknown[];
   isStreaming: boolean;
+  waitingForSubagents?: boolean;
   streamText: string;
   streamRounds: StreamRoundEvent[];
   traceEvents: TraceEvent[];
@@ -114,6 +115,7 @@ export function finishProjectedTools(state: StreamTerminalProjectionState, statu
 }
 
 export function resetActiveStreamBlocks(state: StreamTerminalProjectionState): void {
+  state.waitingForSubagents = false;
   state._activeAnswerBlockId = null;
   state._activeAnswerOffset = 0;
   state._activeThinkingBlockId = null;

@@ -10,6 +10,7 @@ pub(crate) struct ComputerUseShortcut(Mutex<Binding>);
 #[derive(Default)]
 struct Binding {
     current: Option<Shortcut>,
+    chord: Option<String>,
     pending_release: Option<Shortcut>,
 }
 
@@ -164,7 +165,25 @@ fn configure<R: Runtime>(webview: &Webview<R>, value: Option<&str>) -> Result<()
                 "Nexa could not release the shortcut. Try again or restart Nexa.".into()
             })
         },
-    )
+    )?;
+    binding.chord = value.filter(|v| !v.is_empty()).map(str::to_owned);
+    nexa_core::tools::computer_use_tool::reserve_launcher(binding.chord.as_deref());
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn active_chord(app: &AppHandle) -> Option<String> {
+    app.try_state::<ComputerUseShortcut>()?
+        .0
+        .try_lock()
+        .ok()?
+        .chord
+        .clone()
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn valid_launcher(value: &str) -> bool {
+    matches!(parse_shortcut(Some(value)), Ok(Some(_)))
 }
 
 #[cfg(test)]

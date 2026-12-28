@@ -6,13 +6,11 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
-import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 
@@ -56,14 +54,7 @@ internal class PhoneGuide(private val service: PhoneAccessibilityService) {
         require(!target.isEmpty && surface.contains(centerX, centerY))
         val area = Rect(centerX-dp(164),centerY-dp(116),centerX+dp(164),centerY+dp(116))
         require(area.intersect(surface) && area.width() > dp(32) && area.height() > dp(32))
-        val params = WindowManager.LayoutParams(
-            area.width(), area.height(), WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.LEFT or Gravity.TOP
+        val params = physicalOverlayLayout(area.width(), area.height()).apply {
             x = area.left
             y = area.top
             title = "Nexa guide"

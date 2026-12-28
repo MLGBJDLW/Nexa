@@ -194,6 +194,8 @@
   "voiceReconnecting": "Reconnexion du microphone… Votre texte est conservé.",
   "mobilePhone": "Ce téléphone",
   "mobileComputer": "Mon ordinateur",
+  "fastLegacyTarget": "Ancienne version · fonctions non vérifiables",
+  "fastTargetUnavailable": "Impossible de vérifier l’ordinateur sélectionné. Aucune commande envoyée.",
   "mobileTarget": "Lieu d’exécution",
   "mobileLocalBoundary": "Tâches et fichiers sur ce téléphone",
   "mobileRemoteBoundary": "L’ordinateur exécute les tâches et garde les fichiers",

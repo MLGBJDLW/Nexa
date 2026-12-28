@@ -39,11 +39,10 @@ import {
   type ProviderModelCatalogSnapshot,
 } from "../../lib/providerModelCatalog";
 import {
-  buildMcpSubagentToolDescriptors,
+  availableSubagentTools,
   canonicalSubagentToolName,
   DEFAULT_SUBAGENT_TOOL_NAMES,
   getSubagentToolGroup,
-  mergeSubagentToolCatalog,
   SUBAGENT_TOOL_GROUPS,
 } from "../../lib/subagentTools";
 import { CollapsiblePanel } from "./SettingsSection";
@@ -248,9 +247,9 @@ export function AgentConfigForm({
     config?.delegationLimitsV2?.runDeadlineMs ?? null,
   );
   const [enabledSkills, setEnabledSkills] = useState<Skill[]>([]);
-  const [mcpToolDescriptors, setMcpToolDescriptors] = useState<
-    ReturnType<typeof buildMcpSubagentToolDescriptors>
-  >([]);
+  const [workerAccess, setWorkerAccess] = useState<
+    Awaited<ReturnType<typeof api.listWorkerToolAccess>> | null
+  >(null);
   const [showKey, setShowKey] = useState(false);
   const [importingGithubAccount, setImportingGithubAccount] = useState(false);
   const githubImportRevision = useRef(0);
@@ -381,8 +380,8 @@ export function AgentConfigForm({
   const supportsThinkingBudget = thinkingBudgetCapability?.enabled === true;
   const supportsReasoningEffort = reasoningEffortOptions.length > 0;
   const subagentToolCatalog = useMemo(
-    () => mergeSubagentToolCatalog(mcpToolDescriptors).filter(tool => tool.delegable !== false),
-    [mcpToolDescriptors],
+    () => availableSubagentTools(workerAccess),
+    [workerAccess],
   );
   const subagentToolsByGroup = useMemo(
     () =>
@@ -446,8 +445,10 @@ export function AgentConfigForm({
 
   const setRecommendedSubagentTools = useCallback(() => {
     setInheritSubagentTools(false);
-    setSubagentAllowedTools(orderToolSelection(DEFAULT_SUBAGENT_TOOL_NAMES));
-  }, [orderToolSelection]);
+    setSubagentAllowedTools(orderToolSelection(
+      subagentToolCatalog.filter(tool => tool.enabledByDefault).map(tool => tool.name),
+    ));
+  }, [orderToolSelection, subagentToolCatalog]);
 
   const setAllSubagentTools = useCallback(() => {
     setInheritSubagentTools(false);
@@ -545,36 +546,16 @@ export function AgentConfigForm({
 
     void (async () => {
       try {
-        const [servers, skills] = await Promise.all([
-          api.listMcpServers(),
-          api.listActiveSkills(),
+        const [access, skills] = await Promise.all([
+          api.listWorkerToolAccess().catch(() => null),
+          api.listActiveSkills().catch(() => []),
         ]);
-
-        const enabledServerTools = await Promise.all(
-          servers
-            .filter((server) => server.enabled)
-            .map(async (server) => {
-              try {
-                const tools = await api.listMcpTools(server.id);
-                return tools.map((tool) => ({
-                  name: tool.name,
-                  description: tool.description,
-                  serverName: server.name,
-                }));
-              } catch {
-                return [];
-              }
-            }),
-        );
-
         if (cancelled) return;
-        setMcpToolDescriptors(
-          buildMcpSubagentToolDescriptors(enabledServerTools.flat()),
-        );
+        setWorkerAccess(Array.isArray(access) ? access : null);
         setEnabledSkills(skills);
       } catch {
         if (cancelled) return;
-        setMcpToolDescriptors([]);
+        setWorkerAccess(null);
         setEnabledSkills([]);
       }
     })();

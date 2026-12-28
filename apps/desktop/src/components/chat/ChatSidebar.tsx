@@ -323,8 +323,8 @@ function ConversationItem({
             <span
               data-testid={`conversation-running-${conv.id}`}
               className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent"
-              title={t('chat.thinking')}
-              aria-label={t('chat.thinking')}
+              title={t('chat.taskRunRunning')}
+              aria-label={t('chat.taskRunRunning')}
             >
               <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             </span>
@@ -336,8 +336,8 @@ function ConversationItem({
         <span
           data-testid={`conversation-running-${conv.id}`}
           className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent"
-          title={t('chat.thinking')}
-          aria-label={t('chat.thinking')}
+          title={t('chat.taskRunRunning')}
+          aria-label={t('chat.taskRunRunning')}
         >
           <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         </span>

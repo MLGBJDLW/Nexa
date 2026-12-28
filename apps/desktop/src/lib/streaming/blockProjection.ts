@@ -100,13 +100,13 @@ export function applyStreamBlockDelta(
 ): void {
   if (!blockId || !delta) return;
   const normalizedOffset = Number.isFinite(offset) && offset >= 0 ? offset : 0;
+  const activeId = channel === 'answer' ? state._activeAnswerBlockId : state._activeThinkingBlockId;
+  const kind = channel === 'answer' ? 'reply' : 'thinking';
+  // A replayed prefix of a retired block cannot become the current output.
+  // Full snapshots can still correct it in place.
+  if (activeId !== blockId && state.traceEvents.some(event => event.kind === kind && event.blockId === blockId)) return;
 
   if (channel === 'answer') {
-    state.isThinking = false;
-    if (state._activeRoundId) {
-      state._activeRoundId = null;
-      state._activeRoundAcceptingStarts = false;
-    }
     if (state._activeAnswerBlockId !== blockId) {
       if (normalizedOffset !== 0) {
         bufferBlockDelta(state, channel, blockId, normalizedOffset, delta);
@@ -126,6 +126,10 @@ export function applyStreamBlockDelta(
       bufferBlockDelta(state, channel, blockId, normalizedOffset, delta);
       return;
     }
+    // Only a contiguous, previously unseen delta advances the visible phase.
+    state.isThinking = false;
+    state._activeRoundId = null;
+    state._activeRoundAcceptingStarts = false;
     // A tool can move the visible prefix into a round without ending the
     // provider's block. Resume that prefix instead of buffering forever or
     // displaying only the suffix when thought/tool events interleave.
@@ -149,7 +153,6 @@ export function applyStreamBlockDelta(
     return;
   }
 
-  state.isThinking = true;
   if (state._activeThinkingBlockId !== blockId) {
     if (normalizedOffset !== 0) {
       bufferBlockDelta(state, channel, blockId, normalizedOffset, delta);
@@ -169,6 +172,7 @@ export function applyStreamBlockDelta(
     bufferBlockDelta(state, channel, blockId, normalizedOffset, delta);
     return;
   }
+  state.isThinking = true;
   if (!state.thinkingText && state._activeThinkingOffset > 0) {
     state.thinkingText = blockTraceText(state.traceEvents, 'thinking', blockId);
   }
@@ -209,17 +213,21 @@ export function applyStreamBlockSnapshot(
   }
   // Historical corrections must not steal the currently streaming block.
   if (channel === 'answer' && (index < 0 || state._activeAnswerBlockId === blockId)) {
+    const retired = index >= 0 && state._activeAnswerOffset > 0 && !state.streamText;
     state._activeAnswerBlockId = blockId;
     state._activeAnswerOffset = nextOffset;
+    if (retired) return;
     state.streamText = text;
     state.isThinking = false;
     state.thinkingText = '';
     state._activeRoundId = null;
     state._activeRoundAcceptingStarts = false;
   } else if (channel === 'thinking' && (index < 0 || state._activeThinkingBlockId === blockId)) {
+    const retired = index >= 0 && state._activeThinkingOffset > 0 && !state.thinkingText;
     state._activeThinkingBlockId = blockId;
     state._activeThinkingOffset = nextOffset;
+    if (retired) return;
     state.thinkingText = text;
-    state.isThinking = true;
+    state.isThinking = !!text.trim();
   }
 }

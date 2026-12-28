@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_screen_title">Nexa Live · 画面共有中</string>
+    <string name="live_screen_body">選択した画面を Live モデルと共有しています。</string>
+    <string name="live_screen_stop">共有を停止</string>
+</resources>

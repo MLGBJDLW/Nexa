@@ -194,6 +194,8 @@
   "voiceReconnecting": "Mikrofon wird neu verbunden… Ihr Text bleibt erhalten.",
   "mobilePhone": "Dieses Telefon",
   "mobileComputer": "Mein Computer",
+  "fastLegacyTarget": "Ältere Version · Funktionen nicht prüfbar",
+  "fastTargetUnavailable": "Der gewählte Computer konnte nicht überprüft werden. Es wurde kein Befehl gesendet.",
   "mobileTarget": "Ausführungsort",
   "mobileLocalBoundary": "Aufgaben und Dateien auf diesem Telefon",
   "mobileRemoteBoundary": "Der Computer führt Aufgaben aus und speichert Dateien",

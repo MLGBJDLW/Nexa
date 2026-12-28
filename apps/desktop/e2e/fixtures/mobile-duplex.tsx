@@ -13,6 +13,15 @@ export async function renderMobileDuplex() {
   const paired = new URLSearchParams(location.search).get('target') === 'computer';
   const fast = new URLSearchParams(location.search).has('fast');
   const workspace = new URLSearchParams(location.search).has('workspace');
+  const destinations = new URLSearchParams(location.search).has('destinations');
+  const checkedHosts = ['office','studio','older'].map((id,index) => ({
+    id,endpoint:'https://fixture.test',token:'fixture',device:{id:'phone-'+id,name:'Phone'},
+    manifest:{serverId:'desktop-'+id,hostName:['Office PC','Studio PC','Older PC'][index],
+      endpoints:[],reconnectGraceSeconds:0,capabilities:['chat-fast-v1',...(index===2?[]:['fast-target-v1']),'chat-stop-run-v1']},
+  }));
+  let negotiation: 'ok' | 'disabled' | 'mismatch' | 'unreachable' = 'ok';
+  const routed: Array<{host:string;method:string;params?:unknown}> = [];
+
   let sequence = 1;
   const serverId = paired ? 'desktop' : 'local-phone';
   const chat = {id:'chat', title:'Field notes', agentConfigId:'account', model:'text'};
@@ -60,7 +69,8 @@ export async function renderMobileDuplex() {
   const fastEvents:Record<string,unknown>[]=[];
   const spoken:string[]=[];
   Object.assign(window, {phoneDuplex:{
-    voiceLog,
+    voiceLog, routed,
+    setNegotiation: (mode:typeof negotiation) => { negotiation=mode; },
     holdNextStop:()=>{holdStop=true;},
     stopPending:()=>!!releaseStop,
     expireAndRelease:()=>{
@@ -242,7 +252,24 @@ export async function renderMobileDuplex() {
       if(action==='stop'){releasePlayback?.();releasePlayback=undefined;}
       return null;
     }
+    if (command === 'mobile_state' && destinations) return {
+      version:'fixture', computerUseMode:'fast',settings:{providerType:'open_ai',model:'text'},
+      hosts:checkedHosts,capabilities:{accessibility:true,notifications:true,screenCapture:true},
+    };
     if (command === 'mobile_remote') {
+      if (destinations) {
+        const host = (raw as {hostId:string}).hostId;
+        if (action==='connect') {
+          await emit('mobile:remote',{hostId:host,event:'connection:state',payload:{phase:'connected',endpoint:{kind:'lan',url:'https://fixture.test'}}});
+          return null;
+        }
+        if (action==='rpc') routed.push({host,method,params});
+        if (method==='chat.fastTarget') {
+          if (negotiation==='unreachable') throw new Error('offline');
+          return {kind:'desktop',targetId:negotiation==='mismatch'?'another':'desktop-'+host,
+            enabled:negotiation!=='disabled',view:true,input:negotiation!=='disabled',live:host==='office'};
+        }
+      }
       if (action === 'audio') {audio++;return null;}
       if (action === 'rpc') return rpc(method, (method === 'live.start' ? params.request : params) as Record<string,unknown>);
     }
@@ -252,6 +279,11 @@ export async function renderMobileDuplex() {
   }, {shouldMockEvents:true});
   const host = document.body.appendChild(document.createElement('div'));
   host.className = 'mobile-app';
+  if (destinations) {
+    const { MobileApp } = await import('../../../mobile/src/MobileApp');
+    createRoot(host).render(<I18nProvider><MobileApp/></I18nProvider>);
+    return;
+  }
   const presentation = {heading:'Nexa',caption:'',drawerFooter:null,onConfigure:()=>{},onFiles:()=>{},
     onComputerUse:()=>actions.push({method:'settings.computerUse',input:{}})};
   function Chat({client}:{client?:NativeClient}){

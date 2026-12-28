@@ -392,7 +392,8 @@ mod tests {
 
     #[cfg(all(windows, feature = "desktop-control"))]
     #[tokio::test]
-    async fn nexa_mode_desktop_submission_uses_the_turn_grant_without_prompting() {
+    async fn nexa_mode_desktop_submission_requires_the_specific_review_choice() {
+        use crate::approval::ApprovalDecision;
         use crate::live_analysis::fast_control;
         use crate::tools::computer_use_tool::fast_live::Desktop;
         struct DesktopFixture(Arc<Desktop>, Arc<AtomicUsize>);
@@ -427,7 +428,12 @@ mod tests {
                 Ok(ToolResult::from_output(ctx.call_id, false, output))
             }
         }
-        for provider in ["live", "fixture_subscription"] {
+        for (provider, choice) in [
+            ("live", ApprovalDecision::SelectOption(0)),
+            ("fixture_subscription", ApprovalDecision::SelectOption(0)),
+            ("live", ApprovalDecision::AllowSession),
+            ("fixture_subscription", ApprovalDecision::SelectOption(1)),
+        ] {
             let (fixture, count, mut events) = session(8);
             let mut input = fixture.input;
             input.tools = ToolRegistry::new();
@@ -440,7 +446,11 @@ mod tests {
                 minimum_reasoning: false,
             };
             input.config.tool_approval_mode = ToolApprovalMode::Ask;
-            input.approval = Arc::new(|_| panic!("no per-action confirmation in Nexa Mode"));
+            input.approval = Arc::new(move |request| {
+                assert_eq!(request.tool_name, "desktop_review");
+                assert_eq!(request.target_kind, "desktop_before_review");
+                Box::pin(async move { choice })
+            });
             let host = ExternalToolSession::new(input).unwrap();
             let args = serde_json::json!({"action":"press","key_sequence":"enter","frame":1});
             assert!(crate::live_analysis::control_session::sensitive_action(
@@ -457,11 +467,16 @@ mod tests {
                 .await
                 .unwrap()
                 .result;
-            assert!(!sent.is_error, "{}", sent.content);
-            assert_eq!(count.load(Ordering::SeqCst), 1);
+            let approved = choice == ApprovalDecision::SelectOption(0);
+            assert_eq!(sent.is_error, !approved, "{}", sent.content);
+            assert_eq!(count.load(Ordering::SeqCst), usize::from(approved));
+            let mut reviews = 0;
             while let Ok(event) = events.try_recv() {
-                assert!(!matches!(event, AgentEvent::ApprovalRequested { .. }));
+                if matches!(event, AgentEvent::ApprovalRequested { .. }) {
+                    reviews += 1;
+                }
             }
+            assert_eq!(reviews, 1, "do not also prompt for the generic turn grant");
         }
     }
 
@@ -1163,6 +1178,42 @@ return count"#;
             .unwrap()
             .iter()
             .any(|message| message.content == "Must not commit"));
+    }
+
+    #[tokio::test]
+    async fn advisor_text_is_bound_to_the_current_turn_and_privacy_lease() {
+        let (mut actor, _, _rx) = session(5);
+        actor.input.user_prompt = "private document text".into();
+        assert_eq!(
+            actor.advisor_message_text().unwrap(),
+            "Record the requested count"
+        );
+        let other = actor
+            .input
+            .db
+            .create_conversation(&crate::conversation::CreateConversationInput {
+                provider: "subscription".into(),
+                model: "native".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let original = std::mem::replace(&mut actor.input.conversation_id, other.id);
+        assert!(actor.advisor_message_text().is_err());
+        actor.input.conversation_id = original;
+        let mut policy = actor.input.db.load_privacy_config().unwrap();
+        policy.redact_patterns.push(crate::privacy::RedactRule {
+            name: "private token".into(),
+            pattern: "requested count".into(),
+            replacement: "[PRIVATE]".into(),
+        });
+        actor.input.db.save_privacy_config(&policy).unwrap();
+        assert!(matches!(
+            actor.advisor_message_text(),
+            Err(CoreError::Cancelled(_))
+        ));
     }
 
     #[tokio::test]
@@ -2441,6 +2492,49 @@ impl ExternalToolSession {
         &self.routing_prompt
     }
 
+    /// Advisor review has a narrower disclosure boundary than the actor.
+    /// Read only this turn's displayed user text. Neither replay artifacts
+    /// nor document/OCR text from the prepared prompt belong to the advisor.
+    pub fn advisor_message_text(&self) -> Result<String, CoreError> {
+        self.privacy_lease.ensure_current()?;
+        let chat = self.input.conversation_id.as_str();
+        let (id, content): (String, String) = self.input.db.conn().query_row(
+            &format!("SELECT m.id,m.content FROM conversation_turns t
+                      JOIN messages m ON m.id=t.user_message_id AND m.conversation_id=t.conversation_id
+                      WHERE t.conversation_id=?1 AND t.id=?2 AND {}",
+                     crate::conversation::ROOT_PREDICATE),
+            [chat, self.input.turn_id.as_str()],
+            |row| Ok((row.get(0)?,row.get(1)?)),
+        )?;
+        let text = crate::control_history::load(chat, &id, "content", content)?;
+        self.privacy_lease.ensure_current()?;
+        Ok(self.privacy_lease.policy.redact_text(&text))
+    }
+
+    pub fn has_uncollected_workers(&self) -> bool {
+        delegation::outstanding(&self.input.tools)
+    }
+
+    pub fn has_delegated_workers(&self) -> bool {
+        self.input
+            .tools
+            .delegation_completion()
+            .is_some_and(|owner| owner.started())
+    }
+
+    /// A provider's end-of-turn event can precede its detached workers.
+    /// Return fresh observations for a continuation on the same session.
+    pub async fn join_delegated_results(&self) -> Result<Option<String>, CoreError> {
+        let receipts = tokio::select! {
+            biased;
+            _ = self.input.cancellation.cancelled() => return Err(CoreError::Cancelled("Stopped while waiting for delegated work.".into())),
+            result = delegation::collect(&self.input.tools, &self.input.events, true) => result?,
+        };
+        self.privacy_lease.ensure_current()?;
+        self.ensure_delegated_recovery_clear()?;
+        Ok(receipts.map(|text| self.privacy_lease.policy.project_text(&text).into_owned()))
+    }
+
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         if self.input.config.max_iterations == 0 {
             Vec::new()
@@ -2483,6 +2577,56 @@ impl ExternalToolSession {
     /// Close tool admissions without cancelling answer verification/hooks.
     pub fn cancel_tools(&self) {
         self.tool_cancellation.cancel();
+    }
+
+    /// Only the realtime socket can mint this non-cloneable entry binding.
+    /// All resulting operations still enter execute's privacy, approval,
+    /// ledger, cancellation and post-dispatch checks.
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub async fn execute_spoken_opening(
+        &self,
+        mut call: ToolCallRequest,
+        ticket: crate::live_analysis::fast_control::SpokenOpening,
+    ) -> Result<ExternalToolOutput, CoreError> {
+        use crate::tools::nexa_desktop::native::{self, LiveRoute};
+        let words = &self.input.user_prompt;
+        let invalid = || {
+            CoreError::InvalidInput("The spoken application request is no longer current.".into())
+        };
+        if self.input.runtime_provider != "live"
+            || !self.input.config.nexa_mode_control()
+            || self.input.config.fast_instruction_only
+            || self.input.config.execution_mode.is_plan()
+            || self.input.tool_scope.is_some()
+            || call.name != "computer_use"
+            || crate::nexa_mode::restrict_gestures(words)
+        {
+            return Err(invalid());
+        }
+        let args = serde_json::from_str(&call.arguments).map_err(|_| invalid())?;
+        let frame = ticket
+            .validate(&call.id, words, &args)
+            .ok_or_else(invalid)?;
+        let route = tokio::select! {
+            biased;
+            _ = self.tool_cancellation.cancelled() => return Err(CoreError::Cancelled("Stopped by user".into())),
+            route = native::live_route(&self.input.tools, &self.input.conversation_id, words, frame) => route,
+        };
+        match route {
+            LiveRoute::Inspect => {
+                call.arguments =
+                    serde_json::json!({"action":"look","view":"desktop","frame":frame}).to_string();
+                self.execute(call).await
+            }
+            LiveRoute::Installed(proposal) => {
+                call.arguments =
+                    serde_json::json!({"action":native::ACTION,"frame":frame}).to_string();
+                native::PROPOSAL
+                    .scope(Some(proposal), self.execute(call))
+                    .await
+            }
+            LiveRoute::ExistingOrVisual => self.execute(call).await,
+        }
     }
 
     pub async fn execute(&self, call: ToolCallRequest) -> Result<ExternalToolOutput, CoreError> {
@@ -2669,7 +2813,7 @@ impl ExternalToolSession {
         };
         let owner = goal
             .as_ref()
-            .filter(|_| call.name == "update_goal")
+            .filter(|_| matches!(call.name.as_str(), "update_goal" | "update_scratchpad"))
             .map(|run| (run.goal.id.clone(), run.goal.generation));
         let dispatch = crate::tools::conversation_goal_tool::GOAL_OWNER.scope(
             owner,
@@ -3139,6 +3283,7 @@ impl ExternalToolSession {
         self.privacy_lease.ensure_current()?;
         if !intermediate {
             self.ensure_not_suspended()?;
+            delegation::ensure_collected(&self.input.tools)?;
             self.ensure_delegated_recovery_clear()?;
             let source_scope = self
                 .input
@@ -3166,6 +3311,7 @@ impl ExternalToolSession {
         self.privacy_lease.ensure_current()?;
         if !intermediate {
             self.ensure_not_suspended()?;
+            delegation::ensure_collected(&self.input.tools)?;
             self.ensure_delegated_recovery_clear()?;
             if let Some(error) = state.unbound_recovery_error() {
                 return Err(error);

@@ -86,6 +86,21 @@ fn candidate<'a>(windows: &'a [WindowSnapshot], requested: &str) -> Option<&'a W
     std::iter::once(second).chain(found).find(|w| w.focused)
 }
 
+/// Check all windows, including ones that cannot be controlled. A hidden
+/// or protected instance must not cause a second launch.
+pub(in crate::tools) async fn still_absent(label: String) -> bool {
+    tokio::time::timeout(
+        Duration::from_millis(300),
+        super::blocking(move || {
+            Ok(!platform::list_windows()?.iter().any(|w| {
+                crate::tools::desktop_app_catalog::matches_running_app(&label, &w.app_name)
+            }))
+        }),
+    )
+    .await
+    .is_ok_and(|result| matches!(result, Ok(true)))
+}
+
 pub(in crate::tools) async fn inventory(
     camera: &super::fast_live::Desktop,
     frame: u64,

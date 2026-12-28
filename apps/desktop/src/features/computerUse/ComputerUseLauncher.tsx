@@ -66,40 +66,54 @@ export function ComputerUseLauncher() {
     if (!fast) setBar(null);
   }, [fast, setBar]);
   const last = useRef(toggle);
+  const standbyLaunch = useRef<Promise<boolean> | undefined>(undefined);
+  const standbyConsumed = useRef(false);
   last.current = toggle;
   useEffect(() => {
     if (!fast) return;
     let active = true;
+    let liveGesture = false;
     const launch = () => {
-      if (active) last.current();
+      if (active) { liveGesture = true; last.current(); }
+    };
+    const reveal = () => {
+      if (active) { liveGesture = true; open(); }
     };
     window.addEventListener(TOGGLE_EVENT, launch);
     const unlisten = isTauri() ? listen('computer-use:toggle', launch) : null;
-    window.addEventListener('nexa:open-computer-use', open);
-    const unlistenOpen = isTauri() ? listen('computer-use:open', open) : null;
+    window.addEventListener('nexa:open-computer-use', reveal);
+    const unlistenOpen = isTauri() ? listen('computer-use:open', reveal) : null;
     void unlistenOpen?.catch(() => {});
     void unlisten?.catch(() => {});
+    const shortcut = readComputerShortcut();
+    if (isTauri() && validComputerShortcut(shortcut, palette)) {
+      const registered = invoke('set_computer_use_shortcut_cmd', { shortcut });
+      void registered.catch(error => {
+        if (active) toast.error(t('shortcuts.invalid'), { description:String(error) });
+      });
+      // Consume the startup handoff only once both native event channels and
+      // the global shortcut are ready. A late handoff cannot toggle away a
+      // panel the user has already opened with a fresh gesture.
+      if (navigator.platform.startsWith('Win')) {
+        void Promise.all([registered,unlisten,unlistenOpen]).then(async () => {
+          if (!active || standbyConsumed.current) return;
+          standbyLaunch.current ??= invoke<boolean>('take_control_launch_cmd');
+          const pending = await standbyLaunch.current;
+          if (!active || standbyConsumed.current) return;
+          standbyConsumed.current = true;
+          if (pending === true && !liveGesture) launch();
+        }).catch(() => { standbyLaunch.current = undefined; });
+      }
+    }
     return () => {
       active = false;
-      window.removeEventListener('nexa:open-computer-use', open);
+      window.removeEventListener('nexa:open-computer-use', reveal);
       window.removeEventListener(TOGGLE_EVENT, launch);
       void unlisten?.then((remove) => remove()).catch(() => {});
       void unlistenOpen?.then((remove) => remove()).catch(() => {});
+      if (isTauri()) void invoke('set_computer_use_shortcut_cmd', { shortcut: null }).catch(() => {});
     };
-  }, [fast, open]);
-  useEffect(() => {
-    if (!fast) return;
-    const shortcut = readComputerShortcut();
-    if (!isTauri()) return;
-    if (validComputerShortcut(shortcut, palette)) {
-      void invoke('set_computer_use_shortcut_cmd', { shortcut }).catch((error) =>
-        toast.error(t('shortcuts.invalid'), { description: String(error) }),
-      );
-    }
-    return () => {
-      void invoke('set_computer_use_shortcut_cmd', { shortcut: null }).catch(() => {});
-    };
-  }, [fast, palette, t]);
+  }, [fast, open, palette, t]);
   if (!fast) return null;
   const expanded = !!bar && !bar.collapsed;
   const label = expanded

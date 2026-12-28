@@ -1,0 +1,124 @@
+import { readMoaRoles, readTurnArchitecture, type AgentCollaborationMode, type AgentPowerMode, type CustomOrchestrationOptions, type MoaPresetId, type MoaRoleModels, type OrchestrationProfile } from './agentChatRequest.ts';
+import type { ArtifactPayload, ConversationMessage } from '../types/conversation';
+import { isTurnPrompt } from './chatMessageGuards.ts';
+
+const POWER = 'chat-agent-power-mode-v1:';
+const POLICY = 'chat-orchestration-policy-v1:';
+
+export function conversationDraftKey(conversationId?: string | null, projectId?: string | null) {
+  return conversationId ?? (projectId ? '__new__:' + projectId : '__new__');
+}
+
+// Preserve next-turn preferences in this renderer if localStorage is blocked.
+const volatile = new Map<string, string | null>();
+function read(key: string) {
+  if (volatile.has(key)) return volatile.get(key) ?? null;
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function write(key: string, value: string | null) {
+  try {
+    if (value == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    volatile.delete(key);
+  } catch {
+    volatile.set(key, value);
+  }
+}
+
+export interface StoredOrchestrationPolicy {
+  powerMode: AgentPowerMode;
+  collaborationMode: AgentCollaborationMode;
+  moaPreset: MoaPresetId;
+  moaRoles?: MoaRoleModels;
+  // Older versions kept inactive custom picks even when a preset was selected.
+  pinnedRoles?: boolean;
+  orchestrationProfile: OrchestrationProfile;
+  customOrchestration: CustomOrchestrationOptions;
+}
+
+const DEFAULT_CUSTOM_ORCHESTRATION: CustomOrchestrationOptions = {
+  maxIterations: null,
+  maxParallel: 3,
+  maxCallsPerTurn: null,
+  delegatedTokenBudget: null,
+  verificationReservePercent: 25,
+  retryLimit: 2,
+  minEvidenceSources: 2,
+};
+
+// A historical page, steering input or optimistic placeholder cannot own the
+// preferences for the next message in a different or newer conversation.
+export function latestArchitectureArtifacts(id: string | null, messages: readonly ConversationMessage[], hasMoreAfter: boolean) {
+  if (!id || hasMoreAfter) return null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i];
+    if (row.conversationId === id && !row.id.startsWith('temp-') && !row.id.startsWith('duplex:') && isTurnPrompt(row)) {
+      return row.artifacts;
+    }
+  }
+  return null;
+}
+
+// A saved next-turn choice wins even if it explicitly switches a mode off.
+// Older first turns could commit before their composer copied local settings.
+export function readChatArchitecture(key: string, previous?: ArtifactPayload | null, continuing = false): StoredOrchestrationPolicy {
+  const mode = continuing ? null : read(POWER + key);
+  const stored = continuing ? null : read(POLICY + key);
+  const recovered = !mode || !stored ? readTurnArchitecture(previous) : {};
+  let parsed: Partial<StoredOrchestrationPolicy> | null = null;
+  if (stored) {
+    try { parsed = JSON.parse(stored); } catch { /* An invalid selection stays off. */ }
+  } else if (Object.keys(recovered).length) {
+    parsed = { ...recovered, pinnedRoles: !!recovered.moaRoles, customOrchestration: recovered.customOrchestration ?? undefined };
+  }
+  const powerMode = mode === 'nexus' || (mode == null && recovered.powerMode === 'nexus') ? 'nexus' : 'standard';
+  const moaPreset = ['fastReview', 'milestone', 'deepResearch', 'crossModelCodeReview', 'custom'].includes(parsed?.moaPreset ?? '')
+    ? parsed!.moaPreset as MoaPresetId : 'fastReview';
+  const orchestrationProfile = ['balanced', 'deep', 'codeUltra', 'researchUltra', 'custom'].includes(parsed?.orchestrationProfile ?? '')
+    ? parsed!.orchestrationProfile as OrchestrationProfile : 'balanced';
+  const pinned = moaPreset === 'custom' || parsed?.pinnedRoles === true;
+  const moaRoles = parsed?.collaborationMode === 'mixtureOfAgents' && pinned ? readMoaRoles(parsed.moaRoles) : undefined;
+  return {
+    powerMode, moaPreset, moaRoles, orchestrationProfile,
+    collaborationMode: parsed?.collaborationMode === 'mixtureOfAgents' && (!pinned || moaRoles) ? 'mixtureOfAgents' : 'direct',
+    customOrchestration: { ...DEFAULT_CUSTOM_ORCHESTRATION, ...parsed?.customOrchestration },
+  };
+}
+
+export function saveChatArchitecture(key: string, policy: StoredOrchestrationPolicy) {
+  const {powerMode, moaRoles, ...orchestration} = policy;
+  write(POWER + key, powerMode);
+  write(POLICY + key, JSON.stringify({...orchestration, moaRoles: readMoaRoles(moaRoles), pinnedRoles: !!moaRoles}));
+}
+
+export function discardChatArchitecture(key: string) {
+  write(POWER + key, null);
+  write(POLICY + key, null);
+}
+
+// Called only once the host has accepted this particular draft. Navigation
+// and component remounts cannot decide which chat owns the saved settings.
+export function promoteChatArchitecture(projectId: string | null, id: string) {
+  const draft = conversationDraftKey(null, projectId);
+  const policy = readChatArchitecture(draft);
+  saveChatArchitecture(id, policy);
+  discardChatArchitecture(draft);
+}
+
+export function supportsReview(runtime: 'api' | 'subscription' | 'acp', policy: StoredOrchestrationPolicy) {
+  return policy.collaborationMode === 'mixtureOfAgents' && (runtime === 'api'
+    || (runtime === 'acp' && !!policy.moaRoles && (policy.moaPreset === 'custom' || policy.moaPreset === 'fastReview')));
+}
+
+export function architectureForSend(runtime: 'api' | 'subscription' | 'acp', policy: StoredOrchestrationPolicy) {
+  const enabled = supportsReview(runtime, policy);
+  return {
+    powerMode: policy.powerMode,
+    collaborationMode: enabled ? 'mixtureOfAgents' as const : 'direct' as const,
+    moaPreset: policy.moaPreset,
+    moaRoles: enabled ? policy.moaRoles : undefined,
+    orchestrationProfile: policy.orchestrationProfile,
+    customOrchestration: policy.orchestrationProfile === 'custom' ? policy.customOrchestration : null,
+  };
+}

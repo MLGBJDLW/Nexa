@@ -114,6 +114,12 @@ pub(crate) enum DesktopIntent {
     Visible,
     /// Direct gesture. Like Visible, this may only propose a read.
     Gesture,
+    /// Requires an explicit typed request and a host with verified fields.
+    /// This alone does not request a screen read on a generic host.
+    Form,
+    /// Literal user-named click/type steps. Only the Windows foreground
+    /// binding path can turn this classification into a proposal.
+    ControlChain,
     /// Keep the entire turn in observation and non-input pointing mode.
     Guide,
 }
@@ -290,6 +296,13 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
         return DesktopIntent::Normal;
     }
     let starts = |parts: &[&str]| parts.iter().any(|x| s.starts_with(x));
+    if !manual
+        && !walkthrough
+        && !super::observation_only(text)
+        && crate::tools::verified_sequence::explicit_chain(text).is_some()
+    {
+        return DesktopIntent::ControlChain;
+    }
     if has(&[
         "输入“",
         "输入'",
@@ -524,6 +537,13 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
         ])
     {
         return DesktopIntent::Guide;
+    }
+    // Only after the no-capture, quotation, URL and guide exclusions above.
+    // Parsing here must not call restrict_gestures, which uses this classifier.
+    if crate::tools::verified_sequence::unambiguous_assignments(text).is_some()
+        && !super::observation_only(text)
+    {
+        return DesktopIntent::Form;
     }
     // A subsequent, explicit handoff starts with fresh evidence. It is
     // not permission to reuse the walkthrough's previous coordinates.
@@ -884,6 +904,45 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn verified_sequence_chain_respects_screen_and_guidance_restrictions() {
+        for text in [
+            "点击「草稿」；点击「搜索」；输入「杭州」",
+            "请点击“搜索”，然后输入“标题”",
+            r#"Click "Notes"; click "Search"; type "June""#,
+        ] {
+            assert_eq!(desktop_intent(text), DesktopIntent::ControlChain, "{text}");
+            assert!(!desktop_intent(text).requests_view());
+        }
+        for text in [
+            "不要看屏幕，点击「搜索」；输入「杭州」",
+            "指导我点击「草稿」；点击「搜索」",
+            "点击「草稿」；点击「删除」",
+            "点击「搜索」；输入「杭州」并回车",
+            "翻译：点击「搜索」；输入「杭州」",
+        ] {
+            assert_ne!(desktop_intent(text), DesktopIntent::ControlChain, "{text}");
+        }
+    }
+
+    #[test]
+    fn verified_sequence_forms_respect_screen_and_guidance_restrictions() {
+        for text in ["填写：标题=春天；城市=杭州", "Fill: Title=May; City=Tokyo"] {
+            assert_eq!(desktop_intent(text), DesktopIntent::Form);
+            assert!(!desktop_intent(text).requests_view());
+        }
+        for text in [
+            "填写：标题=春天；城市=杭州，别看屏幕",
+            "填写：标题=春天；城市=杭州不看屏幕",
+            "填写：标题=春天；网址=https://example.com",
+            "Fill: Title=quote another line; City=Tokyo",
+            "Fill: Title=May; City=Tokyo do not capture",
+            "填写：标题=春天；标题=杭州",
+        ] {
+            assert_eq!(desktop_intent(text), DesktopIntent::Normal, "{text}");
+        }
+    }
+
     #[test]
     fn walkthrough_keeps_input_with_the_user_until_a_fresh_handoff() {
         for request in [

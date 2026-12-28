@@ -155,6 +155,7 @@
   "phoneSpeech": "Phone transcription with speaker labels",
   "phoneSpeechHint": "Audio goes to your phone’s speech service. The selected model translates or analyzes the text. Check speaker labels.",
   "phoneBackground": "Audio-only meetings can continue with the screen locked. Allow notifications to mute or stop at any time.",
+  "phoneProjection": "After Android approval, the selected screen goes to the current model at this interval, even when you switch apps. The microphone stays off. Stop sharing from the notification.",
   "phoneForeground": "Keep the app open. Screen lock can interrupt capture with video or notifications disabled.",
   "phoneSetup": "Set up meeting transcription in Speech settings for speaker labels.",
   "phoneQueue": "Audio awaiting transcription",

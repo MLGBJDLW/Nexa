@@ -427,6 +427,8 @@ struct Commit {
 // commit in the queue until acknowledged, so late ASR cannot be reassigned.
 #[derive(Default)]
 struct Transcripts {
+    ack_ms: Option<u64>,
+    final_ms: Option<u64>,
     waiting: VecDeque<Commit>,
     early: VecDeque<NativeEvent>,
     recent: VecDeque<String>,
@@ -463,6 +465,9 @@ impl Transcripts {
                 let Some(commit) = self.waiting.iter_mut().find(|c| c.id.is_none()) else {
                     return Ok(());
                 };
+                if cap.current(commit.turn) {
+                    self.ack_ms = Some(commit.at.elapsed().as_millis() as u64);
+                }
                 commit.id = Some(id.clone());
                 if self.recent.len() >= 64 {
                     self.recent.pop_front();
@@ -503,6 +508,9 @@ impl Transcripts {
         let item = &mut self.waiting[index];
         if complete {
             // Never promote a fragment when the final transcript is empty.
+            if cap.current(item.turn) && !text.trim().is_empty() {
+                self.final_ms = Some(item.at.elapsed().as_millis() as u64);
+            }
             cap.notify(item.turn, text, true);
             self.waiting.remove(index);
         } else if cap.current(item.turn) {
@@ -589,6 +597,14 @@ pub(super) async fn run(
                     if let NativeEvent::Error(e)=event{return Err(config.safe_error(&e))}
                     transcripts.accept(event,&packet,cap)?;
                 }
+                let ack=transcripts.ack_ms.take();
+                let final_ms=transcripts.final_ms.take();
+                if ack.is_some() || final_ms.is_some() {
+                    session.transport(|m|{
+                        if ack.is_some(){m.last_commit_ack_ms=ack;}
+                        if final_ms.is_some(){m.last_transcript_ms=final_ms;}
+                    });
+                }
             }
             item=input.recv()=>{
                 let Some(Input::Speech(chunk))=item else{return Err("Voice input channel closed".into())};
@@ -596,12 +612,21 @@ pub(super) async fn run(
                 if chunk.captured.elapsed()>Duration::from_secs(10){
                     return Err("Microphone input expired before transcription".into())
                 }
-                if dirty&&chunk.begin{native::send(&mut socket,json!({"type":"input_audio_buffer.clear"})).await?;}
+                if dirty && chunk.begin {
+                    native::send(&mut socket,json!({"type":"input_audio_buffer.clear"})).await?;
+                    dirty = false;
+                    if !cap.current(chunk.turn) { continue; }
+                }
+                let queued = chunk.captured.elapsed().as_millis() as u64;
                 native::send(&mut socket,protocol::audio(config.protocol,&chunk.pcm)).await?;
-                dirty = !chunk.end;
-                if chunk.end{
+                dirty = true;
+                // A correction can retire the utterance during socket backpressure.
+                // Never commit those bytes or append the next caller to them.
+                if chunk.end && cap.current(chunk.turn) {
                     transcripts.commit(chunk.turn)?;
                     native::send(&mut socket,json!({"type":"input_audio_buffer.commit"})).await?;
+                    dirty = false;
+                    session.transport(|m|m.last_audio_queue_ms=Some(queued));
                 }
             }
         }
@@ -906,7 +931,15 @@ mod tests {
                 assert_eq!(host.recv().await.unwrap(),Event::Final{turn:4,text:"改成周五".into(),read_only:false});
                 assert!(tokio::time::timeout(Duration::from_millis(70),rx.next()).await.is_err());
                 assert!(host.try_recv().is_err());
-                assert!(manager.snapshot("mic",id).unwrap().entries.is_empty());
+                let final_state = manager.snapshot("mic",id).unwrap();
+                assert!(final_state.entries.is_empty());
+                let timing = &final_state.metrics.transport;
+                assert!(timing.setup_ms.is_some());
+                assert!(timing.last_audio_queue_ms.is_some());
+                assert!(timing.last_commit_ack_ms.is_some());
+                assert!(timing.last_transcript_ms.is_some());
+                let report = serde_json::to_string(timing).unwrap();
+                assert!(!report.contains("改成") && !report.contains("fixture"));
             }).await.unwrap();
             manager.stop("mic", id).await.unwrap();
             assert!(manager.voice_input_sample_rate("mic", id).is_err());

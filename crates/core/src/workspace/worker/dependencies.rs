@@ -69,7 +69,7 @@ impl WorkerIsolationLease {
         // Accepted patches are already part of the current source. Applying a
         // second time would lose subsequent edits or reject a valid checkout.
         let _decision = DECISIONS.read().await;
-        let source = single_root(workspace)?;
+        let source = primary_root(workspace)?;
         let base = storage(db, conversation)?;
         let ordered = ordered(&base, conversation, &source, ids)?;
         for (id, candidate) in &ordered {

@@ -562,6 +562,74 @@ async fn model_connection_export_requires_an_explicit_pairing_grant() {
     server.stop().await;
 }
 #[tokio::test]
+async fn paired_target_two_loopback_hosts_reject_misdirected_control_before_dispatch() {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut hosts = Vec::new();
+    for name in ["office", "studio"] {
+        let root = directory.path().join(name);
+        std::fs::create_dir(&root).unwrap();
+        let host = Arc::new(Host::default());
+        let server = RemoteServer::new(AuthStore::open(&root).unwrap(), host.clone());
+        let listener = server
+            .listen(([127, 0, 0, 1], 0).into(), None)
+            .await
+            .unwrap();
+        let origin = format!("http://{}", listener.address);
+        let paired:Value=client.post(format!("{origin}/api/pair")).header("Origin",&origin)
+            .json(&json!({"code":server.pairing().code,"name":"Phone","clientNonce":uuid::Uuid::new_v4().to_string()}))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        hosts.push((server, host, listener, origin, paired));
+    }
+    for (i, (server, host, _listener, origin, paired)) in hosts.iter().enumerate() {
+        let other = &hosts[1 - i].4;
+        let start = |target: &Value, token: &Value| {
+            client
+                .post(format!("{origin}/api/rpc"))
+                .header("Origin", origin)
+                .bearer_auth(token.as_str().unwrap())
+                .json(&json!({"method":"chat.fastStart","params":{
+                    "targetId":target, "conversationId":"test","connectionId":"test",
+                    "message":"fixture", "idempotencyKey":uuid::Uuid::new_v4().to_string()
+                }}))
+        };
+        let own = &paired["manifest"]["serverId"];
+        assert_ne!(*own, other["manifest"]["serverId"]);
+        assert_eq!(
+            start(own, &other["token"]).send().await.unwrap().status(),
+            401
+        );
+        assert_eq!(
+            start(&other["manifest"]["serverId"], &paired["token"])
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            start(own, &paired["token"]).send().await.unwrap().status(),
+            200
+        );
+        server
+            .revoke(paired["device"]["id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            start(own, &paired["token"]).send().await.unwrap().status(),
+            401
+        );
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+        server.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn authenticated_phone_routes_keep_origin_scope_and_revocation_on_real_sockets() {
     let dir = tempfile::tempdir().unwrap();
     let host = Arc::new(Host::default());

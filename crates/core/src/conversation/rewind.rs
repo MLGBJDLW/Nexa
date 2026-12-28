@@ -200,8 +200,10 @@ fn copy_prefix(
         let copy = new_id();
         tx.execute("INSERT INTO messages(id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,
             created_at,sort_order,thinking,image_attachments_json)
-            SELECT ?1,?2,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,created_at,sort_order,thinking,image_attachments_json
-            FROM messages WHERE id=?3",params![copy,branch,id])?;
+            SELECT ?1,?2,role,nexa_copy_control(conversation_id,id,'content',content,?2,?1),tool_call_id,tool_calls_json,
+            nexa_copy_control(conversation_id,id,'artifacts',artifacts_json,?2,?1),token_count,created_at,sort_order,
+            nexa_copy_control(conversation_id,id,'thinking',thinking,?2,?1),image_attachments_json
+            FROM messages WHERE id=?3 AND conversation_id=?4",params![copy,branch,id,chat])?;
         if let Some(mark) = row.get::<_, Option<i64>>(1)? {
             marks.push((copy.clone(), mark));
         }

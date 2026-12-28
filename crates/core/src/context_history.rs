@@ -370,11 +370,11 @@ impl ContextHistoryArchive {
             }
         }
         let (notes, digest, count): (String, String, usize) = conn.query_row(
-            "SELECT w.notes,w.source_digest,(SELECT COUNT(*) FROM context_history_items i WHERE i.window_id=w.id) FROM context_history_windows w WHERE w.id=?1 AND w.conversation_id=?2",
+            "SELECT nexa_read_history(w.conversation_id,w.id,'history.notes',w.notes),w.source_digest,(SELECT COUNT(*) FROM context_history_items i WHERE i.window_id=w.id) FROM context_history_windows w WHERE w.id=?1 AND w.conversation_id=?2",
             params![self.id,self.conversation_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
         )?;
         let mut readback = blake3::Hasher::new();
-        let mut query = conn.prepare("SELECT role,content,has_images FROM context_history_items WHERE window_id=?1 ORDER BY ordinal")?;
+        let mut query = conn.prepare("SELECT role,content,has_images FROM readable_context_items WHERE window_id=?1 ORDER BY ordinal")?;
         let mut rows = query.query([&self.id])?;
         while let Some(row) = rows.next()? {
             hash_item(
@@ -407,7 +407,8 @@ impl Database {
     ) -> Result<Value, CoreError> {
         self.conn()
             .query_row(
-                "SELECT substr(notes,?3+1,?4),length(notes) FROM context_history_windows WHERE conversation_id=?1 AND id=?2",
+                "WITH page AS MATERIALIZED (SELECT nexa_read_history(conversation_id,id,'history.notes',notes) AS body FROM context_history_windows WHERE conversation_id=?1 AND id=?2)
+                 SELECT substr(body,?3+1,?4),length(body) FROM page",
                 params![conversation_id, window_id, offset, max_chars.clamp(1, 16000)],
                 |row| {
                     let notes: String = row.get(0)?;
@@ -450,7 +451,7 @@ impl Database {
     ) -> Result<Value, CoreError> {
         let conn = self.conn();
         let mut query = conn.prepare(
-            "SELECT id,message_count,created_at,substr(notes,1,500) FROM context_history_windows
+            "SELECT id,message_count,created_at,substr(nexa_read_history(conversation_id,id,'history.notes',notes),1,500) FROM context_history_windows
              WHERE conversation_id=?1 AND (?2 IS NULL OR rowid < (SELECT rowid FROM context_history_windows WHERE id=?2 AND conversation_id=?1))
              ORDER BY rowid DESC LIMIT ?3")?;
         let limit = limit.clamp(1, 20);
@@ -479,7 +480,7 @@ impl Database {
         let conn = self.conn();
         conn.query_row(
             "SELECT i.role,substr(i.content,?4+1,?5),length(i.content),i.has_images
-             FROM context_history_items i JOIN context_history_windows w ON w.id=i.window_id
+             FROM readable_context_items i JOIN context_history_windows w ON w.id=i.window_id
              WHERE w.conversation_id=?1 AND w.id=?2 AND i.ordinal=?3",
             params![
                 conversation_id,
@@ -705,14 +706,14 @@ impl Database {
         let mut query = conn.prepare_cached(
             "WITH hits AS MATERIALIZED (
                 SELECT w.rowid AS seq, w.id, i.ordinal, instr(lower(i.content),lower(?2)) AS pos
-                FROM context_history_windows w JOIN context_history_items i ON i.window_id=w.id
+                FROM context_history_windows w JOIN readable_context_items i ON i.window_id=w.id
                 WHERE w.conversation_id=?1 AND w.rowid<=?4
                   AND (w.rowid<?4 OR ?5 IS NULL OR i.ordinal>?5)
                   AND instr(lower(i.content),lower(?2))>0
                 ORDER BY w.rowid DESC,i.ordinal ASC LIMIT ?3
              )
              SELECT h.id,h.ordinal,i.role,substr(i.content,max(1,h.pos-120),700),length(i.content)
-             FROM hits h JOIN context_history_items i ON i.window_id=h.id AND i.ordinal=h.ordinal
+             FROM hits h JOIN readable_context_items i ON i.window_id=h.id AND i.ordinal=h.ordinal
              ORDER BY h.seq DESC,h.ordinal ASC",
         )?;
         let mut items = query.query_map(params![conversation_id,needle,limit+1,last_window,last_item], |row| Ok(json!({

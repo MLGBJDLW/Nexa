@@ -24,7 +24,9 @@ use std::{
 pub const BACKEND: &str = "nexa_desktop";
 pub(crate) mod draft;
 mod motion;
+pub(crate) mod native;
 mod preflight;
+pub(crate) mod sequence;
 tokio::task_local! {
     static START_SOURCE: Option<&'static str>;
     // Read-only identity check after a real visible icon click. The label
@@ -225,6 +227,10 @@ fn attach_observation(output: &mut ToolOutput, meta: &Value, jpeg: String) {
             "startTransitionVerified",
             "appForegroundVerified",
             "activationPath",
+            "displayCount",
+            "ageMs",
+            "pointerDisplay",
+            "peekDisplay",
             "startKeySent",
             "taskbarFocused",
             "shortcutContext",
@@ -232,6 +238,7 @@ fn attach_observation(output: &mut ToolOutput, meta: &Value, jpeg: String) {
             "requestedAppState",
             "requestedAppVisible",
             "canSwitchExisting",
+            "launchViewReady",
             "cropped",
             "foregroundRecovered",
             "inventoryRetried",
@@ -808,22 +815,37 @@ pub(super) struct SessionTool {
     inner: ToolRegistry,
     streaming: bool,
     guide_only: bool,
+    visual_only: bool,
 }
 
 impl ToolRegistry {
     pub fn with_nexa_desktop(&self, camera: Arc<Desktop>, streaming: bool) -> Self {
-        self.desktop_registry(Some(camera), streaming, false)
+        self.desktop_registry(Some(camera), streaming, false, false)
+    }
+
+    /// A spoken screen-only instruction must also suppress semantic clicks.
+    pub fn with_voice_desktop(&self, camera: Arc<Desktop>, words: &str) -> Self {
+        self.desktop_registry(
+            Some(camera),
+            true,
+            false,
+            crate::nexa_mode::hybrid::screen_only(words),
+        )
     }
 
     pub(crate) fn with_text_desktop(&self) -> Self {
-        self.desktop_registry(None, false, false)
+        self.desktop_registry(None, false, false, false)
+    }
+
+    pub(crate) fn with_visual_desktop(&self) -> Self {
+        self.desktop_registry(None, false, false, true)
     }
 
     /// Plan may point at an observed control only when both adapters were
     /// already supplied. No window input, app launch or keyboard method is
     /// exposed. The execution gate also rejects forged or stale input calls.
     pub(crate) fn with_guidance_desktop(&self) -> Self {
-        self.desktop_registry(None, false, true)
+        self.desktop_registry(None, false, true, false)
     }
 
     fn desktop_registry(
@@ -831,6 +853,7 @@ impl ToolRegistry {
         camera: Option<Arc<Desktop>>,
         streaming: bool,
         guide_only: bool,
+        visual_only: bool,
     ) -> Self {
         if !self.contains("computer_observe")
             || self.read_only_worker
@@ -838,13 +861,18 @@ impl ToolRegistry {
         {
             return self.filtered(&[]);
         }
-        let inner = self.filtered(&["computer_control".into(), "computer_observe".into()]);
+        let mut adapters = vec!["computer_control".into(), "computer_observe".into()];
+        if !guide_only && !visual_only && self.contains("computer_control") {
+            adapters.push("desktop_automation".into());
+        }
+        let inner = self.filtered(&adapters);
         let mut out = self.filtered(&[]);
         out.register(Box::new(SessionTool {
             camera,
             inner,
             streaming,
             guide_only,
+            visual_only,
         }));
         out
     }
@@ -1039,6 +1067,13 @@ impl SessionTool {
                         .await
                         {
                             meta["runningApps"] = apps["runningApps"].clone();
+                            if self.inner.contains("desktop_automation")
+                                && apps["requestedAppState"] == "absent"
+                                && surface.is_none()
+                                && camera.can_launch(n)
+                            {
+                                meta["launchViewReady"] = json!(true);
+                            }
                             if requested.is_some() {
                                 for k in [
                                     "requestedAppState",
@@ -1072,6 +1107,18 @@ impl SessionTool {
                         && meta["foregroundVerified"] == true
                     {
                         meta["activationPath"] = json!("existing_window");
+                        meta["appForegroundVerified"] = json!(true);
+                    }
+                    if args["action"] == native::ACTION {
+                        if status != control_session::REUSED
+                            || meta["foregroundVerified"] != true
+                            || meta["inputEpochMatched"] != true
+                            || meta["baselineFrame"] != args["frame"]
+                            || !camera.non_shell_foreground(n)
+                        {
+                            return Err(invalid("Application foreground not verified."));
+                        }
+                        meta["activationPath"] = json!("installed_application");
                         meta["appForegroundVerified"] = json!(true);
                     }
                     if windows_chord(args) == Some("win+t") {
@@ -1191,10 +1238,18 @@ impl Tool for SessionTool {
         "computer_control"
     }
     fn description(&self) -> &str {
-        "Use the latest numbered desktop frame. For directions, point with highlight and highlight_style arrow without clicking. Otherwise take one action or bounded same-window input combination."
+        "Use the latest numbered desktop frame. On multiple displays look with view=display, frame and display_index to peek without moving the mouse. Use only the new large view to act. For directions point with highlight and highlight_style arrow without clicking. Otherwise take one action or bounded same-window input combination."
     }
     fn parameters_schema(&self) -> Value {
         let mut tool = fast_control::desktop_definition(fast_control::definition(), false, true);
+        // Keep the socket schema free of the private operation, including
+        // during catalog discovery. Only its one bound host dispatch sees it.
+        if self.inner.contains("desktop_automation") && (!self.streaming || native::pending()) {
+            tool.parameters["properties"]["action"]["enum"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(native::ACTION));
+        }
         if !self.inner.contains("computer_control") {
             let properties = &mut tool.parameters["properties"];
             properties["action"]["enum"] = json!(["observe", "look", "list_windows"]);
@@ -1203,6 +1258,7 @@ impl Tool for SessionTool {
                     key.as_str(),
                     "action"
                         | "view"
+                        | "display_index"
                         | "frame"
                         | "x"
                         | "y"
@@ -1212,8 +1268,17 @@ impl Tool for SessionTool {
                 )
             });
         }
+        if !self.streaming && !self.guide_only && self.inner.contains("computer_control") {
+            sequence::extend_schema(&mut tool.parameters["properties"]);
+        }
         if self.guide_only {
             crate::nexa_mode::limit_guide_schema(&mut tool.parameters);
+        }
+        if self.visual_only {
+            tool.parameters["properties"]["action"]["enum"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|op| op != "switch_app" && op != native::ACTION);
         }
         tool.parameters["additionalProperties"] = json!(false);
         tool.parameters
@@ -1279,6 +1344,11 @@ impl Tool for SessionTool {
                 format!("Show this public label next to a marker on your screen once? «{}» No input will be sent.",label.as_str())
             }
             "list_windows" => "Share the list of open and minimized apps without titles, contents or screenshots?".to_owned(),
+            native::ACTION => native::preview(args, scope)?,
+            super::verified_sequence::ACTION => {
+                let scope = scope.ok_or_else(|| invalid("Desktop unavailable."))?;
+                sequence::preview(&self.camera_for(scope),args)?
+            }
             "observe" | "look" => {
                 "Share a numbered desktop view with the selected model?".to_owned()
             }
@@ -1329,11 +1399,25 @@ impl Tool for SessionTool {
         Ok(Some(message))
     }
     async fn execute(&self, ctx: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
+        let raw = serde_json::from_str::<Value>(ctx.arguments).unwrap_or_default();
+        if raw["action"] == super::verified_sequence::ACTION {
+            return self.run_verified_sequence(ctx, &raw).await;
+        }
+        self.run_single(ctx, &raw, None).await
+    }
+}
+
+impl SessionTool {
+    async fn run_single(
+        &self,
+        ctx: ToolExecutionContext<'_>,
+        raw: &Value,
+        locked: Option<sequence::Child<'_>>,
+    ) -> Result<ToolResult, CoreError> {
         let call = ctx.call_id;
         let mut attempted = false;
         let mut pointer: Option<Value> = None;
         let start = Instant::now();
-        let raw = serde_json::from_str::<Value>(ctx.arguments).unwrap_or_default();
         let source =
             if let (Some(scope), Some(frame)) = (ctx.conversation_id, raw["frame"].as_u64()) {
                 self.camera_for(scope).start_surface(frame)
@@ -1343,7 +1427,7 @@ impl Tool for SessionTool {
         let result = START_SOURCE
             .scope(
                 source,
-                self.execute_checked(ctx, &mut attempted, &mut pointer),
+                self.execute_checked(ctx, &mut attempted, &mut pointer, locked),
             )
             .await;
         let mut result = finish_attempt(call, attempted, result)?;
@@ -1383,10 +1467,14 @@ impl SessionTool {
         ctx: ToolExecutionContext<'_>,
         attempted: &mut bool,
         pointer: &mut Option<Value>,
+        locked: Option<sequence::Child<'_>>,
     ) -> Result<ToolResult, CoreError> {
         let args: Value =
             serde_json::from_str(ctx.arguments).map_err(|_| invalid("Invalid desktop action."))?;
         let gesture = args["action"].as_str().unwrap_or_default();
+        if self.visual_only && matches!(gesture, "switch_app" | native::ACTION) {
+            return Err(invalid("Screen-only mode requires a visible target."));
+        }
         if matches!(gesture, "open_app" | "open_url") {
             return Err(invalid("Windows direct launch is unavailable. Observe the desktop, press Win, verify Start, then search or click a visible icon."));
         }
@@ -1429,7 +1517,12 @@ impl SessionTool {
             return Ok(ToolResult::from_output(ctx.call_id, false, output));
         }
         let camera = self.camera_for(&scope);
-        let _serial = camera.gate.lock().await;
+        let form_field = locked.as_ref().and_then(|child| child.field);
+        let _serial = match locked {
+            Some(child) if Arc::ptr_eq(child.owner, &camera) => None,
+            Some(_) => return Err(invalid(control_session::STALE_VIEW)),
+            None => Some(camera.gate.lock().await),
+        };
         if stopped(&ctx) {
             return Err(invalid("Control cancelled."));
         }
@@ -1440,6 +1533,25 @@ impl SessionTool {
                 .as_u64()
                 .is_some_and(|n| camera.start_search_ready(n));
         validate_start_input(start_source, &args, ready)?;
+        // One cancellable pause per admitted action, never between a click
+        // and its dependent typing. Freshness and receiver checks follow it.
+        let mut pace = computer_use_tool::pacing::DesktopActionPace::default();
+        if let Some(withheld) =
+            computer_use_tool::pacing::before_input(&ctx, gesture, &mut pace).await?
+        {
+            return Ok(withheld);
+        }
+        if gesture == native::ACTION {
+            if start_source.is_some() || !self.inner.contains("desktop_automation") {
+                return Err(invalid(
+                    "No installed application capability for this view.",
+                ));
+            }
+            native::activate(&camera, &ctx, &args, attempted).await?;
+            return self
+                .result(&camera, &ctx, control_session::REUSED, &args)
+                .await;
+        }
         if matches!(gesture, "observe" | "look") {
             settle(&ctx, wait).await?;
         }
@@ -1502,7 +1614,12 @@ impl SessionTool {
                 .await;
         }
         let chain = inputs(&args)?;
-        let prefer_semantic = chain.len() == 1 && standalone_click(&args);
+        // Named batches require a fresh hit check at the pointer commit
+        // boundary. Do not route their clicks through background Invoke.
+        let prefer_semantic = form_field.is_none()
+            && !self.visual_only
+            && chain.len() == 1
+            && standalone_click(&args);
         // One optional, non-editing point sequence. Capture the original
         // mapping before move consumes the source. Never re-aim the click.
         let hover = if let Some(ms) = args["hover_ms"].as_u64() {
@@ -1719,7 +1836,7 @@ impl SessionTool {
             let owner = scope.clone();
             let first_click = i == 0 && part["action"] == "click";
             let prepared = tokio::task::spawn_blocking(move || {
-                screen.prepare_action(&owner, part, prefer_semantic)
+                screen.prepare_action(&owner, part, prefer_semantic, form_field)
             })
             .await
             .map_err(|_| invalid("Desktop preparation interrupted."))?;
@@ -1753,6 +1870,7 @@ impl SessionTool {
                 "computer_use",
                 nested(&ctx, &raw, &call, execution.as_deref(), &self.inner),
             );
+            let dispatch = computer_use_tool::pacing::MOTION.scope(pace, dispatch);
             // Queueing for the global desktop permit is part of the original
             // approval lifetime too. A fresh hover image cannot extend it.
             let result = match hover {
@@ -2366,6 +2484,16 @@ mod tests {
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].name, "computer_use");
         let schema = &defs[0].parameters;
+        let offers = |registry: &ToolRegistry| {
+            registry.definition("computer_use").unwrap().parameters["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == native::ACTION)
+        };
+        assert!(offers(&fast));
+        assert!(!offers(&all.with_guidance_desktop()));
+        assert!(!offers(&all.with_nexa_desktop(Arc::default(), true)));
         assert!(!schema["properties"]["action"]["enum"]
             .as_array()
             .unwrap()
@@ -2384,6 +2512,7 @@ mod tests {
         let limited = all
             .without_names(&["desktop_automation"])
             .with_nexa_desktop(Arc::default(), false);
+        assert!(!offers(&limited));
         assert!(
             limited.definition("computer_use").unwrap().parameters["properties"]
                 .get("app")

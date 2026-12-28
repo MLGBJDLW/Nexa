@@ -17,6 +17,7 @@ pub struct Database {
     pub(crate) storage_maintenance: Arc<crate::storage_optimization::Maintenance>,
     pub(crate) shared_storage_report: Arc<Mutex<crate::storage_usage::SharedStorageReport>>,
     pub(crate) privacy_runs: Arc<crate::privacy::runtime::PrivacyRuns>,
+    pub(crate) workspace_grants: Arc<crate::tools::workspace_access::TurnGrants>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,7 @@ impl Database {
         }
         Self::configure_connection(&conn)?;
         crate::migrations::run_migrations(&conn)?;
+        crate::agent::scratchpad::prune_task_notes(&conn)?;
         // Only a writer opens this path. A crash leaves active Live checkpoints hidden.
         // Publish the last committed batch, never the deletion tombstones.
         conn.execute(
@@ -92,6 +94,7 @@ impl Database {
             storage_maintenance: Arc::default(),
             shared_storage_report: Arc::default(),
             privacy_runs: Arc::default(),
+            workspace_grants: Arc::default(),
         };
         #[cfg(windows)]
         database.storage_maintenance.track(&database.conn)?;
@@ -148,6 +151,7 @@ impl Database {
             storage_maintenance: Arc::default(),
             shared_storage_report: Arc::default(),
             privacy_runs: Arc::default(),
+            workspace_grants: Arc::default(),
         })
     }
 
@@ -188,6 +192,7 @@ impl Database {
         crate::lexical::register(&conn)?;
         crate::privacy::chat::register(&conn)?;
         crate::snapshot_store::register(&conn)?;
+        crate::control_history::register(&conn)?;
         for pragma in [
             "PRAGMA busy_timeout = 5000",
             "PRAGMA foreign_keys = ON",
@@ -206,6 +211,7 @@ impl Database {
             storage_maintenance: self.storage_maintenance.clone(),
             shared_storage_report: self.shared_storage_report.clone(),
             privacy_runs: self.privacy_runs.clone(),
+            workspace_grants: self.workspace_grants.clone(),
         })
     }
 
@@ -1018,7 +1024,7 @@ impl Database {
         let conn = self.conn();
         let trajectory_json = conn
             .query_row(
-                "SELECT trajectory_json FROM agent_trajectories WHERE trajectory_id = ?1",
+                "SELECT nexa_read_history('trajectory',trajectory_id,'trajectory.json',trajectory_json) FROM agent_trajectories WHERE trajectory_id = ?1",
                 rusqlite::params![trajectory_id],
                 |row| row.get::<_, String>(0),
             )
@@ -1040,7 +1046,7 @@ impl Database {
         let conn = self.conn();
         conn.query_row(
             "SELECT trajectory_id, schema_version, source_kind, source_run_id,
-                    user_input_summary, outcome, event_count, tool_call_count,
+                    nexa_read_history('trajectory',trajectory_id,'trajectory.summary',user_input_summary), outcome, event_count, tool_call_count,
                     approval_count, task_run_count, redaction_profile, created_at, updated_at
              FROM agent_trajectories
              WHERE trajectory_id = ?1",
@@ -1063,7 +1069,7 @@ impl Database {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT trajectory_id, schema_version, source_kind, source_run_id,
-                    user_input_summary, outcome, event_count, tool_call_count,
+                    nexa_read_history('trajectory',trajectory_id,'trajectory.summary',user_input_summary), outcome, event_count, tool_call_count,
                     approval_count, task_run_count, redaction_profile, created_at, updated_at
              FROM agent_trajectories
              ORDER BY datetime(created_at) DESC, datetime(updated_at) DESC, trajectory_id DESC
@@ -2124,7 +2130,7 @@ impl Database {
     ) -> Result<Vec<crate::trace::AgentTrace>, CoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT trace_json FROM agent_traces WHERE conversation_id = ?1 ORDER BY created_at",
+            "SELECT nexa_read_history(conversation_id,id,'trace.trace_json',trace_json) FROM agent_traces WHERE conversation_id = ?1 ORDER BY created_at",
         )?;
         let rows = stmt.query_map(rusqlite::params![conversation_id], |row| {
             row.get::<_, String>(0)
@@ -2146,7 +2152,7 @@ impl Database {
     ) -> Result<Vec<crate::trace::AgentTrace>, CoreError> {
         let conn = self.conn();
         let mut stmt =
-            conn.prepare("SELECT trace_json FROM agent_traces ORDER BY created_at DESC LIMIT ?1")?;
+            conn.prepare("SELECT nexa_read_history(conversation_id,id,'trace.trace_json',trace_json) FROM agent_traces ORDER BY created_at DESC LIMIT ?1")?;
         let rows = stmt.query_map(rusqlite::params![limit as i64], |row| {
             row.get::<_, String>(0)
         })?;
@@ -2228,7 +2234,7 @@ impl Database {
             crate::trace::TraceCacheBucket,
         > = std::collections::BTreeMap::new();
         let mut stmt2 =
-            conn.prepare("SELECT trace_json FROM agent_traces ORDER BY created_at DESC LIMIT 200")?;
+            conn.prepare("SELECT nexa_read_history(conversation_id,id,'trace.trace_json',trace_json) FROM agent_traces ORDER BY created_at DESC LIMIT 200")?;
         let rows2 = stmt2.query_map([], |row| row.get::<_, String>(0))?;
         for row in rows2 {
             let json = row?;

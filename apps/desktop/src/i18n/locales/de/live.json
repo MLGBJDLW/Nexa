@@ -155,6 +155,7 @@
   "phoneSpeech": "Transkription mit Sprechererkennung",
   "phoneSpeechHint": "Audio geht an den Sprachdienst dieses Telefons. Das gewählte Modell übersetzt oder analysiert den Text. Sprecher prüfen.",
   "phoneBackground": "Audiokonferenzen können bei gesperrtem Bildschirm weiterlaufen. Benachrichtigungen zum Stummschalten und Beenden erlauben.",
+  "phoneProjection": "Nach der Android-Freigabe erhält das aktuelle Modell das gewählte Bild im eingestellten Intervall, auch nach einem App-Wechsel. Das Mikrofon bleibt aus. Über die Benachrichtigung beenden.",
   "phoneForeground": "App im Vordergrund lassen. Bei Video oder deaktivierten Mitteilungen kann die Bildschirmsperre die Aufnahme unterbrechen.",
   "phoneSetup": "Für Sprecherlabels die Transkription in den Spracheinstellungen einrichten.",
   "phoneQueue": "Audio in der Warteschlange",

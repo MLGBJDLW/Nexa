@@ -6,6 +6,7 @@ import { useTranslation } from '../../i18n';
 import { getSoftCollapseMotion } from '../../lib/uiMotion';
 import type { PersonaProfile, SavePersonaInput } from '../../lib/api';
 import type { AppConfig } from '../../types/conversation';
+import type { SearchAccount } from '../../lib/webSearchConnections';
 import type { McpServer, McpToolInfo, SaveMcpServerInput, SaveSkillInput, Skill, SkillChangeProposal, UserExtensionLayout } from '../../types/extensions';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
@@ -26,6 +27,7 @@ export type SkillFilter = 'all' | 'builtin' | 'user' | 'enabled' | 'disabled';
 export type McpToolState = Record<string, { tools: McpToolInfo[]; loading: boolean; error?: string }>;
 
 interface ExtensionsSettingsTabProps {
+  searchAccounts: SearchAccount[];
   personas: PersonaProfile[];
   skills: Skill[];
   filteredSkills: Skill[];
@@ -400,6 +402,7 @@ function PersonaEditor({
 }
 
 export function ExtensionsSettingsTab({
+  searchAccounts,
   personas,
   skills,
   filteredSkills,
@@ -577,6 +580,7 @@ export function ExtensionsSettingsTab({
 
       {appConfig && (
         <WebSearchSettingsPanel
+          accounts={searchAccounts}
           appConfig={appConfig}
           loading={appConfigLoading}
           onChange={onAppConfigChange}

@@ -385,6 +385,8 @@ impl Tool for WebResearchContextTool {
 
         let search_limit = args.limit.clamp(1, 20);
         let search_args = WebSearchArgs {
+            search_type: Default::default(),
+            image: None,
             query: query.to_string(),
             limit: search_limit,
             region: args.region,
@@ -512,6 +514,7 @@ mod tests {
         let delays = [400, 100, 200, 100, 100, 100];
         let candidates: Vec<_> = (0..delays.len())
             .map(|index| SearchResultItem {
+                image: None,
                 rank: index + 1,
                 title: format!("Page {index}"),
                 url: format!("https://example.org/{index}"),

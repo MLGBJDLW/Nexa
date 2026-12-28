@@ -1970,6 +1970,18 @@ impl WorkflowIr {
 
     pub fn completion_repair_guidance(&self) -> String {
         let mut actions = Vec::new();
+        if self.verification_source.as_ref().is_some_and(|s| s.pending) {
+            actions.push("workspace evidence is unsettled (a file can be locked or changing). Inspect existing activities and wait for their completion before checking the settled files. Do not restart commands or remove locks");
+        }
+        if !self.completion_contract.controller_owned_review
+            && self.verification_gates.iter().any(|gate| {
+                gate.id == "independent-review"
+                    && self.completion_gate_is_enforced(gate)
+                    && gate.passed != Some(true)
+            })
+        {
+            actions.push("obtain an independent reviewer result for the final unchanged files and call judge_subagent_results on it. Only an accepted judgement with matching reviewSource satisfies the review. Resolve reported issues first");
+        }
         if self.verification_gates.iter().any(|gate| {
             self.completion_gate_is_enforced(gate)
                 && gate.kind == VerificationGateKind::BrowserVisualObservation

@@ -3,7 +3,7 @@ pub(super) fn canonical_tool_name(name: &str) -> &str {
     match name {
         "compare" => "compare_documents",
         "date_search" => "search_by_date",
-        other => other,
+        other => nexa_core::tools::canonical_tool_name(other),
     }
 }
 pub(super) fn normalize_allowed_tools(
@@ -24,23 +24,65 @@ pub(super) fn normalize_allowed_tools(
         None => available_tool_names.to_vec(),
     }
 }
-pub(super) fn is_subagent_tool_name(name: &str) -> bool {
-    matches!(
-        name,
-        "spawn_subagent"
-            | "spawn_subagent_batch"
-            | "judge_subagent_results"
-            | "observe_subagent_batch"
-            | "observe_subagent"
-            | "wait_subagent"
-            | "send_subagent_input"
-            | "cancel_subagent"
-            | "close_subagent"
-    )
-}
 pub(super) fn is_interactive_surface_tool(name: &str) -> bool {
-    SUBAGENT_INTERACTIVE_SURFACE_TOOLS.contains(&name)
+    use nexa_core::tools::unified_control;
+    name == "desktop_automation" || unified_control::model_name(name) == unified_control::TOOL_NAME
 }
+
+/// Shared by the parent registry, schema projection and final execution.
+pub(super) fn can_delegate(name: &str) -> bool {
+    !is_interactive_surface_tool(name)
+        && !matches!(
+            name,
+            "spawn_subagent"
+                | "spawn_subagent_batch"
+                | "list_subagent_models"
+                | "judge_subagent_results"
+                | "observe_subagent_batch"
+                | "observe_subagent"
+                | "wait_subagent"
+                | "send_subagent_input"
+                | "cancel_subagent"
+                | "close_subagent"
+        )
+}
+
+pub(super) fn worker_isolation(
+    args: &SpawnSubagentArgs,
+    registry: &ToolRegistry,
+    available: &[String],
+) -> nexa_core::workspace::worker::WorkerIsolationMode {
+    use nexa_core::workspace::worker::WorkerIsolationMode::*;
+    if let Some(mode) = args.route.isolation {
+        return mode;
+    }
+    // Never infer process or write authority from prose, a role or the full
+    // inherited registry. Only explicit requests select a private workspace.
+    let requested_private_tool = args.allowed_tools.as_ref().is_some_and(|names| {
+        names.iter().any(|name| {
+            available.contains(name)
+                && matches!(
+                    name.as_str(),
+                    "run_shell" | "create_file" | "edit_file" | "office_artifact"
+                )
+        })
+    });
+    if !requested_private_tool
+        && args.route.required_checks.is_empty()
+        && args.route.staged_files.is_empty()
+    {
+        return Inherit;
+    }
+    let Some(root) = registry.workspace().and_then(|workspace| workspace.cwd()) else {
+        return Inherit;
+    };
+    if args.route.staged_files.is_empty() && std::path::Path::new(root).join(".git").exists() {
+        GitWorktree
+    } else {
+        ArtifactStaging
+    }
+}
+
 /// Only explicit task budgets constrain delegated execution. Tool timeouts
 /// describe individual tool operations, not the lifetime of a worker.
 pub(super) fn resolve_delegation_run_deadline_ms(
@@ -178,19 +220,12 @@ pub(super) fn build_subagent_executor_tools(
     runtime: &DelegationRuntime,
     allowed_tool_names: &[String],
 ) -> Result<ToolRegistry, CoreError> {
+    let delegated: Vec<_> = allowed_tool_names
+        .iter()
+        .filter(|name| can_delegate(name))
+        .cloned()
+        .collect();
     Ok(runtime
         .get_tool_registry()?
-        .filtered_for_execution(allowed_tool_names)
-        .without_names(SUBAGENT_INTERACTIVE_SURFACE_TOOLS)
-        .without_names(&[
-            "spawn_subagent",
-            "spawn_subagent_batch",
-            "judge_subagent_results",
-            "observe_subagent_batch",
-            "observe_subagent",
-            "wait_subagent",
-            "send_subagent_input",
-            "cancel_subagent",
-            "close_subagent",
-        ]))
+        .filtered_for_execution(&delegated))
 }

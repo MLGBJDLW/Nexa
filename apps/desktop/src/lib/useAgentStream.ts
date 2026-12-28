@@ -76,6 +76,7 @@ function stopPendingLaunch(conversationId: string, owner: StreamState, launch: P
 function transcript(state: StreamState | undefined) {
   return {
     fastAnswerOnly:state?.fastAnswerOnly===true,
+    waitingForSubagents: state?.waitingForSubagents === true,
     streamText: state?.streamText ?? '',
     streamRounds: state?.streamRounds ?? EMPTY_ROUNDS,
     traceEvents: state?.traceEvents ?? EMPTY_TRACE_EVENTS,
@@ -90,6 +91,7 @@ function session(state: StreamState | undefined) {
     owner: state,
     hasTraceOrRounds: Boolean(state?.traceEvents.length || state?.streamRounds.length),
     hasAnswer: Boolean(state?.streamText),
+    waitingForSubagents: state?.waitingForSubagents === true,
     toolCalls: state?.toolCalls ?? EMPTY_TOOLS,
     turnHandle: state?.turnHandle ?? null,
     turnTiming: state?.turnTiming ?? null,

@@ -29,6 +29,7 @@ fn shell_text(text: PWSTR) -> Option<String> {
 /// Accept names only for a verified executable, never a shell command or
 /// protocol activation string. Multiple labels may name the same file.
 fn windows_app_names(out: &mut Vec<InstalledApplication>) {
+    #[cfg(feature = "desktop-control")]
     let mut packages = Vec::new();
     const APP_ID: windows::Win32::Foundation::PROPERTYKEY =
         windows::Win32::Foundation::PROPERTYKEY {
@@ -73,9 +74,11 @@ fn windows_app_names(out: &mut Vec<InstalledApplication>) {
         let app_id = (unsafe { details.GetString(&APP_ID) })
             .ok()
             .and_then(shell_text);
-        if let Some(id) = app_id.as_ref().filter(|id| valid_package_id(id)) {
-            let id = id.clone();
-            packages.push((name.clone(), id));
+        if app_id.as_ref().is_some_and(|id| valid_package_id(id)) {
+            #[cfg(feature = "desktop-control")]
+            if let Some(id) = app_id {
+                packages.push((name, id));
+            }
             continue;
         }
         let Some(path) = (unsafe { details.GetString(&TARGET) })
@@ -113,21 +116,30 @@ fn windows_app_names(out: &mut Vec<InstalledApplication>) {
             out.push(app);
         }
     }
+    #[cfg(feature = "desktop-control")]
     if let Ok(mut entries) = PACKAGES.lock() {
         *entries = packages;
     }
 }
 
+#[cfg(feature = "desktop-control")]
 static PACKAGES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
+#[cfg(any(test, feature = "desktop-control"))]
 pub(in crate::tools) const NOTEPAD: &str = "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
+#[cfg(any(test, feature = "desktop-control"))]
 pub(in crate::tools) const CALCULATOR: &str = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+#[cfg(any(test, feature = "desktop-control"))]
 pub(in crate::tools) const PAINT: &str = "Microsoft.Paint_8wekyb3d8bbwe!App";
+#[cfg(any(test, feature = "desktop-control"))]
 pub(in crate::tools) const TERMINAL: &str = "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+#[cfg(any(test, feature = "desktop-control"))]
 pub(in crate::tools) const SETTINGS: &str =
     "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+#[cfg(any(test, feature = "desktop-control"))]
 pub(in crate::tools) const STORE: &str = "Microsoft.WindowsStore_8wekyb3d8bbwe!App";
 
+#[cfg(any(test, feature = "desktop-control"))]
 fn aliases(id: &str) -> &'static [&'static str] {
     match id {
         NOTEPAD => &["notepad", "记事本", "記事本", "windowsnotepad"],
@@ -153,6 +165,7 @@ fn aliases(id: &str) -> &'static [&'static str] {
     }
 }
 
+#[cfg(feature = "desktop-control")]
 pub(in crate::tools) fn system_alias(name: &str, id: &str) -> bool {
     aliases(id).contains(&super::names::key(name).as_str())
 }
@@ -171,11 +184,13 @@ fn valid_package_id(id: &str) -> bool {
 
 /// Only return an application ID read from AppsFolder. Never interpret
 /// model-provided text as an activation ID or shell URI.
+#[cfg(feature = "desktop-control")]
 pub(in crate::tools) fn packaged(name: &str) -> Result<Option<String>, super::LookupError> {
     let entries = PACKAGES.lock().map_err(|_| super::LookupError::Changed)?;
     package_match(&entries, name)
 }
 
+#[cfg(any(test, feature = "desktop-control"))]
 fn package_match(
     entries: &[(String, String)],
     name: &str,

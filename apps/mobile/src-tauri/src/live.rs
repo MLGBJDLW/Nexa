@@ -13,6 +13,8 @@ use std::{sync::Arc, time::Duration};
 use tauri::{AppHandle, Emitter, State};
 
 pub(crate) const OWNER: &str = "local-phone";
+#[path = "live_screen.rs"]
+mod screen;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -354,6 +356,13 @@ pub(crate) async fn mobile_live(
         )
         .await
         .map(|s| json!(s)),
+        "startPhoneScreen" => {
+            let request: Start = serde_json::from_value(input).map_err(message)?;
+            let interval = screen::interval(&request)?;
+            let snapshot = start(&app, state, &manager, request, false).await?;
+            screen::attach(app, manager.inner().clone(), snapshot.id.clone(), interval);
+            Ok(json!(snapshot))
+        }
         "text" => manager
             .text(OWNER, text("sessionId")?, text("text")?.to_owned())
             .await

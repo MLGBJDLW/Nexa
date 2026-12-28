@@ -89,6 +89,27 @@ impl DesktopLaunchCommand {
     }
 }
 
+/// Shared by the catalog tool and the desktop bar after single-use claim.
+pub(super) async fn start_registered(
+    application: &super::desktop_app_catalog::InstalledApplication,
+    source_scope: &[String],
+) -> Result<Option<u32>, CoreError> {
+    application.verify()?;
+    let mut request = DesktopLaunchCommand::new(
+        application.executable.to_string_lossy(),
+        application.launch_args(),
+    )
+    .into_execution_request(source_scope);
+    request.cwd = application
+        .executable
+        .parent()
+        .map(|path| path.to_string_lossy().into_owned());
+    LocalDetachedProcessExecutionEnvironment
+        .execute(request)
+        .await
+        .map(|artifact| artifact.process_id)
+}
+
 fn normalize_nonempty(value: Option<String>) -> Option<String> {
     value
         .map(|text| text.trim().to_string())
@@ -397,22 +418,15 @@ impl Tool for DesktopAutomationTool {
                 } else {
                     "with a new blank window"
                 };
-                let mut request = DesktopLaunchCommand::new(&target, launch_args)
-                    .into_execution_request(source_scope);
-                request.cwd = application
-                    .executable
-                    .parent()
-                    .map(|path| path.to_string_lossy().into_owned());
-                let launched = LocalDetachedProcessExecutionEnvironment
-                    .execute(request)
+                let launched = start_registered(&application, source_scope)
                     .await.map_err(|error| CoreError::InvalidInput(format!("Installed application launch failed: {error}. The launch token was consumed; inspect desktop state and run list_apps again before another launch.")))?;
-                let mut receipt = artifact(&args, Some(target), true, false, launched.process_id);
+                let mut receipt = artifact(&args, Some(target), true, false, launched);
                 receipt["installedCatalogVerified"] = serde_json::Value::Bool(true);
                 receipt["appId"] = app_id.into();
                 receipt["launchExecutableName"] = application.executable_name.clone().into();
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
-                    content: format!("Launched installed application {} {launch_kind}. Initial process id: {:?}; launch executable hint: {}. Applications can hand off to a different process id AND name. Call computer_use with target.kind=window and action=list_windows to discover the actual window/appName, then capture the chosen window to verify readiness before input. Only use wait_for_window with an app_name already verified in that inventory. This single-use launch token was consumed; inspect state before requesting another launch.", application.name, launched.process_id, application.executable_name),
+                    content: format!("Launched installed application {} {launch_kind}. Initial process id: {:?}; launch executable hint: {}. Applications can hand off to a different process id AND name. Call computer_use with target.kind=window and action=list_windows to discover the actual window/appName, then capture the chosen window to verify readiness before input. Only use wait_for_window with an app_name already verified in that inventory. This single-use launch token was consumed; inspect state before requesting another launch.", application.name, launched, application.executable_name),
                     is_error: false,
                     artifacts: Some(receipt),
                 })

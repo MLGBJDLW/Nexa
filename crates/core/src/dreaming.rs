@@ -1609,7 +1609,7 @@ fn normalize_optional_filter(value: Option<&str>) -> Option<String> {
 fn memory_target_revision(conn: &Connection, receipt: &Value) -> Result<Option<String>, CoreError> {
     let sql = match receipt["target"].as_str() {
         Some("project_memory") => "SELECT json_array(project_id,kind,title,content,source,pinned,archived,confidence,expires_at,conflict_status,updated_at) FROM project_memories WHERE id=?1",
-        Some("user_memory") => "SELECT json_array(content,source,updated_at,fact_key,valid_until,superseded_by) FROM user_memories WHERE id=?1",
+        Some("user_memory") => "SELECT json_array(nexa_read_history('personal',id,'memory.content',content),source,updated_at,fact_key,valid_until,superseded_by) FROM user_memories WHERE id=?1",
         Some("agent_procedural_memory") => "SELECT json_array(title,content,tags_json,source,confidence,updated_at) FROM agent_procedural_memories WHERE id=?1",
         Some("skill_change_proposal") => "SELECT json_array(name,description,content,resource_bundle_json,status,updated_at) FROM skill_change_proposals WHERE id=?1",
         _ => return Ok(None),

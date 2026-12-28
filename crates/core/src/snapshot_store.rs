@@ -179,6 +179,7 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
         use base64::{engine::general_purpose::STANDARD, Engine};
         Ok(STANDARD.encode(context.get_raw(0).as_blob()?))
     })?;
+    crate::conversation::image_store::register(conn)?;
     conn.create_scalar_function("nexa_snapshot_json_v1", 1, flags, |context| {
         json(context.get_raw(0))
     })?;

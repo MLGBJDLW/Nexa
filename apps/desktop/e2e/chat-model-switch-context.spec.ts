@@ -1086,6 +1086,30 @@ test('models with thinking but no effort control keep thinking enabled', async (
   await expect.poll(() => page.evaluate(() => (window as any).__savedConversationModelInputs.at(-1))).toMatchObject({reasoningEnabled:true,reasoningEffort:null,thinkingBudget:null});
 });
 
+test('ACP actor can opt in to one pinned review without sending credentials or changing actor', async ({ page }) => {
+  await page.goto('/chat/conv-model-switch');
+  await openProviderModels(page, 'cfg-acp');
+  await page.getByTestId('agent-model-option-cfg-acp-gpt-native').click();
+  await page.getByTestId('chat-architecture').click();
+  const menu = page.getByTestId('architecture-menu');
+  await expect(menu).toContainText('ACP runs the task');
+  await expect(menu.getByTestId('chat-quality-control')).toBeVisible();
+  await expect(menu.getByTestId('chat-nexus-mode')).toBeVisible();
+  await menu.getByTestId('architecture-role-reviewer').click();
+  await selectControl(menu.getByTestId('architecture-connection'), 'cfg-tiny');
+  await menu.locator('[data-model="tiny-context"]').click();
+  await menu.getByTestId('architecture-apply').click();
+  await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Custom');
+  await page.getByTestId('chat-input-textarea').fill('Please inspect the current project');
+  await page.getByTestId('chat-input-textarea').press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __lastAgentChatArgs?: unknown }).__lastAgentChatArgs)).toMatchObject({
+    agentConfigId: 'cfg-acp', collaborationMode: 'mixtureOfAgents', moaPreset: 'custom',
+    moaRoles: { reviewer: { connectionId: 'cfg-tiny', model: 'tiny-context', provider: 'open_ai' } },
+  });
+  const roles = await page.evaluate(() => (window as any).__lastAgentChatArgs.moaRoles);
+  expect(JSON.stringify(roles)).not.toContain('apiKey');
+});
+
 test('ACP external agent model selector hides unsupported runtime controls and uses its native route', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 680, height: 850 });
   await page.goto('/chat/conv-model-switch');

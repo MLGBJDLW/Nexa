@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { encodeLiveAudio, type LiveEvent, type LiveTransport } from '../../desktop/src/features/live/liveTransport';
 import type { LocalClient } from './localClient';
+import { foregroundScreenSender } from './liveScreenSender';
 
 const live = <T,>(action: string, input: unknown = {}) => invoke<T>('mobile_live', {action, input});
 const meeting = <T,>(action: string, input: unknown = {}) => invoke<T>('mobile_meeting', {action, input});
@@ -21,6 +22,8 @@ async function taskRequestId(conversation: string, session: string, call: string
 export function localLiveTransport(client: LocalClient): LiveTransport {
   return {
     preferenceKey: phoneDuplexScope,
+    foregroundScreenSender,
+    startPhoneScreen: request => live('startPhoneScreen', request),
     incrementalMicrophone: false,
     phoneMeetings: {
       speech: () => meeting('speech'),

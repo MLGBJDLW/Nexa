@@ -16,7 +16,7 @@ struct Projection {
 const PROJECTIONS: &[Projection] = &[
     Projection { name: "message_text", table: "messages", condition: "{row}role!='user'", scope_columns: &["role"], fields: &[("content","text"),("thinking","text"),("tool_calls_json","calls")] },
     Projection { name: "message_artifacts", table: "messages", condition: "1", scope_columns: &[], fields: &[("artifacts_json","json")] },
-    Projection { name: "archive_text", table: "archived_messages", condition: "{row}role!='user'", scope_columns: &["role"], fields: &[("content","text"),("tool_calls_json","calls")] },
+    Projection { name: "archive_text", table: "archived_messages", condition: "1", scope_columns: &["role"], fields: &[("content","text"),("tool_calls_json","calls")] },
     Projection { name: "archive_artifacts", table: "archived_messages", condition: "1", scope_columns: &[], fields: &[("artifacts_json","json")] },
     Projection { name: "turn_trace", table: "conversation_turns", condition: "1", scope_columns: &[], fields: &[("trace_json","turn_trace")] },
     Projection { name: "run", table: "agent_task_runs", condition: "1", scope_columns: &[], fields: &[("summary","text"),("error_message","text"),("plan_json","json"),("artifacts_json","json")] },
@@ -27,11 +27,11 @@ const PROJECTIONS: &[Projection] = &[
     Projection { name: "resume", table: "task_resume_checkpoints", condition: "1", scope_columns: &[], fields: &[("state_json","json"),("resume_prompt","text")] },
     Projection { name: "compaction", table: "context_compactions", condition: "1", scope_columns: &[], fields: &[("summary","text")] },
     Projection { name: "context_notes", table: "context_history_windows", condition: "1", scope_columns: &[], fields: &[("notes","text")] },
-    Projection { name: "context_item", table: "context_history_items", condition: "{row}role!='user'", scope_columns: &["role"], fields: &[("content","text")] },
+    Projection { name: "context_item", table: "context_history_items", condition: "1", scope_columns: &["role"], fields: &[("content","text")] },
     Projection { name: "scratchpad", table: "agent_scratchpad", condition: "1", scope_columns: &[], fields: &[("content","text")] },
     Projection { name: "task_artifact", table: "agent_task_artifacts", condition: "{row}source!='manual'", scope_columns: &["source"], fields: &[("title","text"),("summary","text"),("content","text"),("payload_json","json")] },
     Projection { name: "artifact_version", table: "agent_task_artifact_versions", condition: "COALESCE((SELECT source FROM agent_task_artifacts a WHERE a.id={row}artifact_id),'manual')!='manual'", scope_columns: &["artifact_id"], fields: &[("title","text"),("summary","text"),("content","text"),("payload_json","json")] },
-    Projection { name: "trajectory", table: "agent_trajectories", condition: "1", scope_columns: &[], fields: &[("trajectory_json","json")] },
+    Projection { name: "trajectory", table: "agent_trajectories", condition: "1", scope_columns: &[], fields: &[("trajectory_json","json"),("user_input_summary","text")] },
     Projection { name: "episode", table: "conversation_episodes", condition: "1", scope_columns: &[], fields: &[("summary","text"),("evidence_json","json")] },
     Projection { name: "project_event", table: "project_events", condition: "json_extract({row}provenance_json,'$.author')='assistant'", scope_columns: &["provenance_json"], fields: &[("title","text"),("summary","text"),("provenance_json","json")] },
     Projection { name: "project_item", table: "project_workspace_items", condition: "json_extract({row}provenance_json,'$.author')='assistant'", scope_columns: &["provenance_json"], fields: &[("title","unique_title"),("summary","text"),("evidence_json","json")] },
@@ -43,7 +43,17 @@ const PROJECTIONS: &[Projection] = &[
     Projection { name: "knowledge_excerpt", table: "knowledge_evidence", condition: "{row}document_id IS NOT NULL", scope_columns: &["document_id"], fields: &[("excerpt","text")] },
 ];
 
-fn assignments(projection: &Projection, row: &str, update: bool, snapshots: bool) -> String {
+fn local_history_enabled(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='view' AND name='personal_note_files')",[],|r| r.get(0))
+}
+
+fn assignments(
+    projection: &Projection,
+    row: &str,
+    update: bool,
+    snapshots: bool,
+    local_history: bool,
+) -> String {
     projection
         .fields
         .iter()
@@ -58,10 +68,35 @@ fn assignments(projection: &Projection, row: &str, update: bool, snapshots: bool
             // streaming writer, but preserve a frame on a same-value rewrite.
             let live_pack = snapshots && crate::snapshot_store::packed_field(projection.table, column);
             let packed = live_pack || (snapshots && crate::snapshot_store::JOURNAL_FIELDS.contains(&(projection.table, column)));
-            let raw = if packed { format!("nexa_snapshot_json_v1({row}{column})") } else { format!("{row}{column}") };
-            let safe = format!("nexa_chat_privacy_v1({POLICY},'{kind}',{raw},{extra})");
+            let owner = match (projection.name,*column) {
+                _ if !local_history => None,
+                ("archive_text","content") => Some(format!("{row}conversation_id,{row}id,'archive.content'")),
+                ("context_item","content") => Some(format!("{row}window_id,CAST({row}ordinal AS TEXT),'history.content'")),
+                ("context_notes","notes") => Some(format!("{row}conversation_id,{row}id,'history.notes'")),
+                ("trace",_) => Some(format!("{row}conversation_id,{row}id,'trace.{column}'")),
+                ("trajectory","trajectory_json") => Some(format!("'trajectory',{row}trajectory_id,'trajectory.json'")),
+                ("trajectory","user_input_summary") => Some(format!("'trajectory',{row}trajectory_id,'trajectory.summary'")),
+                _ => None,
+            };
+            let raw = if let Some(keys) = &owner {
+                format!("nexa_read_history({keys},{row}{column})")
+            } else if packed { format!("nexa_snapshot_json_v1({row}{column})") } else { format!("{row}{column}") };
+            let mut safe = format!("nexa_chat_privacy_v1({POLICY},'{kind}',{raw},{extra})");
+            if let Some(keys) = owner {
+                if matches!(projection.name,"archive_text"|"context_item") {
+                    // Another AFTER trigger can have replaced a row in the
+                    // same statement. Never resurrect NEW's stale input and
+                    // accidentally validate a corrupted checkpoint at readback.
+                    safe = format!("CASE WHEN {row}role='user' THEN nexa_read_history({keys},{column}) ELSE {safe} END");
+                }
+                safe = format!("nexa_seal_history({keys},{safe})");
+            } else if local_history && projection.name == "archive_text" {
+                safe = format!("CASE WHEN {row}role='user' THEN {column} ELSE {safe} END");
+            }
             let unchanged = if update {
-                let was_in_scope = projection.condition.replace("{row}", "OLD.");
+                let was_in_scope = if local_history && matches!(projection.name,"archive_text"|"context_item") {
+                    "(OLD.role='user')=(NEW.role='user')".to_owned()
+                } else {projection.condition.replace("{row}", "OLD.")};
                 let same = if packed {
                     format!("CASE WHEN OLD.{column} IS NEW.{column} THEN 1 ELSE nexa_snapshot_same_v1(OLD.{column},NEW.{column}) END")
                 } else { format!("OLD.{column} IS NEW.{column}") };
@@ -194,7 +229,8 @@ fn install_trigger(
 fn install_projection(conn: &Connection, projection: &Projection) -> Result<(), CoreError> {
     let snapshots = crate::snapshot_store::enabled(conn)?;
     let condition = projection.condition.replace("{row}", "NEW.");
-    let insert_assignments = assignments(projection, "NEW.", false, snapshots);
+    let history = local_history_enabled(conn)?;
+    let insert_assignments = assignments(projection, "NEW.", false, snapshots, history);
     install_trigger(
         conn,
         projection.name,
@@ -213,7 +249,11 @@ fn install_projection(conn: &Connection, projection: &Projection) -> Result<(), 
     // Some writers bind provenance only after inserting the content. A
     // transition into derived/document-backed scope must project existing
     // fields even when the content itself has not changed.
-    let was_in_scope = projection.condition.replace("{row}", "OLD.");
+    let was_in_scope = if history && matches!(projection.name, "archive_text" | "context_item") {
+        "(OLD.role='user')=(NEW.role='user')".to_owned()
+    } else {
+        projection.condition.replace("{row}", "OLD.")
+    };
     install_trigger(
         conn,
         projection.name,
@@ -227,7 +267,7 @@ fn install_projection(conn: &Connection, projection: &Projection) -> Result<(), 
             .collect::<Vec<_>>()
             .join(","),
         &format!("({condition}) AND (({changed}) OR NOT COALESCE(({was_in_scope}),0))"),
-        &assignments(projection, "NEW.", true, snapshots),
+        &assignments(projection, "NEW.", true, snapshots, history),
     )?;
     Ok(())
 }
@@ -238,6 +278,19 @@ pub(crate) fn install_snapshot_projections(conn: &Connection) -> Result<(), Core
 
 pub(crate) fn install_journal_projections(conn: &Connection) -> Result<(), CoreError> {
     refresh_projections(conn, &["run_event", "activity_event"])
+}
+
+pub(crate) fn install_local_history(conn: &Connection) -> Result<(), CoreError> {
+    refresh_projections(
+        conn,
+        &[
+            "archive_text",
+            "trace",
+            "trajectory",
+            "context_item",
+            "context_notes",
+        ],
+    )
 }
 
 pub(crate) fn install_learning_projection(conn: &Connection) -> Result<(), CoreError> {
@@ -308,7 +361,25 @@ pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreErr
     for projection in PROJECTIONS {
         // Preserve the original v148 installation and v168 bootstrap. Both
         // upgrade paths replace this pair of triggers together in v186.
-        if projection.name == "learned_success" {
+        if matches!(projection.name, "archive_text" | "context_item")
+            && !local_history_enabled(conn)?
+        {
+            install_projection(
+                conn,
+                &Projection {
+                    condition: "{row}role!='user'",
+                    ..*projection
+                },
+            )?;
+        } else if projection.name == "trajectory" && !local_history_enabled(conn)? {
+            install_projection(
+                conn,
+                &Projection {
+                    fields: &[("trajectory_json", "json")],
+                    ..*projection
+                },
+            )?;
+        } else if projection.name == "learned_success" {
             install_projection(
                 conn,
                 &Projection {
@@ -331,6 +402,7 @@ pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreErr
 
 pub(crate) fn revoke(conn: &Connection) -> Result<(), CoreError> {
     let snapshots = crate::snapshot_store::enabled(conn)?;
+    let history = local_history_enabled(conn)?;
     conn.execute(
         "UPDATE privacy_chat_state SET revision=lower(hex(randomblob(16))),guard=1 WHERE id=1",
         [],
@@ -340,10 +412,13 @@ pub(crate) fn revoke(conn: &Connection) -> Result<(), CoreError> {
             &format!(
                 "UPDATE {} SET {} WHERE {}",
                 projection.table,
-                assignments(projection, "", false, snapshots),
-                projection
-                    .condition
-                    .replace("{row}", &format!("{}.", projection.table))
+                assignments(projection, "", false, snapshots, history),
+                (if !history && matches!(projection.name, "archive_text" | "context_item") {
+                    "{row}role!='user'"
+                } else {
+                    projection.condition
+                })
+                .replace("{row}", &format!("{}.", projection.table))
             ),
             [],
         )?;

@@ -113,6 +113,12 @@ pub(crate) fn literal_open(words: &str) -> Option<String> {
     let rest = [
         "麻烦你帮我",
         "麻煩你幫我",
+        "麻烦帮我",
+        "麻煩幫我",
+        "麻烦你",
+        "麻煩你",
+        "请你帮我",
+        "請你幫我",
         "你帮我",
         "你幫我",
         "请帮我",
@@ -130,6 +136,7 @@ pub(crate) fn literal_open(words: &str) -> Option<String> {
     .find_map(|prefix| plain.strip_prefix(prefix))
     .unwrap_or(&plain)
     .trim();
+    let rest = rest.strip_prefix('先').unwrap_or(rest).trim();
     let target = ["打开", "打開", "启动", "啟動", "open ", "launch "]
         .iter()
         .find_map(|prefix| rest.strip_prefix(prefix))?
@@ -137,6 +144,7 @@ pub(crate) fn literal_open(words: &str) -> Option<String> {
     // Speech recognition often inserts a possessive before a product
     // name. Only accept a complete command and the same known-app list
     // below. Never extract a command from a sentence or a quoted request.
+    let target = target.strip_prefix("一下").unwrap_or(target).trim();
     let target = ["我们的", "我們的", "我们", "我們", "我的"]
         .iter()
         .find_map(|p| target.strip_prefix(p))
@@ -184,36 +192,93 @@ pub(crate) fn literal_open(words: &str) -> Option<String> {
 /// an input or strip a condition, preference, negation or quoted command.
 pub(crate) fn open_for_inspection(words: &str) -> Option<String> {
     if words.len() > 300
-        || words.contains([
-            '\n', '\r', '“', '”', '「', '」', '"', '\'', '?', '？', ':', '：', ';', '；',
-        ])
+        || words.chars().any(char::is_control)
+        || crate::nexa_mode::restrict_gestures(words)
     {
         return None;
     }
-    let lower = words.trim().to_lowercase();
+    let lower: String = words
+        .trim()
+        .chars()
+        .map(fold_width)
+        .flat_map(char::to_lowercase)
+        .collect();
+    if lower.contains([
+        '“', '”', '「', '」', '‘', '’', '"', '\'', '?', ':', ';', '\\', '/', '|', '<', '>', '&',
+    ]) || lower.contains("--")
+    {
+        return None;
+    }
+    // Check the entire utterance before isolating the first instruction.
+    // Speech engines can insert spaces between individual Han characters.
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
     if [
         "别",
+        "別",
         "不要",
         "不用",
         "无需",
+        "無需",
         "不许",
+        "不許",
+        "不打开",
+        "不打開",
+        "只看",
+        "仅看",
+        "僅看",
+        "只读",
+        "只讀",
         "如果",
         "假如",
+        "前提",
+        "除非",
         "能否",
         "翻译",
+        "翻譯",
         "复述",
+        "複述",
+        "这句话",
+        "這句話",
         "禁止",
+        "暂时",
+        "暫時",
         "先等",
         "等我",
-        "don't",
-        " do not",
-        " not ",
-        " if ",
-        " unless ",
-        " without ",
+        "任务栏",
+        "任務欄",
+        "托盘",
+        "托盤",
+        "开始菜单",
+        "開始菜單",
+        "快捷方式",
+        "快捷鍵",
+        "快捷键",
+        "指定路径",
+        "指定路徑",
+        "撤销",
+        "撤銷",
+        "取消",
+        "算了",
     ]
     .iter()
-    .any(|x| lower.contains(x))
+    .any(|word| compact.contains(word))
+        || lower.split(|c: char| !c.is_ascii_alphabetic()).any(|word| {
+            matches!(
+                word,
+                "if" | "unless"
+                    | "only"
+                    | "not"
+                    | "never"
+                    | "without"
+                    | "until"
+                    | "taskbar"
+                    | "tray"
+                    | "shortcut"
+                    | "instead"
+                    | "translate"
+                    | "cancel"
+            )
+        })
     {
         return None;
     }
@@ -222,19 +287,29 @@ pub(crate) fn open_for_inspection(words: &str) -> Option<String> {
         "看一下",
         "查看",
         "看下",
+        "检查一下",
+        "檢查一下",
         " and check ",
+        " then check ",
         " and look at ",
         " and read ",
     ]
     .iter()
     .find_map(|separator| {
         let (start, _) = lower.split_once(separator)?;
-        let start = start.trim_end();
-        let start = ["然后", "帮我", "并", "再", "给我"]
-            .iter()
-            .find_map(|suffix| start.strip_suffix(suffix))
-            .unwrap_or(start);
-        literal_open(start.trim_end_matches(['，', ',', ' ']))
+        let mut start = start.trim_end();
+        // A connector and a polite request can both appear, in that order.
+        for connectors in [
+            &["帮我", "幫我", "给我", "給我"][..],
+            &["然后", "然後", "并且", "並且", "并", "並", "再"][..],
+        ] {
+            start = start.trim_end_matches([',', ' ']);
+            start = connectors
+                .iter()
+                .find_map(|word| start.strip_suffix(word))
+                .unwrap_or(start);
+        }
+        literal_open(start.trim_end_matches([',', ' ']))
     })
 }
 
@@ -259,6 +334,10 @@ fn fast_literal_open_then_inspect_does_not_swallow_continuations_or_conditions()
     }
     for (request, app) in [
         ("打开微信看看有没有新消息", "微信"),
+        ("打开微信看一下", "微信"),
+        ("请你帮我先打开一下微信，然后帮我看一下消息。", "微信"),
+        ("打開微信，然後幫我看一下", "微信"),
+        ("Open WeChat, then check my messages.", "wechat"),
         ("请打开微信，帮我看一下窗口", "微信"),
         ("Open WeChat and check the current view", "wechat"),
     ] {
@@ -277,6 +356,15 @@ fn fast_literal_open_then_inspect_does_not_swallow_continuations_or_conditions()
         "打开微信",
         "打开微信客户端并执行命令",
         "打开微信或QQ看看",
+        "打开微信看一下，只看不要操作",
+        "请打开微信看一下，只看",
+        "打开微信看一下，如果可以的话",
+        "打开微信看一下，從任務欄開啟",
+        "打开微信查看 D:/ideas",
+        "打开微信看看，别打开程序",
+        "打开微信看看，算了",
+        "open WeChat and check the feed only from the taskbar",
+        "open WeChat and check messages unless I say otherwise",
     ] {
         assert!(open_for_inspection(request).is_none(), "{request}");
     }

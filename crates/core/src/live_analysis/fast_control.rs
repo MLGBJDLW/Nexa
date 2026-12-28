@@ -2,7 +2,10 @@
 //! delegation, or autonomous retry. All providers share the same admission rules.
 use super::{protocol::NativeEvent, LiveOptions, LiveToolBridge, NativeLiveProtocol};
 use crate::llm::ToolDefinition;
+mod opening;
 mod reply;
+pub use opening::SpokenOpening;
+pub(super) use opening::OPENING;
 pub use reply::pointer_caption;
 use serde_json::{json, Value};
 use std::{
@@ -75,6 +78,8 @@ pub fn desktop_definition(
         intent["enum"] = json!(["draft", "append", "revise", "submit", "close", "local_save"]);
         intent["description"]=json!("Use local_save for an explicitly local document save or local sync (including a distinct local recovery control), submit for external sends, forms, pay or publish, close for Close. Omit on other navigation. Verify the target and act only as requested.");
     }
+    fields["view"]["enum"] = json!(["active", "desktop", "detail", "aim", "pointer", "display"]);
+    fields["display_index"] = json!({"type":"integer","minimum":0,"maximum":31,"description":"Only with look, view=display and the published frame. Copy displays[].index, never coordinates. Peeks at that monitor without moving the pointer."});
     fields["wait_ms"] = json!({"type":"integer","minimum":0,"maximum":1200,"description":"Optional bounded wait for UI settling before the next image. Only look, observe, move, click, drag or scroll. Never repeats the input."});
     fields["wait_for"] = json!({"type":"string","enum":["change","stable"],"description":"After a pointer action wait for changed pixels or for the target region to settle. Scroll automatically checks stability. Never replay."});
     fields["hover_ms"] = json!({"type":"integer","minimum":40,"maximum":600,"description":"Only for a plain left click, without text. Move to the point, hover for this time, inspect the same surface, then click once only if unchanged."});
@@ -111,7 +116,7 @@ pub fn desktop_definition(
         fields["view"]["description"] = json!("Desktop and active always show the full visible desktop, including menus and taskbar. Detail, aim and pointer are temporary magnifiers.");
         tool.description.push_str(" switch_app takes only frame, only when canSwitchExisting is true for the user-named existing window. It cannot start applications. Never press Win to switch to an existing window.");
     } else {
-        tool.description.push_str(" For an explicit request to open a named existing app, try switch_app with frame before using the pointer. Only the caller can name it. No app or path argument. It cannot launch anything.");
+        tool.description.push_str(" For an explicit request to open a named app, use switch_app with only frame first. Only the caller can name it. The host prefers a verified existing window. If no input was sent, use visible navigation. Never replay an uncertain launch.");
     }
     fields["key_sequence"]["description"] = json!("One chord on press. win opens Start, win+t focuses the taskbar, win+n opens notifications on Windows 11. Inspect the next FRAME. On visible Start, press win+s or click its search field. Use ctrl+l only in a verified browser. Other navigation: alt+tab, ctrl+tab, ctrl+t, ctrl+w, alt+left, escape.");
     fields["frame"]["description"] =
@@ -129,6 +134,7 @@ pub fn desktop_definition(
     } else {
         tool.parameters["required"] = json!(["action"]);
     }
+    tool.description.push_str(" On multiple screens the numbered frame header has an input-free display overview in displays[] order. Red marks the pointer display. For a large view use look with view=display, frame and display_index. Use the new image for coordinates, never a thumbnail. Return with view=desktop.");
     tool.description.push_str(&format!(" For click you may include text to focus a field and type there. Use look only for missing detail or a changed view. Detail and aim require center {center}."));
     tool.description.push_str(" For a requested click use click. Reserve highlight for showing where. Use an existing window first. Use alt+tab for the previous app. If no switch was sent, inspect visible taskbar icons. Only for a new launch press win once, then inspect the fresh FRAME. Click a matching visible pinned icon or open Start search. Only on verified Search type the app name alone, without submit. Inspect the next FRAME and click the matching app result once. Navigate to explicit web addresses in a visible browser address bar.");
     if !typed {
@@ -196,7 +202,13 @@ impl SentView {
 }
 
 pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> Option<Value> {
-    if matches!(args["action"].as_str(), Some("open_app" | "open_url")) {
+    if args["action"] == crate::tools::verified_sequence::ACTION {
+        return None; // Verified navigation is typed-only.
+    }
+    if matches!(
+        args["action"].as_str(),
+        Some("open_app" | "open_url" | "activate_installed")
+    ) {
         return None;
     }
     normalize_pointer(&mut args).ok()?;
@@ -232,7 +244,9 @@ pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> O
         if absolute_look(&args) && args["frame"].is_u64() {
             args.as_object_mut()?.remove("frame");
         }
+        let display = args["action"] == "look" && args["view"] == "display";
         let no_point = absolute_look(&args)
+            || display
             || matches!(
                 args["action"].as_str(),
                 Some("observe" | "press" | "type" | "switch_app")
@@ -255,7 +269,7 @@ pub(super) fn canonical_args(protocol: NativeLiveProtocol, mut args: Value) -> O
         if x.as_u64()? > 1000 || y.as_u64()? > 1000 {
             return None;
         }
-        if fields.get("action").is_some_and(|v| v == "switch_app")
+        if (display || fields.get("action").is_some_and(|v| v == "switch_app"))
             && (x.as_u64()? != 0 || y.as_u64()? != 0)
         {
             return None;
@@ -445,17 +459,37 @@ pub fn desktop_shortcut_allowed(key: &str) -> bool {
 /// Provider-side mistakes can be corrected before the utterance is consumed.
 /// The windows adapter still checks the actual target, pixels and permissions.
 pub(crate) fn valid_proposal(args: &Value) -> bool {
+    if args["action"] == crate::tools::verified_sequence::ACTION {
+        return crate::tools::verified_sequence::desktop(args).is_some();
+    }
     let Some(fields) = args.as_object() else {
         return false;
     };
     let Some(action) = args["action"].as_str() else {
         return false;
     };
+    if action == "look" && args["view"] == "display" {
+        return args["frame"].as_u64().is_some_and(|n| n > 0)
+            && args["display_index"]
+                .as_u64()
+                .is_some_and(|index| index < 32)
+            && fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "action" | "frame" | "view" | "display_index" | "more"
+                )
+            })
+            && fields.get("more").is_none_or(Value::is_boolean);
+    }
     let point = |field: &str| args[field].as_u64().is_some_and(|n| n <= 1000);
     let pointer = matches!(action, "click" | "drag" | "move" | "scroll" | "highlight")
         || (action == "look" && !absolute_look(args));
     if action == "list_windows" {
         return fields.len() == 1;
+    }
+    if action == "activate_installed" {
+        // The Windows controller binds the actual capability out of band.
+        return fields.len() == 2 && args["frame"].as_u64().is_some_and(|n| n > 0);
     }
     if action == "switch_app" {
         return args["frame"].as_u64().is_some_and(|n| n > 0)
@@ -646,6 +680,8 @@ pub(crate) fn proposal_error(args: &Value, browser: bool, wire_point: bool, repa
             "missing_frame",
             "copy the integer FRAME from the supplied image".into(),
         )
+    } else if action == "look" && args["view"] == "display" {
+        ("invalid_display_peek","look with frame, view=display and one integer display_index copied from displays. No target coordinates.".into())
     } else if args.get("hover_ms").is_some() {
         (
             "invalid_hover",
@@ -774,13 +810,44 @@ pub(crate) fn valid_modifiers(value: &Value) -> bool {
     })
 }
 
+pub(super) fn conflicts_with_input_method(text: &str, args: &Value) -> bool {
+    if args["action"] == "switch_app" && crate::nexa_mode::hybrid::screen_only(text) {
+        return true;
+    }
+    if matches!(
+        args["action"].as_str(),
+        Some("look" | "highlight" | "move" | "click" | "scroll" | "drag")
+    ) && args.get("text").is_none()
+        && args.get("modifiers").is_none()
+        && args["submit"] != true
+    {
+        return false;
+    }
+    let compact: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    [
+        "只用鼠标",
+        "只用滑鼠",
+        "仅用鼠标",
+        "僅用滑鼠",
+        "mouseonly",
+        "onlyusethemouse",
+        "usethemouseonly",
+    ]
+    .iter()
+    .any(|cue| compact.contains(cue))
+}
+
 pub(super) fn available_on_surface(args: &Value, browser: bool) -> bool {
     if browser {
         return BrowserPointer::from_proposal(args).is_some();
     }
     !matches!(
         args["action"].as_str(),
-        Some("open_app" | "open_url" | "observe" | "list_windows") | None
+        Some("open_app" | "open_url" | "activate_installed" | "observe" | "list_windows") | None
     )
 }
 
@@ -849,6 +916,7 @@ pub(super) struct Floor {
 
     commit: bool,
     started: Option<Instant>,
+    turn_started: Option<Instant>,
     consumed: bool,
     pub sequence: super::control_session::Sequence,
     pub pending: Option<(Instant, NativeEvent)>,
@@ -1339,8 +1407,13 @@ impl Floor {
         self.finished = false;
         self.local_epoch = true;
         self.started = Some(Instant::now());
+        self.turn_started = self.started;
         self.consumed = false;
         self.pending = None;
+    }
+
+    pub fn turn_age(&self) -> Option<Duration> {
+        self.turn_started.map(|t| t.elapsed())
     }
 
     pub fn take_commit(&mut self) -> bool {
@@ -1388,6 +1461,9 @@ impl Floor {
             return false;
         }
         if let Some((_, text)) = request {
+            if conflicts_with_input_method(text, args) {
+                return false;
+            }
             if crate::nexa_mode::guidance_only(text) || crate::nexa_mode::observation_only(text) {
                 if !matches!(args["action"].as_str(), Some("highlight" | "look"))
                     || self.consumed
@@ -1484,6 +1560,35 @@ fn needs_final_words(event: &NativeEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_peek_requires_a_frame_and_cannot_carry_input_or_other_actions() {
+        let peek = json!({"action":"look","frame":127,"view":"display","display_index":0});
+        assert!(valid_proposal(&peek));
+        for protocol in [
+            NativeLiveProtocol::GeminiLive,
+            NativeLiveProtocol::OpenAiRealtime,
+            NativeLiveProtocol::QwenRealtime,
+        ] {
+            assert_eq!(canonical_args(protocol, peek.clone()), Some(peek.clone()));
+        }
+        for key in ["frame", "display_index"] {
+            let mut bad = peek.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            assert!(!valid_proposal(&bad));
+        }
+        for (key, value) in [
+            ("x", json!(1)),
+            ("display_index", json!(32)),
+            ("text", json!("hidden")),
+            ("action", json!("click")),
+            ("view", json!("desktop")),
+        ] {
+            let mut bad = peek.clone();
+            bad[key] = value;
+            assert!(!valid_proposal(&bad));
+        }
+    }
 
     #[test]
     fn gemini_preview_never_releases_writes_until_the_matching_input_finishes() {

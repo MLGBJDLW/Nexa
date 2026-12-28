@@ -6,8 +6,10 @@ import type { NativeVoiceCall, RemoteChatClient } from './remoteClient';
 import type { AgentRunEvent } from '../../types/conversation';
 import { NativeError, nativeErrorDetail } from './nativeError';
 import { useMobileControlVoice } from './useMobileControlVoice';
+import { useFastTarget } from './useFastTarget';
 import { isControlNoise, isControlStop, isPlaybackTail } from '../computerUse/controlSpeech';
 import { measureCommand, type CommandTiming, type SpeechTiming } from '../computerUse/fastTiming';
+import { DesktopReview } from '../computerUse/DesktopReview';
 import { FastDiagnostics } from '../computerUse/FastDiagnostics';
 import { canPreviewLocalAnswer, compactControlReply, MobileControlReply, visibleControlReply } from '../computerUse/fastReply';
 import { previewLabel, type VoicePreview } from '../computerUse/voicePreview';
@@ -47,6 +49,8 @@ interface Approval {
     reason: string;
     targetValue: string;
     argumentsPreview: string;
+    targetKind?: string;
+    expiresAt?: string | null;
     choices?: string[];
   };
 }
@@ -153,7 +157,12 @@ export function MobileFastPanel({
 }: Props) {
   const { t, locale } = useTranslation();
   const supported = client.paired.manifest.capabilities?.includes('chat-fast-v1');
-  const canLaunch = target.enabled && !!connectionId && !!supported && !micBusy;
+  const destination = useFastTarget(client, target.local);
+  const routes = useRef(target.destinations);
+  routes.current = target.destinations;
+  const transfer = useRef<string | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const canLaunch = target.enabled && !!connectionId && !!supported && !micBusy && destination.ready && !switching;
   const [stage, setStage] = useState<Stage>('ready');
   const [input, setInput] = useState('');
   const [heard, setHeard] = useState('');
@@ -287,6 +296,31 @@ export function MobileFastPanel({
     playback.current = null;
     setSpeaking(false);
   }
+  function finishSwitch() {
+    const next = transfer.current;
+    if (!next || !alive.current) return;
+    transfer.current = null;
+    setSwitching(false);
+    chat.current = '';
+    if (!routes.current?.select(next)) setError(t('remote.fastTargetUnavailable'));
+  }
+  function switchTarget(key: string) {
+    if (!alive.current || transfer.current || key === routes.current?.selected ||
+        !routes.current?.choices.some(choice => choice.key === key && !choice.disabled)) return;
+    // Do not carry the old target's prompt, approval, playback or preview
+    // into another host. The current run keeps its original client until
+    // its authoritative terminal result arrives.
+    transfer.current = key;
+    setSwitching(true);
+    setInput('');
+    setHint(undefined);
+    setApproval(undefined);
+    setAnswer('');
+    setRequest('');
+    setError('');
+    stop();
+    if (!current.current) finishSwitch();
+  }
   function retire(a: Attempt) {
     if (!valid(a)) return;
     current.current = null;
@@ -294,7 +328,8 @@ export function MobileFastPanel({
     setApproval(undefined);
     setResponding(false);
     setStage('ready');
-    dispatch.current();
+    if (transfer.current) finishSwitch();
+    else dispatch.current();
   }
   async function interrupt(a: Attempt) {
     a.revoked = true;
@@ -311,6 +346,8 @@ export function MobileFastPanel({
     } catch (cause) {
       if (valid(a)) {
         a.stopping = false;
+        transfer.current = null;
+        setSwitching(false);
         queued.current = null;
         setError(nativeErrorDetail(cause));
       }
@@ -562,8 +599,17 @@ export function MobileFastPanel({
           return;
         }
       }
+      const verified = await destination.verify();
+      if (!valid(a)) return;
+      if (a.revoked || transfer.current) { retire(a); return; }
+      if (!['local','legacy','verified'].includes(verified.status) ||
+          !client.paired.manifest.capabilities?.includes('chat-fast-v1') ||
+          (!target.local && client.state.phase !== 'connected')) {
+        throw new Error(t('remote.fastTargetUnavailable'));
+      }
       a.command.timing.mark('queue');
       const result = await client.rpc<{ runId: string }>('chat.fastStart', {
+        ...(verified.status === 'verified' && { targetId: verified.target!.targetId }),
         conversationId: a.chat,
         connectionId,
         modelSelection,
@@ -588,6 +634,8 @@ export function MobileFastPanel({
     } catch (cause) {
       if (valid(a)) {
         current.current = null;
+        transfer.current = null;
+        setSwitching(false);
         queued.current = null;
         endMic();
         setPreview('');
@@ -602,7 +650,7 @@ export function MobileFastPanel({
     }
   }
   dispatch.current = () => {
-    if (current.current || !queued.current || !alive.current || !canLaunch) return;
+    if (current.current || !queued.current || !alive.current || !canLaunch || transfer.current) return;
     const command = queued.current;
     queued.current = null;
     const a: Attempt = {
@@ -626,7 +674,7 @@ export function MobileFastPanel({
   };
   function send(raw: string, spoken = false, timing?: SpeechTiming) {
     const text = raw.trim();
-    if (!alive.current || !canLaunch || !text || approval) return false;
+    if (!alive.current || !canLaunch || !text || approval || transfer.current) return false;
     if (isControlStop(text)) {
       stop();
       return false;
@@ -992,6 +1040,7 @@ export function MobileFastPanel({
     if (!canLaunch || (call.current && !useBackground)) stop();
   }, [canLaunch, useBackground]);
   const close = () => {
+    transfer.current = null;
     stop();
     target.close();
   };
@@ -999,7 +1048,18 @@ export function MobileFastPanel({
     <MobileDialog title={t('settings.computerUseFast')} onClose={close}>
       <section className="mobile-fast" data-testid="mobile-fast-panel">
         <div className="mf-target">
-          <span>{target.label}</span>
+          {target.destinations && target.destinations.choices.length > 1 ? (
+            <select data-testid="fast-destination" aria-label={t('remote.mobileTarget')}
+              disabled={switching || responding}
+              value={target.destinations.selected}
+              onChange={event => switchTarget(event.target.value)}>
+              {target.destinations.choices.map(choice => (
+                <option key={choice.key} value={choice.key} disabled={choice.disabled}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          ) : <span>{target.label}</span>}
           <small>{model}</small>
           <button
             type="button"
@@ -1012,8 +1072,31 @@ export function MobileFastPanel({
             <Settings2 size={18} />
           </button>
         </div>
+        {supported && <div data-testid="fast-capabilities" className="mf-capabilities" role="status">
+          {switching ? t('settings.fastDraining') :
+            destination.status === 'checking' ? t('remote.route_connecting') :
+            destination.status === 'legacy' ? t('remote.fastLegacyTarget') :
+            destination.status === 'offline' ? t('remote.reconnecting') :
+            destination.status === 'invalid' ? t('remote.fastTargetUnavailable') : <>
+              <strong>{target.local ? t('remote.mobilePhone') : t(destination.status === 'verified' ? 'remote.route_ready' : 'remote.disabled')}</strong>
+              {[
+                {label:t('settings.fastSourceDesktop'), active:target.local ? !!target.screenCapture : !!destination.target?.view},
+                {label:t('settings.fastSourceControls'), active:target.local ? target.accessible : !!destination.target?.input},
+                ...(!target.local ? [{label:'Live', active:!!destination.target?.live}] : []),
+              ].map(({label,active}) => <span key={label} data-active={active}>
+                {label}{!active && <span className="sr-only"> · {t('remote.disabled')}</span>}
+              </span>)}
+            </>}
+        </div>}
         {!supported ? (
           <p role="alert">{t('settings.computerUsePhoneUpdate')}</p>
+        ) : !destination.ready && !switching ? (
+          destination.status === 'checking' ? null : <div className="mf-target-retry">
+            {destination.status === 'disabled' && <span>{destination.target?.enabled
+              ? t(!destination.target.view ? 'remote.screenUnavailable' : 'settings.fastReadOnly')
+              : t('settings.fastHostDisabled')}</span>}
+            <button type="button" onClick={() => { setError(''); void destination.verify(); }}>{t('common.retry')}</button>
+          </div>
         ) : !connectionId ? (
           <button
             type="button"
@@ -1106,6 +1189,9 @@ export function MobileFastPanel({
         )}
         {approval && (
           <section className="mf-approval">
+            {approval.request.toolName === 'desktop_review' ?
+              <DesktopReview key={approval.request.id} request={approval.request} disabled={responding}
+                onDecide={decision => void respond(approval,decision)}/> : <>
             <ApprovalScope request={approval.request} local={target.local} />
             {approval.request.choices?.length ? (
               approval.request.choices.map((label, i) => (
@@ -1126,6 +1212,7 @@ export function MobileFastPanel({
             <button type="button" disabled={responding} onClick={() => void respond(approval, 'deny')}>
               {t('remote.deny')}
             </button>
+            </>}
           </section>
         )}
         <form
@@ -1136,6 +1223,7 @@ export function MobileFastPanel({
         >
           <textarea
             rows={2}
+            disabled={switching}
             maxLength={4000}
             autoCapitalize="sentences"
             aria-label={t('settings.computerUsePrompt')}

@@ -232,7 +232,8 @@ pub(crate) fn prepare(
     if name != BACKEND {
         return Ok(None);
     }
-    if !matches!(args["action"].as_str(), Some("press" | "click" | "type")) {
+    let form = crate::tools::verified_sequence::desktop_bound(args);
+    if !form && !matches!(args["action"].as_str(), Some("press" | "click" | "type")) {
         return Ok(None);
     }
     let scope = scope.ok_or_else(|| invalid("A desktop workspace is required."))?;
@@ -240,6 +241,37 @@ pub(crate) fn prepare(
         .get(BACKEND)
         .and_then(|t| t.desktop_camera(scope))
         .ok_or_else(|| invalid("Desktop session unavailable."))?;
+    let form_steps;
+    let args = if form {
+        use crate::tools::verified_sequence as plan;
+        let refused = || invalid(plan::INVALID);
+        super::sequence::bound_fields(&camera, args).ok_or_else(refused)?;
+        if !args["commands"]
+            .as_array()
+            .is_some_and(|steps| plan::matches_named_steps(words, steps))
+        {
+            return Err(refused());
+        }
+        form_steps = plan::desktop(args).ok_or_else(refused)?;
+        for step in &form_steps {
+            if step["action"] == "click"
+                && camera
+                    .desktop_point(step)
+                    .and_then(super::computer_use_tool::button_intent)
+                    .is_some()
+            {
+                return Err(refused());
+            }
+        }
+        // A leading selection may precede a write. Arm the same receiver's
+        // draft protection before even the first click can occur.
+        form_steps
+            .iter()
+            .find(|s| s["text"].is_string())
+            .unwrap_or(&form_steps[0])
+    } else {
+        args
+    };
     let receiver = camera.receiver(args);
     // Do not probe a button at old coordinates when this frame cannot
     // identify the receiver. The dispatcher classifies STALE_VIEW before
@@ -297,6 +329,17 @@ pub(crate) fn prepare(
         }
     }
     let mut decision = guard.check_target(receiver, words, args, target)?;
+    if form {
+        if decision.review
+            || receiver.is_none_or(|id| guard.protected.contains(&id) || guard.unsent.contains(&id))
+        {
+            return Err(invalid(
+                "A previous draft needs separate review. No form input was sent.",
+            ));
+        }
+        decision.protect = decision.writes;
+        decision.release = false;
+    }
     decision.review |= args.get("confirm_ms").is_some();
     if control_session::closes_tab(args) {
         decision.review |= guard.review_close(turn, words)?;

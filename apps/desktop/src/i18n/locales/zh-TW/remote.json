@@ -194,6 +194,8 @@
   "voiceReconnecting": "正在重新連接麥克風…已保留輸入框文字。",
   "mobilePhone": "此手機",
   "mobileComputer": "我的電腦",
+  "fastLegacyTarget": "舊版電腦端 · 無法驗證可用功能",
+  "fastTargetUnavailable": "無法確認所選電腦的控制權限，未傳送指令。",
   "mobileTarget": "執行位置",
   "mobileLocalBoundary": "任務與檔案保存在此手機",
   "mobileRemoteBoundary": "任務在電腦上執行，檔案保留在電腦",

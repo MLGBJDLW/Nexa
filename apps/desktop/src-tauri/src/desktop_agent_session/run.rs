@@ -3,6 +3,7 @@ use super::*;
 pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> DesktopAgentTurnOutcome {
     let DesktopAgentTurnRequest {
         backend,
+        advisors,
         dependencies,
         executor_config,
         cancel_token,
@@ -32,11 +33,80 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
         ),
     });
 
-    if let Some(runtime) = dependencies.delegation_runtime.as_ref() {
-        runtime.set_execution_services(approval_cb.clone(), tool_visual_interpreter.clone());
-    }
-
     let (events_tx, events_rx) = mpsc::channel::<AgentEvent>(64);
+    if let Some(runtime) = dependencies.delegation_runtime.as_ref() {
+        runtime.set_execution_services(
+            approval_cb.clone(),
+            tool_visual_interpreter.clone(),
+            events_tx.downgrade(),
+        );
+    }
+    let advisors = advisors.map(|group| {
+        let events = events_tx.downgrade();
+        let native = matches!(&backend, DesktopAgentBackend::Runtime { .. });
+        let db = db.clone();
+        let conversation = conversation_id.clone();
+        let turn = turn_id.clone();
+        let cancel = cancel_token.clone();
+        group.with_progress(move |progress| {
+            use nexa_core::mixture_of_agents::MoaProgress;
+            let (code, content) = match progress {
+                MoaProgress::Started {
+                    slots,
+                    timeout_secs,
+                } => (
+                    "moa_review_started",
+                    match timeout_secs {
+                        Some(secs) => format!("Consulting {slots} advisors (up to {secs}s)"),
+                        None => format!("Consulting {slots} advisors"),
+                    },
+                ),
+                MoaProgress::Settled {
+                    slot,
+                    usage,
+                    accepted,
+                } => {
+                    // API actors include advisor usage in the virtual provider.
+                    // Native actors only report their own usage.
+                    if native {
+                        if let Err(error) = crate::agent_runtime::advisor::record_usage(
+                            &db,
+                            &conversation,
+                            &turn,
+                            &cancel,
+                            slot,
+                            usage,
+                            accepted,
+                        ) {
+                            warn!("Could not record advisor usage: {error}");
+                        }
+                    }
+                    let status = if accepted { "complete" } else { "unavailable" };
+                    (
+                        "moa_review_settled",
+                        format!("Advisor {} {status}", slot.id),
+                    )
+                }
+                MoaProgress::Finished {
+                    accepted,
+                    timed_out,
+                } => {
+                    let suffix = if timed_out { " (deadline reached)" } else { "" };
+                    (
+                        "moa_review_finished",
+                        format!("Advisor review complete: {accepted} usable replies{suffix}"),
+                    )
+                }
+            };
+            if let Some(events) = events.upgrade() {
+                let _ = events.try_send(AgentEvent::ControllerStatus {
+                    code: code.into(),
+                    content,
+                    tone: Some("muted".into()),
+                });
+            }
+        })
+    });
     let event_forwarder = AgentStreamForwarder::new(
         conversation_id.clone(),
         stream.task_run_id.clone(),
@@ -56,6 +126,13 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
     > = match backend {
         DesktopAgentBackend::Nexa(provider) => Box::pin(async move {
             let activity = nexa_core::activity::ActivityRuntime::with_database((*db).clone())?;
+            let provider: Box<dyn LlmProvider> = match advisors {
+                Some(group) => Box::new(nexa_core::mixture_of_agents::MoaProvider::from_group(
+                    Arc::from(provider),
+                    group,
+                )),
+                None => provider,
+            };
             let mut executor = AgentExecutor::new(provider, dependencies.tools, executor_config)
                 .with_activity_runtime(activity)
                 .with_cancel_token(run_cancel)
@@ -82,6 +159,7 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
         DesktopAgentBackend::Runtime { kind, external } => Box::pin(crate::agent_runtime::run(
             crate::agent_runtime::AgentRuntimeTurnRequest {
                 kind,
+                advisors,
                 external,
                 config: executor_config,
                 dependencies,

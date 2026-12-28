@@ -740,10 +740,7 @@ pub async fn stop_desktop_control_cmd(
         .iter()
         .filter(|(_, approval)| {
             approval.task_run_id == run_id
-                && matches!(
-                    approval.request.tool_name.as_str(),
-                    "computer_control" | "computer_observe" | "nexa_desktop"
-                )
+                && crate::desktop_agent_session::is_desktop_approval(&approval.request.tool_name)
         })
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();

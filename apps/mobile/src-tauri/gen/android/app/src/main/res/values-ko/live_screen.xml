@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_screen_title">Nexa Live · 화면 공유 중</string>
+    <string name="live_screen_body">선택한 화면을 Live 모델과 공유하고 있습니다.</string>
+    <string name="live_screen_stop">공유 중지</string>
+</resources>

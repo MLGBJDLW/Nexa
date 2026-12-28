@@ -225,8 +225,13 @@ fn scrub_observations_in_table(
 ) -> Result<(), CoreError> {
     // Only attachment metadata changes. Keep any external image digest in its
     // original manifest, without expanding or re-hashing the shared BLOB.
+    let body = if table == "archived_messages" {
+        "nexa_read_history(conversation_id,id,'archive.content',content)"
+    } else {
+        "content"
+    };
     let mut statement = conn.prepare_cached(&format!(
-        "SELECT rowid,id,conversation_id,content,artifacts_json,image_attachments_json
+        "SELECT rowid,id,conversation_id,{body},artifacts_json,image_attachments_json
          FROM {table} WHERE rowid >= ?1 AND image_attachments_json IS NOT NULL ORDER BY rowid LIMIT 1",
     ))?;
     let mut update = conn.prepare_cached(&format!(

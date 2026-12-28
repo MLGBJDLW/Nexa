@@ -350,13 +350,36 @@ test('Nexa Mode keeps one quiet pill and one exact Stop across desktop actions a
     expect(await stop.boundingBox()).toEqual(rect);
     expect(await fit()).toEqual(initial);
   }
+  const keys=panel.getByTestId('fast-stop-keys');
+  await expect(keys).toHaveText('Esc ×2');
+  for (const [operationSource,label] of [['web','直接调用'],['files','直接调用'],['native','应用接口'],['controls','原生控件'],['desktop','桌面画面']]) {
+    await show({progress:'operating',operationSource});
+    const source=panel.getByTestId('fast-operation-source');
+    await expect(source).toBeVisible();
+    await expect(source).toHaveText(label);
+    expect(await source.locator('span').evaluate(node=>node.scrollWidth<=node.clientWidth)).toBeTruthy();
+    expect(await stop.boundingBox()).toEqual(rect);
+    expect(await fit()).toEqual(initial);
+  }
+  await show({progress:'checking',operationSource:'desktop',displays:{count:2,peek:1,pointer:0}});
+  await expect(panel.getByTestId('control-displays').locator('b[data-pointer=true]')).toHaveCount(1);
+  await expect(panel.getByTestId('control-displays').locator('b[data-peek=true]')).toHaveCount(1);
+  await expect(panel.getByTestId('fast-operation-source')).toContainText('2 / 2');
+  expect(await stop.boundingBox()).toEqual(rect);
   await page.mouse.move(1,1);
   await page.screenshot({path:info.outputPath('quiet-readback-zh.png'),omitBackground:true});
+  await page.keyboard.press('Escape');
+  await expect(keys).toHaveText('Esc ×1');
+  expect(await page.evaluate(()=>(window as any).__stops)).toEqual([]);
   await stop.click();
   await expect.poll(()=>page.evaluate(()=>(window as any).__stops)).toEqual([
     ['stop_desktop_control_cmd',{conversationId:'fast-control-test',runId:'native-run'}],
     ['computer_use_panel_action_cmd',{owner:'owner',action:{kind:'stop',runId:'renderer-token',epoch:'current'}}],
   ]);
+  await expect(keys).toHaveText('Esc ×2');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__stops.length)).toBe(4);
   await show({progress:'checking',notice:'无法确认输入结果，请先核对。'});
   await expect(panel.getByRole('alert')).toBeVisible();
   await expect(panel.getByTestId('fast-activity')).toHaveCount(0);

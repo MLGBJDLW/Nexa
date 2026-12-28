@@ -23,6 +23,257 @@ import java.util.concurrent.TimeUnit
 class PhoneControlInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private lateinit var service: PhoneAccessibilityService
+    @Test fun feedbackUsesFullDisplayWithoutStealingInputOrEnteringTheCapture() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30)
+        lateinit var glow: PhoneControlGlow
+        instrumentation.runOnMainSync {
+            // A previous gesture test can leave the service's 4.5-second
+            // readback indicator alive. Exercise just one border here.
+            service.cancelAllRequests()
+            glow = PhoneControlGlow(service)
+            glow.beginOperation(true)
+        }
+        try {
+            val manager = service.getSystemService(android.view.WindowManager::class.java)
+            val expected = manager.maximumWindowMetrics.bounds
+            val deadline = SystemClock.elapsedRealtime() + 2500
+            var rect: android.graphics.Rect? = null
+            do {
+                SystemClock.sleep(40)
+                instrumentation.runOnMainSync { rect = glow.boundsOnDisplay() }
+            } while (rect == null && SystemClock.elapsedRealtime() < deadline)
+            assertEquals("Border must reach y=0 and both display edges", expected, rect)
+            val automation = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            fun topEdge(label:String): IntArray {
+                SystemClock.sleep(500)
+                val bitmap = requireNotNull(automation.takeScreenshot())
+                return try {
+                    java.io.File(instrumentation.targetContext.getExternalFilesDir(null),"edge-$label.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
+                    assertEquals(expected.width(), bitmap.width)
+                    assertEquals(expected.height(), bitmap.height)
+                    IntArray(bitmap.width / 2) { x -> bitmap.getPixel(x + bitmap.width / 4, 1) }
+                } finally { bitmap.recycle() }
+            }
+            val visibleTop = topEdge("active")
+            instrumentation.runOnMainSync {
+                val flags = physicalOverlayLayout().flags
+                assertTrue(flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+                assertTrue(flags and android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0)
+                assertTrue(PhoneControlFixtureActivity.current?.hasWindowFocus() == true)
+                glow.suspend()
+                assertNull(glow.boundsOnDisplay())
+            }
+            val hiddenTop = topEdge("hidden")
+            assertTrue("The visible border must reach the top system bar, not just its layout bounds",
+                visibleTop.indices.count { visibleTop[it] != hiddenTop[it] } > visibleTop.size / 2)
+            instrumentation.runOnMainSync {
+                glow.restore()
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync { assertEquals(expected, glow.boundsOnDisplay()) }
+        } finally {
+            instrumentation.runOnMainSync { glow.close() }
+        }
+    }
+    // Optional end-to-end driver for an offline, app-private two-field
+    // fixture. Only counters enter from the host. It cannot supply commands,
+    // text, package names or positions, or see anything outside this activity.
+    @Test fun controlBenchmarkFields() {
+        val options=InstrumentationRegistry.getArguments()
+        val key=options.getString("nexaBenchmark")
+        org.junit.Assume.assumeTrue(key?.matches(Regex("[a-f0-9]{32}"))==true)
+        val dir=java.io.File(instrumentation.targetContext.cacheDir, "accept-$key")
+        check(dir.mkdir())
+        fun write(name:String,value:String){
+            val tmp=java.io.File(dir,"pending")
+            tmp.writeText(value)
+            check(tmp.renameTo(java.io.File(dir,name)))
+        }
+        val activity=requireNotNull(PhoneControlFixtureActivity.current)
+        lateinit var fields:List<android.widget.EditText>
+        val labels=listOf("标题","城市")
+        val values=listOf("春天","杭州")
+        try {
+            instrumentation.runOnMainSync {
+                val form=android.widget.LinearLayout(activity).apply {
+                    orientation=android.widget.LinearLayout.VERTICAL
+                    setPadding(30,100,30,30)
+                    isFocusableInTouchMode=true
+                }
+                fields=labels.map { name-> android.widget.EditText(activity).apply {
+                    hint=name; inputType=android.text.InputType.TYPE_CLASS_TEXT
+                    showSoftInputOnFocus=false;form.addView(this)
+                }}
+                activity.setContentView(form); form.requestFocus()
+            }
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(500)
+            var frame=call(JSONObject().put("action","observe"))
+            fun ids():org.json.JSONArray {
+                check(frame.getString("packageName")==activity.packageName)
+                val nodes=frame.getJSONArray("nodes")
+                return org.json.JSONArray(labels.map { label ->
+                    (0 until nodes.length()).map { nodes.getJSONObject(it) }
+                        .single { it.optString("fieldLabel")==label }.getInt("nodeId")
+                })
+            }
+            ids()
+            write("0.json",frame.toString())
+            val deadline=SystemClock.elapsedRealtime()+90000
+            var batch:Boolean?=null
+            for(i in fields.indices) {
+                val trigger=java.io.File(dir,"step$i")
+                while(!trigger.exists() && SystemClock.elapsedRealtime()<deadline)SystemClock.sleep(12)
+                val mode=trigger.readText().trim()
+                check(mode=="batch" || mode=="single")
+                if(batch==null)batch=mode=="batch"
+                check(batch==(mode=="batch"))
+                val targets=ids()
+                val action=args(frame,"set_text").put("text",values[i]).put("nodeId",targets.getInt(i)).put("nexaFastFeedback",true)
+                if(batch==true) action.put("nexaSequence",JSONObject().put("index",i).put("nodeIds",targets).put("labels",org.json.JSONArray(labels)))
+                instrumentation.runOnMainSync {
+                    check(PhoneControlFixtureActivity.current===activity && activity.hasWindowFocus())
+                    check(fields[i].text.isEmpty() && fields[i].hint==labels[i])
+                }
+                frame=call(action)
+                assertTrue(summary(frame),frame.optBoolean("textMatched"))
+                check(frame.getString("packageName")==activity.packageName)
+                instrumentation.runOnMainSync {assertEquals(values[i],fields[i].text.toString())}
+                write("${i+1}.json",frame.toString())
+            }
+            val done=java.io.File(dir,"done")
+            while(!done.exists() && SystemClock.elapsedRealtime()<deadline)SystemClock.sleep(20)
+            instrumentation.runOnMainSync {assertEquals(values,fields.map{it.text.toString()})}
+        } finally {
+            dir.listFiles()?.filter { it.isFile }?.forEach {it.delete()}
+            dir.delete()
+        }
+    }
+
+    @Test fun verifiedSequenceRebindsTwoBlankFieldsAndBlocksAChangedPurpose() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30)
+        val activity = requireNotNull(PhoneControlFixtureActivity.current)
+        lateinit var city: android.widget.EditText
+        lateinit var title: android.widget.EditText
+        instrumentation.runOnMainSync {
+            val panel = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(60,160,60,60)
+                isFocusableInTouchMode = true
+            }
+            fun field(label: String) = android.widget.EditText(activity).apply {
+                hint = label
+                inputType = android.text.InputType.TYPE_CLASS_TEXT
+                showSoftInputOnFocus = false
+                panel.addView(this)
+            }
+            title = field("Title")
+            city = field("City")
+            activity.setContentView(panel)
+            panel.requestFocus()
+        }
+        instrumentation.waitForIdleSync()
+        SystemClock.sleep(400)
+        fun nodeId(state: JSONObject, label: String): Int {
+            val nodes = state.getJSONArray("nodes")
+            return (0 until nodes.length()).map { nodes.getJSONObject(it) }
+                .single { it.optString("fieldLabel") == label }.getInt("nodeId")
+        }
+        val baseline = call(JSONObject().put("action","observe"))
+        val t0 = SystemClock.elapsedRealtime()
+        val plainFirst = call(args(baseline,"set_text").put("text","Example").put("nodeId",nodeId(baseline,"Title"))
+            .put("nexaFastFeedback",true))
+        val t1 = SystemClock.elapsedRealtime()
+        val plainSecond = call(args(plainFirst,"set_text").put("text","Hangzhou").put("nodeId",nodeId(plainFirst,"City"))
+            .put("nexaFastFeedback",true))
+        val t2 = SystemClock.elapsedRealtime()
+        assertTrue(summary(plainFirst),plainFirst.optBoolean("textMatched"))
+        assertTrue(summary(plainSecond),plainSecond.optBoolean("textMatched"))
+        instrumentation.runOnMainSync {
+            title.text.clear()
+            city.text.clear()
+            (title.parent as android.view.View).requestFocus()
+        }
+        val initial = call(JSONObject().put("action","observe"))
+        val ids = org.json.JSONArray(listOf(nodeId(initial,"Title"), nodeId(initial,"City")))
+        fun write(state:JSONObject, step:Int, fields:org.json.JSONArray, value:String):JSONObject {
+            return call(args(state,"set_text").put("text",value).put("nodeId",fields.getInt(step))
+                .put("nexaFastFeedback",true).put("nexaSequence",JSONObject().put("index",step)
+                    .put("nodeIds",fields).put("labels",org.json.JSONArray(listOf("Title","City")))))
+        }
+        val t3 = SystemClock.elapsedRealtime()
+        val first = write(initial,0,ids,"Example")
+        val t4 = SystemClock.elapsedRealtime()
+        assertTrue(summary(first),first.has("nativeSequence") && first.has("image") && first.optBoolean("textMatched"))
+        val second = write(first,1,first.getJSONObject("nativeSequence").getJSONArray("nodeIds"),"Hangzhou")
+        val t5 = SystemClock.elapsedRealtime()
+        android.util.Log.i("NexaSequenceTest", "Native fixture two plain calls ms=[${t1-t0},${t2-t1}] total=${t2-t0}, two witnessed calls with fresh screenshots ms=[${t4-t3},${t5-t4}] total=${t5-t3}")
+        assertTrue(summary(second),second.has("nativeSequence") && second.has("image") && second.optBoolean("textMatched"))
+        instrumentation.runOnMainSync {
+            assertEquals("Example",title.text.toString())
+            assertEquals("Hangzhou",city.text.toString())
+            title.text.clear()
+            city.text.clear()
+            city.hint = "Changed"
+        }
+        val changed = call(JSONObject().put("action","observe"))
+        val stale = write(changed,0,org.json.JSONArray(listOf(nodeId(changed,"Title"),nodeId(changed,"Changed"))),"blocked")
+        assertFalse(summary(stale), stale.optBoolean("actionPerformed"))
+        instrumentation.runOnMainSync { assertTrue(title.text.isEmpty()) }
+    }
+
+    @Test fun gameSurfaceCapturesActualCompositorPixelsWithAssistantOverlay() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30)
+        val ready = CountDownLatch(1)
+        val activity = requireNotNull(PhoneControlFixtureActivity.current)
+        val prior = service.getSharedPreferences("phone-assistant", android.content.Context.MODE_PRIVATE).getBoolean("overlay",false)
+        try {
+            instrumentation.runOnMainSync {
+                // Render outside the ordinary View tree, as a GL game would.
+                val surface = android.view.SurfaceView(activity)
+                surface.holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: android.view.SurfaceHolder) {}
+                    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {}
+                    override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+                        val canvas = holder.lockCanvas() ?: return
+                        try {
+                            canvas.drawColor(android.graphics.Color.rgb(12, 175, 90))
+                            val color = android.graphics.Paint().apply { this.color = android.graphics.Color.rgb(235, 54, 31) }
+                            canvas.drawRect(width * .5f, 0f, width.toFloat(), height.toFloat(), color)
+                        } finally { holder.unlockCanvasAndPost(canvas) }
+                        ready.countDown()
+                    }
+                })
+                activity.setContentView(surface)
+                activity.window.insetsController?.hide(android.view.WindowInsets.Type.systemBars())
+                service.setOverlay(true)
+            }
+            assertTrue("Surface renderer did not initialize",ready.await(4,TimeUnit.SECONDS))
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(600)
+            val state = call(JSONObject().put("action","screenshot"))
+            assertTrue(summary(state), state.has("image"))
+            val image = state.getJSONObject("image")
+            val display = service.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+            assertEquals(display.width(), image.getInt("displayWidth"))
+            assertEquals(display.height(), image.getInt("displayHeight"))
+            val bytes = android.util.Base64.decode(image.getString("base64"), android.util.Base64.DEFAULT)
+            val frame = requireNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size))
+            try {
+                val left = frame.getPixel(frame.width/4,frame.height/2)
+                val right = frame.getPixel(3*frame.width/4,frame.height/2)
+                assertTrue("No green renderer pixels",android.graphics.Color.green(left) > 145 && android.graphics.Color.red(left) < 60)
+                assertTrue("No red renderer pixels",android.graphics.Color.red(right) > 200 && android.graphics.Color.green(right) < 85)
+            } finally {frame.recycle()}
+            assertFalse(state.optBoolean("actionPerformed"))
+        } finally {
+            instrumentation.runOnMainSync {
+                service.setOverlay(prior)
+                activity.window.insetsController?.show(android.view.WindowInsets.Type.systemBars())
+            }
+        }
+    }
+
     @Test fun floatingAssistantAnimatesAndReleasesItsWindow() {
         val automation = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         automation.serviceInfo = automation.serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }

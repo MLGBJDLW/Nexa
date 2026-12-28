@@ -87,7 +87,15 @@ impl Follow {
             old.watch.resume();
             old.watch
         } else {
-            camera.watch_text(turn, cancel.clone(), stop)
+            camera.watch_text(
+                turn,
+                cancel.clone(),
+                stop,
+                progress
+                    .request()
+                    .is_some_and(crate::nexa_mode::observation_only),
+                data["captureMs"].as_u64().unwrap_or_default(),
+            )
         };
         Some(Self {
             camera,

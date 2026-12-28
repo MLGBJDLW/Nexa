@@ -88,7 +88,10 @@ pub(super) fn scheduling_path(
     }
 }
 
-fn canonicalize_with_optional_missing(path: &Path, allow_missing: bool) -> Result<PathBuf, String> {
+pub(super) fn canonicalize_with_optional_missing(
+    path: &Path,
+    allow_missing: bool,
+) -> Result<PathBuf, String> {
     match std::fs::canonicalize(path) {
         Ok(canonical) => return Ok(canonical),
         Err(error) if !allow_missing => {
@@ -321,8 +324,19 @@ pub(crate) fn resolve_path_for_file_access(
         return Err("Path must not be empty.".to_string());
     }
 
-    if allow_unregistered_absolute_paths && requested.is_absolute() {
-        let resolved = canonicalize_with_optional_missing(requested, allow_missing)?;
+    if allow_unregistered_absolute_paths
+        && (requested.is_absolute()
+            || sources
+                .first()
+                .and_then(AccessRoot::relative_base)
+                .is_some())
+    {
+        let base = sources
+            .first()
+            .and_then(AccessRoot::relative_base)
+            .unwrap_or_default();
+        let resolved =
+            canonicalize_with_optional_missing(&Path::new(base).join(requested), allow_missing)?;
         validate_kind(&resolved, requested, kind, allow_missing)?;
         return Ok(resolved);
     }

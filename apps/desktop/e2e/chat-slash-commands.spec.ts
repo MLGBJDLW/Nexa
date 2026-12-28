@@ -223,6 +223,8 @@ test.beforeEach(async ({ page }) => {
         case 'plugin:event|unlisten':
           listeners.delete(Number(args.eventId ?? 0));
           return null;
+        case 'create_conversation_cmd':
+          return clone(conversation);
         case 'agent_chat_cmd':
           agentChatCalls.push(clone(args));
           return null;
@@ -613,6 +615,54 @@ test('plan mode switch keeps its divider centered between labels', async ({ page
   expect(Math.abs(metrics.buttonBoundary - metrics.normalLeft)).toBeLessThan(0.5);
   expect(Math.abs(metrics.dividerCenter - metrics.segmentCenter)).toBeLessThan(0.75);
   expect(Math.abs(metrics.dividerCenter - metrics.buttonBoundary)).toBeLessThan(1);
+});
+
+test('a new chat keeps Nexus, advisor roles and quality through its first launch and the next turn', async ({ page }) => {
+  await page.goto('/chat');
+  const input = page.getByTestId('chat-input-textarea');
+  await expect(input).toHaveAttribute('data-draft-key', '__new__');
+  await input.fill('/nexus on');
+  await input.press('Enter');
+  await page.getByTestId('chat-nexus-confirm').click();
+  await page.getByTestId('chat-architecture').click();
+  const menu = page.getByTestId('architecture-menu');
+  await selectNexaOption(menu.getByTestId('chat-quality-profile'), 'deep');
+  await menu.getByTestId('architecture-role-analyst').click();
+  await menu.locator('[data-model="analysis-model"]').click();
+  await menu.getByTestId('architecture-apply').click();
+  const submitted = () => page.evaluate(() => (window as any).__slashAgentChatCalls__[0]);
+  const policy = {
+    powerMode: 'nexus', collaborationMode: 'mixtureOfAgents', moaPreset: 'custom', orchestrationProfile: 'deep',
+    moaRoles: { analyst: {connectionId:'cfg-slash', model:'analysis-model'} },
+  };
+  await input.fill('First task');
+  await input.press('Enter');
+  await expect(page).toHaveURL(/\/chat\/conv-slash$/);
+  await expect(input).toHaveAttribute('data-draft-key', 'conv-slash');
+  await expect.poll(submitted).toMatchObject(policy);
+  await expect(page.getByTestId('chat-nexus-mode-banner')).toBeVisible();
+  await expect(page.getByTestId('chat-moa-mode-banner')).toBeVisible();
+
+  await page.goto('/chat');
+  await expect(input).toHaveAttribute('data-draft-key', '__new__');
+  await expect(page.getByTestId('chat-nexus-mode-banner')).toHaveCount(0);
+  await expect(page.getByTestId('chat-moa-mode-banner')).toHaveCount(0);
+  await page.goto('/chat/conv-slash');
+  await expect(page.getByTestId('chat-nexus-mode-banner')).toBeVisible();
+  await input.fill('Second task');
+  await input.press('Enter');
+  await expect.poll(submitted).toMatchObject(policy);
+  await input.fill('/nexus off');
+  await input.press('Enter');
+  await input.fill('/moa off');
+  await input.press('Enter');
+  await expect(page.getByTestId('chat-nexus-mode-banner')).toHaveCount(0);
+  await expect(page.getByTestId('chat-moa-mode-banner')).toHaveCount(0);
+  await page.reload();
+  await expect(input).toHaveAttribute('data-draft-key', 'conv-slash');
+  await input.fill('Single actor');
+  await input.press('Enter');
+  await expect.poll(submitted).toMatchObject({powerMode:'standard', collaborationMode:'direct', orchestrationProfile:'deep'});
 });
 
 test('Nexus mode explains its cost, persists per conversation, and reaches the backend', async ({ page }) => {

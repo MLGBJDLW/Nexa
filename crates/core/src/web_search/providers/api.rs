@@ -27,6 +27,7 @@ impl From<WebSearchCustomProviderPreset> for SearchEngine {
     fn from(preset: WebSearchCustomProviderPreset) -> Self {
         match preset {
             WebSearchCustomProviderPreset::Deepseek => SearchEngine::Deepseek,
+            WebSearchCustomProviderPreset::Bailian => SearchEngine::Bailian,
             WebSearchCustomProviderPreset::Brave => SearchEngine::Brave,
             WebSearchCustomProviderPreset::Tavily => SearchEngine::Tavily,
             WebSearchCustomProviderPreset::AnySearch => SearchEngine::AnySearch,
@@ -66,6 +67,7 @@ impl SearchProvider for ApiProvider<'_> {
     fn supports_time_range(&self, time_range: TimeRange) -> bool {
         match self.preset {
             WebSearchCustomProviderPreset::Deepseek => false,
+            WebSearchCustomProviderPreset::Bailian => bailian_freshness(time_range).is_some(),
             WebSearchCustomProviderPreset::Brave => time_range_for_brave(time_range).is_some(),
             WebSearchCustomProviderPreset::Tavily | WebSearchCustomProviderPreset::AnySearch => {
                 time_range_word(time_range).is_some()
@@ -96,6 +98,9 @@ impl SearchProvider for ApiProvider<'_> {
         match provider.preset {
             WebSearchCustomProviderPreset::Deepseek => {
                 crate::web_search::providers::deepseek::search(provider, request).await
+            }
+            WebSearchCustomProviderPreset::Bailian => {
+                search_bailian_provider(provider, request, client).await
             }
             WebSearchCustomProviderPreset::Brave => {
                 search_brave_provider(provider, request, client).await
@@ -241,6 +246,7 @@ fn custom_result_item(
 ) -> Option<SearchResultItem> {
     let url_info = crate::web_search::providers::public_url_info(&url)?;
     Some(SearchResultItem {
+        image: None,
         rank: 0,
         title: if title.trim().is_empty() {
             url_info.source.clone()
@@ -309,6 +315,62 @@ fn time_range_for_searxng(time_range: TimeRange) -> Option<&'static str> {
         TimeRange::Year => Some("year"),
         TimeRange::Any | TimeRange::Week => None,
     }
+}
+
+fn bailian_freshness(time_range: TimeRange) -> Option<u16> {
+    match time_range {
+        TimeRange::Week => Some(7),
+        TimeRange::Month => Some(30),
+        TimeRange::Year => Some(365),
+        TimeRange::Any | TimeRange::Day => None,
+    }
+}
+
+// DashScope returns the actual sources. Its Chat Completions compatibility
+// endpoint only reports usage, so never extract URLs from generated prose.
+// https://help.aliyun.com/zh/model-studio/web-search
+async fn search_bailian_provider(
+    provider: &WebSearchCustomProviderConfig,
+    request: &SearchRequest,
+    client: &reqwest::Client,
+) -> Result<Vec<SearchResultItem>, SearchProviderFailure> {
+    let url = endpoint(provider).await?;
+    let mut options = serde_json::json!({
+        "search_strategy":"turbo", "forced_search":true, "enable_source":true
+    });
+    if let Some(days) = bailian_freshness(request.time_range) {
+        options["freshness"] = days.into();
+    }
+    if let Some(site) = &request.site {
+        options["assigned_site_list"] = serde_json::json!([site]);
+    }
+    let body = serde_json::json!({
+        "model": "qwen3.5-flash",
+        "input":{"messages":[{"role":"user","content":[{"text":request.query}]}]},
+        "parameters":{"enable_search":true, "enable_thinking": false, "max_tokens":64, "search_options":options}
+    });
+    let json = fetch_custom_json(
+        provider,
+        client
+            .post(url)
+            .bearer_auth(provider.api_key.trim())
+            .timeout(std::time::Duration::from_secs(30))
+            .json(&body),
+    )
+    .await?;
+    let path = "/output/search_info/search_results";
+    if !json.pointer(path).is_some_and(serde_json::Value::is_array) {
+        return Err(custom_provider_failure(provider, "missing_sources",
+            "DashScope did not return search sources. Check the selected region and web search availability."));
+    }
+    Ok(parse_items(
+        provider,
+        &json,
+        path,
+        "url",
+        &["snippet", "summary", "site_name"],
+        request.limit,
+    ))
 }
 
 async fn search_brave_provider(
@@ -525,7 +587,7 @@ mod tests {
             assert_eq!(provider_for_engine(engine).engine(), engine);
         }
         let accounts = WebSearchConfig::default().custom_providers;
-        assert_eq!(accounts.len(), 6);
+        assert_eq!(accounts.len(), 7);
         for account in accounts {
             let engine = SearchEngine::from(account.preset);
             for provider in [provider_for_engine(engine), configured_provider(&account)] {
@@ -636,6 +698,21 @@ mod tests {
                         };
                         assert_eq!(range, "week");
                     }
+                    WebSearchCustomProviderPreset::Bailian => {
+                        assert!(
+                            headers.starts_with("post ")
+                                && headers.contains("authorization: bearer fixture")
+                        );
+                        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+                        assert_eq!(json["input"]["messages"][0]["content"][0]["text"], "nexa");
+                        assert_eq!(json["parameters"]["enable_search"], true);
+                        assert_eq!(
+                            json["parameters"]["search_options"],
+                            serde_json::json!({
+                                "forced_search": true, "enable_source": true, "search_strategy": "turbo", "freshness": 7
+                            })
+                        );
+                    }
                     WebSearchCustomProviderPreset::Brave => assert!(
                         headers.contains("freshness=pw")
                             && headers.contains("x-subscription-token: fixture")
@@ -652,6 +729,13 @@ mod tests {
                 }
                 let url = "https://example.com/docs";
                 let payload = match preset {
+                    WebSearchCustomProviderPreset::Bailian => serde_json::json!({
+                        "output": {"choices": [{"message":{"content":"https://unsupported.invalid/"}}],
+                            "search_info": {"search_results": [
+                                {"title":"Nexa", "url":url, "site_name":"Documentation"},
+                                {"url":"file:///private"}
+                            ]}}
+                    }),
                     WebSearchCustomProviderPreset::Brave => serde_json::json!({
                         "web": {"results": [{"title":"Nexa", "url":url, "description":"Documentation"}]}
                     }),

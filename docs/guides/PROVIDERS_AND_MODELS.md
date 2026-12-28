@@ -739,10 +739,48 @@ inputs at 12 MiB each, 32 MiB total, 8192 pixels per edge and 16 million pixels
 per image; these are host resource limits, not advertised provider limits.
 Missing references and unsupported options fail before generation. See the
 [OpenRouter Images OpenAPI](https://openrouter.ai/docs/openapi/openapi.yaml).
-DeepSeek Search and Fetch are configured in the existing web-search
-settings, using their own saved bearer key and the existing provider priority.
-See [DeepSeek's model contract](https://api-docs.deepseek.com/quick_start/pricing/)
-and [Search/Fetch guide](https://api-docs.deepseek.com/guides/search/).
+
+### Independent web search providers
+
+In **Settings → Extensions → Web search**, select **Nexa Router** to use the
+configured sources on every search. Choose custom sources first to prefer
+these APIs over built-in engines. Each source is disabled by default. When you
+enable DeepSeek or Alibaba Cloud Model Studio on desktop, a single compatible
+saved connection fills an empty account slot automatically. With several
+accounts, expand the row to select one. A linked source stores the connection
+ID and rechecks the destination before each use. Editing the endpoint detaches
+the saved account. An existing manual key takes precedence.
+
+DeepSeek Search accepts a text query of up to 10,000 Unicode characters.
+For images, Nexa sends the request only to the enabled DeepSeek Search
+account. The following examples show the arguments to the `web_search` tool.
+
+```json
+{"type":"text_to_image","query":"mountain trail map","limit":5}
+```
+
+```json
+{"type":"image_to_image","image":{"url":"https://example.org/map.webp","region":{"x_min":0.2,"x_max":0.8}}}
+```
+
+An image query can include optional text and an optional crop with normalized
+coordinates. Use one public HTTP(S) URL or raw `image.base64` data. The
+entire tool call must fit 256 KiB, so use an authorized URL for larger images. The image
+is shared with the search provider. A crop is applied remotely after the
+provider receives the whole image. Inline uploads use the image disclosure
+confirmation flow. Use only material approved for external search. Results keep the source page separate from the original image and
+temporary preview links, which expire after seven days.
+[DeepSeek Search guide](https://api-docs.deepseek.com/guides/search/).
+
+Alibaba Cloud Model Studio uses DashScope with `qwen3.5-flash`, forced
+`turbo` search, and source reporting. Nexa reads the returned source list,
+ignores generated answer text and supports domain filters and 7, 30 or
+365-day freshness filters. Both model usage and web searches may incur charges.
+The preset accepts Beijing and Singapore pay-as-you-go connections as well as
+workspace endpoints in Beijing, Singapore and Virginia. Token Plan and Coding Plan accounts have
+separate credentials. [Alibaba Cloud web search](https://help.aliyun.com/en/model-studio/web-search).
+
+### Provider-native search
 
 On the official DeepSeek connection, desktop and mobile can also use native
 search inside a chat request. Flash declares `deepseek_web_search` and

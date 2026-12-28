@@ -4,9 +4,10 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
 
-use nexa_core::tools::phone_control_tool::ControlFence;
+use nexa_core::tools::phone_control_tool::{ControlFence, FormIntent};
 
 pub struct PhoneHost {
+    form: std::sync::Mutex<Option<FormIntent>>,
     fence: Option<tokio::sync::Mutex<LocalControl>>,
     guidance: bool,
     inspect_only: bool,
@@ -140,12 +141,14 @@ impl PhoneHost {
             lane,
             lease: Default::default(),
             fence: None,
+            form: Default::default(),
             guidance: false,
             inspect_only: false,
         }
     }
     pub fn for_control(mut self, enabled: bool, request: &str) -> Self {
         if enabled {
+            self.form = std::sync::Mutex::new(FormIntent::parse(request));
             self.inspect_only = nexa_core::tools::phone_control_tool::inspection_requested(request);
             self.guidance = !self.inspect_only && nexa_core::nexa_mode::restrict_gestures(request);
             self.fence = Some(tokio::sync::Mutex::new(LocalControl::new(request)));
@@ -155,6 +158,24 @@ impl PhoneHost {
 }
 #[async_trait]
 impl PhoneControlHost for PhoneHost {
+    fn allows_form(&self, steps: &[Value]) -> bool {
+        // Consume before the first native call, even when it may be interrupted.
+        // A new call id or another blank form cannot renew this turn's request.
+        self.form
+            .lock()
+            .ok()
+            .and_then(|mut f| f.take())
+            .is_some_and(|form| form.matches(steps))
+    }
+    fn sensitive_target(&self, args: &Value) -> bool {
+        self.fence.as_ref().is_some_and(|fence| {
+            fence.try_lock().map_or(true, |state| {
+                // Inspect a snapshot only. The real reservation and target check
+                // still happen once, immediately before the device operation.
+                state.guard.clone().reserve(args).unwrap_or(true)
+            })
+        })
+    }
     fn local_only(&self) -> bool {
         self.fence.is_some()
     }

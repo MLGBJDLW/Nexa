@@ -23,6 +23,11 @@ const ENCRYPTED_PREFIX: &str = "enc:v1:";
 const HOST_KEY_PREFIX: &str = "enc:v2:";
 static HOST_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
 
+#[cfg(not(windows))]
+pub(crate) fn host_key_installed() -> bool {
+    HOST_KEY.get().is_some()
+}
+
 /// Mobile hosts keep this random key in their OS credential store and install
 /// it before opening settings. Existing desktop v1 ciphertext stays readable.
 pub fn generate_host_key() -> String {

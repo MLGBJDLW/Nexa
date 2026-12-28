@@ -127,6 +127,7 @@ export interface TurnTiming {
 
 export interface StreamState {
   fastAnswerOnly?: boolean;
+  waitingForSubagents?: boolean;
   /** Runtime-assigned identity available as soon as launch is acknowledged. */
   turnHandle: AgentTurnHandle | null;
   isStreaming: boolean;

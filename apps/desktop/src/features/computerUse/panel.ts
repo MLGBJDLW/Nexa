@@ -53,6 +53,8 @@ export interface ComputerPanelData {
   approval: boolean;
   review?:import('../../types/conversation').ApprovalRequest;
   path?: Gesture[];
+  operationSource?: import('./operationSource').OperationSource;
+  displays?: import('./operationSource').DisplayOverview;
   notice: string;
   answered?: boolean;
   guideVisible?: boolean;
@@ -84,13 +86,17 @@ export const PANEL_PREFERENCES = 'nexa.computerUse.preferences';
 export function panelErrorKey(cause: unknown, voice = false) {
   const detail = cause instanceof Error ? cause.name + ' ' + cause.message : String(cause);
   if (/uncertain|unconfirmed|may have been delivered|persistence_failed/i.test(detail)) return 'settings.fastCheckPrevious';
+  if (detail.includes('Nexa Mode requires a direct API model')) return 'settings.fastNeedsDirectModel';
   if (voice && /notallowederror|permission.denied|microphone.permission/i.test(detail)) return 'voice.permissionDenied';
   if (/missing.*(?:api.key|configuration)|no.*model configured|select a.*model/i.test(detail)) return 'chat.noConfigError';
   if (/disconnect|connection (?:failed|closed)|network error|timed out/i.test(detail)) return 'settings.fastConnectionLost';
   return voice ? 'settings.computerUseSpeechSetup' : 'settings.fastFailed';
 }
 
+export type SurfaceMode = 'auto' | 'screen' | 'tools';
 export interface ComputerPreferences {
+  surfaceMode?: SurfaceMode;
+  surfaceProjectId?: string;
   voiceMode?: 'auto' | 'dictate';
   realtime?: FastVoiceChoice;
   fastModel?: FastModelChoice;
@@ -101,6 +107,21 @@ export interface ComputerPreferences {
   continuous?: boolean;
   instructions: string;
   pet?: boolean;
+}
+
+export function allowsRealtime(prefs: ComputerPreferences): boolean {
+  // Realtime speech tickets carry no project grant. Dictation uses the
+  // typed path and keeps the selected workspace attached to this turn.
+  return (!prefs.surfaceMode || prefs.surfaceMode === 'auto') && !prefs.surfaceProjectId?.trim();
+}
+
+// The selected folder paths, project name, history and system prompt stay
+// out of the request. The host resolves and revalidates the project by ID.
+export function controlSurface(prefs: ComputerPreferences) {
+  const mode = prefs.surfaceMode ?? 'auto';
+  const projectId = mode === 'screen' ? undefined : prefs.surfaceProjectId?.trim();
+  if (mode === 'auto' && !projectId) return undefined;
+  return { mode, ...(projectId && {projectId}) };
 }
 
 // This selector is also checked in Rust against the saved connection and
@@ -129,7 +150,10 @@ export function readComputerPreferences(): ComputerPreferences {
     const realtime = typeof voice?.connectionId === 'string' && typeof voice.model === 'string' &&
       ['geminiLive','openAiRealtime','qwenRealtime'].includes(voice.protocol)
       ? {connectionId:voice.connectionId, protocol:voice.protocol, model:voice.model} : undefined;
-    return { realtime, rapidReply:value.rapidReply!==false, voiceMode:value.voiceMode==='dictate'?'dictate':'auto', fastModel, adaptive:value.adaptive===true, useModelReasoning: value.useModelReasoning === true, autoSend: value.autoSend !== false, instructions: typeof value.instructions === 'string' ? value.instructions : '',
+    const surfaceMode = value.surfaceMode === 'screen' || value.surfaceMode === 'tools' ? value.surfaceMode : 'auto';
+    const surfaceProjectId = typeof value.surfaceProjectId === 'string' && value.surfaceProjectId.trim()
+      ? value.surfaceProjectId.trim() : undefined;
+    return { surfaceMode, surfaceProjectId, realtime, rapidReply:value.rapidReply!==false, voiceMode:value.voiceMode==='dictate'?'dictate':'auto', fastModel, adaptive:value.adaptive===true, useModelReasoning: value.useModelReasoning === true, autoSend: value.autoSend !== false, instructions: typeof value.instructions === 'string' ? value.instructions : '',
       continuous: value.autoSend !== false && (value.continuous === true || value.autoSend===undefined),
       pet: typeof value.pet === 'boolean' ? value.pet : undefined };
   } catch {

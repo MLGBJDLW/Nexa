@@ -1,6 +1,6 @@
 //! A paired reader sees changes only while every affected original is still
 //! visible under the current conversation workspace and paired-file policy.
-use super::{invalid, relative, single_root, CandidateDiff, WorkerCandidate};
+use super::{invalid, primary_root, relative, CandidateDiff, WorkerCandidate};
 use crate::{
     db::Database, error::CoreError, portable_workspace::open_paired_file, privacy::redact_content,
 };
@@ -38,7 +38,7 @@ fn files_visible(db: &Database, candidate: &WorkerCandidate) -> Result<bool, Cor
     let Some(workspace) = db.conversation_workspace(&candidate.conversation_id)? else {
         return Ok(false);
     };
-    if single_root(&workspace).ok().as_ref() != Some(&candidate.source) {
+    if primary_root(&workspace).ok().as_ref() != Some(&candidate.source) {
         return Ok(false);
     }
     for path in paths {

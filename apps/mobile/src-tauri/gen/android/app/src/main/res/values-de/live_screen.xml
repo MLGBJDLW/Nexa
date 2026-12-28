@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_screen_title">Nexa Live · Bildschirmfreigabe</string>
+    <string name="live_screen_body">Der ausgewählte Bildschirm wird mit dem Live-Modell geteilt.</string>
+    <string name="live_screen_stop">Freigabe beenden</string>
+</resources>

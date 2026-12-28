@@ -37,6 +37,7 @@ pub mod context_history;
 pub mod context_maintenance;
 pub mod context_pack;
 pub mod context_policy;
+pub(crate) mod control_history;
 pub mod conversation;
 pub mod crypto;
 pub mod dashscope_speech;

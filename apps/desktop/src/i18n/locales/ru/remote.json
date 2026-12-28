@@ -194,6 +194,8 @@
   "voiceReconnecting": "Переподключение микрофона… Ваш текст сохранён.",
   "mobilePhone": "Этот телефон",
   "mobileComputer": "Мой компьютер",
+  "fastLegacyTarget": "Старая версия · функции не проверены",
+  "fastTargetUnavailable": "Не удалось проверить выбранный компьютер. Команда не отправлена.",
   "mobileTarget": "Место выполнения",
   "mobileLocalBoundary": "Задачи и файлы на этом телефоне",
   "mobileRemoteBoundary": "Компьютер выполняет задачи и хранит файлы",
