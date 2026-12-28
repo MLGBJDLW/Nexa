@@ -7,6 +7,17 @@
 
 * **nexa-mode:** verify desktop actions and resume work across agent and device handoffs ([#717](https://github.com/MLGBJDLW/Nexa/issues/717)) ([e8d7c05](https://github.com/MLGBJDLW/Nexa/commit/e8d7c05cfe3fdbc482b065d316f61c47e80077d0))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at e8d7c05cfe3fdbc482b065d316f61c47e80077d0 -->
+
+### What's Changed
+* chore(catalog): refresh verified ACP release pins by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/716
+* feat(nexa-mode): verify desktop actions and resume work across agent and device handoffs by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/717
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.29...nexa-monorepo-v0.22.30
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.29](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.28...nexa-monorepo-v0.22.29) (2026-12-27)
 
 ### Highlights
