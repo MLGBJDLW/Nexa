@@ -696,7 +696,38 @@ process.stdout.write('model catalog audit fixtures passed\n');
     assert.match(artifact.sha256, /^[a-f0-9]{64}$/);
   }
   const grok = agents.find(row => row.registryId === 'grok-build');
-  assert.equal(grok.registryVersion, '1.0.121');
-  assert.equal(grok.distribution.npx.package, '@xai-official/grok@1.0.121');
+  assert.equal(grok.registryVersion, '1.0.122');
+  assert.equal(grok.distribution.npx.package, '@xai-official/grok@1.0.122');
   assert.deepEqual(grok.args, ['--yes', grok.distribution.npx.package, 'agent', 'stdio']);
+}
+
+// December 28 ACP releases retain exact launch and platform distribution contracts.
+{
+  const kimi = agents.find(row => row.registryId === 'kimi-code');
+  assert.equal(kimi.registryVersion, '2.11.1');
+  assert.equal(kimi.distribution.npx.package, '@moonshot-ai/kimi-code@2.11.1');
+  assert.deepEqual(kimi.args, ['--yes', kimi.distribution.npx.package, 'acp']);
+  const sigit = agents.find(row => row.registryId === 'sigit');
+  assert.equal(sigit.registryVersion, '1.7.13');
+  assert.equal(sigit.distribution.npx.package, '@smbcloud/sigit@1.7.13');
+  assert.deepEqual(sigit.args, ['--yes', sigit.distribution.npx.package]);
+  assert.deepEqual(Object.keys(sigit.distribution.binary).sort(), [
+    'darwin-aarch64', 'darwin-x86_64', 'linux-aarch64',
+    'linux-x86_64', 'windows-aarch64', 'windows-x86_64',
+  ]);
+  assert.deepEqual(Object.fromEntries(Object.entries(sigit.distribution.binary).map(
+    ([platform, artifact]) => [platform, artifact.sha256],
+  )), {
+    'darwin-aarch64': '00ad9bf74df917340e20991d103989718ebe2c05041046c408f04b26deed4f27',
+    'darwin-x86_64': 'ce1b436fc38fc263f15ee96741dd3b5f03a3ac8e13b3ee921612ec3a313ca2fe',
+    'linux-aarch64': '1d231da1a643ba51651c80354cb2c1c937cdaefae65f38e594dbd6edf70e3fa6',
+    'linux-x86_64': '0ec49b17f310fd3607b03c507f513f9d673868578916549b8494fd52a4198cea',
+    'windows-aarch64': '34163dca6ae6e99de01d04527739f681a32fc6068e7a1a02b33a73df2bfa6ecf',
+    'windows-x86_64': '962048fc9962407701bd62b6a9cb61035e823055b7b5730e4fb5caac94490e1d',
+  });
+  for (const artifact of Object.values(sigit.distribution.binary)) {
+    assert.ok(artifact.archive.startsWith('https://github.com/getsigit/sigit/releases/download/v1.7.13/'));
+    assert.match(artifact.sha256, /^[a-f0-9]{64}$/);
+  }
+  assert.ok(!agents.some(row => row.registryId === 'kimi'));
 }
