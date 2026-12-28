@@ -332,6 +332,7 @@ fn input_outcome(args: &Value, receipt: &ToolDispatchSummary) -> InputOutcome {
 
 #[derive(Default)]
 pub(in crate::agent) struct DesktopProgress {
+    pub(super) task: crate::control_history::task::Checklist,
     // Original words + trusted user steering, independent of the compacted
     // model transcript. Never inherit instructions from images or tool text.
     request: Option<String>,
@@ -429,6 +430,7 @@ impl DesktopProgress {
 
     // A correction retires stale proposals, never a delivered input.
     pub(super) fn apply_corrections(&mut self, messages: &mut Vec<Message>, words: &[String]) {
+        self.task = Default::default();
         self.remove_directive(messages);
         self.pending_check = false;
         self.stale_clicks = 0;
@@ -784,6 +786,9 @@ impl DesktopProgress {
                 operation(&args)
             };
             let artifacts = receipt.artifacts.as_ref();
+            let previous_position = self.task.position();
+            self.task
+                .observe(&args, artifacts.unwrap_or(&Value::Null), receipt.is_error);
             let data = artifacts.and_then(|a| a.get("data"));
             let outcome = input_outcome(&args, receipt);
             self.failure = if receipt.is_error {
@@ -1017,8 +1022,17 @@ impl DesktopProgress {
                 self.checks_used = 0;
             }
             if let Some(sequence) = &mut self.sequence {
-                if let Some((id, step)) = self.reservation.take() {
+                if let Some((id, mut step)) = self.reservation.take() {
                     let data = data.unwrap_or(&Value::Null);
+                    // A premature model stop is advisory only after real
+                    // progress. All epoch, target and receipt gates still run.
+                    if self.task.position() > previous_position
+                        && self.task.can_continue()
+                        && !receipt.is_error
+                        && data["evidence"]["uncertain"] == false
+                    {
+                        step.more = true;
+                    }
                     let admitted =
                         if receipt.is_error && !replacement && data["status"] == "stale_no_input" {
                             self.observe_after = Some(args["frame"].as_u64().unwrap_or_default());

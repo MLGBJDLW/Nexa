@@ -942,9 +942,26 @@ impl AgentExecutor {
         let control_owner = conversation_id
             .zip(turn_id)
             .filter(|_| fast_control && cfg!(any(windows, target_os = "android")));
-        let mut reset_note = control_owner
-            .and_then(|(chat, turn)| db.control_note(chat, turn).ok().flatten())
-            .unwrap_or_default();
+        let mut reset_note = crate::control_history::Note::default();
+        if let Some((chat, turn)) = control_owner {
+            let saved = db.control_note(chat, turn)?;
+            let previous = if saved.is_none() {
+                db.previous_control_progress(chat, turn, &user_query_text_for_tools)?
+            } else {
+                None
+            };
+            reset_note = saved
+                .or(previous)
+                .unwrap_or_else(|| crate::control_history::Note {
+                    task: crate::control_history::task::Checklist::start(
+                        &user_query_text_for_tools,
+                    ),
+                    ..Default::default()
+                });
+            if reset_note.task.pending() {
+                db.save_control_note(chat, turn, &reset_note)?;
+            }
+        }
         let mut restore_note = history_was_compacted || !reset_note.recent.is_empty();
         let panel = self.config.panel_plan.as_ref().filter(|_| fast_control);
         // Explicitly text-only requests can mention desktop operations without
@@ -1570,7 +1587,11 @@ impl AgentExecutor {
         let desktop_form = allow_local_action
             && fresh_fast_request
             && default_control_prompt
-            && desktop_intent == crate::nexa_mode::DesktopIntent::Form
+            && matches!(
+                desktop_intent,
+                crate::nexa_mode::DesktopIntent::Form
+                    | crate::nexa_mode::DesktopIntent::ControlChain
+            )
             && self.tools.definition("computer_use").is_some_and(|tool| {
                 tool.parameters["properties"]["action"]["enum"]
                     .as_array()
@@ -1580,6 +1601,14 @@ impl AgentExecutor {
                             .any(|a| a == crate::tools::verified_sequence::ACTION)
                     })
             });
+        if phone_form || desktop_form {
+            let code = if desktop_intent == crate::nexa_mode::DesktopIntent::ControlChain {
+                "verified_chain_eligible"
+            } else {
+                "verified_form_eligible"
+            };
+            local_guide::record_control_stage(&tx, code).await;
+        }
         #[cfg(all(windows, feature = "desktop-control"))]
         let mut pending_form = None;
         let phone_view = phone_guide
@@ -1630,6 +1659,15 @@ impl AgentExecutor {
             && !self.cancel_token.is_cancelled())
         .then(|| crate::nexa_mode::quick_reply(&user_query_text_for_tools))
         .flatten();
+        if (reset_note.task.resumed || is_execution_resume) && reset_note.uncertain {
+            // A bare resume must not grant permission to repeat an input
+            // whose outcome the previous host could not establish.
+            pending_controller_reply = Some(if user_query_text_for_tools.is_ascii() {
+                "The last input is unconfirmed. Check the current state and specify which step still needs work.".into()
+            } else {
+                "上次输入的结果还未确认。请先核对当前状态，再指定需要继续的步骤。".into()
+            });
+        }
         let controller_state_sections = controller_state_sections_owned
             .iter()
             .map(String::as_str)
@@ -1885,6 +1923,23 @@ impl AgentExecutor {
             fast_control && self.tools.contains("nexa_desktop"),
             &user_query_text_for_tools,
         );
+        desktop_progress.task = reset_note.task.clone();
+        let mut reviewed_position = None;
+        let revise_control = |note: &mut crate::control_history::Note,
+                              progress: &mut desktop_progress::DesktopProgress,
+                              words: &[String]|
+         -> Result<(), CoreError> {
+            if let Some((chat, turn)) = control_owner {
+                progress.task = words
+                    .last()
+                    .map(|s| crate::control_history::task::Checklist::start(s))
+                    .unwrap_or_default();
+                note.task = progress.task.clone();
+                note.last_batch = None;
+                db.save_control_note(chat, turn, note)?;
+            }
+            Ok(())
+        };
         #[cfg(all(windows, feature = "desktop-control"))]
         let may_follow = fast_entry
             && !answer_only_bar
@@ -2306,6 +2361,8 @@ impl AgentExecutor {
                     run.invalidate_proposal();
                 }
                 desktop_progress.apply_corrections(&mut messages, &steering_texts);
+                reviewed_position = None;
+                revise_control(&mut reset_note, &mut desktop_progress, &steering_texts)?;
                 final_answer_hygiene_scope.observe_user_texts(&steering_texts);
                 if step_permit.allows_tools() && self.provider.permits_client_tools(model) {
                     self.expand_tool_defs_for_steering(
@@ -2406,6 +2463,7 @@ impl AgentExecutor {
             {
                 if let Some(note) = prompt_ir::controller_state_message(reset_note.prompt()) {
                     messages.push(note);
+                    local_guide::record_control_stage(&tx, "control_checkpoint_restored").await;
                 }
             }
             // New tool documents and a newly selected fallback route must use
@@ -2613,6 +2671,17 @@ impl AgentExecutor {
                             .is_some_and(|items| items.iter().any(|x| x == &args["action"]))
                     })
             });
+            if let Some(args) = marker.as_ref().filter(|args| {
+                (phone_form || desktop_form)
+                    && args["action"] == crate::tools::verified_sequence::ACTION
+            }) {
+                let code = if crate::tools::verified_sequence::desktop_chain(args) {
+                    "verified_chain_proposed"
+                } else {
+                    "verified_form_proposed"
+                };
+                local_guide::record_control_stage(&tx, code).await;
+            }
             let controller_report = pending_controller_reply.is_some();
             #[cfg(all(windows, feature = "desktop-control"))]
             if controller_view
@@ -2644,6 +2713,14 @@ impl AgentExecutor {
                 && self.config.max_actual_tokens_per_run.is_none();
             #[cfg(not(all(windows, feature = "desktop-control")))]
             let check_live_answer = false;
+            // Never publish a proposed final before checking an unfinished
+            // explicit task. Each advance can earn one reconciliation only.
+            let check_task = can_continue
+                && !controller_step
+                && !buffer_answer_projection
+                && !action_reconciliation.blocks_interactive_input()
+                && desktop_progress.task.can_continue()
+                && reviewed_position != Some(desktop_progress.task.position());
             let awaiting_workers = delegation::outstanding(&self.tools);
             let model_step_result = if let Some(first) = read.clone() {
                 Ok(model_step::fast_controller_step(
@@ -2723,6 +2800,7 @@ impl AgentExecutor {
                     suppress_tools: suppress_tools_for_step,
                     buffer_answer_projection: buffer_answer_projection
                         || check_live_answer
+                        || check_task
                         || awaiting_workers,
                     output_recovery: &output_recovery,
                     total_usage: &mut total_usage,
@@ -2782,6 +2860,8 @@ impl AgentExecutor {
                             run.invalidate_proposal();
                         }
                         desktop_progress.apply_corrections(&mut messages, &corrections);
+                        reviewed_position = None;
+                        revise_control(&mut reset_note, &mut desktop_progress, &corrections)?;
                     }
                     prompt_was_compacted |= restart_was_compacted;
                     next_step_purpose = TurnStepPurpose::Recovery;
@@ -2959,6 +3039,37 @@ impl AgentExecutor {
                 next_step_purpose = TurnStepPurpose::Recovery;
                 append_persisted_trace_thinking(&mut persisted_trace_items, &iteration_thinking);
                 continue 'react_loop;
+            }
+            if check_task
+                && tool_calls.is_empty()
+                && !tool_call_assembly_rejected
+                && !text_tool_call
+                && matches!(step_finish_reason_kind, Some(FinishReason::Stop))
+                && provider_state_fingerprint.is_none()
+                && !self.cancel_token.is_cancelled()
+            {
+                reviewed_position = Some(desktop_progress.task.position());
+                let guidance = desktop_progress.task.prompt();
+                if let Some(note) = prompt_ir::controller_state_message(guidance.clone()) {
+                    messages.push(note);
+                }
+                let _ = tx
+                    .send(AgentEvent::ControllerStatus {
+                        code: "control_task_continuation".into(),
+                        content: guidance,
+                        tone: Some("muted".into()),
+                    })
+                    .await;
+                next_step_purpose = TurnStepPurpose::Recovery;
+                continue 'react_loop;
+            }
+            if check_task
+                && !check_live_answer
+                && !awaiting_workers
+                && !self.cancel_token.is_cancelled()
+            {
+                commit_buffered_answer_projection(&tx, &mut accumulated_content, &full_content)
+                    .await;
             }
             #[cfg(all(windows, feature = "desktop-control"))]
             if check_live_answer {
@@ -3745,6 +3856,8 @@ impl AgentExecutor {
                         run.invalidate_proposal();
                     }
                     desktop_progress.apply_corrections(&mut messages, &steering_texts);
+                    reviewed_position = None;
+                    revise_control(&mut reset_note, &mut desktop_progress, &steering_texts)?;
                     final_answer_hygiene_scope.observe_user_texts(&steering_texts);
                     if step_permit.allows_tools() && self.provider.permits_client_tools(model) {
                         self.expand_tool_defs_for_steering(
@@ -4221,9 +4334,47 @@ impl AgentExecutor {
             }
             // -- 4e. Execute tool calls in parallel ------------------------------
             check_delegated_action_recovery!();
+            // Persist the uncertainty fence before the first possible effect.
+            // A dropped future or failed receipt write must never leave a
+            // pre-action checkpoint that looks safe to replay.
+            if let Some((chat, turn)) = control_owner {
+                let input = tool_calls.iter().any(|c| {
+                    let call = crate::tools::unified_control::effective_request(c);
+                    matches!(
+                        call.name.as_str(),
+                        "nexa_desktop" | "phone_control" | "computer_control" | "computer_use"
+                    ) && !serde_json::from_str::<serde_json::Value>(&call.arguments)
+                        .ok()
+                        .is_some_and(|v| {
+                            matches!(
+                                v["action"].as_str(),
+                                Some(
+                                    "observe"
+                                        | "look"
+                                        | "list_windows"
+                                        | "screenshot"
+                                        | "highlight"
+                                )
+                            )
+                        })
+                });
+                if input {
+                    let mut fence = reset_note.clone();
+                    fence.uncertain = true;
+                    db.save_control_note(chat, turn, &fence)?;
+                }
+            }
             let owner = goal_run
                 .as_ref()
-                .filter(|_| tool_calls.len() == 1 && tool_calls[0].name == "update_goal")
+                .filter(|_| {
+                    // Goal changes still require an isolated call. Notes use
+                    // the same admission identity, including after /goal resume.
+                    (tool_calls.len() == 1 && tool_calls[0].name == "update_goal")
+                        || (tool_calls
+                            .iter()
+                            .any(|call| call.name == "update_scratchpad")
+                            && !tool_calls.iter().any(|call| call.name == "update_goal"))
+                })
                 .map(|run| (run.goal.id.clone(), run.goal.generation));
             let dispatch = self.dispatch_tool_calls(
                 tool_dispatch::ToolDispatchContext {
@@ -4305,7 +4456,7 @@ impl AgentExecutor {
                 pending_form.take().filter(|_| {
                     marker
                         .as_ref()
-                        .is_some_and(crate::tools::verified_sequence::desktop_form)
+                        .is_some_and(crate::tools::verified_sequence::desktop_bound)
                 }),
                 dispatch,
             );
@@ -4530,32 +4681,12 @@ impl AgentExecutor {
             if dispatch_consumes_tool_round {
                 turn_budget.record_verified_tool_round();
             }
-            if let Some((chat, turn)) = control_owner {
+            if control_owner.is_some() {
                 for receipt in &dispatch_summaries {
                     if let Some(call) = tool_calls.iter().find(|c| c.id == receipt.call_id) {
                         reset_note.record(&call.name, receipt.is_error, receipt.artifacts.as_ref());
                     }
                 }
-                if let Err(e) = db.save_control_note(chat, turn, &reset_note) {
-                    tracing::warn!(%e,"Control reset note was not saved");
-                }
-            }
-            if let Some(reason) = dispatch_outcome.terminal_loop_guard_reason {
-                let trace_message = format!("agent_loop_stopped_after_tool_errors: {reason}");
-                emit_error_and_finalize_turn(
-                    &tx,
-                    db,
-                    &mut trace,
-                    turn_id,
-                    route_plan.kind,
-                    &persisted_trace_items,
-                    TurnErrorMessages {
-                        frontend_message: "Nexa stopped this turn after repeated tool failures continued beyond one recovery prompt. The completed error results were kept, and no additional model request was sent.".to_string(),
-                        trace_message: trace_message.clone(),
-                    },
-                )
-                .await;
-                return Err(CoreError::Agent(trace_message));
             }
             let reconciliation_was_pending = action_reconciliation.blocks_interactive_input();
             action_reconciliation.observe_tool_results(&tool_calls, &dispatch_summaries);
@@ -4593,6 +4724,45 @@ impl AgentExecutor {
                 } else {
                     follow.take();
                 }
+            }
+            if let Some((chat, turn)) = control_owner {
+                if !self.tools.contains("nexa_desktop") {
+                    for receipt in &dispatch_summaries {
+                        if let Some(a) = receipt
+                            .artifacts
+                            .as_ref()
+                            .filter(|v| v.get("sequence").is_some())
+                        {
+                            desktop_progress.task.observe(
+                                &serde_json::Value::Null,
+                                a,
+                                receipt.is_error,
+                            );
+                        }
+                    }
+                }
+                reset_note.task = desktop_progress.task.clone();
+                if dispatch_summaries.len() < tool_calls.len() {
+                    reset_note.uncertain = true;
+                }
+                db.save_control_note(chat, turn, &reset_note)?;
+            }
+            if let Some(reason) = dispatch_outcome.terminal_loop_guard_reason {
+                let trace_message = format!("agent_loop_stopped_after_tool_errors: {reason}");
+                emit_error_and_finalize_turn(
+                    &tx,
+                    db,
+                    &mut trace,
+                    turn_id,
+                    route_plan.kind,
+                    &persisted_trace_items,
+                    TurnErrorMessages {
+                        frontend_message: "Nexa stopped this turn after repeated tool failures continued beyond one recovery prompt. The completed error results were kept, and no additional model request was sent.".to_string(),
+                        trace_message: trace_message.clone(),
+                    },
+                )
+                .await;
+                return Err(CoreError::Agent(trace_message));
             }
             if reconciliation_was_pending && !action_reconciliation.blocks_interactive_input() {
                 let status = if self.config.nexa_mode_control() {

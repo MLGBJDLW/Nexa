@@ -348,6 +348,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       // request quoted, without a tool call, ticket or execution grant.
       const note=[
         t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)}),
+        ...(prior.remaining ? [t('settings.fastCheckpointRemaining',{count:String(prior.remaining)})] : []),
         ...(prior.lastBatch ? [t('settings.fastCheckpointBatch',{
           verified:String(prior.lastBatch.verified),unverified:String(prior.lastBatch.unverified),
           skipped:String(prior.lastBatch.withheld+prior.lastBatch.notStarted),

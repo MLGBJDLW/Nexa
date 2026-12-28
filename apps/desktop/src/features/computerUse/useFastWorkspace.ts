@@ -42,7 +42,7 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
   const canRecall=!!previous && !activeId && !!actor && !!model;
   const recall=async()=>{
     if(!canRecall || session.current || !previous || !actor || !model)return null;
-    return invoke<{request:string;views:number;delivered:number;uncertain:boolean;
+    return invoke<{request:string;views:number;delivered:number;uncertain:boolean;remaining?:number;
       lastBatch?:{verified:number;unverified:number;withheld:number;notStarted:number}|null}|null>(
       'fast_bar_checkpoint_cmd',{workspace:previous,connectionId:actor,model});
   };
