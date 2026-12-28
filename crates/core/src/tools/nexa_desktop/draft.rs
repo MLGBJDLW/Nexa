@@ -232,7 +232,7 @@ pub(crate) fn prepare(
     if name != BACKEND {
         return Ok(None);
     }
-    let form = crate::tools::verified_sequence::desktop_form(args);
+    let form = crate::tools::verified_sequence::desktop_bound(args);
     if !form && !matches!(args["action"].as_str(), Some("press" | "click" | "type")) {
         return Ok(None);
     }
@@ -246,17 +246,29 @@ pub(crate) fn prepare(
         use crate::tools::verified_sequence as plan;
         let refused = || invalid(plan::INVALID);
         super::sequence::bound_fields(&camera, args).ok_or_else(refused)?;
-        if !plan::FormIntent::parse(words).is_some_and(|intent| {
-            args["commands"]
-                .as_array()
-                .is_some_and(|steps| intent.matches(steps))
-        }) {
+        if !args["commands"]
+            .as_array()
+            .is_some_and(|steps| plan::matches_named_steps(words, steps))
+        {
             return Err(refused());
         }
         form_steps = plan::desktop(args).ok_or_else(refused)?;
-        // Every editor has the same foreground receiver. The proposal
-        // protects this receiver before even the first click can occur.
-        &form_steps[0]
+        for step in &form_steps {
+            if step["action"] == "click"
+                && camera
+                    .desktop_point(step)
+                    .and_then(super::computer_use_tool::button_intent)
+                    .is_some()
+            {
+                return Err(refused());
+            }
+        }
+        // A leading selection may precede a write. Arm the same receiver's
+        // draft protection before even the first click can occur.
+        form_steps
+            .iter()
+            .find(|s| s["text"].is_string())
+            .unwrap_or(&form_steps[0])
     } else {
         args
     };
@@ -318,12 +330,14 @@ pub(crate) fn prepare(
     }
     let mut decision = guard.check_target(receiver, words, args, target)?;
     if form {
-        if decision.review || receiver.is_none_or(|id| guard.protected.contains(&id)) {
+        if decision.review
+            || receiver.is_none_or(|id| guard.protected.contains(&id) || guard.unsent.contains(&id))
+        {
             return Err(invalid(
                 "A previous draft needs separate review. No form input was sent.",
             ));
         }
-        decision.protect = true;
+        decision.protect = decision.writes;
         decision.release = false;
     }
     decision.review |= args.get("confirm_ms").is_some();

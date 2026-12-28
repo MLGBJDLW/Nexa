@@ -1614,7 +1614,12 @@ impl SessionTool {
                 .await;
         }
         let chain = inputs(&args)?;
-        let prefer_semantic = !self.visual_only && chain.len() == 1 && standalone_click(&args);
+        // Named batches require a fresh hit check at the pointer commit
+        // boundary. Do not route their clicks through background Invoke.
+        let prefer_semantic = form_field.is_none()
+            && !self.visual_only
+            && chain.len() == 1
+            && standalone_click(&args);
         // One optional, non-editing point sequence. Capture the original
         // mapping before move consumes the source. Never re-aim the click.
         let hover = if let Some(ms) = args["hover_ms"].as_u64() {

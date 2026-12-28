@@ -7,7 +7,7 @@ use std::time::Instant;
 
 pub(crate) const ACTION: &str = "verified_sequence";
 #[cfg(all(windows, feature = "desktop-control"))]
-pub(crate) const INVALID: &str = "Use 2 or 3 moves and scrolls in one foreground window. Only a host-bound form can enter text. No key, submit, app switch or nested sequence. No input was sent.";
+pub(crate) const INVALID: &str = "Use 2 or 3 moves and scrolls in one foreground window. Clicks and typing require caller-named controls bound by the host. No key, submit, app switch or nested sequence. No input was sent.";
 
 fn only(value: &Value, allowed: &[&str]) -> bool {
     value
@@ -27,15 +27,35 @@ pub(crate) fn desktop(args: &Value) -> Option<Vec<Value>> {
     let frame = args["frame"].as_u64().filter(|n| *n > 0)?;
     let steps = commands(args)?;
     let form = steps[0]["action"] == "set_text";
+    let chain = steps[0]["action"] == "click";
     let mut actions = Vec::new();
     let mut scrolled = false;
     for (i, item) in steps.iter().enumerate() {
         let mut step = item.clone();
         match item["action"].as_str()? {
-            "move" if !form && only(item, &["action", "x", "y"]) => (),
-            "scroll" if !form && only(item, &["action", "x", "y", "scroll_x", "scroll_y"]) => {
+            "move" if !form && !chain && only(item, &["action", "x", "y"]) => (),
+            "scroll"
+                if !form && !chain && only(item, &["action", "x", "y", "scroll_x", "scroll_y"]) =>
+            {
                 scrolled = true
             }
+            "click" if chain && only(item, &["action", "x", "y", "label"]) => {
+                if !valid_label(item["label"].as_str()?)
+                    || steps[..i].iter().any(|old| {
+                        old["label"] == item["label"]
+                            || (old["x"] == item["x"] && old["y"] == item["y"])
+                    })
+                {
+                    return None;
+                }
+                step.as_object_mut()?.remove("label");
+            }
+            "type"
+                if chain
+                    && i > 0
+                    && steps[i - 1]["action"] == "click"
+                    && only(item, &["action", "text"])
+                    && valid_field(steps[i - 1]["label"].as_str()?, item["text"].as_str()?) => {}
             "set_text" if form && only(item, &["action", "x", "y", "field", "text"]) => {
                 if !valid_field(item["field"].as_str()?, item["text"].as_str()?)
                     || steps[..i].iter().any(|old| {
@@ -58,20 +78,131 @@ pub(crate) fn desktop(args: &Value) -> Option<Vec<Value>> {
         }
         actions.push(step);
     }
-    (scrolled || form).then_some(actions)
+    (scrolled || form || chain).then_some(actions)
 }
 
 pub(crate) fn desktop_form(args: &Value) -> bool {
     args["action"] == ACTION && args["commands"][0]["action"] == "set_text"
 }
 
+pub(crate) fn desktop_chain(args: &Value) -> bool {
+    args["action"] == ACTION && args["commands"][0]["action"] == "click"
+}
+
+pub(crate) fn desktop_bound(args: &Value) -> bool {
+    desktop_form(args) || desktop_chain(args)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChainAction<'a> {
+    Click(&'a str),
+    Type(&'a str),
+}
+
+/// Delimit each argument, never treat a word inside a label or a value as
+/// a second operation. A bare click is restricted to single-select controls.
+pub(crate) fn explicit_chain(words: &str) -> Option<Vec<ChainAction<'_>>> {
+    use crate::live_analysis::control_session::{sensitive_action, sensitive_words};
+    use ChainAction::{Click, Type};
+    let words = words.trim();
+    if words.len() > 620
+        || words.contains(['\n', '\r', '`'])
+        || words.contains("://")
+        || sensitive_words(words)
+        || words.contains(['?', '？'])
+    {
+        return None;
+    }
+    let body = ["请帮我", "帮我", "请", "Please ", "please "]
+        .into_iter()
+        .find_map(|p| words.strip_prefix(p))
+        .unwrap_or(words)
+        .trim();
+    let mut actions = Vec::new();
+    for part in body.split([';', '；', ',', '，']) {
+        let part = part.trim();
+        let part = if actions.is_empty() {
+            part
+        } else {
+            part.strip_prefix("然后")
+                .or_else(|| part.strip_prefix("then "))
+                .unwrap_or(part)
+                .trim()
+        };
+        let (click, arg) = if let Some(arg) = part
+            .strip_prefix("点击")
+            .or_else(|| part.strip_prefix("单击"))
+            .or_else(|| part.strip_prefix("Click "))
+            .or_else(|| part.strip_prefix("click "))
+        {
+            (true, arg.trim())
+        } else {
+            (
+                false,
+                part.strip_prefix("输入")
+                    .or_else(|| part.strip_prefix("Type "))
+                    .or_else(|| part.strip_prefix("type "))?
+                    .trim(),
+            )
+        };
+        let arg = [('「', '」'), ('“', '”'), ('"', '"')]
+            .into_iter()
+            .find_map(|(a, b)| arg.strip_prefix(a)?.strip_suffix(b))?;
+        if arg.contains(['「', '」', '“', '”', '"']) || actions.len() == 3 {
+            return None;
+        }
+        if click {
+            if !valid_label(arg) || actions.contains(&Click(arg)) {
+                return None;
+            }
+            actions.push(Click(arg));
+        } else {
+            let Some(Click(label)) = actions.last() else {
+                return None;
+            };
+            if !valid_field(label, arg)
+                || sensitive_action(words, &json!({"action":"type","text":arg}))
+            {
+                return None;
+            }
+            actions.push(Type(arg));
+        }
+    }
+    (2..=3).contains(&actions.len()).then_some(actions)
+}
+
+pub(crate) fn matches_named_steps(words: &str, steps: &[Value]) -> bool {
+    if steps.first().is_some_and(|v| v["action"] == "click") {
+        return !crate::nexa_mode::restrict_gestures(words)
+            && explicit_chain(words).is_some_and(|actions| {
+                actions.len() == steps.len()
+                    && actions
+                        .iter()
+                        .zip(steps)
+                        .all(|(action, step)| match action {
+                            ChainAction::Click(label) => {
+                                step["action"] == "click" && step["label"] == *label
+                            }
+                            ChainAction::Type(text) => {
+                                step["action"] == "type" && step["text"] == *text
+                            }
+                        })
+            });
+    }
+    FormIntent::parse(words).is_some_and(|intent| intent.matches(steps))
+}
+
+fn literal(s: &str, limit: usize) -> bool {
+    !s.is_empty() && s.trim() == s && s.chars().count() <= limit && !s.chars().any(char::is_control)
+}
+
+fn valid_label(label: &str) -> bool {
+    use crate::live_analysis::control_session::{close_label, sensitive_words, submission_label};
+    literal(label, 80) && !submission_label(label) && !close_label(label) && !sensitive_words(label)
+}
+
 pub(super) fn valid_field(label: &str, text: &str) -> bool {
-    [(label, 80), (text, 256)].into_iter().all(|(s, limit)| {
-        !s.is_empty()
-            && s.trim() == s
-            && s.chars().count() <= limit
-            && !s.chars().any(char::is_control)
-    })
+    literal(label, 80) && literal(text, 256)
 }
 
 /// Only the exact caller-supplied pairs authorize a batch. Do not retain a
@@ -212,10 +343,7 @@ pub(crate) fn phone(args: &Value) -> Option<&[Value]> {
         }
         match first {
             "scroll_forward" | "scroll_backward"
-                if only(item, &["action", "nodeId"]) && item["nodeId"] == steps[0]["nodeId"] =>
-            {
-                ()
-            }
+                if only(item, &["action", "nodeId"]) && item["nodeId"] == steps[0]["nodeId"] => {}
             "set_text" if only(item, &["action", "nodeId", "field", "text"]) => {
                 if !valid_field(item["field"].as_str()?, item["text"].as_str()?) {
                     return None;
@@ -280,7 +408,12 @@ impl Ledger {
         self.completed += 1;
     }
     fn info(&self) -> Value {
-        json!({"steps":self.rows,"completed":self.completed,"total":self.rows.len(),
+        let kind = match self.rows.first().and_then(|s| s["action"].as_str()) {
+            Some("click") => "control_chain",
+            Some("set_text") => "form",
+            _ => "navigation",
+        };
+        json!({"kind":kind,"steps":self.rows,"completed":self.completed,"total":self.rows.len(),
             "elapsedMs":self.began.elapsed().as_millis() as u64,"replay":false})
     }
     pub(super) fn interrupted(
@@ -341,6 +474,80 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_sequence_chain_requires_literal_order_and_exact_named_controls() {
+        use ChainAction::{Click, Type};
+        let words = "点击「草稿」；点击「搜索」；输入「杭州」";
+        let requested = vec![Click("草稿"), Click("搜索"), Type("杭州")];
+        assert_eq!(explicit_chain(words), Some(requested));
+        let args = json!({"action":ACTION,"frame":4,"commands":[
+            {"action":"click","label":"草稿","x":100,"y":200},
+            {"action":"click","label":"搜索","x":100,"y":300},
+            {"action":"type","text":"杭州"}
+        ]});
+        let steps = args["commands"].as_array().unwrap();
+        assert!(matches_named_steps(words, steps));
+        let adapted = desktop(&args).unwrap();
+        assert_eq!(
+            adapted[0],
+            json!({"action":"click","frame":4,"x":100,"y":200})
+        );
+        assert_eq!(adapted[2], json!({"action":"type","frame":4,"text":"杭州"}));
+        assert!(!matches_named_steps(
+            "点击「搜索」；点击「草稿」；输入「杭州」",
+            steps
+        ));
+        assert!(!matches_named_steps(
+            "点击「草稿」；点击「搜索」；输入「武汉」",
+            steps
+        ));
+        let english = r#"Please click "Search", then type "June""#;
+        assert_eq!(
+            explicit_chain(english),
+            Some(vec![Click("Search"), Type("June")])
+        );
+        for bad in [
+            "输入「A」；点击「选择」",
+            "点击「发送」；点击「搜索」",
+            "点击「关闭」；点击「搜索」",
+            "点击「搜索」；输入「甲」；输入「乙」",
+            "如果可以，点击「搜索」；输入「示例」",
+            "点击「搜索」；输入「示例」；提交",
+            "点击「搜索」；输入「示例」并发送",
+            "点击「搜索」；点击「搜索」",
+            "点击「搜索」；输入「示例」；点击「列表」；点击「单选」",
+            "点击「搜索」；输入「https://example.org」",
+            "点击「搜索」；输入「杭州\n」",
+            "Click \"search\"; type \"x\"; press Enter",
+        ] {
+            assert!(explicit_chain(bad).is_none(), "{bad}");
+        }
+        for (step, key, value) in [
+            (0, "click_count", json!(2)),
+            (1, "x", json!(1001)),
+            (1, "label", json!("草稿")),
+            (1, "label", json!("Submit")),
+            (1, "y", json!(200)),
+            (1, "text", json!("x")),
+            (2, "action", json!("press")),
+            (2, "x", json!(25)),
+            (2, "submit", json!(true)),
+            (2, "text", json!("x\ny")),
+        ] {
+            let mut bad = args.clone();
+            bad["commands"][step][key] = value;
+            assert!(desktop(&bad).is_none(), "{key}");
+        }
+        let mut ledger = Ledger::new(steps);
+        ledger.verified(Instant::now(), "selection_matched");
+        let result = ledger.interrupted("test", Instant::now(), "Focus changed.", true);
+        let receipt = result.artifacts.unwrap();
+        assert_eq!(receipt["sequence"]["kind"], "control_chain");
+        assert_eq!(receipt["sequence"]["steps"][2]["status"], "not_started");
+        assert!(!receipt.to_string().contains("杭州"));
+        assert!(!receipt.to_string().contains("草稿"));
+    }
     #[test]
     fn verified_sequence_form_accepts_only_exact_distinct_assignments() {
         let words = "填写：标题=春天；城市=杭州";

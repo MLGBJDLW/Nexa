@@ -171,6 +171,7 @@ fn configure<R: Runtime>(webview: &Webview<R>, value: Option<&str>) -> Result<()
     Ok(())
 }
 
+#[cfg(windows)]
 pub(crate) fn active_chord(app: &AppHandle) -> Option<String> {
     app.try_state::<ComputerUseShortcut>()?
         .0
@@ -180,6 +181,7 @@ pub(crate) fn active_chord(app: &AppHandle) -> Option<String> {
         .clone()
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn valid_launcher(value: &str) -> bool {
     matches!(parse_shortcut(Some(value)), Ok(Some(_)))
 }

@@ -2033,7 +2033,7 @@ impl ToolDispatchRuntime<'_> {
                                 Ok(registry) => registry,
                                 Err(error) => {
                                     let denied = crate::tools::structured_tool_error_result_with_side_effect(
-                                        &tc.id,"workspace_access_denied",&error.to_string(),
+                                        &tc.id,"workspace_access_denied",error.to_string(),
                                         serde_json::json!({"tool":tc.name,"recovery":"Use the approved workspace. Do not retry a denied request through another tool."}),
                                         false,crate::tools::ToolSideEffect::NotStarted,None);
                                     return FinishedToolExecution {index,call:tc,timeout:tool_timeout,

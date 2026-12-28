@@ -8,6 +8,7 @@ enum Phase {
     Desktop,
     Dismiss(u64),
     Switching(u64),
+    #[cfg(any(test, all(windows, feature = "desktop-control")))]
     Launching(u64),
     Start(u64),
     Search(u64),
@@ -132,6 +133,7 @@ impl StartMenu {
         }
         let switched = match self.phase {
             Phase::Switching(n) => Some((n, "switch_app")),
+            #[cfg(any(test, all(windows, feature = "desktop-control")))]
             Phase::Launching(n) if d["activationPath"] == "installed_application" => {
                 Some((n, "activate_installed"))
             }
@@ -274,7 +276,9 @@ impl StartMenu {
                 }
                 return None;
             }
-            Phase::Results | Phase::Switching(_) | Phase::Launching(_) => return None,
+            #[cfg(any(test, all(windows, feature = "desktop-control")))]
+            Phase::Launching(_) => return None,
+            Phase::Results | Phase::Switching(_) => return None,
         }
         match surface {
             Some("start") => {

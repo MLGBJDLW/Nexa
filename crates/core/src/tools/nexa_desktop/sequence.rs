@@ -29,25 +29,50 @@ pub(crate) async fn propose_form(
     frame: u64,
     words: &str,
 ) -> Option<(Value, BoundForm)> {
-    let pairs = plan::explicit_assignments(words)?;
+    use plan::ChainAction::{Click, Type};
     if control_session::sensitive_words(words)
-        || pairs.iter().any(|(_, value)| {
-            control_session::sensitive_action(words, &json!({"action":"click","text":value}))
-        })
         || !camera.non_shell_foreground(frame)
+        || crate::nexa_mode::restrict_gestures(words)
     {
         return None;
     }
-    let labels = pairs.iter().map(|(name, _)| name.to_string()).collect();
-    let found = camera.form_positions(frame, labels).await?;
-    if found.len() != pairs.len() {
-        return None;
-    }
+    let mut labels = Vec::new();
     let mut fields = Vec::new();
     let mut commands = Vec::new();
-    for ((field, text), (target, (x, y))) in pairs.into_iter().zip(found) {
-        fields.push(target);
-        commands.push(json!({"action":"set_text","x":x,"y":y,"field":field,"text":text}));
+    if let Some(actions) = plan::explicit_chain(words) {
+        for (i, action) in actions.iter().enumerate() {
+            match action {
+                Click(label) => {
+                    labels.push((
+                        label.to_string(),
+                        matches!(actions.get(i + 1), Some(Type(_))),
+                    ));
+                    commands.push(json!({"action":"click","label":label}));
+                }
+                Type(text) => commands.push(json!({"action":"type","text":text})),
+            }
+        }
+    } else {
+        for (field, text) in plan::explicit_assignments(words)? {
+            if control_session::sensitive_action(words, &json!({"action":"click","text":text})) {
+                return None;
+            }
+            labels.push((field.to_owned(), true));
+            commands.push(json!({"action":"set_text","field":field,"text":text}));
+        }
+    }
+    let mut found = camera.form_positions(frame, labels).await?.into_iter();
+    for command in &mut commands {
+        if command["action"] == "type" {
+            // Typing is bound to exactly the editor hit by the previous
+            // click. Never choose a control merely because it has focus.
+            fields.push(*fields.last()?);
+        } else {
+            let (target, (x, y)) = found.next()?;
+            command["x"] = json!(x);
+            command["y"] = json!(y);
+            fields.push(target);
+        }
     }
     let args = json!({"action":plan::ACTION,"frame":frame,"commands":commands});
     plan::desktop(&args)?;
@@ -88,6 +113,7 @@ pub(super) fn extend_schema(fields: &mut Value) {
             .unwrap()
             .push(json!("set_text"));
         item["field"] = json!({"type":"string","minLength":1,"maxLength":80});
+        item["label"] = json!({"type":"string","minLength":1,"maxLength":80});
     }
     for key in ["scroll_x", "scroll_y"] {
         item[key] = json!({"type":"integer","minimum":-20,"maximum":20});
@@ -99,8 +125,16 @@ pub(super) fn preview(camera: &Desktop, args: &Value) -> Result<String, CoreErro
     let label = camera
         .receiver_label(&steps[0])
         .ok_or_else(|| invalid(control_session::STALE_VIEW))?;
-    if plan::desktop_form(args) {
+    if plan::desktop_bound(args) {
         bound_fields(camera, args).ok_or_else(|| invalid(plan::INVALID))?;
+        if plan::desktop_chain(args) {
+            let summary = steps
+                .iter()
+                .map(|s| s["action"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(" → ");
+            return Ok(format!("Allow {summary} on the named controls in {label}? Each action is checked. No submit."));
+        }
         return Ok(format!(
             "Allow clicks and text in {} named blank fields in {label}? Each value is checked. No submit.",
             steps.len()
@@ -121,17 +155,17 @@ fn verified_readback(source: u64, action: &str, data: &Value) -> Option<u64> {
     let evidence = &data["evidence"];
     let dispatch = &data["pointerDispatch"];
     let baseline = data["baselineFrame"].as_u64()?;
-    let form = action == "click";
+    let combined = action == "click";
+    let named_click = matches!(action, "focus" | "select");
+    let typing = action == "type";
     if next <= source
         || data["sourceFrame"] != source
-        || if form {
+        || if combined {
             // The standard combined click + type path publishes a fresh
             // keyboard observation after the click and before typing.
             baseline <= source
                 || baseline >= next
                 || data["status"] != "field_filled"
-                || dispatch["buttonDown"] != 1
-                || dispatch["buttonUp"] != 1
         } else {
             baseline != source
         }
@@ -140,14 +174,18 @@ fn verified_readback(source: u64, action: &str, data: &Value) -> Option<u64> {
         || data["sameReceiver"] != true
         || data["inputEpochMatched"] != true
         || data["foregroundChanged"] != false
-        || data["focusChanged"] != false
+        // A click may move focus to its named editor. Actual UIA ownership
+        // must be checked before and after the next keyboard dispatch.
+        || (!named_click && data["focusChanged"] != false)
+        || (named_click && (!data["focusChanged"].is_boolean() || data["status"] != "input_delivered"))
+        || (typing && (data["status"] != "field_filled" || !dispatch.is_null()))
         || data["menuVisible"] != false
         || data["menuChanged"] != false
         || evidence["delivery"] != "delivered"
         || evidence["uncertain"] != false
-        || dispatch["action"] != action
-        || dispatch["requestedDelivered"] != true
-        || dispatch["incompleteBatch"] != false
+        || ((combined || named_click) && (dispatch["buttonDown"] != 1 || dispatch["buttonUp"] != 1))
+        || (!typing && (dispatch["action"] != (if named_click {"click"} else {action})
+            || dispatch["requestedDelivered"] != true || dispatch["incompleteBatch"] != false))
     {
         return None;
     }
@@ -184,7 +222,7 @@ impl SessionTool {
                 .ok_or_else(|| invalid("A desktop conversation is required."))?,
         );
         let _serial = camera.gate.lock().await;
-        let fields = if plan::desktop_form(args) {
+        let fields = if plan::desktop_bound(args) {
             if self.visual_only {
                 return Err(invalid(plan::INVALID));
             }
@@ -197,9 +235,19 @@ impl SessionTool {
         let epoch = physical_epoch();
         let receiver = camera.inventory_foreground(frame);
         let deadline = camera.published_deadline(frame);
+        let point_at = |index: usize, number: u64| {
+            let mut point = if steps[index]["action"] == "type" {
+                steps[index.checked_sub(1)?].clone()
+            } else {
+                steps[index].clone()
+            };
+            point["frame"] = json!(number);
+            camera.desktop_point(&point)
+        };
         let points = steps
             .iter()
-            .map(|step| camera.desktop_point(step))
+            .enumerate()
+            .map(|(i, _)| point_at(i, frame))
             .collect::<Option<Vec<_>>>();
         let ready = |n: u64| {
             epoch.is_monitored()
@@ -235,7 +283,7 @@ impl SessionTool {
             step["frame"] = json!(frame);
             if !ready(frame)
                 || camera.receiver(&step) != receiver
-                || camera.desktop_point(&step) != Some(points[index])
+                || point_at(index, frame) != Some(points[index])
             {
                 return Ok(ledger.interrupted(
                     ctx.call_id,
@@ -275,7 +323,16 @@ impl SessionTool {
                     ))
                 }
             };
-            let action = step["action"].as_str().unwrap();
+            let action = match step["action"].as_str().unwrap() {
+                "click" if step["text"].is_null() => {
+                    if steps.get(index + 1).is_some_and(|s| s["action"] == "type") {
+                        "focus"
+                    } else {
+                        "select"
+                    }
+                }
+                other => other,
+            };
             let next = result
                 .artifacts
                 .as_ref()
@@ -296,12 +353,22 @@ impl SessionTool {
                     .iter()
                     .copied()
                     .zip(&steps)
-                    .map(|(field, s)| (field, s["text"].as_str().unwrap().to_owned()))
+                    .enumerate()
+                    // After typing, the keyboard result supersedes the prior
+                    // click's empty-value check for this exact same editor.
+                    .filter(|(i, _)| *i == index || steps[*i + 1]["action"] != "type")
+                    .map(|(i, (field, s))| {
+                        (
+                            field,
+                            i == index && action != "select",
+                            s["text"].as_str().unwrap_or_default().to_owned(),
+                        )
+                    })
                     .collect::<Vec<_>>();
                 let matched = tokio::task::spawn_blocking(move || {
-                    prefix.iter().enumerate().all(|(i, (field, expected))| {
-                        field.matches(field.center(), i == index, expected)
-                    })
+                    prefix
+                        .iter()
+                        .all(|(field, focused, expected)| field.verified(*focused, expected))
                 })
                 .await
                 .unwrap_or(false);
@@ -318,7 +385,9 @@ impl SessionTool {
                 started,
                 match action {
                     "move" => "cursor_at_target",
-                    "click" => "field_value_matched",
+                    "click" | "type" => "field_value_matched",
+                    "focus" => "editor_focus_matched",
+                    "select" => "selection_matched",
                     _ => "scroll_region_changed",
                 },
             );
@@ -334,6 +403,168 @@ impl SessionTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires the foreground disposable WPF window from scripts/test-verified-chain.ps1"]
+    async fn verified_sequence_natives_in_disposable_window() {
+        use crate::{
+            activity::ActivityRuntime, app_settings::ComputerUseMode, db::Database,
+            tools::default_tool_registry,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+        };
+        let env = |name| std::env::var(name).expect("Run scripts/test-verified-chain.ps1");
+        let name = env("NEXA_CHAIN_FIXTURE");
+        assert!(name
+            .strip_prefix("NexaTest")
+            .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())));
+        let pid = env("NEXA_CHAIN_PID").parse::<u32>().unwrap();
+        let handle = env("NEXA_CHAIN_WINDOW").parse::<u64>().unwrap();
+        let active = || {
+            let mut actual = 0;
+            let mut title = [0u16; 128];
+            let n = unsafe {
+                let hwnd = GetForegroundWindow();
+                assert!(
+                    !hwnd.is_invalid() && hwnd.0 as usize as u64 == handle,
+                    "Fixture lost the foreground"
+                );
+                GetWindowThreadProcessId(hwnd, Some(&mut actual));
+                GetWindowTextW(hwnd, &mut title)
+            };
+            assert!(
+                pid != 0
+                    && actual == pid
+                    && n > 0
+                    && String::from_utf16_lossy(&title[..n as usize]) == name,
+                "Fixture identity changed"
+            );
+        };
+        let (words, kind, count) = match env("NEXA_CHAIN_CASE").as_str() {
+            "Form" => ("Fill: Title=Spring; City=Kyoto", "form", 2),
+            "ControlChain" => (
+                r#"Click "Drafts"; click "Search"; type "Orchard""#,
+                "control_chain",
+                3,
+            ),
+            _ => panic!("Unknown fixture case"),
+        };
+        let db = Database::open_memory().unwrap();
+        let activities = ActivityRuntime::with_database(db.clone()).unwrap();
+        let registry = default_tool_registry()
+            .with_computer_use_mode(ComputerUseMode::Fast)
+            .with_text_desktop();
+        let scope = format!("fast-control-{name}");
+        let camera = registry
+            .get(BACKEND)
+            .unwrap()
+            .desktop_camera(&scope)
+            .unwrap();
+        let started = Instant::now();
+        active();
+        let view = registry
+            .execute(
+                "computer_use",
+                ToolExecutionContext::new("view", r#"{"action":"observe"}"#, &db, &[])
+                    .with_conversation_id(Some(&scope))
+                    .with_turn_id(Some("fixture"))
+                    .with_activity_runtime(&activities),
+            )
+            .await
+            .unwrap();
+        assert!(!view.is_error, "Observation failed");
+        let n = view.artifacts.as_ref().unwrap()["data"]["frame"]
+            .as_u64()
+            .unwrap();
+        active();
+        let receiver = camera.inventory_foreground(n).unwrap();
+        assert_eq!((receiver.0, receiver.1), (handle, pid));
+        let (args, binding) = propose_form(&camera, n, words)
+            .await
+            .expect("Named controls unavailable on fixture");
+        let raw = args.to_string();
+        assert!(draft::prepare(
+            &registry,
+            BACKEND,
+            Some(&scope),
+            Some("fixture"),
+            words,
+            &args
+        )
+        .is_err());
+        let result = FORM
+            .scope(Some(binding), async {
+                let mut draft = draft::prepare(
+                    &registry,
+                    BACKEND,
+                    Some(&scope),
+                    Some("fixture"),
+                    words,
+                    &args,
+                )
+                .unwrap()
+                .unwrap();
+                assert!(!draft.requires_review());
+                active();
+                draft.begin_input();
+                let result = registry
+                    .execute(
+                        "computer_use",
+                        ToolExecutionContext::new("batch", &raw, &db, &[])
+                            .with_conversation_id(Some(&scope))
+                            .with_turn_id(Some("fixture"))
+                            .with_activity_runtime(&activities),
+                    )
+                    .await
+                    .unwrap();
+                active();
+                if !result.is_error {
+                    draft.delivered();
+                }
+                result
+            })
+            .await;
+        let meta = result.artifacts.as_ref().unwrap();
+        let sequence = &meta["sequence"];
+        println!(
+            "case={kind} elapsed_ms={} code={} receipt={sequence}",
+            started.elapsed().as_millis(),
+            meta["code"]
+        );
+        assert!(!result.is_error && sequence["kind"] == kind && sequence["completed"] == count);
+        assert_eq!(sequence["replay"], false);
+    }
+
+    #[test]
+    fn verified_sequence_named_chain_requires_distinct_keyboard_and_pointer_receipts() {
+        let click = json!({"sourceFrame":7,"baselineFrame":7,"frame":8,"fullDesktop":true,"sameView":true,
+            "sameReceiver":true,"inputEpochMatched":true,"foregroundChanged":false,"focusChanged":true,
+            "menuVisible":false,"menuChanged":false,"status":"input_delivered",
+            "evidence":{"delivery":"delivered","uncertain":false},
+            "pointerDispatch":{"action":"click","buttonDown":1,"buttonUp":1,"incompleteBatch":false,"requestedDelivered":true}});
+        assert_eq!(verified_readback(7, "focus", &click), Some(8));
+        assert_eq!(verified_readback(7, "select", &click), Some(8));
+        assert_eq!(verified_readback(7, "type", &click), None);
+        let mut keyboard = click.clone();
+        keyboard["pointerDispatch"] = Value::Null;
+        keyboard["status"] = json!("field_filled");
+        keyboard["focusChanged"] = json!(false);
+        assert_eq!(verified_readback(7, "type", &keyboard), Some(8));
+        assert_eq!(verified_readback(7, "focus", &keyboard), None);
+        for key in [
+            "sameReceiver",
+            "inputEpochMatched",
+            "sameView",
+            "fullDesktop",
+            "focusChanged",
+            "menuVisible",
+            "menuChanged",
+        ] {
+            let mut bad = keyboard.clone();
+            bad[key] = Value::Null;
+            assert_eq!(verified_readback(7, "type", &bad), None, "{key}");
+        }
+    }
     #[test]
     fn verified_sequence_form_requires_a_click_and_a_new_keyboard_frame() {
         let good = json!({"frame":6,"sourceFrame":2,"baselineFrame":4,"sameReceiver":true,"inputEpochMatched":true,

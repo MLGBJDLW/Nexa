@@ -1,7 +1,13 @@
-//! Local form binding. Never focus a control by name or invoke a setter.
+//! Bind explicit foreground edits and single-selection clicks to native controls.
+//! Never focus a control by name or invoke a setter.
 //! Identifiers and values stay inside the current observation and dispatch.
 use super::*;
-use windows::Win32::UI::Accessibility::TreeScope_Descendants;
+use windows::Win32::UI::Accessibility::{
+    IUIAutomationSelectionPattern, TreeScope_Descendants,
+    UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsInvokePatternAvailablePropertyId,
+    UIA_IsTogglePatternAvailablePropertyId, UIA_ListControlTypeId, UIA_SelectionPatternId,
+    UIA_TabControlTypeId,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::tools) struct FormField {
@@ -9,6 +15,58 @@ pub(in crate::tools) struct FormField {
     name: blake3::Hash,
     id: blake3::Hash,
     bounds: [i32; 4],
+    // The selection container must also be identical on revalidation.
+    selection: Option<(i32, blake3::Hash)>,
+}
+
+/// No buttons, submit controls, menu items, shell actions, or controls with
+/// ambiguous click semantics. Only a one-of-many selection may be clicked.
+unsafe fn selection(
+    field: &IUIAutomationElement,
+    kind: UIA_CONTROLTYPE_ID,
+    receiver: Receiver,
+) -> Option<(blake3::Hash, bool)> {
+    let owner_kind = if kind == UIA_ListItemControlTypeId {
+        UIA_ListControlTypeId
+    } else if kind == UIA_TabItemControlTypeId {
+        UIA_TabControlTypeId
+    } else {
+        return None;
+    };
+    for property in [
+        UIA_IsInvokePatternAvailablePropertyId,
+        UIA_IsTogglePatternAvailablePropertyId,
+        UIA_IsExpandCollapsePatternAvailablePropertyId,
+    ] {
+        if bool::try_from(&field.GetCurrentPropertyValue(property).ok()?).ok()? {
+            return None;
+        }
+    }
+    let item = field
+        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+        .ok()?;
+    let owner = item.CurrentSelectionContainer().ok()?;
+    let id = owner.CurrentAutomationId().ok()?.to_string();
+    if owner.CurrentControlType().ok()? != owner_kind
+        || id.trim().is_empty()
+        || sensitive_field_hint(&id)
+        || owner.CurrentProcessId().ok()? as u32 != receiver.1
+        || owner.CurrentIsPassword().ok()?.as_bool()
+        || owner.CurrentIsOffscreen().ok()?.as_bool()
+        || !owner.CurrentIsEnabled().ok()?.as_bool()
+        || owner
+            .GetCurrentPatternAs::<IUIAutomationSelectionPattern>(UIA_SelectionPatternId)
+            .ok()?
+            .CurrentCanSelectMultiple()
+            .ok()?
+            .as_bool()
+    {
+        return None;
+    }
+    Some((
+        blake3::hash(id.as_bytes()),
+        item.CurrentIsSelected().ok()?.as_bool(),
+    ))
 }
 
 impl FormField {
@@ -17,14 +75,20 @@ impl FormField {
         (left + (right - left) / 2, top + (bottom - top) / 2)
     }
 
-    fn bind(field: &IUIAutomationElement, receiver: Receiver) -> Option<Self> {
+    fn bind(
+        field: &IUIAutomationElement,
+        receiver: Receiver,
+        editor: bool,
+        selected: bool,
+    ) -> Option<Self> {
         unsafe {
-            if field.CurrentControlType().ok()? != UIA_EditControlTypeId
+            let kind = field.CurrentControlType().ok()?;
+            if (kind == UIA_EditControlTypeId) != editor
                 || field.CurrentProcessId().ok()? as u32 != receiver.1
                 || field.CurrentIsPassword().ok()?.as_bool()
                 || field.CurrentIsOffscreen().ok()?.as_bool()
                 || !field.CurrentIsEnabled().ok()?.as_bool()
-                || !field.CurrentIsKeyboardFocusable().ok()?.as_bool()
+                || (editor && !field.CurrentIsKeyboardFocusable().ok()?.as_bool())
             {
                 return None;
             }
@@ -35,26 +99,38 @@ impl FormField {
                 || label.trim().is_empty()
                 || sensitive_field_hint(&label)
                 || sensitive_field_hint(&id)
+                || crate::live_analysis::control_session::sensitive_words(&label)
+                || crate::live_analysis::control_session::sensitive_words(&id)
                 || !(12..=2400).contains(&rect.right.checked_sub(rect.left)?)
                 || !(12..=320).contains(&rect.bottom.checked_sub(rect.top)?)
             {
                 return None;
             }
+            let selection = if editor {
+                None
+            } else {
+                let (owner, state) = selection(field, kind, receiver)?;
+                if state != selected {
+                    return None;
+                }
+                Some((kind.0, owner))
+            };
             Some(Self {
                 receiver,
                 name: blake3::hash(label.as_bytes()),
                 id: blake3::hash(id.as_bytes()),
                 bounds: [rect.left, rect.top, rect.right, rect.bottom],
+                selection,
             })
         }
     }
 
-    /// Query edit metadata only. A duplicate, obscured, readonly or nonempty
+    /// Query control metadata only. A duplicate, obscured, readonly or nonempty
     /// field invalidates the entire proposal before the first pointer move.
     pub(in crate::tools::computer_use_tool) fn locate(
         probe: &FastProbe,
         window: &WindowSnapshot,
-        labels: &[String],
+        labels: &[(String, bool)],
         valid: impl Fn() -> bool,
     ) -> Option<Vec<Self>> {
         let _dpi = PhysicalPixels::enter().ok()?;
@@ -66,14 +142,22 @@ impl FormField {
         let client = &probe.automation;
         let edits = unsafe {
             let root = client.ElementFromHandle(hwnd(window.id)).ok()?;
-            let condition = client
-                .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_EditControlTypeId.0.into())
-                .ok()?;
+            let role = |kind: UIA_CONTROLTYPE_ID| {
+                client
+                    .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind.0.into())
+                    .ok()
+            };
+            let mut condition = role(UIA_EditControlTypeId)?;
+            if labels.iter().any(|(_, editor)| !editor) {
+                for kind in [UIA_TabItemControlTypeId, UIA_ListItemControlTypeId] {
+                    condition = client.CreateOrCondition(&condition, &role(kind)?).ok()?;
+                }
+            }
             root.FindAllBuildCache(TreeScope_Descendants, &condition, &probe.request)
                 .ok()?
         };
         let count = unsafe { edits.Length() }.ok()?;
-        if !(2..=64).contains(&count) {
+        if labels.is_empty() || !(1..=64).contains(&count) {
             return None;
         }
         let mut found = vec![None; labels.len()];
@@ -86,13 +170,18 @@ impl FormField {
                 return None;
             }
             let label = unsafe { field.CachedName() }.ok()?.to_string();
-            let Some(index) = labels.iter().position(|name| *name == label) else {
+            let Some(index) = labels.iter().position(|(name, _)| *name == label) else {
                 continue;
             };
-            let bound = Self::bind(&field, receiver)?;
+            let bound = Self::bind(&field, receiver, labels[index].1, false)?;
             if found[index].is_some()
                 || bound.name != blake3::hash(label.as_bytes())
                 || found.iter().flatten().any(|old: &Self| old.id == bound.id)
+                || bound.selection.is_some()
+                    && found
+                        .iter()
+                        .flatten()
+                        .any(|old| old.selection == bound.selection)
                 || !click::on_surface(client, &field, window)
                 || !bound.matches(bound.center(), false, "")
             {
@@ -114,6 +203,14 @@ impl FormField {
         focused: bool,
         expected: &str,
     ) -> bool {
+        self.check(point, focused, expected, false)
+    }
+
+    pub(in crate::tools) fn verified(self, focused: bool, expected: &str) -> bool {
+        self.check(self.center(), focused, expected, true)
+    }
+
+    fn check(self, point: (i32, i32), focused: bool, expected: &str, selected: bool) -> bool {
         let Ok(_dpi) = PhysicalPixels::enter() else {
             return false;
         };
@@ -132,8 +229,17 @@ impl FormField {
                 let hit = client
                     .ElementFromPoint(windows::Win32::Foundation::POINT { x, y })
                     .ok()?;
-                if Self::bind(&hit, self.receiver)? != self {
+                let hit = if self.selection.is_some() {
+                    probe::selection_hit(client, hit, point, self.receiver.1)?
+                } else {
+                    hit
+                };
+                if Self::bind(&hit, self.receiver, self.selection.is_none(), selected)? != self {
                     return None;
+                }
+                if self.selection.is_some() {
+                    // Selection controls must never be accepted as editors.
+                    return Some(!focused && expected.is_empty());
                 }
                 if focused
                     && (!hit.CurrentHasKeyboardFocus().ok()?.as_bool()

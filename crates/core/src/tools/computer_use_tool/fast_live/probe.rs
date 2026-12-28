@@ -115,7 +115,7 @@ impl Desktop {
     pub(in crate::tools) async fn form_positions(
         &self,
         number: u64,
-        labels: Vec<String>,
+        labels: Vec<(String, bool)>,
     ) -> Option<Vec<(FormField, (u32, u32))>> {
         let epoch = physical_epoch();
         let (window, mapping) = {

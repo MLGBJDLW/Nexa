@@ -3,10 +3,7 @@
 //! are separate decisions. Never reclassify from an app's text or a web page.
 use crate::{db::Database, error::CoreError, workspace::Workspace};
 use serde_json::{json, Value};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const FILE_READERS: &[&str] = &[
     "read_file",
@@ -466,8 +463,9 @@ pub(crate) struct Boundary {
 }
 
 impl Boundary {
-    pub(crate) fn new(plan: Plan) -> Arc<Self> {
-        Arc::new(Self {
+    #[cfg(any(test, all(windows, feature = "desktop-control")))]
+    pub(crate) fn new(plan: Plan) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
             ready: AtomicBool::new(!plan.desktop || !(plan.web || plan.files)),
             sent: AtomicBool::new(false),
             plan,

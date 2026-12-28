@@ -673,7 +673,7 @@ pub(crate) struct Step {
     operation: &'static str,
     prior: Vec<&'static str>,
     text: Option<blake3::Hash>,
-    form_values: Vec<blake3::Hash>,
+    batch_effects: Vec<BatchEffect>,
     enter: bool,
     lookup: bool,
     local_write: bool,
@@ -681,6 +681,17 @@ pub(crate) struct Step {
     clicked_at: Option<(u64, u64)>,
     pub started: Instant,
     pub execution_ms: Option<u64>,
+}
+
+/// Retain one digest per original command, including clicks. Dropping
+/// non-text steps would shift the receipt index of a later write.
+enum BatchEffect {
+    Selection(blake3::Hash),
+    Write(&'static str, blake3::Hash),
+}
+
+fn click_signature(step: &Value) -> blake3::Hash {
+    signature(&json!({"action":"click","x":step["x"],"y":step["y"]}))
 }
 
 fn chord(args: &Value) -> String {
@@ -971,15 +982,22 @@ impl Sequence {
         }
         // One sequence can have a verified prefix and an uncertain final
         // write. A fresh view cannot authorize a repeat as a single gesture.
-        for (i, value) in step.form_values.iter().enumerate() {
+        for (i, effect) in step.batch_effects.iter().enumerate() {
             let row = &data["sequence"]["steps"][i];
+            let action = match effect {
+                BatchEffect::Selection(_) => "click",
+                BatchEffect::Write(action, _) => *action,
+            };
             if failed
-                && row["action"] == "set_text"
+                && row["action"] == action
                 && matches!(row["status"].as_str(), Some("not_started" | "withheld"))
             {
                 continue;
             }
-            self.filled.push((*value, None));
+            match effect {
+                BatchEffect::Selection(key) => self.local_writes.push(*key),
+                BatchEffect::Write(_, value) => self.filled.push((*value, None)),
+            }
         }
         if failed && data["status"] != "stale_no_input" {
             self.pending = None;
@@ -1126,13 +1144,14 @@ impl Sequence {
         }) {
             return false;
         }
-        if crate::tools::verified_sequence::desktop_form(args)
+        if crate::tools::verified_sequence::desktop_bound(args)
             && args["commands"].as_array().is_some_and(|steps| {
                 steps.iter().any(|s| {
-                    s["text"].as_str().is_some_and(|v| {
-                        let hash = blake3::hash(v.as_bytes());
-                        self.filled.iter().any(|(old, _)| *old == hash)
-                    })
+                    (s["action"] == "click" && self.local_writes.contains(&click_signature(s)))
+                        || s["text"].as_str().is_some_and(|v| {
+                            let hash = blake3::hash(v.as_bytes());
+                            self.filled.iter().any(|(old, _)| *old == hash)
+                        })
                 })
             })
         {
@@ -1149,7 +1168,9 @@ impl Sequence {
         }
         // Never replay submissions, typed text or a launch request.
         let shape = signature(args);
-        if self.local_writes.contains(&shape) {
+        if self.local_writes.contains(&shape)
+            || (args["action"] == "click" && self.local_writes.contains(&click_signature(args)))
+        {
             return false;
         }
         if self.withheld == Some(shape) {
@@ -1214,12 +1235,26 @@ impl Sequence {
         }
         Step {
             text: args["text"].as_str().map(|s| blake3::hash(s.as_bytes())),
-            form_values: if crate::tools::verified_sequence::desktop_form(args) {
+            batch_effects: if crate::tools::verified_sequence::desktop_bound(args) {
                 args["commands"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|s| s["text"].as_str().map(|v| blake3::hash(v.as_bytes())))
+                    .map(|s| {
+                        if s["action"] == "click" {
+                            BatchEffect::Selection(click_signature(s))
+                        } else {
+                            let action = if s["action"] == "type" {
+                                "type"
+                            } else {
+                                "set_text"
+                            };
+                            BatchEffect::Write(
+                                action,
+                                blake3::hash(s["text"].as_str().unwrap_or_default().as_bytes()),
+                            )
+                        }
+                    })
                     .collect()
             } else {
                 Vec::new()
@@ -1920,6 +1955,44 @@ mod tests {
             &json!({"action":"click","x":700,"y":100,"frame":3})
         ));
         assert!(close_label("×") && close_label("Close tab Old") && !close_label("＋"));
+    }
+
+    #[test]
+    fn verified_sequence_chain_fences_only_delivered_or_uncertain_steps() {
+        let args = json!({"frame":8,"action":"verified_sequence","commands":[
+            {"action":"click","label":"Notes","x":10,"y":50},
+            {"action":"click","label":"Search","x":10,"y":120},
+            {"action":"type","text":"June"}
+        ]});
+        for (status, allowed) in [
+            ("not_started", true),
+            ("withheld", true),
+            ("unverified", false),
+            ("verified", false),
+        ] {
+            let mut seq = Sequence::default();
+            assert!(seq.accepts("computer_use", &args));
+            let step = seq.begin("computer_use", &mut args.clone(), &mut None);
+            let data = json!({"sequence":{"steps":[
+                {"action":"click","status":"verified"},
+                {"action":"click","status":"verified"},
+                {"action":"type","status":status}
+            ]}});
+            assert!(seq.finish_desktop(&step, &data, true));
+            seq.refine();
+            assert!(!seq.accepts("computer_use", &args));
+            assert!(!seq.accepts(
+                "computer_use",
+                &json!({"action":"click","x":10,"y":50,"frame":20})
+            ));
+            assert_eq!(
+                seq.accepts(
+                    "computer_use",
+                    &json!({"action":"type","text":"June","frame":20})
+                ),
+                allowed
+            );
+        }
     }
 
     #[test]

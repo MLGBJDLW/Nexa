@@ -41,10 +41,15 @@ pub(super) fn classify(
 
 fn request(args: &Value, stage: &str, reason: &str) -> ApprovalRequest {
     let after = stage == "after";
-    let action = match args["action"].as_str() {
-        Some(a @ ("click" | "press" | "type" | "tap" | "click_node" | "long_click" | "drag")) => a,
-        _ => "input",
-    };
+    let action = args["action"]
+        .as_str()
+        .filter(|s| {
+            matches!(
+                *s,
+                "click" | "press" | "type" | "tap" | "click_node" | "long_click" | "drag"
+            )
+        })
+        .unwrap_or("input");
     let mut preview = json!({"stage":stage,"reason":reason,"action":action});
     if let Some(n) = args["frame"].as_u64() {
         preview["frame"] = json!(n)

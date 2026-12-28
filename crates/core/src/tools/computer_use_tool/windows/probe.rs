@@ -156,6 +156,45 @@ fn decoration(role: UIA_CONTROLTYPE_ID, interactive: bool, focusable: bool, nati
         && !native
 }
 
+/// UIA reports the inert text or icon inside a tab as the hit. A named
+/// sequence may promote that hit to its direct parent only. The caller
+/// separately rebinds the complete selected-item and owner identity.
+pub(super) fn selection_hit(
+    client: &IUIAutomation,
+    leaf: IUIAutomationElement,
+    point: (i32, i32),
+    pid: u32,
+) -> Option<IUIAutomationElement> {
+    unsafe {
+        let role = leaf.CurrentControlType().ok()?;
+        if role == UIA_TabItemControlTypeId || role == UIA_ListItemControlTypeId {
+            return Some(leaf);
+        }
+        let bounds = leaf.CurrentBoundingRectangle().ok()?;
+        if !inside(bounds, point)
+            || leaf.CurrentProcessId().ok()? as u32 != pid
+            || leaf.CurrentIsPassword().ok()?.as_bool()
+            || !leaf.CurrentIsEnabled().ok()?.as_bool()
+            || leaf.CurrentIsOffscreen().ok()?.as_bool()
+            || !decoration(
+                role,
+                INTERACTIVE_PATTERNS.iter().any(|property| {
+                    leaf.GetCurrentPropertyValue(*property)
+                        .ok()
+                        .and_then(|value| bool::try_from(&value).ok())
+                        .unwrap_or(true)
+                }),
+                leaf.CurrentIsKeyboardFocusable().ok()?.as_bool(),
+                !leaf.CurrentNativeWindowHandle().ok()?.0.is_null(),
+            )
+        {
+            return None;
+        }
+        let parent = client.RawViewWalker().ok()?.GetParentElement(&leaf).ok()?;
+        contained(bounds, parent.CurrentBoundingRectangle().ok()?).then_some(parent)
+    }
+}
+
 /// The only permitted promotion is a non-interactive, non-native caption or
 /// icon to its immediate raw parent. No sibling search or text matching.
 struct Hit {

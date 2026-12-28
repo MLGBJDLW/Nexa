@@ -5,6 +5,21 @@ use super::{tool_dispatch::ToolDispatchSummary, ToolCallRequest};
 use crate::tools::ToolRegistry;
 use serde_json::{json, Value};
 
+/// Fixed host facts for the offline report. Never include labels, arguments
+/// or user text. A candidate and a dispatched proposal are distinct events.
+pub(super) async fn record_control_stage(
+    tx: &tokio::sync::mpsc::Sender<crate::agent::AgentEvent>,
+    code: &'static str,
+) {
+    let _ = tx
+        .send(crate::agent::AgentEvent::ControllerStatus {
+            code: code.into(),
+            content: code.into(),
+            tone: Some("muted".into()),
+        })
+        .await;
+}
+
 #[derive(Debug, PartialEq)]
 struct Button<'a> {
     label: &'a str,
@@ -473,8 +488,8 @@ pub(super) fn form_receipt(
     }
     let steps = proposal["commands"].as_array()?;
     let n = steps.len();
-    if !(2..=3).contains(&n)
-        || !crate::tools::phone_control_tool::FormIntent::parse(words)?.matches(steps)
+    let chain = crate::tools::verified_sequence::desktop_chain(proposal);
+    if !(2..=3).contains(&n) || !crate::tools::verified_sequence::matches_named_steps(words, steps)
     {
         return None;
     }
@@ -485,17 +500,24 @@ pub(super) fn form_receipt(
         || seq["total"] != n
         || seq["replay"] != false
         || seq["steps"].as_array()?.len() != n
-        || !seq["steps"].as_array()?.iter().all(|s| {
-            s["action"] == "set_text"
-                && s["status"] == "verified"
-                && s["check"] == "field_value_matched"
+        || !seq["steps"].as_array()?.iter().enumerate().all(|(i, s)| {
+            let check = match steps[i]["action"].as_str() {
+                Some("click") if steps.get(i + 1).is_some_and(|v| v["action"] == "type") => {
+                    "editor_focus_matched"
+                }
+                Some("click") => "selection_matched",
+                Some("type" | "set_text") => "field_value_matched",
+                _ => return false,
+            };
+            s["action"] == steps[i]["action"] && s["status"] == "verified" && s["check"] == check
         })
     {
         return None;
     }
     if proposal["target"]["device_id"] == "local" {
         let receipt = &meta["result"];
-        if meta["kind"] != "phoneObservation"
+        if chain
+            || meta["kind"] != "phoneObservation"
             || !receipt["code"].is_null()
             || receipt["deviceId"] != "local"
             || receipt["packageName"] != proposal["target"]["package_name"]
@@ -511,7 +533,12 @@ pub(super) fn form_receipt(
     } else {
         let data = &meta["data"];
         if crate::tools::verified_sequence::desktop(proposal).is_none()
-            || data["status"] != "field_filled"
+            || data["status"]
+                != (if steps.last()?["action"] == "click" {
+                    "input_delivered"
+                } else {
+                    "field_filled"
+                })
             || data["sequence"] != *seq
             || data["sameReceiver"] != true
             || data["inputEpochMatched"] != true
@@ -521,6 +548,13 @@ pub(super) fn form_receipt(
         {
             return None;
         }
+    }
+    if chain {
+        return Some(if words.contains("点击") || words.contains("单击") {
+            format!("已执行并核对 {n} 步操作，未提交。")
+        } else {
+            format!("Completed and verified {n} actions. No submit action was sent.")
+        });
     }
     Some(
         if words
@@ -718,6 +752,42 @@ mod tests {
         ] {
             assert!(navigation_label(text).is_none(), "{text}");
         }
+    }
+
+    #[test]
+    fn verified_sequence_chain_summary_requires_focus_selection_and_input_receipts() {
+        let words = "点击「草稿」；点击「搜索」；输入「杭州」";
+        let proposal = json!({"frame":8,"action":"verified_sequence","commands":[
+            {"action":"click","label":"草稿","x":150,"y":200},
+            {"action":"click","label":"搜索","x":150,"y":300},
+            {"action":"type","text":"杭州"}
+        ]});
+        let call = ToolCallRequest {
+            id: "host".into(),
+            name: "computer_use".into(),
+            arguments: proposal.to_string(),
+            thought_signature: None,
+        };
+        let summary = |seq: Value| {
+            let meta = json!({"sequence":seq,"data":{"frame":12,"status":"field_filled",
+                "sequence":seq, "sameReceiver":true,"inputEpochMatched":true,
+                "evidence":{"delivery":"delivered","uncertain":false}}});
+            let receipt = ToolDispatchSummary {
+                call_id: "host".into(),
+                is_error: false,
+                content: String::new(),
+                artifacts: Some(meta),
+            };
+            form_receipt(words, &proposal, std::slice::from_ref(&call), &[receipt])
+        };
+        let mut seq = json!({"kind":"control_chain","total":3,"completed":3,"replay":false,
+            "steps":[{"action":"click","status":"verified","check":"selection_matched"},
+            {"action":"click","status":"verified","check":"editor_focus_matched"},
+            {"action":"type","status":"verified","check":"field_value_matched"}]});
+        let answer = summary(seq.clone()).unwrap();
+        assert!(answer.contains("3 步操作") && !answer.contains("杭州"));
+        seq["steps"][1]["check"] = json!("selection_matched");
+        assert!(summary(seq).is_none());
     }
 
     #[test]
