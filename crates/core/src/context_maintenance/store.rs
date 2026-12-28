@@ -420,6 +420,23 @@ struct AutomaticPrefix<'a> {
     privacy: &'a crate::privacy::ChatPrivacyPolicy,
 }
 
+/// Compare the same owner-bound plaintext as get_messages and the planner.
+/// In a bounded handoff SQL may have already selected llmContextContent as
+/// the body. Both text channels use the source message's content binding.
+fn decode_history_row(
+    conversation_id: &str,
+    message_id: &str,
+    content: String,
+    artifacts_json: Option<&str>,
+) -> Result<(String, Option<serde_json::Value>), CoreError> {
+    let content = crate::control_history::load(conversation_id, message_id, "content", content)?;
+    let mut artifacts = artifacts_json.map(serde_json::from_str).transpose()?;
+    if let Some(fields) = artifacts.as_mut() {
+        crate::control_history::project_artifacts(conversation_id, message_id, fields, false)?;
+    }
+    Ok((content, artifacts))
+}
+
 /// Stream one row at a time. Never rehydrate the entire conversation and its
 /// image blobs alongside the live input just to verify a compaction boundary.
 fn read_source_prefix(
@@ -472,9 +489,8 @@ fn read_source_prefix(
             images_json,
             starts_turn,
         ) = row?;
-        let artifacts = artifacts_json
-            .as_deref()
-            .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
+        let (content, artifacts) =
+            decode_history_row(conversation_id, &id, content, artifacts_json.as_deref())?;
         let stored_role = role_from_storage(&role);
         if !conversation_record_is_model_history(&stored_role, &content, artifacts.as_ref()) {
             continue;
@@ -808,7 +824,7 @@ fn get_projection_messages(
                 CASE WHEN ?5 IS NULL THEN thinking ELSE NULL END,
                 CASE WHEN ?5 IS NULL THEN image_attachments_json ELSE NULL END
          FROM handoff_rows
-         WHERE ?5 IS NULL OR (length(trim(content)) > 0
+         WHERE ?5 IS NULL OR conversation_id GLOB 'fast-control-*' OR (length(trim(content)) > 0
            AND length(CAST(content AS BLOB)) + COALESCE(length(CAST(artifacts_json AS BLOB)),0) <= ?5)
          ORDER BY sort_order {order}"
     ))?;
@@ -855,15 +871,20 @@ fn get_projection_messages(
             thinking,
             attachments_json,
         ) = row?;
-        let content = crate::control_history::load(&conversation_id, &id, "content", content)?;
+        let (content, artifacts) =
+            decode_history_row(&conversation_id, &id, content, artifacts_json.as_deref())?;
         let thinking = thinking
             .map(|v| crate::control_history::load(&conversation_id, &id, "thinking", v))
             .transpose()?;
-        let artifacts_json =
-            crate::control_history::artifacts(&conversation_id, &id, artifacts_json, false)?;
-        materialized_bytes = materialized_bytes
-            .saturating_add(content.len())
+        // A sealed body can exceed the handoff budget even when its entire
+        // plaintext fits. Apply the usual per-row filter after opening it.
+        let row_bytes = content
+            .len()
             .saturating_add(artifacts_json.as_ref().map_or(0, String::len));
+        if max_bytes.is_some_and(|limit| content.trim().is_empty() || row_bytes > limit) {
+            continue;
+        }
+        materialized_bytes = materialized_bytes.saturating_add(row_bytes);
         if max_bytes.is_some_and(|limit| materialized_bytes > limit) {
             break;
         }
@@ -877,9 +898,7 @@ fn get_projection_messages(
                 .map(|json| serde_json::from_str::<Vec<ToolCallRequest>>(&json))
                 .transpose()?
                 .unwrap_or_default(),
-            artifacts: artifacts_json
-                .map(|json| serde_json::from_str(&json))
-                .transpose()?,
+            artifacts,
             token_count,
             created_at,
             sort_order,
@@ -967,6 +986,127 @@ mod tests {
             model: "test".to_string(),
             usage: None,
         }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    const CONTROL_CHAT: &str = "fast-control-compaction-test";
+
+    #[cfg(not(target_os = "android"))]
+    fn control_history_fixture() -> Database {
+        let db = Database::open_memory().unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO conversations(id,provider,model) VALUES(?1,'custom','fixture')",
+                [CONTROL_CHAT],
+            )
+            .unwrap();
+        for (i, role) in [Role::User, Role::Assistant, Role::User]
+            .into_iter()
+            .enumerate()
+        {
+            add_message(&db, CONTROL_CHAT, i as i64, role);
+        }
+        db.update_message_llm_context_content("message-0", "canonical request")
+            .unwrap();
+        db.update_message_llm_context_content("message-2", "可见尾部")
+            .unwrap();
+        #[cfg(windows)]
+        {
+            let (body, projected): (String, String) = db.conn().query_row(
+                "SELECT content,json_extract(artifacts_json,'$.llmContextContent') FROM messages WHERE id='message-0'",
+                [], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
+            assert!(!body.contains("content 0") && !projected.contains("canonical request"));
+        }
+        db
+    }
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn sealed_control_checkpoint_validates_the_planners_plaintext_digest() {
+        let db = control_history_fixture();
+        let snapshot = load_compaction_snapshot(&db, CONTROL_CHAT).unwrap();
+        let input = checkpoint_input(
+            CONTROL_CHAT,
+            "control",
+            &snapshot.messages[..2],
+            vec!["message-2".into()],
+            2,
+        );
+        // Re-sealing the same projection changes its storage bytes only.
+        db.update_message_llm_context_content("message-0", "canonical request")
+            .unwrap();
+        assert_eq!(
+            commit_context_checkpoint(&db, &input, &CancellationToken::new()).unwrap(),
+            CommitOutcome::Committed { messages_after: 2 }
+        );
+        let projection = load_context_projection(&db, CONTROL_CHAT).unwrap();
+        assert!(projection.projected);
+        assert_eq!(projection.messages[1].content, "content 2");
+        assert_eq!(
+            crate::conversation::conversation_message_llm_context_content(&projection.messages[1]),
+            "可见尾部"
+        );
+        let handoff = load_context_handoff_projection(&db, CONTROL_CHAT, 64).unwrap();
+        assert!(handoff.projected);
+        assert_eq!(handoff.messages[1].content, "可见尾部");
+        assert_eq!(
+            load_context_handoff_projection(&db, CONTROL_CHAT, 3)
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn sealed_control_automatic_summary_accepts_unchanged_replay_and_fences_edits() {
+        let db = control_history_fixture();
+        let messages = db.get_messages(CONTROL_CHAT).unwrap();
+        let evicted = messages[..2]
+            .iter()
+            .map(crate::conversation::conversation_message_to_llm)
+            .collect::<Vec<_>>();
+        let input = prepare_automatic_summary(&db, CONTROL_CHAT, &evicted, "fixture", None)
+            .unwrap()
+            .expect("unchanged projected plaintext is a valid prefix");
+        assert_eq!(
+            input.source_digest,
+            super::super::planner::source_digest(&messages[..2])
+        );
+        db.update_message_llm_context_content("message-0", "changed request")
+            .unwrap();
+        assert_eq!(
+            commit_context_checkpoint(&db, &input, &CancellationToken::new()).unwrap(),
+            CommitOutcome::Superseded
+        );
+        assert!(
+            prepare_automatic_summary(&db, CONTROL_CHAT, &evicted, "fixture", None)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn sealed_control_checkpoint_rejects_cross_row_replay_fields() {
+        let db = control_history_fixture();
+        let messages = db.get_messages(CONTROL_CHAT).unwrap();
+        let input = checkpoint_input(
+            CONTROL_CHAT,
+            "tampered",
+            &messages[..2],
+            vec!["message-2".into()],
+            2,
+        );
+        db.conn().execute(
+            "UPDATE messages SET artifacts_json=(SELECT artifacts_json FROM messages WHERE id='message-2') WHERE id='message-0'",
+            [],
+        ).unwrap();
+        assert!(commit_context_checkpoint(&db, &input, &CancellationToken::new()).is_err());
+        assert!(active_checkpoint(&db.conn(), CONTROL_CHAT)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
