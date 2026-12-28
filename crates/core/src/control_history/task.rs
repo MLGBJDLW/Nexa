@@ -149,11 +149,38 @@ impl Checklist {
                     Some("click") => self.accept(Operation::Click),
                     Some("type") => self.accept(Operation::Type),
                     Some("move") => self.accept(Operation::Move),
-                    Some("scroll") => self.accept(Operation::Scroll),
+                    // Android verifies a direction-specific accessibility
+                    // action. Its optional final screenshot is a read only.
+                    Some("scroll" | "scroll_forward" | "scroll_backward") => {
+                        self.accept(Operation::Scroll)
+                    }
                     _ => {}
                 }
             }
             self.paused = error || summary.unverified > 0 || summary.withheld > 0;
+            return;
+        }
+        if artifacts["kind"] == "phoneObservation" {
+            let result = &artifacts["result"];
+            if error || result["actionOutcomeUnknown"] == true {
+                self.paused = true;
+                return;
+            }
+            if result["actionAccepted"] == true
+                && result["actionPerformed"] == true
+                && result["actionOutcomeUnknown"] == false
+                && result["screenChanged"] == true
+                && result["inputMethod"] == "accessibility_scroll"
+                && result["observationId"]
+                    .as_str()
+                    .is_some_and(|v| !v.is_empty() && args["observationId"] != v)
+                && matches!(
+                    args["action"].as_str(),
+                    Some("scroll_forward" | "scroll_backward")
+                )
+            {
+                self.accept(Operation::Scroll);
+            }
             return;
         }
         let data = &artifacts["data"];
@@ -274,9 +301,60 @@ impl Database {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn phone_batch(action: &str, second: &str) -> Value {
+        let complete = second == "verified";
+        let mut steps =
+            vec![json!({"action":action,"status":"verified","check":"same_pane_scrolled"})];
+        if complete {
+            steps.push(steps[0].clone());
+            steps.push(
+                json!({"action":"screenshot","status":"verified","check":"fresh_screenshot"}),
+            );
+        } else {
+            steps.push(json!({"action":action,"status":second}));
+            steps.push(json!({"action":"screenshot","status":"not_started"}));
+        }
+        json!({"sequence":{"kind":"navigation","steps":steps,"total":3,"completed":if complete {3} else {1},"replay":false}})
+    }
+
     #[test]
+    fn control_task_phone_scroll_counts_only_verified_inputs_in_order() {
+        for (request, action) in [
+            ("scroll down; scroll down", "scroll_forward"),
+            ("scroll up; scroll up", "scroll_backward"),
+        ] {
+            let receipt = phone_batch(action, "verified");
+            let mut task = Checklist::start(request);
+            task.observe(&Value::Null, &receipt, false);
+            assert_eq!((task.position(), task.remaining()), (2, 0));
+            assert!(!task.pending() && !task.can_continue());
+
+            let mut longer = Checklist::start(&format!("{request}; scroll further"));
+            longer.observe(&Value::Null, &receipt, false);
+            assert_eq!((longer.position(), longer.remaining()), (2, 1));
+            assert!(
+                longer.can_continue(),
+                "the screenshot is not a third scroll"
+            );
+
+            for failure in ["withheld", "unverified"] {
+                let mut interrupted = Checklist::start(request);
+                interrupted.observe(&Value::Null, &phone_batch(action, failure), true);
+                assert_eq!((interrupted.position(), interrupted.remaining()), (1, 1));
+                assert!(interrupted.pending() && !interrupted.can_continue());
+                interrupted.observe(&Value::Null, &receipt, false);
+                assert_eq!(
+                    interrupted.position(),
+                    1,
+                    "late results cannot reopen a paused batch"
+                );
+            }
+        }
+    }
+
     #[cfg(windows)]
-    fn control_task_resume_is_explicit_and_never_crosses_an_account_or_completed_turn() {
+    fn control_fixture() -> (Database, &'static str) {
         let db = Database::open_memory().unwrap();
         let chat = "fast-control-progress";
         db.conn().execute_batch("INSERT INTO conversations(id,provider,model) VALUES('fast-control-progress','p','model');
@@ -288,6 +366,53 @@ mod tests {
             INSERT INTO agent_task_runs(id,turn_id,conversation_id,user_message_id,model,provider,status) VALUES
             ('r1','t1','fast-control-progress','m1','model','p','running'),
             ('r2','t2','fast-control-progress','m2','model','p','queued');").unwrap();
+        (db, chat)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn control_task_phone_scroll_persists_done_only_for_the_full_requested_prefix() {
+        for (second, state) in [
+            ("verified", "done"),
+            ("withheld", "paused"),
+            ("unverified", "paused"),
+        ] {
+            let (db, chat) = control_fixture();
+            let mut note = Note {
+                task: Checklist::start("scroll down; scroll down"),
+                ..Default::default()
+            };
+            let mut receipt = phone_batch("scroll_forward", second);
+            receipt["sideEffect"] = json!("may_have_occurred");
+            let failed = second != "verified";
+            note.record("computer_use", failed, Some(&receipt));
+            note.task.observe(&Value::Null, &receipt, failed);
+            db.save_control_note(chat, "t1", &note).unwrap();
+            db.finish_agent_task_run("r1", "completed", None, None, None)
+                .unwrap();
+            let stored: String = db
+                .conn()
+                .query_row(
+                    "SELECT state FROM control_task_progress WHERE run_id='r1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(stored, state);
+            let resumed = db
+                .previous_control_progress(chat, "t2", "continue")
+                .unwrap();
+            assert_eq!(
+                resumed.as_ref().map(|n| n.task.remaining()),
+                failed.then_some(1)
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn control_task_resume_is_explicit_and_never_crosses_an_account_or_completed_turn() {
+        let (db, chat) = control_fixture();
         let mut note = Note {
             task: Checklist::start("open calculator; click History"),
             ..Default::default()

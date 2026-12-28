@@ -4728,16 +4728,16 @@ impl AgentExecutor {
             if let Some((chat, turn)) = control_owner {
                 if !self.tools.contains("nexa_desktop") {
                     for receipt in &dispatch_summaries {
-                        if let Some(a) = receipt
-                            .artifacts
-                            .as_ref()
-                            .filter(|v| v.get("sequence").is_some())
-                        {
-                            desktop_progress.task.observe(
-                                &serde_json::Value::Null,
-                                a,
-                                receipt.is_error,
-                            );
+                        if let Some(a) = receipt.artifacts.as_ref().filter(|v| {
+                            v.get("sequence").is_some() || v["kind"] == "phoneObservation"
+                        }) {
+                            let args = tool_calls
+                                .iter()
+                                .find(|c| c.id == receipt.call_id)
+                                .map(crate::tools::unified_control::effective_request)
+                                .and_then(|c| serde_json::from_str(&c.arguments).ok())
+                                .unwrap_or_default();
+                            desktop_progress.task.observe(&args, a, receipt.is_error);
                         }
                     }
                 }
