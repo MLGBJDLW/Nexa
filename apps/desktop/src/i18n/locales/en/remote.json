@@ -194,6 +194,8 @@
   "voiceReconnecting": "Reconnecting microphone… Your text is preserved.",
   "mobilePhone": "This phone",
   "mobileComputer": "My computer",
+  "fastLegacyTarget": "Legacy host · capabilities cannot be verified",
+  "fastTargetUnavailable": "Unable to verify the selected computer. No command was sent.",
   "mobileTarget": "Execution target",
   "mobileLocalBoundary": "Tasks and files stay on this phone",
   "mobileRemoteBoundary": "Your computer runs the task and keeps its files",

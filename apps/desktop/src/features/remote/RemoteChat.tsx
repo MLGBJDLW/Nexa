@@ -1,3 +1,4 @@
+import { DesktopReview } from '../computerUse/DesktopReview';
 import { MobileTasks } from './MobileTasks';
 import { MobileFleet } from './MobileFleet';
 import { MobileMeeting } from './MobileMeeting';
@@ -92,6 +93,8 @@ interface Approval {
     reason: string;
     targetValue: string;
     argumentsPreview: string;
+    targetKind?: string;
+    expiresAt?: string | null;
     choices?: string[];
   };
 }
@@ -1664,7 +1667,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       className={mobile ? "native-chat" : "mx-auto flex w-full max-w-3xl flex-1 flex-col gap-5 p-4 pb-8"}
       data-testid="remote-chat"
     >
-      {mobile?.fastControl?.open && <MobileFastPanel key={JSON.stringify([serverId,connectionId,generationModel])}
+      {mobile?.fastControl?.open && <MobileFastPanel key={JSON.stringify([serverId,client.paired.device.id,mobile.fastControl.destinations?.selected,connectionId,generationModel])}
         client={client} target={mobile.fastControl} connectionId={connectionId} modelSelection={modelSelection}
         model={generationModel} micBusy={dictating || duplexActive || !!inactive}
         approvalMode={composerSettings.toolApprovalMode} settings={mobile.onComputerUse} configure={mobile.onConfigure}/>}
@@ -1784,6 +1787,9 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           id={'attention-' + item.request.id}
           className="space-y-3 rounded-2xl border border-amber-400/30 bg-amber-400/5 p-4"
         >
+          {item.request.toolName === 'desktop_review' ?
+            <DesktopReview request={item.request} onDecide={decision =>
+              void act('approvals.respond', { requestId:item.request.id, decision })}/> : <>
           <h2 className="font-medium">{item.request.toolName}</h2>
           <p className="text-sm">{item.request.reason}</p>
           <p className="break-all text-xs text-text-secondary">
@@ -1818,6 +1824,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
               {t("remote.deny")}
             </button>
           </div>
+          </>}
         </section>
       ))}
       {interactions.map(item => (

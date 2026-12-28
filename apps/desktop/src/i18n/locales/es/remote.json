@@ -194,6 +194,8 @@
   "voiceReconnecting": "Reconectando el micrófono… Tu texto se conserva.",
   "mobilePhone": "Este teléfono",
   "mobileComputer": "Mi ordenador",
+  "fastLegacyTarget": "Versión anterior · funciones sin verificar",
+  "fastTargetUnavailable": "No se pudo verificar el equipo elegido. No se envió ningún comando.",
   "mobileTarget": "Lugar de ejecución",
   "mobileLocalBoundary": "Tareas y archivos en este teléfono",
   "mobileRemoteBoundary": "El ordenador ejecuta las tareas y guarda los archivos",

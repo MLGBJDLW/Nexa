@@ -38,10 +38,8 @@ pub struct PhoneAccounts(pub tauri::AppHandle);
 
 #[async_trait::async_trait]
 impl AccountKeys for PhoneAccounts {
-    async fn deepseek_key(&self, id: &str) -> Option<String> {
-        let account = crate::connections::get(&self.0, Some(id)).await.ok()?;
-        deepseek::supports_connection(&account.provider, account.base_url.as_deref())
-            .then_some(account.api_key)
+    async fn get_connection(&self, id: &str) -> Option<SharedModelConnection> {
+        crate::connections::get(&self.0, Some(id)).await.ok()
     }
 }
 

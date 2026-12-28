@@ -34,6 +34,21 @@ class PhoneScreenEvidenceTest {
     @Test fun heldClickRemainsValidAcrossUnchangedPreviewCapture() {
         assertEquals("clicked-frame", refreshed(original.copy(controls = original.controls.toList())))
     }
+
+    @Test fun animatedGamesNeedFreshUnmaskedAndUnchangedContactTiles() {
+        val game = original.copy(editorSignature = null)
+        val tap = phoneTaps(512f, 768f, 1).single()
+        val area = requireNotNull(game.gameContact(tap,2f,2000,true))
+        assertNull(game.gameContact(tap,2f,6001,true))
+        assertNull(game.gameContact(tap,2f,100,false))
+        assertNull(original.gameContact(tap,2f,100,true))
+        assertNull(game.gameContact(tap.copy(y=1530f,endY=1530f),2f,100,true))
+        val stride = (game.imageWidth+31)/32
+        fun grid(changed: Int) = PhonePixelGrid(game.imageWidth,game.imageHeight,
+            List(stride*((game.imageHeight+31)/32)){ byteArrayOf(if(it == changed) 1 else 0) })
+        assertTrue(grid(-1).matches(grid(0),area))
+        assertFalse(grid(-1).matches(grid(12*stride+8),area))
+    }
     @Test fun onlyVisibleAppPixelsCanReceiveScreenTaps() {
         assertEquals(0f to 20f, original.tapPoint(0.0, 10.0))
         assertEquals(1079f to 1599f, original.tapPoint(539.5, 799.5))

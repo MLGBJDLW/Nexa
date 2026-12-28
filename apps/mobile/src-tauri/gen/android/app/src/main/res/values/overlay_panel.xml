@@ -1,4 +1,5 @@
 <resources>
+    <string name="overlay_system_prompt">Android is showing a system prompt. Review it on your phone, then ask Nexa to look again. No input was sent.</string>
     <string name="overlay_continue_chat">Continue in chat</string>
     <string name="overlay_ready">Ready</string>
     <string name="overlay_capturing">Capturing</string>

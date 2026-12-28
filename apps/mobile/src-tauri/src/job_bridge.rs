@@ -73,21 +73,13 @@ impl WorkerAccounts {
 
 #[async_trait::async_trait]
 impl nexa_core::web_search::providers::deepseek::AccountKeys for WorkerAccounts {
-    async fn deepseek_key(&self, id: &str) -> Option<String> {
+    async fn get_connection(&self, id: &str) -> Option<SharedModelConnection> {
         let accounts = self.clone();
         let id = id.to_string();
-        tokio::task::spawn_blocking(move || {
-            let source = accounts.read_account(&id)?;
-            (source.id == id
-                && nexa_core::web_search::providers::deepseek::supports_connection(
-                    &source.provider,
-                    source.base_url.as_deref(),
-                ))
-            .then_some(source.api_key)
-        })
-        .await
-        .ok()
-        .flatten()
+        tokio::task::spawn_blocking(move || accounts.read_account(&id))
+            .await
+            .ok()
+            .flatten()
     }
 }
 

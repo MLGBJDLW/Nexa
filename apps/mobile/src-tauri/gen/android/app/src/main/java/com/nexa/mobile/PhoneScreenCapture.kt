@@ -47,7 +47,7 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
     private var cancel: (() -> Unit)? = null
     private var lastCaptureAt = 0L
 
-    fun capture(observation: JSObject, bounds: Rect, redactions: List<Rect>, knownFrameId: String?, valid: () -> Boolean, complete: (Result<PhoneCapture>) -> Unit) {
+    fun capture(observation: JSObject, bounds: Rect, redactions: List<Rect>, knownFrameId: String?, windowOnly: Int?, valid: () -> Boolean, complete: (Result<PhoneCapture>) -> Unit) {
         if (Build.VERSION.SDK_INT < 30) { complete(Result.failure(IllegalStateException("Screenshots require Android 11 or newer. Use accessibility nodes."))); return }
         if (cancel != null) { complete(Result.failure(IllegalStateException("A screenshot is already in progress."))); return }
         val metrics = service.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics
@@ -73,13 +73,23 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
         }
         cancel = { finish("Screenshot cancelled because the accessibility service stopped.") }
         main.postDelayed({ finish("Android did not return a screenshot. Observe again before retrying.") }, settled, 8000)
-        main.postDelayed({ try {
-            if (settled.get()) return@postDelayed
-            if (!current()) { finish("The active screen changed before capture. Observe again.", changed = true); return@postDelayed }
+        var retriedThrottle = false
+        fun requestPixels() { try {
+            if (settled.get()) return
+            if (!current()) { finish("The active screen changed before capture. Observe again.", changed = true); return }
             lastCaptureAt = android.os.SystemClock.elapsedRealtime()
-            service.takeScreenshot(Display.DEFAULT_DISPLAY, service.mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
+            val callback = object : AccessibilityService.TakeScreenshotCallback {
                 override fun onFailure(errorCode: Int) {
-                    finish("Android could not capture this screen (code $errorCode). Protected screens cannot be captured; use accessible controls or ask the user to continue.")
+                    if (settled.get()) return
+                    when {
+                        errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && !retriedThrottle -> {
+                            retriedThrottle = true
+                            main.postDelayed({ requestPixels() }, settled, 500)
+                        }
+                        Build.VERSION.SDK_INT >= 34 && errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW ->
+                            finish("Android protects this window from capture. Continue manually. No alternative capture was attempted.")
+                        else -> finish("Android could not capture this screen (code $errorCode). Use accessible controls or continue manually.")
+                    }
                 }
                 override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
                     val buffer = result.hardwareBuffer
@@ -160,6 +170,8 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
                                 if (!current()) finish("The active screen changed during capture. Observe again.", changed = true)
                                 else {
                                     observation.put("frameId", frameId)
+                                    observation.put("captureSource", if (windowOnly == null) "display" else "window")
+                                    observation.put("visibleAppBounds", org.json.JSONArray(appBounds.edges()))
                                     val nodes = observation.optJSONArray("nodes")
                                     if (nodes != null) for (index in 0 until nodes.length()) {
                                         val node = nodes.getJSONObject(index)
@@ -187,9 +199,17 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
                         finally { if (scaled !== bitmap) scaled?.recycle(); bitmap.recycle() }
                     } } catch (error: Exception) { buffer.close(); finish("Screenshot service is closed.") }
                 }
-            })
+            }
+            if (windowOnly == null) {
+                // Capture the display compositor, including SurfaceView/GL
+                // layers which do not have readable accessibility children.
+                service.takeScreenshot(Display.DEFAULT_DISPLAY, service.mainExecutor, callback)
+            } else if (Build.VERSION.SDK_INT >= 34) {
+                service.takeScreenshotOfWindow(windowOnly, service.mainExecutor, callback)
+            } else finish("This Android version cannot isolate the active window.")
         } catch (error: Exception) { finish(error.message ?: "Screenshot permission is unavailable.") }
-        }, settled, maxOf(0L, 360 - (android.os.SystemClock.elapsedRealtime() - lastCaptureAt)))
+        }
+        main.postDelayed({ requestPixels() }, settled, maxOf(0L, 360 - (android.os.SystemClock.elapsedRealtime() - lastCaptureAt)))
     }
     fun cancelPending() { cancel?.invoke() }
     // A queued worker must still run its finally block to close the buffer.

@@ -27,6 +27,13 @@ import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.math.PI
 
+@Suppress("DEPRECATION")
+internal fun View?.phoneOverlayId(): Int? {
+    val view = this?.takeIf { it.isAttachedToWindow } ?: return null
+    val info = view.createAccessibilityNodeInfo() ?: return null
+    return try { info.windowId.takeIf { it >= 0 } } finally { info.recycle() }
+}
+
 /** A small, optional accessibility overlay; the existing task service owns Stop. */
 class PhoneAssistantOverlay(private val service: AccessibilityService) {
     private val screen by lazy { PhoneScreenPanel(service as PhoneAccessibilityService) }
@@ -214,6 +221,7 @@ class PhoneAssistantOverlay(private val service: AccessibilityService) {
         layout.post { if (view === layout) startHover() }
     }
     fun hide() {
+        hiddenIds = emptySet()
         screen.close(); glow.close()
         main.removeCallbacksAndMessages(null); quickActions = null; quickActionHidden = false
         snap?.cancel(); snap = null; stopHover()
@@ -226,8 +234,19 @@ class PhoneAssistantOverlay(private val service: AccessibilityService) {
         if (hidden) stopHover() else startHover()
     }
     private fun setQuickActionHidden(hidden: Boolean) { quickActionHidden = hidden; snap?.cancel(); updateVisibility() }
-    fun suspend() { screen.suspend(); glow.suspend(); suspended = true; snap?.cancel(); updateVisibility() }
-    fun restore() { screen.restore(); glow.restore(); suspended = false; updateVisibility() }
+    // Capture IDs while the views are attached and visible. Some OEMs keep
+    // a stale accessibility window with a null root after View.GONE.
+    private var hiddenIds = emptySet<Int>()
+    fun ownsWindow(id: Int): Boolean = id >= 0 && (id in hiddenIds || id == view.phoneOverlayId() ||
+        id == screen.overlayId() || id == glow.overlayId())
+    fun suspend() {
+        if (!suspended) hiddenIds = listOfNotNull(view.phoneOverlayId(), screen.overlayId(), glow.overlayId()).toSet()
+        screen.suspend(); glow.suspend(); suspended = true; snap?.cancel(); updateVisibility()
+    }
+    fun restore() {
+        hiddenIds = emptySet()
+        screen.restore(); glow.restore(); suspended = false; updateVisibility()
+    }
 }
 
 /** Bounded edge rebound, independent of frame rate and Android UI state. */

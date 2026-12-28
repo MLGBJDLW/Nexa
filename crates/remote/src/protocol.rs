@@ -14,6 +14,8 @@ pub const SCREEN_VIEW_CAPABILITY: &str = "screen-view-v2";
     deny_unknown_fields
 )]
 pub enum RemoteCommand {
+    #[serde(rename = "chat.fastTarget")]
+    FastTarget,
     #[serde(rename = "screen.status")]
     ScreenStatus,
     #[serde(rename = "screen.frame")]
@@ -165,6 +167,8 @@ pub enum RemoteCommand {
     /// A distinct method makes old peers reject rather than silently run Chat.
     #[serde(rename = "chat.fastStart")]
     StartFastTurn {
+        #[serde(default)]
+        target_id: Option<String>,
         conversation_id: String,
         connection_id: String,
         message: String,
@@ -338,6 +342,7 @@ impl RemoteCommand {
             }
         }
         if let Self::StartFastTurn {
+            target_id,
             message,
             idempotency_key,
             conversation_id,
@@ -345,6 +350,13 @@ impl RemoteCommand {
             ..
         } = self
         {
+            if target_id.as_ref().is_some_and(|id| {
+                id.is_empty()
+                    || id.len() > 128
+                    || id.chars().any(|c| c.is_control() || c.is_whitespace())
+            }) {
+                return Err("Invalid Nexa Mode computer target".into());
+            }
             if message.trim().is_empty()
                 || message.chars().count() > 4000
                 || connection_id.trim().is_empty()

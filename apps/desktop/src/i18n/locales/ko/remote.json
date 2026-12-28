@@ -194,6 +194,8 @@
   "voiceReconnecting": "마이크 재연결 중…입력한 텍스트는 유지됩니다.",
   "mobilePhone": "이 휴대전화",
   "mobileComputer": "내 컴퓨터",
+  "fastLegacyTarget": "이전 버전 · 기능 확인 불가",
+  "fastTargetUnavailable": "선택한 컴퓨터를 확인할 수 없어 명령을 보내지 않았습니다.",
   "mobileTarget": "실행 위치",
   "mobileLocalBoundary": "작업과 파일은 이 휴대전화에 저장됩니다",
   "mobileRemoteBoundary": "컴퓨터에서 작업을 실행하고 파일을 보관합니다",

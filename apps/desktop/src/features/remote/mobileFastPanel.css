@@ -266,3 +266,34 @@
     content: none;
   }
 }
+
+.mobile-app .mobile-fast .mf-target > select {
+  flex: 1.7;
+  min-width: 0;
+  min-height: 44px;
+  width: 0;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  background: var(--color-surface-2);
+  border-radius: 12px;
+  padding-inline: 10px;
+  text-overflow: ellipsis;
+}
+.mobile-fast .mf-capabilities,
+.mobile-fast .mf-target-retry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mobile-fast .mf-capabilities [data-active="true"]::before {
+  content: '✓ ';
+  color: var(--color-accent);
+}
+.mobile-fast .mf-capabilities [data-active="false"] {
+  text-decoration: line-through;
+}
+.mobile-fast .mf-target-retry > span { flex: 1; min-width: 140px; }

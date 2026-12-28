@@ -87,6 +87,24 @@ internal fun phoneTaps(x: Float, y: Float, count: Int): List<PhoneStroke> {
     return List(count) { PhoneStroke(x, y, y, it * 120L, 50L) }
 }
 
+/** An animated background must not veto a stable game control. Reuse only
+ * the tap's contact tiles and a 44dp margin, never the old screenshot ID. */
+internal fun PhoneScreenEvidence.gameContact(
+    tap: PhoneStroke, density: Float, ageMillis: Long, gameCanvas: Boolean,
+): TouchBox? {
+    if (!gameCanvas || ageMillis !in 0..6000 || editorSignature != null || tap.y != tap.endY) return null
+    val region = contactRegion(tap, density) ?: return null
+    val sx = imageWidth.toDouble()/displayWidth
+    val sy = imageHeight.toDouble()/displayHeight
+    val viewport = TouchBox.from(appBounds)?.scale(sx,sy) ?: return null
+    if (region.intersect(viewport) != region) return null
+    for (mask in maskedBounds) {
+        val rect = TouchBox.from(mask)?.scale(sx,sy,mask = true) ?: return null
+        if (region.intersect(rect) != null) return null
+    }
+    return region
+}
+
 internal fun phoneSwipe(area: TouchBox, forward: Boolean, density: Float,
                        anchor: Pair<Float, Float>? = null): PhoneStroke? {
     if (!area.valid || !density.isFinite() || density <= 0 ||

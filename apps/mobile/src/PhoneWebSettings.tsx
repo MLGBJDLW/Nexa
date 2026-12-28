@@ -86,5 +86,5 @@ export function PhoneWebSettings({ connections = [] }: { connections?: PhoneConn
             {t('remote.mobileDeepseekConnection', { name: account.name })}
           </button>}
     </div>}
-    {config && <WebSearchSettingsPanel mobile appConfig={config} loading={busy} onChange={setConfig} onMarkDirty={() => {}} onSave={() => void save()} getStatus={status}/>}</section>;
+    {config && <WebSearchSettingsPanel mobile accounts={connections} appConfig={config} loading={busy} onChange={setConfig} onMarkDirty={() => {}} onSave={() => void save()} getStatus={status}/>}</section>;
 }

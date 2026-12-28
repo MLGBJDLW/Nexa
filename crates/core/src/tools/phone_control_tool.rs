@@ -9,10 +9,20 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+mod sequence;
+pub use sequence::FormIntent;
+
 #[async_trait]
 pub trait PhoneControlHost: Send + Sync {
+    fn sensitive_target(&self, _args: &Value) -> bool {
+        false
+    }
     /// Explicit local-only authority for initial accessibility reads.
     fn local_only(&self) -> bool {
+        false
+    }
+    /// Only the local bar can supply the original typed field assignments.
+    fn allows_form(&self, _steps: &[Value]) -> bool {
         false
     }
     /// Only a local, explicitly requested guide can draw on the phone.
@@ -34,7 +44,7 @@ pub trait PhoneControlHost: Send + Sync {
 }
 /// One guard per Fast turn. The observation key and sensitive node IDs
 /// never leave the phone, and a dropped call retains its reservation.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ControlFence {
     observation: Option<String>,
     submissions: Vec<u64>,
@@ -391,7 +401,8 @@ pub(crate) fn is_phone_mutation(args: &Value) -> bool {
     matches!(
         args["action"].as_str(),
         Some(
-            "tap"
+            super::verified_sequence::ACTION
+                | "tap"
                 | "click"
                 | "set_text"
                 | "scroll_forward"
@@ -405,6 +416,14 @@ pub(crate) fn is_phone_mutation(args: &Value) -> bool {
 }
 
 pub fn validate_phone_gesture(args: &Value) -> Result<(), CoreError> {
+    if args["action"] == super::verified_sequence::ACTION {
+        return super::verified_sequence::phone(args)
+            .map(|_| ())
+            .ok_or_else(sequence::invalid);
+    }
+    if args.get("commands").is_some() {
+        return Err(sequence::invalid());
+    }
     let action = args["action"].as_str().unwrap_or_default();
     let tap = action == "tap";
     let scroll = matches!(action, "scroll_forward" | "scroll_backward");
@@ -609,6 +628,9 @@ fn inspection_action(args: &Value) -> bool {
 
 #[async_trait]
 impl Tool for PhoneControlTool {
+    fn sensitive_control_target(&self, args: &Value) -> bool {
+        self.0.sensitive_target(args)
+    }
     fn name(&self) -> &str {
         "phone_control"
     }
@@ -642,6 +664,7 @@ impl Tool for PhoneControlTool {
             "y":{"type":"number","minimum":0,"description":"Y in screenshot pixels."}
         },"required":["action"]});
         if self.0.local_only() {
+            sequence::extend_schema(&mut schema["properties"]);
             schema["properties"]["deviceId"]["enum"] = json!(["local"]);
             schema["properties"]["offset"] = json!({"type":"integer","minimum":0,
                 "maximum":i32::MAX,"description":"Only for list_apps. Copy nextOffset with the same query."});
@@ -670,6 +693,10 @@ impl Tool for PhoneControlTool {
         false
     }
     fn confirmation_message(&self, args: &Value) -> Option<String> {
+        if let Some(steps) = super::verified_sequence::phone(args) {
+            return Some(format!("Allow {} verified steps in {}? No submit or keyboard input. Check the foreground after each step.",
+                steps.len(), args["packageName"].as_str()?));
+        }
         Some(format!(
             "Phone action: {} on {} in {}",
             args["action"].as_str().unwrap_or("unknown"),
@@ -678,7 +705,22 @@ impl Tool for PhoneControlTool {
         ))
     }
     async fn execute(&self, context: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
-        let mut arguments: Value = serde_json::from_str(context.arguments)?;
+        let arguments: Value = serde_json::from_str(context.arguments)?;
+        validate_phone_gesture(&arguments)?;
+        if arguments["action"] == super::verified_sequence::ACTION {
+            return self.run_sequence(context, &arguments).await;
+        }
+        self.run_one(context, arguments, None).await
+    }
+}
+
+impl PhoneControlTool {
+    async fn run_one(
+        &self,
+        context: ToolExecutionContext<'_>,
+        mut arguments: Value,
+        witness: Option<Value>,
+    ) -> Result<ToolResult, CoreError> {
         validate_phone_gesture(&arguments)?;
         if context.computer_use_mode().is_fast()
             && arguments["action"] == "open_app"
@@ -708,6 +750,10 @@ impl Tool for PhoneControlTool {
         // model parameter. Older Android hosts safely ignore the extra key.
         if let Some(fields) = arguments.as_object_mut() {
             fields.remove("nexaFastFeedback");
+            fields.remove("nexaSequence");
+            if let Some(marker) = witness {
+                fields.insert("nexaSequence".into(), marker);
+            }
             if mutation && context.computer_use_mode().is_fast() {
                 fields.insert("nexaFastFeedback".into(), Value::Bool(true));
             }

@@ -606,12 +606,32 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "chat-retry-v1".into(),
         "chat-duplex-v1".into(),
         "chat-fast-v1".into(),
+        "fast-target-v1".into(),
         "chat-duplex-default-v1".into(),
         "live-record-management-v1".into(),
         "live-meeting-v1".into(),
         "live-meeting-asr-v1".into(),
         "live-text-input-v1".into(),
     ]
+}
+
+fn verify_control_target(selected: Option<&str>, host: &str, enabled: bool) -> Result<(), String> {
+    if selected.is_some_and(|id| id != host) {
+        return Err("The selected computer changed. Reconnect to the original target.".into());
+    }
+    if !enabled {
+        return Err("Enable Nexa Mode on the paired computer first.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn paired_target_never_transfers_an_action_to_a_different_host() {
+    assert!(verify_control_target(Some("alpha"), "beta", true).is_err());
+    assert!(verify_control_target(Some("alpha"), "alpha", false).is_err());
+    assert!(verify_control_target(Some("alpha"), "alpha", true).is_ok());
+    assert!(verify_control_target(None, "alpha", true).is_ok());
 }
 
 #[async_trait::async_trait]
@@ -623,6 +643,43 @@ impl RemoteHost for DesktopHost {
         let app = &self.app;
         let state = app.state::<AppState>();
         use RemoteCommand::*;
+        // This is a capability query over the authenticated pairing. It
+        // allocates neither a desktop view nor an input lease.
+        if matches!(&command, FastTarget | StartFastTurn { .. }) {
+            let server = app.state::<RemoteState>().server()?;
+            if !server.devices().iter().any(|d| d.id == owner) {
+                return Err("Pairing no longer available.".into());
+            }
+            let id = server.server_id();
+            let enabled = state
+                .db
+                .load_computer_use_mode()
+                .map_err(|e| e.to_string())?
+                .is_fast();
+            let input = enabled
+                && state
+                    .db
+                    .load_app_config()
+                    .map_err(|e| e.to_string())?
+                    .tool_approval_mode
+                    != nexa_core::approval::ToolApprovalMode::DenyAll;
+            if let StartFastTurn {
+                target_id,
+                read_only,
+                ..
+            } = &command
+            {
+                verify_control_target(target_id.as_deref(), &id, enabled)?;
+                if target_id.is_some() && !*read_only && !input {
+                    return Err("Input disabled on this computer.".into());
+                }
+            } else {
+                return Ok(
+                    json!({"kind":"desktop","targetId":id,"enabled":enabled,"view":enabled,
+                    "input":input,"live":false, "reason":if !enabled{Some("mode_disabled")}else if !input{Some("input_disabled")}else{None}}),
+                );
+            }
+        }
         if let StartFastTurn {
             conversation_id, ..
         }
@@ -656,6 +713,7 @@ impl RemoteHost for DesktopHost {
                 .map_err(|e| e.to_string())?;
         }
         match command {
+            FastTarget => Err("No active computer target.".into()),
             Workspace { request } => crate::remote_workspace::execute(app, owner, request).await,
             ScreenStatus => Ok(app.state::<crate::remote_screen::RemoteScreenState>().status(owner)),
             ScreenFrame => crate::remote_screen::frame(app, owner, false, None).await,
@@ -849,7 +907,7 @@ impl RemoteHost for DesktopHost {
             Goal { conversation_id, action, goal_id } => {
                 commands::conversation_goal_cmd(app.state(), conversation_id, action, goal_id).await
             }
-            StartFastTurn {conversation_id, connection_id, message, idempotency_key, model_selection, read_only, spoken, reasoning, adaptive} => {
+            StartFastTurn {conversation_id, connection_id, message, idempotency_key, model_selection, read_only, spoken, reasoning, adaptive, target_id} => {
                 if spoken {
                     nexa_core::live_analysis::voice_input::route_final(&message,state.db.recent_fast_selection(&conversation_id).unwrap_or(false))
                         .ok_or("No actionable voice instruction.")?;
@@ -862,7 +920,7 @@ impl RemoteHost for DesktopHost {
                     "idempotencyKey":idempotency_key,"modelSelection":model_selection,
                     "executionMode":"normal","powerMode":"standard","collaborationMode":"direct",
                     "attachments":[], "userArtifacts":{"kind":"fastComputerUse","computerUseFast":true,
-                        "skipPersonalMemory":true,"computerUseModelReasoning":reasoning,"computerUseAdaptive":adaptive,"controlSurface":"paired","pairedObservationOnly":read_only}
+                        "skipPersonalMemory":true,"computerUseModelReasoning":reasoning,"computerUseAdaptive":adaptive,"controlSurface":"paired","pairedTargetId":target_id,"pairedObservationOnly":read_only}
                 })).map_err(|e|e.to_string())?;
                 value(commands::agent_chat_cmd(app.state(),app.state(),app.state(),app.state(),app.state(),app.state(),app.clone(),request).await?)
             }

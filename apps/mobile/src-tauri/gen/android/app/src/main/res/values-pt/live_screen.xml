@@ -1,0 +1,5 @@
+<resources>
+    <string name="live_screen_title">Nexa Live · Compartilhando tela</string>
+    <string name="live_screen_body">A tela selecionada está sendo compartilhada com o modelo Live.</string>
+    <string name="live_screen_stop">Parar de compartilhar</string>
+</resources>
