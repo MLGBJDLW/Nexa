@@ -93,7 +93,7 @@ pub fn feature_endpoint(
     }
     if source_scope == "alibaba-model-studio:singapore"
         && target_scope == "alibaba-model-studio:beijing"
-        && matches!(feature, "stt" | "tts")
+        && matches!(feature, "stt" | "tts" | "webSearch")
         && catalog()
             .workspace_routes
             .get("ap-southeast-1")

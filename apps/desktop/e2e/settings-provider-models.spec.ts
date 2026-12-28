@@ -2837,6 +2837,28 @@ test("appearance installs the backend-normalized theme draft only after explicit
   })).toEqual({ name: "Generated Ocean", active: "theme-generated-ocean" });
 });
 
+test('web search settings link only the saved account ID and detach after an endpoint edit', async ({ page }) => {
+  await page.goto('/settings');
+  await page.getByRole('tab', { name: 'Extensions', exact: true }).click();
+  const section = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Web search', exact: true }) });
+  await section.getByRole('button').first().click();
+  const bailian = section.getByTestId('web-search-source-bailian');
+  await bailian.getByRole('button', { name: 'Expand: Alibaba Cloud Model Studio Search', exact: true }).click();
+  const account = bailian.getByRole('combobox', { name: 'Saved connection', exact: true });
+  await expect(account).toBeVisible();
+  await selectControl(bailian.getByRole('combobox', { name: /Alibaba Cloud Model Studio Search:/ }), 'enabled');
+  await expectNexaValue(account, 'cfg-qwen');
+  await expect(bailian.locator('input[type="password"]')).toHaveValue('');
+  const save = section.getByRole('button', { name: 'Save', exact: true });
+  const saved = () => page.evaluate(() => (window as any).__savedAppConfig?.webSearch?.customProviders.find((row: any) => row.preset === 'bailian'));
+  await save.click();
+  await expect.poll(saved).toMatchObject({ enabled: true, connectionId: 'cfg-qwen', apiKey: '' });
+  await bailian.getByLabel('Instance URL').fill('https://proxy.example/search');
+  await expectNexaValue(account, 'manual');
+  await save.click();
+  await expect.poll(saved).toMatchObject({ connectionId: null, apiKey: '', baseUrl: 'https://proxy.example/search' });
+});
+
 test("web search settings keep model-native search distinct and persist sortable source priority", async ({ page }, testInfo) => {
   test.setTimeout(90_000);
   await page.goto("/settings");
@@ -2863,7 +2885,12 @@ test("web search settings keep model-native search distinct and persist sortable
 
   const sources = section.getByTestId('web-search-sources');
   const rows = sources.locator(':scope > [data-testid^="web-search-source-"]');
-  await expect(rows).toHaveCount(6);
+  await expect(rows).toHaveCount(7);
+  const bailian = sources.getByTestId('web-search-source-bailian');
+  await bailian.getByRole('button', { name: 'Expand: Alibaba Cloud Model Studio Search', exact: true }).click();
+  await expect(bailian.getByLabel('Instance URL')).toHaveValue('https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation');
+  await expect(bailian).toContainText('qwen3.5-flash');
+  await bailian.getByRole('button', { name: 'Collapse: Alibaba Cloud Model Studio Search', exact: true }).click();
   await expect(sources.locator('input[type="number"]')).toHaveCount(0);
   const brave = sources.getByTestId('web-search-source-brave');
   await expect(brave.locator('input')).toHaveCount(0);
@@ -2913,6 +2940,7 @@ test("web search settings keep model-native search distinct and persist sortable
       { preset: 'anysearch', priority: 4 },
       { preset: 'serpapi_google', priority: 5 },
       { preset: 'searxng', priority: 6 },
+      { preset: 'bailian', priority: 7, enabled: false },
     ],
   });
   await page.reload();
@@ -2920,7 +2948,7 @@ test("web search settings keep model-native search distinct and persist sortable
   await section.getByRole('button').first().click();
   await expect.poll(() => rows.evaluateAll(elements => elements.map(element => element.getAttribute('data-testid')))).toEqual([
     'web-search-source-tavily', 'web-search-source-deepseek', 'web-search-source-brave',
-    'web-search-source-anysearch', 'web-search-source-serpapi_google', 'web-search-source-searxng',
+    'web-search-source-anysearch', 'web-search-source-serpapi_google', 'web-search-source-searxng', 'web-search-source-bailian',
   ]);
   await expectNexaValue(section.getByRole('combobox', { name: 'Search execution', exact: true }), 'hybrid');
   await expectNexaValue(section.getByRole('combobox', { name: 'Provider-native engine', exact: true }), 'exa');

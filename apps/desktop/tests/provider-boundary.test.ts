@@ -1,3 +1,4 @@
+import { bailianSearchProvider, deepSeekSearchProvider, searchAccountOptions, searchActivation } from '../src/lib/webSearchConnections';
 import { credentialFeatureEndpoint, findSharedProviderCredential, providerCredentialScope } from '../src/lib/providerCredentials';
 import { changeSystemOneProvider, DEFAULT_SYSTEM_ONE_CONFIG, systemOneBaseUrl, systemOneConfigured } from '../src/lib/systemOneProviders';
 
@@ -119,3 +120,24 @@ for (const [suffix, region] of [['us', 'us-east-1'], ['de', 'eu-central-1'], ['j
 assertEqual(credentialFeatureEndpoint({provider:'qwen', baseUrl:'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1'}, 'tts', {id:'qwen-audio-generation'}), null, 'Token Plan does not provide a PAYG workspace key');
 assertEqual(credentialFeatureEndpoint({provider:'custom',baseUrl:'https://proxy.example/v1'}, 'embedding', {id:'openai',baseUrl:'https://api.openai.com/v1'}), null, 'a proxy key stays with the proxy');
 assertEqual(credentialFeatureEndpoint({provider:'deep_seek',baseUrl:'https://api.deepseek.com'}, 'webSearch', {id:'deepseek',baseUrl:'https://api.deepseek.com/v1/tools/search'}), 'https://api.deepseek.com/v1/tools/search', 'DeepSeek Search accepts its native key');
+
+const savedSearch = { provider: saved.provider, baseUrl: saved.baseUrl, name: saved.name, id: 'sg-test', model: 'qwen4-max', hasApiKey: true };
+const linked = searchActivation(bailianSearchProvider, [savedSearch], true);
+assertEqual(linked.connectionId, 'sg-test', 'the only suitable workspace can supply the search credential');
+assertEqual(linked.baseUrl, sgWorkspace + '/api/v1/services/aigc/multimodal-generation/generation', 'web search stays in the same workspace');
+assertEqual(linked.apiKey, '', 'no key is copied into web settings');
+assertEqual(searchActivation(bailianSearchProvider, [savedSearch, { ...savedSearch, id: 'other' }], true).connectionId, undefined, 'multiple accounts require a selection');
+assertEqual(searchActivation({ ...bailianSearchProvider, apiKey: 'manual' }, [savedSearch], true).connectionId, undefined, 'manual key takes precedence');
+assertEqual(searchActivation({ ...bailianSearchProvider, baseUrl: 'https://proxy.example/search' }, [savedSearch], true).connectionId, undefined, 'custom endpoints remain unchanged');
+assertEqual(searchAccountOptions(deepSeekSearchProvider, [savedSearch]).length, 0, 'Bailian keys are never offered to DeepSeek');
+assertEqual(searchActivation(deepSeekSearchProvider, [{ ...savedSearch, provider: 'deep_seek', baseUrl: 'https://api.deepseek.com/v1' }], true).connectionId,
+  'sg-test', 'the only official DeepSeek account can be reused');
+for (const baseUrl of ['https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'https://coding.dashscope.aliyuncs.com/v1', 'https://proxy.example/v1']) {
+  assertEqual(searchAccountOptions(bailianSearchProvider, [{ ...savedSearch, baseUrl }]).length, 0, 'only reviewed search origins qualify');
+}
+
+const vaWorkspace = 'https://ws-a.us-east-1.maas.aliyuncs.com';
+assertEqual(searchActivation(bailianSearchProvider, [{ ...savedSearch, baseUrl: vaWorkspace + '/compatible-mode/v1' }], true).baseUrl,
+  vaWorkspace + '/api/v1/services/aigc/multimodal-generation/generation', 'Virginia search uses the exact workspace host');
+assertEqual(searchAccountOptions(bailianSearchProvider, [{ ...savedSearch, baseUrl: 'https://ws-a.eu-central-1.maas.aliyuncs.com/compatible-mode/v1' }]).length,
+  0, 'a region without web search support does not offer the binding');

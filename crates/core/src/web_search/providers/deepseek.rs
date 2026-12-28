@@ -2,82 +2,39 @@
 //! account; neither borrows an unrelated model provider's credentials.
 use crate::app_settings::{
     WebSearchConfig, WebSearchCustomProviderConfig, WebSearchCustomProviderPreset,
-    WebSearchProviderMode,
 };
-use crate::llm::native_search::SearchExecutionMode;
-use crate::web_search::{SearchEngine, SearchProviderFailure, SearchRequest, SearchResultItem};
+use crate::web_search::{
+    SearchEngine, SearchImageResult, SearchProviderFailure, SearchRequest, SearchResultItem,
+    SearchType,
+};
 use futures::StreamExt;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// Compatible chat protocols may share the official account, but a proxy or
-/// an unrelated provider's implicit endpoint never qualifies.
+// Existing hosts also import these through this provider.
+pub use crate::web_search::accounts::{resolve_bound_keys, AccountKeys};
+
 pub fn supports_connection(provider: &str, base: Option<&str>) -> bool {
-    crate::provider_registry::provider_type_from_key(provider).is_some()
-        && !crate::external_agent::is_agent_runtime(provider)
-        && !matches!(provider, "bedrock" | "vertex" | "github_copilot_api")
-        && crate::provider_credentials::scope(provider, base).as_deref() == Some("deepseek")
+    crate::web_search::accounts::connection_endpoint(
+        WebSearchCustomProviderPreset::Deepseek,
+        provider,
+        base,
+    )
+    .is_some()
 }
 
 pub fn bind_connection(config: &mut WebSearchConfig, id: &str) {
     let preset = WebSearchCustomProviderPreset::Deepseek;
-    let mut provider = config
-        .custom_providers
-        .iter()
-        .find(|p| p.preset == preset)
-        .cloned()
-        .unwrap_or_else(|| {
-            WebSearchConfig::default()
-                .custom_providers
-                .into_iter()
-                .find(|p| p.preset == preset)
-                .expect("bundled DeepSeek preset")
-        });
-    provider.connection_id = Some(id.into());
-    provider.api_key.clear();
-    provider.base_url = preset.default_base_url();
-    provider.enabled = true;
-    provider.priority = 0;
-    config.custom_providers.retain(|p| p.preset != preset);
-    config.custom_providers.insert(0, provider);
-    config.provider_mode = WebSearchProviderMode::CustomFirst;
-    config.execution_mode = SearchExecutionMode::NexaRouter;
-}
-
-/// Phone hosts resolve the ID through AndroidKeyStore, including when the
-/// scheduler runs without an Activity. Desktop uses the database by default.
-#[async_trait::async_trait]
-pub trait AccountKeys: Send + Sync {
-    async fn deepseek_key(&self, id: &str) -> Option<String>;
-}
-
-pub async fn resolve_bound_keys(
-    config: &mut WebSearchConfig,
-    db: &crate::db::Database,
-    phone: Option<&dyn AccountKeys>,
-) {
-    for p in &mut config.custom_providers {
-        let Some(id) = &p.connection_id else { continue };
-        p.api_key.clear();
-        if p.preset != WebSearchCustomProviderPreset::Deepseek
-            || p.effective_base_url() != p.preset.default_base_url()
-        {
-            continue;
-        }
-        let key = match phone {
-            Some(source) => source.deepseek_key(id).await,
-            None => db
-                .get_agent_config(id)
-                .ok()
-                .filter(|account| {
-                    supports_connection(&account.provider, account.base_url.as_deref())
-                })
-                .map(|account| account.api_key),
-        };
-        p.api_key = key.unwrap_or_default();
-    }
+    crate::web_search::accounts::bind_connection(
+        config,
+        preset,
+        id,
+        preset
+            .default_base_url()
+            .expect("bundled DeepSeek endpoint"),
+    );
 }
 
 fn failure(code: &str, message: impl Into<String>) -> SearchProviderFailure {
@@ -86,10 +43,28 @@ fn failure(code: &str, message: impl Into<String>) -> SearchProviderFailure {
 
 fn search_body(query: &str, limit: usize) -> Result<Value, SearchProviderFailure> {
     let query = query.trim();
-    if query.is_empty() || query.chars().count() > 128 {
-        return Err(failure("invalid_query", "DeepSeek Search requires a query of 1–128 characters. Shorten the query without changing its intent."));
+    if query.is_empty() || query.chars().count() > 10_000 {
+        return Err(failure("invalid_query", "DeepSeek Search requires a query of 1–10000 characters. Shorten the query without changing its intent."));
     }
     Ok(json!({"query":query,"count":limit.clamp(1, 50),"need_content":false}))
+}
+
+// Text requests retain their original wire format for compatible proxies.
+// https://api-docs.deepseek.com/zh-cn/guides/search/
+fn request_body(request: &SearchRequest) -> Result<Value, SearchProviderFailure> {
+    let mut body =
+        if request.search_type == SearchType::ImageToImage && request.effective_query.is_empty() {
+            json!({"count": request.limit.clamp(1,50), "need_content": false})
+        } else {
+            search_body(&request.effective_query, request.limit)?
+        };
+    if request.search_type != SearchType::Text {
+        body["type"] = json!(request.search_type);
+    }
+    if let Some(image) = &request.image {
+        body["image"] = json!(image.as_ref());
+    }
+    Ok(body)
 }
 
 fn operation_endpoint(base: &str, operation: &str) -> Result<reqwest::Url, SearchProviderFailure> {
@@ -255,7 +230,48 @@ async fn post_with_client(
     unreachable!("bounded retries return on their final attempt")
 }
 
-fn parse_results(value: &Value) -> Result<Vec<SearchResultItem>, SearchProviderFailure> {
+fn result_image(value: &Value) -> Option<SearchImageResult> {
+    let image = value.as_object()?;
+    // Signed temporary URLs are opaque. Validate, but never strip or reorder parameters.
+    let link = |name: &str| {
+        let raw = image.get(name)?.as_str()?;
+        if raw.len() > 16384
+            || raw.chars().any(char::is_whitespace)
+            || raw.chars().any(char::is_control)
+        {
+            return None;
+        }
+        super::public_url_info(raw)?;
+        Some(raw.to_owned())
+    };
+    Some(SearchImageResult {
+        url: link("url"),
+        thumbnail_url: link("thumbnail_url"),
+        originurl: link("originurl"),
+        image_alt: image
+            .get("image_alt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .chars()
+            .take(1000)
+            .collect(),
+    })
+}
+
+fn parse_results(
+    value: &Value,
+    expected: SearchType,
+) -> Result<Vec<SearchResultItem>, SearchProviderFailure> {
+    match value.get("type") {
+        None if expected == SearchType::Text => {}
+        Some(kind) if *kind == json!(expected) => {}
+        _ => {
+            return Err(failure(
+                "invalid_response",
+                "DeepSeek Search returned a different search type",
+            ))
+        }
+    }
     let rows = value
         .get("results")
         .and_then(Value::as_array)
@@ -277,7 +293,13 @@ fn parse_results(value: &Value) -> Result<Vec<SearchResultItem>, SearchProviderF
                 .map(|key| text(key))
                 .find(|text| !text.is_empty())
                 .unwrap_or_default();
+            let image = if expected == SearchType::Text {
+                None
+            } else {
+                Some(result_image(row.get("image")?)?)
+            };
             Some(SearchResultItem {
+                image,
                 rank: index + 1,
                 provider_rank: index + 1,
                 title: text("title").to_string(),
@@ -297,14 +319,22 @@ pub(crate) async fn search(
     provider: &WebSearchCustomProviderConfig,
     request: &SearchRequest,
 ) -> Result<Vec<SearchResultItem>, SearchProviderFailure> {
-    parse_results(
-        &post(
-            provider,
-            "search",
-            search_body(&request.effective_query, request.limit)?,
-        )
-        .await?,
-    )
+    if let Some(url) = request
+        .image
+        .as_ref()
+        .and_then(|image| image.url.as_deref())
+    {
+        crate::tools::fetch_url_tool::validate_url_for_fetch(url)
+            .await
+            .map_err(|_| {
+                failure(
+                    "invalid_image",
+                    "Image search requires a public HTTP(S) URL without credentials",
+                )
+            })?;
+    }
+    let body = request_body(request)?;
+    parse_results(&post(provider, "search", body).await?, request.search_type)
 }
 
 pub(crate) async fn fetch(
@@ -578,8 +608,8 @@ mod tests {
 
     #[test]
     fn search_contract_counts_unicode_and_preserves_intent() {
-        assert_eq!(search_body(&"字".repeat(128), 100).unwrap()["count"], 50);
-        assert!(search_body(&"字".repeat(129), 10).is_err());
+        assert_eq!(search_body(&"字".repeat(10_000), 100).unwrap()["count"], 50);
+        assert!(search_body(&"字".repeat(10_001), 10).is_err());
         assert!(search_body("  ", 10).is_err());
         assert_eq!(
             search_body("DeepSeek Flash 1017", 8).unwrap(),
@@ -587,11 +617,56 @@ mod tests {
         );
     }
     #[test]
+    fn image_requests_support_url_region_and_base64_without_a_text_query() {
+        let body = |args| {
+            let request =
+                crate::web_search::build_search_request(serde_json::from_value(args).unwrap())
+                    .unwrap();
+            request_body(&request).unwrap()
+        };
+        assert_eq!(
+            body(json!({"type":"text_to_image","query":"建筑"})),
+            json!({"type":"text_to_image","query":"建筑","count":8,"need_content":false})
+        );
+        let image =
+            json!({"url":"https://example.org/test.webp","region":{"x_min":0.1,"y_max":0.8}});
+        assert_eq!(
+            body(json!({"type":"image_to_image","image":image,"query":"Poster","limit":2})),
+            json!({"type":"image_to_image","query":"Poster","count":2,"need_content":false,
+                "image":{"url":"https://example.org/test.webp","region":{"x_min":0.1,"y_min":0.0,"x_max":1.0,"y_max":0.8}}})
+        );
+        assert_eq!(
+            body(json!({"type":"image_to_image","image":{"base64":"iVBORw0KGgo="}})),
+            json!({"type":"image_to_image","count":8,"need_content":false,"image":{"base64":"iVBORw0KGgo="}})
+        );
+    }
+
+    #[test]
+    fn image_results_keep_the_page_and_opaque_image_links_separate() {
+        let signed = "https://img.example.org/a?from=token%2Fabc&x=2";
+        let response = json!({"type":"image_to_image","results":[
+            {"url":"https://example.org/p", "image":{"url":signed, "originurl":"file:///secret", "thumbnail_url":null,"image_alt":"sample"}},
+            {"url":"https://example.org/p", "image":{"url":"http://127.0.0.1/", "originurl":"https://img.example.org/b"}},
+            {"url":"file:///secret","image":{"url":signed}}
+        ]});
+        let items = parse_results(&response, SearchType::ImageToImage).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].url, "https://example.org/p");
+        let first = items[0].image.as_ref().unwrap();
+        assert_eq!(first.url.as_deref(), Some(signed));
+        assert!(first.originurl.is_none());
+        assert_eq!(first.image_alt, "sample");
+        assert!(items[1].image.as_ref().unwrap().url.is_none());
+        assert!(parse_results(&response, SearchType::TextToImage).is_err());
+        assert!(parse_results(&json!({"results":[]}), SearchType::TextToImage).is_err());
+    }
+
+    #[test]
     fn results_keep_sources_and_reject_malformed_responses() {
-        let results = parse_results(&json!({"results":[{"title":"Official","url":"https://api-docs.deepseek.com/updates/","snippet":"release","rerank_score":0.9},{"url":"file:///private"}]})).unwrap();
+        let results = parse_results(&json!({"results":[{"title":"Official","url":"https://api-docs.deepseek.com/updates/","snippet":"release","rerank_score":0.9},{"url":"file:///private"}]}), SearchType::Text).unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].engine, SearchEngine::Deepseek);
         assert_eq!(results[0].snippet, "release");
-        assert!(parse_results(&json!({"error":"denied"})).is_err());
+        assert!(parse_results(&json!({"error":"denied"}), SearchType::Text).is_err());
     }
 }

@@ -102,9 +102,10 @@ test.beforeEach(async ({ page }) => {
           return { completed: true };
         case "list_agent_configs_cmd":
           return JSON.parse(localStorage.getItem('e2e-synced-connections') ?? '[]');
+        case "list_projects_cmd":
+          return JSON.parse(localStorage.getItem('test.surfaceProjects') ?? '[]');
         case "list_conversations_cmd":
         case "list_sources":
-        case "list_projects_cmd":
         case "get_conversation_sources_cmd":
         case "list_checkpoints_cmd":
         case "list_user_memories_cmd":
@@ -139,6 +140,32 @@ test.beforeEach(async ({ page }) => {
             { id: "powershell", label: "Windows PowerShell", kind: "powershell", program: "powershell.exe" },
             { id: "wsl:Ubuntu", label: "WSL · Ubuntu", kind: "wsl", program: "wsl.exe", distribution: "Ubuntu" },
           ], defaultProfileId: "powershell", warnings: [] };
+        case 'control_standby_cmd': {
+          if (typeof _args.enabled === 'boolean') sessionStorage.setItem('nativeStandby', String(_args.enabled));
+          return sessionStorage.getItem('nativeStandby') === 'true';
+        }
+        case 'set_computer_use_shortcut_cmd':
+          if (_args.shortcut && sessionStorage.getItem('awaitShortcut')) {
+            await new Promise<void>(resolve => { (window as any).__releaseShortcut = resolve; });
+          }
+          return null;
+        case 'take_control_launch_cmd': {
+          const calls = (window as any).__launchReads ??= [];
+          calls.push(Array.from(listeners.values()).map(entry=>entry.event));
+          return sessionStorage.getItem('awaitShortcut') === '1';
+        }
+        case 'computer_use_click_review_cmd':
+          if(typeof _args.enabled === 'boolean') sessionStorage.setItem('nativeReview',String(_args.enabled));
+          return sessionStorage.getItem('nativeReview') === 'true';
+        case 'list_desktop_monitors_cmd':
+          return [{id:'private-monitor-one',width:1600,height:900,primary:true},{id:'private-monitor-two',width:1920,height:1080,primary:false}];
+        case 'computer_use_action_pace_cmd': {
+          if (_args.pace != null) {
+            if (sessionStorage.getItem('rejectPace')) throw new Error('fixture host unavailable');
+            sessionStorage.setItem('nativePace',String(_args.pace));
+          }
+          return sessionStorage.getItem('nativePace') ?? 'fast';
+        }
         case 'computer_use_bar_enabled_cmd': return localStorage.getItem('test.computerUseMode') === 'fast';
         case "get_app_config_cmd":
           return {
@@ -331,6 +358,111 @@ test("close-to-tray is visible in appearance and saves immediately", async ({ pa
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __savedAppConfig?: { windowCloseBehavior?: string } }
   ).__savedAppConfig?.windowCloseBehavior)).toBe("minimize_to_tray");
+});
+
+test('control access filters projects, preserves realtime and restores the chosen read-only project', async ({page}, info) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator,'platform',{value:'Win32'});
+    localStorage.setItem('test.computerUseMode','fast');
+    localStorage.setItem('test.voiceModels','true');
+    localStorage.setItem('test.surfaceProjects', JSON.stringify([
+      {id:'available',name:'Research',archived:false,workspaceRoots:['D:/private-path']},
+      {id:'archived',name:'Archive',archived:true,workspaceRoots:['D:/old']},
+      {id:'empty',name:'Unbound',archived:false,workspaceRoots:[]},
+    ]));
+  });
+  await page.goto('/settings?tab=computer_use');
+  const mode = page.getByTestId('fast-surface-mode');
+  const project = mode.getByTestId('fast-surface-project');
+  const voice = page.getByTestId('fast-voice-picker').getByRole('combobox');
+  const prefs = () => page.evaluate(()=>JSON.parse(localStorage.getItem('nexa.computerUse.preferences')!));
+  await expect(mode.locator('[data-mode=auto]')).toHaveAttribute('aria-pressed','true');
+  await expect(project).toContainText('No project');
+  await project.click();
+  await expect(page.getByRole('option',{name:'Research'})).toBeVisible();
+  await expect(page.getByRole('option',{name:/Archive|Unbound/})).toHaveCount(0);
+  await page.getByRole('option',{name:'Research'}).click();
+  await voice.click();
+  await page.getByRole('option',{name:/gpt-realtime-2.1-mini/}).click();
+  await expect(page.getByTestId('fast-voice-intent')).toContainText('Realtime voice controls the desktop only');
+  await mode.locator('[data-mode=screen]').click();
+  await expect(project).toHaveCount(0);
+  await expect(voice).toHaveCount(0);
+  await expect(mode).toContainText('This mode uses dictation');
+  await expect(page.getByText('Send dictated requests after a pause',{exact:true})).toBeVisible();
+  await mode.locator('[data-mode=tools]').click();
+  await expect(project).toContainText('Research');
+  await expect(page.getByTestId('desktop-action-pace')).toHaveCount(0);
+  await expect(mode).toContainText('No screenshots');
+  expect(await prefs()).toMatchObject({surfaceMode:'tools',surfaceProjectId:'available',realtime:{model:'gpt-realtime-2.1-mini'}});
+  expect(JSON.stringify(await prefs())).not.toContain('private-path');
+  await page.reload();
+  await page.setViewportSize({width:390,height:720});
+  await expect(mode.locator('[data-mode=tools]')).toHaveAttribute('aria-pressed','true');
+  await expect(project).toContainText('Research');
+  await mode.screenshot({path:info.outputPath('control-access-tools-only.png')});
+  await mode.locator('[data-mode=auto]').click();
+  await expect(voice).toContainText('gpt-realtime-2.1-mini');
+  await selectControl(project, '');
+  expect((await prefs()).surfaceProjectId).toBeUndefined();
+});
+
+test('Windows standby is opt-in and the pending hotkey launch waits for registration and both listeners', async ({page}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator,'platform',{value:'Win32'});
+    (window as any).isTauri = true;
+    localStorage.setItem('test.computerUseMode','fast');
+    localStorage.setItem('nexa-computer-use-shortcut','Mod+Shift+Space');
+  });
+  await page.goto('/settings?tab=computer_use');
+  const standby = page.getByTestId('control-standby').getByRole('switch');
+  await expect(standby).toHaveAttribute('aria-checked','false');
+  await expect(standby).toBeEnabled();
+  await expect(page.getByTestId('control-standby')).toContainText('does not capture the screen or record audio');
+  await standby.click();
+  await expect(standby).toHaveAttribute('aria-checked','true');
+  await expect(page.getByTestId('control-display-help')).toContainText('2 displays');
+  await expect(page.getByTestId('control-display-help')).not.toContainText('private-monitor');
+  await page.evaluate(()=>sessionStorage.setItem('awaitShortcut','1'));
+  await page.reload();
+  await expect(standby).toHaveAttribute('aria-checked','true');
+  await expect.poll(()=>page.evaluate(()=>typeof (window as any).__releaseShortcut)).toBe('function');
+  expect(await page.evaluate(()=>(window as any).__launchReads)).toBeUndefined();
+  await page.evaluate(()=>(window as any).__releaseShortcut());
+  await expect(page.getByTestId('computer-use-panel')).toBeVisible();
+  expect(await page.evaluate(()=>(window as any).__launchReads)).toEqual([
+    expect.arrayContaining(['computer-use:open','computer-use:toggle']),
+  ]);
+  await standby.click();
+  await expect(standby).toHaveAttribute('aria-checked','false');
+});
+
+test('Windows action pace follows the native setting across reload and rejects failed writes', async ({page},info) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', {value:'Win32'});
+    localStorage.setItem('test.computerUseMode','fast');
+  });
+  await page.goto('/settings?tab=computer_use');
+  const pace = page.getByTestId('desktop-action-pace');
+  const review = pace.getByRole('switch',{name:'Review every desktop click'});
+  await expect(review).toHaveAttribute('aria-checked','false');
+  await review.click();
+  await expect(review).toHaveAttribute('aria-checked','true');
+  await expect(pace.getByRole('button', {name:'Fast 0 ms'})).toHaveAttribute('aria-pressed','true');
+  await pace.getByRole('button', {name:'Standard 180 ms'}).click();
+  await expect(pace.locator('[data-pace=standard]')).toHaveAttribute('aria-pressed','true');
+  await pace.getByRole('button', {name:'Follow along 600 ms'}).click();
+  await expect(pace.locator('[data-pace=follow]')).toHaveAttribute('aria-pressed','true');
+  await page.reload();
+  await expect(review).toHaveAttribute('aria-checked','true');
+  await expect(pace.locator('[data-pace=follow]')).toHaveAttribute('aria-pressed','true');
+  await page.setViewportSize({width:390,height:820});
+  await pace.screenshot({path:info.outputPath('desktop-action-pace.png')});
+  await page.evaluate(() => sessionStorage.setItem('rejectPace','1'));
+  await pace.locator('[data-pace=fast]').click();
+  await expect(pace.getByRole('alert')).toContainText('Could not confirm');
+  await expect(pace.locator('[data-pace=follow]')).toHaveAttribute('aria-pressed','true');
+  expect(await page.evaluate(() => (window as any).__savedAppConfig)).toBeUndefined();
 });
 
 test('Fast realtime selection excludes audio-only and tools-disabled models and keeps the text route',async({page},info)=>{

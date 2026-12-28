@@ -3,13 +3,14 @@ use super::{
     SpeechToTextConfig, TextToSpeechConfig, APP_CONFIG_KEY,
 };
 use crate::{
+    app_settings::WebSearchCustomProviderPreset as SearchPreset,
     capability_credentials::{matches_embedding, matches_media, matches_system_one},
     conversation::agent_config_on_connection,
     db::Database,
     embed::{write_embedder_config, EmbedderConfig},
     error::CoreError,
     system_one::SystemOneConfig,
-    web_search::providers::deepseek,
+    web_search::accounts,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior};
 
@@ -23,6 +24,8 @@ pub struct CapabilityLinkPatch {
     pub system_one: Option<SystemOneConfig>,
     #[serde(default)]
     pub deep_seek_search: bool,
+    #[serde(default)]
+    pub bailian_search: bool,
     #[serde(default)]
     pub native_search: bool,
 }
@@ -59,6 +62,7 @@ impl Database {
             || patch.text_to_speech.is_some()
             || patch.system_one.is_some()
             || patch.deep_seek_search
+            || patch.bailian_search
             || patch.native_search;
         if changes_app {
             let raw: Option<String> = transaction
@@ -133,16 +137,25 @@ impl Database {
                     &source.model,
                     app.web_search.provider_native_engine,
                 );
-                if patch.deep_seek_search || !plan.uses_provider_native() {
+                if patch.deep_seek_search || patch.bailian_search || !plan.uses_provider_native() {
                     return Err(invalid());
                 }
                 app.web_search.execution_mode = mode;
             }
-            if patch.deep_seek_search {
-                if !deepseek::supports_connection(&source.provider, source.base_url.as_deref()) {
-                    return Err(invalid());
+            for (enabled, preset) in [
+                (patch.deep_seek_search, SearchPreset::Deepseek),
+                (patch.bailian_search, SearchPreset::Bailian),
+            ] {
+                if !enabled {
+                    continue;
                 }
-                deepseek::bind_connection(&mut app.web_search, id);
+                let endpoint = accounts::connection_endpoint(
+                    preset,
+                    &source.provider,
+                    source.base_url.as_deref(),
+                )
+                .ok_or_else(invalid)?;
+                accounts::bind_connection(&mut app.web_search, preset, id, endpoint);
             }
             write_app_config(&transaction, &app)?;
         }
@@ -168,6 +181,46 @@ impl Database {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn bailian_search_uses_only_the_exact_saved_account_and_region() {
+        let db = Database::open_memory().unwrap();
+        let account = db.save_agent_config(&serde_json::from_value(json!({
+            "name":"Search", "provider":"qwen", "model":"qwen4-max", "apiKey":"fixture",
+            "baseUrl":"https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "isDefault":false
+        })).unwrap()).unwrap();
+        db.link_provider_capabilities(
+            &account.id,
+            serde_json::from_value(json!({"bailianSearch":true})).unwrap(),
+        )
+        .unwrap();
+        let mut web = db.load_app_config().unwrap().web_search;
+        let saved = &web.custom_providers[0];
+        assert_eq!(saved.preset, SearchPreset::Bailian);
+        assert!(saved.enabled && saved.api_key.is_empty());
+        assert_eq!(saved.connection_id.as_deref(), Some(account.id.as_str()));
+        assert_eq!(saved.base_url.as_deref(), Some("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"));
+        accounts::resolve_bound_keys(&mut web, &db, None).await;
+        assert_eq!(web.custom_providers[0].api_key, "fixture");
+        for url in [
+            "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+            "https://proxy.invalid/",
+            "https://api.deepseek.com/v1/tools/search",
+        ] {
+            web.custom_providers[0].base_url = Some(url.into());
+            accounts::resolve_bound_keys(&mut web, &db, None).await;
+            assert!(web.custom_providers[0].api_key.is_empty());
+        }
+        for url in [
+            "https://coding.dashscope.aliyuncs.com/v1",
+            "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "https://dashscope.aliyuncs.com.evil.test/compatible-mode/v1",
+        ] {
+            assert!(
+                accounts::connection_endpoint(SearchPreset::Bailian, "qwen", Some(url)).is_none()
+            );
+        }
+    }
 
     #[test]
     fn selected_bindings_are_atomic_and_keep_unrelated_settings() {

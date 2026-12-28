@@ -1508,7 +1508,7 @@ export function SettingsPage() {
   useEffect(() => api.onAgentConfigsChanged(loadAgentConfigs), [loadAgentConfigs]);
 
   useEffect(() => {
-    if (activeTab === 'providers' || activeTab === 'models_embedding' || activeTab === 'computer_use') {
+    if (activeTab === 'providers' || activeTab === 'models_embedding' || activeTab === 'computer_use' || activeTab === 'extensions') {
       loadAgentConfigs();
     }
   }, [activeTab, loadAgentConfigs]);
@@ -1582,10 +1582,10 @@ export function SettingsPage() {
       data-testid="settings-page"
     >
       {linkSource && <ProviderCapabilityPrompt source={linkSource} onDismiss={() => setLinkSource(null)}
-        onLinked={({ embedding, deepSeekSearch, nativeSearch, ...appChanges }) => {
+        onLinked={({ embedding, deepSeekSearch, bailianSearch, nativeSearch, ...appChanges }) => {
           if (embedding) setEmbedConfig(embedding);
           setAppConfig(current => current && { ...current, ...appChanges });
-          if (deepSeekSearch || nativeSearch) void api.getAppConfig().then(({ webSearch }) => {
+          if (deepSeekSearch || bailianSearch || nativeSearch) void api.getAppConfig().then(({ webSearch }) => {
             setAppConfig(current => current && { ...current, webSearch });
           }).catch(() => setAppConfigReadFailed(true));
         }} />}
@@ -1912,6 +1912,9 @@ export function SettingsPage() {
       {/* ── Tab: Extensions ────────────────────────────────────────── */}
       {activeTab === 'extensions' && (
         <ExtensionsSettingsTab
+          searchAccounts={agentConfigs.map(({ id, name, model, provider, baseUrl, apiKey }) => ({
+            id, name, model, provider, baseUrl, hasApiKey: Boolean(apiKey?.trim()),
+          }))}
           personas={personas}
           skills={skills}
           filteredSkills={filteredSkills}

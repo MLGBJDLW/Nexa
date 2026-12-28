@@ -50,6 +50,7 @@ pub fn provider_for_engine(engine: SearchEngine) -> Box<dyn SearchProvider> {
         SearchEngine::DuckDuckGo => return Box::new(duckduckgo::DuckDuckGoProvider),
         SearchEngine::Brave => Preset::Brave,
         SearchEngine::Deepseek => Preset::Deepseek,
+        SearchEngine::Bailian => Preset::Bailian,
         SearchEngine::Tavily => Preset::Tavily,
         SearchEngine::AnySearch => Preset::AnySearch,
         SearchEngine::SerpApiGoogle => Preset::SerpApiGoogle,
@@ -166,6 +167,7 @@ pub(crate) fn parse_results(html: &str, config: ParserConfig<'_>) -> Vec<SearchR
             let provider_rank = results.len() + 1;
             let snippet = extract_snippet(card, config.snippet_selectors, &title);
             results.push(SearchResultItem {
+                image: None,
                 rank: 0,
                 title,
                 url: url_info.url,
@@ -390,7 +392,10 @@ pub(crate) struct UrlInfo {
 
 pub(crate) fn public_url_info(value: &str) -> Option<UrlInfo> {
     let mut url = Url::parse(value).ok()?;
-    if !matches!(url.scheme(), "http" | "https") {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return None;
     }
     url.set_fragment(None);

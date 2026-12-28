@@ -19,7 +19,7 @@ use crate::web_search::{
     build_search_request, default_engines_for_profile, provider_for_engine, SearchCacheInfo,
     SearchEngine, SearchLanguage, SearchProviderContext, SearchProviderFailure,
     SearchProviderHealthState, SearchProviderRunInfo, SearchRegion, SearchRequest, SearchResponse,
-    SearchResultItem, SearchTimeRangeInfo, WebSearchArgs, WebSearchProviderProfile,
+    SearchResultItem, SearchTimeRangeInfo, SearchType, WebSearchArgs, WebSearchProviderProfile,
     WebSearchProviderStatus, WebSearchReranker,
 };
 
@@ -169,7 +169,9 @@ fn provider_key_fingerprint(api_key: &str) -> String {
 
 fn web_search_expected_format() -> serde_json::Value {
     serde_json::json!({
-        "query": "focused natural-language search query",
+        "query": "focused text query (optional for image_to_image)",
+        "type": "text | text_to_image | image_to_image",
+        "image": "only for image_to_image: one of url or base64, optional region with x_min/y_min/x_max/y_max",
         "limit": "integer from 1 to 20",
         "region": "auto | mainland_cn | global",
         "language": "auto | zh | en",
@@ -192,7 +194,14 @@ fn merge_and_rank_results(
     for result in results {
         // Provider URLs have already been normalized. Path and query case can
         // identify different pages on the same host.
-        if !seen.insert(result.url.clone()) {
+        let image_url = result.image.as_ref().and_then(|image| {
+            image
+                .originurl
+                .as_ref()
+                .or(image.url.as_ref())
+                .or(image.thumbnail_url.as_ref())
+        });
+        if !seen.insert((result.url.clone(), image_url.cloned())) {
             continue;
         }
         merged.push(result);
@@ -428,6 +437,13 @@ fn cache_key_for_runtime(request: &SearchRequest, runtime: &SearchRuntimeConfig)
         .collect::<Vec<_>>();
     serde_json::json!({
         "query": request.effective_query,
+        "type": request.search_type,
+        "image": request.image.as_ref().map(|image| {
+            let mut digest = blake3::Hasher::new();
+            digest.update(if image.url.is_some() { b"url" } else { b"base64" });
+            digest.update(image.url.as_ref().or(image.base64.as_ref()).map_or(&[][..], |data| data.as_bytes()));
+            serde_json::json!({"digest":digest.finalize().to_hex().to_string(), "region": image.region})
+        }),
         "limit": request.limit,
         "region": request.region,
         "language": request.language,
@@ -447,6 +463,17 @@ fn build_provider_plan(
     request: &SearchRequest,
     runtime: &SearchRuntimeConfig,
 ) -> Vec<SearchPlanItem> {
+    if request.search_type != SearchType::Text {
+        // Image queries must never fall through to a text engine or another account.
+        return runtime
+            .custom_providers
+            .iter()
+            .find(|provider| provider.preset == WebSearchCustomProviderPreset::Deepseek)
+            .cloned()
+            .map(SearchPlanItem::Custom)
+            .into_iter()
+            .collect();
+    }
     let native = request
         .engines
         .iter()
@@ -841,6 +868,27 @@ fn format_response(call_id: &str, response: SearchResponse, all_failed: bool) ->
                 result.engine.as_str(),
                 result.provider_rank,
             ));
+            if let Some(image) = &result.image {
+                if let Some(link) = &image.originurl {
+                    text.push_str(&format!(
+                        "Original image: {link}
+"
+                    ));
+                }
+                if let Some(link) = image.url.as_ref().or(image.thumbnail_url.as_ref()) {
+                    text.push_str(&format!(
+                        "Temporary image (7 days): {link}
+"
+                    ));
+                }
+                if !image.image_alt.is_empty() {
+                    text.push_str(&format!(
+                        "Image alt: {}
+",
+                        image.image_alt
+                    ));
+                }
+            }
             if !result.snippet.is_empty() {
                 text.push_str(&format!("Snippet: {}\n", result.snippet));
             }
@@ -1127,6 +1175,7 @@ async fn execute_search_request(
     engines_failed.extend(redirect_failures);
 
     let mut response = SearchResponse {
+        search_type: request.search_type,
         query: request.query.clone(),
         region: request.region,
         language: request.language,
@@ -1234,7 +1283,7 @@ pub(super) async fn execution_web_config(
         .load_app_config()
         .map(|config| config.web_search)
         .unwrap_or_default();
-    crate::web_search::providers::deepseek::resolve_bound_keys(
+    crate::web_search::accounts::resolve_bound_keys(
         &mut config,
         db,
         registry.and_then(|r| r.web_account_keys.as_deref()),
@@ -1252,6 +1301,10 @@ pub(crate) async fn run_web_search(
     let args = apply_app_config_defaults(args, &web_config);
     let request = build_search_request(args).map_err(CoreError::InvalidInput)?;
     let runtime = runtime_config_from_app_config(&web_config);
+    if request.search_type != SearchType::Text && build_provider_plan(&request, &runtime).is_empty()
+    {
+        return Err(CoreError::InvalidInput("Enable and configure DeepSeek Search & Fetch in Web Search settings for image searches.".into()));
+    }
     let cache_key = cache_key_for_runtime(&request, &runtime);
     if let Some(response) = cached_response(&cache_key) {
         return Ok(SearchExecution {
@@ -1353,6 +1406,20 @@ impl Tool for WebSearchTool {
         ToolDef::from_json(&DEF, DEF_JSON).parameters.clone()
     }
 
+    // A crop is selected by the remote provider, so the full image leaves
+    // the device. Use the same pixel-disclosure gate as reference edits.
+    fn requires_confirmation(&self, args: &serde_json::Value) -> bool {
+        args["image"]["base64"]
+            .as_str()
+            .is_some_and(|data| !data.is_empty())
+    }
+
+    fn confirmation_message(&self, args: &serde_json::Value) -> Option<String> {
+        self.requires_confirmation(args).then(|| {
+            "Send the full image to the configured DeepSeek Search endpoint. Any selected crop is applied remotely. Text redaction does not remove content from the image.".into()
+        })
+    }
+
     fn categories(&self) -> &'static [ToolCategory] {
         &[ToolCategory::Web]
     }
@@ -1413,6 +1480,8 @@ mod tests {
 
     fn test_search_request() -> SearchRequest {
         SearchRequest {
+            search_type: SearchType::Text,
+            image: None,
             query: "nexa".to_string(),
             effective_query: "nexa".to_string(),
             limit: 8,
@@ -1430,6 +1499,55 @@ mod tests {
             provider_profile: WebSearchProviderProfile::Default,
             reranker: WebSearchReranker::None,
         }
+    }
+
+    #[test]
+    fn inline_search_images_use_the_pixel_disclosure_gate() {
+        use serde_json::json;
+        let inline =
+            json!({"type":"image_to_image","image":{"base64":"YQ==","region":{"y_min":0.5}}});
+        assert!(WebSearchTool.requires_confirmation(&inline));
+        assert!(WebSearchTool
+            .confirmation_message(&inline)
+            .unwrap()
+            .contains("full image"));
+        assert!(!WebSearchTool.requires_confirmation(&json!({"query":"mountain"})));
+        assert!(!WebSearchTool
+            .requires_confirmation(&json!({"type":"text_to_image","query":"mountain"})));
+    }
+
+    #[test]
+    fn image_search_has_isolated_cache_and_only_routes_to_the_configured_image_provider() {
+        use serde_json::json;
+        let build = |value| build_search_request(serde_json::from_value(value).unwrap()).unwrap();
+        let mut config = WebSearchConfig::default();
+        let text = build(json!({"query":"foo"}));
+        let pictures = build(json!({"type":"text_to_image","query":"foo"}));
+        let image = |x_min| {
+            build(
+                json!({"type":"image_to_image","query":"foo","image":{"url":"https://example.org/a.jpg","region":{"x_min":x_min}}}),
+            )
+        };
+        assert!(
+            build_provider_plan(&pictures, &runtime_config_from_app_config(&config)).is_empty()
+        );
+        for provider in &mut config.custom_providers {
+            provider.enabled = true;
+            provider.api_key = "fixture".into();
+        }
+        let runtime = runtime_config_from_app_config(&config);
+        for request in [&pictures, &image(0.5)] {
+            let plan = build_provider_plan(request, &runtime);
+            assert_eq!(plan.len(), 1);
+            assert_eq!(
+                runtime_key_for_plan_item(&plan[0]).engine,
+                SearchEngine::Deepseek
+            );
+        }
+        let key = |request: &SearchRequest| cache_key_for_runtime(request, &runtime);
+        assert_ne!(key(&text), key(&pictures));
+        assert_ne!(key(&image(0.2)), key(&image(0.3)));
+        assert!(!key(&image(0.2)).contains("a.jpg"));
     }
 
     #[test]
@@ -1564,6 +1682,7 @@ mod tests {
     #[test]
     fn cache_policy_uses_short_ttl_for_empty_successes() {
         let response = SearchResponse {
+            search_type: SearchType::Text,
             query: "no matches".to_string(),
             region: SearchRegion::Global,
             language: SearchLanguage::En,
@@ -1597,6 +1716,7 @@ mod tests {
     fn docs_first_reranker_promotes_documentation_hosts() {
         let results = vec![
             SearchResultItem {
+                image: None,
                 rank: 0,
                 title: "Blog post".to_string(),
                 url: "https://example.com/blog/api-wrapper".to_string(),
@@ -1609,6 +1729,7 @@ mod tests {
                 confidence: "medium".to_string(),
             },
             SearchResultItem {
+                image: None,
                 rank: 0,
                 title: "API reference".to_string(),
                 url: "https://docs.example.dev/reference".to_string(),
@@ -1713,6 +1834,8 @@ mod tests {
     #[test]
     fn custom_first_is_not_bypassed_by_explicit_native_engines() {
         let request = SearchRequest {
+            search_type: SearchType::Text,
+            image: None,
             query: "nexa".to_string(),
             effective_query: "nexa".to_string(),
             limit: 8,
@@ -1755,6 +1878,8 @@ mod tests {
     #[test]
     fn custom_only_ignores_explicit_native_engines() {
         let request = SearchRequest {
+            search_type: SearchType::Text,
+            image: None,
             query: "nexa".to_string(),
             effective_query: "nexa".to_string(),
             limit: 8,
