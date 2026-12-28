@@ -13,7 +13,34 @@ export interface MeetingNotes {
 export interface MeetingSettings { skill: MeetingSkill; language: Locale; notes: MeetingNotes }
 export interface MeetingResult { skill: MeetingSkill; language: Locale; text: string; atMs: number }
 export interface LiveEntry { speakerId?: string; id: string; role: string; text: string; atMs: number; complete: boolean }
-export interface LiveMetrics { framesReceived: number; framesSubmitted: number; framesReplaced: number; audioMs: number; lastResponseMs: number | null; omittedEntries: number }
+/** Host-side timings only. An absent observation is distinct from zero milliseconds. */
+export interface LiveTransportMetrics {
+  setupMs: number | null;
+  reconnects: number;
+  lastReconnectMs: number | null;
+  lastFrameQueueMs: number | null;
+  lastFrameWriteMs: number | null;
+  lastAudioQueueMs: number | null;
+  lastCommitAckMs: number | null;
+  lastTranscriptMs: number | null;
+  lastResponseAckMs: number | null;
+  duplicateFrames: number;
+  staleFrames: number;
+  controlsRevoked: number;
+  audioCommits?: number;
+  unexpectedCommits?: number;
+  responseRequests?: number;
+  responseStarts?: number;
+}
+export interface LiveMetrics {
+  framesReceived: number;
+  framesSubmitted: number;
+  framesReplaced: number;
+  audioMs: number;
+  lastResponseMs: number | null;
+  omittedEntries: number;
+  transport?: LiveTransportMetrics;
+}
 export interface LiveSnapshot {
   /** The executing host and this exact protocol accept typed turns in this session. */
   textInput?: boolean;
@@ -82,7 +109,25 @@ export interface PhoneMeetings {
   mute(sessionId: string, muted: boolean): Promise<void>;
   stop(sessionId: string): Promise<PhoneMeetingState | null>;
 }
+/** Optional pacing for an already selected display track. This interface
+ * cannot open a capture device or grant access to another source. */
+export interface LiveScreenSender {
+  tick: () => void;
+  reset: () => void;
+  close: () => void;
+}
+export interface LiveScreenInput {
+  track: MediaStreamTrack;
+  intervalMs: number;
+  read: () => Promise<string | null>;
+  send: (jpeg: string) => Promise<unknown>;
+  epoch: () => number | null;
+  onError: (error: unknown) => void;
+}
 export interface LiveTransport {
+  /** Native, system-approved screen observation on this phone only. */
+  startPhoneScreen?: (request: StartLiveRequest) => Promise<LiveSnapshot>;
+  foregroundScreenSender?: (input: LiveScreenInput) => LiveScreenSender;
   phoneMeetings?: PhoneMeetings;
   preferenceKey?: string;
   nativeScreenCapture?: boolean;

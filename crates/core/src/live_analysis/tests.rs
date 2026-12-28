@@ -466,6 +466,8 @@ async fn gemini_reconnects_only_at_a_resumable_checkpoint_without_replaying_medi
         );
         let session = manager.stop("desktop", &call.id).await.unwrap();
         assert_eq!(session.phase, LivePhase::Stopped);
+        assert_eq!(session.metrics.transport.reconnects, 1);
+        assert!(session.metrics.transport.last_reconnect_ms.is_some());
         assert!(!serde_json::to_string(&session)
             .unwrap()
             .contains("only-this-session"));
@@ -2418,9 +2420,15 @@ async fn fast_gemini_accepts_natural_chinese_after_an_aside_without_a_wake_word(
         manager.desktop_frame("fast",id,321,&jpeg(5)).unwrap();
         manager.desktop_frame("fast",id,320,&jpeg(6)).unwrap();
         manager.desktop_frame("fast",id,321,&jpeg(7)).unwrap();
+        manager.desktop_frame("fast",id,321,&jpeg(5)).unwrap();
         assert!(tokio::time::timeout(Duration::from_millis(180),rx.next()).await.is_err());
         assert_eq!(rx.next().await.unwrap()["realtimeInput"]["video"]["data"],jpeg(5));
-        assert_eq!(manager.snapshot("fast",id).unwrap().metrics.frames_submitted,2);
+        let measured=manager.snapshot("fast",id).unwrap().metrics;
+        assert_eq!(measured.frames_submitted,2);
+        assert_eq!(measured.transport.stale_frames,2);
+        assert_eq!(measured.transport.duplicate_frames,1);
+        assert!(measured.transport.last_frame_queue_ms.unwrap()>=150);
+        assert!(measured.transport.last_frame_write_ms.is_some());
         for (n,words) in ["小王，帮我打开日历", "你能帮我点一下日历吗？"].iter().enumerate() {
             for pcm in [speech_gate::voice(16_000,600),vec![0;600*32]] {
                 manager.audio("fast", id, pcm).unwrap();
@@ -2449,8 +2457,18 @@ async fn fast_gemini_accepts_natural_chinese_after_an_aside_without_a_wake_word(
 #[tokio::test]
 async fn fast_voice_rejects_unsolicited_actions_waits_for_matching_words_and_interrupts_pending_input(
 ) {
+    check_fast_voice_cancellation(false).await;
+}
+
+#[tokio::test]
+async fn fast_voice_opening_waits_for_the_exact_final_entry_and_barge_in_aborts_the_binding() {
+    check_fast_voice_cancellation(true).await;
+}
+
+async fn check_fast_voice_cancellation(opening: bool) {
     use tokio_tungstenite::tungstenite::Message;
     struct Gate {
+        opening: bool,
         began: CancellationToken,
         released: CancellationToken,
     }
@@ -2458,6 +2476,9 @@ async fn fast_voice_rejects_unsolicited_actions_waits_for_matching_words_and_int
     impl LiveToolBridge for Gate {
         fn fast_control(&self) -> bool {
             true
+        }
+        fn allows_desktop_open(&self) -> bool {
+            self.opening
         }
         fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
             vec![fast_control::definition()]
@@ -2469,11 +2490,22 @@ async fn fast_voice_rejects_unsolicited_actions_waits_for_matching_words_and_int
             &self,
             id: &str,
             name: &str,
-            _: Value,
+            args: Value,
             speech: Option<(String, String)>,
         ) -> Result<String, String> {
             assert_eq!((id, name), ("approved", "computer_use"));
-            assert_eq!(speech.unwrap().1, "Click Calendar");
+            let (utterance, words) = speech.unwrap();
+            if self.opening {
+                assert_eq!(words, "打开微信看一下");
+                assert_eq!(args, json!({"action":"switch_app","frame":321}));
+                let ticket =
+                    fast_control::SpokenOpening::take(&utterance, id, &words, &args).unwrap();
+                assert!(fast_control::SpokenOpening::take(&utterance, id, &words, &args).is_none());
+                assert_eq!(ticket.validate(id, &words, &args), Some(321));
+            } else {
+                assert_eq!(words, "Click Calendar");
+                assert!(fast_control::SpokenOpening::take(&utterance, id, &words, &args).is_none());
+            }
             let _guard = self.released.clone().drop_guard();
             self.began.cancel();
             std::future::pending().await
@@ -2481,6 +2513,7 @@ async fn fast_voice_rejects_unsolicited_actions_waits_for_matching_words_and_int
     }
 
     let host = Arc::new(Gate {
+        opening,
         began: CancellationToken::new(),
         released: CancellationToken::new(),
     });
@@ -2511,15 +2544,21 @@ async fn fast_voice_rejects_unsolicited_actions_waits_for_matching_words_and_int
     let packet = |v: Value| Message::text(v.to_string());
     let mut rx = rx.map(|v| serde_json::from_str::<Value>(v.unwrap().to_text().unwrap()).unwrap());
     let call = |r: &str, action: &str| {
+        let args = if opening {
+            json!({"action":"press","frame":321,"key_sequence":"win","more":false})
+        } else {
+            json!({"action":"click","frame":321,"x":345,"y":420})
+        };
         packet(
             json!({"type":"response.done","response":{"id":r,"status":"completed","output":[{
-        "type":"function_call","name":"computer_use","call_id":action,"arguments":json!({"action":"click","frame":321,"x":345,"y":420}).to_string()}]}}),
+        "type":"function_call","name":"computer_use","call_id":action,"arguments":args.to_string()}]}}),
         )
     };
     tokio::time::timeout(Duration::from_secs(5),async {
         let setup=rx.next().await.unwrap();
         assert_eq!(setup["session"]["tools"].as_array().unwrap().len(),1);
         assert_eq!(setup["session"]["tools"][0]["name"],"computer_use");
+        assert!(!setup["session"]["tools"].to_string().contains("activate_installed"));
         assert_eq!(setup["session"]["output_modalities"],json!(["text"]));
         assert!(setup["session"]["audio"]["input"]["turn_detection"].is_null());
         tx.send(packet(json!({"type":"session.updated"}))).await.unwrap();
@@ -2540,7 +2579,12 @@ async fn fast_voice_rejects_unsolicited_actions_waits_for_matching_words_and_int
         tx.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"current"}))).await.unwrap();
         tx.send(packet(json!({"type":"response.created","response":{"id":"now"}}))).await.unwrap();
         tx.send(call("now","approved")).await.unwrap();
-        for (item,words) in [("old","Click Notes"),("current","Click Calendar")] {
+        if opening {
+            tx.send(packet(json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"current","delta":"打开微信"}))).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(50),host.began.cancelled()).await.is_err());
+        }
+        let final_words = if opening { "打开微信看一下" } else { "Click Calendar" };
+        for (item,words) in [("old","Click Notes"),("current",final_words)] {
             tx.send(packet(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":item,"transcript":words}))).await.unwrap();
         }
         host.began.cancelled().await;
@@ -2550,8 +2594,12 @@ async fn fast_voice_rejects_unsolicited_actions_waits_for_matching_words_and_int
         assert!(!host.released.is_cancelled());
         manager.audio("fast",id,speech_gate::voice(24_000,60)).unwrap();
         host.released.cancelled().await;
-        assert_eq!(rx.next().await.unwrap()["type"],"input_audio_buffer.append");
-        assert_eq!(rx.next().await.unwrap()["item"]["call_id"],"approved");
+        assert_eq!(manager.snapshot("fast",id).unwrap().metrics.transport.controls_revoked,1);
+        // Capture can now retire the host before the socket reads the PCM.
+        // Both the interruption receipt and the new speech must arrive once.
+        let pair=[rx.next().await.unwrap(),rx.next().await.unwrap()];
+        assert!(pair.iter().any(|packet|packet["type"]=="input_audio_buffer.append"));
+        assert!(pair.iter().any(|packet|packet["item"]["call_id"]=="approved"));
         assert!(tokio::time::timeout(Duration::from_millis(50),rx.next()).await.is_err());
     }).await.unwrap();
     manager.stop("fast", id).await.unwrap();
@@ -3839,6 +3887,7 @@ async fn qwen_native_live_submits_audio_before_images_and_commits_each_observati
                     json!({"type":"response.text.delta","response_id":"q1","delta":"发现会议结论"}),
                     json!({"type":"response.text.done","response_id":"q1","text":"发现会议结论"}),
                     json!({"type":"response.done","response":{"status":"completed"}}),
+                    json!({"type":"input_audio_buffer.committed","item_id":"q1"}),
                 ] {
                     socket
                         .send(Message::Text(event.to_string().into()))
@@ -3894,6 +3943,22 @@ async fn qwen_native_live_submits_audio_before_images_and_commits_each_observati
             .any(|entry| entry.text == "发现会议结论" && entry.complete)
     })
     .await;
+    until(|| {
+        manager
+            .snapshot("phone", &opened.id)
+            .unwrap()
+            .metrics
+            .transport
+            .unexpected_commits
+            == 1
+    })
+    .await;
+    let counters = manager
+        .snapshot("phone", &opened.id)
+        .unwrap()
+        .metrics
+        .transport;
+    assert_eq!((counters.audio_commits, counters.response_requests), (1, 1));
     assert_eq!(
         &*seen.lock().unwrap(),
         &[
@@ -4167,6 +4232,7 @@ async fn idle_capture_wakes_with_the_latest_frame_and_keeps_the_next_interval() 
     ticker.tick().await;
     for sequence in 1..=2 {
         tx.send_replace(Some(Frame {
+            received: std::time::Instant::now(),
             sequence,
             desktop_number: None,
             mime_type: "image/png".into(),

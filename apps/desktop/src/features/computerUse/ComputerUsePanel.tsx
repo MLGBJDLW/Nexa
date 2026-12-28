@@ -1,7 +1,7 @@
 import { ApprovalDialog } from '../../components/chat/ApprovalDialog';
 import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { MonitorPlay, History, ArrowUp, ChevronDown, ChevronUp, Eraser, Loader2, Mic, MicOff, Square, X } from 'lucide-react';
+import { AppWindow, FolderOpen, Globe2, Monitor, MousePointerClick, Wrench, MonitorPlay, History, ArrowUp, ChevronDown, ChevronUp, Eraser, Loader2, Mic, MicOff, Square, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { formatPaletteShortcut } from '../../lib/shortcuts';
 import type { ComputerPanelAction, ComputerPanelCommand, ComputerPanelView, SpeechStatus } from './panel';
@@ -9,6 +9,15 @@ import { usePanelAvatar } from './PanelAvatar';
 import { panelErrorKey } from './panel';
 import { panelWidth, usePillMotion, type PanelLayout } from './panelGeometry';
 import './computerUsePanel.css';
+
+const operationBadges = {
+  web: [Globe2, 'settings.fastSourceDirect'],
+  files: [FolderOpen, 'settings.fastSourceDirect'],
+  tool: [Wrench, 'settings.fastSourceDirect'],
+  desktop: [Monitor, 'settings.fastSourceDesktop'],
+  native: [AppWindow, 'settings.fastSourceApp'],
+  controls: [MousePointerClick, 'settings.fastSourceControls'],
+} as const;
 
 const speechMessages = {
   understanding: 'settings.computerUseUnderstanding',
@@ -154,6 +163,15 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     }
   }, [ready, liveCapture, data.epoch, dispatch, act, t]);
   useLayoutEffect(() => {
+    // Changing route or project revokes outstanding launches. A late receipt
+    // from the old scope must not clear or lock the next editable draft.
+    if (submission.current && submission.current.epoch !== data.epoch) {
+      submission.current = null;
+      setPending(false);
+    }
+    if (recording.current && recording.current.epoch !== data.epoch) recording.current = null;
+  }, [data.epoch]);
+  useLayoutEffect(() => {
     const submitted = submission.current;
     if (!submitted || data.response?.id !== submitted.id) return;
     if (data.response.accepted) {
@@ -219,6 +237,17 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     startMic(true,undefined,true);
   },[data.realtime,data.micBlocked,data.approval,active,collapsed,draft,startMic]);
   const escape = useRef(-Infinity);
+  const [escapeArmed, setEscapeArmed] = useState(false);
+  const clearEscape = useCallback(() => {
+    escape.current = -Infinity;
+    setEscapeArmed(false);
+  }, []);
+  useLayoutEffect(clearEscape, [clearEscape, data.epoch, data.runId, active, dictation?.id]);
+  useEffect(() => {
+    if (!escapeArmed) return;
+    const timer = window.setTimeout(clearEscape, 1000);
+    return () => window.clearTimeout(timer);
+  }, [clearEscape, escapeArmed]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
@@ -228,16 +257,24 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
         if(event.shiftKey)startLiveView();else toggleMic();
         return;
       }
-      if (event.shiftKey || event.key !== 'Escape') return;
+      if (event.shiftKey || event.metaKey || event.ctrlKey || event.key !== 'Escape') return;
+      if (!active) {
+        if (!collapsed) act({kind:'collapse'});
+        return;
+      }
       const now = performance.now();
-      if (active && (data.realtime && (dictation || startingMic) || now - escape.current <= 1000)) {
-        event.preventDefault(); stop(); escape.current = -Infinity;
-      } else if (!active && !collapsed) act({kind:'collapse'});
+      if ((data.realtime && (dictation || startingMic)) || now - escape.current <= 1000) {
+        event.preventDefault();
+        clearEscape();
+        stop();
+        return;
+      }
       escape.current = now;
+      setEscapeArmed(true);
     };
     window.addEventListener('keydown',key);
     return () => window.removeEventListener('keydown',key);
-  }, [act, collapsed, active, stop, toggleMic, startLiveView, inline, data.realtime, dictation, startingMic]);
+  }, [act, collapsed, active, stop, toggleMic, startLiveView, inline, data.realtime, dictation, startingMic, clearEscape]);
   useLayoutEffect(() => {
     if (collapsed) { recording.current = null; setStartingMic(undefined); }
     // Reattaching the native surface mid-task must neither steal the
@@ -294,7 +331,11 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const baseWidth = panelWidth(layout, draft, collapsed ? 'Nexa' : shortStatus, collapsed, pet.open, compact, pet.enabled, active);
   const sharing = !!data.realtime?.sharing && !!dictation && !collapsed;
   const canClear = !!(data.guideVisible || data.path?.includes('highlight'));
-  const width = Math.min(530, baseWidth + (canClear && compact && !collapsed ? 30 : 0) + (sharing ? 93 : 0));
+  // Reserve the same footprint before the first tool starts. Varying the
+  // badge must not move the Stop button while the user is reaching for it.
+  const showStopKeys = active && compact && !listening && !collapsed;
+  const controlWidth = showStopKeys ? Math.max(baseWidth, pet.enabled ? 226 : 324) : baseWidth;
+  const width = Math.min(530, controlWidth + (canClear && compact && !collapsed ? 30 : 0) + (sharing ? 93 : 0));
   useFitPanel(root, owner, collapsed, layout, width, inline);
   usePillMotion(root, !!pet.reduced);
   const peak = dictation?.recording ? Math.max(0,...dictation.levels.slice(12,23)) : 0;
@@ -304,7 +345,23 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const button = (name:string, icon:ReactNode, onClick:()=>void, disabled=false, tone='', help?:string) => (
     <button type="button" aria-description={help} aria-label={name} className={`cu-button ${tone}`} onClick={onClick} disabled={disabled}>{icon}</button>
   );
-  const activity = <span className="cu-activity" data-testid="fast-activity" aria-hidden="true"><i/><i/><i/></span>;
+  const source = data.operationSource;
+  const badge = source && Object.prototype.hasOwnProperty.call(operationBadges, source) ? operationBadges[source] : undefined;
+  const SourceIcon = badge?.[0];
+  const sourceName = badge ? t(badge[1]) : '';
+  const displays = source === 'desktop' ? data.displays : undefined;
+  const activity = <span className="cu-activity" data-testid="fast-activity" aria-hidden="true">
+    {SourceIcon && <span className="cu-source" data-testid="fast-operation-source" data-source={source}>
+      {displays ? <>
+        <span className="cu-displays" data-testid="control-displays">
+          {Array.from({length:Math.min(displays.count,4)},(_,i) =>
+            <b key={i} data-pointer={displays.pointer===i} data-peek={displays.peek===i}/>)}
+        </span>
+        <span>{displays.peek == null ? '×'+displays.count : (displays.peek+1)+' / '+displays.count}</span>
+      </> : <><SourceIcon size={13}/><span>{sourceName}</span></>}
+    </span>}
+    <i/><i/><i/>
+  </span>;
   const meter = dictation?.recording && (
     <div className="cu-meter" data-compact={listening || !!draft || editingVoice} data-testid="computer-use-meter" aria-hidden="true">
       {dictation.levels.map((height, index) => <i key={index} style={{height: 3 + height * 29}}/>)}
@@ -314,7 +371,8 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     <><Mic size={17}/>{dictation?.recording && <MicOff size={17} className="cu-mic-off"/>}</>,
     toggleMic, !!startingMic || !!dictation?.processing || data.micBlocked || pending,
     dictation?.recording ? 'cu-record' : 'cu-mic', [data.realtime?.model,formatPaletteShortcut('Mod+D')].filter(Boolean).join(' · '));
-  const stopButton = active && button(t('settings.computerUseStopPanel'),<Square size={12} fill="currentColor"/>,stop,false,'cu-stop');
+  const stopButton = active && button(t('settings.computerUseStopPanel'),<Square size={12} fill="currentColor"/>,stop,false,'cu-stop',
+    !data.realtime || !dictation ? t('settings.fastStopKeys') : undefined);
   const clear = button(t('settings.computerUseClear'),<Eraser size={15}/>,()=>{setError('');act({kind:'clear'});});
   const minimize = button(t(collapsed ? 'nav.expand' : 'app.minimizeWindow'),
     collapsed ? <ChevronDown size={16}/> : <ChevronUp size={16}/>,
@@ -371,7 +429,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     data-hint={!!voiceHint} data-menu={pet.open} data-reduced={!!pet.reduced} data-voice={!!dictation?.recording}
     style={{'--cu-width':width+'px','--cu-voice':strength} as CSSProperties}
     data-collapsed={collapsed} data-inline={inline || undefined} data-busy={active} data-layout={layout}
-    className="cu-panel" onPointerDown={() => { escape.current = -Infinity; }}
+    className="cu-panel" onPointerDown={clearEscape}
     onKeyDownCapture={event=>{if(pet.open && event.key==='Escape'){
       event.preventDefault();event.stopPropagation();pet.setOpen(false);gripRef.current?.focus({preventScroll:true});
     }}}>
@@ -390,7 +448,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
         </span>}
         {collapsed ? <button type="button" className="cu-summary" onClick={() => act({kind:'expand'})} aria-label={t('settings.computerUseOpen')} aria-describedby={summaryId}>
           {working && !data.approval && !warning && !data.notice && !error ? activity : <strong aria-hidden>{status}</strong>}
-          <span className="sr-only" id={summaryId}>{status}</span>
+          <span className="sr-only" id={summaryId}>{sourceName} {status}</span>
         </button> : <>
           <div className="cu-input" data-recording={!!dictation?.recording && !draft && !editingVoice}>
             {(!pet.enabled || !listening) && meter}
@@ -427,6 +485,8 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
             () => void send(draft), !ready, 'cu-send')}
         </>}
         {canClear && !collapsed && clear}
+        {showStopKeys && <kbd aria-hidden="true" className="cu-stop-keys" data-armed={escapeArmed}
+          data-testid="fast-stop-keys">Esc ×{escapeArmed ? 1 : 2}</kbd>}
         {stopButton}
         {!pet.enabled && minimize}
         {collapsed && !active && button(t('common.close'),<X size={15}/>,()=>act({kind:'close'}))}
@@ -438,7 +498,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
       {!collapsed && data.review && <div className="cu-approval"><ApprovalDialog request={data.review} embedded/></div>}
       {nativeControl}
       {!collapsed && !nativeControl && !data.review && !data.notice && !error && (working || discarded || data.approval) && <div data-testid="fast-progress" className={data.approval || (discarded && !compact) ? 'cu-state' : 'sr-only'}>
-        <span role="status">{status}</span>
+        <span role="status">{sourceName && !data.approval ? sourceName+' · ' : ''}{status}</span>
       </div>}
       {!collapsed && (error || data.notice) && <div role="alert" className="cu-notice">{error || data.notice}</div>}
     </div>

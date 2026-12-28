@@ -388,7 +388,8 @@ fn route_call_impl(
             }
             let observed_input = matches!(
                 action.as_str(),
-                "tap"
+                super::verified_sequence::ACTION
+                    | "tap"
                     | "click"
                     | "set_text"
                     | "scroll_forward"

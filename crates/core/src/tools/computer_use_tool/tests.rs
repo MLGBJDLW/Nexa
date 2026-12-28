@@ -2272,6 +2272,8 @@ fn target_patch_guard_detects_local_changes_without_rejecting_distant_changes() 
         #[cfg(all(windows, feature = "desktop-control"))]
         search_box: None,
         #[cfg(all(windows, feature = "desktop-control"))]
+        form_field: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
         route: Vec::new(),
         #[cfg(all(windows, feature = "desktop-control"))]
         guide_points: Vec::new(),

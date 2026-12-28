@@ -1785,6 +1785,7 @@ impl Database {
     /// evidence and cancellation. It never adopts the mounted chat, its
     /// sources, persona, prompt, draft, or a previous bar's turn.
     pub fn create_fast_workspace(&self, connection_id: &str) -> Result<String, CoreError> {
+        crate::control_history::prune(&self.conn())?;
         let id = format!("fast-control-{}", new_id());
         let rows = self.conn().execute(
             "INSERT INTO conversations(id,title,provider,model,agent_config_id,title_is_auto)
@@ -1823,14 +1824,14 @@ impl Database {
         }
         let db = self.conn();
         let mut stmt=db.prepare(
-            "SELECT r.id,r.status,substr(m.content,1,480),r.error_message IS NOT NULL
+            "SELECT r.id,r.status,m.content,r.error_message IS NOT NULL,m.id,r.turn_id
              FROM agent_task_runs r
              JOIN conversations c ON c.id=r.conversation_id
              JOIN messages m ON m.id=r.user_message_id AND m.conversation_id=c.id
              WHERE c.id=?1 AND c.archived_at IS NULL AND m.role='user'
              AND m.display_artifact_kind='fastComputerUse'
              AND coalesce(json_extract(m.artifacts_json,'$.computerUseModel.connectionId'),c.agent_config_id)=?2
-             AND r.model=?3 AND r.finished_at IS NOT NULL
+             AND r.model=?3 AND r.finished_at IS NOT NULL AND unixepoch(m.created_at)>unixepoch()-2592000
              ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1")?;
         let mut rows = stmt.query(rusqlite::params![workspace, connection, model])?;
         let Some(row) = rows.next()? else {
@@ -1838,18 +1839,35 @@ impl Database {
         };
         let run: String = row.get(0)?;
         let state: String = row.get(1)?;
-        let request: String = row.get(2)?;
+        let request: String = crate::control_history::load(
+            workspace,
+            &row.get::<_, String>(4)?,
+            "content",
+            row.get(2)?,
+        )?
+        .chars()
+        .take(480)
+        .collect();
         let error: bool = row.get(3)?;
+        let turn: String = row.get(5)?;
+        let note = crate::control_history::read_note(&db, workspace, &turn)?;
         let (views,delivered,uncertain):(i64,i64,i64)=db.query_row(
             "SELECT count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.status')='inspection'),
-               count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.evidence.delivery')='delivered'),
+               coalesce(sum(CASE
+                 WHEN json_type(payload_json,'$.run.artifacts.sequence.steps')='array' THEN
+                   (SELECT count(*) FROM json_each(payload_json,'$.run.artifacts.sequence.steps') AS step
+                    WHERE step.type='object' AND json_extract(step.value,'$.status')='verified'
+                      AND json_extract(step.value,'$.action') IN ('move','scroll','click','type','set_text','scroll_forward','scroll_backward'))
+                 WHEN json_extract(payload_json,'$.run.artifacts.data.evidence.delivery')='delivered' THEN 1
+                 ELSE 0 END),0),
                count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.evidence.uncertain')=1 OR
                                       json_extract(payload_json,'$.run.artifacts.sideEffect')='may_have_occurred')
              FROM agent_run_events WHERE run_id=?1 AND kind='toolCompleted'",
             [&run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         Ok(Some(
             serde_json::json!({"request":request,"views":views,"delivered":delivered,
-            "uncertain":error||uncertain>0||state!="completed"}),
+            "uncertain":error||uncertain>0||state!="completed"||note.as_ref().is_some_and(|n| n.uncertain),
+            "lastBatch":note.and_then(|n| n.last_batch)}),
         ))
     }
 
@@ -3008,6 +3026,18 @@ impl Database {
             existing_sort_order,
         )) = existing
         {
+            let existing_content = crate::control_history::load(
+                &message.conversation_id,
+                &existing_message_id,
+                "content",
+                existing_content,
+            )?;
+            let existing_artifacts = crate::control_history::artifacts(
+                &message.conversation_id,
+                &existing_message_id,
+                existing_artifacts,
+                false,
+            )?;
             let same_request = existing_content == message.content
                 && existing_artifacts == artifacts_json
                 && images.matches(existing_attachments.as_deref())
@@ -3054,10 +3084,10 @@ impl Database {
                 &message.id,
                 &message.conversation_id,
                 role,
-                &message.content,
+                crate::control_history::store(&message.conversation_id,&message.id,"content",&message.content)?.as_ref(),
                 &message.tool_call_id,
                 &tool_calls_json,
-                &artifacts_json,
+                crate::control_history::artifacts(&message.conversation_id,&message.id,artifacts_json,true)?,
                 message.token_count,
                 next,
                 &message.thinking,
@@ -4564,13 +4594,13 @@ fn insert_message(
                 &msg.id,
                 &msg.conversation_id,
                 role_str,
-                &msg.content,
+                crate::control_history::store(&msg.conversation_id,&msg.id,"content",&msg.content)?.as_ref(),
                 &msg.tool_call_id,
                 &tool_calls_json,
-                &artifacts_json,
+                crate::control_history::artifacts(&msg.conversation_id,&msg.id,artifacts_json,true)?,
                 msg.token_count,
                 msg.sort_order,
-                &msg.thinking,
+                msg.thinking.as_deref().map(|text|crate::control_history::store(&msg.conversation_id,&msg.id,"thinking",text)).transpose()?.as_deref(),
                 images.store(conn)?,
             ],
         )?;
@@ -4600,6 +4630,14 @@ impl Database {
             Some(json) => serde_json::from_str::<serde_json::Value>(&json)?,
             None => serde_json::json!({}),
         };
+        let content =
+            crate::control_history::load(&conversation_id, message_id, "content", content)?;
+        crate::control_history::project_artifacts(
+            &conversation_id,
+            message_id,
+            &mut artifacts,
+            false,
+        )?;
         let replay_changed = artifacts
             .get(LLM_CONTEXT_CONTENT_ARTIFACT_KEY)
             .and_then(serde_json::Value::as_str)
@@ -4636,6 +4674,12 @@ impl Database {
             }
         }
 
+        crate::control_history::project_artifacts(
+            &conversation_id,
+            message_id,
+            &mut artifacts,
+            true,
+        )?;
         let artifacts_json = serde_json::to_string(&artifacts)?;
         let affected = conn.execute(
             "UPDATE messages SET artifacts_json = ?2 WHERE id = ?1",
@@ -4832,6 +4876,12 @@ impl Database {
                 thinking,
                 image_attachments_json,
             ) = row?;
+            let content = crate::control_history::load(&conv_id, &id, "content", content)?;
+            let thinking = thinking
+                .map(|v| crate::control_history::load(&conv_id, &id, "thinking", v))
+                .transpose()?;
+            let artifacts_json =
+                crate::control_history::artifacts(&conv_id, &id, artifacts_json, false)?;
             let tool_calls: Vec<ToolCallRequest> = match tc_json {
                 Some(json) => serde_json::from_str(&json)?,
                 None => Vec::new(),
@@ -6759,6 +6809,100 @@ mod tests {
         db.archive_conversation(&a).unwrap();
         assert!(db.list_archived_conversations().unwrap().is_empty());
         assert!(db.create_fast_workspace("missing").is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn control_history_real_launch_replay_reset_and_retention() {
+        let db = Database::open_memory().unwrap();
+        db.conn().execute("INSERT INTO agent_configs(id,name,provider,model,api_key) VALUES('fixture','Fixture','open_ai','test','')",[]).unwrap();
+        let chat = db.create_fast_workspace("fixture").unwrap();
+        let mut msg = title_test_message(
+            "control-id",
+            Role::User,
+            "personal bar request",
+            Some("fastComputerUse"),
+        );
+        msg.conversation_id = chat.clone();
+        msg.artifacts.as_mut().unwrap()["llmContextContent"] =
+            serde_json::json!("private projection");
+        msg.artifacts.as_mut().unwrap()["computerUseInstructions"] =
+            serde_json::json!("private instructions");
+        let send = || {
+            db.create_agent_turn_and_run(
+                &msg,
+                "Fixture",
+                Some("open_ai"),
+                Some("test"),
+                "test-turn",
+            )
+            .unwrap()
+        };
+        let run = send();
+        assert!(send().reused);
+        let raw: String = db
+            .conn()
+            .query_row(
+                "SELECT content || artifacts_json FROM messages WHERE id='control-id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!raw.contains("personal bar request") && !raw.contains("private projection"));
+        assert!(!raw.contains("private instructions"));
+        let history = db.get_messages(&chat).unwrap();
+        assert_eq!(history[0].content, msg.content);
+        assert_eq!(history[0].artifacts, msg.artifacts);
+        let mut note = crate::control_history::Note::default();
+        note.record("web_search", false, None);
+        note.record(
+            "computer_use",
+            true,
+            Some(&serde_json::json!({"sequence":{
+                "total":2, "completed":1, "replay":false,
+                "steps":[{"status":"verified"},{"status":"unverified"}]
+            }})),
+        );
+        db.save_control_note(&chat, &run.turn_id, &note).unwrap();
+        db.conn()
+            .execute("UPDATE control_resume_notes SET expires_at=0", [])
+            .unwrap();
+        crate::control_history::prune(&db.conn()).unwrap();
+        assert_eq!(
+            db.control_note(&chat, &run.turn_id).unwrap(),
+            Some(note.clone())
+        );
+        db.save_control_note(&chat, &run.turn_id, &note).unwrap();
+        db.finish_agent_task_run(&run.run_id, "completed", None, None, None)
+            .unwrap();
+        let checkpoint = db
+            .fast_bar_checkpoint(&chat, "fixture", "test")
+            .unwrap()
+            .unwrap();
+        assert_eq!(checkpoint["lastBatch"]["verified"], 1);
+        assert_eq!(checkpoint["uncertain"], true);
+        assert_eq!(
+            db.fast_bar_checkpoint(&chat, "fixture", "test")
+                .unwrap()
+                .unwrap()["request"],
+            msg.content
+        );
+        db.conn()
+            .execute("UPDATE control_resume_notes SET expires_at=0", [])
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE messages SET created_at=datetime('now','-31 days')",
+                [],
+            )
+            .unwrap();
+        crate::control_history::prune(&db.conn()).unwrap();
+        assert!(db.control_note(&chat, &run.turn_id).unwrap().is_none());
+        assert!(db.get_messages(&chat).unwrap()[0].content.is_empty());
+        assert!(db
+            .fast_bar_checkpoint(&chat, "fixture", "test")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

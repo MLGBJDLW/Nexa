@@ -855,6 +855,12 @@ fn get_projection_messages(
             thinking,
             attachments_json,
         ) = row?;
+        let content = crate::control_history::load(&conversation_id, &id, "content", content)?;
+        let thinking = thinking
+            .map(|v| crate::control_history::load(&conversation_id, &id, "thinking", v))
+            .transpose()?;
+        let artifacts_json =
+            crate::control_history::artifacts(&conversation_id, &id, artifacts_json, false)?;
         materialized_bytes = materialized_bytes
             .saturating_add(content.len())
             .saturating_add(artifacts_json.as_ref().map_or(0, String::len));

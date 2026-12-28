@@ -61,7 +61,9 @@ mod context_compaction;
 mod context_handoff;
 mod context_metrics;
 pub mod context_window;
+mod delegation;
 mod desktop_resume;
+mod desktop_review;
 pub use desktop_resume::restore_pending_desktop_evidence;
 mod deepseek_grounding;
 mod direct_dispatch;
@@ -382,6 +384,9 @@ pub struct AgentConfig {
     /// The current instruction explicitly requests guidance without input.
     #[serde(skip)]
     pub fast_instruction_only: bool,
+    /// Issued for one local bar submission. Never restored from a replay.
+    #[serde(skip)]
+    pub panel_plan: Option<crate::nexa_mode::hybrid::Plan>,
     /// Host-owned task intent for a delegated worker. Handoff packets contain
     /// tool names and parent context that must not create child completion gates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -538,10 +543,19 @@ impl AgentConfig {
     }
 
     pub fn tool_approval_guidance(&self) -> &'static str {
+        if self.panel_plan.as_ref().is_some_and(|plan| !plan.desktop) {
+            return self.tool_approval_mode.prompt_guidance();
+        }
         if self.request_kind.is_fast_computer_use() && self.fast_instruction_only {
             "Follow the user's instruction for this turn. Explain or inspect as requested. Point only if asked. Do not click, type, submit or switch apps. Answer briefly without discussing modes."
         } else if self.request_kind.is_fast_computer_use() && self.execution_mode.is_plan() {
             read_only_prompt_section(self.request_kind)
+        } else if self.request_kind == AgentRequestKind::SubagentWorker {
+            match self.tool_approval_mode {
+                ToolApprovalMode::AllowAll => "Full Access is enabled. Use the delegated file readers for authorized absolute paths. The worker's tool list, read-only policy and private checkout for writes and commands still apply.",
+                ToolApprovalMode::Ask => "Use only delegated tools. Submit needed file reads through normal approval even outside this workspace. A previous session or a handoff cannot grant access. Keep writes and commands inside the private checkout.",
+                ToolApprovalMode::DenyAll => ToolApprovalMode::DenyAll.prompt_guidance(),
+            }
         } else if self.request_kind == AgentRequestKind::FastAnswer {
             "Answer the caller's question directly and briefly. This turn has no device tools."
         } else if self.nexa_mode_control() {
@@ -571,6 +585,17 @@ impl ToolRegistry {
         }
         if config.request_kind == AgentRequestKind::FastAnswer {
             return self.filtered(&[]);
+        }
+        #[cfg(all(windows, feature = "desktop-control"))]
+        if let Some(plan) = &config.panel_plan {
+            if !config.fast_instruction_only && !config.execution_mode.is_plan() {
+                return self
+                    .for_panel_request(plan)
+                    .with_window_pixel_preference(config.native_vision == Some(true));
+            }
+            if !plan.desktop {
+                return self.filtered(&[]);
+            }
         }
         #[cfg(all(windows, feature = "desktop-control"))]
         let tools = if self.contains("nexa_desktop") {
@@ -696,6 +721,7 @@ impl Default for AgentConfig {
             request_kind: AgentRequestKind::MainAgentStep,
             voice_correction: None,
             fast_instruction_only: false,
+            panel_plan: None,
             delegated_task: None,
             summarization_model: None,
             summarization_provider_type: None,

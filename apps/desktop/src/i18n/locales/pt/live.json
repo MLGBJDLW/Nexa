@@ -155,6 +155,7 @@
   "phoneSpeech": "Transcrição com falantes no celular",
   "phoneSpeechHint": "O áudio vai para o serviço de voz do celular. O modelo selecionado traduz ou analisa o texto. Confira os falantes.",
   "phoneBackground": "Reuniões de áudio podem continuar com a tela bloqueada. Permita notificações para silenciar ou parar.",
+  "phoneProjection": "Com a permissão do Android, o modelo recebe a tela escolhida neste intervalo, mesmo ao trocar de app. O microfone fica desligado. Pare o compartilhamento pela notificação.",
   "phoneForeground": "Mantenha o aplicativo aberto. Com vídeo ou sem notificações, o bloqueio pode interromper a gravação.",
   "phoneSetup": "Configure a transcrição de reuniões nos ajustes de voz para distinguir os falantes.",
   "phoneQueue": "Áudio aguardando transcrição",

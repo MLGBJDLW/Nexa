@@ -2960,6 +2960,7 @@ Every answer that uses knowledge base search results.
     // Old runs keep NULL. Never backfill them from today's account list.
     ("v190_task_launch_route", "ALTER TABLE agent_task_runs ADD COLUMN launch_route_json TEXT;"),
     ("v191_goal_continuation", include_str!("v191_goal_continuation.sql")),
+    ("v192_control_resume", include_str!("v192_control_resume.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.

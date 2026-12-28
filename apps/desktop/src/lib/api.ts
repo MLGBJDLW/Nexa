@@ -1745,6 +1745,9 @@ export const getInvestigationGraph = (runId: string) =>
 export const listToolAccessMap = () =>
   invoke<ToolAccessInfo[]>('list_tool_access_map_cmd');
 
+export const listWorkerToolAccess = () =>
+  invoke<ToolAccessInfo[]>('list_tool_access_map_cmd', { workerOnly: true });
+
 export const getLearningGovernanceSnapshot = () =>
   invoke<LearningGovernanceSnapshot>('get_learning_governance_snapshot_cmd');
 

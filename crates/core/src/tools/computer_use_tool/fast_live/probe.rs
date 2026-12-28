@@ -110,6 +110,55 @@ fn project(frame: &Evidence, window: &WindowSnapshot, hints: Vec<platform::Hint>
 }
 
 impl Desktop {
+    /// Reuse the bounded foreground probe. Only the caller's exact labels are
+    /// candidates, and only the current full observation may propose a form.
+    pub(in crate::tools) async fn form_positions(
+        &self,
+        number: u64,
+        labels: Vec<String>,
+    ) -> Option<Vec<(FormField, (u32, u32))>> {
+        let epoch = physical_epoch();
+        let (window, mapping) = {
+            let frames = self.frames.lock().ok()?;
+            let frame = frames.back()?;
+            let window = receiver(
+                frame,
+                number,
+                self.invalid_through.load(AtomicOrdering::Acquire),
+                epoch,
+            )?;
+            if !epoch.is_monitored() || !matches!(frame.framing, Framing::Full) {
+                return None;
+            }
+            (window.clone(), frame.capture_mapping())
+        };
+        let expires = Instant::now() + Duration::from_millis(500);
+        let fields = self
+            .probe
+            .run(expires, move |client, valid| {
+                let current = || valid() && physical_epoch() == epoch;
+                if !current() || !mapping.current() {
+                    return None;
+                }
+                let fields = FormField::locate(client, &window, &labels, current)?;
+                (current() && mapping.current()).then_some(fields)
+            })
+            .await
+            .ok()?;
+        let frames = self.frames.lock().ok()?;
+        let frame = frames.back()?;
+        let window = receiver(
+            frame,
+            number,
+            self.invalid_through.load(AtomicOrdering::Acquire),
+            physical_epoch(),
+        )?;
+        fields
+            .into_iter()
+            .map(|f| Some((f, label::project(frame, window, f.center())?)))
+            .collect()
+    }
+
     pub async fn probe_control_hints(&self, number: u64, db: &Database) -> FrameHints {
         let start = Instant::now();
         let epoch = physical_epoch();

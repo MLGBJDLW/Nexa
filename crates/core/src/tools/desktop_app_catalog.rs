@@ -244,7 +244,7 @@ pub(crate) fn approved_identity(id: &str) -> Option<String> {
         .map(|e| e.application.stable_id())
 }
 
-#[cfg(all(test, windows, feature = "desktop-control"))]
+#[cfg(all(windows, feature = "desktop-control"))]
 pub(super) fn token_for(
     scope: Option<&str>,
     app: InstalledApplication,

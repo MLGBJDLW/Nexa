@@ -2,6 +2,209 @@ use super::*;
 use crate::tools::ToolOutput;
 use serde_json::{json, Value};
 
+#[cfg(all(windows, feature = "desktop-control"))]
+#[tokio::test]
+async fn hybrid_bar_reads_only_the_selected_project_and_revalidates_it() {
+    let db = Database::open_memory().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("README.md"), "private fixture marker").unwrap();
+    std::fs::write(root.path().join("AGENTS.md"), "unrequested rules fixture").unwrap();
+    let sibling = other.path().join("elsewhere.txt");
+    std::fs::write(&sibling, "out of scope").unwrap();
+    let project = db
+        .create_project(
+            &serde_json::from_value(json!({"name":"test","workspaceRoots":[root.path()]})).unwrap(),
+        )
+        .unwrap();
+    let words = "读取项目文件 README.md";
+    let plan =
+        crate::nexa_mode::hybrid::Plan::resolve(&db, words, "auto", Some(&project.id)).unwrap();
+    let config = AgentConfig {
+        model: Some("mock-model".into()),
+        request_kind: AgentRequestKind::FastComputerUse {
+            minimum_reasoning: true,
+        },
+        panel_plan: Some(plan),
+        tool_approval_mode: ToolApprovalMode::AllowAll,
+        system_prompt: FAST_COMPUTER_USE_PROMPT.into(),
+        ..Default::default()
+    };
+    let registry = crate::tools::default_tool_registry().for_fast_computer_use(&config);
+    assert!(registry.contains("read_file"));
+    for denied in [
+        "run_shell",
+        "computer_use",
+        "edit_file",
+        "web_search",
+        "desktop_automation",
+        "search_sessions",
+    ] {
+        assert!(!registry.contains(denied));
+    }
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let executor = AgentExecutor::new(
+        Box::new(super::ToolSurfaceCapturingProvider {
+            tool_names: requests.clone(),
+            latest_user_texts: Default::default(),
+        }),
+        registry.clone(),
+        config,
+    );
+    let chat = db
+        .create_conversation(
+            &serde_json::from_value(json!({"provider":"fixture","model":"mock-model"})).unwrap(),
+        )
+        .unwrap();
+    let (tx, _rx) = mpsc::channel(256);
+    executor
+        .run(
+            vec![],
+            vec![ContentPart::Text { text: words.into() }],
+            &db,
+            Some(&chat.id),
+            None,
+            tx,
+            0,
+        )
+        .await
+        .unwrap();
+    let saved = db.get_messages(&chat.id).unwrap();
+    assert!(saved
+        .iter()
+        .any(|m| m.content.contains("private fixture marker")));
+    assert!(!saved
+        .iter()
+        .any(|m| m.content.contains("unrequested rules fixture")));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let args = json!({"path":sibling}).to_string();
+    let result = registry
+        .execute(
+            "read_file",
+            crate::tools::ToolExecutionContext::new("block", &args, &db, &[]),
+        )
+        .await;
+    assert!(result.is_err() || result.unwrap().is_error);
+    db.conn()
+        .execute("UPDATE projects SET archived=1", [])
+        .unwrap();
+    let result = registry
+        .execute(
+            "read_file",
+            crate::tools::ToolExecutionContext::new("revoke", r#"{"path":"README.md"}"#, &db, &[]),
+        )
+        .await;
+    assert!(result.is_err());
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[tokio::test]
+async fn hybrid_bar_mixed_chain_uses_the_direct_receipt_before_the_first_frame() {
+    struct Fixture(&'static str, Arc<Mutex<Vec<String>>>);
+    #[async_trait]
+    impl Tool for Fixture {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn ownership_selector(&self) -> &str {
+            if self.0 == "nexa_desktop" {
+                "computer_control"
+            } else {
+                self.0
+            }
+        }
+        fn description(&self) -> &str {
+            "fixture"
+        }
+        fn parameters_schema(&self) -> Value {
+            if self.0 == "nexa_desktop" {
+                use crate::live_analysis::fast_control;
+                fast_control::desktop_definition(fast_control::definition(), false, true).parameters
+            } else {
+                json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})
+            }
+        }
+        fn is_read_only(&self, _: &Value) -> bool {
+            true
+        }
+        async fn execute(
+            &self,
+            ctx: crate::tools::ToolExecutionContext<'_>,
+        ) -> Result<ToolResult, CoreError> {
+            let args: Value = serde_json::from_str(ctx.arguments).unwrap();
+            self.1.lock().unwrap().push(self.0.into());
+            let mut out = ToolOutput::text("host evidence");
+            if self.0 == "nexa_desktop" {
+                assert_eq!(args, json!({"action":"observe"}));
+                out.data = Some(
+                    json!({"status":"inspection","frame":12,"fullDesktop":true,"evidence":{"delivery":"not_sent","uncertain":false}}),
+                );
+            } else {
+                assert_eq!(args, json!({"query":"北京天气"}));
+                return Ok(ToolResult {
+                    call_id: ctx.call_id.into(),
+                    content: "Weather fixture".into(),
+                    is_error: false,
+                    artifacts: Some(
+                        json!({"kind":"webSearchResults","search":{"results":[{"title":"Weather fixture"}]}}),
+                    ),
+                });
+            }
+            Ok(ToolResult::from_output(ctx.call_id, false, out))
+        }
+    }
+    let db = Database::open_memory().unwrap();
+    let mut tools =
+        ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+    let recorded = Arc::new(Mutex::new(vec![]));
+    for name in ["nexa_desktop", "web_search"] {
+        tools.register(Box::new(Fixture(name, recorded.clone())));
+    }
+    let words = "联网搜索北京天气，然后填进草稿";
+    let executor = AgentExecutor::new(
+        Box::new(super::ToolSurfaceCapturingProvider {
+            tool_names: Default::default(),
+            latest_user_texts: Default::default(),
+        }),
+        tools,
+        AgentConfig {
+            system_prompt: FAST_COMPUTER_USE_PROMPT.into(),
+            model: Some("mock-model".into()),
+            native_vision: Some(true),
+            request_kind: AgentRequestKind::FastComputerUse {
+                minimum_reasoning: true,
+            },
+            panel_plan: Some(
+                crate::nexa_mode::hybrid::Plan::resolve(&db, words, "auto", None).unwrap(),
+            ),
+            tool_approval_mode: ToolApprovalMode::AllowAll,
+            ..Default::default()
+        },
+    );
+    let chat = db
+        .create_conversation(
+            &serde_json::from_value(json!({"provider":"fixture","model":"mock-model"})).unwrap(),
+        )
+        .unwrap();
+    let (tx, _rx) = mpsc::channel(256);
+    executor
+        .run(
+            vec![],
+            vec![ContentPart::Text { text: words.into() }],
+            &db,
+            Some(&chat.id),
+            None,
+            tx,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *recorded.lock().unwrap(),
+        vec!["web_search", "nexa_desktop"]
+    );
+}
+
 #[derive(Default)]
 pub(super) struct Page(Arc<AtomicUsize>);
 
@@ -987,4 +1190,187 @@ async fn fast_phone_button_routes_through_real_observation_and_highlight_without
             assert_eq!(result.unwrap().text_content(), "已标出按钮，没有点击。");
         }
     }
+}
+
+/// Only the Android IPC boundary is simulated. Keep the real local controller,
+/// public computer_use routing, observation fence, and durable action receipts.
+#[tokio::test]
+async fn fast_phone_verified_sequence_fills_two_fields_without_model_or_replay() {
+    use crate::tools::phone_control_tool::{
+        ControlFence, FormIntent, PhoneControlHost, PhoneControlTool,
+    };
+    const REQUEST: &str = "填写：标题=春天；城市=杭州";
+    struct FormDevice {
+        calls: AtomicUsize,
+        fence: Mutex<ControlFence>,
+        intent: Mutex<Option<FormIntent>>,
+    }
+    #[async_trait]
+    impl PhoneControlHost for FormDevice {
+        fn local_only(&self) -> bool {
+            true
+        }
+        fn allows_form(&self, steps: &[Value]) -> bool {
+            self.intent
+                .lock()
+                .unwrap()
+                .take()
+                .is_some_and(|intent| intent.matches(steps))
+        }
+        async fn control(
+            &self,
+            _: &str,
+            args: Value,
+            cancel: tokio_util::sync::CancellationToken,
+        ) -> Result<Value, CoreError> {
+            assert!(!cancel.is_cancelled());
+            assert_eq!(args["deviceId"], "local");
+            let commit = self.fence.lock().unwrap().reserve(&args)?;
+            assert!(!commit, "the form must never submit");
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            match call {
+                0 => assert_eq!(args["action"], "observe"),
+                1 | 2 => {
+                    assert_eq!(args["action"], "set_text");
+                    assert_eq!(args["packageName"], "demo.editor");
+                    assert_eq!(args["observationId"], format!("local-{}", call - 1));
+                    assert_eq!(args["nexaSequence"]["index"], call - 1);
+                    // A heading appeared after the first write. Using the old
+                    // City node number would now edit the Title a second time.
+                    let (id, value) = if call == 1 {
+                        (0, "春天")
+                    } else {
+                        (2, "杭州")
+                    };
+                    assert_eq!(args["nodeId"], id);
+                    assert_eq!(args["text"], value);
+                }
+                _ => panic!("unexpected input or replay after both writes"),
+            }
+            let mut nodes = vec![];
+            if call > 0 {
+                nodes.push(json!({"nodeId":0,"class":"android.widget.TextView","text":"表单"}));
+            }
+            let ids = if call == 0 { [0, 1] } else { [1, 2] };
+            for (i, (label, value)) in [("标题", "春天"), ("城市", "杭州")].into_iter().enumerate()
+            {
+                let top = 80 + i * 60;
+                nodes.push(json!({"nodeId":ids[i],"class":"android.widget.EditText","fieldLabel":label,
+                    "text":if call>i {value} else {""},"editable":true,"enabled":true,"focused":false,
+                    "visibleBounds":[20,top,300,top+48]}));
+            }
+            let mut result = json!({"packageName":"demo.editor","observationId":format!("local-{call}"),
+                "nodes":nodes,"truncated":false,"containsSensitiveFields":false,"sensitiveFieldsOmitted":true});
+            if call > 0 {
+                result["actionAccepted"] = json!(true);
+                result["actionPerformed"] = json!(true);
+                result["actionOutcomeUnknown"] = json!(false);
+                result["screenChanged"] = json!(true);
+                result["verified"] = json!(true);
+                result["textMatched"] = json!(true);
+                result["inputMethod"] = json!("accessibility_set_text");
+                result["frameId"] = json!(format!("frame-{call}"));
+                result["image"] = json!({"width":320,"height":640,"displayWidth":320,"displayHeight":640,"base64":"aGVsbG8="});
+                result["nativeSequence"] = json!({"index":call-1,"nodeIds":ids});
+            }
+            self.fence
+                .lock()
+                .unwrap()
+                .finish(args["action"].as_str().unwrap(), commit, &result);
+            Ok(result)
+        }
+    }
+    let db = Database::open_memory().unwrap();
+    let activity = crate::activity::ActivityRuntime::with_database(db.clone()).unwrap();
+    let chat = db
+        .create_conversation(
+            &serde_json::from_value(json!({"provider":"fixture","model":"mock-model"})).unwrap(),
+        )
+        .unwrap();
+    let device = Arc::new(FormDevice {
+        calls: AtomicUsize::new(0),
+        fence: Mutex::new(ControlFence::new(REQUEST)),
+        intent: Mutex::new(FormIntent::parse(REQUEST)),
+    });
+    let mut tools =
+        ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+    tools.register(Box::new(PhoneControlTool(device.clone())));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let executor = AgentExecutor::new(
+        Box::new(super::ToolSurfaceCapturingProvider {
+            tool_names: requests.clone(),
+            latest_user_texts: Default::default(),
+        }),
+        tools,
+        AgentConfig {
+            model: Some("mock-model".into()),
+            system_prompt: FAST_PHONE_PROMPT.into(),
+            native_vision: Some(false),
+            request_kind: AgentRequestKind::FastComputerUse {
+                minimum_reasoning: true,
+            },
+            tool_approval_mode: ToolApprovalMode::Ask,
+            max_iterations: 5,
+            ..Default::default()
+        },
+    )
+    .with_activity_runtime(activity);
+    let (tx, _rx) = mpsc::channel(256);
+    let result = executor
+        .run(
+            vec![],
+            vec![ContentPart::Text {
+                text: REQUEST.into(),
+            }],
+            &db,
+            Some(&chat.id),
+            None,
+            tx,
+            0,
+        )
+        .await
+        .unwrap();
+    let history = db.get_messages(&chat.id).unwrap();
+    let calls = history
+        .iter()
+        .flat_map(|msg| &msg.tool_calls)
+        .map(|call| {
+            assert_eq!(call.name, "computer_use");
+            serde_json::from_str::<Value>(&call.arguments).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call| call["action"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("observe"), Some("verified_sequence")]
+    );
+    assert_eq!(calls[1]["stepCount"], 2);
+    assert!(
+        calls[1].get("commands").is_none(),
+        "no persisted field contents"
+    );
+    let receipts = history
+        .iter()
+        .filter(|msg| msg.role == Role::Tool)
+        .collect::<Vec<_>>();
+    assert_eq!(receipts.len(), 2);
+    let sequence = &receipts[1].artifacts.as_ref().unwrap()["sequence"];
+    assert_eq!(sequence["completed"], 2);
+    assert!(sequence["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|step| step["action"] == "set_text" && step["status"] == "verified"));
+    assert_eq!(device.calls.load(Ordering::SeqCst), 3);
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "no model call for exact assignments"
+    );
+    assert!(
+        result.text_content().contains("已填写并核对"),
+        "{}",
+        result.text_content()
+    );
 }

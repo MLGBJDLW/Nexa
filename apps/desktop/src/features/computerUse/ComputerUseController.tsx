@@ -15,6 +15,7 @@ import { readComputerPreferences, type ComputerPanelAction, type ComputerPanelDa
 import { usePanelDictation } from './usePanelDictation';
 import { usePanelWindow } from './usePanelWindow';
 import { panelErrorKey } from './panel';
+import { displayOverview, operationSource } from './operationSource';
 import { recentGestures } from './GestureTrail';
 
 interface Props {
@@ -185,11 +186,11 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
         measuring.current?.mark('launch');setStarting(false);
         if(!accepted)throw new Error(t('common.retry'));
       }
-    }).catch(()=>{
+    }).catch(error=>{
       if(!alive.current || controller.signal.aborted)return;
       pointer.clear();
       setStarting(false);measuring.current?.end('failed');
-      setNotice(t('settings.fastFailed'));
+      setNotice(t(panelErrorKey(error)));
     }).finally(()=>{
       if(voiceLaunch.current===controller)voiceLaunch.current=null;
     });
@@ -251,6 +252,13 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
 
   const path = useMemo(() => busy ? recentGestures(workspace.toolCalls) : [], [busy,workspace.toolCalls]);
   const last=workspace.toolCalls[workspace.toolCalls.length-1];
+  const takenOver = present.current && !queued && !starting && workspace.toolCalls.some(
+    call => ['desktop_pace_interrupted','control_review_declined'].includes(
+      (call.artifacts as {code?: string} | undefined)?.code ?? ''),
+  );
+  const afterClickStop = present.current && !queued && !starting && workspace.toolCalls.some(
+    call => (call.artifacts as {data?: {afterClickReview?:string}} | undefined)?.data?.afterClickReview === 'taken_over',
+  );
   const uncertain=workspace.toolCalls.some(call=>{
     const info=call.artifacts as {code?:string;sideEffect?:string;data?:{evidence?:{uncertain?:boolean}}}|undefined;
     return info?.code==='computer_action_uncertain'||info?.sideEffect==='may_have_occurred'||info?.data?.evidence?.uncertain;
@@ -279,10 +287,14 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     guideVisible,answered:!!finalAnswer&&!uncertain&&!failed&&!queued,
     controlRunId:busy && workspace.activeId ? streamStore.getRunId(workspace.activeId) : undefined,
     epoch, workspaceId:workspace.activeId??null, runId: busy ? runId : undefined, plan:false, canSend:voice.shared || (canSend && (!voice.active || !!voice.status?.textInput)), busy, approval: needsReview && (busy || voice.active), path,
+    displays: busy && present.current && !starting && !queued ? displayOverview(last) : undefined,
+    operationSource: busy && present.current && !starting && !queued ? operationSource(last) : undefined,
     review:workspace.approval??undefined,
     notice: notice || (!workspace.loading && !agent ? t('chat.noConfigError') :
       needsReview && !workspace.approval ? t('settings.toolApproval') :
-      failed ? t(uncertain?'settings.fastCheckPrevious':'settings.fastFailed') : ''),
+      afterClickStop ? t(uncertain ? 'settings.fastCheckPrevious' : 'settings.controlStoppedAfter') :
+      takenOver ? t(uncertain ? 'settings.fastCheckPrevious' : 'settings.fastTakenOver') :
+      failed ? t(uncertain?'settings.fastCheckPrevious':panelErrorKey(workspace.error)) : ''),
     response, micBlocked, pet:preferences.pet, continuous: !realtime && !!preferences.continuous, handsFree, realtime:voice.status,
     transcript, dictation: voice.meter ?? (dictation.id ? {id:dictation.id, recording:dictation.recording,
       processing:dictation.processing, levels:dictation.levels} : undefined),
@@ -336,6 +348,10 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       // request quoted, without a tool call, ticket or execution grant.
       const note=[
         t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)}),
+        ...(prior.lastBatch ? [t('settings.fastCheckpointBatch',{
+          verified:String(prior.lastBatch.verified),unverified:String(prior.lastBatch.unverified),
+          skipped:String(prior.lastBatch.withheld+prior.lastBatch.notStarted),
+        })] : []),
         ...(prior.uncertain ? [t('settings.fastCheckPrevious')] : []),
         JSON.stringify(prior.request),
       ].join('\n');
@@ -475,6 +491,12 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     return () => { alive.current = false; launch.current?.controller.abort(); voiceLaunch.current?.abort(); };
   }, []);
   useLayoutEffect(() => {
+    launch.current?.controller.abort();
+    launch.current = null;
+    acceptedLaunch.current = null;
+    voiceLaunch.current?.abort();
+    voiceLaunch.current = null;
+    setQueued(undefined);
     ++recovery.current;setRecovered(undefined);retire();setTranscript(undefined); setNotice('');
   }, [epoch]);
   const inline = usePanelWindow(owner, collapsed, data, act, error=>setNotice(t(panelErrorKey(error))));

@@ -170,8 +170,10 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
       .catch(err => { if (current) live.setError(String(err)); });
     return () => { current = false; };
   }, [canBind, transport, background, live.setError]);
-  const captureAudio = audioAvailable && (!!skill || microphone || voiceService || !!voiceChat);
-  const videoSource = audioOnly || (phone && skill && !protocol) ? 'none' : source;
+  const phoneScreen = !!transport.startPhoneScreen && !skill && !audioOnly && !voiceChat && !voiceService && protocol !== 'qwenRealtime';
+  const videoSource = audioOnly || (phone && skill && !protocol) || (source === 'phone-screen' && !phoneScreen) ? 'none' : source;
+  const projection = videoSource === 'phone-screen';
+  const captureAudio = !projection && audioAvailable && (!!skill || microphone || voiceService || !!voiceChat);
   const fastScreen = !skill && selected?.computerUseMode === 'fast' && videoSource !== 'none' && videoSource !== 'camera';
   const sampleSeconds = fastScreen ? screenInterval ?? 1 : interval;
   // A previously visited meeting workspace stays mounted. Opening the screen
@@ -195,9 +197,9 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     return () => { current = false; };
   }, [needsSpeech, loadRevision, transport, live.setError]);
   useEffect(() => {
-    if (audioOnly || (skill && wasActive.current && !live.active)) setSource('none');
+    if (audioOnly || (source === 'phone-screen' && !phoneScreen) || ((skill || projection) && wasActive.current && !live.active)) setSource('none');
     wasActive.current = live.active;
-  }, [live.active, audioOnly, skill]);
+  }, [live.active, audioOnly, skill, source, phoneScreen, projection]);
   useEffect(() => {
     if (!transport.preferenceKey) return;
     const timer = window.setTimeout(() => {
@@ -291,7 +293,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     if (!offline && !live.capture && mounted.current) await loadHistoryPage([]);
   }
   useImperativeHandle(captureRef, () => ({active: live.active, stop,
-    native:!!live.capture, canLeave: !!live.capture && !live.capture.foregroundOnly && !live.busy}));
+    native:!!live.capture || (projection && live.active), canLeave: !!live.capture && !live.capture.foregroundOnly && !live.busy}));
   const lastCapture = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (lastCapture.current && !live.capture && !live.localOnly) setLoadRevision(rev => rev + 1);
@@ -468,8 +470,8 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
               <option value="">{t(voiceService ? 'live.standaloneVoice' : 'live.observation')}</option>{chatChoices.map(chat => <option key={chat.id} value={chat.id}>{chat.title || t('chat.newChat')}</option>)}
             </NexaSelect></label>}
           {!skill && <div className="grid grid-cols-2 gap-3">
-            <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm"><input type="checkbox" disabled={!audioAvailable || voiceService || !!voiceChat} checked={captureAudio} onChange={event => setMicrophone(event.target.checked)} /><Mic size={15} />{t('live.microphone')}</label>
-            <LiveVideoSourcePicker disabled={audioOnly} nativeScreenCapture={transport.nativeScreenCapture} value={videoSource} onChange={setSource}/>
+            <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm"><input type="checkbox" disabled={projection || !audioAvailable || voiceService || !!voiceChat} checked={captureAudio} onChange={event => setMicrophone(event.target.checked)} /><Mic size={15} />{t('live.microphone')}</label>
+            <LiveVideoSourcePicker disabled={audioOnly} nativeScreenCapture={transport.nativeScreenCapture} phoneScreen={phoneScreen} value={videoSource} onChange={v => { if (v === 'phone-screen') setMicrophone(false); setSource(v); }}/>
           </div>}
           {!translating && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.purpose')}</span><textarea className={`${field} resize-y`} rows={3} maxLength={4000} value={purpose} placeholder={t('live.purposeHint')} onChange={event => setPurpose(event.target.value)} /></label>}
           {(!skill || videoSource !== 'none') && <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={sampleSeconds} onChange={event => {
@@ -479,6 +481,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
           {fastScreen && <p className="text-xs leading-5 text-warning" role="status">{t('settings.computerUseCost')}</p>}
         </fieldset>
         </details>
+        {projection && <p className="text-xs leading-5 text-warning" role="status">{t('live.phoneProjection')}</p>}
         </div>
         {skill && !audioOnly && (!phone || !!protocol) && !live.active && <div className="space-y-1.5">
           <span className="text-xs font-medium text-text-secondary">{t('live.visualInput')}</span>

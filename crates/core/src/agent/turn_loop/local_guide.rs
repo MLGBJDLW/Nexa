@@ -395,11 +395,159 @@ fn phone_point(button: &Button<'_>, obs: &Value) -> Option<Value> {
     )
 }
 
-// Phone node text is intentionally absent from durable artifacts. Read the
-// current tool message only, check it against the trusted receipt, and
-// return one numeric node id. No tree survives in the local proposal.
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(super) async fn desktop_form(
+    words: &str,
+    calls: &[ToolCallRequest],
+    results: &[ToolDispatchSummary],
+    tools: &ToolRegistry,
+    scope: Option<&str>,
+) -> Option<(Value, crate::tools::nexa_desktop::sequence::BoundForm)> {
+    let frame = navigation_frame(calls, results)?;
+    let camera = tools.get("nexa_desktop")?.desktop_camera(scope?)?;
+    let front = camera.receiver(&json!({"action":"type", "frame":frame}))?;
+    if !navigation_foreground(front) {
+        return None;
+    }
+    let proposal =
+        crate::tools::nexa_desktop::sequence::propose_form(&camera, frame, words).await?;
+    navigation_foreground(front).then_some(proposal)
+}
+
+pub(super) fn explicit_form(words: &str, tools: &ToolRegistry) -> bool {
+    if crate::tools::verified_sequence::explicit_assignments(words).is_none() {
+        return false;
+    }
+    tools.get("phone_control").is_some_and(|adapter| {
+        let schema = adapter.parameters_schema();
+        let props = &schema["properties"];
+        props["deviceId"]["enum"] == json!(["local"])
+            && props["action"]["enum"].as_array().is_some_and(|ops| {
+                ["observe", crate::tools::verified_sequence::ACTION]
+                    .iter()
+                    .all(|op| ops.iter().any(|x| x == *op))
+            })
+    })
+}
+
+pub(super) fn local_form(
+    words: &str,
+    calls: &[ToolCallRequest],
+    results: &[ToolDispatchSummary],
+    messages: &[crate::llm::Message],
+) -> Option<Value> {
+    let meta = trusted_result(calls, results)?;
+    let call = calls.first()?;
+    let args: Value = serde_json::from_str(&call.arguments).ok()?;
+    if call.name != "computer_use"
+        || args["action"] != "observe"
+        || args["target"]["device_id"] != "local"
+        || meta["kind"] != "phoneObservation"
+    {
+        return None;
+    }
+    let view = current_phone_view(&call.id, &meta["result"], messages)?;
+    crate::tools::phone_control_tool::FormIntent::proposal(words, &view)
+}
+
+/// A successful mutation can still have sideEffect=may_have_occurred.
+/// Require the complete per-action readback before returning a local result.
+pub(super) fn form_receipt(
+    words: &str,
+    proposal: &Value,
+    calls: &[ToolCallRequest],
+    results: &[ToolDispatchSummary],
+) -> Option<String> {
+    let ([call], [result]) = (calls, results) else {
+        return None;
+    };
+    if call.id != result.call_id
+        || call.name != "computer_use"
+        || result.is_error
+        || serde_json::from_str::<Value>(&call.arguments)
+            .ok()?
+            .ne(proposal)
+        || proposal["action"] != crate::tools::verified_sequence::ACTION
+    {
+        return None;
+    }
+    let steps = proposal["commands"].as_array()?;
+    let n = steps.len();
+    if !(2..=3).contains(&n)
+        || !crate::tools::phone_control_tool::FormIntent::parse(words)?.matches(steps)
+    {
+        return None;
+    }
+    let meta = result.artifacts.as_ref()?;
+    let seq = &meta["sequence"];
+    if !meta["code"].is_null()
+        || seq["completed"] != n
+        || seq["total"] != n
+        || seq["replay"] != false
+        || seq["steps"].as_array()?.len() != n
+        || !seq["steps"].as_array()?.iter().all(|s| {
+            s["action"] == "set_text"
+                && s["status"] == "verified"
+                && s["check"] == "field_value_matched"
+        })
+    {
+        return None;
+    }
+    if proposal["target"]["device_id"] == "local" {
+        let receipt = &meta["result"];
+        if meta["kind"] != "phoneObservation"
+            || !receipt["code"].is_null()
+            || receipt["deviceId"] != "local"
+            || receipt["packageName"] != proposal["target"]["package_name"]
+            || receipt["observationId"].as_str()?.is_empty()
+            || receipt["observationId"] == proposal["observation_id"]
+            || receipt["actionPerformed"] != true
+            || receipt["actionOutcomeUnknown"] != false
+            || receipt["textMatched"] != true
+            || receipt["inputMethod"] != "accessibility_set_text"
+        {
+            return None;
+        }
+    } else {
+        let data = &meta["data"];
+        if crate::tools::verified_sequence::desktop(proposal).is_none()
+            || data["status"] != "field_filled"
+            || data["sequence"] != *seq
+            || data["sameReceiver"] != true
+            || data["inputEpochMatched"] != true
+            || data["evidence"]["delivery"] != "delivered"
+            || data["evidence"]["uncertain"] != false
+            || data["frame"].as_u64()? <= proposal["frame"].as_u64()?
+        {
+            return None;
+        }
+    }
+    Some(
+        if words
+            .trim_start()
+            .to_ascii_lowercase()
+            .trim_start_matches("please ")
+            .starts_with("fill:")
+        {
+            format!("Filled and verified {n} fields. No submit action was sent.")
+        } else {
+            format!("已填写并核对 {n} 个字段，未执行提交。")
+        },
+    )
+}
+
 fn phone_candidate(
     button: &Button<'_>,
+    call_id: &str,
+    receipt: &Value,
+    messages: &[crate::llm::Message],
+) -> Option<Value> {
+    phone_point(button, &current_phone_view(call_id, receipt, messages)?)
+}
+
+// Only the live tool message has the private node tree. Match that message
+// to its own compact receipt. Never resolve fields against historical views.
+fn current_phone_view(
     call_id: &str,
     receipt: &Value,
     messages: &[crate::llm::Message],
@@ -432,7 +580,7 @@ fn phone_candidate(
     {
         return None;
     }
-    phone_point(button, &view)
+    Some(view)
 }
 
 pub(super) async fn proposal(
@@ -569,6 +717,50 @@ mod tests {
             "Click the Settings button and continue",
         ] {
             assert!(navigation_label(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn verified_sequence_form_summary_requires_all_desktop_effects() {
+        let words = "填写：标题=春天；城市=杭州";
+        let proposal = json!({"frame":8,"action":"verified_sequence","commands":[
+            {"action":"set_text","field":"标题","text":"春天","x":150,"y":200},
+            {"action":"set_text","field":"城市","text":"杭州","x":150,"y":300}
+        ]});
+        let step = json!({"action":"set_text","status":"verified","check":"field_value_matched"});
+        let seq = json!({"total":2,"completed":2,"replay":false,"steps":[step,step]});
+        let good = json!({"sequence":seq,"data":{"frame":12,"status":"field_filled",
+            "sequence":seq, "sameReceiver":true,"inputEpochMatched":true,
+            "evidence":{"delivery":"delivered","uncertain":false}}});
+        let summary = |meta: Value| {
+            let call = ToolCallRequest {
+                id: "host".into(),
+                name: "computer_use".into(),
+                arguments: proposal.to_string(),
+                thought_signature: None,
+            };
+            let receipt = ToolDispatchSummary {
+                call_id: "host".into(),
+                is_error: false,
+                content: String::new(),
+                artifacts: Some(meta),
+            };
+            form_receipt(words, &proposal, &[call], &[receipt])
+        };
+        let answer = summary(good.clone()).unwrap();
+        assert!(answer.contains("2 个字段") && !answer.contains("杭州"));
+        for path in [
+            "/sequence/completed",
+            "/sequence/steps/1/check",
+            "/data/frame",
+            "/data/sameReceiver",
+            "/data/evidence/uncertain",
+            "/data/sequence/steps/0/status",
+            "/data/inputEpochMatched",
+        ] {
+            let mut bad = good.clone();
+            *bad.pointer_mut(path).unwrap() = Value::Null;
+            assert!(summary(bad).is_none(), "{path}");
         }
     }
 

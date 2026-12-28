@@ -81,6 +81,8 @@ use frame::{
     annotate_elements, annotate_pixels, capture_model_pixels, encode_png, model_pixels,
     resized_png, WindowPixels,
 };
+#[path = "windows/click.rs"]
+mod click;
 #[path = "windows/menus.rs"]
 mod menus;
 #[path = "windows/pointer.rs"]
@@ -3152,7 +3154,13 @@ fn approach_pointer(
     let (duration, points) = if reduced {
         (Duration::ZERO, vec![point])
     } else {
-        super::pointer_motion_path(from, approach.unwrap_or(point), scale, tracker.mode)
+        crate::agent_pointer::paced_motion_path(
+            from,
+            approach.unwrap_or(point),
+            scale,
+            tracker.mode,
+            tracker.pace,
+        )
     };
     let started = Instant::now();
     let mut previous = from;
@@ -4363,6 +4371,7 @@ fn type_text_checked(
     window: &WindowSnapshot,
     target: Option<&LiveElement>,
     search_box: Option<start::SearchBox>,
+    form_field: Option<editor::FormField>,
     tracker: &ControlCommitTracker,
 ) -> Result<(), CoreError> {
     let desktop = capture::desktop_mapping().is_some();
@@ -4419,6 +4428,9 @@ fn type_text_checked(
     dispatch_text_batch(
         &inputs,
         || {
+            if form_field.is_some_and(|field| !field.matches(field.center(), true, "")) {
+                return Err(invalid("The verified blank editor changed. No text sent."));
+            }
             ensure_target_foreground(window)?;
             check_shortcut_conflicts(&[VK_RETURN, VK_TAB])?;
             tracker.check_input_target()?;
@@ -4800,6 +4812,10 @@ pub(super) fn control_window(
                 && start::host_name(&current.app_name)
         })
         .and_then(|guard| guard.search_box);
+    let form_field = observed
+        .screenshot_guard
+        .as_ref()
+        .and_then(|g| g.form_field);
     let streaming_navigation = desktop.is_some()
         && action == ControlAction::Key
         && args
@@ -5075,7 +5091,49 @@ pub(super) fn control_window(
                 Some(&live.snapshot),
                 PointerGlyph::Click,
             );
-            route = invoke_element(&live.element, &current, commit_tracker, || Ok(()))?;
+            route = if action == ControlAction::Click {
+                // A background click retains single-click semantics even
+                // when the provider also advertises a different default verb.
+                let pattern =
+                    click::Pattern::bind(&live.automation, &live.element, &live.snapshot, &current)
+                        .ok_or_else(|| {
+                            ControlFailure::pre_commit_as(PreCommitFailureKind::Refused,
+                        invalid("No unambiguous background click is available. No input was sent."))
+                        })?;
+                pattern.invoke(
+                    &live.automation,
+                    &live.element,
+                    &current,
+                    commit_tracker,
+                    || {
+                        let (_, now) = current_window(&current)?;
+                        check_input_receiver(&now, false)?;
+                        if !same_capture_surface(&current, &now)
+                            || now.input_epoch != current.input_epoch
+                        {
+                            return Err(invalid("The background window changed. Observe again."));
+                        }
+                        let request = semantic_cache_request(&live.automation)?;
+                        let refreshed = unsafe { live.element.BuildUpdatedCache(&request) }
+                            .map_err(|e| platform_error("refresh background control", e))?;
+                        let snapshot =
+                            cached_element_snapshot(&refreshed, &now, now.width, now.height)
+                                .ok_or_else(|| invalid("The background control disappeared."))?;
+                        if !snapshot.enabled
+                            || snapshot.password
+                            || !semantic_identity_matches(&live.snapshot, &snapshot)
+                            || !click::on_surface(&live.automation, &refreshed, &now)
+                            || !click::Pattern::bind(&live.automation, &refreshed, &snapshot, &now)
+                                .is_some_and(|next| pattern.same_receiver(&live.automation, &next))
+                        {
+                            return Err(invalid("The background control changed. Observe again."));
+                        }
+                        Ok(())
+                    },
+                )?
+            } else {
+                invoke_element(&live.element, &current, commit_tracker, || Ok(()))?
+            };
             format!(
                 "Invoked semantic element {element_id} in window {}.",
                 current.id
@@ -5241,9 +5299,7 @@ pub(super) fn control_window(
             delivery = "background";
             // Once a provider is selected, a changed control, timeout or
             // ambiguous acknowledgment never triggers a second, physical click.
-            route = invoke_element(&hit.element, &current, commit_tracker, || {
-                hit.verify(&current, observed)
-            })?;
+            route = hit.invoke(&current, observed, commit_tracker)?;
             format!("Invoked the visible control in window {}.", current.id)
         }
         ControlAction::Click if menu_item.is_some() => {
@@ -5395,6 +5451,11 @@ pub(super) fn control_window(
                     args.modifiers.as_deref().unwrap_or_default(),
                     commit_tracker,
                     || {
+                        if form_field.is_some_and(|field| !field.matches(target.point, false, "")) {
+                            return Err(invalid(
+                                "The verified blank editor changed. Click withheld.",
+                            ));
+                        }
                         ensure_cursor_at(
                             if index == 0 { arrival.at } else { target.point },
                             "click dispatch",
@@ -5759,6 +5820,7 @@ pub(super) fn control_window(
                 &current,
                 targeted_element.as_ref(),
                 search_box,
+                form_field,
                 commit_tracker,
             ))?;
             drop(targeted_element);

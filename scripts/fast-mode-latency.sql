@@ -27,6 +27,7 @@ WITH turns AS MATERIALIZED (
                 THEN dense_rank() OVER (ORDER BY min(u.provider_type), min(u.model_id))
            END AS model_group,
            count(*) FILTER (WHERE u.request_status = 'error') AS request_errors,
+           count(*) FILTER (WHERE u.request_status = 'success') AS inferences,
            count(u.latency_ms) AS timed_calls, sum(u.latency_ms) AS model_ms,
            sum(u.time_to_first_token_ms) AS first_token_sum_ms,
            round(avg(u.time_to_first_token_ms), 1) AS mean_ttft_ms,
@@ -53,13 +54,23 @@ WITH turns AS MATERIALIZED (
     GROUP BY v.id
 ), bounded_events AS (
     -- Drive the lookup from the bounded sample, not every chat output event.
-    SELECT e.run_id, e.kind, unixepoch(e.created_at) - unixepoch(t.started_at) AS elapsed_s,
+    SELECT e.run_id, e.event_seq, e.kind, e.display_kind, e.phase, e.status,
+           unixepoch(e.created_at) - unixepoch(t.started_at) AS elapsed_s,
            CASE WHEN typeof(e.payload_json) = 'text' AND json_valid(e.payload_json)
                 THEN e.payload_json END AS payload_json
     FROM turns t CROSS JOIN agent_run_events e
-    WHERE e.run_id = t.id AND e.kind IN ('outputDelta', 'outputSnapshot', 'toolStarted', 'toolCompleted')
+    WHERE e.run_id = t.id AND (e.kind IN ('outputDelta', 'outputSnapshot', 'toolStarted', 'toolCompleted',
+        'approvalRequested', 'approvalResolved', 'done', 'error') OR e.display_kind = 'steering'
+        OR e.phase = 'awaiting_user_input' OR e.status = 'awaiting_user_input')
 ), events AS (
-    SELECT e.run_id, e.kind, e.elapsed_s,
+    SELECT e.run_id, e.event_seq, e.kind, e.elapsed_s,
+           e.display_kind = 'steering' AS steering,
+           e.kind IN ('approvalRequested', 'approvalResolved') OR e.display_kind = 'steering'
+               OR e.phase = 'awaiting_user_input' OR e.status = 'awaiting_user_input' AS prompted,
+           json_extract(e.payload_json, '$.run.callId') AS call_id,
+           json_extract(e.payload_json, '$.run.toolName') AS tool_name,
+           CASE WHEN e.kind = 'toolStarted' AND json_valid(json_extract(e.payload_json, '$.run.arguments'))
+                THEN json_extract(json_extract(e.payload_json, '$.run.arguments'), '$.action') END AS proposal,
            json_extract(e.payload_json, '$.run.durationMs') AS tool_ms,
            json_extract(e.payload_json, '$.run.isError') AS failed,
            json_extract(e.payload_json, '$.run.artifacts.data.status') AS result,
@@ -72,14 +83,72 @@ WITH turns AS MATERIALIZED (
            json_extract(e.payload_json, '$.run.artifacts.data.controlProbeMs') AS probe_ms,
            json_extract(e.payload_json, '$.run.artifacts.data.controlCount') AS controls,
            json_extract(e.payload_json, '$.run.artifacts.data.reusedEncoding') AS reused,
+           json_extract(e.payload_json, '$.run.artifacts.data.ageMs') AS frame_age_ms,
+           json_extract(e.payload_json, '$.run.artifacts.sequence.total') AS batch_planned,
+           json_extract(e.payload_json, '$.run.artifacts.sequence.completed') AS batch_completed,
+           CASE WHEN json_type(e.payload_json, '$.run.artifacts.sequence.steps') = 'array'
+                THEN json_extract(e.payload_json, '$.run.artifacts.sequence.steps') END AS batch_steps,
+           json_extract(e.payload_json, '$.run.artifacts.result.actionPerformed') AS phone_performed,
+           json_extract(e.payload_json, '$.run.artifacts.result.actionOutcomeUnknown') AS phone_unknown,
+           json_extract(e.payload_json, '$.run.artifacts.code') AS error_code,
            CASE WHEN e.payload_json IS NOT NULL
                 THEN coalesce(json_extract(e.payload_json, '$.channel'), 'answer') END AS channel,
            json_extract(e.payload_json, '$.run.artifacts.data.evidence.effectObserved') AS observed,
            json_extract(e.payload_json, '$.run.artifacts.data.evidence.uncertain') AS uncertain,
            json_extract(e.payload_json, '$.run.artifacts.data.evidence.delivery') AS delivery
     FROM bounded_events e
+), controls AS (
+    -- Count only recognizable input proposals. Reads and screenshots are not
+    -- gestures. A batch may end with an observation or stop after a verified prefix.
+    SELECT e.*,
+           proposal IN ('verified_sequence', 'click', 'move', 'scroll', 'press', 'type', 'drag',
+                        'open_app', 'open_url', 'switch_app', 'tap', 'set_text', 'scroll_forward',
+                        'scroll_backward', 'back', 'home', 'recents') AS input_proposal,
+           CASE WHEN kind = 'toolCompleted' THEN
+               CASE WHEN batch_planned IS NOT NULL OR batch_steps IS NOT NULL THEN (
+                   SELECT count(*) FROM json_each(batch_steps) step
+                   WHERE CASE WHEN step.type = 'object' THEN json_extract(step.value, '$.status') = 'verified'
+                         AND json_extract(step.value, '$.action') IN
+                             ('move', 'scroll', 'click', 'set_text', 'scroll_forward', 'scroll_backward') END
+               )
+               WHEN failed = 0 AND ((delivery = 'delivered' AND uncertain = 0)
+                                 OR (phone_performed = 1 AND phone_unknown = 0)) THEN 1
+               ELSE 0 END
+           END AS confirmed_inputs
+    FROM events e
+    WHERE e.tool_name IN ('computer_use', 'nexa_desktop', 'phone_control')
+      AND e.kind IN ('toolStarted', 'toolCompleted')
+), control_counts AS (
+    SELECT run_id, count(*) FILTER (WHERE input_proposal) AS input_proposals,
+           count(*) FILTER (WHERE proposal = 'verified_sequence') AS batch_proposals,
+           sum(confirmed_inputs) AS confirmed_inputs
+    FROM controls GROUP BY run_id
+), steering AS (
+    -- Persistence timestamps have second precision. Order by sequence and
+    -- exclude superseded corrections and actions already in flight.
+    SELECT run_id, event_seq, elapsed_s,
+           lead(event_seq) OVER (PARTITION BY run_id ORDER BY event_seq) AS superseded
+    FROM events WHERE steering
+), responses AS (
+    -- Use the first subsequently started action with a matching input receipt.
+    -- This is event timing, not microphone onset or native dispatch latency.
+    SELECT s.run_id, s.event_seq, a.elapsed_s - s.elapsed_s AS delay_s,
+           row_number() OVER (PARTITION BY s.run_id, s.event_seq ORDER BY a.event_seq) AS position
+    FROM steering s JOIN controls a ON a.run_id = s.run_id AND a.input_proposal
+        AND a.event_seq > s.event_seq AND (s.superseded IS NULL OR a.event_seq < s.superseded)
+    WHERE EXISTS (SELECT 1 FROM controls c WHERE c.run_id = a.run_id AND c.call_id = a.call_id
+                  AND c.event_seq > a.event_seq AND c.confirmed_inputs > 0)
+), delays AS (
+    SELECT run_id, json_group_array(delay_s) AS steering_to_action_start_s
+    FROM responses WHERE position = 1 AND delay_s >= 0 GROUP BY run_id
 ), receipts AS (
     SELECT run_id, count(*) FILTER (WHERE kind = 'toolCompleted') AS tools,
+           count(*) FILTER (WHERE steering) AS corrections,
+           count(*) FILTER (WHERE prompted OR (kind = 'toolCompleted' AND failed = 0
+                                               AND tool_name = 'request_user_input')) AS prompt_events,
+           count(*) FILTER (WHERE kind IN ('done','error')) AS terminal_events,
+           count(*) FILTER (WHERE (kind IN ('toolStarted','toolCompleted') AND tool_name IS NULL)
+                                  OR (batch_planned IS NOT NULL AND batch_steps IS NULL)) AS unreadable_tools,
            count(*) FILTER (WHERE kind = 'toolCompleted' AND failed = 1) AS tool_errors,
            count(*) FILTER (WHERE kind = 'toolCompleted' AND result = 'inspection') AS inspections,
            count(*) FILTER (WHERE kind = 'toolCompleted' AND result = 'stale_no_input') AS refreshed_without_input,
@@ -96,6 +165,11 @@ WITH turns AS MATERIALIZED (
            sum(probe_ms) FILTER (WHERE kind = 'toolCompleted') AS control_probe_ms,
            sum(controls) FILTER (WHERE kind = 'toolCompleted') AS control_hints,
            sum(reused) FILTER (WHERE kind = 'toolCompleted') AS reused_encodings,
+           round(avg(frame_age_ms) FILTER (WHERE kind = 'toolCompleted'),1) AS average_frame_age_ms,
+           count(batch_planned) FILTER (WHERE kind = 'toolCompleted') AS batches,
+           sum(batch_planned) FILTER (WHERE kind = 'toolCompleted') AS planned_actions,
+           sum(batch_completed) FILTER (WHERE kind = 'toolCompleted') AS verified_actions,
+           count(*) FILTER (WHERE kind='toolCompleted' AND error_code='verified_sequence_stopped') AS interrupted_batches,
            min(elapsed_s) FILTER (WHERE kind = 'toolStarted') AS first_proposal_s,
            min(elapsed_s) FILTER (WHERE kind = 'toolCompleted' AND failed = 0) AS first_success_s,
            min(elapsed_s) FILTER (WHERE kind = 'toolCompleted' AND delivery = 'delivered') AS first_delivery_s,
@@ -115,8 +189,20 @@ SELECT row_number() OVER (ORDER BY t.started_at, t.id) AS sample, t.origin, t.st
        c.model_group, c.mean_ttft_ms, c.cache_read_tokens, c.cache_miss_tokens,
        c.output_tokens, s.tool_samples, s.tool_sample_output_tokens, a.first_success_s,
        a.capture_ms, a.control_probe_ms, a.control_hints, a.reused_encodings,
-       a.activation_ms, a.taskbar_uses, a.tray_uses, a.unavailable_views, a.protected_views, a.capture_retries, a.recovered_views
+       a.activation_ms, a.taskbar_uses, a.tray_uses, a.unavailable_views, a.protected_views, a.capture_retries, a.recovered_views,
+       a.average_frame_age_ms, a.batches, a.planned_actions, a.verified_actions, a.interrupted_batches,
+       coalesce(c.inferences, 0) AS inferences,
+       i.input_proposals, i.batch_proposals, i.confirmed_inputs,
+       round(1.0 * i.batch_proposals / nullif(i.input_proposals, 0), 4) AS batch_proposal_fraction,
+       CASE WHEN a.terminal_events > 0 AND coalesce(t.failure, '') <> 'event_write'
+                 AND a.unreadable_tools = 0 AND c.inferences > 0
+            THEN round(1.0 * coalesce(i.confirmed_inputs, 0) / c.inferences, 4) END AS inputs_per_inference,
+       CASE WHEN a.terminal_events > 0 AND coalesce(t.failure, '') <> 'event_write'
+            THEN t.status = 'completed' AND a.prompt_events = 0 END AS completed_without_further_input,
+       a.corrections, d.steering_to_action_start_s
 FROM turns t LEFT JOIN calls c ON c.turn_id = t.turn_id
 LEFT JOIN tool_samples s ON s.turn_id = t.turn_id
 LEFT JOIN receipts a ON a.run_id = t.id
+LEFT JOIN control_counts i ON i.run_id = t.id
+LEFT JOIN delays d ON d.run_id = t.id
 ORDER BY sample;

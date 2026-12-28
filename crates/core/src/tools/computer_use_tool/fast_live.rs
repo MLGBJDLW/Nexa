@@ -1,18 +1,21 @@
 //! A Fast session observes the composed Windows desktop. Only a single
 //! action binds a window, using the frame the caller actually saw.
-use super::fast_frame::{adapt, encode_marked};
+use super::fast_frame::adapt;
+#[cfg(test)]
+use super::fast_frame::encode_marked;
 mod app_context;
 mod continuous;
 mod effects;
 mod label;
 mod masking;
+mod peek;
 mod probe;
 mod speech_view;
 use super::*;
 use crate::agent::fast_window_action::{bind, PointUnits};
 use crate::tools::computer_input::{physical_epoch, InputEpoch};
 pub(crate) use continuous::TextWatch;
-use image::{buffer::ConvertBuffer, RgbaImage};
+use image::RgbaImage;
 use platform::input_state as readback;
 pub use probe::FrameHints;
 use serde_json::{json, Value};
@@ -79,6 +82,7 @@ struct Evidence {
     foreground_recovered: bool,
     framing: Framing,
     displays: DisplayRects,
+    pointer_display: Option<usize>,
     topology: u64,
     input_state: Option<readback::State>,
     comparison: Option<Comparison>,
@@ -207,6 +211,7 @@ enum Framing {
     Detail(i32, i32),
     Aim(i32, i32),
     Pointer(i32, i32),
+    Display(peek::Selection),
 }
 
 /// Inverse of Evidence::point, inclusive of both edge pixels. The frame
@@ -447,7 +452,7 @@ impl Evidence {
             "inventoryRetried":self.inventory_retried,
             "privacyRetried":self.privacy_retried,
             "reusedEncoding": self.reused_encoding,
-            "cropped":matches!(self.framing, Framing::Detail(..) | Framing::Aim(..) | Framing::Pointer(..)),
+            "cropped":self.framing != Framing::Full,
             "ageMs":self.started.elapsed().as_millis() as u64,
             "image":{"width":v.image_width,"height":v.image_height+band,"band":band},
             "view":{"x":v.x,"y":v.y,"width":v.width,"height":v.height},
@@ -474,6 +479,13 @@ impl Evidence {
             // physical input epoch even if the old view was never captured.
             "inputEpochMatched":if self.foreground_verified {Some(true)} else {comparison.and_then(|c|c.input_epoch_matched)}
         });
+        if self.displays.len() > 1 {
+            meta["displayCount"] = json!(self.displays.len());
+            meta["pointerDisplay"] = json!(self.pointer_display);
+            if let Framing::Display(selection) = self.framing {
+                meta["peekDisplay"] = json!(selection.index);
+            }
+        }
         if let Some(route) = facts.background_route {
             meta["delivery"] = json!("background");
             meta["route"] = json!(route);
@@ -1026,6 +1038,57 @@ impl Desktop {
         true
     }
 
+    fn launch_source(&self, f: &Evidence, n: u64) -> Option<(u64, u32, u64)> {
+        if f.number != n
+            || !f.published
+            || f.reviewing
+            || f.framing != Framing::Full
+            || n <= self.invalid_through.load(AtomicOrdering::Acquire)
+            || f.effective_start().elapsed() >= MAX_AGE
+            || !f.epoch.is_monitored()
+            || f.epoch != physical_epoch()
+            || f.switch_target.is_some()
+            || effects::menu_visible(f.input_state) == Some(true)
+            || !f.capture_mapping().current()
+        {
+            return None;
+        }
+        if let Some(bar) = f.control_bar_foreground() {
+            return Some(identity(bar));
+        }
+        let source = identity(f.visible_foreground()?);
+        (platform::foreground_matches(&f.windows)
+            && platform::foreground_receiver() == Some(source))
+        .then_some(source)
+    }
+
+    pub(in crate::tools) fn can_launch(&self, n: u64) -> bool {
+        self.frames.lock().is_ok_and(|frames| {
+            frames
+                .back()
+                .is_some_and(|f| self.launch_source(f, n).is_some())
+        })
+    }
+
+    /// Consume a fresh, unobstructed full-desktop observation under the
+    /// same input permit as switching windows. The caller owns the catalog
+    /// capability and must still verify the resulting foreground and pixels.
+    pub(in crate::tools) fn begin_launch(
+        &self,
+        n: u64,
+    ) -> Option<(WindowSwitch<'_>, InputEpoch, (u64, u32, u64))> {
+        let frames = self.frames.lock().ok()?;
+        let f = frames.back()?;
+        let source = self.launch_source(f, n)?;
+        let switch = self.begin_switch();
+        *self.before_input.lock().unwrap() = Some(Baseline {
+            dispatch_epoch: Some(f.epoch),
+            ..Baseline::from_frame(f)
+        });
+        self.discard_previous();
+        Some((switch, f.epoch, source))
+    }
+
     /// Native fallback for an identified existing window. Single use,
     /// no activation by model-supplied handle, title or executable.
     pub(in crate::tools) fn switch_existing(
@@ -1268,14 +1331,26 @@ impl Desktop {
         // capture. A deliberate close-up is the only temporary exception.
         let center = match mode {
             Framing::Full => None,
+            Framing::Display(selection) => Some(selection.center()),
             Framing::Detail(x, y) | Framing::Aim(x, y) | Framing::Pointer(x, y) => Some((x, y)),
         };
-        let detail = center.is_some();
+        let detail = center.is_some() && !matches!(mode, Framing::Display(_));
         let layered = !detail
             || menu
             || platform::focused_control_target(&windows).is_some_and(platform::is_layered);
         let capture = monitors::desktop_mapping(center, detail, layered)
             .map_err(|_| TextViewError::CaptureUnavailable)?;
+        if let Framing::Display(selection) = mode {
+            if !selection.matches(capture.topology, capture.view) {
+                // Never substitute a nearby display after a cable or DPI change.
+                let mut camera = self.camera.lock().unwrap();
+                if camera.mode == mode {
+                    camera.mode = Framing::Full;
+                    self.discard_previous();
+                }
+                return Err(TextViewError::Superseded);
+            }
+        }
         let (mapping, view) = (capture.full, capture.view);
         if can_read.is_some_and(|active| !active())
             || retry.is_some_and(|(_, layout)| {
@@ -1358,6 +1433,8 @@ impl Desktop {
             |w| effects::visible(&windows, view, &pixels, w),
         );
         let fingerprint = blake3::hash(pixels.as_raw());
+        let displays = self.displays(capture.topology);
+        let pointer_display = peek::pointer_display(&displays);
         let marker = match mode {
             Framing::Aim(x, y) | Framing::Pointer(x, y) => marker_pixel(view, (x, y)),
             _ => cross.and_then(|point| marker_pixel(view, point)),
@@ -1378,6 +1455,7 @@ impl Desktop {
                     && !last.privacy_retried
                     && !privacy_retried
                     && last.framing == mode
+                    && last.pointer_display == pointer_display
                     && !pending
                     && last.epoch == epoch
                     && last.started.elapsed() < MAX_AGE / 2
@@ -1402,7 +1480,6 @@ impl Desktop {
             _ if view == mapping => "FULL",
             _ => "ACTIVE",
         };
-        let displays = self.displays(capture.topology);
         let mut frame = Evidence {
             published: false,
             reviewing: false,
@@ -1417,6 +1494,7 @@ impl Desktop {
             foreground_recovered: protection.foreground_recovered,
             framing: mode,
             displays,
+            pointer_display,
             topology: capture.topology,
             input_state,
             epoch,
@@ -1434,16 +1512,18 @@ impl Desktop {
             jpeg: Arc::default(),
             view,
         };
-        let warmed = turn.filter(|_| mode == Framing::Full).and_then(|turn| {
-            let stage = self.speech_view.lock().ok()?.upgrade()?;
-            stage.take(turn, &frame)
-        });
+        let warmed = turn
+            .filter(|_| mode == Framing::Full && frame.displays.len() <= 1)
+            .and_then(|turn| {
+                let stage = self.speech_view.lock().ok()?.upgrade()?;
+                stage.take(turn, &frame)
+            });
         frame.reused_encoding = warmed.is_some();
         frame.jpeg = if let Some(data) = warmed {
             data
         } else {
             Arc::new(
-                encode_marked(&frame.pixels.as_ref().convert(), number, label, marker)
+                peek::encode(self, &frame, label)
                     .map_err(|_| TextViewError::CaptureUnavailable)?
                     .0,
             )
@@ -1618,6 +1698,24 @@ impl Desktop {
                 let _dpi = platform::PhysicalPixels::enter().map_err(|_| STALE)?;
                 let (x, y) = platform::cursor_position().map_err(|_| STALE)?;
                 Framing::Pointer(x, y)
+            }
+            "display" => {
+                let n = args["frame"].as_u64().ok_or(STALE)?;
+                let index = args["display_index"]
+                    .as_u64()
+                    .filter(|i| *i < 32)
+                    .ok_or(STALE)? as usize;
+                let frame = frames
+                    .iter()
+                    .find(|f| {
+                        f.number == n
+                            && f.published
+                            && !f.reviewing
+                            && f.effective_start().elapsed() < self.max_age
+                            && n > self.invalid_through.load(AtomicOrdering::Acquire)
+                    })
+                    .ok_or(STALE)?;
+                Framing::Display(peek::Selection::new(frame, index).ok_or(STALE)?)
             }
             "aim" | "detail" => {
                 let n = args["frame"].as_u64().ok_or(STALE)?;
@@ -2126,7 +2224,7 @@ impl Desktop {
     }
 
     pub fn action(&self, scope: &str, args: Value) -> Result<Value, String> {
-        self.prepare_action(scope, args, false)
+        self.prepare_action(scope, args, false, None)
     }
 
     pub(in crate::tools) fn prepare_action(
@@ -2134,6 +2232,7 @@ impl Desktop {
         scope: &str,
         mut args: Value,
         prefer_semantic: bool,
+        form_field: Option<FormField>,
     ) -> Result<Value, String> {
         // Only one gesture owns this camera's gate. An abandoned dispatch
         // must not supply the baseline for a later guide or rejected action.
@@ -2279,9 +2378,13 @@ impl Desktop {
             return Err(STALE.into());
         }
         let mut observed = frame.observation(window)?;
+        if form_field.is_some() && observed.screenshot_guard.is_none() {
+            return Err(STALE.into());
+        }
         if let Some(guard) = observed.screenshot_guard.as_mut() {
             guard.prefer_semantic = prefer_semantic;
             guard.search_box = search_box;
+            guard.form_field = form_field;
             guard.guide_points = guide_points;
             guard.guide_ink = frame.guide_ink;
             guard.route = route;
@@ -2430,6 +2533,7 @@ mod tests {
             foreground_recovered: false,
             framing: Framing::Full,
             displays: Arc::new(vec![[-1000, -50, 1000, 500], [0, -50, 1000, 500]]),
+            pointer_display: Some(0),
             topology: 0,
             input_state: None,
             comparison: None,

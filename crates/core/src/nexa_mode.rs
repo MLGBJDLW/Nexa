@@ -1,5 +1,6 @@
 use crate::{conversation::ConversationMessage, llm::Role};
 mod correction;
+pub mod hybrid;
 pub use correction::{PausedSample, VoiceCorrection};
 mod quick_answer;
 mod request;
@@ -19,6 +20,7 @@ pub(crate) fn limit_guide_schema(schema: &mut serde_json::Value) {
                 key.as_str(),
                 "action"
                     | "view"
+                    | "display_index"
                     | "x"
                     | "y"
                     | "frame"

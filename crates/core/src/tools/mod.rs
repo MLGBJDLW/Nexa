@@ -176,9 +176,11 @@ pub mod tool_search_tool;
 pub mod unified_control;
 pub mod update_plan_tool;
 pub mod user_memory_tool;
+pub(crate) mod verified_sequence;
 pub mod video_generation_tool;
 pub mod web_research_context_tool;
 pub mod web_search_tool;
+pub mod workspace_access;
 pub mod workspace_rules_tool;
 pub mod write_note_tool;
 
@@ -723,6 +725,12 @@ impl FileAccessPolicy {
 pub(crate) fn file_access_policy_for_context(
     context: &ToolExecutionContext<'_>,
 ) -> Result<FileAccessPolicy, CoreError> {
+    let dispatch_access = context.tool_registry.and_then(|r| r.dispatch_full_access);
+    if let (Some(full), Some(workspace)) = (dispatch_access, context.workspace) {
+        let mut policy = FileAccessPolicy::for_workspace(workspace);
+        policy.allow_unregistered_absolute_paths = full;
+        return Ok(policy);
+    }
     if context
         .tool_registry
         .is_some_and(|r| r.has_strict_workspace())
@@ -740,10 +748,27 @@ pub(crate) fn file_access_policy_for_context(
                     workspace: false,
                 })
                 .collect(),
-            allow_unregistered_absolute_paths: false,
+            allow_unregistered_absolute_paths: dispatch_access == Some(true),
         });
     }
-    let mut policy = file_access_policy(context.db, context.source_scope)?;
+    let mut policy = if dispatch_access == Some(false) {
+        FileAccessPolicy {
+            sources: scoped_sources(context.db, context.source_scope)?
+                .into_iter()
+                .map(|s| FileAccessRoot {
+                    id: s.id,
+                    root_path: s.root_path,
+                    workspace: false,
+                })
+                .collect(),
+            allow_unregistered_absolute_paths: false,
+        }
+    } else {
+        file_access_policy(context.db, context.source_scope)?
+    };
+    if let Some(full) = dispatch_access {
+        policy.allow_unregistered_absolute_paths = full;
+    }
     if let Some(workspace) = context.workspace {
         policy.sources = FileAccessPolicy::for_workspace(workspace).sources;
     }
@@ -758,9 +783,16 @@ pub(crate) fn readable_file_access_policy(
     let mut policy = file_access_policy_for_context(context)?;
     if let Some(references) = context
         .tool_registry
-        .and_then(|r| r.staging_references.as_ref())
+        .and_then(|r| r.worker_references.as_ref())
     {
         let ids = references.current(context.db, context.source_scope)?;
+        if let Some(workspace) = &references.read_workspace {
+            // Keep the checkout first. Parent files are read by absolute
+            // path only and are never passed to writers or process tools.
+            policy
+                .sources
+                .extend(FileAccessPolicy::for_workspace(workspace).sources);
+        }
         if !ids.is_empty() {
             policy
                 .sources
@@ -866,9 +898,29 @@ pub(crate) fn current_scope_miss_message() -> &'static str {
 // Tool trait
 // ---------------------------------------------------------------------------
 
+/// Turn-local host state shared by single and batch delegation. The parent
+/// must see a terminal receipt, not just the acknowledgement of a launch.
+#[async_trait]
+pub trait DelegationCompletion: Send + Sync {
+    fn outstanding(&self) -> bool;
+    fn started(&self) -> bool {
+        self.outstanding()
+    }
+    /// A cancelled wait must leave every undelivered receipt available.
+    async fn collect(&self, wait: bool) -> Result<Vec<serde_json::Value>, CoreError>;
+}
+
 /// A tool that can be invoked by the agent during a conversation.
 #[async_trait]
 pub trait Tool: Send + Sync {
+    fn delegation_completion(&self) -> Option<&dyn DelegationCompletion> {
+        None
+    }
+
+    /// Read-only preview of this host's existing submission fence.
+    fn sensitive_control_target(&self, _args: &serde_json::Value) -> bool {
+        false
+    }
     /// Machine-readable name used in LLM tool-call requests.
     fn name(&self) -> &str;
 
@@ -1054,17 +1106,25 @@ pub trait Tool: Send + Sync {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
-struct StagingReferences {
+struct WorkerReferences {
     parent: String,
     sources: Vec<String>,
+    read_workspace: Option<crate::workspace::Workspace>,
 }
 
-impl StagingReferences {
+impl WorkerReferences {
     fn current(
         &self,
         db: &Database,
         invocation_scope: &[String],
     ) -> Result<Vec<String>, CoreError> {
+        if let Some(workspace) = &self.read_workspace {
+            if db.conversation_workspace(&self.parent)?.as_ref() != Some(workspace) {
+                return Err(CoreError::InvalidInput(
+                    "The parent workspace changed. Ask the parent to refresh the handoff.".into(),
+                ));
+            }
+        }
         let linked = db.get_effective_conversation_source_scope(&self.parent)?;
         Ok(self
             .sources
@@ -1093,7 +1153,11 @@ pub struct ToolRegistry {
     workspace: Option<crate::workspace::Workspace>,
     worker_workspace: bool,
     workspace_files_only: bool,
-    staging_references: Option<Arc<StagingReferences>>,
+    // Bound only on the copy executing one approved invocation. Never
+    // inherited through a tool projection or persisted as a project setting.
+    dispatch_full_access: Option<bool>,
+    panel_boundary: Option<Arc<crate::nexa_mode::hybrid::Boundary>>,
+    worker_references: Option<Arc<WorkerReferences>>,
     read_only_worker: bool,
     workspace_rules: Arc<crate::workspace_rules::WorkspaceRuleState>,
 }
@@ -1122,6 +1186,12 @@ pub fn canonical_tool_name(name: &str) -> &str {
 const RESIDENT_DISCOVERY_TOOL_NAMES: &[&str] = &["tool_search"];
 
 impl ToolRegistry {
+    pub(crate) fn delegation_completion(&self) -> Option<&dyn DelegationCompletion> {
+        ["spawn_subagent", "spawn_subagent_batch"]
+            .into_iter()
+            .find_map(|name| self.get(name)?.delegation_completion())
+    }
+
     pub fn with_window_pixel_preference(mut self, enabled: bool) -> Self {
         self.prefer_window_pixels = enabled;
         self
@@ -1160,11 +1230,52 @@ impl ToolRegistry {
         self
     }
 
-    pub fn with_staging_references(mut self, parent: &str, sources: &[String]) -> Self {
-        if self.worker_workspace {
-            self.staging_references = Some(Arc::new(StagingReferences {
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub(crate) fn for_panel_request(&self, plan: &crate::nexa_mode::hybrid::Plan) -> Self {
+        if self.worker_workspace || self.read_only_worker {
+            return self.filtered(&[]);
+        }
+        let names = plan.tools();
+        let mut out = if plan.desktop && self.contains("nexa_desktop") {
+            self.filtered(&["nexa_desktop".into()])
+        } else if plan.desktop && self.contains("computer_observe") {
+            if plan.visual_only {
+                self.with_visual_desktop()
+            } else {
+                self.with_text_desktop()
+            }
+        } else {
+            self.filtered(&[])
+        };
+        for tool in &self.tools {
+            if !unified_control::is_backend(tool.name())
+                && tool.name() != "desktop_automation"
+                && names.iter().any(|name| name == tool.name())
+            {
+                out.register_shared(Arc::clone(tool));
+            }
+        }
+        if let Some(workspace) = plan.workspace() {
+            out = out.with_workspace_files_only(workspace.clone());
+        }
+        out.panel_boundary = self
+            .panel_boundary
+            .clone()
+            .or_else(|| Some(crate::nexa_mode::hybrid::Boundary::new(plan.clone())));
+        out
+    }
+
+    pub fn with_worker_references(
+        mut self,
+        parent: &str,
+        sources: &[String],
+        read_workspace: Option<crate::workspace::Workspace>,
+    ) -> Self {
+        if self.worker_workspace || (self.read_only_worker && self.workspace.is_some()) {
+            self.worker_references = Some(Arc::new(WorkerReferences {
                 parent: parent.into(),
                 sources: sources.to_vec(),
+                read_workspace,
             }));
         }
         self
@@ -1253,10 +1364,21 @@ impl ToolRegistry {
         Ok(())
     }
 
+    fn model_definition(&self, tool: &dyn Tool) -> ToolDefinition {
+        let mut definition = tool.definition();
+        if self.worker_workspace && tool.name() == run_shell_contract::TOOL_NAME {
+            run_shell_contract::project_worker_definition(&mut definition);
+        }
+        definition
+    }
+
     /// Return [`ToolDefinition`]s for every registered tool.
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         stable_tool_definitions(unified_control::collapse_definitions(
-            self.tools.iter().map(|t| t.definition()).collect(),
+            self.tools
+                .iter()
+                .map(|t| self.model_definition(t.as_ref()))
+                .collect(),
             self.computer_use_mode,
         ))
     }
@@ -1276,7 +1398,7 @@ impl ToolRegistry {
                 .collect::<Vec<_>>();
             unified_control::definition(&backends, self.computer_use_mode)
         } else {
-            self.get(name).map(Tool::definition)
+            self.get(name).map(|tool| self.model_definition(tool))
         }
     }
 
@@ -1326,7 +1448,8 @@ impl ToolRegistry {
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
             workspace_files_only: self.workspace_files_only,
-            staging_references: self.staging_references.clone(),
+            panel_boundary: self.panel_boundary.clone(),
+            worker_references: self.worker_references.clone(),
             read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
@@ -1551,7 +1674,7 @@ impl ToolRegistry {
             self.tools
                 .iter()
                 .filter(|t| t.categories().iter().any(|c| active.contains(c)))
-                .map(|t| t.definition())
+                .map(|t| self.model_definition(t.as_ref()))
                 .collect(),
             self.computer_use_mode,
         ))
@@ -1640,6 +1763,9 @@ impl ToolRegistry {
         let tool = prepared.tool;
         let mut parsed_arguments = prepared.arguments;
         let name = tool.name();
+        if let Some(boundary) = &self.panel_boundary {
+            boundary.admit(ctx.db, name, &parsed_arguments)?;
+        }
         if self.read_only_worker
             && !plan_mode_allows_tool(name, &tool.access_profile(&parsed_arguments))
         {
@@ -1653,14 +1779,11 @@ impl ToolRegistry {
                 name,
                 "read_file" | "read_files" | "list_dir" | "search_files" | "glob_files"
             );
-        let references = self
-            .staging_references
-            .as_ref()
-            .filter(|_| self.worker_workspace && reads_sources);
+        let references = self.worker_references.as_ref().filter(|_| reads_sources);
         let reference_scope = references
             .map(|grant| grant.current(ctx.db, ctx.source_scope))
             .transpose()?;
-        if self.worker_workspace
+        if (self.worker_workspace || references.is_some())
             && reference_query
             && reference_scope.as_deref().is_none_or(<[String]>::is_empty)
         {
@@ -1684,13 +1807,6 @@ impl ToolRegistry {
                 .ok_or_else(|| {
                     CoreError::InvalidInput("Delegated shell has no workspace".into())
                 })?;
-            if parsed_arguments["program"].as_str().is_none()
-                || parsed_arguments.get("command").is_some()
-            {
-                return Err(CoreError::InvalidInput(
-                    "Use a program and argument array for isolated checks".into(),
-                ));
-            }
             parsed_arguments["_nexaIsolationSandbox"] = serde_json::json!({"worktreeRoot":root});
         }
         let arguments = parsed_arguments.to_string();
@@ -1702,7 +1818,8 @@ impl ToolRegistry {
         };
         let rule_targets = crate::workspace_rules::invocation_targets(&parsed_arguments);
         let rules = if let Some(workspace) = workspace.filter(|_| {
-            name != "workspace_rules"
+            self.panel_boundary.is_none()
+                && name != "workspace_rules"
                 && tool.categories().iter().any(|category| {
                     matches!(
                         category,
@@ -1776,14 +1893,64 @@ impl ToolRegistry {
                 ));
             }
         }
+        // Surface a stable, non-retryable boundary to the model for both
+        // single reads and all-denied read_files. Never replace partial data.
+        if (self.worker_workspace || self.read_only_worker) && reads_sources {
+            let denied = match &result {
+                Err(CoreError::InvalidInput(text)) => text.starts_with("Access denied:"),
+                Ok(result) if result.is_error && result.artifacts.is_none() => {
+                    result.content.starts_with("Access denied:")
+                }
+                Ok(result) if result.is_error && name == "read_files" => result
+                    .artifacts
+                    .as_ref()
+                    .and_then(|a| a["files"].as_array())
+                    .is_some_and(|files| {
+                        !files.is_empty()
+                            && files.iter().all(|file| {
+                                file["error"]
+                                    .as_str()
+                                    .is_some_and(|error| error.starts_with("Access denied:"))
+                            })
+                    }),
+                _ => false,
+            };
+            if denied {
+                return Ok(structured_tool_error_result_with_side_effect(
+                    call_id,
+                    "worker_path_out_of_scope",
+                    "The requested path is outside this worker's file scope.",
+                    serde_json::json!({
+                        "tool": name,
+                        "recovery": "Use relative paths inside the assigned workspace or an explicitly linked reference via file readers. A shell cannot extend scope. If absent, return the missing path to the parent for a scoped handoff. Do not repeat this path."
+                    }),
+                    false,
+                    ToolSideEffect::NotStarted,
+                    None,
+                ));
+            }
+        }
         let needs_error_contract = public_control
             && result
                 .as_ref()
                 .map_or(true, |result| result.is_error && result.artifacts.is_none());
-        let mut result =
-            normalize_tool_execution_result(call_id, name, || tool.parameters_schema(), result);
+        let mut result = normalize_tool_execution_result(
+            call_id,
+            name,
+            || self.model_definition(tool).parameters,
+            result,
+        );
         if needs_error_contract {
             result = self.public_control_error_contract(result, false);
+        }
+        if let Some(boundary) = &self.panel_boundary {
+            boundary.finish(
+                ctx.db,
+                name,
+                &parsed_arguments,
+                !result.is_error
+                    && crate::nexa_mode::hybrid::has_evidence(name, result.artifacts.as_ref()),
+            )?;
         }
         if let Some(rules) = rules.filter(|_| rules_pending) {
             let guidance = format!(
@@ -2013,7 +2180,32 @@ impl ToolRegistry {
         }
 
         let schema = tool.definition().parameters;
-        match normalize_tool_arguments(name, arguments, &schema) {
+        let normalized = normalize_tool_arguments(name, arguments, &schema);
+        // Keep direct-command compatibility for old transcripts. Every
+        // rejected shape must receive the isolated contract, never the host's.
+        let normalized = if self.worker_workspace && name == run_shell_contract::TOOL_NAME {
+            let args = normalized
+                .map_err(|_| "Invalid isolated check arguments.")
+                .and_then(|mut args| {
+                    run_shell_tool::normalize_worker_check(&mut args)?;
+                    Ok(args)
+                });
+            Ok(args.map_err(|reason| {
+                structured_tool_error_result_with_side_effect(
+                    call_id,
+                    "invalid_worker_shell_arguments",
+                    reason,
+                    serde_json::json!({"arguments": self.model_definition(tool).parameters,
+                    "recovery": run_shell_contract::WORKER_GUIDANCE}),
+                    true,
+                    ToolSideEffect::NotStarted,
+                    None,
+                )
+            })?)
+        } else {
+            normalized
+        };
+        match normalized {
             Ok(mut arguments) => {
                 let wait_for_previous = invocation_waits_for_previous(&arguments);
                 // Strip the registry-added control before handler validation, permissions
@@ -2893,6 +3085,173 @@ mod tests {
     use super::*;
     use crate::approval::ApprovalRisk;
 
+    #[test]
+    fn worker_shell_has_one_scoped_contract_before_approval_and_execution() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = default_tool_registry();
+        assert!(
+            parent.definition("run_shell").unwrap().parameters["properties"]
+                .get("command")
+                .is_some()
+        );
+        let registry = parent
+            .with_worker_workspace(
+                crate::workspace::Workspace::validate(&[root
+                    .path()
+                    .to_string_lossy()
+                    .into_owned()])
+                .unwrap(),
+            )
+            .filtered_for_execution(&["run_shell".into()]);
+        let scoped = registry.definition("run_shell").unwrap();
+        assert_eq!(
+            scoped.parameters["required"],
+            serde_json::json!(["program", "args"])
+        );
+        for key in [
+            "command",
+            "shell",
+            "background",
+            "service_action",
+            "activityId",
+            "mode",
+        ] {
+            assert!(scoped.parameters["properties"].get(key).is_none(), "{key}");
+        }
+        assert_eq!(
+            registry
+                .definitions()
+                .into_iter()
+                .find(|t| t.name == "run_shell")
+                .unwrap()
+                .parameters,
+            scoped.parameters
+        );
+        let (invocation, error) = registry.prepare_invocation_for_scheduling(
+            "run_shell",
+            "check",
+            r#"{"command":"python -m pytest 'a b.py'"}"#,
+        );
+        assert!(error.is_none());
+        assert_eq!(
+            invocation.arguments,
+            serde_json::json!({"program":"python","args":["-m","pytest","a b.py"],"mode":"sync"})
+        );
+        assert!(registry
+            .argument_error_for_scheduling(
+                "run_shell",
+                "normalized",
+                &invocation.arguments.to_string()
+            )
+            .is_none());
+        for invalid in [
+            r#"{"command":"pwd && ls"}"#,
+            r#"{"command":"ls","shell":"bash"}"#,
+            r#"{"program":"node","args":[1]}"#,
+            r#"{"program":"pwd","mode":"async"}"#,
+            r#"{"program":"ls","_nexaIsolationSandbox":{"worktreeRoot":"other"}}"#,
+            r#"{"service_action":"wait","service_id":"host"}"#,
+            r#"{"activityId":"host"}"#,
+            "{}",
+        ] {
+            let error = registry
+                .argument_error_for_scheduling("run_shell", "bad", invalid)
+                .unwrap();
+            let details = error.artifacts.unwrap();
+            assert_eq!(details["code"], "invalid_worker_shell_arguments");
+            assert_eq!(details["sideEffect"], "not_started");
+            assert_eq!(details["expectedFormat"]["arguments"], scoped.parameters);
+            assert!(error.content.contains(r#""program":"python3""#));
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_auto_staging_keeps_parent_reads_out_of_shell_and_write_scope() {
+        use crate::workspace::Workspace;
+        use serde_json::json;
+        let db = Database::open_memory().unwrap();
+        let original = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let project = db
+            .create_project(
+                &serde_json::from_value(json!({
+                    "name":"Unindexed folder", "workspaceRoots":[original.path()]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let parent = db
+            .create_conversation(
+                &serde_json::from_value(json!({
+                    "provider":"open_ai", "model":"test", "projectId":project.id
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let path = original.path().join("decomp.log");
+        std::fs::write(&path, "original").unwrap();
+        std::fs::write(checkout.path().join("decomp.log"), "checkout").unwrap();
+        let registry = default_tool_registry()
+            .with_worker_workspace(
+                Workspace::validate(&[checkout.path().to_string_lossy().into_owned()]).unwrap(),
+            )
+            .with_worker_references(
+                &parent.id,
+                &[],
+                db.conversation_workspace(&parent.id).unwrap(),
+            );
+        let call = async |tool: &str, input: serde_json::Value| {
+            registry
+                .execute(
+                    tool,
+                    ToolExecutionContext::new("worker", &input.to_string(), &db, &[]),
+                )
+                .await
+        };
+        assert!(call("list_dir", json!({"path":original.path()}))
+            .await
+            .unwrap()
+            .content
+            .contains("decomp.log"));
+        assert!(call("read_file", json!({"path":path}))
+            .await
+            .unwrap()
+            .content
+            .contains("original"));
+        assert!(call("read_file", json!({"path":"decomp.log"}))
+            .await
+            .unwrap()
+            .content
+            .contains("checkout"));
+        let blocked = call(
+            "edit_file",
+            json!({"path":path, "old_str":"original","new_str":"changed"}),
+        )
+        .await;
+        assert!(blocked.map_or(true, |r| r.is_error));
+        let context = ToolExecutionContext {
+            workspace: registry.workspace(),
+            tool_registry: Some(&registry),
+            ..ToolExecutionContext::new("check", "{}", &db, &[])
+        };
+        let shell_policy = file_access_policy_for_context(&context).unwrap();
+        assert_eq!(shell_policy.sources.len(), 1);
+        assert_eq!(
+            shell_policy.sources[0].root_path,
+            registry.workspace().unwrap().roots[0]
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+        db.update_project(
+            &project.id,
+            &serde_json::from_value(json!({
+                "workspaceRoots":[checkout.path()]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(call("read_file", json!({"path":path})).await.is_err());
+    }
+
     #[tokio::test]
     async fn staged_worker_can_consult_only_its_linked_read_only_references() {
         let db = Database::open_memory().unwrap();
@@ -2938,7 +3297,7 @@ mod tests {
                 crate::workspace::Workspace::validate(&[checkout.path().to_str().unwrap().into()])
                     .unwrap(),
             )
-            .with_staging_references(&chat.id, &scope);
+            .with_worker_references(&chat.id, &scope, None);
         let call = async |name: &str, args: serde_json::Value| {
             let args = args.to_string();
             registry
@@ -2957,6 +3316,37 @@ mod tests {
             "{}",
             read.content
         );
+        let blocked_batch = call("read_files", serde_json::json!({"paths":[hidden]}))
+            .await
+            .unwrap();
+        let denied = blocked_batch.artifacts.unwrap();
+        assert_eq!(denied["code"], "worker_path_out_of_scope");
+        assert_eq!(denied["retryable"], false);
+        let mixed = call(
+            "read_files",
+            serde_json::json!({"paths":[hidden, original]}),
+        )
+        .await
+        .unwrap();
+        assert!(!mixed.is_error && mixed.content.contains("Reference A"));
+        let inherited = default_tool_registry()
+            .with_workspace(registry.workspace.clone())
+            .read_only_worker()
+            .with_worker_references(&chat.id, &scope, None);
+        let inherited_read = inherited
+            .execute(
+                "read_file",
+                ToolExecutionContext::new(
+                    "read",
+                    &serde_json::json!({"path":original}).to_string(),
+                    &db,
+                    &scope,
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(inherited_read.content.contains("Reference A"));
+        assert!(!inherited.contains("run_shell"));
         let blocked = call("read_file", serde_json::json!({"path":hidden})).await;
         assert!(blocked.map_or(true, |r| r.is_error));
         let info = call(
@@ -3025,7 +3415,7 @@ mod tests {
         }
         let mut slow_reader = ToolRegistry::new()
             .with_worker_workspace(registry.workspace.clone().unwrap())
-            .with_staging_references(&chat.id, &scope);
+            .with_worker_references(&chat.id, &scope, None);
         slow_reader.register(Box::new(UnlinkedDocument));
         let changed = slow_reader
             .execute(

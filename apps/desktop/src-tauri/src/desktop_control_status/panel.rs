@@ -50,6 +50,58 @@ pub fn computer_use_bar_enabled_cmd(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
+pub async fn computer_use_action_pace_cmd(
+    app: AppHandle,
+    webview: Webview,
+    pace: Option<nexa_core::tools::computer_use_tool::pacing::DesktopActionPace>,
+) -> Result<nexa_core::tools::computer_use_tool::pacing::DesktopActionPace, String> {
+    if !owns_view(&webview, "main") {
+        return Err("Desktop action pace belongs to the main settings window.".into());
+    }
+    let state = app.state::<crate::commands::AppState>();
+    match pace {
+        Some(pace) => state
+            .db_executor
+            .write(move |db| db.save_desktop_action_pace(pace))
+            .await
+            .map(|_| pace)
+            .map_err(|e| e.to_string()),
+        None => state
+            .db_executor
+            .read(|db| db.desktop_action_pace())
+            .await
+            .map(|result| result.value)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn computer_use_click_review_cmd(
+    app: AppHandle,
+    webview: Webview,
+    enabled: Option<bool>,
+) -> Result<bool, String> {
+    if !owns_view(&webview, "main") {
+        return Err("Click review belongs to the main settings window.".into());
+    }
+    let state = app.state::<crate::commands::AppState>();
+    match enabled {
+        Some(value) => state
+            .db_executor
+            .write(move |db| db.save_desktop_click_review(value))
+            .await
+            .map(|_| value)
+            .map_err(|e| e.to_string()),
+        None => state
+            .db_executor
+            .read(|db| db.desktop_click_review())
+            .await
+            .map(|result| result.value)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+#[tauri::command]
 pub fn create_fast_workspace_cmd(
     app: AppHandle,
     webview: Webview,

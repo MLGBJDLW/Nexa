@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 pub mod fast_frame;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub mod fast_live;
+pub mod pacing;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(super) mod running;
 mod visual_text;
@@ -206,6 +207,8 @@ struct ScreenshotGuard {
     prefer_semantic: bool,
     #[cfg(all(windows, feature = "desktop-control"))]
     search_box: Option<platform::start::SearchBox>,
+    #[cfg(all(windows, feature = "desktop-control"))]
+    form_field: Option<FormField>,
     #[cfg(all(windows, feature = "desktop-control"))]
     route: Vec<(i32, i32)>,
     #[cfg(all(windows, feature = "desktop-control"))]
@@ -603,6 +606,8 @@ fn frame_guard<P: image::Pixel<Subpixel = u8> + 'static>(
         #[cfg(all(windows, feature = "desktop-control"))]
         search_box: None,
         #[cfg(all(windows, feature = "desktop-control"))]
+        form_field: None,
+        #[cfg(all(windows, feature = "desktop-control"))]
         route: Vec::new(),
         #[cfg(all(windows, feature = "desktop-control"))]
         guide_points: Vec::new(),
@@ -758,7 +763,7 @@ fn computer_control_activity_id(
     format!("computer_control:{scope}:{call_id}:{observation_id}")
 }
 
-#[cfg(any(all(target_os = "windows", feature = "desktop-control"), test))]
+#[cfg(test)]
 use crate::agent_pointer::pointer_motion_path;
 
 const WORKER_PENDING: u8 = 0;
@@ -2513,6 +2518,8 @@ impl ControlProgress {
 #[derive(Debug, Clone, Default)]
 struct ControlCommitTracker {
     #[cfg(all(windows, feature = "desktop-control"))]
+    pace: pacing::DesktopActionPace,
+    #[cfg(all(windows, feature = "desktop-control"))]
     mode: ComputerUseMode,
     #[cfg(all(windows, feature = "desktop-control"))]
     pointer: Arc<Mutex<Option<platform::pointer::Dispatch>>>,
@@ -3379,7 +3386,52 @@ fn is_key_tip(chord: &str) -> bool {
     key.len() == 1 && key[0].is_ascii_alphanumeric()
 }
 
+static LAUNCHER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+fn canonical_chord(sequence: &str) -> String {
+    let mut keys = sequence
+        .split('+')
+        .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+            "mod" | "control" | "ctrl" => "ctrl".to_owned(),
+            "spacebar" => "space".to_owned(),
+            other => other.to_owned(),
+        })
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    keys.dedup();
+    keys.join("+")
+}
+
+/// Update only after successful native registration, never from a tool call.
+pub fn reserve_launcher(chord: Option<&str>) {
+    *LAUNCHER.write().unwrap_or_else(|e| e.into_inner()) = chord.map(canonical_chord);
+}
+
+pub fn is_reserved_launcher(sequence: &str) -> bool {
+    let key = canonical_chord(sequence);
+    LAUNCHER.read().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(&key)
+}
+
+#[cfg(test)]
+#[test]
+fn control_standby_chords_match_modifier_aliases_without_blocking_unrelated_shortcuts() {
+    assert_eq!(
+        canonical_chord("Shift+control+d"),
+        canonical_chord("Mod+Shift+D")
+    );
+    assert_eq!(
+        canonical_chord("CTRL+Shift+Spacebar"),
+        canonical_chord("Mod+Shift+Space")
+    );
+    assert_ne!(canonical_chord("Ctrl+D"), canonical_chord("Mod+Shift+D"));
+}
+
 pub(crate) fn validate_shortcut_chord(sequence: &str, key_tip: bool) -> Result<(), CoreError> {
+    if is_reserved_launcher(sequence) {
+        return Err(CoreError::InvalidInput(
+            "This launcher shortcut belongs to the user. No keys were sent.".into(),
+        ));
+    }
     let key_count = sequence
         .split('+')
         .map(str::trim)
@@ -4151,7 +4203,7 @@ pub fn yield_fast_panel_focus() {
 #[cfg(all(windows, feature = "desktop-control"))]
 pub(in crate::tools) use platform::editor::{
     button_intent, editor_identity, verify_browser_edit_focus, verify_browser_query,
-    verify_browser_search_focus,
+    verify_browser_search_focus, FormField,
 };
 
 /// Title-free discovery metadata only. The model requests any screen
@@ -4789,6 +4841,8 @@ impl Tool for ComputerControlTool {
             })
             .and_then(|args| ControlAction::parse(&args.action).map(|action| (args, action)));
         let commit_tracker = ControlCommitTracker {
+            #[cfg(all(windows, feature = "desktop-control"))]
+            pace: pacing::MOTION.try_with(|pace| *pace).unwrap_or_default(),
             #[cfg(all(windows, feature = "desktop-control"))]
             mode: context.computer_use_mode(),
             highlight_only: matches!(&parsed, Ok((_, ControlAction::Highlight))),

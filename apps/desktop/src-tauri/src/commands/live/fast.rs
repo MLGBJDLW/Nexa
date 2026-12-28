@@ -681,6 +681,12 @@ impl LiveToolBridge for Host {
     fn browser_surface(&self) -> bool {
         matches!(self.target, Surface::Browser(_))
     }
+    fn allows_desktop_open(&self) -> bool {
+        !self.browser_surface()
+            && self.permission != ToolApprovalMode::DenyAll
+            && !self.desktop.mode.execution_mode.is_plan()
+            && self.desktop.direct.contains("desktop_automation")
+    }
     fn fast_status(&self, state: fast_control::SpeechStatus) {
         if state == fast_control::SpeechStatus::Unconfirmed {
             self.mic.lock().unwrap().unconfirmed = Some(Instant::now());
@@ -856,6 +862,7 @@ impl LiveToolBridge for Host {
                 if matches!(
                     s.as_str(),
                     control_session::OPENED
+                        | control_session::INSPECTED
                         | control_session::REUSED
                         | control_session::HOVER_WITHHELD
                         | control_session::HIGHLIGHTED

@@ -256,7 +256,7 @@ fn input_outcome(args: &Value, receipt: &ToolDispatchSummary) -> InputOutcome {
     use InputOutcome::*;
     if !matches!(
         args["action"].as_str(),
-        Some("click" | "move" | "scroll" | "press" | "type" | "drag")
+        Some("click" | "move" | "scroll" | "press" | "type" | "drag" | "verified_sequence")
     ) {
         return NoDecision;
     }
@@ -340,6 +340,10 @@ pub(in crate::agent) struct DesktopProgress {
     stopped: bool,
     directive: Option<u64>,
     model_latency: Option<u64>,
+    started_at: Option<std::time::Instant>,
+    frame_sample: Option<(u64, std::time::Instant, u64)>,
+    display: Option<[Option<u64>; 3]>,
+    failure: Option<&'static str>,
     recent: VecDeque<(&'static str, &'static str)>,
     verified: VecDeque<(&'static str, u64)>,
     latest_frame: Option<u64>,
@@ -365,6 +369,7 @@ impl DesktopProgress {
     pub(in crate::agent) fn for_request(enabled: bool, request: &str) -> Self {
         Self {
             request: enabled.then(|| request.to_owned()),
+            started_at: enabled.then(std::time::Instant::now),
             guide_only: enabled && crate::nexa_mode::guidance_only(request),
             sequence: enabled.then(|| Box::new(Sequence::for_request(request))),
             ..Self::default()
@@ -407,6 +412,7 @@ impl DesktopProgress {
             seq.advance_observation(number);
         }
         self.latest_frame = Some(number);
+        self.frame_sample = None;
         self.publish(messages, Some(pixels_changed), None,
             "The desktop changed. Check the whole new image, including windows, menus and notifications. Reconfirm the intended destination before input. Earlier coordinates and control IDs expired. No action was sent.");
     }
@@ -726,7 +732,7 @@ impl DesktopProgress {
         // Count wheel inputs only when readback explicitly found no change.
         if !matches!(
             args["action"].as_str(),
-            Some("click" | "drag" | "look" | "observe" | "scroll")
+            Some("click" | "drag" | "look" | "observe" | "scroll" | "verified_sequence")
         ) {
             return None;
         }
@@ -780,6 +786,32 @@ impl DesktopProgress {
             let artifacts = receipt.artifacts.as_ref();
             let data = artifacts.and_then(|a| a.get("data"));
             let outcome = input_outcome(&args, receipt);
+            self.failure = if receipt.is_error {
+                Some(match artifacts.and_then(|a| a["code"].as_str()) {
+                    Some("computer_observation_stale") => "stale_before_input",
+                    Some(
+                        "computer_user_takeover"
+                        | "desktop_pace_interrupted"
+                        | "control_review_declined",
+                    ) => "user_takeover",
+                    Some("computer_action_uncertain") => "reconcile_before_input",
+                    _ => "inspect_receipt",
+                })
+            } else {
+                None
+            };
+            if let Some(d) = data {
+                if let Some((frame, age)) = d["frame"].as_u64().zip(d["ageMs"].as_u64()) {
+                    self.frame_sample = Some((frame, std::time::Instant::now(), age));
+                }
+                if let Some(total) = d["displayCount"].as_u64() {
+                    self.display = Some([
+                        Some(total),
+                        d["pointerDisplay"].as_u64(),
+                        d["peekDisplay"].as_u64(),
+                    ]);
+                }
+            }
             if receipt.is_error
                 && artifacts.is_some_and(|a| {
                     a["sideEffect"] == "not_started"
@@ -935,8 +967,10 @@ impl DesktopProgress {
                     let evidence = &d["evidence"];
                     matches!(
                         (kind, d["status"].as_str()),
-                        ("open_app" | "switch_app", Some("window_activated"))
-                            | ("alt+tab", Some("window_switched"))
+                        (
+                            "open_app" | "switch_app" | "activate_installed",
+                            Some("window_activated")
+                        ) | ("alt+tab", Some("window_switched"))
                     ) && evidence["delivery"] == "delivered"
                         && evidence["effectObserved"] == true
                         && evidence["effectVerified"] == true
@@ -1081,7 +1115,11 @@ impl DesktopProgress {
         let progress = json!({"recent":self.recent,"latestFrame":self.latest_frame,"pixelsChanged":changed,"lastActionMs":timing,
             "verifiedForeground": self.verified, "deliveryLimits":self.sequence.as_deref().map(Sequence::delivery_limits),
             "stepsRemaining":self.sequence.as_deref().map(|s| if self.input_stopped() {0} else {s.remaining()}),
-            "inputStopped":self.input_stopped(),"lastModelMs":self.model_latency,"heldModifiers":[]});
+            "inputStopped":self.input_stopped(),"lastModelMs":self.model_latency,"heldModifiers":held_modifiers(),
+            "utcMs":chrono::Utc::now().timestamp_millis(),
+            "turnElapsedMs":self.started_at.map(|s|s.elapsed().as_millis() as u64),
+            "frameAgeMs":self.frame_sample.filter(|(n,_,_)|Some(*n)==self.latest_frame).map(|(_,at,age)|age.saturating_add(at.elapsed().as_millis() as u64)),
+            "displayCountPointerPeek":self.display,"failure":self.failure});
         let binding = self
             .latest_frame
             .filter(|_| !self.input_stopped() && !self.needs_observation())
@@ -1096,6 +1134,30 @@ impl DesktopProgress {
             messages.push(message);
         }
     }
+}
+
+fn held_modifiers() -> Option<Vec<&'static str>> {
+    #[cfg(all(windows, feature = "desktop-control"))]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        if !crate::tools::computer_input::physical_epoch().is_monitored() {
+            return None;
+        }
+        Some(
+            [
+                (0x10, "shift"),
+                (0x11, "ctrl"),
+                (0x12, "alt"),
+                (0x5b, "win"),
+                (0x5c, "win"),
+            ]
+            .into_iter()
+            .filter_map(|(key, name)| (unsafe { GetAsyncKeyState(key) } < 0).then_some(name))
+            .collect(),
+        )
+    }
+    #[cfg(not(all(windows, feature = "desktop-control")))]
+    None
 }
 
 #[cfg(test)]

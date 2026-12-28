@@ -1055,11 +1055,19 @@ pub async fn list_agent_task_artifact_versions_cmd(
 pub async fn list_tool_access_map_cmd(
     state: tauri::State<'_, AppState>,
     mcp_state: tauri::State<'_, McpManagerState>,
+    worker_only: Option<bool>,
 ) -> Result<Vec<nexa_core::tool_access::ToolAccessInfo>, String> {
     let package_assembler =
         nexa_core::package_host::PackageRuntimeAssembler::database_builtin(state.db.as_ref())
             .map_err(|error| error.to_string())?;
     let mut registry = package_assembler.builtin_tool_registry();
+    if worker_only.unwrap_or(false) {
+        // Neither inherited reads nor checkout checks dispatch MCP calls.
+        // Opening a provider form should not start unrelated MCP servers.
+        let names = crate::subagent_tool::delegable_tools(&registry, None, true);
+        let names = filter_desktop_tool_names_by_package_host(state.db.as_ref(), names)?;
+        return Ok(nexa_core::tool_access::tool_access_map_for_names(names));
+    }
     {
         let mcp_manager = &mcp_state.manager;
         match sync_enabled_mcp_servers(&state.db, mcp_manager).await {

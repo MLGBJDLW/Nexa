@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ComputerPreferences, FastVoiceChoice } from './panel';
+import { allowsRealtime, type ComputerPreferences, type FastVoiceChoice } from './panel';
 import { desktopLiveTransport } from '../live/desktopLiveTransport';
 import type { LiveConnection } from '../live/liveTransport';
 import type { DuplexSelection } from '../live/duplexPreference';
@@ -26,7 +26,8 @@ export function automaticVoice(list: LiveConnection[], saved?: DuplexSelection |
 }
 
 export function useFastVoiceChoice(prefs:ComputerPreferences, current?:string) {
-  const follow = !prefs.realtime && prefs.voiceMode!=='dictate';
+  const enabled = allowsRealtime(prefs);
+  const follow = enabled && !prefs.realtime && prefs.voiceMode!=='dictate';
   const [revision,refresh]=useState(0);
   const [result,setResult]=useState<{current?:string; revision:number; choice?:FastVoiceChoice}>();
   useEffect(()=>{
@@ -43,5 +44,5 @@ export function useFastVoiceChoice(prefs:ComputerPreferences, current?:string) {
     return ()=>{active=false;window.removeEventListener('nexa:duplex-preference-changed',changed);};
   },[follow,current,revision]);
   const pending=follow && (!result || result.current!==current || result.revision!==revision);
-  return {pending,revision,choice:prefs.realtime ?? (follow && !pending ? result?.choice : undefined)};
+  return {pending,revision,choice:enabled ? prefs.realtime ?? (follow && !pending ? result?.choice : undefined) : undefined};
 }

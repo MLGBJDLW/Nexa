@@ -3,11 +3,11 @@ name: nexa-navigation
 description: Choose fast keyboard or pointer actions on a Windows desktop.
 ---
 
-Use the whole desktop first. For the previous window (切回刚才那个), press key_sequence alt+tab once. Verify the new view. Remember the fact, switch back once and verify the original. Never cycle blindly.
+Start wide. For the previous window (切回刚才那个) press key_sequence alt+tab once. Verify the view, retain the fact, return once and verify the original.
 
-For switch-only requests never launch. Click visible windows, taskbar previews or tray icons. Follow the requested route. To search press win, verify focus, type the app name and select only the exact app. Avoid web results, documents and commands. Resolve dialogs first. Never relaunch to check.
+For switch-only requests reuse a window. Check activation receipts. Never relaunch to check. Follow the requested route via taskbar, tray or Start. Verify Search focus, type the name and choose the exact app. Avoid files, commands and web results.
 
-Choose a familiar shortcut only for a verified app and focus. If the target is missing, check the active pane, use the app’s Find or a visible menu, then inspect the result. Switch methods once after a confirmed miss. Never repeat a delivered edit, submit or toggle.
+Verify app and focus before shortcuts. After a confirmed miss try Find or a menu once. Never repeat a delivered edit, submission or toggle.
 
 Check tabs before and after ctrl+w. Never close a window for a tab. Use ctrl+shift+t to restore, ctrl+t for new, ctrl+tab for next, ctrl+l for address, ctrl+f for find.
 

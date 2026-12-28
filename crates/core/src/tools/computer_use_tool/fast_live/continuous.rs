@@ -9,7 +9,33 @@ use std::sync::Weak;
 // The original sample start remains the timestamp for input authorization.
 const FRESH: Duration = Duration::from_millis(850);
 const MAX_SAMPLE_AGE: Duration = Duration::from_millis(2200);
-const PERIOD: Duration = Duration::from_millis(360);
+const PERIOD: Duration = Duration::from_millis(180);
+// The first full view is already in the prompt. Give a short, single-step
+// request time to finish before doing another native capture. After input
+// resume at the motion cadence, independent of any previous idle backoff.
+const INITIAL_DELAY: Duration = Duration::from_millis(360);
+
+// Target a *start-to-start* interval during motion. Leave at least half
+// of the compositor time idle on costly desktops. Unchanged samples back
+// off to the original ceiling, never queue more work than one worker.
+fn next_delay(previous: Duration, cost: Duration, changed: bool) -> Duration {
+    if !changed {
+        return (previous + Duration::from_millis(160)).min(Duration::from_millis(900));
+    }
+    PERIOD
+        .saturating_sub(cost)
+        .max(cost / 2)
+        .clamp(Duration::from_millis(60), Duration::from_millis(900))
+}
+
+#[cfg(test)]
+#[test]
+fn adaptive_capture_does_not_queue_when_the_compositor_is_slow() {
+    let ms = Duration::from_millis;
+    assert_eq!(next_delay(ms(900), ms(30), true), ms(150));
+    assert_eq!(next_delay(ms(180), ms(740), true), ms(370));
+    assert_eq!(next_delay(ms(800), ms(20), false), ms(900));
+}
 pub(super) type Pending = Mutex<Weak<Lease>>;
 
 struct Candidate {
@@ -36,10 +62,29 @@ pub(super) struct Lease {
     // Odd generations are paused. Never let a delayed sample survive a
     // pause/resume pair or become the first view of another turn.
     generation: AtomicU64,
+    resumed: tokio::sync::Notify,
     latest: Mutex<Option<Candidate>>,
 }
 
 impl Lease {
+    async fn next_sample(&self, mut delay: Duration) -> Option<u64> {
+        loop {
+            let generation = self.generation.load(AtomicOrdering::Acquire);
+            tokio::select! {
+                biased;
+                _ = self.done.cancelled() => return None,
+                _ = self.cancel.cancelled() => return None,
+                _ = self.session_stop.cancelled() => return None,
+                _ = self.resumed.notified() => delay = PERIOD,
+                _ = tokio::time::sleep(delay), if generation % 2 == 0 => {
+                    if self.valid(generation) {
+                        return Some(generation);
+                    }
+                }
+            }
+        }
+    }
+
     fn valid(&self, generation: u64) -> bool {
         generation % 2 == 0
             && self.generation.load(AtomicOrdering::Acquire) == generation
@@ -122,13 +167,21 @@ impl TextWatch {
 
     pub(crate) fn resume(&self) {
         let paused = self.lease.generation.load(AtomicOrdering::Acquire);
-        if paused % 2 == 1 {
-            let _ = self.lease.generation.compare_exchange(
-                paused,
-                paused.wrapping_add(1),
-                AtomicOrdering::AcqRel,
-                AtomicOrdering::Acquire,
-            );
+        if paused % 2 == 1
+            && self
+                .lease
+                .generation
+                .compare_exchange(
+                    paused,
+                    paused.wrapping_add(1),
+                    AtomicOrdering::AcqRel,
+                    AtomicOrdering::Acquire,
+                )
+                .is_ok()
+        {
+            // Retain a wakeup even if the previous blocking capture has
+            // not returned yet. There is exactly one consumer per lease.
+            self.lease.resumed.notify_one();
         }
     }
 
@@ -182,6 +235,7 @@ impl Desktop {
             session_stop,
             done: CancellationToken::new(),
             generation: AtomicU64::new(0),
+            resumed: tokio::sync::Notify::new(),
             latest: Mutex::default(),
         });
         if let Some(old) = std::mem::replace(
@@ -202,21 +256,11 @@ impl Desktop {
         }
         let actor = self.clone();
         tokio::spawn(async move {
-            let mut delay = PERIOD;
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = lease.done.cancelled() => break,
-                    _ = lease.cancel.cancelled() => break,
-                    _ = lease.session_stop.cancelled() => break,
-                    _ = tokio::time::sleep(delay) => {}
-                }
-                let generation = lease.generation.load(AtomicOrdering::Acquire);
-                if !lease.valid(generation) {
-                    continue;
-                }
+            let mut delay = INITIAL_DELAY;
+            while let Some(generation) = lease.next_sample(delay).await {
                 let worker = actor.clone();
                 let bound = lease.clone();
+                let began = Instant::now();
                 let sample = tokio::task::spawn_blocking(move || worker.stage(&bound, generation));
                 let result = tokio::select! {
                     biased;
@@ -225,12 +269,15 @@ impl Desktop {
                     _ = lease.session_stop.cancelled() => break,
                     result = sample => result.ok().flatten(),
                 };
-                delay = if result.is_some() {
-                    PERIOD
-                } else {
-                    (delay + Duration::from_millis(160)).min(Duration::from_millis(900))
-                };
                 let mut slot = lease.latest.lock().unwrap();
+                let changed = result.as_ref().is_some_and(|c| {
+                    slot.as_ref().is_none_or(|old| {
+                        old.frame.fingerprint != c.frame.fingerprint
+                            || old.source != c.source
+                            || old.generation != c.generation
+                    })
+                });
+                delay = next_delay(delay, began.elapsed(), changed);
                 *slot = result.filter(|c| lease.valid(c.generation));
             }
             lease.clear();
@@ -307,9 +354,33 @@ impl Desktop {
         } else {
             "ACTIVE"
         };
-        let jpeg = encode_marked(&pixels.convert(), number, label, None)
+        let fingerprint = blake3::hash(pixels.as_raw());
+        // Reuse encoded bytes only after a fresh, masked pixel read and
+        // only at the identical mapping, generation and frame number.
+        let reusable = lease
+            .latest
+            .lock()
             .ok()?
-            .0;
+            .as_ref()
+            .filter(|old| {
+                old.source == base.number
+                    && old.generation == generation
+                    && old.frame.number == number
+                    && old.frame.fingerprint == fingerprint
+                    && old.frame.view == base.view
+                    && old.frame.redacted == masks.any
+                    && !stack_changed(&old.frame, &windows)
+            })
+            .map(|old| old.frame.jpeg.clone());
+        let reused_encoding = reusable.is_some();
+        let jpeg = match reusable {
+            Some(encoded) => encoded,
+            None => Arc::new(
+                peek::encode_pixels(&base, &pixels, number, label, None)
+                    .ok()?
+                    .0,
+            ),
+        };
         let mut frame = Evidence {
             number,
             started,
@@ -322,7 +393,7 @@ impl Desktop {
             capture_ms: started.elapsed().as_millis() as u64,
             inventory_retried: false,
             privacy_retried: false,
-            reused_encoding: false,
+            reused_encoding,
             redacted: masks.any,
             foreground_recovered: masks.foreground_recovered,
             comparison: None,
@@ -331,9 +402,9 @@ impl Desktop {
             input_state: None,
             marker: None,
             guide_ink: None,
-            fingerprint: blake3::hash(pixels.as_raw()),
+            fingerprint,
             pixels: Arc::new(pixels),
-            jpeg: Arc::new(jpeg),
+            jpeg,
             // Topology, mode and physical epoch are still the initial ones.
             ..base.clone()
         };
@@ -424,7 +495,7 @@ impl Desktop {
                 "ACTIVE"
             };
             frame.jpeg = Arc::new(
-                encode_marked(&pixels.convert(), frame.number, label, None)
+                peek::encode_pixels(&frame, &pixels, frame.number, label, None)
                     .ok()?
                     .0,
             );
@@ -749,6 +820,34 @@ mod tests {
         let done = third.lease.done.clone();
         drop(third);
         assert!(done.is_cancelled());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fast_continuous_sleeps_through_review_and_resets_idle_delay_after_input() {
+        let watch = TextWatch {
+            desktop: Arc::new(Desktop::default()),
+            lease: Arc::new(Lease {
+                turn: "test".into(),
+                cancel: CancellationToken::new(),
+                session_stop: CancellationToken::new(),
+                done: CancellationToken::new(),
+                generation: AtomicU64::new(0),
+                resumed: tokio::sync::Notify::new(),
+                latest: Mutex::default(),
+            }),
+        };
+        let mut next = Box::pin(watch.lease.next_sample(Duration::from_millis(900)));
+        assert!(futures::poll!(&mut next).is_pending());
+        watch.pause();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert!(futures::poll!(&mut next).is_pending());
+        watch.resume();
+        assert!(futures::poll!(&mut next).is_pending());
+        tokio::time::advance(PERIOD).await;
+        assert_eq!(next.await, Some(2));
+        watch.pause();
+        watch.lease.session_stop.cancel();
+        assert_eq!(watch.lease.next_sample(PERIOD).await, None);
     }
 
     #[tokio::test]

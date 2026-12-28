@@ -16,9 +16,76 @@ mod tool_impl;
 use crate::shell_environment::wsl_process;
 
 pub(crate) use tool_impl::observe_managed_service;
+
+pub(super) fn direct_operands(args: &serde_json::Value) -> Vec<String> {
+    if let Some(command) = args["command"].as_str() {
+        return parser::split_simple_command_string(command)
+            .unwrap_or_default()
+            .into_iter()
+            .skip(1)
+            .collect();
+    }
+    args["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|arg| arg.as_str().map(str::to_owned))
+        .collect()
+}
 pub use tool_impl::{
     managed_loopback_permits, ManagedLoopbackPermit, ManagedLoopbackPermitIssuer, RunShellTool,
 };
+
+/// Accept legacy direct commands only if the same parser used by the host
+/// can split them without a shell. Canonicalize before scheduling and approval.
+pub(super) fn normalize_worker_check(value: &mut serde_json::Value) -> Result<(), &'static str> {
+    use serde_json::{json, Value};
+    let args = value
+        .as_object_mut()
+        .ok_or("Expected an argument object.")?;
+    if args.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "command"
+                | "shell"
+                | "program"
+                | "args"
+                | "mode"
+                | "cwd"
+                | "stdin"
+                | "timeout_secs"
+                | "wait_for_previous"
+        )
+    }) || args.get("mode").is_some_and(|v| v != "sync" && v != "auto")
+        || args.get("shell").is_some_and(|v| v != false && v != "none")
+    {
+        return Err("Only direct foreground checks are available in a private checkout.");
+    }
+    if let Some(command) = args.remove("command") {
+        if args.contains_key("program") || args.contains_key("args") {
+            return Err("Choose one direct invocation.");
+        }
+        let parts = parser::split_simple_command_string(command.as_str().unwrap_or_default())
+            .map_err(|_| "Split shell syntax into separate direct checks.")?;
+        args.insert("program".into(), json!(parts[0]));
+        args.insert("args".into(), json!(parts[1..]));
+    }
+    if args
+        .get("program")
+        .and_then(Value::as_str)
+        .is_none_or(|p| p.trim().is_empty())
+        || !args
+            .entry("args")
+            .or_insert_with(|| json!([]))
+            .as_array()
+            .is_some_and(|items| items.iter().all(Value::is_string))
+    {
+        return Err("Supply a nonempty program and an array of argument strings.");
+    }
+    args.remove("shell");
+    args.insert("mode".into(), json!("sync"));
+    Ok(())
+}
 
 /// Keep the cursor, exit result and complete text close together for the model.
 /// The UI retains the individual events and their ordering in the artifact.

@@ -531,6 +531,7 @@ pub enum WebSearchProviderMode {
 #[serde(rename_all = "snake_case")]
 pub enum WebSearchCustomProviderPreset {
     Deepseek,
+    Bailian,
     Brave,
     Tavily,
     #[serde(rename = "anysearch", alias = "any_search")]
@@ -544,6 +545,7 @@ impl WebSearchCustomProviderPreset {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Deepseek => "deepseek",
+            Self::Bailian => "bailian",
             Self::Brave => "brave",
             Self::Tavily => "tavily",
             Self::AnySearch => "anysearch",
@@ -555,6 +557,7 @@ impl WebSearchCustomProviderPreset {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Deepseek => "DeepSeek Search & Fetch",
+            Self::Bailian => "Alibaba Cloud Model Studio Search",
             Self::Brave => "Brave Search API",
             Self::Tavily => "Tavily Search",
             Self::AnySearch => "AnySearch",
@@ -566,6 +569,7 @@ impl WebSearchCustomProviderPreset {
     pub fn default_base_url(self) -> Option<String> {
         match self {
             Self::Deepseek => Some("https://api.deepseek.com/v1/tools/search".to_string()),
+            Self::Bailian => Some("https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation".to_string()),
             Self::Brave => Some("https://api.search.brave.com/res/v1/web/search".to_string()),
             Self::Tavily => Some("https://api.tavily.com/search".to_string()),
             Self::AnySearch => Some("https://api.anysearch.com/v1/search".to_string()),
@@ -633,6 +637,7 @@ fn default_web_search_custom_providers() -> Vec<WebSearchCustomProviderConfig> {
         (WebSearchCustomProviderPreset::AnySearch, 25u32),
         (WebSearchCustomProviderPreset::SerpApiGoogle, 30u32),
         (WebSearchCustomProviderPreset::Searxng, 40u32),
+        (WebSearchCustomProviderPreset::Bailian, 50u32),
     ]
     .into_iter()
     .map(|(preset, priority)| WebSearchCustomProviderConfig {

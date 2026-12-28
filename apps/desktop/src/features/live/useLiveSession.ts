@@ -7,9 +7,9 @@ import { MeetingAudioRecorder, type RecordingProgress } from './meetingAudio';
 import { LivePlayback } from './livePlayback';
 import { DuplexDelegations } from './duplexDelegations';
 import { captureNativeJpeg, openScreenCapture, type ScreenCapture } from '../../lib/screenCapture';
-import { applyLiveEvent, liveEnded, type DuplexDelegate, type LiveSnapshot, type LiveTransport, type PlaybackPosition, type StartLiveRequest } from './liveTransport';
+import { applyLiveEvent, liveEnded, type DuplexDelegate, type LiveScreenSender, type LiveSnapshot, type LiveTransport, type PlaybackPosition, type StartLiveRequest } from './liveTransport';
 
-export type LiveVideoSource = 'none' | 'camera' | 'screen' | `monitor:${string}` | `window:${string}`;
+export type LiveVideoSource = 'none' | 'camera' | 'screen' | 'phone-screen' | `monitor:${string}` | `window:${string}`;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const frameByteLimit = 190 * 1024;
 const nativeFrameEdgeLimit = 1280;
@@ -97,6 +97,7 @@ export function useLiveSession(
   const microphoneOpening = useRef(false);
   const finishingAudio = useRef<Promise<void> | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const screenSender = useRef<LiveScreenSender | null>(null);
   const mounted = useRef(true);
   const refreshing = useRef(false);
   const closeMicrophone = useCallback((interrupted: boolean) => {
@@ -151,6 +152,8 @@ export function useLiveSession(
     if (reconnectDeadline.current) clearTimeout(reconnectDeadline.current); reconnectDeadline.current = null;
     const pending = closeMicrophone(interrupted);
     if (timer.current) clearInterval(timer.current); timer.current = null;
+    screenSender.current?.close();
+    screenSender.current = null;
     media.current?.getTracks().forEach(track => { track.onended = null; track.stop(); }); media.current = null;
     screenCapture.current?.stop(); screenCapture.current = null;
     if (video.current) { video.current.srcObject = null; video.current = null; }
@@ -261,6 +264,7 @@ export function useLiveSession(
     const ready = snapshot.phase === 'listening' || snapshot.phase === 'analyzing';
     if (providerReady.current === ready) return;
     frameEpoch.current++;
+    screenSender.current?.reset();
     providerReady.current = ready;
     if (audioQueue.current) syncMicrophone();
   }, [snapshot?.id, snapshot?.phase, syncMicrophone]);
@@ -305,7 +309,10 @@ export function useLiveSession(
     finally { refreshing.current = false; }
   }, [transport, endedByHost, fail]);
   useEffect(() => transport.connection?.(state => {
-    if (connected.current !== (state === 'connected')) frameEpoch.current++;
+    if (connected.current !== (state === 'connected')) {
+      frameEpoch.current++;
+      screenSender.current?.reset();
+    }
     connected.current = state === 'connected'; setReconnecting(state === 'reconnecting');
     if (localId.current) return;
     if (state === 'closed') {
@@ -411,7 +418,7 @@ export function useLiveSession(
     meetingId.current = null;
     const mine = ++generation.current;
     setBusy(true); setError(''); setSnapshot(null); setPlaybackOverrun(false); setAudioState(idleAudio);
-    const nativeSource = source !== 'none' && source !== 'camera' && source !== 'screen' ? source : null;
+    const nativeSource = source !== 'none' && source !== 'camera' && source !== 'screen' && source !== 'phone-screen' ? source : null;
     const readNative = async () => {
       if (!nativeSource) return null;
       const jpeg = await captureNativeJpeg(nativeSource);
@@ -430,7 +437,11 @@ export function useLiveSession(
     let pendingScreen: ScreenCapture | null = null;
     let openingMicrophone = false;
     try {
-      if (!window.isSecureContext || !navigator.mediaDevices) throw new Error('Microphone and camera require a trusted HTTPS connection or localhost. Open the HTTPS pairing address to use Live.');
+      if (source === 'phone-screen') {
+        if (!transport.startPhoneScreen || !request.images || request.meeting || request.microphone || request.chatTools || request.conversationId || request.voiceConversation) {
+          throw new Error('Android screen sharing needs a local screen-only observation.');
+        }
+      } else if (!window.isSecureContext || !navigator.mediaDevices) throw new Error('Microphone and camera require a trusted HTTPS connection or localhost. Open the HTTPS pairing address to use Live.');
       // Unlock output in the Start gesture, before the provider handshake or device prompt.
       let outputReady: Promise<void> | undefined;
       if (request.voiceConversation) {
@@ -449,6 +460,7 @@ export function useLiveSession(
         const jpeg = await captureNativeJpeg(nativeSource);
         if (generation.current === mine) setPreviewImage(`data:image/jpeg;base64,${jpeg}`);
       } else if (source === 'screen') {
+        if (!request.images) throw new Error('Live display sharing is disabled');
         pendingScreen = await openScreenCapture();
         pendingMedia = pendingScreen.stream;
       } else if (source === 'camera') {
@@ -471,7 +483,8 @@ export function useLiveSession(
       const clientHandlesTasks = (clientSessionDelegation || request.chatTools === undefined) && (delegate || startBoundTask) && transport.resolveDelegation;
       const chatTools = Boolean(request.voiceConversation && (request.chatTools ?? clientHandlesTasks));
       const sessionClock = performance.now();
-      const handshake = transport.start(conversationId ? { ...request, conversationId, chatTools } : request);
+      const handshake = source === 'phone-screen' ? transport.startPhoneScreen!(request)
+        : transport.start(conversationId ? { ...request, conversationId, chatTools } : request);
       const finalizeOpening = handshake.then(async opened => {
         if (conversationId) conversations.current.set(opened.id, conversationId);
         if (generation.current === mine) return;
@@ -573,15 +586,22 @@ export function useLiveSession(
         sample = () => captureFrame(element);
       }
       if (sample) {
-        const tick = liveFrameSender({
+        const intervalMs = Math.max(1, request.intervalSeconds) * 1000;
+        const input = {
           read: sample,
-          send: data => transport.frame(opened.id, 'image/jpeg', data),
+          send: (data: string) => transport.frame(opened.id, 'image/jpeg', data),
           epoch: () => generation.current === mine && active.current === opened.id
             && connected.current && providerReady.current ? frameEpoch.current : null,
           screen: !request.meeting && source !== 'camera',
           onError: fail,
-        });
-        timer.current = setInterval(tick, Math.max(1, request.intervalSeconds) * 1000);
+        };
+        if (source === 'screen' && request.images && !request.meeting && transport.foregroundScreenSender) {
+          const track = pendingScreen?.stream.getVideoTracks()[0];
+          if (!track || track.readyState !== 'live') throw new Error('Live display sharing ended');
+          screenSender.current = transport.foregroundScreenSender({ ...input, intervalMs, track });
+        }
+        const tick = screenSender.current?.tick ?? liveFrameSender(input);
+        timer.current = setInterval(tick, intervalMs);
         void tick();
       }
       if (generation.current !== mine) return;

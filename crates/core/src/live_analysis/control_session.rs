@@ -632,6 +632,7 @@ pub(crate) struct Sequence {
     // An inspection can change framing without changing the foreground.
     // Keep an inconclusive switch blocked across look calls.
     switch_unconfirmed: bool,
+    named_app_reached: bool,
     completed: Vec<&'static str>,
     closes: u8,
     allowed_closes: u8,
@@ -672,6 +673,7 @@ pub(crate) struct Step {
     operation: &'static str,
     prior: Vec<&'static str>,
     text: Option<blake3::Hash>,
+    form_values: Vec<blake3::Hash>,
     enter: bool,
     lookup: bool,
     local_write: bool,
@@ -786,6 +788,7 @@ pub(crate) fn operation(args: &Value) -> &'static str {
         Some("type") if args["submit"] == true => "type + enter",
         Some("type") => "type",
         Some("click") => "click",
+        Some(crate::tools::verified_sequence::ACTION) => "verified_sequence",
         Some("move") => "move",
         Some("drag") => "drag",
         Some("scroll") => "scroll",
@@ -794,6 +797,7 @@ pub(crate) fn operation(args: &Value) -> &'static str {
         Some("observe") => "observe",
         Some("open_app") => "open_app",
         Some("switch_app") => "switch_app",
+        Some("activate_installed") => "activate_installed",
         Some("list_windows") => "list_windows",
         Some("open_url") => "open_url",
         Some("press") if closes_tab(args) => "ctrl+w",
@@ -965,6 +969,18 @@ impl Sequence {
         if step.epoch != self.epoch || self.pending != Some(step.index) {
             return false;
         }
+        // One sequence can have a verified prefix and an uncertain final
+        // write. A fresh view cannot authorize a repeat as a single gesture.
+        for (i, value) in step.form_values.iter().enumerate() {
+            let row = &data["sequence"]["steps"][i];
+            if failed
+                && row["action"] == "set_text"
+                && matches!(row["status"].as_str(), Some("not_started" | "withheld"))
+            {
+                continue;
+            }
+            self.filled.push((*value, None));
+        }
         if failed && data["status"] != "stale_no_input" {
             self.pending = None;
             self.rejected = self.rejected.saturating_add(1);
@@ -1029,6 +1045,10 @@ impl Sequence {
         self.minimum_frame = self.minimum_frame.max(Some(frame));
     }
 
+    pub(super) fn at_start(&self) -> bool {
+        self.count == 0 && self.pending.is_none()
+    }
+
     pub fn stale_frame(&self, args: &Value) -> Option<u64> {
         self.minimum_frame
             .filter(|n| args["frame"].as_u64().is_some_and(|f| f < *n))
@@ -1049,6 +1069,13 @@ impl Sequence {
         {
             return false;
         }
+        if args["action"] == crate::tools::verified_sequence::ACTION
+            && args["commands"]
+                .as_array()
+                .is_none_or(|steps| steps.len() > usize::from(self.remaining()))
+        {
+            return false;
+        }
         let launch = matches!(args["action"].as_str(), Some("open_app" | "open_url"));
         if !launch
             && !matches!(args["action"].as_str(), Some("observe" | "list_windows"))
@@ -1065,6 +1092,9 @@ impl Sequence {
                 Some("media_play_pause" | "mediaplaypause")
             )
         {
+            return false;
+        }
+        if self.named_app_reached && args["action"] == "switch_app" {
             return false;
         }
         if self.switch_unconfirmed && switches_window(args) {
@@ -1094,6 +1124,18 @@ impl Sequence {
                 *old == hash && (field.is_none() || self.field.is_none() || *field == self.field)
             })
         }) {
+            return false;
+        }
+        if crate::tools::verified_sequence::desktop_form(args)
+            && args["commands"].as_array().is_some_and(|steps| {
+                steps.iter().any(|s| {
+                    s["text"].as_str().is_some_and(|v| {
+                        let hash = blake3::hash(v.as_bytes());
+                        self.filled.iter().any(|(old, _)| *old == hash)
+                    })
+                })
+            })
+        {
             return false;
         }
         if self.closes(args)
@@ -1145,7 +1187,14 @@ impl Sequence {
             1
         };
         self.previous = Some(shape);
-        self.count += 1;
+        let cost = if args["action"] == crate::tools::verified_sequence::ACTION {
+            args["commands"]
+                .as_array()
+                .map_or(1, |steps| steps.len().min(3) as u8)
+        } else {
+            1
+        };
+        self.count = self.count.saturating_add(cost);
         self.pending = Some(self.count);
         self.active = false;
         self.request_response = false;
@@ -1165,6 +1214,16 @@ impl Sequence {
         }
         Step {
             text: args["text"].as_str().map(|s| blake3::hash(s.as_bytes())),
+            form_values: if crate::tools::verified_sequence::desktop_form(args) {
+                args["commands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s["text"].as_str().map(|v| blake3::hash(v.as_bytes())))
+                    .collect()
+            } else {
+                Vec::new()
+            },
             enter: self.commits(args),
             lookup: self.lookup(args),
             local_write: args["intent"] == "local_save",
@@ -1228,6 +1287,8 @@ impl Sequence {
             return false;
         }
         self.pending = None;
+        self.named_app_reached |=
+            step.gesture == "switch_app" && matches!(outcome.as_deref(), Ok(REUSED | INSPECTED));
         let switched = step.window_switch && outcome.as_deref().ok() == Some(SWITCHED);
         self.last_changed = (view.changed || switched) && !stale;
         if stale && outcome.as_deref().err().is_some_and(|e| e != NOT_FOUND) {
@@ -1314,6 +1375,7 @@ impl Step {
         result: &Result<String, String>,
         view: Option<&View>,
         advance: bool,
+        timing: Option<&Value>,
     ) -> String {
         let status = receipt_status(
             result.as_deref().map_err(String::as_str),
@@ -1331,7 +1393,7 @@ impl Step {
         };
         let elapsed = self.started.elapsed().as_millis() as u64;
         json!({"step":self.index,"operation":self.operation,"status":status,"reason":reason,
-            "frame":self.frame,"nextFrame":fresh.map(|v|v.number),"continue":advance,
+            "frame":self.frame,"nextFrame":fresh.map(|v|v.number),"continue":advance,"turnTiming":timing,
             "elapsedMs":elapsed,"executionMs":self.execution_ms,
             "readbackMs":self.execution_ms.map(|t|elapsed.saturating_sub(t))})
         .to_string()
@@ -1383,6 +1445,10 @@ impl Step {
             "No input was sent. Re-evaluate the new frame and use a different point or keyboard shortcut."
         } else if status == NOT_FOUND {
             "No input sent. Check the taskbar, desktop or Start search using the new image. Do not retry the same app name."
+        } else if status == REUSED {
+            "The host activated the requested app. Verify its foreground and content on this frame. Do not relaunch it. Continue only the remaining requested work."
+        } else if status == "inspection" && self.gesture == "switch_app" {
+            "The requested app was already visible. No input was sent. Verify the current frame and continue only the remaining requested work."
         } else if status == "inspection" {
             "Use the numbered view and coordinates relative to that view only."
         } else if self.operation == "ctrl+w" {
@@ -1854,6 +1920,31 @@ mod tests {
             &json!({"action":"click","x":700,"y":100,"frame":3})
         ));
         assert!(close_label("×") && close_label("Close tab Old") && !close_label("＋"));
+    }
+
+    #[test]
+    fn verified_sequence_form_replay_fence_covers_partial_and_uncertain_writes() {
+        let args = json!({"frame":8,"action":"verified_sequence","commands":[
+            {"action":"set_text","field":"A","x":10,"y":50,"text":"April"},
+            {"action":"set_text","field":"B","x":10,"y":120,"text":"May"},
+            {"action":"set_text","field":"C","x":10,"y":180,"text":"June"}
+        ]});
+        let mut seq = Sequence::default();
+        assert!(seq.accepts("computer_use", &args));
+        let step = seq.begin("computer_use", &mut args.clone(), &mut None);
+        assert_eq!(seq.remaining(), LIMIT - 3);
+        let data = json!({"sequence":{"steps":[
+            {"action":"set_text","status":"verified"},
+            {"action":"set_text","status":"unverified"},
+            {"action":"set_text","status":"not_started"}
+        ]}});
+        assert!(seq.finish_desktop(&step, &data, true));
+        seq.refine();
+        assert!(!seq.accepts("computer_use", &args));
+        for (value, allowed) in [("April", false), ("May", false), ("June", true)] {
+            let retry = json!({"action":"type","frame":15,"text":value});
+            assert_eq!(seq.accepts("computer_use", &retry), allowed);
+        }
     }
 
     #[test]
