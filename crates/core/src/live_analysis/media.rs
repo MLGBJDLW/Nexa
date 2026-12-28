@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
     sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +18,9 @@ pub struct TransportMetrics {
     pub last_reconnect_ms: Option<u64>,
     pub last_frame_queue_ms: Option<u64>,
     pub last_frame_write_ms: Option<u64>,
+    pub last_capture_to_ingress_ms: Option<u64>,
+    pub prefetched_frames: u64,
+    pub prefetched_responses: u64,
     pub last_audio_queue_ms: Option<u64>,
     pub last_commit_ack_ms: Option<u64>,
     pub last_transcript_ms: Option<u64>,
@@ -130,7 +133,10 @@ pub(super) struct FrameStamp {
     pub sequence: u64,
     pub number: Option<u64>,
     pub received: Instant,
+    pub captured: Option<Instant>,
 }
+
+pub(super) const CONTROL_AGE: Duration = Duration::from_secs(6);
 
 impl Frame {
     pub fn stamp(&self) -> FrameStamp {
@@ -138,19 +144,65 @@ impl Frame {
             sequence: self.sequence,
             number: self.desktop_number,
             received: self.received,
+            captured: self.captured,
         }
     }
-    /// This age starts at host ingress. The desktop still separately
-    /// verifies its capture time, physical input epoch, target and mapping.
+    /// Use the trusted capture timestamp where available. Host validation
+    /// still checks the physical input epoch, target and mapping separately.
     pub fn too_old_for_control(&self) -> bool {
-        self.desktop_number.is_some() && self.received.elapsed() >= Duration::from_secs(6)
+        self.desktop_number.is_some()
+            && self.captured.unwrap_or(self.received).elapsed() >= CONTROL_AGE
     }
+}
+
+/// Derive NTP epoch milliseconds from one clock pair per connection. A
+/// wall-clock adjustment cannot extend the monotonic lifetime of any image.
+/// This is a local correlation timestamp, never a network sync guarantee.
+struct CaptureClock {
+    base: Instant,
+    ntp_ms: Option<u64>,
+}
+
+impl Default for CaptureClock {
+    fn default() -> Self {
+        Self {
+            base: Instant::now(),
+            ntp_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .and_then(|elapsed| ms(elapsed).checked_add(2_208_988_800_000)),
+        }
+    }
+}
+
+impl CaptureClock {
+    fn timestamp(&self, at: Instant) -> Option<u64> {
+        if at < self.base {
+            self.ntp_ms?.checked_sub(ms(self.base - at))
+        } else {
+            self.ntp_ms?.checked_add(ms(at - self.base))
+        }
+    }
+}
+
+/// Observations can overlap generation only where a picture is an
+/// independent packet. Never synthesize PCM, open an extra audio commit
+/// or start a second concurrent response. Control readbacks use their own
+/// stricter ordering in the voice loop.
+pub(super) fn can_prefetch(
+    protocol: super::NativeLiveProtocol,
+    voice: bool,
+    meeting: bool,
+) -> bool {
+    use super::NativeLiveProtocol::{GeminiLive, OpenAiRealtime};
+    !voice && !meeting && matches!(protocol, GeminiLive | OpenAiRealtime)
 }
 
 /// A bounded record of what was actually written. A newer sample in the
 /// watch slot cannot replace the timing of an older published FRAME.
 #[derive(Default)]
 pub(super) struct WireClock {
+    clock: CaptureClock,
     frames: VecDeque<(FrameStamp, Instant)>,
     commit: Option<Instant>,
     response: Option<Instant>,
@@ -212,7 +264,7 @@ impl WireClock {
         let now = Instant::now();
         self.last_image = Some(now);
         if stamp.number.is_some() {
-            if self.frames.len() >= 4 {
+            if self.frames.len() >= 48 {
                 self.frames.pop_front();
             }
             self.frames.push_back((stamp, now));
@@ -223,6 +275,9 @@ impl WireClock {
             Some((
                 ms(writing.saturating_duration_since(stamp.received)),
                 ms(now.saturating_duration_since(writing)),
+                stamp
+                    .captured
+                    .map(|at| ms(stamp.received.saturating_duration_since(at))),
             )),
         );
     }
@@ -240,8 +295,11 @@ impl WireClock {
             .find(|(stamp, _)| stamp.number == frame);
         let snapshot = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         let stats = &snapshot.metrics.transport;
+        let captured = timing.and_then(|(stamp, _)| stamp.captured);
         json!({
             "turnAgeMs":turn_age.map(ms),
+            "sourceFrameCaptureNtpMs":captured.and_then(|at|self.clock.timestamp(at)),
+            "sourceFrameCaptureAgeMs":captured.map(|at|ms(at.elapsed())),
             "sourceFrameIngressAgeMs":timing.map(|(stamp,_)|ms(stamp.received.elapsed())),
             "sourceFrameSentAgoMs":timing.map(|(_,when)|ms(when.elapsed())),
             "lastCommitAckMs":stats.last_commit_ack_ms,

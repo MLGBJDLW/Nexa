@@ -48,7 +48,21 @@ Windows 文字控制栏支持用一次 `computer_use` 的 `verified_sequence` �
 
 明确的多字段填写走独立的宿主匹配路径。Windows 仅在一张已发布的画面上为 2 至 3 个命名空字段创建一次性绑定，校验窗口、控件标识、位置、焦点和读回值。模型自行构造的字段命令无法取得绑定。中断时，控制栏的加密进度摘要保留上个批次各阶段的步数。重新查看任务会生成可编辑的草稿。
 
-本地候选帧的首次采样延迟为 360 毫秒。等待输入复核时采样器休眠，恢复后从 180 毫秒的运动采样周期重新开始，避免沿用上一个静止画面的退避时间。这两个时间参数只控制候选帧调度。
+Windows 文字控制栏在首张截图进入模型上下文后才调度[本地候选帧](../../crates/core/src/tools/computer_use_tool/fast_live/continuous.rs)。普通任务首次间隔至少 360 毫秒，明确要求只读时至少 720 毫秒。如果前一次捕获更慢，则采用其实测耗时，首次间隔上限 900 毫秒。完全静止的画面先比较像素缓冲区，跳过逐点检查。等待输入复核时采样器休眠，恢复后从 180 毫秒的运动采样周期重新开始。这些参数只控制本地调度。
+
+### 实时传输、时间与显示器
+
+在用户已经开启共享的实时观察模式下，支持图片的 OpenAI Realtime 与 Gemini Live 连接可在上一次生成期间发送最新画面。每个连接只保留一个待发送画面。上一轮生成结束后，如果已经传入新画面而且仍然有效，才请求新一轮分析。会议、工具调用、语音交互、增量分析和 Qwen 图音绑定流程不进入这条预传路径。Qwen 要等真实音频缓冲区提交确认。可用 `prefetchedFrames`、`prefetchedResponses`、`lastCaptureToIngressMs` 和 `lastFrameWriteMs` 分析不同阶段。传输成功只说明本地写入成功，模型有没有使用对应画面仍需单独验证。Google 的[实时输入实现](https://github.com/googleapis/python-genai/blob/main/google/genai/live.py#L230-L250)也区分了图片传输和有序的对话内容。
+
+[本地采样时钟](../../crates/core/src/live_analysis/media.rs)将同一编号、JPEG 和采样起点绑定，并用连接建立时的一对单调时间和系统时间计算 NTP 纪元毫秒。只用单调时间判断是否过期，缺少可信时间的外部图片不补造采样时间。该换算不证明本机和远端时钟已经同步。时基设计参考了 WebRTC 的[帧标识](https://webrtc.googlesource.com/src/+/refs/heads/main/api/video/video_frame.h#193)和[采样时间处理](https://webrtc.googlesource.com/src/+/refs/heads/main/video/video_stream_encoder.cc#1917)。
+
+[多屏预览](../../crates/core/src/tools/computer_use_tool/fast_live/peek.rs)在缩略图上用红框表示指针所在屏幕，青框表示选中的屏幕。连续切换仍可使用同一张有效、已遮罩的总览。每个屏幕最多保留一个近期已发布指针标记，黄点只画在不可交互的标题栏里，最长显示 6 秒。布局、物理输入代次或隐私遮罩变化会清除这些标记。位置记录不会成为新的点击依据。
+
+### Windows 硬件编码能力核验
+
+在 Windows 上运行 `pwsh -NoProfile -File scripts/measure-live-encoder.ps1`，可检测 D3D11 硬件视频设备，枚举并激活能接收 NV12、输出 H.264 的 Media Foundation 硬件转换器，读取其 D3D11 支持标志。检测只输出计数，不采集画面。实现参考了 [Microsoft 的 MFTEnumEx 定义](https://learn.microsoft.com/en-us/windows/win32/api/mfapi/nf-mfapi-mftenumex)、FFmpeg 的[硬件转换器选择](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/mf_utils.c#L519-L576)和 [D3D11 采样处理](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/mfenc.c#L447-L475)。
+
+现有[模型连接](../../crates/core/src/live_analysis/protocol.rs)使用 WebSocket 图片消息，未协商 WebRTC 视频轨。硬件探针通过后仍须用受保护的实际帧验证显存遮罩、编码配置、关键帧、码率、网络拥塞和远端解码。只有完成媒体协商的端点才能接收视频码流。仅接受 JPEG 或 PNG 的端点继续使用其支持的图片格式。
 
 用 `python scripts/measure-nexa-mode.py --database <数据库路径>` 只读汇总最近 50 个已结束的控制栏任务。输出中的 `autonomy` 包括每次成功推理对应的已核验输入数、批次提议占比、无需补充输入的完成率及改口至后续动作开始事件的耗时。分母为零时比率留空。事件时间只有秒级精度，不能用来估算麦克风到实际输入的毫秒延迟。
 

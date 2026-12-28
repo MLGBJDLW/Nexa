@@ -519,14 +519,18 @@ impl Host {
             match &self.target {
                 #[cfg(windows)]
                 Surface::Native(w) => {
-                    let Some(number) = w.publish_latest() else {
+                    let Some((number, captured)) = w.publish_sample(&jpeg) else {
                         continue;
                     };
-                    manager.desktop_frame(OWNER, id, number, &jpeg)?;
+                    manager.captured_desktop_frame(OWNER, id, number, &jpeg, captured)?;
                 }
-                Surface::Browser(_) => {
-                    manager.desktop_frame(OWNER, id, tab_number.ok_or(ENDED)?, &jpeg)?
-                }
+                Surface::Browser(_) => manager.captured_desktop_frame(
+                    OWNER,
+                    id,
+                    tab_number.ok_or(ENDED)?,
+                    &jpeg,
+                    now,
+                )?,
             }
             // In-flight and skipped captures must not satisfy a refresh.
             self.published.send_replace(Some(now));

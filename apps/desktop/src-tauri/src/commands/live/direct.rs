@@ -358,6 +358,7 @@ impl VoiceDirect {
         let mut current = self.current.lock().await;
         let turn = if let Some((_, turn)) = current.as_ref().filter(|(id, _)| id == &utterance) {
             if turn.scope != scope
+                || turn.package_state != package_state
                 || turn.workspace != workspace
                 || turn.allowed_tools != allowed_tools
                 || turn.approval_mode != app_cfg.tool_approval_mode

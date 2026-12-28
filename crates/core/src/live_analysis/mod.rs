@@ -240,6 +240,9 @@ impl Default for LiveOptions {
 
 #[derive(Clone)]
 struct Frame {
+    // Supplied only by a trusted local camera. IPC images have no trusted
+    // capture clock and must not be assigned a fictitious timestamp.
+    captured: Option<Instant>,
     received: Instant,
     sequence: u64,
     desktop_number: Option<u64>,
@@ -503,16 +506,17 @@ impl Session {
         &self,
         sequence: u64,
         previous_sequence: &mut u64,
-        timing: Option<(u64, u64)>,
+        timing: Option<(u64, u64, Option<u64>)>,
     ) {
         let replaced = sequence
             .saturating_sub(*previous_sequence)
             .saturating_sub(1);
         *previous_sequence = (*previous_sequence).max(sequence);
         self.update(|snapshot| {
-            if let Some((queue, write)) = timing {
+            if let Some((queue, write, capture)) = timing {
                 snapshot.metrics.transport.last_frame_queue_ms = Some(queue);
                 snapshot.metrics.transport.last_frame_write_ms = Some(write);
+                snapshot.metrics.transport.last_capture_to_ingress_ms = capture;
             }
             snapshot.metrics.frames_submitted += 1;
             snapshot.metrics.frames_replaced += replaced;
@@ -861,7 +865,7 @@ impl LiveSessionManager {
         Ok(self.session(owner, id)?.events.subscribe())
     }
     pub fn frame(&self, owner: &str, id: &str, mime_type: &str, data: &str) -> Result<(), String> {
-        self.submit_frame(owner, id, mime_type, data, None)
+        self.submit_frame(owner, id, mime_type, data, None, None)
     }
 
     /// Internal desktop sampler only. The transport sequence counts uploads,
@@ -873,7 +877,20 @@ impl LiveSessionManager {
         number: u64,
         data: &str,
     ) -> Result<(), String> {
-        self.submit_frame(owner, id, "image/jpeg", data, Some(number))
+        self.submit_frame(owner, id, "image/jpeg", data, Some(number), None)
+    }
+
+    /// A private sampler supplies the original capture clock together with
+    /// the numbered pixels. Never expose the clock argument through IPC.
+    pub fn captured_desktop_frame(
+        &self,
+        owner: &str,
+        id: &str,
+        number: u64,
+        data: &str,
+        captured: Instant,
+    ) -> Result<(), String> {
+        self.submit_frame(owner, id, "image/jpeg", data, Some(number), Some(captured))
     }
 
     fn submit_frame(
@@ -883,6 +900,7 @@ impl LiveSessionManager {
         mime_type: &str,
         data: &str,
         desktop_number: Option<u64>,
+        captured: Option<Instant>,
     ) -> Result<(), String> {
         let received = Instant::now();
         let session = self.session(owner, id)?;
@@ -939,6 +957,17 @@ impl LiveSessionManager {
             if number == 0 {
                 return Err("A desktop frame requires a positive image number".into());
             }
+            if captured.is_some_and(|at| {
+                at > received
+                    || at.elapsed() >= media::CONTROL_AGE
+                    || latest
+                        .as_ref()
+                        .and_then(|f| f.captured)
+                        .is_some_and(|previous| at < previous)
+            }) {
+                snapshot.metrics.transport.stale_frames += 1;
+                return Err("The capture clock is stale. Obtain a fresh desktop frame.".into());
+            }
             if let Some((previous, image)) = latest
                 .as_ref()
                 .and_then(|f| f.desktop_number.map(|n| (n, &f.data)))
@@ -963,6 +992,7 @@ impl LiveSessionManager {
         let sequence = snapshot.metrics.frames_received;
         // Replace in place: a slow model never builds an old-frame backlog.
         session.frames.send_replace(Some(Frame {
+            captured,
             received,
             sequence,
             desktop_number,

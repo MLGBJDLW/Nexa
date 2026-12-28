@@ -707,6 +707,12 @@ pub(super) async fn run_socket(
     let mut previous_frame_id: Option<String> = None;
     let mut frame_sequence = 0;
     let mut wire = super::media::WireClock::default();
+    let prefetch = !options.chat_tools
+        && config.protocol.supports_frame_input(&config.model)
+        && super::media::can_prefetch(config.protocol, voice, options.meeting.is_some());
+    // Keep no second JPEG copy. The normal watch slot owns the latest
+    // pixels. This timestamp only records a successful in-flight upload.
+    let mut prefetched: Option<Instant> = None;
     let mut gemini_next_frame = None;
     let fast_omni = fast && config.protocol == NativeLiveProtocol::QwenRealtime;
     // Host readbacks and the continuous watch stream have independent
@@ -746,6 +752,8 @@ pub(super) async fn run_socket(
     loop {
         let mut written_turn = None;
         let mut outgoing_frame = None;
+        let mut staged_frame = false;
+        let mut used_prefetch = false;
         let mut outbound = Vec::new();
         tokio::select! {
             _ = session.cancel.cancelled(), if options.meeting.is_some() => break,
@@ -1087,6 +1095,7 @@ pub(super) async fn run_socket(
                                 }
                             }
                             NativeEvent::Interrupted => {
+                                prefetched = None;
                                 floor.pending=None;
                                 draft.clear();
                                 turns.interrupt(session);
@@ -1126,9 +1135,20 @@ pub(super) async fn run_socket(
                             }
                             NativeEvent::TurnComplete => {
                                 draft.finish_turn(session, config.protocol, &value);
+                                let newer = frames.borrow().as_ref().is_some_and(|f| f.sequence > frame_sequence);
+                                if let Some(at) = prefetched.take().filter(|_| !newer && !closing && pending_text.is_none()) {
+                                    // The frame is already on this ordered transport.
+                                    // Never re-upload it or prompt for an expired view.
+                                    if at.elapsed() < options.interval.saturating_mul(2).max(Duration::from_secs(6)) {
+                                        used_prefetch = true;
+                                        needs_response = true;
+                                    } else {
+                                        session.transport(|m|m.stale_frames+=1);
+                                    }
+                                }
                                 // Release just the latest queued observation when the response
                                 // ends. Keep the configured cadence and avoid a second full tick.
-                                if !voice && frames.borrow().as_ref().is_some_and(|f|f.sequence>frame_sequence) {
+                                if !voice && newer {
                                     let remaining = wire.last_image.map(|at|options.interval.saturating_sub(at.elapsed())).unwrap_or_default();
                                     ticker.reset_after(remaining);
                                 }
@@ -1237,6 +1257,10 @@ pub(super) async fn run_socket(
                         // Metadata can include ephemeral UIA names. Only
                         // release it with the matching authorized image.
                         let metadata=metadata.filter(|_|advance || result.is_ok());
+                        let received = Instant::now();
+                        let captured = metadata.as_ref()
+                            .and_then(|m|m["ageMs"].as_u64())
+                            .and_then(|age|received.checked_sub(Duration::from_millis(age)));
                         let receipt=step.receipt(&result,view.as_ref(),advance,metadata);
                         // Close the action lease, not the visual context. A
                         // completed step's final image belongs to this task
@@ -1248,7 +1272,7 @@ pub(super) async fn run_socket(
                                 if let Some(queued)=frames.borrow().as_ref().filter(|queued|queued.desktop_number.is_none_or(|n|n<=view.number)) {
                                     frame_sequence=frame_sequence.max(queued.sequence);
                                 }
-                                let frame=Frame{received:Instant::now(),sequence:frame_sequence,desktop_number:Some(view.number),mime_type:"image/jpeg".into(),data:view.jpeg};
+                                let frame=Frame{captured,received,sequence:frame_sequence,desktop_number:Some(view.number),mime_type:"image/jpeg".into(),data:view.jpeg};
                                 readback_image = Some((view.number,blake3::hash(frame.data.as_bytes())));
                                 outgoing_frame = Some(frame.stamp());
                                 if config.protocol==NativeLiveProtocol::QwenRealtime {
@@ -1428,6 +1452,7 @@ pub(super) async fn run_socket(
                 }
                 Some(Input::Typed(turn)) => {
                     if turn.accepted.is_closed() || session.cancel.is_cancelled() { continue; }
+                    prefetched = None;
                     let requested = Instant::now();
                     turns.interrupt(session);
                     if fast {if let Some(bridge)=host {bridge.finish_control_turn().await;}}
@@ -1493,6 +1518,11 @@ pub(super) async fn run_socket(
                 } else if fast && turns.calls.values().any(|call| call.control) {
                     // The host will publish the first verified post-action view.
                     frames.borrow_and_update();
+                } else if prefetch && responding && !input.is_empty() {
+                    // A cadence tick may coincide with a new burst after an
+                    // idle interval. Drain ready audio and corrections first;
+                    // leave the newest image in place for the next wake.
+                    ticker.reset_after(Duration::from_millis(10));
                 } else if let Some(at) = gemini_next_frame.filter(|at| *at > tokio::time::Instant::now()) {
                     // Gemini Live supports one frame per second. Keep only
                     // the newest watch value during the remainder of the gap.
@@ -1503,7 +1533,7 @@ pub(super) async fn run_socket(
                     // and the audio input lane never wait for this burst cap.
                     frames.borrow_and_update();
                     ticker.reset_after(wait);
-                } else if voice || (!responding && !awaiting_commit) {
+                } else if voice || (!awaiting_commit && (!responding || (prefetch && pending_text.is_none()))) {
                     let frame = frames.borrow_and_update().as_ref()
                         .filter(|frame| frame.sequence > frame_sequence).cloned();
                     screen_idle = frame.is_none();
@@ -1534,7 +1564,10 @@ pub(super) async fn run_socket(
                             if let Some(previous) = previous_frame_id.replace(id) { outbound.push(serde_json::json!({"type":"conversation.item.delete","item_id":previous})); }
                         }
                         outgoing_frame = Some(frame.stamp());
-                        needs_response = !voice && config.protocol != NativeLiveProtocol::QwenRealtime;
+                        staged_frame = prefetch && responding;
+                        if !staged_frame {
+                            needs_response = !voice && config.protocol != NativeLiveProtocol::QwenRealtime;
+                        }
                     }
                     if !voice && config.protocol == NativeLiveProtocol::QwenRealtime && pending_audio_bytes >= 3200 {
                         outbound.push(serde_json::json!({"type":"input_audio_buffer.commit"}));
@@ -1687,6 +1720,13 @@ pub(super) async fn run_socket(
         }
         if let Some(frame) = outgoing_frame.filter(|_| !write_failed) {
             wire.published(session, frame, writing, &mut frame_sequence);
+            if staged_frame {
+                prefetched = Some(frame.received);
+                session.transport(|m| m.prefetched_frames += 1);
+            }
+        }
+        if used_prefetch && !write_failed && responding {
+            session.transport(|m| m.prefetched_responses += 1);
         }
         if let Some(turn) = written_turn.filter(|_| !write_failed) {
             turn.commit(session);
@@ -1874,6 +1914,7 @@ mod desktop_frame_tests {
     #[test]
     fn qwen_typed_visual_commit_includes_the_latest_jpeg_without_replaying_old_audio() {
         let frame = Frame {
+            captured: None,
             received: Instant::now(),
             sequence: 21,
             desktop_number: Some(21),

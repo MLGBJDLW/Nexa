@@ -15,6 +15,20 @@ const PERIOD: Duration = Duration::from_millis(180);
 // resume at the motion cadence, independent of any previous idle backoff.
 const INITIAL_DELAY: Duration = Duration::from_millis(360);
 
+// A read-only question has already received one full screenshot. Avoid
+// competing with its first inference for the native capture/encoding lane.
+// For a costly compositor use its own measured work, never network latency.
+fn initial_delay(read_only: bool, capture_ms: u64) -> Duration {
+    let delay = if read_only {
+        INITIAL_DELAY * 2
+    } else {
+        INITIAL_DELAY
+    };
+    delay
+        .max(Duration::from_millis(capture_ms))
+        .min(Duration::from_millis(900))
+}
+
 // Target a *start-to-start* interval during motion. Leave at least half
 // of the compositor time idle on costly desktops. Unchanged samples back
 // off to the original ceiling, never queue more work than one worker.
@@ -35,6 +49,10 @@ fn adaptive_capture_does_not_queue_when_the_compositor_is_slow() {
     assert_eq!(next_delay(ms(900), ms(30), true), ms(150));
     assert_eq!(next_delay(ms(180), ms(740), true), ms(370));
     assert_eq!(next_delay(ms(800), ms(20), false), ms(900));
+    assert_eq!(initial_delay(false, 25), ms(360));
+    assert_eq!(initial_delay(true, 25), ms(720));
+    assert_eq!(initial_delay(false, 620), ms(620));
+    assert_eq!(initial_delay(true, u64::MAX), ms(900));
 }
 pub(super) type Pending = Mutex<Weak<Lease>>;
 
@@ -228,6 +246,8 @@ impl Desktop {
         turn_id: &str,
         cancel: CancellationToken,
         session_stop: CancellationToken,
+        read_only: bool,
+        capture_ms: u64,
     ) -> TextWatch {
         let lease = Arc::new(Lease {
             turn: turn_id.to_owned(),
@@ -256,7 +276,7 @@ impl Desktop {
         }
         let actor = self.clone();
         tokio::spawn(async move {
-            let mut delay = INITIAL_DELAY;
+            let mut delay = initial_delay(read_only, capture_ms);
             while let Some(generation) = lease.next_sample(delay).await {
                 let worker = actor.clone();
                 let bound = lease.clone();
@@ -376,7 +396,7 @@ impl Desktop {
         let jpeg = match reusable {
             Some(encoded) => encoded,
             None => Arc::new(
-                peek::encode_pixels(&base, &pixels, number, label, None)
+                peek::encode_pixels(self, &base, &pixels, number, label, None)
                     .ok()?
                     .0,
             ),
@@ -495,7 +515,7 @@ impl Desktop {
                 "ACTIVE"
             };
             frame.jpeg = Arc::new(
-                peek::encode_pixels(&frame, &pixels, frame.number, label, None)
+                peek::encode_pixels(self, frame, &pixels, frame.number, label, None)
                     .ok()?
                     .0,
             );
@@ -625,14 +645,20 @@ fn stack_changed(base: &Evidence, current: &[WindowSnapshot]) -> bool {
 // popups outside the active window. A thin progress bar or a small cursor
 // alone cannot satisfy both the changed-row and per-row thresholds.
 fn significant(base: &Evidence, pixels: &RgbaImage) -> bool {
-    if base.pixels.dimensions() != pixels.dimensions() {
+    // Static workspaces dominate long model calls. Exact matches take a
+    // single vectorised slice comparison, with no pixel conversion or hash.
+    if base.pixels.dimensions() != pixels.dimensions() || base.pixels.as_raw() == pixels.as_raw() {
         return false;
     }
+    changed_rows(&base.pixels, pixels)
+}
+
+fn changed_rows(previous: &RgbaImage, pixels: &RgbaImage) -> bool {
     let mut rows = 0;
     for y in (0..pixels.height()).step_by(4) {
         let mut count = 0;
         for x in (0..pixels.width()).step_by(4) {
-            let a = base.pixels.get_pixel(x, y);
+            let a = previous.get_pixel(x, y);
             let b = pixels.get_pixel(x, y);
             if a[3] == 0 || b[3] == 0 || !(0..3).any(|i| a[i].abs_diff(b[i]) >= 28) {
                 continue;
@@ -654,6 +680,40 @@ fn significant(base: &Evidence, pixels: &RgbaImage) -> bool {
 mod tests {
     use super::super::tests::desktop_frame;
     use super::*;
+
+    #[test]
+    #[ignore = "Synthetic pixel comparison timing, no display capture"]
+    fn fast_continuous_still_frame_series() {
+        let mut frame = desktop_frame();
+        frame.pixels = Arc::new(RgbaImage::from_pixel(
+            1280,
+            720,
+            image::Rgba([128, 36, 92, 255]),
+        ));
+        let pixels = (*frame.pixels).clone();
+        let series = |fast: bool| {
+            let mut times = Vec::new();
+            for _ in 0..21 {
+                let start = Instant::now();
+                let pixels = std::hint::black_box(&pixels);
+                let changed = if fast {
+                    significant(&frame, pixels)
+                } else {
+                    changed_rows(&frame.pixels, pixels)
+                };
+                assert!(!std::hint::black_box(changed));
+                times.push(start.elapsed().as_micros() as u64);
+            }
+            times.sort_unstable();
+            [times[10], times[18]]
+        };
+        eprintln!(
+            "STILL_FRAME_SERIES {}",
+            serde_json::json!({
+                "samples":21,"unit":"us","baselineP50P90":series(false),"currentP50P90":series(true)
+            })
+        );
+    }
 
     #[test]
     fn fast_continuous_target_drift_retires_before_click_without_rebinding_the_image() {
@@ -792,7 +852,7 @@ mod tests {
             ..Default::default()
         });
         let token = CancellationToken::new();
-        let watch = desktop.watch_text("one", token.clone(), CancellationToken::new());
+        let watch = desktop.watch_text("one", token.clone(), CancellationToken::new(), false, 0);
         let stage = || Candidate {
             source: 399,
             generation: 0,
@@ -807,14 +867,14 @@ mod tests {
         assert!(!watch.lease.valid(0));
         assert!(watch.lease.valid(2));
         let stop = CancellationToken::new();
-        let second = desktop.watch_text("two", token.clone(), stop.clone());
+        let second = desktop.watch_text("two", token.clone(), stop.clone(), false, 0);
         assert!(!watch.lease.valid(2));
         *second.lease.latest.lock().unwrap() = Some(stage());
         assert!(desktop.prepared_text_view("one").is_none());
         stop.cancel();
         assert!(second.publish_if_changed(399).await.is_none());
         assert!(desktop.frames.lock().unwrap().is_empty());
-        let third = desktop.watch_text("three", token.clone(), CancellationToken::new());
+        let third = desktop.watch_text("three", token.clone(), CancellationToken::new(), false, 0);
         token.cancel();
         assert!(!third.lease.valid(0));
         let done = third.lease.done.clone();
@@ -903,7 +963,7 @@ mod tests {
             color
         };
         let before = marker(first.number);
-        let watch = desktop.watch_text(turn, token.clone(), stop.clone());
+        let watch = desktop.watch_text(turn, token.clone(), stop.clone(), false, 0);
         assert!(!watch.changed_since(first.number));
         let start = Instant::now();
         fs::write(directory.join("change"), "1").unwrap();

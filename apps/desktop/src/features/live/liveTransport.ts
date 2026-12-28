@@ -20,6 +20,9 @@ export interface LiveTransportMetrics {
   lastReconnectMs: number | null;
   lastFrameQueueMs: number | null;
   lastFrameWriteMs: number | null;
+  lastCaptureToIngressMs?: number | null;
+  prefetchedFrames?: number;
+  prefetchedResponses?: number;
   lastAudioQueueMs: number | null;
   lastCommitAckMs: number | null;
   lastTranscriptMs: number | null;

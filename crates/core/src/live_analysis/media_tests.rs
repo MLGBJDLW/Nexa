@@ -72,6 +72,13 @@ async fn send(peer: &mut Peer, packet: Value) {
 }
 
 async fn fixture(fast: bool) -> (LiveSessionManager, String, Peer) {
+    protocol_fixture(fast, NativeLiveProtocol::OpenAiRealtime).await
+}
+
+async fn protocol_fixture(
+    fast: bool,
+    protocol: NativeLiveProtocol,
+) -> (LiveSessionManager, String, Peer) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (client, server) = tokio::join!(
@@ -84,8 +91,12 @@ async fn fixture(fast: bool) -> (LiveSessionManager, String, Peer) {
     );
     let route = LiveRoute::NativeSocket {
         config: NativeLiveConfig {
-            protocol: NativeLiveProtocol::OpenAiRealtime,
-            model: "gpt-realtime-2.1-mini".into(),
+            protocol,
+            model: if protocol == NativeLiveProtocol::GeminiLive {
+                "gemini-3.8-live".into()
+            } else {
+                "gpt-realtime-2.1-mini".into()
+            },
             api_key: "fixture".into(),
             base_url: None,
         },
@@ -102,8 +113,13 @@ async fn fixture(fast: bool) -> (LiveSessionManager, String, Peer) {
     let manager = LiveSessionManager::default();
     let session = manager.start("fixture", route, options).unwrap();
     let mut peer = server;
-    assert_eq!(packet(&mut peer).await["type"], "session.update");
-    send(&mut peer, json!({"type":"session.updated"})).await;
+    if protocol == NativeLiveProtocol::GeminiLive {
+        assert!(packet(&mut peer).await["setup"].is_object());
+        send(&mut peer, json!({"setupComplete":{}})).await;
+    } else {
+        assert_eq!(packet(&mut peer).await["type"], "session.update");
+        send(&mut peer, json!({"type":"session.updated"})).await;
+    }
     timeout(Duration::from_secs(2), async {
         while manager.input_state("fixture", &session.id).unwrap().1 != LivePhase::Listening {
             tokio::task::yield_now().await;
@@ -112,6 +128,99 @@ async fn fixture(fast: bool) -> (LiveSessionManager, String, Peer) {
     .await
     .unwrap();
     (manager, session.id, peer)
+}
+
+#[tokio::test]
+async fn live_media_prefetch_overlaps_generation_without_an_extra_response() {
+    use NativeLiveProtocol::*;
+    for protocol in [OpenAiRealtime, GeminiLive] {
+        let (manager, id, mut peer) = protocol_fixture(false, protocol).await;
+        let gemini = protocol == GeminiLive;
+        let images = [image_data(1), image_data(2), image_data(3)];
+        let response = |v: &Value| {
+            if gemini {
+                v["clientContent"]["turnComplete"] == true
+            } else {
+                v["type"] == "response.create"
+            }
+        };
+        let has_image = |v: &Value, img: &str| {
+            if gemini {
+                v["realtimeInput"]["video"]["data"] == img
+            } else {
+                v["item"]["content"][0]["image_url"]
+                    .as_str()
+                    .is_some_and(|u| u.ends_with(img))
+            }
+        };
+        manager
+            .frame("fixture", &id, "image/jpeg", &images[0])
+            .unwrap();
+        assert!(has_image(&packet(&mut peer).await, &images[0]));
+        assert!(response(&packet(&mut peer).await));
+        for image in &images[1..] {
+            manager.frame("fixture", &id, "image/jpeg", image).unwrap();
+        }
+        // No server completion has arrived. The next picture must already
+        // be on the wire, but another response must not be requested.
+        assert!(has_image(&packet(&mut peer).await, &images[2]));
+        if !gemini {
+            assert_eq!(packet(&mut peer).await["type"], "conversation.item.delete");
+        }
+        assert!(timeout(Duration::from_millis(80), peer.next())
+            .await
+            .is_err());
+        send(
+            &mut peer,
+            if gemini {
+                json!({"serverContent":{"turnComplete":true}})
+            } else {
+                json!({"type":"response.done","response":{"id":"r","status":"completed"}})
+            },
+        )
+        .await;
+        assert!(response(&packet(&mut peer).await));
+        let metrics = manager.stop("fixture", &id).await.unwrap().metrics;
+        assert_eq!(metrics.frames_submitted, 2);
+        assert_eq!(metrics.frames_replaced, 1);
+        assert_eq!(metrics.transport.prefetched_frames, 1);
+        assert_eq!(metrics.transport.prefetched_responses, 1);
+    }
+    assert!(!media::can_prefetch(QwenRealtime, false, false));
+    assert!(!media::can_prefetch(QwenAudioLive, false, false));
+    assert!(!media::can_prefetch(OpenAiRealtime, true, false));
+    assert!(!media::can_prefetch(GeminiLive, false, true));
+}
+
+#[tokio::test]
+async fn live_media_timestamp_prevents_a_late_capture_from_replacing_the_newest() {
+    let (manager, id, mut peer) = fixture(true).await;
+    let now = Instant::now();
+    let captured = now - Duration::from_millis(150);
+    manager
+        .captured_desktop_frame("fixture", &id, 1, &image_data(1), captured)
+        .unwrap();
+    for at in [
+        now - Duration::from_secs(8),
+        now - Duration::from_millis(180),
+        now + Duration::from_secs(10),
+    ] {
+        assert!(manager
+            .captured_desktop_frame("fixture", &id, 2, &image_data(2), at)
+            .is_err());
+    }
+    let image = packet(&mut peer).await;
+    assert!(image["item"]["content"][1]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("FRAME 1 "));
+    let session = manager.session("fixture", &id).unwrap();
+    let latest = session.frames.borrow().as_ref().unwrap().stamp();
+    assert_eq!(latest.captured, Some(captured));
+    let metrics = manager.stop("fixture", &id).await.unwrap().metrics;
+    assert_eq!(metrics.frames_received, 1);
+    assert_eq!(metrics.transport.stale_frames, 3);
+    assert!(metrics.transport.last_capture_to_ingress_ms.unwrap() >= 150);
 }
 
 #[tokio::test]
@@ -128,7 +237,7 @@ async fn live_media_coalesces_a_burst_but_not_audio_or_confirmed_readback() {
         .starts_with("FRAME 1 "));
     for n in 2..=9 {
         manager
-            .desktop_frame("fixture", &id, n, &images[n as usize])
+            .captured_desktop_frame("fixture", &id, n, &images[n as usize], Instant::now())
             .unwrap();
     }
     manager
@@ -173,6 +282,13 @@ async fn live_media_coalesces_a_burst_but_not_audio_or_confirmed_readback() {
     let receipt: Value = serde_json::from_str(output["result"].as_str().unwrap()).unwrap();
     let timing = &receipt["observation"]["turnTiming"];
     assert!(timing["turnAgeMs"].is_u64() && timing["sourceFrameSentAgoMs"].is_u64());
+    assert!(timing["sourceFrameCaptureNtpMs"]
+        .as_u64()
+        .is_some_and(|n| n > 2_208_988_800_000));
+    assert!(
+        timing["sourceFrameCaptureAgeMs"].as_u64().unwrap()
+            >= timing["sourceFrameSentAgoMs"].as_u64().unwrap()
+    );
     assert!(timing["lastResponseAckMs"].is_u64());
     assert_eq!(receipt["nextFrame"], 10);
     assert!(!timing.to_string().contains("Inspect"));
@@ -219,6 +335,7 @@ fn live_media_old_records_have_no_fabricated_timings() {
     let metrics: LiveMetrics = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(serde_json::to_value(metrics).unwrap(), old);
     let stale = Frame {
+        captured: None,
         received: Instant::now() - Duration::from_secs(7),
         sequence: 1,
         desktop_number: Some(1),

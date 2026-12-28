@@ -4232,6 +4232,7 @@ async fn idle_capture_wakes_with_the_latest_frame_and_keeps_the_next_interval() 
     ticker.tick().await;
     for sequence in 1..=2 {
         tx.send_replace(Some(Frame {
+            captured: None,
             received: std::time::Instant::now(),
             sequence,
             desktop_number: None,

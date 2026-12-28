@@ -366,6 +366,7 @@ pub struct Desktop {
     text_watch: continuous::Pending,
     speech_view: speech_view::Pending,
     layout: Mutex<Option<(u64, DisplayRects)>>,
+    display_marks: Mutex<peek::DisplayMarks>,
     probe: probe::Worker,
 }
 
@@ -715,6 +716,7 @@ impl Default for Desktop {
             text_watch: Mutex::default(),
             speech_view: Mutex::default(),
             layout: Mutex::default(),
+            display_marks: Mutex::default(),
             probe: Default::default(),
             next: AtomicU64::new(100 + (uuid::Uuid::new_v4().as_u128() % 800) as u64),
             invalid_through: AtomicU64::new(0),
