@@ -52,6 +52,38 @@ pub(crate) fn register(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         }
         _ => ctx.get::<String>(3).map(Some),
     })?;
+    // Branch and rewind re-key live records in the same transaction as the
+    // copied image references. Never copy a seal bound to another message.
+    // This operation is reserved for direct application statements.
+    conn.create_scalar_function(
+        "nexa_copy_control",
+        6,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DIRECTONLY,
+        |ctx| {
+            let source = ctx.get_raw(0).as_str()?;
+            let id = ctx.get_raw(1).as_str()?;
+            let field = ctx.get_raw(2).as_str()?;
+            let Some(value) = ctx.get::<Option<String>>(3)? else {
+                return Ok(None);
+            };
+            let destination = ctx.get_raw(4).as_str()?;
+            let target = ctx.get_raw(5).as_str()?;
+            let result = match field {
+                "artifacts" => artifacts(source, id, Some(value), false)
+                    .and_then(|v| artifacts(destination, target, v, true)),
+                "archive.content" => {
+                    store(destination, target, "content", &value).map(|s| Some(s.into_owned()))
+                }
+                "content" | "thinking" => load(source, id, field, value).and_then(|v| {
+                    store(destination, target, field, &v).map(|s| Some(s.into_owned()))
+                }),
+                _ => Err(failed()),
+            };
+            result.map_err(|_| {
+                rusqlite::Error::UserFunctionError("Cannot transfer protected message".into())
+            })
+        },
+    )?;
     Ok(())
 }
 fn failed() -> CoreError {
@@ -304,13 +336,28 @@ impl Note {
             }
         }
         let uncertain = artifacts.is_some_and(|a| {
+            // A phone receipt also sets may_have_occurred for a *confirmed*
+            // write. A verified prefix followed by a withheld step is known,
+            // while an unverified step always requires reconciliation.
+            let accounted = a
+                .get("sequence")
+                .and_then(BatchProgress::read)
+                .is_some_and(|b| {
+                    b.verified > 0
+                        && b.unverified == 0
+                        && (b.withheld == 1 || (!error && b.not_started == 0))
+                });
+            let phone = &a["result"];
+            let confirmed_phone = !error
+                && a["kind"] == "phoneObservation"
+                && phone["actionAccepted"] == true
+                && phone["actionPerformed"] == true
+                && phone["actionOutcomeUnknown"] == false
+                && (phone["textMatched"] == true || phone["screenChanged"] == true);
             a["data"]["evidence"]["uncertain"] == true
                 || a["actionOutcomeUnknown"] == true
-                || (a["sideEffect"] == "may_have_occurred"
-                    && !a
-                        .get("sequence")
-                        .and_then(BatchProgress::read)
-                        .is_some_and(|b| b.verified > 0 && b.withheld == 1 && b.unverified == 0))
+                || phone["actionOutcomeUnknown"] == true
+                || (a["sideEffect"] == "may_have_occurred" && !accounted && !confirmed_phone)
         });
         self.uncertain |= uncertain;
         let state = if uncertain {

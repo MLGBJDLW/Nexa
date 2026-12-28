@@ -1863,11 +1863,12 @@ impl Database {
                  ELSE 0 END),0),
                count(*) FILTER(WHERE json_extract(payload_json,'$.run.artifacts.data.evidence.uncertain')=1 OR
                                       json_extract(payload_json,'$.run.artifacts.sideEffect')='may_have_occurred')
-             FROM agent_run_events WHERE run_id=?1 AND kind='toolCompleted'",
+             FROM (SELECT nexa_snapshot_json_v1(payload_json) AS payload_json
+                   FROM agent_run_events WHERE run_id=?1 AND kind='toolCompleted')",
             [&run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         Ok(Some(
             serde_json::json!({"request":request,"views":views,"delivered":delivered,
-            "remaining":remaining, "uncertain":error||uncertain>0||state!="completed"||note.as_ref().is_some_and(|n| n.uncertain),
+            "remaining":remaining, "uncertain":error||state!="completed"||note.as_ref().map_or(uncertain>0,|n|n.uncertain),
             "lastBatch":note.and_then(|n| n.last_batch)}),
         ))
     }
@@ -5008,8 +5009,11 @@ fn insert_archived_messages(
             .transpose()?;
         let images =
             image_store::PreparedImages::from_attachments(msg.image_attachments.as_deref())?;
+        let archive_id = new_id();
+        let artifacts =
+            crate::control_history::artifacts(conversation_id, &archive_id, artifacts, true)?;
         stmt.execute(rusqlite::params![
-            new_id(),
+            archive_id,
             checkpoint_id,
             conversation_id,
             role_to_str(&msg.role),
@@ -5049,7 +5053,7 @@ fn copy_checkpoint_messages(
         ));
     }
     let mut live_ids = tx.prepare(
-        "SELECT id,role,CASE WHEN role='system' THEN content ELSE '' END FROM messages WHERE conversation_id=?1 ORDER BY sort_order,id"
+        "SELECT id,role,CASE WHEN role='system' THEN nexa_copy_control(conversation_id,id,'content',content,'','') ELSE '' END FROM messages WHERE conversation_id=?1 ORDER BY sort_order,id"
     )?;
     let live = live_ids
         .query_map([&checkpoint.conversation_id], |row| {
@@ -5066,8 +5070,9 @@ fn copy_checkpoint_messages(
         && !live.iter().any(|(_, summary)| *summary)
     {
         let mut identical = tx.prepare(
-            "SELECT m.role=a.role AND m.content=nexa_read_history(a.conversation_id,a.id,'archive.content',a.content) AND m.tool_call_id IS a.tool_call_id
-                 AND m.tool_calls_json IS a.tool_calls_json AND m.artifacts_json IS a.artifacts_json
+            "SELECT m.role=a.role AND nexa_copy_control(m.conversation_id,m.id,'content',m.content,'','')=nexa_read_history(a.conversation_id,a.id,'archive.content',a.content) AND m.tool_call_id IS a.tool_call_id
+                 AND m.tool_calls_json IS a.tool_calls_json
+                 AND nexa_copy_control(m.conversation_id,m.id,'artifacts',m.artifacts_json,'','') IS nexa_copy_control(a.conversation_id,a.id,'artifacts',a.artifacts_json,'','')
                  AND m.image_attachments_json IS a.image_attachments_json
              FROM messages m, archived_messages a WHERE m.id=?1 AND a.id=?2",
         )?;
@@ -5094,9 +5099,25 @@ fn copy_checkpoint_messages(
         } else {
             "content"
         };
+        let (body, artifacts, thought) = if checkpoint.conversation_id.starts_with("fast-control-")
+            || destination.starts_with("fast-control-")
+        {
+            let kind = if table == "archived_messages" {
+                "archive.content"
+            } else {
+                "content"
+            };
+            (
+                format!("nexa_copy_control(conversation_id,id,'{kind}',{body},?2,?1)"),
+                "nexa_copy_control(conversation_id,id,'artifacts',artifacts_json,?2,?1)",
+                format!("nexa_copy_control(conversation_id,id,'thinking',{thinking},?2,?1)"),
+            )
+        } else {
+            (body.to_owned(), "artifacts_json", thinking.to_owned())
+        };
         let mut copy = tx.prepare(&format!(
             "INSERT INTO messages(id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,sort_order,thinking,image_attachments_json)
-             SELECT ?1,?2,role,{body},tool_call_id,tool_calls_json,artifacts_json,token_count,?3,{thinking},?4 FROM {table} WHERE id=?5"
+             SELECT ?1,?2,role,{body},tool_call_id,tool_calls_json,{artifacts},token_count,?3,{thought},?4 FROM {table} WHERE id=?5 AND conversation_id=?6"
         ))?;
         let mut insert = |id: &str, target: &str, order: usize| -> Result<(), CoreError> {
             // Existing manifests contain references only. Historical inline images
@@ -5108,7 +5129,8 @@ fn copy_checkpoint_messages(
                 destination,
                 order,
                 images.store(tx)?,
-                id
+                id,
+                checkpoint.conversation_id
             ])?;
             Ok(())
         };
@@ -5389,6 +5411,8 @@ impl Database {
                 sort_order,
                 images,
             ) = row?;
+            let artifacts_json =
+                crate::control_history::artifacts(&conv_id, &id, artifacts_json, false)?;
             let tool_calls: Vec<ToolCallRequest> = match tc_json {
                 Some(json) => serde_json::from_str(&json)?,
                 None => Vec::new(),
@@ -6815,6 +6839,67 @@ mod tests {
         db.archive_conversation(&a).unwrap();
         assert!(db.list_archived_conversations().unwrap().is_empty());
         assert!(db.create_fast_workspace("missing").is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn protected_checkpoint_branch_rekeys_live_tail_and_restored_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::new(temp.path().join("branch.db")).unwrap();
+        let chat = "fast-control-branch";
+        db.conn()
+            .execute(
+                "INSERT INTO conversations(id,provider,model) VALUES(?1,'test','model')",
+                [chat],
+            )
+            .unwrap();
+        let mut head = title_test_message("head", Role::User, "first", Some("fastComputerUse"));
+        head.conversation_id = chat.into();
+        head.artifacts.as_mut().unwrap()["computerUseInstructions"] =
+            serde_json::json!("private rules");
+        db.add_message(&head).unwrap();
+        let checkpoint = db
+            .create_checkpoint_with_messages(chat, "test", 1, &[head.clone()])
+            .unwrap();
+        // Simulate compaction, leaving a live tail behind the archive.
+        db.delete_messages(chat).unwrap();
+        let mut tail = title_test_message(
+            "tail",
+            Role::Assistant,
+            "tail reply",
+            Some("assistantArtifacts"),
+        );
+        tail.conversation_id = chat.into();
+        tail.sort_order = 1;
+        tail.thinking = Some("tail reasoning".into());
+        tail.artifacts.as_mut().unwrap()["llmContextContent"] = serde_json::json!("tail context");
+        db.add_message(&tail).unwrap();
+        let branch = db.branch_checkpoint(&checkpoint).unwrap().conversation;
+        let copies = db.get_messages(&branch.id).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_ne!(copies[1].id, tail.id);
+        assert_eq!(copies[0].content, head.content);
+        assert_eq!(copies[0].artifacts, head.artifacts);
+        assert_eq!(copies[1].content, tail.content);
+        assert_eq!(copies[1].thinking, tail.thinking);
+        assert_eq!(copies[1].artifacts, tail.artifacts);
+        let restored = db
+            .restore_checkpoint_into_conversation(&checkpoint)
+            .unwrap();
+        assert_eq!(restored[0].content, head.content);
+        assert_eq!(restored[0].artifacts, head.artifacts);
+        assert!(db.conn().query_row("SELECT content LIKE 'nexa-bar:v1:%' AND instr(artifacts_json,'private rules')=0 FROM messages WHERE id='head'",[],|r|r.get::<_,bool>(0)).unwrap());
+        db.conn().execute("UPDATE messages SET content=(SELECT content FROM messages WHERE id='head') WHERE id='tail'",[]).unwrap();
+        let count = || {
+            db.conn()
+                .query_row("SELECT count(*) FROM conversations", [], |r| {
+                    r.get::<_, usize>(0)
+                })
+                .unwrap()
+        };
+        let before = count();
+        assert!(db.branch_checkpoint(&checkpoint).is_err());
+        assert_eq!(before, count());
     }
 
     #[test]
