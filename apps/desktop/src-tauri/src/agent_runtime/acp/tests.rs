@@ -934,14 +934,35 @@ async fn acp_advisors_receive_only_current_text_and_skip_native_commands() {
         }
     }
     let calls = Arc::new(AtomicUsize::new(0));
-    for prompt in ["/mcp:server:command", "Review this"] {
+    for prompt in ["/mcp:server:command", "Review this", ""] {
         let (mut request, _rx, _, _) = super::super::tests::fixture(
             super::super::AgentRuntimeKind::Acp("gemini_cli".into()),
             "native",
         );
-        request.user_parts = vec![nexa_core::llm::ContentPart::Text {
-            text: prompt.into(),
-        }];
+        let mut user = request
+            .db
+            .get_messages(&request.conversation_id)
+            .unwrap()
+            .remove(0);
+        user.id = uuid::Uuid::new_v4().to_string();
+        user.content = prompt.into();
+        user.sort_order += 1;
+        user.artifacts = Some(json!({"llmContextContent":"private replay instructions"}));
+        request.db.add_message(&user).unwrap();
+        request.turn_id = request
+            .db
+            .create_conversation_turn(&request.conversation_id, &user.id, None)
+            .unwrap()
+            .id;
+        request.next_sort_order = user.sort_order + 1;
+        request.user_parts = vec![
+            nexa_core::llm::ContentPart::Text { text: prompt.into() },
+            nexa_core::llm::ContentPart::Text { text: "private image observation".into() },
+            nexa_core::llm::ContentPart::Document { document: Box::new(serde_json::from_value(json!({
+                "name":"report.docx","mediaType":nexa_core::llm::document::DOCX,"digest":"fixture",
+                "byteLength":100,"pages":null,"fallbackText":"private document extraction","estimatedTokens":1024
+            })).unwrap()) },
+        ];
         request
             .history
             .push(Message::text(Role::User, "earlier request"));
@@ -953,7 +974,10 @@ async fn acp_advisors_receive_only_current_text_and_skip_native_commands() {
         };
         let group = MoaReviewGroup::new(preset, vec![advisor]).unwrap();
         attach_review(&mut turn, group).await.unwrap();
-        assert_eq!(turn.prompt, prompt);
+        assert_eq!(
+            turn.prompt,
+            format!("{prompt}\nprivate image observation\nprivate document extraction")
+        );
         assert_eq!(
             turn.system_prompt.contains("Check the edge case"),
             prompt == "Review this"

@@ -414,9 +414,9 @@ async fn run_configured(
 }
 
 // The ACP actor owns its private iterations. Consult selected advisors once
-// after model negotiation, before session/prompt. The prepared user text has
-// already passed the active privacy policy. Never send attachments, history,
-// credentials, tool definitions or native commands to a secondary model.
+// after model negotiation, before session/prompt. The actor's prepared prompt
+// can include OCR text or a local document extraction. Never send those
+// fragments, history, credentials or native commands to a secondary model.
 async fn attach_review(
     turn: &mut PreparedTurn,
     advisors: nexa_core::mixture_of_agents::MoaReviewGroup,
@@ -424,19 +424,19 @@ async fn attach_review(
     if turn.prompt.trim_start().starts_with('/') {
         return Ok(());
     }
+    let text = turn.transcript.nexa_tools().advisor_message_text()?;
+    if text.trim().is_empty() || text.trim_start().starts_with('/') {
+        return Ok(());
+    }
     let advice = tokio::select! {
         biased;
         _ = turn.cancellation.cancelled() => return Err(CoreError::Cancelled("Stopped during advisor review".into())),
         _ = turn.privacy_lease.cancelled() => return Err(CoreError::Cancelled("Privacy settings changed during advisor review".into())),
-        result = advisors.review_user_text(&turn.prompt) => result?,
+        result = advisors.review_user_text(&text) => result?,
     };
     turn.privacy_lease.ensure_current()?;
     if let Some(advice) = advice {
-        turn.system_prompt.push_str(
-            "
-
-",
-        );
+        turn.system_prompt.push_str("\n\n");
         turn.system_prompt
             .push_str(&turn.privacy_lease.policy.redact_text(&advice));
     }

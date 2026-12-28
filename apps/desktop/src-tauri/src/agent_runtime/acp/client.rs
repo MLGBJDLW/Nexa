@@ -3,7 +3,7 @@
 use super::{error, terminals::Terminals, Result};
 use nexa_core::{
     agent::{AgentEvent, CancellationToken},
-    approval::{ApprovalCallback, ToolApprovalMode},
+    approval::{ApprovalCallback, ApprovalRequest, ApprovalRisk, ToolApprovalMode},
     db::Database,
     tools::{workspace_access::Access, Tool, ToolExecutionContext, ToolRegistry},
     workspace::Workspace,
@@ -74,6 +74,10 @@ impl FileContext {
         if self.cancellation.is_cancelled() {
             return Err(error("ACP client request cancelled"));
         }
+        let mutation = matches!(method, "fs/write_text_file" | "terminal/create");
+        if mutation && self.approval_mode == ToolApprovalMode::DenyAll {
+            return Err(error("Host policy denies ACP writes and terminal creation"));
+        }
         // ACP reverse services bypass the normal model tool dispatcher.
         // Apply its exact per-turn folder boundary to a request-local copy.
         let target = match method {
@@ -81,7 +85,7 @@ impl FileContext {
             "fs/write_text_file" => Some(("create_file", json!({"path":Self::path(params)?}))),
             "terminal/create" => Some((
                 "run_shell",
-                json!({"cwd":params["cwd"].as_str().unwrap_or(cwd), "args":params["args"]}),
+                json!({"cwd":params["cwd"].as_str().unwrap_or(cwd), "program":params["command"], "args":params["args"]}),
             )),
             _ => None,
         };
@@ -106,6 +110,63 @@ impl FileContext {
             {
                 self.workspace = scoped.workspace().cloned();
                 self.registry = scoped;
+            }
+            // A folder grant constrains the location. Reverse services also
+            // need approval for the actual host effect, even when the peer
+            // never requested a native permission.
+            if mutation && self.approval_mode == ToolApprovalMode::Ask {
+                let mut request = ApprovalRequest::new(
+                    uuid::Uuid::new_v4().to_string(),
+                    tool,
+                    &args,
+                    ApprovalRisk::High,
+                    if method == "terminal/create" {
+                        "External agent requests a host terminal command."
+                    } else {
+                        "External agent requests a host file write."
+                    },
+                )
+                .with_default_deadline();
+                // Do not reuse an unrelated host/file approval for a different
+                // provider, command environment, body or target.
+                let target = blake3::hash(
+                    serde_json::to_string(&(
+                        &self.conversation,
+                        &self.turn,
+                        &self.native_provider,
+                        method,
+                        params,
+                        &args,
+                    ))?
+                    .as_bytes(),
+                )
+                .to_string();
+                let key =
+                    nexa_core::approval::ToolPermissionKey::new(tool, "acp_host_effect", target);
+                request.permission_key = key.permission_key();
+                request.target_kind = key.target_kind;
+                request.target_value = key.target_value;
+                self.events
+                    .send(AgentEvent::ApprovalRequested {
+                        request: request.clone(),
+                    })
+                    .await
+                    .map_err(error)?;
+                let decision = tokio::select! {
+                    biased;
+                    _ = self.cancellation.cancelled() => return Err(error("ACP client request cancelled")),
+                    answer = (self.approval)(request.clone()) => answer,
+                };
+                self.events
+                    .send(AgentEvent::ApprovalResolved {
+                        request_id: request.id,
+                        decision,
+                    })
+                    .await
+                    .map_err(error)?;
+                if !decision.is_allowed() {
+                    return Err(error("Host action declined"));
+                }
             }
             if self.cancellation.is_cancelled() {
                 return Err(error("ACP client request cancelled"));
@@ -249,6 +310,27 @@ async fn acp_folder_access_uses_turn_permissions_and_preserves_transient_cwd() {
         events,
     };
     let terminals = Terminals::default();
+    let mut denied = files.clone();
+    denied.approval_mode = ToolApprovalMode::DenyAll;
+    let path = root.path().join("must-not-write.txt");
+    for (method, args) in [
+        (
+            "fs/write_text_file",
+            json!({"path":path,"content":"denied"}),
+        ),
+        (
+            "terminal/create",
+            json!({"command":"must-not-start","cwd":root.path()}),
+        ),
+    ] {
+        let refusal = denied
+            .clone()
+            .handle("denied", method, &args, "", &terminals)
+            .await
+            .unwrap_err();
+        assert!(refusal.to_string().contains("policy denies"));
+        assert!(!path.exists());
+    }
     for (mode, dir, success) in [
         (ToolApprovalMode::Ask, root.path(), true),
         (ToolApprovalMode::Ask, other.path(), false),
