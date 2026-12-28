@@ -20,6 +20,7 @@ pub async fn list_pending_tool_approvals_cmd(
         .lock()
         .await
         .values()
+        .filter(|pending| !pending.sender.is_closed())
         .map(|pending| {
             (
                 pending.task_run_id.clone(),
@@ -51,9 +52,9 @@ pub async fn list_pending_tool_approvals_cmd(
     // Do not republish a request consumed while the database lookup was in flight.
     let current = approval_state.pending.lock().await;
     snapshot.retain(|entry| {
-        current
-            .get(&entry.request.id)
-            .is_some_and(|pending| pending.task_run_id == entry.run_id)
+        current.get(&entry.request.id).is_some_and(|pending| {
+            pending.task_run_id == entry.run_id && !pending.sender.is_closed()
+        })
     });
     snapshot.sort_by(|left, right| {
         left.run_id
