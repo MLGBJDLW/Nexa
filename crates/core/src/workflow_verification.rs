@@ -227,35 +227,35 @@ fn capture_sync(
             }
             Ok(metadata) if metadata.is_file() => {
                 hash_file_mode(&mut hash, &metadata);
-                loop {
-                    match scan.files.read(&path, &metadata, scan.mode, scan.cancel) {
-                        Ok((digest, stable)) => {
-                            hash.update(digest.as_bytes());
-                            pending |= !stable;
-                            file_paths.insert(path);
+                let result = scan.files.read(&path, &metadata, scan.mode, scan.cancel);
+                #[cfg(windows)]
+                let result = {
+                    let mut attempt = result;
+                    // Sharing/byte-range conflicts can arise during open or
+                    // mid-read. Never attest cached or partial bytes.
+                    while let Err(CoreError::Io(error)) = &attempt {
+                        if !matches!(error.raw_os_error(), Some(32 | 33)) {
                             break;
                         }
-                        #[cfg(windows)]
-                        Err(CoreError::Io(error))
-                            if matches!(error.raw_os_error(), Some(32 | 33)) =>
-                        {
-                            // Sharing/byte-range conflicts can arise during open
-                            // or mid-read. Never attest cached or partial bytes.
-                            scan.files.forget(&path);
-                            if let Some(ms) = lock_delays.next() {
-                                check_cancelled(scan.cancel)?;
-                                std::thread::sleep(std::time::Duration::from_millis(ms));
-                                continue;
-                            }
-                            check_cancelled(scan.cancel)?;
-                            tracing::debug!(code = ?error.raw_os_error(), "Verification pending on a locked workspace file");
-                            hash.update(b"locked-file-pending");
-                            pending = true;
-                            break;
-                        }
-                        Err(error) => return Err(error),
+                        scan.files.forget(&path);
+                        check_cancelled(scan.cancel)?;
+                        let Some(ms) = lock_delays.next() else { break };
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        attempt = scan.files.read(&path, &metadata, scan.mode, scan.cancel);
                     }
-                }
+                    if matches!(&attempt, Err(CoreError::Io(error)) if matches!(error.raw_os_error(), Some(32 | 33)))
+                    {
+                        tracing::debug!("Verification pending on a locked workspace file");
+                        hash.update(b"locked-file-pending");
+                        pending = true;
+                        continue;
+                    }
+                    attempt
+                };
+                let (digest, stable) = result?;
+                hash.update(digest.as_bytes());
+                pending |= !stable;
+                file_paths.insert(path);
             }
             Ok(_) => {
                 let canonical = path.canonicalize()?;
