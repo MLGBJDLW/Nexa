@@ -1177,6 +1177,7 @@ fn build_request_body_with_config(
             | "baichuan-chat-tools-v1"
             | "ark-character-chat-v1"
             | "alibaba-catalog-chat-v1"
+            | "alibaba-step-direct-v1"
             | "alibaba-macaron-v1"
             | "zenmux-m4-highspeed-chat-v1"
             | "baseten-glm54-chat-v1"
@@ -1666,28 +1667,11 @@ fn build_responses_request_with_tools(
                 .push(serde_json::json!({"type": "clock"}));
             body["reasoning"] =
                 serde_json::json!({"experimental": {"persistent": {"deadline": "24h"}}});
-        } else if matches!(
-            request.model.as_str(),
-            "gpt-6-astra"
-                | "gpt-6-sol"
-                | "gpt-6-luna"
-                | "gpt-6.1-sol"
-                | "gpt-6.1-terra"
-                | "gpt-6.2-astra"
-                | "gpt-6.2-sol"
-                | "gpt-6.3-astra"
-        ) {
+        } else if let Some(mandatory) = gpt6_reasoning_required(&request.model) {
             let disabled = request.reasoning_enabled == Some(false)
                 || request.reasoning_effort == Some(ReasoningEffort::None);
             let effort = if disabled {
-                if matches!(
-                    request.model.as_str(),
-                    "gpt-6-astra"
-                        | "gpt-6.1-sol"
-                        | "gpt-6.2-astra"
-                        | "gpt-6.2-sol"
-                        | "gpt-6.3-astra"
-                ) {
+                if mandatory {
                     "low"
                 } else {
                     "none"
@@ -1868,6 +1852,38 @@ pub(super) fn openai_pro_preset(
         })
 }
 
+pub(super) fn gpt6_reasoning_required(model: &str) -> Option<bool> {
+    match model {
+        "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.3-astra" => {
+            Some(true)
+        }
+        "gpt-6-sol" | "gpt-6.1-terra" | "gpt-6-luna" => Some(false),
+        _ => None,
+    }
+}
+
+// Exact Responses-only configurations from the OpenAI SDK. Keep the
+// account's model ID intact and never special-case a custom deployment.
+fn specialized_responses_model(model: &str) -> bool {
+    matches!(
+        model,
+        "gpt-6-astra-healthcare"
+            | "gpt-6.1-sol-healthcare"
+            | "gpt-6.2-astra-healthcare"
+            | "gpt-6.2-sol-healthcare"
+            | "gpt-6.3-astra-healthcare"
+            | "gpt-6.1-terra-healthcare"
+            | "gpt-6-luna-healthcare"
+            | "gpt-6.2-astra-law"
+            | "gpt-6.3-astra-law"
+            | "gpt-6-rosalind"
+            | "gpt-rosalind-research"
+            | "gpt-5.6-cyber"
+            | "gpt-6-cyber"
+            | "gpt-6.2-cyber"
+    )
+}
+
 fn is_direct_openai_responses_model(config: &ProviderConfig, model: &str) -> bool {
     config.provider_type == ProviderType::OpenAi
         && super::provider_boundary::is_openai_public_endpoint(
@@ -1875,17 +1891,8 @@ fn is_direct_openai_responses_model(config: &ProviderConfig, model: &str) -> boo
             config.base_url.as_deref(),
         )
         && (openai_pro_preset(model).is_some()
-            || matches!(
-                model.trim(),
-                "gpt-6-astra"
-                    | "gpt-6-sol"
-                    | "gpt-6-luna"
-                    | "gpt-6.1-sol"
-                    | "gpt-6.1-terra"
-                    | "gpt-6.2-astra"
-                    | "gpt-6.2-sol"
-                    | "gpt-6.3-astra"
-            ))
+            || gpt6_reasoning_required(model.trim()).is_some()
+            || specialized_responses_model(model.trim()))
 }
 
 fn is_direct_deepseek_responses_request(
@@ -3600,7 +3607,13 @@ impl OpenAiProvider {
                 self.config.base_url.as_deref(),
             )
         {
-            if let Some(tier) = self.config.service_tier(request) {
+            if specialized_responses_model(request.model.trim()) {
+                // No uniform sampling or effort controls are documented across
+                // these configurations. Let the selected deployment choose.
+                let object = body.as_object_mut().expect("Responses object");
+                object.remove("reasoning");
+                object.remove("temperature");
+            } else if let Some(tier) = self.config.service_tier(request) {
                 body["service_tier"] = tier.as_str().into();
             }
             // Responses otherwise promotes optional properties to required when it
@@ -5537,6 +5550,44 @@ mod tests {
     }
 
     #[test]
+    fn account_scoped_configurations_use_responses_only_on_the_official_endpoint() {
+        let provider =
+            OpenAiProvider::new(endpoint_config(ProviderType::OpenAi, DEFAULT_BASE_URL)).unwrap();
+        let other = endpoint_config(ProviderType::OpenAi, "https://example.com/v1");
+        for model in [
+            "gpt-6.3-astra-healthcare",
+            "gpt-6.1-terra-healthcare",
+            "gpt-6-luna-healthcare",
+            "gpt-6.3-astra-law",
+            "gpt-6-rosalind",
+            "gpt-6.2-cyber",
+        ] {
+            let mut request = endpoint_reasoning_request(model);
+            request.reasoning_effort = Some(ReasoningEffort::Max);
+            request.temperature = Some(0.9);
+            assert!(!is_direct_openai_responses_model(&other, model));
+            assert_eq!(
+                provider.route_snapshot(&request).api_style,
+                ReasoningApiStyle::OpenAiResponses
+            );
+            let body = provider
+                .responses_body(
+                    &request,
+                    super::super::native_search::NativeSearchDialect::OpenAiResponses,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(body["model"], model);
+            assert_eq!(body["store"], false);
+            assert!(body.get("reasoning").is_none() && body.get("temperature").is_none());
+        }
+        assert!(!is_direct_openai_responses_model(
+            &provider.config,
+            "private/gpt-6.3-astra-healthcare"
+        ));
+    }
+
+    #[test]
     fn native_pro_uses_responses_with_the_models_supported_efforts() {
         let provider =
             OpenAiProvider::new(endpoint_config(ProviderType::OpenAi, DEFAULT_BASE_URL)).unwrap();
@@ -6123,6 +6174,56 @@ mod tests {
             "https://dashscope.aliyuncs.com/compatible-mode/v1",
         );
         for model in [
+            "stepfun/step-5",
+            "stepfun/step-5-preview",
+            "stepfun/step-3.7-flash",
+        ] {
+            let mut request = endpoint_reasoning_request(model);
+            request.provider_type = Some(ProviderType::AlibabaModelStudio);
+            request.reasoning_enabled = Some(false);
+            request.reasoning_effort = Some(ReasoningEffort::High);
+            request.thinking_budget = Some(1024);
+            request.parallel_tool_calls = true;
+            request.tools = Some(vec![ToolDefinition {
+                name: "read_file".into(),
+                description: "Read a file".into(),
+                parameters: serde_json::json!({"type":"object","properties":{}}),
+            }]);
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            assert_eq!(body["reasoning_effort"], "high");
+            assert_eq!(body["stream_options"]["include_usage"], true);
+            assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+            for field in [
+                "enable_thinking",
+                "thinking_budget",
+                "parallel_tool_calls",
+                "tool_choice",
+                "preserve_thinking",
+            ] {
+                assert!(body.get(field).is_none(), "{model}: {field}");
+            }
+            assert_eq!(
+                OpenAiProvider::new(config.clone())
+                    .unwrap()
+                    .route_snapshot(&request)
+                    .replay_policy,
+                ReasoningReplayPolicy::RequiredAlways
+            );
+            let intl = endpoint_config(
+                ProviderType::AlibabaModelStudio,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            );
+            let body =
+                serde_json::to_value(build_request_body_with_config(&request, true, Some(&intl)))
+                    .unwrap();
+            assert!(body.get("reasoning_effort").is_none());
+        }
+        for model in [
             "ZHIPU/GLM-5.3-Flash",
             "ZHIPU/GLM-5.3-FlashX",
             "deepseek-v4.1-flash",
@@ -6130,7 +6231,6 @@ mod tests {
             "deepseek-v4.1-flash-1214",
             "vanchin/deepseek-v4.1-flash",
             "vanchin/deepseek-v4.1-flash-1214",
-            "stepfun/step-5-preview",
         ] {
             let mut request = endpoint_reasoning_request(model);
             request.provider_type = Some(ProviderType::AlibabaModelStudio);

@@ -2135,11 +2135,11 @@
     "env": {},
     "docsUrl": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
     "registryId": "qwen-code",
-    "registryVersion": "0.32.0",
+    "registryVersion": "0.33.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qwen-code/qwen-code@0.32.0",
+        "package": "@qwen-code/qwen-code@0.33.1",
         "args": [
           "--acp"
         ]

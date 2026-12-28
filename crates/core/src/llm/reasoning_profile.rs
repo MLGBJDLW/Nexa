@@ -609,14 +609,7 @@ pub fn resolve_reasoning_profile(
         };
         if provider == ProviderType::OpenAi
             && (super::openai::openai_pro_preset(model).is_some()
-                || matches!(
-                    model,
-                    "gpt-6-astra"
-                        | "gpt-6.1-sol"
-                        | "gpt-6.2-astra"
-                        | "gpt-6.2-sol"
-                        | "gpt-6.3-astra"
-                ))
+                || super::openai::gpt6_reasoning_required(model) == Some(true))
         {
             value.mode_control = ThinkingModeControl::AlwaysOn;
         }
@@ -1736,11 +1729,35 @@ pub fn resolve_reasoning_profile(
             value.send_preserve_thinking = true;
             return value;
         }
-        if (beijing_payg
+        if beijing_payg
             && matches!(
                 model.as_str(),
-                "minimax/minimax-m2.7" | "qwen3-coder-flash" | "stepfun/step-3.7-flash"
-            ))
+                "stepfun/step-5" | "stepfun/step-5-preview" | "stepfun/step-3.7-flash"
+            )
+        {
+            // Model Studio's direct Step routes require reasoning_content
+            // on every assistant turn and reject the normal Qwen switches.
+            let mut value = profile(
+                key,
+                "alibaba-step-direct-v1",
+                ThinkingModeControl::AlwaysOn,
+                ReasoningEffortField::TopLevel,
+                ReasoningEffortMapping::Exact,
+                (
+                    &[
+                        ReasoningEffort::Low,
+                        ReasoningEffort::Medium,
+                        ReasoningEffort::High,
+                    ],
+                    None,
+                ),
+                ReasoningBudgetField::None,
+            );
+            value.preserve_reasoning_history = true;
+            value.replay_policy = ReasoningReplayPolicy::RequiredAlways;
+            return value;
+        }
+        if (beijing_payg && matches!(model.as_str(), "minimax/minimax-m2.7" | "qwen3-coder-flash"))
             || ((beijing_payg || token_plan) && model == "minimax-m2.5")
         {
             let mut value = chat_tool_profile(key, "alibaba-catalog-chat-v1");
@@ -1785,7 +1802,6 @@ pub fn resolve_reasoning_profile(
                 model.as_str(),
                 "zhipu/glm-5.3-flash"
                     | "zhipu/glm-5.3-flashx"
-                    | "stepfun/step-5-preview"
                     | "vanchin/deepseek-v4.1-flash"
                     | "vanchin/deepseek-v4.1-flash-1214"
             ))
@@ -1799,19 +1815,11 @@ pub fn resolve_reasoning_profile(
                 ))
         {
             let mandatory = model.starts_with("zhipu/");
-            let efforts = if model == "stepfun/step-5-preview" {
-                vec![
-                    ReasoningEffort::Low,
-                    ReasoningEffort::Medium,
-                    ReasoningEffort::High,
-                ]
-            } else {
-                vec![
-                    ReasoningEffort::Low,
-                    ReasoningEffort::High,
-                    ReasoningEffort::Max,
-                ]
-            };
+            let efforts = [
+                ReasoningEffort::Low,
+                ReasoningEffort::High,
+                ReasoningEffort::Max,
+            ];
             let mut value = profile(
                 key,
                 "alibaba-hosted-september26-v1",

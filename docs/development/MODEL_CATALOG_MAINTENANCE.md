@@ -7,6 +7,57 @@ availability, a vendor's advertised capabilities, and working inference with a
 particular account are separate evidence. Never retire a saved model merely
 because a request failed or an account-scoped list omitted it.
 
+## December 28, 2026 follow-up
+
+At 09:43 UTC the public audit validated 2,352 model projections on 122
+operation and region endpoints, including 497 removed entries retained for
+saved settings. All twelve public probes returned inventories. The other 110
+endpoints require credentials (40), operation-specific discovery outside
+the audit (63), another discovery path (6) or a local runtime (1). The audit
+also checked 435 distinct public reference URLs outside OpenRouter. Four
+requests still failed on retry. No subscription login, paid inference or
+account entitlement check was performed.
+
+| Surface | Presets | Model records | Anonymous inventory |
+| --- | ---: | ---: | --- |
+| Chat | 43 | 1,669 | OpenRouter 496, Vercel 280, Qiniu 95, Friendli 4, ZenMux 185 |
+| Image | 9 | 136 | OpenRouter 70 |
+| Embedding | 17 | 135 | OpenRouter 42, Jina 32 across operations |
+| Transcription | 22 | 116 | OpenRouter 41 |
+| Speech | 14 | 105 | OpenRouter 56 |
+| Decisions | 12 | 89 | OpenRouter 55 |
+| Video | 5 | 102 | OpenRouter 37 |
+
+- [Model Studio Beijing](https://help.aliyun.com/zh/model-studio/step-5)
+  lists Step 5 with 1,048,576 context tokens and 65,536 output tokens.
+  [The direct Step protocol](https://help.aliyun.com/zh/model-studio/stepfun)
+  requires reasoning history for Step 5, its preview and Step 3.7 Flash.
+  Their tool requests omit parallel-call and thinking switches. Singapore,
+  Token Plan and gateways keep separate routing.
+- The [OpenAI SDK](https://github.com/openai/openai-python/blob/main/src/openai/types/shared/responses_model.py)
+  and [Responses API reference](https://developers.openai.com/api/reference/resources/responses/methods/create)
+  identify Responses-only configurations. The picker now lists the seven
+  [Healthcare](https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api)
+  and two legal configurations as account-gated selections. Other restricted
+  IDs require explicit selection or account discovery. Custom hosts keep their
+  existing dialect. These configurations do not inherit Astra's persistent mode.
+- [OpenRouter](https://openrouter.ai/api/v1/models) and the exact serving
+  routes agreed on parallel tool controls for 56 additional IDs. Of 195
+  exact route lookups, 161 returned backends, 29 returned empty arrays and
+  five failed. Five new chat candidates had no confirmed serving endpoint.
+  Mixed backend limits and parameters still account for drift.
+- [ZenMux](https://zenmux.ai/api/v1/models) lists image input for Fugu Max v2
+  and file input for Claude Sonnet and Opus 5.6. [Qiniu](https://api.qnaigc.com/v1/models)
+  publishes revised limits for four Qwen routes. The [Friendli catalog](https://api.friendli.ai/serverless/v1/models)
+  omitted two IDs whose [GLM-5.2](https://friendli.ai/models/zai-org/GLM-5.2)
+  and [DeepSeek](https://friendli.ai/models/deepseek-ai/DeepSeek-V4.1-Flash-1214)
+  cards still advertise Model API access. Keep the existing lifecycle states
+  pending confirmation.
+- Compared 46 [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
+  entries with the bundled directory. [Qwen Code 0.33.1](https://github.com/QwenLM/qwen-code/releases/tag/v0.33.1)
+  matches the [published package](https://registry.npmjs.org/@qwen-code%2Fqwen-code/0.33.1)
+  and retains `qwen --acp`. No installation is required for this audit.
+
 ## December 20, 2026 inventory follow-up
 
 At 12:36 UTC, `node scripts/model-catalog-audit.mjs --live-public` validated
