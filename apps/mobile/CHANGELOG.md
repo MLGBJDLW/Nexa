@@ -2,6 +2,12 @@
 
 ## [0.6.27](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.26...nexa-mobile-v0.6.27) (2026-12-28)
 
+### Highlights
+
+- Share your Android screen with a supported live observation session. Choose what to share in Android and stop from the notification. Observation uses no microphone or input tools.
+- Fill two or three named blank fields in one request. Nexa checks each field and the current screen before moving on, and stops if the target changes or the result is uncertain.
+- Switching between paired computers now stops the old task first. A disconnected or replaced pairing cannot silently redirect a command.
+- Keep named notes with local tasks and goals. New archived context and large chat image chunks use the device key. Back up your data before moving devices.
 
 ### Features
 
