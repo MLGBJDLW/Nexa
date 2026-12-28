@@ -1,7 +1,7 @@
 {
   "name": "nexa-desktop",
   "private": true,
-  "version": "0.22.29",
+  "version": "0.22.30",
   "type": "module",
   "scripts": {
     "dev": "vite",

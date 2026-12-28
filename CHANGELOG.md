@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.30](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.29...nexa-monorepo-v0.22.30) (2026-12-28)
+
+
+### Features
+
+* **nexa-mode:** verify desktop actions and resume work across agent and device handoffs ([#717](https://github.com/MLGBJDLW/Nexa/issues/717)) ([e8d7c05](https://github.com/MLGBJDLW/Nexa/commit/e8d7c05cfe3fdbc482b065d316f61c47e80077d0))
+
 ## [0.22.29](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.28...nexa-monorepo-v0.22.29) (2026-12-27)
 
 ### Highlights
