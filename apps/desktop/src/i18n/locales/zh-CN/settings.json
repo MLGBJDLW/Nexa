@@ -1389,7 +1389,7 @@
   "storageReusable": "其中 {size} 可供数据库复用",
   "storageWal": "日志额外占用",
   "storageOptimize": "整理存储空间",
-  "storageOptimizeHint": "无损压缩对话和活动事件，释放或复用空闲页，保留全部消息和录音。请在空闲时操作，可能需要几分钟和 {size} 临时空间。旧版 Nexa 可能无法读取压缩后的事件。",
+  "storageOptimizeHint": "无损压缩对话和活动事件，释放或复用空闲页，保留全部消息和录音。请在空闲时操作，可能需要几分钟和 {size} 临时空间。旧版 Nexa 可能无法读取压缩后的事件。 Windows 和 Android 还会用本机密钥加密旧的检查点、上下文归档和部分审计记录。跨设备迁移前请先备份。",
   "storageOptimizing": "正在整理本地存储，请停留在此页面。数据库完成写入前，其他保存操作可能需要等待。",
   "storageOptimizeBusy": "Nexa 正忙。请等任务和录音结束后再试。",
   "storageOptimizeSpace": "临时空间不足，请释放部分磁盘空间后再试。",

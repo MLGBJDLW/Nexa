@@ -1389,7 +1389,7 @@
   "storageReusable": "Incluye {size} de espacio reutilizable en la base de datos",
   "storageWal": "Espacio adicional del registro",
   "storageOptimize": "Optimizar almacenamiento",
-  "storageOptimizeHint": "Comprime sin pérdidas los eventos de chats y actividades y libera o reutiliza las páginas libres. Conserva mensajes y grabaciones. Requiere unos minutos de inactividad y {size} de espacio temporal. Es posible que las versiones anteriores no lean los eventos comprimidos.",
+  "storageOptimizeHint": "Comprime sin pérdidas los eventos de chats y actividades y libera o reutiliza las páginas libres. Conserva mensajes y grabaciones. Requiere unos minutos de inactividad y {size} de espacio temporal. Es posible que las versiones anteriores no lean los eventos comprimidos. Windows y Android también cifran los puntos de control anteriores, el contexto archivado y ciertos registros de auditoría con claves locales. Haz una copia antes de cambiar de dispositivo.",
   "storageOptimizing": "Optimizando el almacenamiento… Mantén abierta esta pantalla. Es posible que otras operaciones de guardado esperen a que termine SQLite.",
   "storageOptimizeBusy": "Nexa está ocupado. Inténtalo cuando terminen las tareas y grabaciones.",
   "storageOptimizeSpace": "Falta espacio temporal. Libera espacio y vuelve a intentarlo.",

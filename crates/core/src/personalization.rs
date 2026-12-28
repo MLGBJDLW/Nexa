@@ -419,6 +419,9 @@ impl Database {
         let normalized = validate_user_memory_content(content)?;
 
         let conn = self.conn();
+        // Authenticate the old owner-bound value first. A missing host key
+        // must never silently replace a protected preference with plaintext.
+        memory_on(&conn, id)?;
         let affected = conn.execute(
             "UPDATE user_memories
              SET content = CASE WHEN pinned THEN nexa_seal_history('personal',id,'memory.content',?2) ELSE ?2 END, updated_at = datetime('now'),source='manual',

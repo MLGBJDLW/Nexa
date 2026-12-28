@@ -31,7 +31,7 @@ const PROJECTIONS: &[Projection] = &[
     Projection { name: "scratchpad", table: "agent_scratchpad", condition: "1", scope_columns: &[], fields: &[("content","text")] },
     Projection { name: "task_artifact", table: "agent_task_artifacts", condition: "{row}source!='manual'", scope_columns: &["source"], fields: &[("title","text"),("summary","text"),("content","text"),("payload_json","json")] },
     Projection { name: "artifact_version", table: "agent_task_artifact_versions", condition: "COALESCE((SELECT source FROM agent_task_artifacts a WHERE a.id={row}artifact_id),'manual')!='manual'", scope_columns: &["artifact_id"], fields: &[("title","text"),("summary","text"),("content","text"),("payload_json","json")] },
-    Projection { name: "trajectory", table: "agent_trajectories", condition: "1", scope_columns: &[], fields: &[("trajectory_json","json")] },
+    Projection { name: "trajectory", table: "agent_trajectories", condition: "1", scope_columns: &[], fields: &[("trajectory_json","json"),("user_input_summary","text")] },
     Projection { name: "episode", table: "conversation_episodes", condition: "1", scope_columns: &[], fields: &[("summary","text"),("evidence_json","json")] },
     Projection { name: "project_event", table: "project_events", condition: "json_extract({row}provenance_json,'$.author')='assistant'", scope_columns: &["provenance_json"], fields: &[("title","text"),("summary","text"),("provenance_json","json")] },
     Projection { name: "project_item", table: "project_workspace_items", condition: "json_extract({row}provenance_json,'$.author')='assistant'", scope_columns: &["provenance_json"], fields: &[("title","unique_title"),("summary","text"),("evidence_json","json")] },
@@ -75,6 +75,7 @@ fn assignments(
                 ("context_notes","notes") => Some(format!("{row}conversation_id,{row}id,'history.notes'")),
                 ("trace",_) => Some(format!("{row}conversation_id,{row}id,'trace.{column}'")),
                 ("trajectory","trajectory_json") => Some(format!("'trajectory',{row}trajectory_id,'trajectory.json'")),
+                ("trajectory","user_input_summary") => Some(format!("'trajectory',{row}trajectory_id,'trajectory.summary'")),
                 _ => None,
             };
             let raw = if let Some(keys) = &owner {
@@ -93,7 +94,9 @@ fn assignments(
                 safe = format!("CASE WHEN {row}role='user' THEN {column} ELSE {safe} END");
             }
             let unchanged = if update {
-                let was_in_scope = projection.condition.replace("{row}", "OLD.");
+                let was_in_scope = if local_history && matches!(projection.name,"archive_text"|"context_item") {
+                    "(OLD.role='user')=(NEW.role='user')".to_owned()
+                } else {projection.condition.replace("{row}", "OLD.")};
                 let same = if packed {
                     format!("CASE WHEN OLD.{column} IS NEW.{column} THEN 1 ELSE nexa_snapshot_same_v1(OLD.{column},NEW.{column}) END")
                 } else { format!("OLD.{column} IS NEW.{column}") };
@@ -246,7 +249,11 @@ fn install_projection(conn: &Connection, projection: &Projection) -> Result<(), 
     // Some writers bind provenance only after inserting the content. A
     // transition into derived/document-backed scope must project existing
     // fields even when the content itself has not changed.
-    let was_in_scope = projection.condition.replace("{row}", "OLD.");
+    let was_in_scope = if history && matches!(projection.name, "archive_text" | "context_item") {
+        "(OLD.role='user')=(NEW.role='user')".to_owned()
+    } else {
+        projection.condition.replace("{row}", "OLD.")
+    };
     install_trigger(
         conn,
         projection.name,
@@ -361,6 +368,14 @@ pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreErr
                 conn,
                 &Projection {
                     condition: "{row}role!='user'",
+                    ..*projection
+                },
+            )?;
+        } else if projection.name == "trajectory" && !local_history_enabled(conn)? {
+            install_projection(
+                conn,
+                &Projection {
+                    fields: &[("trajectory_json", "json")],
                     ..*projection
                 },
             )?;

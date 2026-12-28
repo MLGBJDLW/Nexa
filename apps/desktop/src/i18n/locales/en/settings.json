@@ -1389,7 +1389,7 @@
   "storageReusable": "Includes {size} of reusable database space",
   "storageWal": "Journal overhead",
   "storageOptimize": "Optimize storage",
-  "storageOptimizeHint": "Losslessly compress chat and activity events and release or reuse free pages. Your messages and recordings stay intact. Allow {size} of temporary space and a few minutes while idle. Older versions may be unable to read compressed events.",
+  "storageOptimizeHint": "Losslessly compress chat and activity events and release or reuse free pages. Your messages and recordings stay intact. Allow {size} of temporary space and a few minutes while idle. Older versions may be unable to read compressed events. Windows and Android also encrypt older checkpoints, archived context and selected audit records with local keys. Back up before moving to another device.",
   "storageOptimizing": "Optimizing storage… Stay on this screen. Other saves may wait while SQLite finishes.",
   "storageOptimizeBusy": "Nexa is busy. Retry after active tasks and recordings finish.",
   "storageOptimizeSpace": "There is not enough temporary space. Free some disk space and try again.",

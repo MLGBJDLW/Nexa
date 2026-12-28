@@ -1389,7 +1389,7 @@
   "storageReusable": "Davon sind {size} in der Datenbank wiederverwendbar",
   "storageWal": "Zusätzlicher Journalplatz",
   "storageOptimize": "Speicher optimieren",
-  "storageOptimizeHint": "Chat- und Aktivitätsereignisse verlustfrei komprimieren und freie Seiten freigeben oder wiederverwenden. Nachrichten und Aufnahmen bleiben erhalten. Im Leerlauf ausführen und einige Minuten sowie {size} temporären Speicher einplanen. Ältere Versionen können komprimierte Ereignisse eventuell nicht lesen.",
+  "storageOptimizeHint": "Chat- und Aktivitätsereignisse verlustfrei komprimieren und freie Seiten freigeben oder wiederverwenden. Nachrichten und Aufnahmen bleiben erhalten. Im Leerlauf ausführen und einige Minuten sowie {size} temporären Speicher einplanen. Ältere Versionen können komprimierte Ereignisse eventuell nicht lesen. Windows und Android verschlüsseln auch ältere Prüfpunkte, archivierten Kontext und ausgewählte Prüfprotokolle mit lokalen Schlüsseln. Sichern Sie Ihre Daten vor einem Gerätewechsel.",
   "storageOptimizing": "Speicher wird optimiert… Bleibe auf dieser Seite. Andere Speichervorgänge müssen eventuell warten, bis SQLite fertig ist.",
   "storageOptimizeBusy": "Nexa ist beschäftigt. Nach Abschluss aller Aufgaben und Aufnahmen erneut versuchen.",
   "storageOptimizeSpace": "Zu wenig temporärer Speicher. Speicherplatz freigeben und erneut versuchen.",

@@ -1389,7 +1389,7 @@
   "storageReusable": "Dont {size} réutilisables dans la base de données",
   "storageWal": "Espace supplémentaire du journal",
   "storageOptimize": "Optimiser le stockage",
-  "storageOptimizeHint": "Compresser sans perte les événements des discussions et des activités et libérer ou réutiliser les pages disponibles. Les messages et enregistrements restent intacts. Prévoir quelques minutes au repos et {size} d’espace temporaire. Les anciennes versions risquent de ne plus lire ces événements.",
+  "storageOptimizeHint": "Compresser sans perte les événements des discussions et des activités et libérer ou réutiliser les pages disponibles. Les messages et enregistrements restent intacts. Prévoir quelques minutes au repos et {size} d’espace temporaire. Les anciennes versions risquent de ne plus lire ces événements. Windows et Android chiffrent aussi les anciens points de contrôle, le contexte archivé et certains journaux avec des clés locales. Sauvegardez vos données avant de changer d’appareil.",
   "storageOptimizing": "Optimisation en cours… Restez sur cette page. Les autres enregistrements peuvent attendre la fin des opérations SQLite.",
   "storageOptimizeBusy": "Nexa est occupé. Réessayez à la fin des tâches et des enregistrements.",
   "storageOptimizeSpace": "Espace temporaire insuffisant. Libérez de l’espace et réessayez.",

@@ -1046,7 +1046,7 @@ impl Database {
         let conn = self.conn();
         conn.query_row(
             "SELECT trajectory_id, schema_version, source_kind, source_run_id,
-                    user_input_summary, outcome, event_count, tool_call_count,
+                    nexa_read_history('trajectory',trajectory_id,'trajectory.summary',user_input_summary), outcome, event_count, tool_call_count,
                     approval_count, task_run_count, redaction_profile, created_at, updated_at
              FROM agent_trajectories
              WHERE trajectory_id = ?1",
@@ -1069,7 +1069,7 @@ impl Database {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT trajectory_id, schema_version, source_kind, source_run_id,
-                    user_input_summary, outcome, event_count, tool_call_count,
+                    nexa_read_history('trajectory',trajectory_id,'trajectory.summary',user_input_summary), outcome, event_count, tool_call_count,
                     approval_count, task_run_count, redaction_profile, created_at, updated_at
              FROM agent_trajectories
              ORDER BY datetime(created_at) DESC, datetime(updated_at) DESC, trajectory_id DESC

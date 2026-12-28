@@ -1389,7 +1389,7 @@
   "storageReusable": "其中 {size} 可供資料庫重用",
   "storageWal": "日誌額外用量",
   "storageOptimize": "整理儲存空間",
-  "storageOptimizeHint": "無損壓縮對話和活動事件並釋出或重複使用閒置頁面，保留所有訊息和錄音。請在閒置時操作，可能需要幾分鐘和 {size} 暫存空間。舊版 Nexa 可能無法讀取壓縮後的事件。",
+  "storageOptimizeHint": "無損壓縮對話和活動事件並釋出或重複使用閒置頁面，保留所有訊息和錄音。請在閒置時操作，可能需要幾分鐘和 {size} 暫存空間。舊版 Nexa 可能無法讀取壓縮後的事件。 Windows 和 Android 也會用本機金鑰加密舊檢查點、內容封存及部分稽核記錄。跨裝置移轉前請先備份。",
   "storageOptimizing": "正在整理本機儲存空間，請停留在此頁面。資料庫完成寫入前，其他儲存操作可能需要等待。",
   "storageOptimizeBusy": "Nexa 忙碌中。請等工作和錄音結束後再試。",
   "storageOptimizeSpace": "暫存空間不足，請釋放磁碟空間後再試。",
