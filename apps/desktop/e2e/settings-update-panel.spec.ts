@@ -378,17 +378,21 @@ test('control access filters projects, preserves realtime and restores the chose
   const prefs = () => page.evaluate(()=>JSON.parse(localStorage.getItem('nexa.computerUse.preferences')!));
   await expect(mode.locator('[data-mode=auto]')).toHaveAttribute('aria-pressed','true');
   await expect(project).toContainText('No project');
+  // A realtime ticket never carries a project grant. Save the voice first
+  // and check that selecting a project switches to the typed route.
+  await voice.click();
+  await page.getByRole('option',{name:/gpt-realtime-2.1-mini/}).click();
+  await expect(page.getByTestId('fast-voice-intent')).toContainText('Realtime voice controls the desktop only');
   await project.click();
   await expect(page.getByRole('option',{name:'Research'})).toBeVisible();
   await expect(page.getByRole('option',{name:/Archive|Unbound/})).toHaveCount(0);
   await page.getByRole('option',{name:'Research'}).click();
-  await voice.click();
-  await page.getByRole('option',{name:/gpt-realtime-2.1-mini/}).click();
-  await expect(page.getByTestId('fast-voice-intent')).toContainText('Realtime voice controls the desktop only');
+  await expect(voice).toHaveCount(0);
+  await expect(mode).toContainText('Dictation is active');
   await mode.locator('[data-mode=screen]').click();
   await expect(project).toHaveCount(0);
   await expect(voice).toHaveCount(0);
-  await expect(mode).toContainText('This mode uses dictation');
+  await expect(mode).toContainText('Dictation is active');
   await expect(page.getByText('Send dictated requests after a pause',{exact:true})).toBeVisible();
   await mode.locator('[data-mode=tools]').click();
   await expect(project).toContainText('Research');
@@ -402,8 +406,10 @@ test('control access filters projects, preserves realtime and restores the chose
   await expect(project).toContainText('Research');
   await mode.screenshot({path:info.outputPath('control-access-tools-only.png')});
   await mode.locator('[data-mode=auto]').click();
-  await expect(voice).toContainText('gpt-realtime-2.1-mini');
+  await expect(project).toContainText('Research');
+  await expect(voice).toHaveCount(0);
   await selectControl(project, '');
+  await expect(voice).toContainText('gpt-realtime-2.1-mini');
   expect((await prefs()).surfaceProjectId).toBeUndefined();
 });
 
