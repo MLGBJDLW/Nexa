@@ -40,7 +40,8 @@ export function blockTraceDelta(
   for (let candidate = events.length - 1; candidate >= 0; candidate--) {
     const event = events[candidate];
     if (event.kind === kind && event.blockId === blockId) { index = candidate; break; }
-    if (event.kind === 'tool' || (event.kind === 'status' && event.displayKind === 'steering')) crossedBoundary = true;
+    if (event.kind === 'tool' || (event.kind === 'status'
+      && (event.displayKind === 'steering' || event.code === 'model_request_started'))) crossedBoundary = true;
   }
   const previous = index >= 0 ? events[index] as TextTraceEvent : undefined;
   if (previous && offset < (previous.nextOffset ?? 0)) return null;

@@ -906,6 +906,63 @@ async fn queued_commands_keep_the_following_input_and_first_project_context() {
 }
 
 #[tokio::test]
+async fn acp_advisors_receive_only_current_text_and_skip_native_commands() {
+    use nexa_core::llm::{CompletionRequest, CompletionResponse, FinishReason, Role};
+    use nexa_core::mixture_of_agents::{
+        MoaAdvisor, MoaAdvisorModel, MoaPreset, MoaPresetId, MoaReviewGroup,
+    };
+    struct TestAdvisor(Arc<AtomicUsize>);
+    #[async_trait::async_trait]
+    impl MoaAdvisorModel for TestAdvisor {
+        async fn advise(
+            &self,
+            request: &CompletionRequest,
+        ) -> std::result::Result<CompletionResponse, CoreError> {
+            assert_eq!(request.messages.len(), 2);
+            assert_eq!(request.messages[1].role, Role::User);
+            assert_eq!(request.messages[1].text_content(), "Review this");
+            assert!(request.tools.is_none());
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(CompletionResponse {
+                content: "Check the edge case".into(),
+                usage: Default::default(),
+                tool_calls: None,
+                finish_reason: FinishReason::Stop,
+                thinking: None,
+                provider_replay: None,
+            })
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    for prompt in ["/mcp:server:command", "Review this"] {
+        let (mut request, _rx, _, _) = super::super::tests::fixture(
+            super::super::AgentRuntimeKind::Acp("gemini_cli".into()),
+            "native",
+        );
+        request.user_parts = vec![nexa_core::llm::ContentPart::Text {
+            text: prompt.into(),
+        }];
+        request
+            .history
+            .push(Message::text(Role::User, "earlier request"));
+        let mut turn = request.prepare(false).unwrap();
+        let preset = MoaPreset::builtin(MoaPresetId::FastReview, "gemini_cli", "native");
+        let advisor = MoaAdvisor {
+            slot: preset.references[0].clone(),
+            provider: Arc::new(TestAdvisor(calls.clone())),
+        };
+        let group = MoaReviewGroup::new(preset, vec![advisor]).unwrap();
+        attach_review(&mut turn, group).await.unwrap();
+        assert_eq!(turn.prompt, prompt);
+        assert_eq!(
+            turn.system_prompt.contains("Check the edge case"),
+            prompt == "Review this"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn cold_native_command_preserves_raw_input_and_does_not_mark_project_context_delivered() {
     let directory = tempfile::tempdir().unwrap();
     let mut wire = client_wire(directory.path(), "commands");

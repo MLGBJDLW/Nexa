@@ -1,6 +1,6 @@
 //! Original file bytes are kept outside the user's folder. Publish each verified
 //! postimage by rename so an interrupted document save never exposes half a ZIP.
-use super::{apply_patch_at, invalid, relative, single_root, storage, Database, WorkerCandidate};
+use super::{apply_patch_at, invalid, primary_root, relative, storage, Database, WorkerCandidate};
 use crate::error::CoreError;
 use crate::portable_workspace::{open_registered_file, open_workspace_root};
 use cap_primitives::fs as cap;
@@ -353,7 +353,7 @@ pub fn open_backup(
         || record.mode != super::WorkerIsolationMode::ArtifactStaging
         || !matches!(record.status.as_str(), "applying" | "accepted")
         || !record.has_backup
-        || single_root(&workspace)? != record.source
+        || primary_root(&workspace)? != record.source
     {
         return Err(invalid(
             "This workspace has no available backup for that candidate",

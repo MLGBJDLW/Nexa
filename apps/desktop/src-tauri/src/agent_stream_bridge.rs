@@ -89,6 +89,9 @@ impl AgentStreamForwarder {
                             if let AgentEvent::ControllerStatus { code, .. } = &event {
                                 match code.as_str() {
                                     "model_request_started" => {
+                                        self.record_progress_phase("awaiting_model", "Waiting for model").await;
+                                        reasoning_phase_recorded = false;
+                                        generating_phase_recorded = false;
                                         if !request_started {
                                             request_started = true;
                                             self.record_timing("model_request_start_ms").await;

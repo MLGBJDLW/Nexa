@@ -145,6 +145,7 @@ pub async fn build_desktop_agent_session_dependencies(
     let image_model = executor_config.model.clone();
     let image_source = app_cfg.image_generation.source;
     let fast_control = executor_config.request_kind.is_fast_computer_use();
+    let panel_tools = executor_config.panel_plan.as_ref().map(|plan| plan.tools());
     let code_mode = !fast_control && app_cfg.experimental_code_mode;
 
     let skill_select_started = Instant::now();
@@ -459,7 +460,10 @@ pub async fn build_desktop_agent_session_dependencies(
         tools = tools.filtered_for_execution(&names);
     }
     if fast_control {
-        tools = tools.filtered(&["computer_use".into(), "desktop_automation".into()]);
+        tools = tools.filtered(
+            &panel_tools
+                .unwrap_or_else(|| vec!["computer_use".into(), "desktop_automation".into()]),
+        );
     }
     tools = tools.with_workspace(workspace);
     if code_mode {

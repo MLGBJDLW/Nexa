@@ -57,6 +57,7 @@ impl AgentRuntimeKind {
 
 pub(crate) struct AgentRuntimeTurnRequest {
     pub kind: AgentRuntimeKind,
+    pub advisors: Option<nexa_core::mixture_of_agents::MoaReviewGroup>,
     pub external: Option<ExternalAgentBinding>,
     pub config: AgentConfig,
     pub dependencies: DesktopAgentSessionDependencies,
@@ -301,6 +302,10 @@ impl AgentRuntimeTurnRequest {
             .unwrap_or_else(|| self.conversation_id.clone());
         let files = acp::client::FileContext {
             db: self.db.clone(),
+            registry: self.dependencies.tools.clone(),
+            approval: self.approval.clone(),
+            approval_mode: self.config.tool_approval_mode,
+            events: self.events.clone(),
             conversation: self.conversation_id.clone(),
             turn: self.turn_id.clone(),
             workspace: workspace.clone().or_else(|| {

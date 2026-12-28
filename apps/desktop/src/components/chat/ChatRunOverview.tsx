@@ -68,6 +68,9 @@ const TASK_PHASE_KEYS: Record<string, TranslationKey> = {
   queued: 'chat.taskPhaseQueued',
   initializing: 'chat.taskPhaseInitializing',
   routing: 'chat.taskPhaseRouting',
+  reviewing: 'chat.taskPhaseReviewing',
+  awaiting_model: 'chat.taskPhaseWaitingModel',
+  waiting_for_subagents: 'chat.taskPhaseWaitingSubagents',
   reasoning: 'chat.taskPhaseReasoning',
   tooling: 'chat.taskPhaseTooling',
   approval: 'chat.taskPhaseApproval',
@@ -219,12 +222,14 @@ export function ChatRunOverview({
   const ttfvLabel = turnTiming
     ? formatTimingLatency(turnTiming.startedAtEpochMs, turnTiming.firstVisibleOutputAtEpochMs)
     : null;
-  const phaseKey = taskPhase ? TASK_PHASE_KEYS[taskPhase] : undefined;
-  const phaseLabel = phaseKey
-    ? t(phaseKey)
-    : isCompacting
-      ? t(historyFork ? 'chat.forking' : 'chat.compacting')
-      : t('chat.thinking');
+  // The timer stays visible after a turn. Its frozen duration cannot inherit a
+  // stale reasoning phase from the last task snapshot (or a missing snapshot).
+  const phaseKey = taskPhase && taskPhase !== 'done' ? TASK_PHASE_KEYS[taskPhase] : undefined;
+  const phaseLabel = isCompacting
+    ? t(historyFork ? 'chat.forking' : 'chat.compacting')
+    : !isStreaming
+      ? t('chat.wallTime')
+      : t(phaseKey ?? 'chat.thinking');
 
   const usage = tokenUsage && tokenUsage.contextWindow > 0 ? tokenUsage : null;
   const cacheStats = cacheUsageStats(usage);
@@ -243,21 +248,19 @@ export function ChatRunOverview({
   );
   const totalSegmentTokens = segments.reduce((sum, segment) => sum + segment.tokens, 0);
 
-  const statusLabel = isCompacting
-    ? t(historyFork ? 'chat.forking' : 'chat.compacting')
-    : isStreaming
-      ? t('chat.thinking')
-      : finishReason === 'length'
-        ? t('chat.truncated')
-        : contextOverflow
-          ? t('chat.contextOverflow')
-          : usage
-            ? usage.source === 'live'
-              ? t('chat.contextUsageLive')
-              : usage.source === 'estimated'
-                ? t('chat.contextUsageEstimated')
-                : t('chat.contextUsageCached')
-            : t('chat.contextNoUsage');
+  const statusLabel = isCompacting || isStreaming
+    ? phaseLabel
+    : finishReason === 'length'
+      ? t('chat.truncated')
+      : contextOverflow
+        ? t('chat.contextOverflow')
+        : usage
+          ? usage.source === 'live'
+            ? t('chat.contextUsageLive')
+            : usage.source === 'estimated'
+              ? t('chat.contextUsageEstimated')
+              : t('chat.contextUsageCached')
+          : t('chat.contextNoUsage');
 
   const usageSourceLabel = usage
     ? usage.contextBreakdown?.measurement === 'provider'

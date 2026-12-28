@@ -162,7 +162,19 @@ fn capture_sync(
         roots.insert(PathBuf::from(db.get_source(id)?.root_path));
     }
     if let Some(workspace) = workspace {
-        roots.extend(workspace.roots.iter().map(PathBuf::from));
+        let additional = conversation
+            .zip(turn)
+            .map(|(chat, id)| db.expanded_verification_workspace(chat, id, workspace))
+            .transpose()?
+            .flatten();
+        roots.extend(
+            additional
+                .as_ref()
+                .unwrap_or(workspace)
+                .roots
+                .iter()
+                .map(PathBuf::from),
+        );
     }
     let mut paths = BTreeSet::new();
     let mut hash = blake3::Hasher::new();
@@ -198,6 +210,10 @@ fn capture_sync(
     }
     let mut visited_directories = BTreeSet::new();
     let mut file_paths = BTreeSet::new();
+    // Share the wait budget across the whole scan. A directory full of
+    // locked database pages must not prevent polling the activity using it.
+    #[cfg(windows)]
+    let mut lock_delays = [15, 45].into_iter();
     while let Some(path) = paths.pop_first() {
         check_cancelled(scan.cancel)?;
         hash_path(&mut hash, &path);
@@ -211,10 +227,35 @@ fn capture_sync(
             }
             Ok(metadata) if metadata.is_file() => {
                 hash_file_mode(&mut hash, &metadata);
-                let (digest, stable) = scan.files.read(&path, &metadata, scan.mode, scan.cancel)?;
-                hash.update(digest.as_bytes());
-                pending |= !stable;
-                file_paths.insert(path);
+                loop {
+                    match scan.files.read(&path, &metadata, scan.mode, scan.cancel) {
+                        Ok((digest, stable)) => {
+                            hash.update(digest.as_bytes());
+                            pending |= !stable;
+                            file_paths.insert(path);
+                            break;
+                        }
+                        #[cfg(windows)]
+                        Err(CoreError::Io(error))
+                            if matches!(error.raw_os_error(), Some(32 | 33)) =>
+                        {
+                            // Sharing/byte-range conflicts can arise during open
+                            // or mid-read. Never attest cached or partial bytes.
+                            scan.files.forget(&path);
+                            if let Some(ms) = lock_delays.next() {
+                                check_cancelled(scan.cancel)?;
+                                std::thread::sleep(std::time::Duration::from_millis(ms));
+                                continue;
+                            }
+                            check_cancelled(scan.cancel)?;
+                            tracing::debug!(code = ?error.raw_os_error(), "Verification pending on a locked workspace file");
+                            hash.update(b"locked-file-pending");
+                            pending = true;
+                            break;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
             }
             Ok(_) => {
                 let canonical = path.canonicalize()?;
@@ -446,6 +487,65 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_locked_files_defer_verification_and_never_reuse_the_old_digest() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("data.bin");
+        std::fs::write(&path, "running").unwrap();
+        let workspace = Workspace {
+            roots: vec![root.path().to_string_lossy().into()],
+        };
+        let db = Database::open_memory().unwrap();
+        let mut cache = cache::FileHashes::default();
+        let cancel = CancellationToken::new();
+        let mut snapshot = |mode| {
+            capture_sync(
+                &db,
+                None,
+                None,
+                &[],
+                Some(&workspace),
+                &mut Scan {
+                    files: &mut cache,
+                    mode,
+                    cancel: &cancel,
+                    after_inventory: None,
+                },
+            )
+            .unwrap()
+        };
+        let original = snapshot(CaptureMode::Authoritative);
+        assert!(!original.pending);
+        let owner = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        owner.lock().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap_err().raw_os_error(), Some(33));
+        let blocked = snapshot(CaptureMode::Authoritative);
+        assert!(blocked.pending);
+        assert_ne!(blocked.digest, original.digest);
+        assert!(snapshot(CaptureMode::Incremental).pending);
+        drop(owner);
+        assert_eq!(snapshot(CaptureMode::Incremental), original);
+        let exclusive = std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap_err().raw_os_error(), Some(32));
+        assert!(snapshot(CaptureMode::Authoritative).pending);
+        drop(exclusive);
+        std::fs::write(&path, "finished").unwrap();
+        let now = snapshot(CaptureMode::Incremental);
+        assert!(!now.pending);
+        assert_ne!(now.digest, original.digest);
+        assert_eq!(snapshot(CaptureMode::Authoritative), now);
+    }
 
     #[test]
     fn a_clean_git_file_edited_after_inventory_cannot_attest_old_source() {

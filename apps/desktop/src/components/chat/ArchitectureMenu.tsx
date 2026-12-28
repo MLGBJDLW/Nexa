@@ -133,6 +133,9 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
   const choices = useMemo(() => props.connections.filter(c => !findProviderPreset(c)?.runtime
     || c.provider === 'openai_codex' || c.provider === 'github_copilot'), [props.connections]);
   const invalid = Object.values(draft).some(v => !choices.some(c => sameConnection(c, v)));
+  const availablePresets = props.runtime === 'acp'
+    ? presets.filter(id => id === 'custom' || (id === 'fastReview' && !!props.roles))
+    : presets;
   const selectedRole = roles.find(role => role.id === editing);
   const select = (preset: MoaPresetId | 'direct') => {
     if (preset === 'custom' && !props.roles) {
@@ -171,18 +174,18 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
         <div className="flex items-center justify-between gap-3 text-xs"><span className="font-semibold">{t('chat.actorRole')}</span>
           <span className="max-w-[60%] truncate font-mono text-accent" title={props.mainModel}>{props.mainModel}</span>
         </div>
-        <p className="mt-1 text-xs leading-5 text-text-secondary">{t(props.runtime === 'api' ? 'chat.actorDetail' : 'chat.architectureUnavailable')}</p>
+        <p className="mt-1 text-xs leading-5 text-text-secondary">{t(props.runtime === 'api' ? 'chat.actorDetail' : props.runtime === 'acp' ? 'chat.acpAdvisorDetail' : 'chat.architectureUnavailable')}</p>
       </div>
-      {props.runtime !== 'acp' && <div className="space-y-2 px-4 pt-3">
+      <div className="space-y-2 px-4 pt-3">
         <div className="grid grid-cols-2 items-end gap-2">
-          {props.runtime === 'api' && <label className={card} data-testid="chat-moa-control">
+          {props.runtime !== 'subscription' && <label className={card} data-testid="chat-moa-control">
             {t('chat.moaMode')}
             <NexaSelect data-testid="chat-moa-preset" aria-label={t('chat.moaMode')} value={selected}
               open={props.picker === 'moa'} onOpenChange={open=>props.setPicker(open ? 'moa' : null)}
               onCloseAutoFocus={props.onCloseAutoFocus} disabled={props.disabled} className={control}
               onChange={e => select(e.target.value as MoaPresetId | 'direct')}>
               <option value="direct">{t('chat.moaOff')}</option>
-              {presets.map(id => <option value={id} key={id}>{t(`chat.moaPreset.${id}` as const)}</option>)}
+              {availablePresets.map(id => <option value={id} key={id}>{t(`chat.moaPreset.${id}` as const)}</option>)}
             </NexaSelect>
           </label>}
           <label className={card} data-testid="chat-quality-control">
@@ -205,13 +208,13 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
           <Sparkles size={14}/><span className="flex-1">{t('chat.nexusMode')}</span>
           <span className={`flex h-4 w-7 rounded-full p-0.5 ${props.nexus ? 'justify-end bg-accent' : 'bg-text-tertiary/50'}`}><span className="size-3 rounded-full bg-white shadow-sm"/></span>
         </button>
-      </div>}
-      {props.runtime === 'api' && <>
+      </div>
+      {props.runtime !== 'subscription' && <>
         <div className="mx-2 my-1 border-t border-border/70 py-1">
           {roles.map(({id,title,detail,icon:Icon})=>{
             const pick=draft[id];
             const account=pick && choices.find(c=>sameConnection(c,pick));
-            return <button key={id} type="button" data-testid={`architecture-role-${id}`} disabled={props.disabled}
+            return <button key={id} type="button" data-testid={`architecture-role-${id}`} disabled={props.disabled || !choices.length}
               onClick={()=>setEditing(id)}
               className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left hover:bg-surface-2 focus-visible:bg-surface-2">
               <Icon size={16} className={`shrink-0 ${pick ? 'text-accent' : 'text-text-tertiary'}`}/>
@@ -226,7 +229,7 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
           })}
         </div>
         <div className="space-y-2 border-t border-border/70 px-4 pt-2.5">
-          <p className="text-xs leading-5 text-text-secondary">{invalid ? t('chat.roleUnavailable') : count ? t('chat.roleCost',{count}) : selected !== 'direct' && selected !== 'custom' ? t('chat.moaBannerSummary') : t('chat.roleHint')}</p>
+          <p className="text-xs leading-5 text-text-secondary">{!choices.length ? t('chat.acpAdvisorSetup') : invalid ? t('chat.roleUnavailable') : count ? t('chat.roleCost',{count}) : selected !== 'direct' && selected !== 'custom' ? t('chat.moaBannerSummary') : t('chat.roleHint')}</p>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button type="button" data-testid="architecture-direct" disabled={props.disabled} className="rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-surface-2"
               onClick={()=>{select('direct');props.close?.();}}>{t('chat.singleModel')}</button>

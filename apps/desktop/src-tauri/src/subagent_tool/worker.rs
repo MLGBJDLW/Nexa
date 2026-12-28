@@ -208,6 +208,7 @@ pub(super) async fn run_subagent_once(
         .await;
     }
     let PreparedSubagentWorker {
+        isolation,
         worker_cancel_token,
         role_profile,
         requested_task_id,
@@ -235,7 +236,7 @@ pub(super) async fn run_subagent_once(
         ..
     } = prepared;
     use nexa_core::workspace::worker::{WorkerIsolationLease, WorkerIsolationMode};
-    let mut lease = if args.route.isolation == WorkerIsolationMode::Inherit {
+    let mut lease = if isolation == WorkerIsolationMode::Inherit {
         None
     } else {
         let workspace = tools.workspace().ok_or_else(|| {
@@ -249,7 +250,7 @@ pub(super) async fn run_subagent_once(
         Some(
             WorkerIsolationLease::prepare_with_dependencies(
                 &db,
-                args.route.isolation,
+                isolation,
                 workspace,
                 &args.route.staged_files,
                 conversation,
@@ -258,25 +259,77 @@ pub(super) async fn run_subagent_once(
             .await?,
         )
     };
-    let (tools, request_text) = if let Some(lease) = lease.as_mut() {
+    let mut request_text = request_text;
+    let mut tools = tools;
+    // For automatic checkouts, keep the file reads the worker had
+    // before the host supplied a private scratch area for checks. Explicit
+    // isolation, staged inputs and narrowed source requests stay exact.
+    let file_readers = effective_allowed_tools.iter().any(|name| {
+        matches!(
+            name.as_str(),
+            "read_file" | "read_files" | "list_dir" | "search_files" | "glob_files"
+        )
+    });
+    let read_workspace = tools
+        .workspace()
+        .filter(|_| {
+            file_readers
+                && isolation != WorkerIsolationMode::Inherit
+                && args.route.isolation.is_none()
+                && args.route.staged_files.is_empty()
+                && args.source_ids.is_none()
+        })
+        .cloned();
+    if let Some(lease) = lease.as_mut() {
         let workspace = lease.workspace()?;
-        let request_text = format!("{request_text}\n\nWork inside your private checkout at {}. Use workspace-relative paths. The host will retain your changes as a candidate for review.", workspace.cwd().unwrap_or_default());
-        let mut tools = tools.with_worker_workspace(workspace);
-        let staging = args.route.isolation == WorkerIsolationMode::ArtifactStaging;
-        if staging || !evidence_handoff.is_empty() {
-            let parent = runtime.parent_conversation_id.as_deref().ok_or_else(|| {
-                CoreError::InvalidInput("Staging references require a parent conversation".into())
-            })?;
-            let linked = db.get_effective_conversation_source_scope(parent)?;
-            let references: Vec<_> = effective_source_scope
+        request_text.push_str(&format!("\n\nYour private checkout is {}. Use workspace-relative paths here. The host retains changes as a candidate for review.", workspace.cwd().unwrap_or_default()));
+        if isolation == WorkerIsolationMode::ArtifactStaging {
+            request_text.push_str(&format!(
+                " Only these files were copied into the checkout: {}. The shell cannot see any parent files.",
+                serde_json::to_string(&args.route.staged_files)?
+            ));
+        }
+        tools = tools.with_worker_workspace(workspace);
+        if let Some(shell) = tools.definition("run_shell") {
+            request_text.push_str(&format!("\nrun_shell: {}", shell.description));
+        }
+    } else if runtime.worker_lane != Some(crate::delegation_scheduler::DelegationLane::Judge) {
+        request_text
+            .push_str("\n\nThis worker is read-only. Leave commands and mutations to the parent.");
+    }
+    // Use one read grant for all worker modes. Only explicitly linked,
+    // still-authorized IDs are visible, and only through plain file readers
+    // and scoped knowledge tools. The shell always sees its own checkout.
+    if let Some(parent) = runtime
+        .parent_conversation_id
+        .as_deref()
+        .filter(|_| !effective_source_scope.is_empty() || read_workspace.is_some())
+    {
+        let linked = db.get_effective_conversation_source_scope(parent)?;
+        let references: Vec<_> = effective_source_scope
+            .iter()
+            .filter(|id| linked.contains(id))
+            .cloned()
+            .collect();
+        if file_readers && (!references.is_empty() || read_workspace.is_some()) {
+            let roots: Vec<_> = references
                 .iter()
-                .filter(|id| linked.contains(id))
-                .cloned()
+                .filter_map(|id| db.get_source(id).ok())
+                .map(|source| source.root_path)
+                .chain(
+                    read_workspace
+                        .iter()
+                        .flat_map(|workspace| workspace.roots.iter().cloned()),
+                )
                 .collect();
-            if staging {
-                tools = tools.with_staging_references(parent, &references);
-            }
-            let handed_off = (!staging).then(|| {
+            request_text.push_str(&format!(
+                "\nLinked read-only references (absolute paths with file readers only): {}.",
+                serde_json::to_string(&roots)?
+            ));
+        }
+        tools = tools.with_worker_references(parent, &references, read_workspace);
+        if let Some(lease) = lease.as_mut() {
+            let handed_off = (isolation != WorkerIsolationMode::ArtifactStaging).then(|| {
                 evidence_handoff
                     .iter()
                     .map(|item| item.chunk_id.clone())
@@ -284,10 +337,7 @@ pub(super) async fn run_subagent_once(
             });
             lease.set_document_evidence(references, handed_off);
         }
-        (tools, request_text)
-    } else {
-        (tools, request_text)
-    };
+    }
     let verification_workspace = tools.workspace().cloned();
     let parent_turn = parent_task_run_id
         .as_deref()
@@ -478,6 +528,39 @@ async fn run_admitted_worker(
     )
     .await
 }
+impl DelegationRuntime {
+    fn refresh_worker_workspace(&mut self, db: &Database) -> Result<(), CoreError> {
+        let Some(parent) = self.parent_conversation_id.as_deref() else {
+            return Ok(());
+        };
+        let registry = self.get_tool_registry()?;
+        let current = db.conversation_workspace(parent)?;
+        if current.as_ref() == registry.workspace() {
+            return Ok(());
+        }
+        let changed = || {
+            CoreError::InvalidInput(
+                "The chat workspace changed before this worker started. Refresh the handoff."
+                    .into(),
+            )
+        };
+        // A project can receive its first approved folder during a turn.
+        let empty = nexa_core::workspace::Workspace { roots: vec![] };
+        let initial = registry.workspace().unwrap_or(&empty);
+        let Some(current) = current.filter(|new| new.roots.starts_with(&initial.roots)) else {
+            return Err(changed());
+        };
+        let run = db.get_agent_task_run(self.parent_task_run_id.as_deref().ok_or_else(changed)?)?;
+        if run.conversation_id != parent
+            || db.authorized_workspace_for_turn(parent, &run.turn_id, initial)? != current
+        {
+            return Err(changed());
+        }
+        self.tool_registry = Arc::new(StdMutex::new(Some(registry.with_workspace(Some(current)))));
+        Ok(())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_registered_subagent_isolated(
     runtime: DelegationRuntime,
@@ -491,7 +574,7 @@ pub(super) async fn run_registered_subagent_isolated(
 ) -> Result<SubagentRunArtifact, CoreError> {
     let agent_id = registration.agent_id.clone();
     let cancellation = registration.cancel_token.clone();
-    let runtime = runtime.scoped_to_worker(cancellation.clone());
+    let mut runtime = runtime.scoped_to_worker(cancellation.clone());
     let mut owner = Some(WorkerLifecycleOwner {
         runtime: runtime.clone(),
         agent_id,
@@ -500,13 +583,6 @@ pub(super) async fn run_registered_subagent_isolated(
     });
     let outcome = async {
         let workspace_lease = runtime.parent_conversation_id.as_deref().map(|id| nexa_core::chat_worktrees::activity(&db, id)).transpose()?;
-        if let Some(id) = runtime.parent_conversation_id.as_deref() {
-            let current = db.conversation_workspace(id)?;
-            let inherited = runtime.tool_registry.lock().map_err(|_| CoreError::Internal("Subagent tools unavailable".into()))?.as_ref().and_then(|tools| tools.workspace().cloned());
-            if db.chat_worktree(id)?.is_some() && current != inherited {
-                return Err(CoreError::InvalidInput("The chat workspace changed before this worker started; launch the worker again".into()));
-            }
-        }
         registration.events.start().await?;
         if let Some(gate) = &args.stage_handoff.gate {
             emit_subagent_lifecycle_event(Some(&registration.events), SubagentLifecycleEventKind::Progress,
@@ -521,6 +597,9 @@ pub(super) async fn run_registered_subagent_isolated(
         let execution_slots =
             acquire_worker_execution_slots(&runtime, &call_label, &args, batch_slots).await?;
         ensure_worker_not_cancelled(&cancellation, &call_label)?;
+        // Dependencies can wait across an approval. Refresh only this worker's
+        // projection after admission, without mutating sibling registries.
+        runtime.refresh_worker_workspace(&db)?;
         // Provider/executor futures are kept on an isolated current-thread
         // runtime. Only admitted workers allocate this thread and reactor.
         let isolated_runtime = isolated_subagent_runtime()?;
@@ -656,10 +735,23 @@ pub(super) fn summarize_subagent_run(run: &SubagentRunArtifact) -> String {
         .or(run.role.as_deref())
         .map(|role| format!(" ({role})"))
         .unwrap_or_default();
-    format!(
-        "{}{}: {}",
-        run.task,
+    let mut summary = format!(
+        "[{} | {}] {}{}: {}",
+        run.id,
+        run.status,
+        truncate_excerpt(&run.task, 320),
         role_suffix,
-        truncate_excerpt(&run.result, 220)
-    )
+        truncate_excerpt(&run.result, 1024)
+    );
+    if let Some(error) = run
+        .error_message
+        .as_deref()
+        .filter(|e| !e.trim().is_empty())
+    {
+        summary.push_str(&format!(" (error: {})", truncate_excerpt(error, 512)));
+    }
+    if let Some(candidate) = &run.candidate {
+        summary.push_str(&format!(" (candidate: {})", candidate.id));
+    }
+    summary
 }

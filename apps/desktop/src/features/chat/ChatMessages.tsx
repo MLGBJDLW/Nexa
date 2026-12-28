@@ -19,6 +19,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
   AlertCircle,
+  Loader2,
   RotateCcw,
   X,
   BookOpen,
@@ -120,6 +121,7 @@ interface ChatMessagesProps {
   traceEvents: TraceEvent[];
   thinkingText: string;
   isThinking: boolean;
+  waitingForSubagents?: boolean;
   toolCalls: ToolCallEvent[];
   taskRun?: AgentTaskRun | null;
   turnTiming?: TurnTiming | null;
@@ -719,6 +721,7 @@ export function ChatMessages(props: ChatMessagesProps) {
     streamText,
     thinkingText,
     isThinking,
+    waitingForSubagents,
     toolCalls,
     taskRun,
     isStreaming,
@@ -1586,6 +1589,7 @@ export function ChatMessages(props: ChatMessagesProps) {
       streamRounds,
       isStreaming,
       isThinking,
+      waitingForSubagents,
       thinkingText: displayedThinkingText,
       toolCalls,
       streamText,
@@ -1598,6 +1602,7 @@ export function ChatMessages(props: ChatMessagesProps) {
       developerMode,
       isStreaming,
       isThinking,
+      waitingForSubagents,
       streamRounds,
       streamText,
       toolCalls,
@@ -2590,7 +2595,14 @@ export function ChatMessages(props: ChatMessagesProps) {
           streamingCitationLookup,
         )}
 
-      {isStreaming &&
+      {isStreaming && waitingForSubagents && (
+        <div role="status" data-testid="chat-waiting-for-subagents" className="mb-3 flex items-center gap-2 text-sm text-text-secondary">
+          <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+          {t("chat.taskPhaseWaitingSubagents")}
+        </div>
+      )}
+
+      {isStreaming && !waitingForSubagents &&
         !traceEvents.some(event => event.kind === 'status' && event.code?.startsWith('external_agent_')) &&
         !streamText &&
         streamRounds.length === 0 &&

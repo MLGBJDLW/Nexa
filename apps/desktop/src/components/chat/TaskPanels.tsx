@@ -459,6 +459,7 @@ export function PlanProgressPanel({
       <button
         type="button"
         data-testid={openFleet ? 'fleet-pill' : 'task-board-collapsed'}
+        data-theme-surface="overlay"
         className="chat-plan-capsule-collapsed ml-auto flex max-w-full touch-none select-none items-center gap-1.5 rounded-full border border-border/70 bg-surface-1 px-3 py-2 text-left shadow-lg shadow-black/10 cursor-grab hover:bg-surface-2 active:cursor-grabbing"
         aria-expanded={openFleet ? fleetExpanded : open}
         aria-controls={openFleet ? 'chat-fleet' : undefined}
@@ -513,6 +514,7 @@ export function PlanProgressPanel({
 
       <div
         data-testid="task-board-expanded"
+        data-theme-surface="overlay"
         className="chat-plan-capsule-expanded absolute right-0 top-0 w-full rounded-2xl border border-border/70 bg-surface-1 px-2.5 py-2 shadow-lg shadow-black/10"
         aria-hidden={!open}
       >

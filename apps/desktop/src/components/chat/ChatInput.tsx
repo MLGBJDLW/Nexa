@@ -67,7 +67,8 @@ import { ChatWorktreePanel } from './ChatWorktreePanel';
 import { CodeReviewPanel } from './CodeReviewPanel';
 import type { FollowupSuggestion } from '../../lib/followupSuggestions';
 import { ArchitectureEditor, ArchitectureMenu, type ArchitectureSettings } from './ArchitectureMenu';
-import { readMoaRoles, type MoaRoleModels } from '../../lib/agentChatRequest';
+import type { MoaRoleModels } from '../../lib/agentChatRequest';
+import { architectureForSend, conversationDraftKey, discardChatArchitecture, promoteChatArchitecture, readChatArchitecture, saveChatArchitecture, supportsReview, type StoredOrchestrationPolicy } from '../../lib/chatOrchestrationPolicy';
 import { TaskHome } from '../../features/chat/TaskHome';
 
 const LLM_CONTEXT_CONTENT_ARTIFACT_KEY = "llmContextContent";
@@ -98,6 +99,7 @@ interface ChatInputProps {
   panelDictating?: boolean;
   onDictationChange?: (active: boolean) => void;
   promotedDraft?: boolean;
+  previousTurnArtifacts?: ArtifactPayload | null;
   voiceSendRef?: Ref<(prompt:string)=>Promise<boolean>>;
   onSend: (
     message: string,
@@ -148,36 +150,13 @@ interface StoredChatDraftState {
 
 type SlashCommandTab = "all" | SlashCommandKind;
 
-const NEW_CONVERSATION_DRAFT_KEY = "__new__";
-function isNewConversationDraftKey(key: string) {
-  return key === NEW_CONVERSATION_DRAFT_KEY || key.startsWith(`${NEW_CONVERSATION_DRAFT_KEY}:`);
-}
 const CHAT_INPUT_DRAFT_STORAGE_KEY = "chat-input-drafts-v1";
-const CHAT_POWER_MODE_STORAGE_PREFIX = "chat-agent-power-mode-v1";
 const CHAT_NEXUS_ACKNOWLEDGED_STORAGE_KEY = "chat-nexus-mode-acknowledged-v1";
-const CHAT_ORCHESTRATION_STORAGE_PREFIX = "chat-orchestration-policy-v1";
 const MAX_STORED_CHAT_INPUT_DRAFTS = 100;
 const MAX_INPUT_HISTORY_ITEMS = 100;
 const attachmentsByDraft = new Map<string, DraftAttachment[]>();
 let storedText: Record<string, StoredChatDraftState> | undefined;
 let pendingDraftFlush: ReturnType<typeof setTimeout> | undefined;
-
-function readStoredPowerMode(key: string): AgentPowerMode | null {
-  try {
-    const value = localStorage.getItem(`${CHAT_POWER_MODE_STORAGE_PREFIX}:${key}`);
-    return value === "nexus" || value === "standard" ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-function persistPowerMode(key: string, mode: AgentPowerMode) {
-  try {
-    localStorage.setItem(`${CHAT_POWER_MODE_STORAGE_PREFIX}:${key}`, mode);
-  } catch {
-    // Storage can be unavailable in privacy-restricted browser contexts.
-  }
-}
 
 function hasAcknowledgedNexusMode(): boolean {
   try {
@@ -192,67 +171,6 @@ function acknowledgeNexusMode() {
     localStorage.setItem(CHAT_NEXUS_ACKNOWLEDGED_STORAGE_KEY, "true");
   } catch {
     // Keep activation functional when persistent storage is unavailable.
-  }
-}
-
-interface StoredOrchestrationPolicy {
-  collaborationMode: AgentCollaborationMode;
-  moaPreset: MoaPresetId;
-  moaRoles?: MoaRoleModels;
-  // Older versions kept inactive custom picks even when a preset was selected.
-  pinnedRoles?: boolean;
-  orchestrationProfile: OrchestrationProfile;
-  customOrchestration: CustomOrchestrationOptions;
-}
-
-const DEFAULT_CUSTOM_ORCHESTRATION: CustomOrchestrationOptions = {
-  maxIterations: null,
-  maxParallel: 3,
-  maxCallsPerTurn: null,
-  delegatedTokenBudget: null,
-  verificationReservePercent: 25,
-  retryLimit: 2,
-  minEvidenceSources: 2,
-};
-
-function readStoredOrchestrationPolicy(key: string): StoredOrchestrationPolicy {
-  try {
-    const parsed = JSON.parse(
-      localStorage.getItem(`${CHAT_ORCHESTRATION_STORAGE_PREFIX}:${key}`) ?? "null",
-    ) as Partial<StoredOrchestrationPolicy> | null;
-    const collaborationMode = parsed?.collaborationMode === "mixtureOfAgents"
-      ? "mixtureOfAgents"
-      : "direct";
-    const moaPreset = ["fastReview", "milestone", "deepResearch", "crossModelCodeReview", "custom"].includes(
-      parsed?.moaPreset ?? "",
-    ) ? parsed!.moaPreset as MoaPresetId : "fastReview";
-    const orchestrationProfile = ["balanced", "deep", "codeUltra", "researchUltra", "custom"].includes(
-      parsed?.orchestrationProfile ?? "",
-    ) ? parsed!.orchestrationProfile as OrchestrationProfile : "balanced";
-    const moaRoles = collaborationMode === "mixtureOfAgents" && (moaPreset === "custom" || parsed?.pinnedRoles)
-      ? readMoaRoles(parsed?.moaRoles) : undefined;
-    return {
-      collaborationMode: moaPreset === "custom" && !moaRoles ? "direct" : collaborationMode,
-      moaPreset,
-      moaRoles,
-      orchestrationProfile,
-      customOrchestration: { ...DEFAULT_CUSTOM_ORCHESTRATION, ...parsed?.customOrchestration },
-    };
-  } catch {
-    return {
-      collaborationMode: "direct",
-      moaPreset: "fastReview",
-      orchestrationProfile: "balanced",
-      customOrchestration: { ...DEFAULT_CUSTOM_ORCHESTRATION },
-    };
-  }
-}
-
-function persistOrchestrationPolicy(key: string, policy: StoredOrchestrationPolicy) {
-  try {
-    localStorage.setItem(`${CHAT_ORCHESTRATION_STORAGE_PREFIX}:${key}`, JSON.stringify({...policy, pinnedRoles: !!policy.moaRoles}));
-  } catch {
-    // Storage can be unavailable in privacy-restricted browser contexts.
   }
 }
 
@@ -371,23 +289,17 @@ function persistChatInputDraft(draftKey: string, draft: ChatDraftState) {
   scheduleDraftFlush();
 }
 
-function conversationDraftKey(conversationId?: string | null, projectId?: string | null) {
-  return conversationId ?? (projectId ? `${NEW_CONVERSATION_DRAFT_KEY}:${projectId}` : NEW_CONVERSATION_DRAFT_KEY);
-}
-
 /** Only call after durable deletion. Undo and archive retain unsent work. */
 export function discardChatDrafts(conversationIds: Iterable<string>) {
   for (const id of conversationIds) {
     persistChatInputDraft(id, { value: '', attachments: [], activeSlashCommandId: null });
-    try {
-      localStorage.removeItem(`${CHAT_POWER_MODE_STORAGE_PREFIX}:${id}`);
-      localStorage.removeItem(`${CHAT_ORCHESTRATION_STORAGE_PREFIX}:${id}`);
-    } catch { /* Storage can be restricted. The in-memory draft is still gone. */ }
+    discardChatArchitecture(id);
   }
   flushDrafts();
 }
 
 export function promoteVoiceChatDraft(projectId: string | null, conversationId: string) {
+  promoteChatArchitecture(projectId, conversationId);
   const key = conversationDraftKey(null, projectId);
   const draft = readChatInputDraft(key);
   if (!draft.value && !draft.attachments.length && !draft.activeSlashCommandId) return;
@@ -429,6 +341,7 @@ export function ChatInput({
   panelDictating = false,
   onDictationChange,
   promotedDraft,
+  previousTurnArtifacts,
   voiceSendRef,
   onSend,
   onStop,
@@ -491,7 +404,6 @@ export function ChatInput({
   const closeReview = () => { setReviewOpen(false); onCloseDocumentHistory?.(); };
   useEffect(() => { setMcpContentOpen(false); }, [draftKey]);
   const [architectureOpen, setArchitectureOpen] = useState(false);
-  const [moaRoles, setMoaRoles] = useState<MoaRoleModels | undefined>(() => readStoredOrchestrationPolicy(draftKey).moaRoles);
   const [picker, setPicker] = useState<ArchitectureSettings['picker']>(null);
   const [pendingRoles, setPendingRoles] = useState<MoaRoleModels>();
   const [customPreset, setCustomPreset] = useState(false);
@@ -519,21 +431,8 @@ export function ChatInput({
   const [slashActiveTab, setSlashActiveTab] = useState<SlashCommandTab>("all");
   const [dismissedSlashToken, setDismissedSlashToken] = useState<string | null>(null);
   const [localPlanModeEnabled, setLocalPlanModeEnabled] = useState(false);
-  const [powerMode, setPowerModeState] = useState<AgentPowerMode>(
-    () => readStoredPowerMode(draftKey) ?? "standard",
-  );
-  const [collaborationMode, setCollaborationModeState] = useState<AgentCollaborationMode>(
-    () => readStoredOrchestrationPolicy(draftKey).collaborationMode,
-  );
-  const [moaPreset, setMoaPresetState] = useState<MoaPresetId>(
-    () => readStoredOrchestrationPolicy(draftKey).moaPreset,
-  );
-  const [orchestrationProfile, setOrchestrationProfileState] = useState<OrchestrationProfile>(
-    () => readStoredOrchestrationPolicy(draftKey).orchestrationProfile,
-  );
-  const [customOrchestration, setCustomOrchestrationState] = useState<CustomOrchestrationOptions>(
-    () => readStoredOrchestrationPolicy(draftKey).customOrchestration,
-  );
+  const [policy, setPolicy] = useState(() => readChatArchitecture(draftKey, previousTurnArtifacts));
+  const {powerMode, moaPreset, moaRoles, orchestrationProfile, customOrchestration} = policy;
   const [nexusDialogOpen, setNexusDialogOpen] = useState(false);
   const [nexusActivationVisible, setNexusActivationVisible] = useState(false);
   const askAboutVision = useVisionDecision(agentId);
@@ -567,7 +466,6 @@ export function ChatInput({
     };
   }, []);
   const historyDraftRef = useRef<{ value: string; cursor: number } | null>(null);
-  const previousPowerModeKeyRef = useRef(draftKey);
   const currentDraftKeyRef = useRef(draftKey);
   currentDraftKeyRef.current = draftKey;
   const sendInFlightRef = useRef(false);
@@ -594,6 +492,7 @@ export function ChatInput({
   // The send boundary still rejects image steering until the turn finishes.
   const attachmentLocked = inputLocked;
   const nativeAgent = agentRuntime === 'acp';
+  const moaModeEnabled = supportsReview(agentRuntime, policy);
   const effectivePlanModeEnabled = !nativeAgent && (planModeEnabled ?? localPlanModeEnabled);
   const inputHistoryEntries = useMemo(
     () => normalizeInputHistory(inputHistory),
@@ -620,26 +519,16 @@ export function ChatInput({
     onPlanModeChange?.(enabled);
   }, [onPlanModeChange, planModeEnabled]);
 
-  const setPowerMode = useCallback((mode: AgentPowerMode) => {
-    setPowerModeState(mode);
-    persistPowerMode(draftKey, mode);
-  }, [draftKey]);
+  const persistRuntimePolicy = useCallback((changes: Partial<StoredOrchestrationPolicy>) => {
+    const next = { ...policy, ...changes };
+    if (changes.collaborationMode === 'direct') next.moaRoles = undefined;
+    setPolicy(next);
+    saveChatArchitecture(draftKey, next);
+  }, [draftKey, policy]);
 
-  const persistRuntimePolicy = useCallback((next: Partial<StoredOrchestrationPolicy>) => {
-    const policy: StoredOrchestrationPolicy = {
-      collaborationMode: next.collaborationMode ?? collaborationMode,
-      moaPreset: next.moaPreset ?? moaPreset,
-      moaRoles: next.collaborationMode === "direct" ? undefined : next.moaRoles ?? moaRoles,
-      orchestrationProfile: next.orchestrationProfile ?? orchestrationProfile,
-      customOrchestration: next.customOrchestration ?? customOrchestration,
-    };
-    setCollaborationModeState(policy.collaborationMode);
-    setMoaPresetState(policy.moaPreset);
-    setMoaRoles(policy.moaRoles);
-    setOrchestrationProfileState(policy.orchestrationProfile);
-    setCustomOrchestrationState(policy.customOrchestration);
-    persistOrchestrationPolicy(draftKey, policy);
-  }, [collaborationMode, customOrchestration, draftKey, moaPreset, moaRoles, orchestrationProfile]);
+  const setPowerMode = useCallback((mode: AgentPowerMode) => {
+    persistRuntimePolicy({ powerMode: mode });
+  }, [persistRuntimePolicy]);
 
   const activateNexusMode = useCallback(() => {
     setPowerMode("nexus");
@@ -660,47 +549,15 @@ export function ChatInput({
   }, [activateNexusMode, powerMode, setPowerMode]);
 
   useEffect(() => {
-    const previousKey = previousPowerModeKeyRef.current;
-    let storedMode = readStoredPowerMode(draftKey);
-    if (
-      storedMode === null
-      && (promotedDraft || sendInFlightRef.current)
-      && isNewConversationDraftKey(previousKey)
-      && !isNewConversationDraftKey(draftKey)
-      && powerMode === "nexus"
-    ) {
-      storedMode = "nexus";
-      persistPowerMode(draftKey, storedMode);
-    }
-    setPowerModeState(storedMode ?? "standard");
-    let storedPolicy = readStoredOrchestrationPolicy(draftKey);
-    if (
-      (promotedDraft || sendInFlightRef.current)
-      && isNewConversationDraftKey(previousKey)
-      && !isNewConversationDraftKey(draftKey)
-      && storedPolicy.collaborationMode === "direct"
-      && storedPolicy.orchestrationProfile === "balanced"
-      && (collaborationMode === "mixtureOfAgents" || orchestrationProfile !== "balanced")
-    ) {
-      storedPolicy = {
-        collaborationMode,
-        moaPreset,
-        moaRoles,
-        orchestrationProfile,
-        customOrchestration,
-      };
-      persistOrchestrationPolicy(draftKey, storedPolicy);
-    }
-    setCollaborationModeState(storedPolicy.collaborationMode);
-    setMoaPresetState(storedPolicy.moaPreset);
-    setMoaRoles(storedPolicy.moaRoles);
+    setPolicy(readChatArchitecture(draftKey, previousTurnArtifacts));
+  }, [draftKey, previousTurnArtifacts]);
+
+  useEffect(() => {
+    setNexusDialogOpen(false);
     setArchitectureOpen(false);
     setPendingRoles(undefined);
     setCustomPreset(false);
     setPicker(null);
-    setOrchestrationProfileState(storedPolicy.orchestrationProfile);
-    setCustomOrchestrationState(storedPolicy.customOrchestration);
-    previousPowerModeKeyRef.current = draftKey;
   }, [draftKey]);
 
   const persistDraft = useCallback((
@@ -983,11 +840,14 @@ export function ChatInput({
     if (name === 'commands') openCommandPalette();
     if (name === 'options') setMoreOptionsOpen(true);
     if (name === 'attach' && !attachmentLocked) fileInputRef.current?.click();
-    if (name === 'nexus' && !nativeAgent) changeNexusMode(argument);
+    if (name === 'nexus') changeNexusMode(argument);
     if (name === 'normal' && !nativeAgent) setPlanMode(false);
-    if (name === 'moa' && agentRuntime === 'api') {
-      if (argument) {
-        const preset = argument === 'on' ? moaPreset : argument as MoaPresetId;
+    if (name === 'moa' && agentRuntime !== 'subscription') {
+      if (nativeAgent && argument !== 'off' && (!moaRoles || !['fastReview','custom','on'].includes(argument ?? ''))) {
+        setCustomPreset(true);
+        onWorkspacePane('orchestration');
+      } else if (argument) {
+        const preset = argument === 'on' ? (nativeAgent ? 'custom' : moaPreset) : argument as MoaPresetId;
         if (preset === 'custom' && !moaRoles) {
           setCustomPreset(true);
           onWorkspacePane('orchestration');
@@ -1000,7 +860,7 @@ export function ChatInput({
         }
       } else { onWorkspacePane('orchestration'); setPicker('moa'); }
     }
-    if (name === 'quality' && !nativeAgent) {
+    if (name === 'quality') {
       if (argument) persistRuntimePolicy({ orchestrationProfile: argument as OrchestrationProfile });
       else { onWorkspacePane('orchestration'); setPicker('quality'); }
     }
@@ -1010,7 +870,7 @@ export function ChatInput({
     }
   }, [agentRuntime, attachmentLocked, changeNexusMode, inputLocked, moaPreset, moaRoles, nativeAgent, onWorkspacePane, persistRuntimePolicy, setPlanMode]);
   useAppCommand({ id: 'chat.mcp-context', label: 'chat.mcpContentTitle', keywords: '/mcp-context resources prompts 资源 提示模板', enabled: !inputLocked, run: () => setMcpContentOpen(true) });
-  useAppCommand({ id: 'chat.orchestrator', label: 'workflows.orchestrator', keywords: 'multi-agent orchestration fleet agents 多智能体 编排', enabled: !inputLocked && (!nativeAgent || !!onOpenFleet), run: () => nativeAgent && onOpenFleet ? onOpenFleet() : onWorkspacePane('orchestration') });
+  useAppCommand({ id: 'chat.orchestrator', label: 'workflows.orchestrator', keywords: 'multi-agent orchestration fleet agents 多智能体 编排', enabled: !inputLocked, run: () => onWorkspacePane('orchestration') });
   useAppCommand({ id: 'chat.worktree', label: 'chat.worktreeTitle', keywords: '/worktree git workspace 工作树', enabled: Boolean(conversationId) && !inputLocked, run: () => onWorkspacePane('worktree') });
   useAppCommand({ id: 'chat.review', label: 'chat.reviewTitle', keywords: '/review diff findings pr 审阅 评审', enabled: Boolean(conversationId) && !inputLocked, run: () => setReviewOpen(true) });
   useAppCommand({ id: 'chat.options', label: 'chat.moreOptions', keywords: '/options nexus moa quality 协作 质量 更多', enabled: !inputLocked, run: () => setMoreOptionsOpen(true) });
@@ -1018,9 +878,9 @@ export function ChatInput({
   useAppCommand({ id: 'chat.workflow', label: 'chat.workflows', keywords: '/workflow 工作流', enabled: !nativeAgent && !attachmentLocked, run: () => { setMoreOptionsOpen(true); setWorkflowCatalogOpen(true); } });
   useAppCommand({ id: 'chat.task-center', label: 'taskCenter.title', keywords: '/task-center history 任务 历史', enabled: !inputLocked, run: () => { setMoreOptionsOpen(true); setTaskToolsOpen(true); } });
   useAppCommand({ id: 'chat.compact', label: historyFork ? 'chat.forkNow' : 'chat.compactNow', keywords: '/fork /compact context 压缩 上下文', enabled: Boolean(conversationId && onCompact && !attachmentLocked && (historyFork || !isStreaming) && !isCompacting), run: () => onCompact?.() });
-  useAppCommand({ id: 'chat.nexus', label: 'chat.nexusMode', keywords: '/nexus 协作', enabled: !nativeAgent && !inputLocked, run: () => changeNexusMode() });
-  useAppCommand({ id: 'chat.moa', label: 'chat.moaMode', keywords: '/moa multi-model 多模型 协作', enabled: agentRuntime === 'api' && !inputLocked, run: () => runComposerAction('moa') });
-  useAppCommand({ id: 'chat.quality', label: 'chat.qualityProfile', keywords: '/quality deep ultra 质量', enabled: !nativeAgent && !inputLocked, run: () => runComposerAction('quality') });
+  useAppCommand({ id: 'chat.nexus', label: 'chat.nexusMode', keywords: '/nexus 协作', enabled: !inputLocked, run: () => changeNexusMode() });
+  useAppCommand({ id: 'chat.moa', label: 'chat.moaMode', keywords: '/moa multi-model 多模型 协作', enabled: agentRuntime !== 'subscription' && !inputLocked, run: () => runComposerAction('moa') });
+  useAppCommand({ id: 'chat.quality', label: 'chat.qualityProfile', keywords: '/quality deep ultra 质量', enabled: !inputLocked, run: () => runComposerAction('quality') });
   useAppCommand({ id: 'chat.normal', label: 'chat.normalLabel', keywords: '/normal execute 普通 执行', enabled: !nativeAgent && !inputLocked, run: () => setPlanMode(false) });
   useAppCommand({ id: 'chat.plan', label: 'chat.planLabel', keywords: '/plan 计划', enabled: !nativeAgent && !inputLocked, run: () => setPlanMode(true) });
   useAppCommand({ id: 'chat.stop', label: 'chat.stop', keywords: '/stop 停止', enabled: isStreaming, run: onStop });
@@ -1179,15 +1039,10 @@ export function ChatInput({
         ...(skipPersonalMemory && {skipPersonalMemory: true}),
       } : userArtifacts,
       executionMode,
-      powerMode: nativeAgent ? 'standard' : powerMode,
-      collaborationMode: agentRuntime === 'api' ? collaborationMode : 'direct',
-      moaPreset,
-      moaRoles: agentRuntime==='api' && collaborationMode==='mixtureOfAgents' ? moaRoles : undefined,
-      orchestrationProfile: nativeAgent ? 'balanced' : orchestrationProfile,
-      customOrchestration: !nativeAgent && orchestrationProfile === "custom" ? customOrchestration : null,
+      ...architectureForSend(agentRuntime, policy),
       visionTurnOverride,
     };
-  }, [effectivePlanModeEnabled, activeGoalContext, agentRuntime, nativeAgent, reviewDisclosure, skipPersonalMemory, powerMode, collaborationMode, moaPreset, moaRoles, orchestrationProfile, customOrchestration, visionTurnOverride]);
+  }, [effectivePlanModeEnabled, activeGoalContext, agentRuntime, reviewDisclosure, skipPersonalMemory, policy, visionTurnOverride]);
   useImperativeHandle(voiceSendRef, () => async (prompt: string) => {
     if (agentRuntime === 'acp' && planModeEnabled) return false;
     if (inputLocked || sendInFlightRef.current || (isCompacting && !isForkWaiting)) return false;
@@ -1798,7 +1653,6 @@ export function ChatInput({
       </button>
     </div>
   ) : null;
-  const moaModeEnabled = agentRuntime==='api' && collaborationMode === "mixtureOfAgents";
   const moaModeBanner = moaModeEnabled ? (
     <div
       data-testid="chat-moa-mode-banner"
@@ -1927,8 +1781,8 @@ export function ChatInput({
   const resumeAction = !hasDraft && !isStreaming && !!onResume;
   const callAction = duplexAvailable && (duplexActive || !sendLocked) && !hasDraft && !isStreaming && !onResume;
   const agentMode = {executionMode: effectivePlanModeEnabled ? 'plan' as const : 'normal' as const,
-    powerMode: nativeAgent ? 'standard' as const : powerMode,
-    collaborationMode: agentRuntime === 'api' ? collaborationMode : 'direct' as const};
+    powerMode,
+    collaborationMode: moaModeEnabled ? 'mixtureOfAgents' as const : 'direct' as const};
   const primaryLabel = stopAction ? t('chat.stop') : resumeAction ? t('chat.resumeTask') : t(isStreaming ? 'chat.steeringMessage' : 'chat.send');
   const primaryClass = 'flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-text-primary text-surface-0 transition-colors hover:bg-text-secondary focus-visible:ring-2 focus-visible:ring-accent disabled:bg-surface-2 disabled:text-text-tertiary';
   return (
@@ -2129,9 +1983,9 @@ export function ChatInput({
           {contextIndicator}
         </div>
         {planModeBanner}
-        {!nativeAgent && nexusModeBanner}
-        {agentRuntime === 'api' && moaModeBanner}
-        {!nativeAgent && qualityProfileBanner}
+        {nexusModeBanner}
+        {moaModeBanner}
+        {qualityProfileBanner}
 
         <div
           data-testid="chat-composer-surface"
@@ -2295,7 +2149,7 @@ export function ChatInput({
               {t('chat.skipPersonalMemory')}
             </label>}
             {!nativeAgent && workflowCatalogControl}
-            <button type="button" disabled={inputLocked || (nativeAgent && !onOpenFleet)} className="flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-text-secondary hover:bg-surface-2" onClick={() => runAppCommand('chat.orchestrator')}><Users size={14}/>{t('workflows.orchestrator')}</button>
+            <button type="button" disabled={inputLocked} className="flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-text-secondary hover:bg-surface-2" onClick={() => runAppCommand('chat.orchestrator')}><Users size={14}/>{t('workflows.orchestrator')}</button>
             {conversationId && onCompact && (
               <button
                 type="button"

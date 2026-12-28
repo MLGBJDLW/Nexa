@@ -18,6 +18,11 @@ impl Transcript {
         &self,
         answer: &str,
     ) -> Result<Option<(String, Vec<String>)>, CoreError> {
+        if self.0.has_uncollected_workers() {
+            // Pending user steering interrupted the join. Deliver it before
+            // evaluating goals or running a host verification continuation.
+            return Ok(None);
+        }
         if let Some(repair) = self.0.completion_repair_status().await? {
             return Ok(Some(repair));
         }

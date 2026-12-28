@@ -42,4 +42,5 @@ export function suspendAgentRunProjection(state: InternalStreamState): void {
   clearToolPreparingTimers(state);
   state.isStreaming = false;
   state.isThinking = false;
+  state.waitingForSubagents = false;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { ChatWorkspaceDock, useNarrowDock } from './ChatWorkspaceDock';
 import { Link } from 'react-router';
 import { invoke } from '@tauri-apps/api/core';
@@ -21,7 +21,7 @@ export interface ChatFleetContext {
   running: ReadonlySet<string>;
   onBrowser: () => void;
   readOnly?: boolean;
-  otherDockOpen?: boolean;
+  otherDock?: 'capsule' | 'browser' | null;
 }
 
 const presented = new Set<string>();
@@ -102,17 +102,35 @@ export function ChatFleet({ context, conversationId, liveWorkers, streaming, iso
   ]);
   const manual = useRef(true);
   const present = useCallback((value: boolean) => { manual.current = false; setOpen(value); }, [setOpen]);
-  useFleetPresentation(events, narrow || !!context.otherDockOpen, open, present);
+  useFleetPresentation(events, narrow || !!context.otherDock, open, present);
   const visible = liveWorkers.length > 0 || runningCount >= 2 || isolated || leases.length > 0 || candidates.length > 0 || attention.length > 0;
-  if (!visible && !open) return renderCapsule();
+  // The dock is portalled into the same corner. Keep the original board mounted
+  // for focus and local expansion state, but never paint two capsules there.
+  const covered = !!host && (open || context.otherDock === 'capsule');
+  const trigger = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    // The dock unmounts before React unhides the trigger, so returning focus
+    // from the dock's own cleanup can be too early.
+    if (covered || !trigger.current) return;
+    if (trigger.current.isConnected && document.activeElement === document.body) {
+      trigger.current.focus({ preventScroll: true });
+    }
+    trigger.current = null;
+  }, [covered]);
   const close = () => { manual.current = true; setOpen(false); };
-  const toggle = () => { manual.current = true; setOpen(!open); };
-  const pill = renderCapsule(toggle, open) ?? <button type="button" data-testid="fleet-pill" aria-controls="chat-fleet" aria-expanded={open}
+  const toggle = () => {
+    manual.current = true;
+    if (!open && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
+    setOpen(!open);
+  };
+  const placeCapsule = (node: ReactNode) => <div className={covered ? 'hidden' : 'contents'}>{node}</div>;
+  if (!visible && !open) return placeCapsule(renderCapsule());
+  const pill = placeCapsule(renderCapsule(toggle, open) ?? <button type="button" data-testid="fleet-pill" data-theme-surface="overlay" aria-controls="chat-fleet" aria-expanded={open}
     onClick={toggle} className="absolute right-3 top-14 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full border border-accent/30 bg-surface-1 px-3 py-2 text-xs font-semibold shadow-sm hover:bg-surface-2">
     <Layers3 size={15} className="text-accent"/>{t('taskCenter.fleet')}
     {runningCount > 0 && <span className="text-text-secondary">{t('taskCenter.running')} {runningCount}</span>}
     {candidates.length + attention.length > 0 && <span className="rounded-full bg-accent/10 px-1.5 text-accent">{candidates.length + attention.length}</span>}
-  </button>;
+  </button>);
   if (!open || !host) return pill;
   const content = <div id="chat-fleet" data-testid="fleet-content" className="min-w-0 space-y-5 p-4">
     {children}

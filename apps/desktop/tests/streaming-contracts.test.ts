@@ -1731,7 +1731,7 @@ test('canonical approval denial projection matches live stream dispatch declined
 test('durable Run Event replay restores usage and approval state', async () => {
   const conversationId = 'conversation-usage-approval-replay';
 
-  await streamStore.restoreFromRunEvents(conversationId, taskRun('completed'), [
+  await streamStore.restoreFromRunEvents(conversationId, { ...taskRun('waiting_approval'), phase: 'approval' }, [
     runEvent({
       eventSeq: 1,
       kind: 'usageUpdated',
@@ -3406,6 +3406,127 @@ test('locally stopped streams consume suppressed events before the terminal', ()
   );
 
   streamStore.clearStream(conversationId);
+});
+
+test('late reasoning repairs and status messages cannot restart thinking during an answer', () => {
+  const id = 'answer-owns-foreground';
+  const events = [
+    runEvent({ eventSeq: 1, kind: 'outputDelta', payload: { blockId: 'r', channel: 'thinking', offset: 0, delta: 'Inspecting inputs' } }),
+    runEvent({ eventSeq: 2, kind: 'outputDelta', payload: { blockId: 'a', channel: 'answer', offset: 0, delta: 'The result' } }),
+    runEvent({ eventSeq: 3, kind: 'outputDelta', payload: { blockId: 'r', channel: 'thinking', offset: 0, delta: 'Inspecting inputs' } }),
+    runEvent({ eventSeq: 4, kind: 'outputDelta', payload: { blockId: 'r', channel: 'thinking', offset: 40, delta: 'missing prefix' } }),
+    runEvent({ eventSeq: 5, kind: 'outputDelta', payload: { blockId: 'r', channel: 'thinking', offset: 17, delta: ' again' } }),
+    runEvent({ eventSeq: 6, kind: 'outputSnapshot', payload: { blockId: 'r', channel: 'thinking', text: 'Inspected all inputs' } }),
+    runEvent({ eventSeq: 7, kind: 'status', label: 'Saving result' }),
+  ];
+  streamStore.startStream(id);
+  try {
+    for (const event of events) {
+      streamStore.dispatch(id, frontendEvent(event));
+      if (event.eventSeq < 2) continue;
+      const state = streamStore.getStream(id)!;
+      assertEqual(state.isThinking, false, `event ${event.eventSeq} leaves reasoning settled`);
+      assertEqual(state.thinkingText, '', 'no live reasoning cursor after the answer');
+      assertEqual(state.streamText, 'The result', 'the answer remains live');
+      const view = projectLiveConversationTimeline({ ...state, displayedText: state.streamText });
+      assertEqual(view.currentTraceActive, false, 'no fresh thinking animation for a correction or status');
+      assertEqual(view.liveTraceTimeline.filter(item => item.isStreaming).map(item => item.kind).join(), 'reply', 'only the answer streams');
+    }
+    const replay = projectRunEventsToStreamState(taskRun('running'), events);
+    assertEqual(replay.isThinking, false, 'replay keeps the same foreground');
+    const thought = replay.traceEvents[0];
+    assert(thought.kind === 'thinking' && thought.text === 'Inspected all inputs', 'the correction is retained in place');
+    assertEqual(replay.traceEvents[1]?.kind, 'reply', 'the correction does not move the reply');
+  } finally {
+    streamStore.clearStream(id);
+  }
+});
+
+test('a new tool round can think again and ignores replay of the previous reply', () => {
+  const state = createDefaultState();
+  state.isStreaming = true;
+  applyStreamBlockDelta(state, 'answer', 'intro', 0, 'Checking next.');
+  applyToolRunEvent(state, toolRun({ callId: 'next-tool', status: 'completed' }));
+  applyStreamBlockDelta(state, 'thinking', 'next-step', 0, 'Reviewing tool results');
+  applyStreamBlockDelta(state, 'answer', 'intro', 0, 'Checking next.');
+  applyStreamBlockSnapshot(state, 'answer', 'intro', 'Checking corrected input.');
+  assertEqual(state.isThinking, true, 'a duplicate answer cannot end the new reasoning step');
+  assertEqual(state.streamText, '', 'the old answer is already in the trace');
+  assertEqual(state.thinkingText, 'Reviewing tool results', 'current thought is intact');
+  applyStreamBlockDelta(state, 'answer', 'final', 0, 'Verified.');
+  applyStreamBlockDelta(state, 'answer', 'intro', 0, 'Checking next.');
+  assertEqual(state.streamText, 'Verified.', 'an older block cannot steal the final answer');
+  assertEqual(state.isThinking, false, 'the current reply ends the new thinking phase');
+});
+
+test('waiting for delegated results is a live, non-generating phase until the next request', () => {
+  const events = [
+    runEvent({ eventSeq: 1, kind: 'outputDelta', payload: { blockId: 'r', channel: 'thinking', offset: 0, delta: 'Checking work' } }),
+    runEvent({ eventSeq: 2, kind: 'status', visibility: 'developer', status: 'muted',
+      payload: { code: 'waiting_for_subagents', content: 'Waiting for delegated results before answering.' } }),
+    runEvent({ eventSeq: 3, kind: 'usageUpdated' }),
+    runEvent({ eventSeq: 4, kind: 'outputSnapshot', payload: { blockId: 'r', channel: 'thinking', text: 'Checked work' } }),
+  ];
+  const waiting = projectRunEventsToStreamState(taskRun('running'), events);
+  assertEqual(waiting.isStreaming, true, 'the parent is still cancellable');
+  assertEqual(waiting.waitingForSubagents, true, 'usage and corrections cannot resume the model');
+  assertEqual(waiting.isThinking, false, 'reasoning has stopped');
+  const view = projectLiveConversationTimeline({ ...waiting, displayedText: waiting.streamText, includeDeveloper: true });
+  assertEqual(view.currentTraceActive, false, 'no thinking animation while waiting');
+  assertEqual(view.visibleTraceEvents.length, 1, 'the localized wait replaces the raw controller message');
+  assert(!view.liveTraceTimeline.some(item => item.isStreaming || item.kind === 'reply'), 'no live output before the join');
+
+  const resumed = projectRunEventsToStreamState(taskRun('running'), [
+    ...events,
+    runEvent({ eventSeq: 5, kind: 'status', visibility: 'internal', payload: { phase: 'awaiting_model' } }),
+    runEvent({ eventSeq: 6, kind: 'outputDelta', payload: { blockId: 'r', channel: 'thinking', offset: 12, delta: 'Reviewing results' } }),
+  ]);
+  assertEqual(resumed.waitingForSubagents, false, 'a fresh request clears the wait');
+  assertEqual(resumed.isThinking, true, 'the parent can now reason over the collected results');
+  assertEqual(resumed.traceEvents.filter(event => event.kind === 'thinking').length, 2, 'retained block IDs still respect the request boundary');
+  const cancelled = projectRunEventsToStreamState(taskRun('cancelled'), events);
+  assertEqual(cancelled.waitingForSubagents, false, 'terminal snapshots clear the wait even if Done was lost');
+});
+
+test('a first late summary stays with its answer while another request can still think', () => {
+  const events = [
+    runEvent({ eventSeq: 1, kind: 'outputDelta', payload: { blockId: 'a', channel: 'answer', offset: 0, delta: 'First reply' } }),
+    runEvent({ eventSeq: 2, kind: 'outputSnapshot', payload: { blockId: 'r', channel: 'thinking', text: 'Late reasoning summary' } }),
+    runEvent({ eventSeq: 3, kind: 'thinking', payload: { content: 'Legacy reasoning detail' } }),
+  ];
+  const first = projectRunEventsToStreamState(taskRun('running'), events);
+  assertEqual(first.traceEvents.map(event => event.kind).join(), 'thinking,thinking,reply', 'late summaries stay before the reply');
+  assertEqual(first.isThinking, false, 'a late summary never restarts the spinner');
+  const next = projectRunEventsToStreamState(taskRun('running'), [
+    ...events,
+    runEvent({ eventSeq: 4, kind: 'status', visibility: 'internal', payload: { phase: 'awaiting_model' } }),
+    runEvent({ eventSeq: 5, kind: 'thinking', payload: { content: 'Checking another step' } }),
+  ]);
+  assertEqual(next.isThinking, true, 'a new request starts a distinct step');
+  assertEqual(next.streamText, '', 'the previous answer has moved into history');
+  assertEqual(next.thinkingText, 'Checking another step', 'the current step has its own reasoning');
+});
+
+test('restoring a completed task without Done cannot resume thinking from a partial ledger', async () => {
+  const id = 'completed-partial-ledger';
+  const events = [
+    runEvent({ eventSeq: 1, kind: 'status', label: 'Agent started' }),
+    runEvent({ eventSeq: 2, kind: 'thinking', payload: { content: 'Earlier reasoning' } }),
+    runEvent({ eventSeq: 3, kind: 'approvalRequested', phase: 'approval', payload: { request: approvalRequest() } }),
+  ];
+  try {
+    await streamStore.restoreFromRunEvents(id, taskRun('completed'), events);
+    const state = streamStore.getStream(id)!;
+    assertEqual(state.isStreaming, false, 'the task snapshot settles asynchronous replay');
+    assertEqual(state.isThinking, false, 'the historical reasoning is idle');
+    assertEqual(state.pendingApprovals.length, 0, 'a completed task cannot request a stale approval');
+    assert(state.traceEvents.some(event => event.kind === 'thinking'), 'historical reasoning stays inspectable');
+    streamStore.clearPreview(id);
+    await streamStore.restoreFromRunEvents(id, taskRun('running'), events);
+    assertEqual(streamStore.getStream(id)?.isStreaming, false, 'a stale read cannot revive the same task after preview cleanup');
+  } finally {
+    streamStore.clearStream(id);
+  }
 });
 
 test('tool discovery and progress cannot strand continuing answer or thinking blocks', () => {

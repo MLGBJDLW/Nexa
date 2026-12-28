@@ -24,8 +24,11 @@ pub(super) fn configure_batch(args: &mut SpawnSubagentBatchArgs) -> Result<(), C
     }
     let mut assigned = Vec::<(usize, PathBuf)>::new();
     for (index, task) in args.tasks.iter_mut().enumerate() {
-        if task.route.isolation == WorkerIsolationMode::Inherit {
-            task.route.isolation = WorkerIsolationMode::GitWorktree;
+        if task.route.isolation == Some(WorkerIsolationMode::Inherit) {
+            return Err(invalid("Arena and sharded workers need private checkouts. Omit isolation or select a private mode."));
+        }
+        if task.route.isolation.is_none() && task.route.staged_files.is_empty() {
+            task.route.isolation = Some(WorkerIsolationMode::GitWorktree);
         }
         match args.strategy {
             BatchStrategy::Arena => {

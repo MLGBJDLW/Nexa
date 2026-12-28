@@ -764,6 +764,7 @@ function TaskCenterHistory() {
         state: {
           initialMessage: resume.prompt,
           resumeCheckpointId: resume.checkpoint.id,
+          resumeUserMessageId: selected.run.userMessageId,
         },
       });
     } catch (error) {

@@ -8,6 +8,7 @@ pub(super) struct SubagentEventPumpConfig {
     pub(super) telemetry_identity: Option<(String, String)>,
     pub(super) telemetry_call_label: String,
     pub(super) lifecycle: Option<SubagentEventBridge>,
+    pub(super) parent_events: Option<mpsc::WeakSender<AgentEvent>>,
     pub(super) launch_started: Instant,
     pub(super) non_streaming_completion: bool,
 }
@@ -19,6 +20,60 @@ mod tests {
     use nexa_core::activity::ActivityRuntime;
     use nexa_core::agent::StreamBlockChannel;
     use nexa_core::conversation::CreateConversationInput;
+
+    #[tokio::test]
+    async fn worker_approval_events_reach_parent_once_without_holding_stream_open() {
+        use nexa_core::approval::{ApprovalDecision, ApprovalRequest, ApprovalRisk};
+        let (parent, mut approvals) = mpsc::channel(2);
+        let (tx, rx) = mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        let pump = SubagentEventPump::spawn(
+            rx,
+            SubagentEventPumpConfig {
+                cancel_token: cancel.clone(),
+                worker_actual_token_limit: None,
+                telemetry_db: Database::open_memory().unwrap(),
+                telemetry_identity: None,
+                telemetry_call_label: "fixture".into(),
+                lifecycle: None,
+                parent_events: Some(parent.downgrade()),
+                launch_started: Instant::now(),
+                non_streaming_completion: false,
+            },
+        );
+        let request = ApprovalRequest::new(
+            "worker-approval",
+            "read_file",
+            &serde_json::json!({}),
+            ApprovalRisk::Medium,
+            "Read a reference",
+        );
+        tx.send(AgentEvent::ApprovalRequested {
+            request: request.clone(),
+        })
+        .await
+        .unwrap();
+        tx.send(AgentEvent::ApprovalResolved {
+            request_id: request.id.clone(),
+            decision: ApprovalDecision::Deny,
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(approvals.recv().await, Some(AgentEvent::ApprovalRequested {request}) if request.id=="worker-approval")
+        );
+        assert!(
+            matches!(approvals.recv().await, Some(AgentEvent::ApprovalResolved {request_id, decision: ApprovalDecision::Deny}) if request_id=="worker-approval")
+        );
+        drop(parent);
+        assert!(approvals.recv().await.is_none());
+        tx.send(AgentEvent::ApprovalRequested { request })
+            .await
+            .unwrap();
+        drop(tx);
+        pump.task.await.unwrap();
+        assert!(cancel.is_cancelled());
+    }
 
     #[tokio::test]
     async fn subagent_pump_persists_readable_snapshots_across_privacy_and_drains_the_last_typed_event(
@@ -72,6 +127,7 @@ mod tests {
                 telemetry_identity: None,
                 telemetry_call_label: "fixture".into(),
                 lifecycle: Some(registration.events),
+                parent_events: None,
                 launch_started: Instant::now(),
                 non_streaming_completion: false,
             },
@@ -180,6 +236,7 @@ impl SubagentEventPump {
             telemetry_identity,
             telemetry_call_label,
             lifecycle: lifecycle_capture,
+            parent_events,
             launch_started,
             non_streaming_completion,
         } = config;
@@ -610,6 +667,22 @@ impl SubagentEventPump {
                 | AgentEvent::ApprovalRequested { .. }
                 | AgentEvent::ApprovalResolved { .. }
                 | AgentEvent::PlanUpdated { .. }) => {
+                    if matches!(
+                        event,
+                        AgentEvent::ApprovalRequested { .. } | AgentEvent::ApprovalResolved { .. }
+                    ) {
+                        // The child activity stream drives the worker trace,
+                        // while the parent stream owns the approval dialog.
+                        if let Some(sink) = parent_events.as_ref() {
+                            let forwarded = match sink.upgrade() {
+                                Some(tx) => tx.send(event.clone()).await.is_ok(),
+                                None => false,
+                            };
+                            if !forwarded && matches!(event, AgentEvent::ApprovalRequested { .. }) {
+                                capture_cancel_token.cancel();
+                            }
+                        }
+                    }
                     if matches!(event, AgentEvent::StreamReset { .. }) {
                         transcript.reset();
                     }

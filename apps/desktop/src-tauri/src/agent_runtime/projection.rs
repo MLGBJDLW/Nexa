@@ -7,11 +7,15 @@ use tokio::sync::mpsc;
 
 #[derive(Default)]
 pub(super) struct Projection {
+    tools: std::sync::Weak<nexa_core::agent::ExternalToolSession>,
     offsets: HashMap<String, usize>,
     completed: HashSet<String>,
     retired: HashSet<String>,
     retired_order: VecDeque<String>,
     drafts: HashMap<String, String>,
+    // A wait callback may settle between two deltas of the same block.
+    // Never release the suffix of an answer sampled before its evidence.
+    held: HashSet<String>,
     draft_order: Vec<String>,
     draft_bytes: usize,
     async_messages: VecDeque<(String, String)>,
@@ -37,6 +41,78 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    fn awaiting_workers(&self) -> bool {
+        self.tools
+            .upgrade()
+            .is_some_and(|tools| tools.has_uncollected_workers())
+    }
+
+    fn hold_answer(&mut self, id: &str) -> bool {
+        if self.awaiting_workers() {
+            self.native_final_fallback = None;
+            self.held.insert(id.to_owned());
+        }
+        self.held.contains(id)
+    }
+
+    pub(super) async fn join_delegates(
+        &mut self,
+        turn: &mut PreparedTurn,
+        steering: &mut VecDeque<nexa_core::agent::AgentSteeringMessage>,
+        allow_images: impl Fn(&nexa_core::agent::AgentSteeringMessage) -> bool,
+    ) -> Result<Option<String>, CoreError> {
+        let unread = turn.transcript.nexa_tools().has_uncollected_workers();
+        let stale = self
+            .answer_block_ids
+            .iter()
+            .any(|id| self.held.contains(id))
+            || (self.answer.trim().is_empty()
+                && self.native_final_fallback.is_some()
+                && turn.transcript.nexa_tools().has_delegated_workers());
+        if !unread && !stale {
+            return Ok(None);
+        }
+        // Never promote this provisional answer to history, even on cancel.
+        self.discard_provisional_answer();
+        if !steering.is_empty() {
+            return Ok(None);
+        }
+        if !unread {
+            return Ok(Some(
+                "Use the delegated results now available and produce a fresh answer.".into(),
+            ));
+        }
+        // A user correction should interrupt the join, not race an autonomous
+        // continuation prompt. The owner retains unread results on interruption.
+        let tools = turn.transcript.nexa_tools().clone();
+        let join = tools.join_delegated_results();
+        tokio::pin!(join);
+        loop {
+            tokio::select! {
+                biased;
+                Some(item) = turn.steering.recv() => {
+                    if turn.can_deliver_steering(&item, allow_images(&item)).await? {
+                        steering.push_back(item);
+                        return Ok(None);
+                    }
+                }
+                result = &mut join => {
+                    let receipts = result?;
+                    // External loops do not pass through the built-in model
+                    // step. End the wait before they start the new response.
+                    if receipts.is_some() {
+                        turn.events.send(AgentEvent::ControllerStatus {
+                            code: "model_request_started".into(),
+                            content: String::new(),
+                            tone: None,
+                        }).await.map_err(protocol_error)?;
+                    }
+                    return Ok(receipts);
+                }
+            }
+        }
+    }
+
     pub(super) async fn reasoning_unavailable(
         &mut self,
         tx: &mpsc::Sender<AgentEvent>,
@@ -169,6 +245,7 @@ impl Projection {
     pub(super) fn for_turn(turn: &PreparedTurn) -> Self {
         let provider = turn.runtime.provider();
         Self {
+            tools: std::sync::Arc::downgrade(turn.transcript.nexa_tools()),
             usage_accounting: Some(turn.usage_accounting.clone()),
             runtime_identity: Some((
                 provider.into(),
@@ -281,6 +358,7 @@ impl Projection {
                 "upstream output exceeded the bounded event protocol",
             ));
         }
+        let hold = channel == StreamBlockChannel::Answer && self.hold_answer(id);
         let offset = self.offsets.entry(id.to_string()).or_default();
         if *offset + delta.len() > 4 * 1024 * 1024 {
             return Err(protocol_error(
@@ -293,14 +371,16 @@ impl Projection {
                 "subscription answer history exceeded its byte budget",
             ));
         }
-        tx.send(AgentEvent::StreamBlockDelta {
-            block_id: id.to_string(),
-            channel,
-            offset: *offset,
-            delta: delta.to_string(),
-        })
-        .await
-        .map_err(protocol_error)?;
+        if !hold {
+            tx.send(AgentEvent::StreamBlockDelta {
+                block_id: id.to_string(),
+                channel,
+                offset: *offset,
+                delta: delta.to_string(),
+            })
+            .await
+            .map_err(protocol_error)?;
+        }
         *offset += delta.len();
         if channel == StreamBlockChannel::Thinking && !delta.trim().is_empty() {
             self.readable_reasoning_blocks.insert(id.to_string());
@@ -376,6 +456,7 @@ impl Projection {
                 "upstream answer exceeded the bounded event protocol",
             ));
         }
+        let hold = self.hold_answer(id);
         let draft = self.drafts.get(id).map(String::as_str).unwrap_or_default();
         let previous = draft.len();
         if self.draft_bytes - previous + text.len() > 4 * 1024 * 1024 {
@@ -389,7 +470,7 @@ impl Projection {
             self.delta(tx, id, StreamBlockChannel::Answer, &text[previous..])
                 .await?;
             // delta already charged the suffix to the draft byte budget.
-        } else if draft != text {
+        } else if draft != text && !hold {
             tx.send(AgentEvent::StreamBlockSnapshot {
                 block_id: id.to_string(),
                 channel: StreamBlockChannel::Answer,
@@ -410,6 +491,7 @@ impl Projection {
     }
 
     pub(super) fn mark_persisted(&mut self, id: &str) {
+        self.held.remove(id);
         // Successful earlier inferences remain visible, but need no per-block
         // bookkeeping. Retries first clear their snapshots and do not settle.
         self.settled_readable_reasoning |= self.readable_reasoning_blocks.remove(id);
@@ -486,6 +568,7 @@ impl Projection {
     ) -> Result<Option<nexa_core::agent::PersistedAssistantMessage>, CoreError> {
         let text = ids
             .iter()
+            .filter(|id| !self.held.contains(*id))
             .filter_map(|id| self.drafts.get(id))
             .filter(|text| !text.trim().is_empty())
             .cloned()
@@ -540,6 +623,14 @@ impl Projection {
         self.answer_block_ids.clear();
     }
 
+    fn discard_provisional_answer(&mut self) {
+        for id in std::mem::take(&mut self.answer_block_ids) {
+            self.mark_persisted(&id);
+        }
+        self.clear_answer();
+        self.native_final_fallback = None;
+    }
+
     /// Commit a completed response before a new user input changes the turn.
     /// It is then excluded from failure recovery to avoid a duplicate reply.
     pub(super) async fn persist_completed_answer(
@@ -548,6 +639,15 @@ impl Projection {
     ) -> Result<Option<nexa_core::agent::PersistedAssistantMessage>, CoreError> {
         turn.privacy_lease.ensure_current()?;
         self.flush_async_messages(turn).await?;
+        if self.awaiting_workers()
+            || self
+                .answer_block_ids
+                .iter()
+                .any(|id| self.held.contains(id))
+        {
+            self.discard_provisional_answer();
+            return Ok(None);
+        }
         if self.answer.trim().is_empty() {
             return Ok(None);
         }
@@ -574,6 +674,8 @@ impl Projection {
     }
 
     pub(super) fn queue_async_message(&mut self, id: String, text: String) {
+        // The adapter explicitly tagged a non-final question or commentary.
+        // Do not block that interaction behind a worker waiting for an answer.
         self.async_messages.push_back((id, text));
     }
 
@@ -584,6 +686,16 @@ impl Projection {
         turn: &PreparedTurn,
     ) -> Result<(), CoreError> {
         while let Some((id, text)) = self.async_messages.front() {
+            if self.held.contains(id) {
+                turn.events
+                    .send(AgentEvent::StreamBlockSnapshot {
+                        block_id: id.clone(),
+                        channel: StreamBlockChannel::Answer,
+                        text: text.clone(),
+                    })
+                    .await
+                    .map_err(protocol_error)?;
+            }
             turn.transcript.persist_intermediate(text).await?;
             let id = id.clone();
             self.async_messages.pop_front();
@@ -609,12 +721,13 @@ impl Projection {
         let text = self
             .draft_order
             .iter()
+            .filter(|id| !self.held.contains(*id))
             .filter_map(|id| self.drafts.get(id))
             .filter(|text| !text.trim().is_empty())
             .cloned()
             .collect::<Vec<_>>()
             .join("\n\n");
-        if !text.is_empty() {
+        if !text.is_empty() && !self.awaiting_workers() {
             turn.transcript.persist_intermediate(&text).await?;
         }
         Ok(())
@@ -654,6 +767,11 @@ impl Projection {
     ) -> Result<nexa_core::llm::Message, CoreError> {
         turn.privacy_lease.ensure_current()?;
         turn.transcript.ensure_delegated_recovery_clear()?;
+        if turn.transcript.nexa_tools().has_uncollected_workers() {
+            return Err(protocol_error(
+                "External agent completed with unread delegated results",
+            ));
+        }
         let saved = self.persist_completed_answer(turn).await?;
         let (message, assistant_message_id) = match saved.or_else(|| {
             if self.completed_command {
@@ -701,6 +819,143 @@ impl Projection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexa_core::tools::{DelegationCompletion, Tool, ToolExecutionContext, ToolResult};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Batch(AtomicBool);
+
+    #[async_trait::async_trait]
+    impl DelegationCompletion for Batch {
+        fn outstanding(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+        async fn collect(&self, wait: bool) -> Result<Vec<serde_json::Value>, CoreError> {
+            assert!(wait);
+            assert!(self.0.swap(false, Ordering::AcqRel));
+            Ok(vec![
+                serde_json::json!({"status":"completed","result":"late result"}),
+            ])
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for Batch {
+        fn name(&self) -> &str {
+            "spawn_subagent_batch"
+        }
+        fn description(&self) -> &str {
+            "Fixture"
+        }
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type":"object"})
+        }
+        fn delegation_completion(&self) -> Option<&dyn DelegationCompletion> {
+            Some(self)
+        }
+        async fn execute(&self, _: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn delegation_completion_discards_external_drafts_and_continues_with_results_once() {
+        let (mut request, mut rx, _, _) =
+            super::super::tests::fixture(super::super::AgentRuntimeKind::Codex, "test");
+        request
+            .dependencies
+            .tools
+            .register(Box::new(Batch(true.into())));
+        let conversation = request.conversation_id.clone();
+        let db = request.db.clone();
+        let mut turn = request.prepare(false).unwrap();
+        let mut steering = VecDeque::new();
+        let mut projection = Projection::for_turn(&turn);
+        projection
+            .complete_block(&turn.events, "before-wait", "stale fallback")
+            .await
+            .unwrap();
+        assert!(projection
+            .persist_settled(&turn, vec!["before-wait".into()])
+            .await
+            .unwrap()
+            .is_none());
+        projection
+            .delta(&turn.events, "old", StreamBlockChannel::Answer, "first")
+            .await
+            .unwrap();
+        projection
+            .complete(&turn.events, "old", "premature")
+            .await
+            .unwrap();
+        assert!(turn.transcript.persist_answer("premature").await.is_err());
+        // A correction can arrive between item/completed and turn/completed.
+        assert!(projection
+            .persist_completed_answer(&turn)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(projection.answer.is_empty());
+        steering.push_back(nexa_core::agent::AgentSteeringMessage::text("change scope"));
+        assert!(projection
+            .join_delegates(&mut turn, &mut steering, |_| false)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(turn.transcript.nexa_tools().has_uncollected_workers());
+        assert_eq!(steering.pop_front().unwrap().content, "change scope");
+        projection
+            .complete(&turn.events, "retry", "also premature")
+            .await
+            .unwrap();
+        let results = projection
+            .join_delegates(&mut turn, &mut steering, |_| false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(results.contains("late result"));
+        assert!(projection.answer.is_empty());
+        assert!(projection
+            .join_delegates(&mut turn, &mut steering, |_| false)
+            .await
+            .unwrap()
+            .is_none());
+        projection
+            .complete(&turn.events, "new", "verified")
+            .await
+            .unwrap();
+        projection.finish(&turn).await.unwrap();
+        let mut answers = vec![];
+        let mut phases = vec![];
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AgentEvent::ControllerStatus { code, .. }
+                    if matches!(
+                        code.as_str(),
+                        "waiting_for_subagents" | "model_request_started"
+                    ) =>
+                {
+                    phases.push(code)
+                }
+                AgentEvent::StreamBlockDelta {
+                    channel: StreamBlockChannel::Answer,
+                    delta,
+                    ..
+                } => answers.push(delta),
+                AgentEvent::StreamBlockSnapshot {
+                    channel: StreamBlockChannel::Answer,
+                    text,
+                    ..
+                } => answers.push(text),
+                _ => {}
+            }
+        }
+        assert_eq!(answers, ["verified"]);
+        assert_eq!(phases, ["waiting_for_subagents", "model_request_started"]);
+        let history = db.get_messages(&conversation).unwrap();
+        assert!(history.iter().all(|m| m.content != "premature"));
+        assert_eq!(history.last().unwrap().content, "verified");
+    }
+
     #[tokio::test]
     async fn delegated_recovery_prevents_external_finalization_and_retains_usage() {
         for kind in [

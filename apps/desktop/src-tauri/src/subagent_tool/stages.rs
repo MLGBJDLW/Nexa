@@ -9,6 +9,7 @@ pub(super) struct WorkerStageMetrics {
 }
 
 pub(super) struct PreparedSubagentWorker {
+    pub(super) isolation: nexa_core::workspace::worker::WorkerIsolationMode,
     pub(super) worker_cancel_token: CancellationToken,
     pub(super) role_profile: Option<&'static SubagentRoleProfile>,
     pub(super) requested_task_id: Option<String>,
@@ -400,11 +401,7 @@ pub(super) async fn prepare_subagent_worker(
         args.allowed_tools.as_deref(),
         role_profile,
     );
-    effective_allowed_tools.retain(|name| !is_subagent_tool_name(name));
-    // Interactive browser/computer control is parent-scoped until delegated
-    // workers have a parent approval proxy and a surface capability lease.
-    // `conversation_id=None` must never become a shared tenant key.
-    effective_allowed_tools.retain(|name| !is_interactive_surface_tool(name));
+    effective_allowed_tools.retain(|name| can_delegate(name));
     if changed_route {
         effective_allowed_tools.retain(|name| {
             !matches!(
@@ -420,8 +417,17 @@ pub(super) async fn prepare_subagent_worker(
     }
     let mut effective_source_scope =
         resolve_source_scope(&inherited_source_scope, args.source_ids.as_deref());
-    let inherit =
-        args.route.isolation == nexa_core::workspace::worker::WorkerIsolationMode::Inherit;
+    use nexa_core::workspace::worker::WorkerIsolationMode;
+    let isolation = worker_isolation(args, &parent_registry, &baseline_allowed_tools);
+    let inherit = isolation == WorkerIsolationMode::Inherit;
+    if !args.route.staged_files.is_empty() && isolation != WorkerIsolationMode::ArtifactStaging {
+        return Err(subagent_preflight_failure(
+            SubagentPreflightStage::Policy,
+            "invalid_staged_files",
+            false,
+            "Staged files require artifact_staging and a workspace folder.",
+        ));
+    }
     if !inherit && !effective_source_scope.is_empty() {
         let parent = runtime.parent_conversation_id.as_deref().ok_or_else(|| {
             CoreError::InvalidInput("An isolated worker requires a parent conversation".into())
@@ -447,16 +453,38 @@ pub(super) async fn prepare_subagent_worker(
                 .iter()
                 .find(|n| effective_allowed_tools.contains(n) && !read_only.contains(n))
             {
-                return Err(subagent_preflight_failure(SubagentPreflightStage::Policy,
-                    "worker_isolation_required", false,
-                    format!("Inherited workers are read-only. Select git_worktree or artifact_staging to request {denied}.")));
+                return Err(subagent_preflight_failure(
+                    SubagentPreflightStage::Policy,
+                    "worker_isolation_required",
+                    false,
+                    if args.route.isolation.is_some() {
+                        format!("Explicit inherit is read-only. Omit isolation for an automatic private checkout, or keep {denied} with the parent.")
+                    } else {
+                        format!("A private checkout for {denied} needs a project workspace folder. Keep this check with the parent and delegate only reads.")
+                    },
+                ));
             }
         }
         effective_allowed_tools.retain(|name| read_only.contains(name));
     } else {
-        let references = args.route.isolation
-            == nexa_core::workspace::worker::WorkerIsolationMode::ArtifactStaging
-            && !effective_source_scope.is_empty();
+        // A verifier's general recommendations omit processes, but a
+        // requested host check needs an actual checkout receipt. Never add
+        // tools to an explicit selection, including an empty one.
+        if args.allowed_tools.is_none() {
+            for check in &args.route.required_checks {
+                let tool = if check == "office" {
+                    "office_artifact"
+                } else {
+                    "run_shell"
+                };
+                if baseline_allowed_tools.iter().any(|name| name == tool)
+                    && !effective_allowed_tools.iter().any(|name| name == tool)
+                {
+                    effective_allowed_tools.push(tool.into());
+                }
+            }
+        }
+        let references = !effective_source_scope.is_empty();
         effective_allowed_tools.retain(|name| {
             nexa_core::workspace::worker::supports_tool(name)
                 || (references && nexa_core::workspace::worker::is_reference_query(name))
@@ -586,6 +614,7 @@ pub(super) async fn prepare_subagent_worker(
         reserved_tokens,
         run_deadline_ms.map(|ms| ms.div_ceil(1_000)),
     );
+    subtask_input["isolation"] = serde_json::json!(isolation);
     subtask_input["delegationLimitsV2"] =
         serde_json::to_value(&delegation_limits).unwrap_or_else(|_| serde_json::json!({}));
     if runtime.worker_lane == Some(crate::delegation_scheduler::DelegationLane::Judge) {
@@ -638,6 +667,7 @@ pub(super) async fn prepare_subagent_worker(
     subtask_input["contextSnapshot"] = context_snapshot_artifact.clone();
     subtask_input["effectiveModelBudgets"] = effective_model_budgets.clone();
     Ok(PreparedSubagentWorker {
+        isolation,
         worker_cancel_token,
         role_profile,
         requested_task_id,
@@ -959,6 +989,11 @@ pub(super) async fn execute_subagent_worker(
         None => nexa_core::activity::ActivityRuntime::with_database(db.clone())?,
     };
     let (tx, event_rx) = mpsc::channel::<AgentEvent>(64);
+    let services = runtime
+        .execution_services
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
     let pump = SubagentEventPump::spawn(
         event_rx,
         SubagentEventPumpConfig {
@@ -968,6 +1003,7 @@ pub(super) async fn execute_subagent_worker(
             telemetry_identity: parent_task_run_id.clone().zip(subtask_run_id.clone()),
             telemetry_call_label: call_label.to_string(),
             lifecycle: lifecycle_events,
+            parent_events: services.as_ref().map(|services| services.events.clone()),
             launch_started,
             non_streaming_completion,
         },
@@ -975,11 +1011,6 @@ pub(super) async fn execute_subagent_worker(
     let mut fatal_error_rx = pump.fatal_error_rx;
     let event_task = pump.task;
     let execution_cancel = worker_cancel_token.clone();
-    let services = runtime
-        .execution_services
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
     let run_future: futures::future::BoxFuture<'_, Result<Message, CoreError>> = match provider {
         crate::desktop_agent_session::DesktopAgentBackend::Nexa(provider) => Box::pin(async move {
             let mut executor = AgentExecutor::new(provider, tools, config)
@@ -994,7 +1025,10 @@ pub(super) async fn execute_subagent_worker(
                 .with_cancel_token(execution_cancel.clone())
                 .with_skills_override(enabled_skills)
                 .with_activity_runtime(activity_runtime);
-            if let Some((approval, visual)) = services {
+            if let Some(WorkerExecutionServices {
+                approval, visual, ..
+            }) = services
+            {
                 executor = executor
                     .with_approval_callback(approval)
                     .with_tool_visual_interpreter(visual);
@@ -1024,7 +1058,11 @@ pub(super) async fn execute_subagent_worker(
         }),
         crate::desktop_agent_session::DesktopAgentBackend::Runtime { kind, external } => {
             Box::pin(async move {
-                let (approval, visual_interpreter) = services.ok_or_else(|| {
+                let WorkerExecutionServices {
+                    approval,
+                    visual: visual_interpreter,
+                    ..
+                } = services.ok_or_else(|| {
                     CoreError::Internal("Native worker execution services are unavailable".into())
                 })?;
                 let parent = runtime.parent_conversation_id.as_deref().ok_or_else(|| {
@@ -1066,6 +1104,7 @@ pub(super) async fn execute_subagent_worker(
                 });
                 let result =
                     crate::agent_runtime::run(crate::agent_runtime::AgentRuntimeTurnRequest {
+                        advisors: None,
                         kind,
                         external,
                         config,

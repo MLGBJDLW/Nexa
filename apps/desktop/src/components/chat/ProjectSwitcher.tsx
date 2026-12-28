@@ -87,18 +87,32 @@ export function ProjectSwitcher({ activeProjectId, conversationId, onProjectChan
   useAppCommand({ id: 'chat.rules', label: 'project.fileRules', keywords: 'rules instructions AGENTS.md 规则', enabled: !!activeProjectId, run: () => setShowRulesPanel(true) });
   const dropdownRef = useRef<HTMLDivElement>(null);
 
+  const projectsRevision = useRef(0);
   const loadProjects = useCallback(async () => {
+    const revision = ++projectsRevision.current;
     try {
       const list = await api.listProjects();
-      setProjects(Array.isArray(list) ? list : []);
+      if (revision === projectsRevision.current) setProjects(Array.isArray(list) ? list : []);
     } catch {
       // non-critical
     }
   }, []);
 
   useEffect(() => {
-    loadProjects();
+    void loadProjects();
+    const refresh = (event: Event) => {
+      if ((event as CustomEvent).detail?.projectFoldersChanged) void loadProjects();
+    };
+    window.addEventListener('nexa:workspace-changed', refresh);
+    return () => window.removeEventListener('nexa:workspace-changed', refresh);
   }, [loadProjects]);
+
+  useEffect(() => {
+    if (editingProjectId && !editWorkspaceChanged) {
+      const project = projects.find(item => item.id === editingProjectId);
+      if (project) setEditRoots(project.workspaceRoots ?? []);
+    }
+  }, [projects, editingProjectId, editWorkspaceChanged]);
 
   useEffect(() => {
     api.listSources()
@@ -534,6 +548,7 @@ export function ProjectSwitcher({ activeProjectId, conversationId, onProjectChan
       />
       <ProjectWorkspacePanel
         projectId={activeProjectId}
+        workspaceRoots={activeProject?.workspaceRoots}
         open={showWorkspacePanel}
         onClose={() => setShowWorkspacePanel(false)}
         onManageFolders={project => { setShowWorkspacePanel(false); startEditProject(project); }}

@@ -145,6 +145,35 @@ function presentationTone(payload: PayloadRecord): 'muted' | 'success' | 'error'
   return payload.tone === 'success' || payload.tone === 'error' ? payload.tone : 'muted';
 }
 
+// Some providers send a final reasoning snapshot (or its missing suffix)
+// after starting the answer. Keep that text inspectable with the same step,
+// without reopening the live thinking indicator or moving the answer up.
+function projectReasoning(state: InternalStreamState, apply: () => void): void {
+  let replyIndex = -1;
+  if (state.streamText) {
+    for (let i = state.traceEvents.length - 1; i >= 0; i--) {
+      const event = state.traceEvents[i];
+      if (event.kind === 'tool' || (event.kind === 'status' && event.displayKind === 'steering')) break;
+      if (event.kind === 'reply') {
+        replyIndex = i;
+        break;
+      }
+    }
+  }
+  const previousLength = state.traceEvents.length;
+  apply();
+  if (replyIndex < 0 && !state.waitingForSubagents) return;
+  state.isThinking = false;
+  state.thinkingText = '';
+  // Usually the original block is already in the right place. Only a first
+  // late sample needs inserting before the corresponding reply.
+  if (replyIndex >= 0 && state.traceEvents.length > previousLength) {
+    const next = state.traceEvents.slice(0, previousLength);
+    next.splice(replyIndex, 0, ...state.traceEvents.slice(previousLength));
+    state.traceEvents = next;
+  }
+}
+
 /** Apply the versioned Run Event protocol without translating it into the retired event envelope. */
 export function applyAgentRunEvent(
   state: InternalStreamState,
@@ -160,7 +189,7 @@ export function applyAgentRunEvent(
   if(state.fastAnswerOnly && (runEvent.kind.startsWith('tool')||['approvalRequested','streamReset','error','done'].includes(runEvent.kind)
     || runEvent.displayKind==='steering'))state.fastAnswerOnly=false;
 
-  if (lifecycle === 'resume') {
+  if (lifecycle === 'resume' && !state.isStreaming) {
     state.isStreaming = true;
     state.isThinking = false;
   } else if (lifecycle === 'suspension') {
@@ -168,30 +197,23 @@ export function applyAgentRunEvent(
   }
 
   switch (runEvent.kind) {
-    case 'outputDelta': {
-      const channel = payload.channel === 'thinking' ? 'thinking' : 'answer';
-      if (channel === 'answer') {
-        clearTransientControllerStatus(state, 'model_planning_slow');
-      }
-      applyStreamBlockDelta(
-        state,
-        channel,
-        stringValue(payload.blockId) ?? '',
-        numberValue(payload.offset) ?? 0,
-        stringValue(payload.delta) ?? '',
-      );
-      return;
-    }
-
+    case 'outputDelta':
     case 'outputSnapshot': {
       const channel = payload.channel === 'thinking' ? 'thinking' : 'answer';
-      if (channel === 'answer') clearTransientControllerStatus(state, 'model_planning_slow');
-      applyStreamBlockSnapshot(
-        state,
-        channel,
-        stringValue(payload.blockId) ?? '',
-        stringValue(payload.text) ?? '',
-      );
+      const blockId = stringValue(payload.blockId) ?? '';
+      const apply = () => {
+        if (runEvent.kind === 'outputSnapshot') {
+          applyStreamBlockSnapshot(state, channel, blockId, stringValue(payload.text) ?? '');
+        } else {
+          applyStreamBlockDelta(state, channel, blockId, numberValue(payload.offset) ?? 0, stringValue(payload.delta) ?? '');
+        }
+      };
+      if (channel === 'thinking') projectReasoning(state, apply);
+      else {
+        clearTransientControllerStatus(state, 'model_planning_slow');
+        apply();
+        if (state.streamText) state.waitingForSubagents = false;
+      }
       return;
     }
 
@@ -207,21 +229,38 @@ export function applyAgentRunEvent(
     case 'thinking': {
       const content = stringValue(payload.content) ?? '';
       if (!content) return;
-      state.isThinking = true;
-      state.thinkingText += content;
-      appendThinkingTraceEvent(state, content);
+      projectReasoning(state, () => {
+        state.isThinking = true;
+        state.thinkingText += content;
+        appendThinkingTraceEvent(state, content);
+      });
       return;
     }
 
     case 'status': {
-      if (stringValue(payload.code) === 'model_planning_slow') return;
+      const code = stringValue(payload.code);
+      if (code === 'model_planning_slow') return;
+      if (code === 'waiting_for_subagents') {
+        // The parent is still cancellable. Retain completed work in the
+        // trace, and present this controller signal once in the UI locale.
+        state.waitingForSubagents = true;
+        state.isThinking = false;
+        state.thinkingText = '';
+        state.streamText = '';
+        return;
+      }
+      const nextRequest = code === 'model_request_started' || payload.phase === 'awaiting_model';
+      if (nextRequest || runEvent.displayKind === 'steering') {
+        state.waitingForSubagents = false;
+        state.streamText = '';
+      }
       applyStatusEvent(
         state,
         stringValue(payload.content) ?? runEvent.label,
         presentationTone(payload),
         runEvent.visibility ?? 'user',
         runEvent.displayKind ?? 'status',
-        stringValue(payload.code),
+        nextRequest ? 'model_request_started' : code,
       );
       return;
     }

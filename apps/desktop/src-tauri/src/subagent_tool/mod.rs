@@ -85,6 +85,7 @@ enum SubagentLifecycleAction {
 }
 
 struct DelegationBatchState {
+    agent_ids: Vec<String>,
     expected_workers: usize,
     results: BTreeMap<usize, SubagentRunArtifact>,
     completion_order: Vec<usize>,
@@ -93,6 +94,7 @@ struct DelegationBatchState {
 }
 
 struct DelegationBatchSnapshot {
+    agent_ids: Vec<String>,
     expected_workers: usize,
     completed_workers: usize,
     cursor: u64,
@@ -105,7 +107,11 @@ struct DelegationBatchSnapshot {
 struct WorkerHandleOwner {
     lifecycle: SubagentLifecycleRuntime,
     ids: StdMutex<Vec<String>>,
+    uncollected: StdMutex<BTreeSet<String>>,
+    restored: OnceLock<completion::Restored>,
 }
+
+mod completion;
 
 impl Drop for WorkerHandleOwner {
     fn drop(&mut self) {
@@ -113,6 +119,15 @@ impl Drop for WorkerHandleOwner {
             self.lifecycle.release_owned_handles(ids);
         }
     }
+}
+
+#[derive(Clone)]
+struct WorkerExecutionServices {
+    approval: nexa_core::approval::ApprovalCallback,
+    visual: nexa_core::agent::ToolVisualInterpreter,
+    // Workers may outlive an early batch result. Do not keep the parent
+    // stream open after its owner finishes.
+    events: mpsc::WeakSender<AgentEvent>,
 }
 
 #[derive(Clone)]
@@ -133,14 +148,7 @@ pub struct DelegationRuntime {
     cancel_token: CancellationToken,
     parent_runtime: Option<crate::agent_runtime::AgentRuntimeKind>,
     worker_lane: Option<crate::delegation_scheduler::DelegationLane>,
-    execution_services: Arc<
-        StdMutex<
-            Option<(
-                nexa_core::approval::ApprovalCallback,
-                nexa_core::agent::ToolVisualInterpreter,
-            )>,
-        >,
-    >,
+    execution_services: Arc<StdMutex<Option<WorkerExecutionServices>>>,
 }
 
 impl SubagentTool {
@@ -185,6 +193,24 @@ impl SubagentLifecycleTool {
     }
 }
 
+/// Settings and both spawn schemas describe the same set of possible tools.
+/// Launch still intersects this ceiling with the current role and isolation.
+pub(crate) fn delegable_tools(
+    registry: &ToolRegistry,
+    selection: Option<&[String]>,
+    private_workspace: bool,
+) -> Vec<String> {
+    let read_only = registry.read_only_worker().tool_names();
+    normalize_allowed_tools(selection, &registry.tool_names())
+        .into_iter()
+        .filter(|name| {
+            can_delegate(name)
+                && (read_only.contains(name)
+                    || (private_workspace && nexa_core::workspace::worker::supports_tool(name)))
+        })
+        .collect()
+}
+
 impl DelegationRuntime {
     fn register_worker(
         &self,
@@ -197,20 +223,29 @@ impl DelegationRuntime {
             .map_err(|_| CoreError::Internal("worker handle owner is unavailable".into()))?;
         let registration = self.lifecycle.register(request)?;
         ids.push(registration.agent_id.clone());
+        self.worker_handles.track(&registration.agent_id);
         Ok(registration)
     }
 
     fn scope_spawn_schema(&self, mut schema: serde_json::Value, batch: bool) -> serde_json::Value {
         if let Ok(registry) = self.get_tool_registry() {
-            let mut allowed =
-                normalize_allowed_tools(self.allowed_tools.as_deref(), &registry.tool_names());
-            allowed
-                .retain(|name| !is_interactive_surface_tool(name) && !is_subagent_tool_name(name));
+            let private_workspace = self.parent_conversation_id.is_some()
+                && registry
+                    .workspace()
+                    .is_some_and(|workspace| workspace.cwd().is_some());
+            let allowed =
+                delegable_tools(&registry, self.allowed_tools.as_deref(), private_workspace);
             let properties = if batch {
                 &mut schema["properties"]["tasks"]["items"]["properties"]
             } else {
                 &mut schema["properties"]
             };
+            if !private_workspace {
+                properties["isolation"]["enum"] = serde_json::json!(["inherit"]);
+                properties["isolation"]["description"] = serde_json::json!(
+                    "Read-only delegation. Keep shell and write checks with the parent until this chat has a workspace folder."
+                );
+            }
             if allowed.is_empty() {
                 properties["allowed_tools"]["maxItems"] = serde_json::json!(0);
             } else {
@@ -234,6 +269,8 @@ impl DelegationRuntime {
         let worker_handles = Arc::new(WorkerHandleOwner {
             lifecycle: lifecycle.clone(),
             ids: StdMutex::new(Vec::new()),
+            uncollected: StdMutex::default(),
+            restored: OnceLock::new(),
         });
         Self {
             provider_config,
@@ -263,7 +300,7 @@ impl DelegationRuntime {
         let worker_tools: Vec<String> = registry
             .tool_names()
             .into_iter()
-            .filter(|name| !is_subagent_tool_name(name))
+            .filter(|name| can_delegate(name))
             .collect();
         if let Ok(mut slot) = self.tool_registry.lock() {
             *slot = Some(registry.filtered(&worker_tools));
@@ -280,6 +317,8 @@ impl DelegationRuntime {
                 .bind_resume_accounting(db.clone(), run, conversation)
             {
                 self.budget.block_accounting(error.to_string());
+            } else if let Err(error) = self.worker_handles.restore(db, run, conversation) {
+                self.budget.block_accounting(error.to_string());
             }
         }
     }
@@ -293,11 +332,16 @@ impl DelegationRuntime {
         &self,
         approval: nexa_core::approval::ApprovalCallback,
         visual: nexa_core::agent::ToolVisualInterpreter,
+        events: mpsc::WeakSender<AgentEvent>,
     ) {
         *self
             .execution_services
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some((approval, visual));
+            .unwrap_or_else(|error| error.into_inner()) = Some(WorkerExecutionServices {
+            approval,
+            visual,
+            events,
+        });
     }
 
     fn get_tool_registry(&self) -> Result<ToolRegistry, CoreError> {
@@ -424,6 +468,7 @@ impl DelegationRuntime {
             batches.insert(
                 batch_id.to_string(),
                 DelegationBatchState {
+                    agent_ids: Vec::with_capacity(expected_workers),
                     expected_workers,
                     results: BTreeMap::new(),
                     completion_order: Vec::with_capacity(expected_workers),
@@ -434,9 +479,10 @@ impl DelegationRuntime {
         }
     }
 
-    fn add_batch_cancel_token(&self, batch_id: &str, token: CancellationToken) {
+    fn add_batch_worker(&self, batch_id: &str, id: &str, token: CancellationToken) {
         if let Ok(mut batches) = self.batches.lock() {
             if let Some(batch) = batches.get_mut(batch_id) {
+                batch.agent_ids.push(id.to_owned());
                 batch.cancel_tokens.push(token);
             }
         }
@@ -481,6 +527,10 @@ impl DelegationRuntime {
                     .copied()
                     .collect();
                 DelegationBatchSnapshot {
+                    agent_ids: selected
+                        .iter()
+                        .filter_map(|i| batch.agent_ids.get(*i).cloned())
+                        .collect(),
                     expected_workers: batch.expected_workers,
                     completed_workers: batch.results.len(),
                     cursor,
@@ -948,7 +998,6 @@ fn subtask_input_payload(
         "role": &args.role,
         "modelPolicy": &args.model_policy,
         "requestedRoute": &args.route,
-        "isolation": args.route.isolation,
         "context": &args.context,
         "expectedOutput": &args.expected_output,
         "acceptanceCriteria": &args.acceptance_criteria,

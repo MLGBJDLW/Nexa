@@ -41,7 +41,7 @@ export const SUBAGENT_TOOL_GROUPS: SubagentToolGroup[] = [
   {
     id: 'write',
     label: 'Write and maintain',
-    description: 'Tools that can create, edit, reindex, archive, or change sources.',
+    description: 'Private changes and checks. The parent reviews candidate changes.',
   },
   {
     id: 'delegation',
@@ -88,6 +88,8 @@ const TOOL_GROUP_BY_NAME: Record<string, SubagentToolGroupId> = {
   compile_document: 'workflow',
 
   write_note: 'write',
+  create_file: 'write',
+  office_artifact: 'write',
   edit_file: 'write',
   reindex_document: 'write',
   manage_source: 'write',
@@ -115,7 +117,7 @@ export const SUBAGENT_TOOL_CATALOG: SubagentToolDescriptor[] = [
   {
     name: 'run_shell',
     label: 'Run Shell',
-    description: 'Run commands within the parent execution permissions and source scope.',
+    description: 'Run synchronous checks inside a private checkout. The parent handles host commands.',
     enabledByDefault: false,
     source: 'built_in',
   },
@@ -254,9 +256,23 @@ export const SUBAGENT_TOOL_CATALOG: SubagentToolDescriptor[] = [
     source: 'built_in',
   },
   {
+    name: 'create_file',
+    label: 'Create File',
+    description: 'Create files in a private checkout for review.',
+    enabledByDefault: false,
+    source: 'built_in',
+  },
+  {
+    name: 'office_artifact',
+    label: 'Office Artifact',
+    description: 'Prepare and inspect Office candidates in a private checkout.',
+    enabledByDefault: false,
+    source: 'built_in',
+  },
+  {
     name: 'edit_file',
     label: 'Edit File',
-    description: 'Apply text edits to files inside registered sources.',
+    description: 'Edit text in a private checkout and return a patch for review.',
     enabledByDefault: false,
     source: 'built_in',
   },
@@ -448,32 +464,26 @@ export function canonicalSubagentToolName(name: string): string {
   }
 }
 
-export function mergeSubagentToolCatalog(
-  extraTools: SubagentToolDescriptor[] = [],
+// The host decides which tools can be delegated. The local catalog supplies
+// labels for known tools and historical receipts from older builds.
+export function availableSubagentTools(
+  access: ReadonlyArray<{ name: string; riskReason: string }> | null,
 ): SubagentToolDescriptor[] {
-  const merged = new Map<string, SubagentToolDescriptor>();
-  for (const tool of SUBAGENT_TOOL_CATALOG) {
-    merged.set(tool.name, tool);
+  const catalog = SUBAGENT_TOOL_CATALOG.filter(tool => tool.delegable !== false);
+  if (!access) return catalog;
+  const available = new Map(access.map(tool => [tool.name, tool]));
+  const selected = catalog.filter(tool => available.has(tool.name));
+  for (const tool of available.values()) {
+    if (getSubagentToolDescriptor(tool.name)) continue;
+    selected.push({
+      name: tool.name,
+      label: tool.name,
+      description: tool.riskReason,
+      enabledByDefault: false,
+      source: 'built_in',
+    });
   }
-  for (const tool of extraTools) {
-    if (!merged.has(tool.name)) {
-      merged.set(tool.name, tool);
-    }
-  }
-  return Array.from(merged.values());
-}
-
-export function buildMcpSubagentToolDescriptors(
-  tools: Array<{ name: string; description?: string | null; serverName?: string }>,
-): SubagentToolDescriptor[] {
-  return tools.map(tool => ({
-    name: tool.name,
-    label: tool.name,
-    description: tool.description?.trim() || `MCP tool from ${tool.serverName ?? 'an enabled server'}.`,
-    enabledByDefault: false,
-    source: 'mcp',
-    serverName: tool.serverName,
-  }));
+  return selected;
 }
 
 export function getSubagentToolDescriptor(name: string, catalog: SubagentToolDescriptor[] = SUBAGENT_TOOL_CATALOG) {

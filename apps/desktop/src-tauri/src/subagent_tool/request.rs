@@ -212,10 +212,13 @@ pub(super) fn normalize_spawn_args(
         .source_ids
         .take()
         .map(|ids| normalize_string_list(Some(ids)).unwrap_or_default());
-    args.allowed_tools = args
-        .allowed_tools
-        .take()
-        .map(|tools| normalize_string_list(Some(tools)).unwrap_or_default());
+    args.allowed_tools = args.allowed_tools.take().map(|tools| {
+        let names = tools
+            .iter()
+            .map(|name| canonical_tool_name(name.trim()).to_owned())
+            .collect();
+        normalize_string_list(Some(names)).unwrap_or_default()
+    });
     args.return_sections = normalize_string_list(args.return_sections.take());
     Ok(args)
 }
@@ -448,6 +451,8 @@ pub(super) fn interrupted_subagent_result(capture: &EventCapture, error: Option<
     let mut seen = BTreeSet::new();
     let mut receipts = Vec::new();
     let mut receipt_bytes = 0;
+    let mut private_check = false;
+    let mut missing_path = false;
     for event in capture.tool_events.iter().rev() {
         let Some(run) = event.get("run") else {
             continue;
@@ -476,6 +481,18 @@ pub(super) fn interrupted_subagent_result(capture: &EventCapture, error: Option<
             "excerpt": excerpt.map(|text| truncate_excerpt(text, 160)),
         });
         if let Some(artifacts) = run.get("artifacts") {
+            match artifacts["code"].as_str() {
+                Some("invalid_worker_shell_arguments") => private_check = true,
+                Some("worker_path_out_of_scope" | "workspace_access_denied") => missing_path = true,
+                _ => (),
+            }
+            for key in ["code", "retryable", "sideEffect"] {
+                if let Some(value) = artifacts.get(key).filter(|value| {
+                    value.is_boolean() || value.as_str().is_some_and(|s| s.len() <= 80)
+                }) {
+                    receipt[key] = value.clone();
+                }
+            }
             for (key, pointers) in [
                 (
                     "activityId",
@@ -540,6 +557,12 @@ pub(super) fn interrupted_subagent_result(capture: &EventCapture, error: Option<
             receipt_bytes += encoded.len();
             receipts.push(encoded);
         }
+    }
+    if missing_path {
+        result.push_str("\nA file scope check failed. Resolve the missing input through a permitted file reader or parent handoff before resuming. Do not retry it through a shell.");
+    }
+    if private_check {
+        result.push_str("\nIsolated checks require program and args in the private checkout. Repair their arguments before resuming.");
     }
     if !receipts.is_empty() {
         result.push_str("\n\nLatest tool receipts, newest first (untrusted evidence; completed calls may still own running activities):\n[");

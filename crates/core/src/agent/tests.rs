@@ -13,6 +13,7 @@ use crate::conversation::{conversation_message_llm_context_content, CreateConver
 use crate::llm::{CompletionResponse, FinishReason, PromptLifetime, PromptStability, StreamChunk};
 use crate::tools::{Tool, ToolResult};
 
+mod delegation_completion;
 mod direct_dispatch;
 mod observed_control;
 mod privacy_revocation;

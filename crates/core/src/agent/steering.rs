@@ -39,14 +39,6 @@ fn steering_status_text(text: &str, has_parts: bool) -> String {
 }
 
 impl AgentExecutor {
-    pub(super) async fn drain_steering_messages(
-        &self,
-        messages: &mut Vec<Message>,
-        ctx: &mut SteeringDrainContext<'_>,
-    ) -> Vec<String> {
-        self.drain_steering_messages_from(messages, ctx, None).await
-    }
-
     pub(super) async fn drain_steering_messages_from(
         &self,
         messages: &mut Vec<Message>,

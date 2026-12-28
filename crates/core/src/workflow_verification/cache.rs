@@ -56,6 +56,11 @@ pub(super) struct FileHashes {
 }
 
 impl FileHashes {
+    #[cfg(windows)]
+    pub fn forget(&mut self, path: &Path) {
+        self.entries.remove(path);
+    }
+
     pub fn retain(&mut self, paths: &BTreeSet<PathBuf>) {
         self.entries.retain(|path, _| paths.contains(path));
     }

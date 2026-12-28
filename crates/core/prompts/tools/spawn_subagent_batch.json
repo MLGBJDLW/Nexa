@@ -91,7 +91,7 @@
                 "type": "string"
               }
             },
-            "isolation": {"type": "string", "enum": ["inherit", "git_worktree", "artifact_staging"], "description": "Use git_worktree for independent code candidates or artifact_staging for document drafts. An isolated worker returns a reviewable patch to Fleet."},
+            "isolation": {"type": "string", "enum": ["inherit", "git_worktree", "artifact_staging"], "description": "Explicit inherit is read-only. Omit isolation for read-only work or automatic private checkout when allowed_tools requests run_shell, create_file, edit_file or office_artifact. Git roots use git_worktree. Other folders use artifact_staging with only staged_files as inputs. Only file readers can read linked references. Keep host shell and interactive checks with the parent. Private changes require review."},
             "required_checks": {"type":"array","items":{"type":"string","enum":["tests","lint","typecheck","build","office"]},"description":"Checks the host must observe passing in this checkout before candidate promotion."},
             "staged_files": {"type": "array", "items": {"type": "string"}, "description": "Existing workspace-relative files to seed an artifact_staging worker. New drafts need no seed."},
             "owned_paths": {"type":"array","items":{"type":"string"},"description":"Workspace-relative file or directory roots this shard may change."},

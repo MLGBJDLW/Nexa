@@ -1,10 +1,19 @@
 import { SubagentJournalProjection } from '../src/lib/subagentWorkspace';
+import { availableSubagentTools } from '../src/lib/subagentTools';
 import type { ActivityEvent } from '../src/types/conversation';
 function assert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message); }
+const workerSelection = availableSubagentTools(['run_shell', 'create_file', 'office_artifact', 'custom_read', 'spawn_subagent'].map(name => ({name, riskReason:'read'})));
+assert(workerSelection.length === 4 && workerSelection.some(t => t.name === 'custom_read'), 'settings use the live worker contract');
+assert(workerSelection.every(t => t.delegable !== false && !t.enabledByDefault), 'no nested delegation or implicit write permission');
+assert(availableSubagentTools([]).length === 0, 'an empty host selection must not restore catalog defaults');
 let seq = 0;
 const event = (subagentEvent: string, detail: unknown): ActivityEvent => ({ activityId: 'worker', seq: ++seq, timestamp: '', kind: 'progress', payload: { subagentEvent, detail } });
 const stream = (value: unknown) => event('stream', { event: value });
 const projection = new SubagentJournalProjection();
+projection.append([stream({type:'approvalRequested',request:{id:'worker-permission',toolName:'add_workspace_folder'}})]);
+assert(projection.state.traceEvents.some(item => item.kind === 'status' && item.text === 'add_workspace_folder'), 'child trace marks a pending parent approval');
+projection.append([stream({type:'approvalResolved', requestId:'worker-permission'})]);
+assert(!projection.state.traceEvents.some(item => item.kind === 'status' && item.text === 'add_workspace_folder'), 'resolved parent approval clears the worker status');
 projection.append([event('progress', { effectiveModelBudgets: { provider: 'openai_codex', model: 'gpt-6.1-sol' } })]);
 assert(projection.provider === 'openai_codex' && projection.model === 'gpt-6.1-sol', 'workspace exposes the prepared provider and model before output');
 projection.append([event('progress', { runtimeIdentity: { provider: 'custom', model: 'actual-worker' } })]);

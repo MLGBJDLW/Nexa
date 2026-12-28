@@ -347,6 +347,7 @@ pub enum DesktopAgentBackend {
 
 pub struct DesktopAgentTurnRequest {
     pub backend: DesktopAgentBackend,
+    pub advisors: Option<nexa_core::mixture_of_agents::MoaReviewGroup>,
     pub dependencies: DesktopAgentSessionDependencies,
     pub executor_config: AgentConfig,
     pub cancel_token: CancellationToken,

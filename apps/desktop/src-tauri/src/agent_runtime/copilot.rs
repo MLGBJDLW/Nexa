@@ -511,6 +511,10 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                 projection.persist_settled(&turn, response.take_settled()).await?;
             }
             response.ensure_complete()?;
+            if let Some(results) = projection.join_delegates(&mut turn, &mut steering, |_| native_vision).await? {
+                next = MessageOptions::new(results);
+                continue;
+            }
             if let Some((guidance, milestones)) = turn.transcript.completion_repair_status(&projection.answer).await? {
                 let guidance = match completion_repairs.next(guidance, milestones) {
                     Ok(guidance) => guidance,

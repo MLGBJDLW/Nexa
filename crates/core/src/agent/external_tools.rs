@@ -2441,6 +2441,30 @@ impl ExternalToolSession {
         &self.routing_prompt
     }
 
+    pub fn has_uncollected_workers(&self) -> bool {
+        delegation::outstanding(&self.input.tools)
+    }
+
+    pub fn has_delegated_workers(&self) -> bool {
+        self.input
+            .tools
+            .delegation_completion()
+            .is_some_and(|owner| owner.started())
+    }
+
+    /// A provider's end-of-turn event can precede its detached workers.
+    /// Return fresh observations for a continuation on the same session.
+    pub async fn join_delegated_results(&self) -> Result<Option<String>, CoreError> {
+        let receipts = tokio::select! {
+            biased;
+            _ = self.input.cancellation.cancelled() => return Err(CoreError::Cancelled("Stopped while waiting for delegated work.".into())),
+            result = delegation::collect(&self.input.tools, &self.input.events, true) => result?,
+        };
+        self.privacy_lease.ensure_current()?;
+        self.ensure_delegated_recovery_clear()?;
+        Ok(receipts.map(|text| self.privacy_lease.policy.project_text(&text).into_owned()))
+    }
+
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         if self.input.config.max_iterations == 0 {
             Vec::new()
@@ -2483,6 +2507,56 @@ impl ExternalToolSession {
     /// Close tool admissions without cancelling answer verification/hooks.
     pub fn cancel_tools(&self) {
         self.tool_cancellation.cancel();
+    }
+
+    /// Only the realtime socket can mint this non-cloneable entry binding.
+    /// All resulting operations still enter execute's privacy, approval,
+    /// ledger, cancellation and post-dispatch checks.
+    #[cfg(all(windows, feature = "desktop-control"))]
+    pub async fn execute_spoken_opening(
+        &self,
+        mut call: ToolCallRequest,
+        ticket: crate::live_analysis::fast_control::SpokenOpening,
+    ) -> Result<ExternalToolOutput, CoreError> {
+        use crate::tools::nexa_desktop::native::{self, LiveRoute};
+        let words = &self.input.user_prompt;
+        let invalid = || {
+            CoreError::InvalidInput("The spoken application request is no longer current.".into())
+        };
+        if self.input.runtime_provider != "live"
+            || !self.input.config.nexa_mode_control()
+            || self.input.config.fast_instruction_only
+            || self.input.config.execution_mode.is_plan()
+            || self.input.tool_scope.is_some()
+            || call.name != "computer_use"
+            || crate::nexa_mode::restrict_gestures(words)
+        {
+            return Err(invalid());
+        }
+        let args = serde_json::from_str(&call.arguments).map_err(|_| invalid())?;
+        let frame = ticket
+            .validate(&call.id, words, &args)
+            .ok_or_else(invalid)?;
+        let route = tokio::select! {
+            biased;
+            _ = self.tool_cancellation.cancelled() => return Err(CoreError::Cancelled("Stopped by user".into())),
+            route = native::live_route(&self.input.tools, &self.input.conversation_id, words, frame) => route,
+        };
+        match route {
+            LiveRoute::Inspect => {
+                call.arguments =
+                    serde_json::json!({"action":"look","view":"desktop","frame":frame}).to_string();
+                self.execute(call).await
+            }
+            LiveRoute::Installed(proposal) => {
+                call.arguments =
+                    serde_json::json!({"action":native::ACTION,"frame":frame}).to_string();
+                native::PROPOSAL
+                    .scope(Some(proposal), self.execute(call))
+                    .await
+            }
+            LiveRoute::ExistingOrVisual => self.execute(call).await,
+        }
     }
 
     pub async fn execute(&self, call: ToolCallRequest) -> Result<ExternalToolOutput, CoreError> {
@@ -3139,6 +3213,7 @@ impl ExternalToolSession {
         self.privacy_lease.ensure_current()?;
         if !intermediate {
             self.ensure_not_suspended()?;
+            delegation::ensure_collected(&self.input.tools)?;
             self.ensure_delegated_recovery_clear()?;
             let source_scope = self
                 .input
@@ -3166,6 +3241,7 @@ impl ExternalToolSession {
         self.privacy_lease.ensure_current()?;
         if !intermediate {
             self.ensure_not_suspended()?;
+            delegation::ensure_collected(&self.input.tools)?;
             self.ensure_delegated_recovery_clear()?;
             if let Some(error) = state.unbound_recovery_error() {
                 return Err(error);

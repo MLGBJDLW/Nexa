@@ -324,6 +324,8 @@ test.beforeEach(async ({ page }) => {
           }];
         case 'list_personas_cmd':
           return [];
+        case 'list_tool_access_map_cmd':
+          return args.workerOnly ? ['search_knowledge_base', 'web_search', 'run_shell', 'create_file'].map(name => ({ name })) : [];
         case 'list_mcp_servers_cmd':
           return [{
             id: 'mcp-web',
@@ -692,10 +694,12 @@ test('shows subagent cards in chat and tool permissions in settings', async ({ p
   await expect(page.getByText('Max worker calls / turn')).toBeVisible();
   await expect(page.getByText('Token budget / turn')).toBeVisible();
   await page.getByRole('button', { name: /^Research/ }).click();
-  await page.getByRole('button', { name: /^Workflow Plans/ }).click();
+  await page.getByRole('button', { name: /^Write and maintain/ }).click();
   await page.getByRole('button', { name: /^Delegated skills/ }).click();
   await expect(page.getByText('search_knowledge_base', { exact: true }).first()).toBeVisible();
-  await expect(page.getByText('record_verification', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('run_shell', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('create_file', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('record_verification', { exact: true })).toHaveCount(0);
   await expect(page.getByText('web_search', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Inherit tools authorized for the parent' })).toBeChecked();
   await expect(page.getByText('Critic Format')).toBeVisible();
@@ -757,17 +761,29 @@ test('marks persisted nonterminal lifecycle state unverified without stale contr
   await expect(chatLog.getByTestId('subagent-parent-controls')).toHaveCount(0);
 });
 
-test('Fleet opens in the chat capsule and returns from a worker without resizing the reading area', async ({ page }) => {
+test('Fleet opens in the chat capsule and returns from a worker without resizing the reading area', async ({ page }, info) => {
   await page.goto('/chat/conv-subagent-controls');
   const draft = page.getByTestId('chat-input-textarea');
   await draft.fill('Keep this unfinished thought');
   const reading = page.getByTestId('chat-reading-surface');
   const width = (await reading.boundingBox())!.width;
-  await expect(page.getByTestId('fleet-pill')).toHaveCount(0);
+  const pill = page.getByTestId('fleet-pill');
+  await expect(pill).toHaveCount(0);
+  // A wallpaper theme may use translucent surfaces for ordinary cards.
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    root.dataset.customTheme = 'true';
+    root.dataset.themeBackdrop = 'true';
+    root.style.setProperty('--color-surface-1', 'rgba(251, 246, 237, 0.25)');
+    root.style.setProperty('--theme-opaque-surface-1', 'rgb(251, 246, 237)');
+  });
   await publishFleetCandidates(page, 'conv-subagent-controls');
   const fleet = page.getByTestId('fleet-dock');
   await expect(fleet.getByTestId('fleet-candidate')).toHaveCount(2);
   await expect(page.getByTestId('chat-capsule-host').getByTestId('fleet-dock')).toBeVisible();
+  await expect(pill).toBeHidden();
+  await expect(fleet).toHaveCSS('background-color', 'rgb(251, 246, 237)');
+  await fleet.screenshot({ path: info.outputPath('fleet-wallpaper.png') });
   expect((await reading.boundingBox())!.width).toBe(width);
   const [firstCard, secondCard] = await fleet.getByTestId('fleet-candidate').evaluateAll(
     (cards) => cards.map((card) => {
@@ -780,16 +796,30 @@ test('Fleet opens in the chat capsule and returns from a worker without resizing
   await fleet.getByRole('button', { name: 'Close', exact: true }).click();
   await page.evaluate(() => window.dispatchEvent(new Event('nexa:workspace-changed')));
   await expect(fleet).toHaveCount(0);
-  await page.getByTestId('fleet-pill').click();
+  await pill.click();
+  await expect(pill).toBeHidden();
+  await expect(fleet.getByRole('button', { name: 'Close', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(pill).toBeFocused();
+  await pill.click();
   await fleet.getByTestId('task-board-subtask').getByRole('button').click();
   await expect(page.getByTestId('subagent-workspace')).toBeVisible();
   await expect(fleet).toHaveCount(0);
+  await expect(pill).toBeHidden();
   await page.getByTestId('subagent-workspace').getByLabel('Close panel', { exact: true }).click();
   await expect(page.getByTestId('subagent-workspace')).toHaveCount(0);
+  await expect(pill).toBeHidden();
+  await fleet.getByRole('button', { name: 'Multi-agent orchestrator' }).click();
+  await expect(fleet).toHaveAccessibleName('Multi-agent orchestrator');
+  await expect(pill).toBeHidden();
+  await fleet.getByRole('button', { name: 'Chat worktree', exact: true }).click();
+  await expect(fleet).toHaveAccessibleName('Chat worktree');
+  await expect(pill).toBeHidden();
+  await fleet.getByRole('button', { name: 'Live Fleet', exact: true }).click();
   await fleet.getByRole('button', { name: 'Toggle Browser Workspace' }).click();
   await expect(page.getByTestId('browser-dock')).toBeVisible();
   await expect(fleet).toHaveCount(0);
-  await page.getByTestId('fleet-pill').click();
+  await pill.click();
   await expect(page.getByTestId('browser-dock')).toHaveCount(0);
   const bounds = await fleet.boundingBox();
   expect(bounds!.width).toBeGreaterThanOrEqual(380);
@@ -809,6 +839,7 @@ test('390px Fleet leaves a pill on arrival and opens a fitted bottom sheet on re
   await expect(sheet).toHaveCount(0);
   await pill.click();
   await expect(sheet.getByTestId('fleet-candidate')).toHaveCount(2);
+  await expect(pill).toBeHidden();
   await expect.poll(async () => Math.round((await sheet.boundingBox())!.y + (await sheet.boundingBox())!.height)).toBe(844);
   expect((await sheet.boundingBox())!.width).toBeLessThanOrEqual(390);
   await page.keyboard.press('Escape');
@@ -825,6 +856,7 @@ test('opens the child workspace from the capsule and preserves the parent draft 
   await board.getByTestId('task-board-subtask').getByRole('button').click();
   const dock = page.getByTestId('subagent-workspace');
   await expect(dock).toContainText('Live child answer');
+  await expect(board).toBeHidden();
   await expect(dock.getByTestId('subagent-workspace-route')).toHaveText('openai_codex · gpt-6.1-sol');
   await dock.getByText('Thinking', { exact: true }).click();
   await expect(dock).toContainText('Inspecting the source carefully.');
@@ -836,6 +868,7 @@ test('opens the child workspace from the capsule and preserves the parent draft 
   await dock.getByLabel('Add an instruction to this subtask').fill('Unsent child draft');
   await dock.getByLabel('Close panel', { exact: true }).click();
   await expect(dock).toHaveCount(0);
+  await expect(board.getByTestId('task-board-expanded')).toBeVisible();
   expect(await page.evaluate(() => (window as any).__childControls.map((entry: any) => entry.action))).toEqual(['input']);
   await board.getByTestId('task-board-subtask').getByRole('button').click();
   await expect(dock.getByLabel('Add an instruction to this subtask')).toHaveValue('Unsent child draft');

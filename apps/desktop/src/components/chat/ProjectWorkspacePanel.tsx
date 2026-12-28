@@ -14,6 +14,7 @@ import { WorkspaceRulesPanel } from './WorkspaceRulesPanel';
 
 interface ProjectWorkspacePanelProps {
   projectId: string | null;
+  workspaceRoots?: Project['workspaceRoots'];
   open: boolean;
   onClose: () => void;
   onManageFolders?: (project: Project) => void;
@@ -46,7 +47,7 @@ const REVIEW_STATE_KEYS: Record<api.ProjectEvent['reviewState'], TranslationKey>
   rejected: 'project.workspaceReviewRejected',
 };
 
-export function ProjectWorkspacePanel({ projectId, open, onClose, onManageFolders }: ProjectWorkspacePanelProps) {
+export function ProjectWorkspacePanel({ projectId, workspaceRoots, open, onClose, onManageFolders }: ProjectWorkspacePanelProps) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [project, setProject] = useState<Project | null>(null);
@@ -85,6 +86,14 @@ export function ProjectWorkspacePanel({ projectId, open, onClose, onManageFolder
   useEffect(() => {
     if (open) void load();
   }, [open, load]);
+
+  // A workspace grant can arrive while the project brief is being edited.
+  // Refresh only the folder list, leaving unsaved description and rules intact.
+  useEffect(() => {
+    if (workspaceRoots) {
+      setProject(current => current?.id === projectId ? { ...current, workspaceRoots } : current);
+    }
+  }, [projectId, workspaceRoots]);
 
   const saveOverview = async () => {
     if (!projectId || !project) return;

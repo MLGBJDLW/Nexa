@@ -747,6 +747,7 @@ export type ProviderNativeSearchEngine =
   | 'perplexity';
 export type WebSearchCustomProviderPreset =
   | 'deepseek'
+  | 'bailian'
   | 'brave'
   | 'tavily'
   | 'anysearch'
@@ -754,6 +755,7 @@ export type WebSearchCustomProviderPreset =
   | 'searxng';
 export type WebSearchEngine =
   | 'deepseek'
+  | 'bailian'
   | 'baidu'
   | 'sogou'
   | 'google'

@@ -3,8 +3,10 @@ use super::*;
 /// A delegated route names saved account configuration, never credentials.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub(super) struct SubagentRouteArgs {
-    #[serde(default)]
-    pub(super) isolation: nexa_core::workspace::worker::WorkerIsolationMode,
+    /// Omission lets the host pick a private checkout for explicitly requested
+    /// writes/checks. Explicit inherit is always a hard read-only boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) isolation: Option<nexa_core::workspace::worker::WorkerIsolationMode>,
     #[serde(default)]
     pub(super) staged_files: Vec<String>,
     #[serde(default)]

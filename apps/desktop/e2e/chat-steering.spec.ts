@@ -225,7 +225,12 @@ test.beforeEach(async ({ page }) => {
         content: 'Continue this task after a durable pause',
         toolCallId: null,
         toolCalls: [],
-        artifacts: {kind:'chatSendContext', executionMode:{kind:'executionMode',version:1,mode:'plan'}},
+        artifacts: {
+          kind:'chatSendContext', executionMode:{kind:'executionMode',version:1,mode:'plan'},
+          powerMode:{kind:'agentPowerMode',version:1,mode:'nexus'},
+          collaborationMode:{kind:'agentCollaborationMode',version:1,mode:'mixtureOfAgents',preset:'custom'},
+          moaRoles:{analyst:{connectionId:'cfg-1',provider:'open_ai',model:'reviewer'}},
+        },
         tokenCount: 0,
         createdAt: nowIso,
         sortOrder: 0,
@@ -997,6 +1002,31 @@ test('Fast from a shortcut leaves an active chat and its Stop button independent
   await expect.poll(()=>page.evaluate(()=>(window as any).__STEERING_E2E__.steerCalls)).toEqual([]);
 });
 
+test('Fast explains an incompatible control route without exposing the host diagnostic or replacing chat',async({page})=>{
+  await page.goto('/chat/conv-steering');
+  await page.evaluate(()=>{
+    const host=(window as any).__TAURI_INTERNALS__;
+    const original=host.invoke;
+    host.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='agent_chat_cmd' && args.request.userArtifacts?.computerUseFast) {
+        throw new Error('Nexa Mode requires a direct API model. Select a model for fixture-private.');
+      }
+      return original(cmd,args,options);
+    };
+  });
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  const field=panel.getByRole('textbox');
+  await field.fill('Search my project');
+  await field.press('Enter');
+  await expect(panel.getByRole('alert')).toContainText('Choose a direct API model for Nexa Mode');
+  await expect(panel).not.toContainText('fixture-private');
+  await expect(field).toHaveValue('Search my project');
+  await page.getByTestId('chat-input-textarea').fill('Keep using my chat model');
+  await page.getByTestId('chat-input-textarea').press('Enter');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__STEERING_E2E__.chatMessages)).toEqual(['Keep using my chat model']);
+});
+
 test('Fast hides private startup errors without consuming the draft',async({page})=>{
   await page.goto('/chat/conv-steering');
   await page.evaluate(()=>{
@@ -1061,6 +1091,38 @@ test('Fast recolors, enlarges and clears its own caption without editing documen
   expect(await page.evaluate(()=>(window as any).__STEERING_E2E__.chatMessages)).toEqual(['Where is the calendar?']);
   await ask('把文档里的标题改成红色');
   await expect.poll(()=>page.evaluate(()=>(window as any).__STEERING_E2E__.chatMessages)).toEqual(['Where is the calendar?','把文档里的标题改成红色']);
+});
+
+test('Fast projects the admitted tool source, control receipt and user takeover without leaking arguments', async ({page}) => {
+  await page.goto('/chat/conv-steering');
+  await page.getByTestId('open-computer-use-panel').click();
+  const bar=page.getByTestId('computer-use-panel');
+  await bar.getByRole('textbox').fill('Check my workspace');
+  await bar.getByRole('textbox').press('Enter');
+  await expect(bar.getByRole('button',{name:'Stop current action'})).toBeVisible();
+  const send = (toolName:string, callId:string, artifacts?:object) => page.evaluate(({toolName,callId,artifacts}) => {
+    (window as any).__EMIT_AGENT_PROGRESS__('agent://run-event',{
+      conversationId:'fast-control-test', toolName, callId,
+      arguments:'{"action":"click","targetKind":"window","text":"private-input"}',
+      capabilities:{inputStreaming:'none',renderKind:'generic',readOnly:false,destructive:false,concurrencySafe:false,interruptBehavior:'block',resourceKeys:[]},
+      ...(artifacts ? {type:'toolCallResult',artifacts,isError:'code' in artifacts,content:'private-receipt'} : {type:'toolCallStart'}),
+    });
+  },{toolName,callId,artifacts});
+  const source = bar.getByTestId('fast-operation-source');
+  await send('read_file','file');
+  await expect(source).toHaveAttribute('data-source','files');
+  await send('read_file','file',{});
+  await send('web_search','web');
+  await expect(source).toHaveAttribute('data-source','web');
+  await send('web_search','web',{});
+  await send('computer_use','screen');
+  await expect(source).toHaveText('Screen');
+  await send('computer_use','screen',{data:{delivery:'background',route:'invoke_pattern'}});
+  await expect(source).toHaveText('UI control');
+  await send('computer_use','withheld');
+  await send('computer_use','withheld',{code:'desktop_pace_interrupted',sideEffect:'not_started'});
+  await expect(bar.getByRole('alert')).toContainText('No input was sent for this step');
+  await expect(bar).not.toContainText('private-');
 });
 
 test('Fast keeps intermediate attempts and routine final receipts off the desktop', async ({page}) => {
@@ -1203,6 +1265,60 @@ for (const late of [false,true]) {
     });
   });
 }
+
+test('Fast control access fences voice tickets and project IDs across surface changes',async({page})=>{
+  await page.goto('/chat/conv-steering');
+  await page.evaluate(()=>{
+    const w=window as any;
+    const invoke=w.__TAURI_INTERNALS__.invoke;
+    w.surfaceCalls={requests:[],workspaces:[]};
+    w.__TAURI_INTERNALS__.invoke=async(cmd:string,args:any,options:any)=>{
+      if(cmd==='create_fast_workspace_cmd'){
+        w.surfaceCalls.workspaces.push(args);
+        return 'fast-control-scope-'+w.surfaceCalls.workspaces.length;
+      }
+      if(cmd==='agent_chat_cmd'){
+        w.surfaceCalls.requests.push(args.request);
+        const id=args.request.conversationId;
+        return {sessionId:id,runId:'run-'+id,turnId:'turn-'+id,state:'starting'};
+      }
+      return invoke(cmd,args,options);
+    };
+  });
+  const select = (mode:string, project:string) => page.evaluate(({mode,project})=>{
+    localStorage.setItem('nexa.computerUse.preferences',JSON.stringify({
+      surfaceMode:mode, surfaceProjectId:project, autoSend:false, instructions:'',
+      realtime:{connectionId:'rt',protocol:'openAiRealtime',model:'real-voice'},
+    }));
+    window.dispatchEvent(new Event('nexa:fast-preferences'));
+  },{mode,project});
+  const snapshot = () => page.evaluate(()=>(window as any).surfaceCalls);
+  await select('tools','project-a');
+  await page.getByTestId('open-computer-use-panel').click();
+  const panel=page.getByTestId('computer-use-panel');
+  const input=panel.getByRole('textbox');
+  for(const [index,[mode,project]] of [['tools','project-a'],['tools','project-b'],['screen','project-b'],['auto','project-b'],['auto','']].entries()){
+    if(index) {
+      await select(mode,project);
+      await expect(panel.getByRole('button',{name:'Stop current action'})).toHaveCount(0);
+    }
+    await input.fill('Inspect the request '+index);
+    await input.press('Enter');
+    await expect.poll(async()=>(await snapshot()).requests.length).toBe(index+1);
+    await expect(input).toHaveValue('');
+    const {requests,workspaces}=await snapshot();
+    const realtimeAllowed = mode === 'auto' && !project;
+    expect(requests[index].userArtifacts.computerUseSurface).toEqual(realtimeAllowed ? undefined : {mode,...(mode!=='screen'?{projectId:project}:{})});
+    expect(workspaces).toHaveLength(index+1);
+    expect(workspaces[index].voice).toEqual(realtimeAllowed ? expect.objectContaining({model:'real-voice'}) : null);
+    expect(new Set(workspaces.map((item:any)=>item.epoch)).size).toBe(index+1);
+  }
+  const chat=page.getByTestId('chat-input-textarea');
+  await chat.fill('Ordinary chat');
+  await chat.press('Enter');
+  await expect.poll(async()=>(await snapshot()).requests.length).toBe(6);
+  expect((await snapshot()).requests.at(-1).userArtifacts?.computerUseSurface).toBeUndefined();
+});
 
 test('Fast panel sends a dedicated control request even without custom instructions', async ({page}) => {
   await page.goto('/chat/conv-steering');
@@ -1578,6 +1694,11 @@ test('reload preserves partial output and resumes with the send button without a
   await expect.poll(() => page.evaluate(() => (window as any).__STEERING_E2E__.resumeRequests.length)).toBe(1);
   const request = await page.evaluate(() => (window as any).__STEERING_E2E__.resumeRequests[0]);
   expect(request.resumeCheckpointId).toBe('checkpoint-paused-hydration');
+  expect(request).toMatchObject({
+    powerMode:'nexus', collaborationMode:'mixtureOfAgents', moaPreset:'custom',
+    moaRoles:{analyst:{connectionId:'cfg-1',provider:'open_ai',model:'reviewer'}},
+  });
+  expect(request).not.toHaveProperty('continuationUserMessageId');
   expect(request.idempotencyKey).toBe('task-resume:checkpoint-paused-hydration');
   expect(request.message).toContain('durable checkpoint');
 });

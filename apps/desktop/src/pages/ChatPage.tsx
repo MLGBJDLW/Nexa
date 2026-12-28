@@ -52,6 +52,7 @@ import type { AgentConfig, AppConfig, Conversation, ImageAttachment } from '../t
 import { formatUserError } from '../lib/userError';
 import { useSpeechPlayback } from '../features/voice/SpeechPlaybackProvider';
 import { isGoalMessage, isSteeringMessage } from '../lib/chatMessageGuards';
+import { latestArchitectureArtifacts } from '../lib/chatOrchestrationPolicy';
 import { activeGoalFromSnapshot, getActiveGoalContext, goalSummary, type GoalControl, type GoalSnapshot } from '../lib/goalContext';
 import { interactionStore } from '../lib/interactionStore';
 import type { FormattedQuestionResponse } from '../lib/questionCards';
@@ -100,6 +101,7 @@ interface ChatRouteState {
   startConversation?: boolean;
   taskOrchestratorRunId?: string | null;
   resumeCheckpointId?: string | null;
+  resumeUserMessageId?: string | null;
 }
 
 const COMPACTION_STORAGE_PREFIX = 'nexa.context-compaction.v1.';
@@ -583,6 +585,10 @@ export function ChatPage() {
     draftRouteKey: location.key,
     activePersonaId,
   });
+  const previousTurnArtifacts = useMemo(
+    () => latestArchitectureArtifacts(chat.activeId, chat.messages, chat.hasNewerMessages),
+    [chat.activeId, chat.messages, chat.hasNewerMessages],
+  );
   const schedules = useConversationSchedules(chat.toolCalls
     .filter(call => call.toolName === 'automation' && (call.status === 'done' || call.status === 'error'))
     .map(call => call.callId).join(','));
@@ -905,6 +911,8 @@ export function ChatPage() {
               visionTurnOverride: inputOptions?.visionTurnOverride,
               taskOrchestratorRunId: inputOptions?.taskOrchestratorRunId,
               interactionContinuation: isDurableInteractionResponse,
+              continuationUserMessageId: isDurableInteractionResponse && activeInteraction
+                ? chat.turns.find(turn => turn.id === activeInteraction.turnId)?.userMessageId : undefined,
             }
           : undefined,
       );
@@ -914,7 +922,7 @@ export function ChatPage() {
       }
       return accepted;
     },
-    [activePersonaId, chat.send, pendingGraphContext, personas, setPersona],
+    [activePersonaId, activeInteraction, chat.send, chat.turns, pendingGraphContext, personas, setPersona],
   );
 
   const handleQuestionSubmit = useCallback((message: string, artifact: ArtifactPayload) => {
@@ -1027,6 +1035,7 @@ export function ChatPage() {
         undefined,
         {
           resumeCheckpointId: resume.checkpoint.id,
+          continuationUserMessageId: run.userMessageId,
           userArtifacts: {
             kind: 'checkpointContinuation',
             version: 1,
@@ -1197,6 +1206,7 @@ export function ChatPage() {
   const initialSystemPrompt = (routeState?.systemPrompt ?? '').trim();
   const initialTaskOrchestratorRunId = (routeState?.taskOrchestratorRunId ?? '').trim();
   const initialResumeCheckpointId = (routeState?.resumeCheckpointId ?? '').trim();
+  const initialResumeUserMessageId = (routeState?.resumeUserMessageId ?? '').trim();
   const initialSourceScopeKey = initialSourceIds.join(',');
   const initialCollectionKey = collectionContext ? JSON.stringify(collectionContext) : '';
 
@@ -1240,6 +1250,7 @@ export function ChatPage() {
               ...(initialResumeCheckpointId
                 ? {
                     resumeCheckpointId: initialResumeCheckpointId,
+                    continuationUserMessageId: initialResumeUserMessageId,
                     userArtifacts: {
                       kind: 'checkpointContinuation',
                       version: 1,
@@ -1263,6 +1274,7 @@ export function ChatPage() {
     initialSystemPrompt,
     initialTaskOrchestratorRunId,
     initialResumeCheckpointId,
+    initialResumeUserMessageId,
     initialCollectionContext,
     initialCollectionKey,
     initialSourceIds,
@@ -2120,7 +2132,8 @@ export function ChatPage() {
             </div>
             <TaskBoard
               fleet={{ host: fleetHost, open: !!chat.activeId && fleetConversation === chat.activeId, setOpen: handleFleetOpenChange,
-                otherDockOpen: !!workspacePane || browserOpen || !!subagentView, projectId: chat.activeConversation?.projectId, conversations: chat.conversations, running: chat.runningConversationIds, onBrowser: handleToggleBrowser, readOnly: isArchivedConversation }}
+                otherDock: activeWorkspacePane || subagentView?.conversationId === chat.activeId ? 'capsule' : browserOpen ? 'browser' : null,
+                projectId: chat.activeConversation?.projectId, conversations: chat.conversations, running: chat.runningConversationIds, onBrowser: handleToggleBrowser, readOnly: isArchivedConversation }}
               schedules={schedules.byConversation.get(chat.activeId ?? '')}
               onSchedulesRefresh={schedules.refresh}
               conversationId={chat.activeId}
@@ -2258,6 +2271,7 @@ export function ChatPage() {
               duplexActive={duplexActive}
               onDictationChange={setComposerDictating}
               panelDictating={panelDictating}
+              previousTurnArtifacts={previousTurnArtifacts}
               promotedDraft={!!chat.activeId && promotedVoiceDraft.current === chat.activeId}
               voiceSendRef={voiceSendRef}
               agentRuntime={acpAgent ? 'acp' : manualCompactionAvailable ? 'api' : 'subscription'}
@@ -2309,7 +2323,7 @@ export function ChatPage() {
                   isCompacting={isCompacting}
                   historyFork={historyFork}
                   turnTiming={chat.turnTiming}
-                  taskPhase={chat.taskRun?.phase}
+                  taskPhase={chat.taskPhase}
                   onConfigureContext={openContextPolicy}
                 />
                 )}

@@ -15,6 +15,48 @@ fn checkout_text(path: PathBuf) -> String {
 }
 
 #[tokio::test]
+async fn worker_candidate_stays_bound_to_primary_workspace_after_read_root_addition() {
+    let (dir, db, chat, _, source) = fixture().await;
+    let additional = dir.path().join("references");
+    fs::create_dir(&additional).unwrap();
+    fs::write(additional.join("same.txt"), "reference").unwrap();
+    let project = db.get_conversation(&chat).unwrap().project_id.unwrap();
+    let roots = |first: &Path, second: &Path| {
+        db.update_project(
+            &project,
+            &serde_json::from_value(serde_json::json!({"workspaceRoots":[first,second]})).unwrap(),
+        )
+        .unwrap();
+    };
+    let initial = db.conversation_workspace(&chat).unwrap().unwrap();
+    let mode = WorkerIsolationMode::ArtifactStaging;
+    let lease = WorkerIsolationLease::prepare(&db, mode, &initial, &["same.txt".into()])
+        .await
+        .unwrap();
+    fs::write(checkout(&lease).join("same.txt"), "candidate\n").unwrap();
+    let record = lease
+        .finish(&db, &chat, "Review", &[], None)
+        .await
+        .unwrap()
+        .unwrap();
+    let id = Uuid::parse_str(&record.id).unwrap();
+    roots(&additional, &source);
+    assert!(decide(&db, &chat, id, true).await.is_err());
+    roots(&source, &additional);
+    decide(&db, &chat, id, true).await.unwrap();
+    assert_eq!(checkout_text(source.join("same.txt")), "candidate\n");
+    assert_eq!(checkout_text(additional.join("same.txt")), "reference");
+    let extended = db.conversation_workspace(&chat).unwrap().unwrap();
+    let next = WorkerIsolationLease::prepare(&db, mode, &extended, &["same.txt".into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        checkout_text(checkout(&next).join("same.txt")),
+        "candidate\n"
+    );
+}
+
+#[tokio::test]
 async fn dependent_shards_read_transitive_changes_and_promote_only_their_own_deltas_in_order() {
     for mode in [
         WorkerIsolationMode::ArtifactStaging,

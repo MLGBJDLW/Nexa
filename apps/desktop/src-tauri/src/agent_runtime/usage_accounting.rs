@@ -10,6 +10,7 @@ pub(super) struct RuntimeUsageAccounting {
     run: Option<String>,
     subtask: Option<String>,
     provider: String,
+    operation: &'static str,
     scope: String,
     started: Instant,
     previous: Usage,
@@ -303,6 +304,7 @@ impl RuntimeUsageAccounting {
         cancellation: nexa_core::agent::CancellationToken,
         usage_owner: Option<(String, String)>,
     ) -> Result<Self, CoreError> {
+        let usage_owner_is_worker = usage_owner.is_some();
         let (run, subtask) = match usage_owner {
             Some((run, subtask)) => {
                 if db.get_agent_subtask_run(&subtask)?.parent_run_id != run {
@@ -324,6 +326,11 @@ impl RuntimeUsageAccounting {
             run,
             subtask,
             provider: provider.into(),
+            operation: if usage_owner_is_worker {
+                "subagent"
+            } else {
+                "agent_main"
+            },
             scope: uuid::Uuid::new_v4().to_string(),
             started: Instant::now(),
             previous: Usage::default(),
@@ -331,6 +338,23 @@ impl RuntimeUsageAccounting {
             cancellation,
             finished: false,
         })
+    }
+
+    pub(super) fn finish_advisor(
+        mut self,
+        model: &str,
+        usage: &Usage,
+        accepted: bool,
+    ) -> Result<(), CoreError> {
+        self.operation = "moa_advisor";
+        let reported =
+            usage.total_tokens > 0 || usage.prompt_tokens > 0 || usage.completion_tokens > 0;
+        self.persist(
+            model,
+            usage.clone(),
+            if accepted { "success" } else { "error" },
+            reported,
+        )
     }
 
     pub(super) fn observe(&mut self, model: &str, usage: &Usage) -> Result<(), CoreError> {
@@ -424,11 +448,7 @@ impl RuntimeUsageAccounting {
             model_id: model,
             raw_model_id: Some(model),
             modality: "language_model",
-            operation_kind: if self.subtask.is_some() {
-                "subagent"
-            } else {
-                "agent_main"
-            },
+            operation_kind: self.operation,
             conversation_id: Some(&self.conversation),
             turn_id: Some(&self.turn),
             run_id: self.run.as_deref(),
@@ -443,7 +463,8 @@ impl RuntimeUsageAccounting {
             cache_creation_tokens: usage.cache_creation_tokens.unwrap_or(0).into(),
             usage_source: if reported { "provider" } else { "unknown" },
             request_status: status,
-            latency_ms: Some(self.started.elapsed().as_millis().min(u64::MAX.into()) as u64),
+            latency_ms: (self.operation != "moa_advisor")
+                .then(|| self.started.elapsed().as_millis().min(u64::MAX.into()) as u64),
             time_to_first_token_ms: None,
             upstream_provider_id: None,
             cache_outcome_reason: None,

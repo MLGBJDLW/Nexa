@@ -223,6 +223,9 @@ test.beforeEach(async ({ page }) => {
           messagesByConversation[conversationId] = [userMessage];
           conversations[conversationId].updatedAt = new Date().toISOString();
 
+          (window as Window & { __waitForSubagents?: () => void }).__waitForSubagents = () => emitEvent('agent://run-event', {
+            conversationId, type: 'controllerStatus', code: 'waiting_for_subagents', content: 'Controller telemetry', tone: 'muted',
+          });
           (window as Window & { __emitPresentationBurst?: () => void }).__emitPresentationBurst = () => emitEvent('agent://run-event', {
             conversationId, type: 'textDelta', delta: 'Fluid example '.repeat(120),
           });
@@ -359,6 +362,14 @@ test('keeps timing above the composer, animates the brain and smoothly reveals p
   const ink = page.getByTestId('thinking-brain').locator('.thinking-brain-ink path').first();
   await expect.poll(() => ink.evaluate(node => getComputedStyle(node).animationName)).toBe('thinking-brain-draw');
   await toggle.screenshot({ path: testInfo.outputPath('thinking-brain.png') });
+  await page.evaluate(() => (window as Window & { __waitForSubagents?: () => void }).__waitForSubagents?.());
+  const waiting = page.getByTestId('chat-waiting-for-subagents');
+  await expect(waiting).toHaveText('Waiting for subagent results');
+  await expect(page.getByTestId('chat-turn-elapsed')).toContainText('Waiting for subagent results');
+  await expect(page.getByTestId('chat-context-trigger')).toHaveAccessibleName(/Waiting for subagent results/);
+  await expect(page.getByTestId('chat-stop')).toBeEnabled();
+  await expect(page.getByText('Controller telemetry')).toHaveCount(0);
+  await expect(toggle).toHaveAttribute('data-trace-state', 'complete');
   const lengths = await page.evaluate(async () => {
     const values: number[] = [];
     const observe = () => document.querySelectorAll('[data-markdown-source-chars]').forEach(node => values.push(Number(node.getAttribute('data-markdown-source-chars'))));
@@ -371,6 +382,10 @@ test('keeps timing above the composer, animates the brain and smoothly reveals p
   });
   expect(lengths.filter(value => value > 0 && value < 'Fluid example '.repeat(120).length).length).toBeGreaterThanOrEqual(2);
   expect(lengths).toContain('Fluid example '.repeat(120).length);
+  await expect(waiting).toHaveCount(0);
+  await expect(page.getByTestId('chat-turn-elapsed')).toContainText('Generating');
+  await expect(page.getByTestId('chat-context-trigger')).toHaveAccessibleName(/Generating/);
+  await expect(page.locator('[data-testid="thinking-trace-toggle"][data-trace-state="active"]')).toHaveCount(0);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   // Reasoning can finish as output starts; the global rule remains static for any active icon.
   const animation = await page.evaluate(() => {
@@ -381,6 +396,8 @@ test('keeps timing above the composer, animates the brain and smoothly reveals p
   await page.evaluate(() => (window as Window & { __finishSilentStream__?: () => void }).__finishSilentStream__?.());
   await expect(page.getByText('Final answer: keep the stream alive until the real result arrives.')).toBeVisible();
   await expect(page.getByText(/Fluid example/)).toHaveCount(0);
+  await expect(page.getByTestId('chat-turn-elapsed')).not.toContainText(/Thinking|Reasoning|Generating/);
+  await expect(page.locator('[data-testid="thinking-trace-toggle"][data-trace-state="active"]')).toHaveCount(0);
 });
 
 test('keeps a live stream active when keepalive events arrive during a long silent phase', async ({ page }) => {

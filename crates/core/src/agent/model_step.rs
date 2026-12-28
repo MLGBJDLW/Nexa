@@ -161,6 +161,7 @@ pub(super) struct ModelStepOutput {
 /// permission, cancellation and evidence path. There is no provider sample to
 /// bill for it. Only the host capability can route the resulting public call.
 pub(super) enum ControllerStep {
+    Read(crate::nexa_mode::hybrid::Read),
     Observe { local_phone: bool },
     Gesture(serde_json::Value),
     Report(String),
@@ -172,6 +173,12 @@ pub(super) fn fast_controller_step(
     context_breakdown: context::ContextUsageBreakdown,
 ) -> ModelStepOutcome {
     let (full_content, tool_calls, finish) = match step {
+        ControllerStep::Read(read) => (
+            String::new(),
+            vec![ToolCallRequest { id:format!("bar-read-{}",Uuid::new_v4()),name:read.name.to_owned(),
+                arguments:read.args.to_string(),thought_signature:None }],
+            FinishReason::ToolCalls,
+        ),
         ControllerStep::Observe {local_phone} => (
             String::new(),
             vec![ToolCallRequest {
@@ -404,6 +411,9 @@ impl AgentExecutor {
         tx: &mpsc::Sender<AgentEvent>,
         persisted_trace_items: &mut Vec<PersistedTraceItem>,
     ) -> InterruptedProviderDraftAdmission {
+        if delegation::outstanding(&self.tools) {
+            return InterruptedProviderDraftAdmission::Absent;
+        }
         let full_content = match capture.output_recovery {
             Some(recovery) => recovery.canonical_interrupted_content(capture.sample_content),
             None => capture.sample_content.to_string(),
@@ -875,16 +885,20 @@ impl AgentExecutor {
                         *context_recovery_attempts = 0;
                     }
                     chunk_count += 1;
-                    // Forward thinking deltas.
+                    // Keep late reasoning for provider replay/accounting, but
+                    // never reopen the live thinking phase after visible text
+                    // in this sample. A new model step starts with fresh state.
                     if let Some(ref thinking) = chunk.thinking_delta {
                         if !thinking.is_empty() {
                             thinking_delta_seen = true;
                             iteration_thinking.push_str(thinking);
-                            let _ = tx
-                                .send(AgentEvent::Thinking {
-                                    content: thinking.clone(),
-                                })
-                                .await;
+                            if buffer_answer_projection || !answer_delta_seen {
+                                let _ = tx
+                                    .send(AgentEvent::Thinking {
+                                        content: thinking.clone(),
+                                    })
+                                    .await;
+                            }
                         }
                     }
                     // Forward text deltas.

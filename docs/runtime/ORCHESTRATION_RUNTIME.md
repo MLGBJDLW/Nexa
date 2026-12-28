@@ -194,6 +194,16 @@ selection. Changes made during a response apply to the next fresh turn. The
 active actor, advisors and workers retain the configuration under which they
 started. Steering updates the active task without changing its providers.
 
+The first accepted desktop launch transfers the project draft's Nexus,
+role assignments, review preset and quality limits to the new conversation ID
+before navigation. A failed launch leaves the draft available. Switching chats
+while a launch is pending preserves the original launch's settings on its own
+conversation. Explicitly turning a mode off is saved. For older chats missing
+preferences, the latest committed user prompt can restore the host's versioned
+architecture markers. Steering, temporary messages and historical timeline
+pages cannot supply a new default. Checkpoint and interaction continuations
+use the submitted turn settings, independently of edits for the next turn.
+
 An explicit role assignment replaces the default advisor lineup for any
 review preset. The host validates the connection, endpoint and model before
 launch. A custom lineup requires at least one assignment. When a review runs
@@ -207,7 +217,12 @@ with pinned roles, at least one selected advisor must return a complete reply.
 | Cross-model Code Review | On the first step and every second distinct step thereafter. An exact transport retry does not advance the cadence. |
 | Custom | Consults the selected roles once per user request. |
 
-Other built-in presets allow 90 seconds per advisor. The host applies the
+The other built-in presets share a 45-second deadline across all queued and
+running advisors in one round. Once a usable answer arrives, the round waits
+up to eight more seconds within the same deadline. These defaults belong to
+Nexa. The [LangGraph timeout policy](https://docs.langchain.com/oss/python/langgraph/fault-tolerance)
+illustrates how a fixed deadline can bound work independently of progress
+signals. The host applies the
 resolved parallelism, explicit call and per-step output limits, and soft token
 threshold to the advisor group. Advisors keep separate counters from tool-using
 workers and never consume dedicated worker verification slots. Queued calls
@@ -217,7 +232,24 @@ and reasoning settings. Partial failures preserve successful advice. The
 aggregator receives usage for its own invocation, including completed advice.
 Signed-in Codex and GitHub Copilot accounts can occupy advisor slots. The host
 opens a separate tool-free request for each slot and returns the advice to the
-aggregator. External ACP profiles use the worker routing path.
+aggregator.
+
+An ACP actor can consult pinned advisors once per request using Custom or
+Fast Review. Pick a role in Architecture, select an API model, Codex or
+Copilot and apply the assignment. The actor remains the selected external
+agent. Following the [ACP prompt lifecycle](https://agentclientprotocol.com/protocol/v1/prompt-turn),
+Nexa configures the session before asking advisors and sends a single
+`session/prompt` to the actor. Only the current privacy-filtered text enters
+the review. Native slash commands bypass it. Advice-bearing sessions stay out
+of the warm session pool. ACP agents can still be delegated workers. Their
+native tool access makes them unsuitable for tool-free advisor slots. Nexus
+and quality settings apply to the Nexa host tools available through the bridge.
+
+The run timeline keeps launch timings as diagnostic events. They cannot update
+the current phase or progress summary. The chat header separately shows
+advisor review, waiting for the acting model, reasoning and generation.
+If all pinned advisors fail or time out, the host reports that outcome and
+never charges an unselected replacement account.
 
 ## Workflow IR and Nexus execution
 
@@ -829,6 +861,52 @@ An isolated worker's `run_shell` uses the checkout, private temporary storage
 and the operating system's toolchain. It has no outbound network. Linked
 sources remain accessible through the scoped read tools.
 
+The provider settings form, single-worker schema and batch schema use the same
+delegation filter. The form shows capabilities available to the installed
+packages. The turn also applies its workspace, saved allowlist and parent
+permissions. An explicit empty tool list always stays empty.
+
+Omitting isolation keeps ordinary work read-only. A request for a delegated
+write, shell check, staged input or required check selects a private checkout.
+The primary workspace root determines which repository can supply a snapshot.
+Explicitly staged inputs use artifact staging even in a Git project.
+An explicit inherit request remains read-only. Browser, desktop, phone and
+worker lifecycle commands belong to the parent.
+
+Private shell checks advertise synchronous program and argument arrays.
+Legacy single commands that the direct parser can split are converted to the
+same arguments before scheduling and approval. Unsupported shell syntax,
+detached launches and service controls return a correction with a
+no-execution receipt. The loop guard and effect reconciliation still apply.
+
+A parent turn owns the approval dialog for its workers. Its file access mode
+also applies to delegated file reads. Full Access allows absolute reads.
+In Ask mode a new project folder must be approved and saved before use.
+The host revalidates linked references for each read. A queued worker accepts
+folder additions approved during that turn and rejects unrelated changes.
+A private checkout, its dependencies and a reviewed patch always use the
+original primary root. Extra folders never become worker write destinations.
+
+The [workspace access handler](../../crates/core/src/tools/workspace_access.rs)
+uses the active turn's permission mode. A full-access read outside the
+project does not add a permanent directory. In Ask mode, the folder prompt
+identifies the requesting tool and lists the canonical directories. Choosing
+to add them appends those directories to the project for all its chats.
+Parallel workers share that decision. A generic session approval cannot
+add a folder. Cancellation and refusal leave the project unchanged.
+Use the project folder editor to remove a directory. ACP reverse file services
+and terminal working directories use the same check. Explicit paths and
+ordinary command operands can be checked before a tool runs. A script's
+runtime access depends on its execution environment and shell privileges.
+
+On Windows, workspace verification can encounter a sharing violation or a
+byte-range lock while another tool still owns an activity. The scanner shares
+two short retry delays across one capture, evicts the affected cached hash
+and marks the snapshot pending if the conflict persists. The parent can
+poll the existing activity. The check or independent review must refer to
+the settled source before it can count toward completion. See
+[Windows error codes 32 and 33](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-).
+
 Inherited workers use read-only dispatch. For Git work, `git_worktree` snapshots
 the current working tree and index into a private checkout. For an ordinary
 folder, `artifact_staging` seeds the private workspace with the relative files in
@@ -958,8 +1036,28 @@ changes, avoiding lost notifications and repeated full-result polling. A timeout
 does not cancel workers. These cursors address the live, parent-owned batch;
 they do not recreate execution across application restart. Durable activity and
 subtask artifacts remain the recovery evidence, and unknown live handles remain
-explicitly unavailable. Child execution can outlive ordinary parent completion;
-the absence of fresh observation leaves its state unverified rather than cancelled.
+explicitly unavailable.
+
+## Final answers after delegation
+
+An early batch policy releases the parent to do other work. Before final
+synthesis, the parent must receive a terminal result for every worker it
+launched. A queued spawn, a wait timeout and a cancellation request all leave
+the worker outstanding. A terminal wait or batch snapshot accounts for only
+the results included in that response.
+
+The built-in loop collects available results at model boundaries. If it gets
+a proposed answer while results are outstanding, it withholds that draft,
+waits for the remaining workers and asks for a fresh answer with the results.
+The reserved answer-only step waits first. The join itself consumes no tool
+round. Codex, Copilot and ACP use the same host receipts for Nexa workers.
+The stream reports `waiting_for_subagents` and accepts cancellation or steering.
+Failures and cancellations are reported as incomplete work.
+
+On resuming the same parent run, the host reads its previous worker receipts
+from the durable subtask table. An unfinished row from a retired runtime gets
+a short settlement window. Missing terminal evidence requires recovery, and
+the host never launches a replacement from the old arguments.
 
 Batch observations include host-measured `waitedMs`. Matching, non-cancelled
 waits that actually waited at least one second and still have pending workers

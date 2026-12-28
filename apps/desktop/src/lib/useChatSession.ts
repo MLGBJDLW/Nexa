@@ -17,6 +17,7 @@ import type {
   OrchestrationProfile,
 } from './api';
 import { readTurnArchitecture } from './agentChatRequest';
+import { architectureForSend, conversationDraftKey, latestArchitectureArtifacts, promoteChatArchitecture, readChatArchitecture, saveChatArchitecture } from './chatOrchestrationPolicy';
 import { useSessionAgentStream, useRunningConversationIds } from './useAgentStream';
 import { streamStore } from './streamStore';
 import { replaceRunUsage, sameUsageCounters } from './liveUsageAggregate';
@@ -341,6 +342,8 @@ export type ChatSendOptions = ChatSendOptionsBase & {
   /** One local launch only. Never forward to IPC or retain for Retry. */
   signal?: AbortSignal;
   onConversationAllocated?: (id: string) => void;
+  /** Local timeline identity. Only the checkpoint or interaction ID crosses IPC. */
+  continuationUserMessageId?: string | null;
 } & (
   | { interactionContinuation?: boolean; resumeCheckpointId?: never }
   | { interactionContinuation?: never; resumeCheckpointId?: string }
@@ -364,6 +367,7 @@ export interface UseChatSessionReturn {
   runningConversationIds: ReadonlySet<string>;
   setConversations: React.Dispatch<React.SetStateAction<Conversation[]>>;
   isStreaming: boolean;
+  taskPhase: string | null;
   livePreviewId: string | null;
   hasLiveTimelineItems: boolean;
   toolCalls: ReturnType<typeof useSessionAgentStream>['toolCalls'];
@@ -565,6 +569,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     stop: streamStop,
     isStreaming,
     hasAnswer,
+    waitingForSubagents,
     hasTraceOrRounds,
     toolCalls,
     error: streamError,
@@ -1042,10 +1047,11 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       personaOverrideId?: string | null,
       options?: ChatSendOptions,
     ) => {
-      const { signal, onConversationAllocated, ...savedOptions } = options ?? {};
+      const { signal, onConversationAllocated } = options ?? {};
       if (activeIdRef.current !== activeId || signal?.aborted) return false;
-      const configForSend = options?.draftConnectionId && !activeId
-        ? configs.find((entry) => entry.id === options.draftConnectionId)
+      const draftConnectionId = options?.draftConnectionId;
+      const configForSend = draftConnectionId && !activeId
+        ? configs.find((entry) => entry.id === draftConnectionId)
         : agentConfig;
       if (!configForSend || (options?.draftConnectionId && configForSend.id !== options.draftConnectionId)) {
         toast.error(t('chat.noConfigError'));
@@ -1145,6 +1151,38 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         }
       }
 
+      // The composer supplies an explicit policy. Other chat actions (such
+      // as approving a plan) use the same saved selection. A continuation
+      // belongs to the original request, even if next-turn controls changed.
+      const fast = options?.userArtifacts && !Array.isArray(options.userArtifacts)
+        && options.userArtifacts.computerUseFast === true;
+      if (activeId && !fast && !options?.taskOrchestratorRunId && !options?.powerMode
+        && !options?.collaborationMode && !options?.orchestrationProfile) {
+        const view = timeline.get(activeId);
+        const continuing = !!(options?.interactionContinuation || options?.resumeCheckpointId);
+        const owner = continuing && options?.continuationUserMessageId;
+        let previous = latestArchitectureArtifacts(activeId, view.messages, view.hasMoreAfter);
+        if (owner) {
+          // Task Center may resume an older task outside the visible page.
+          // Never use another task's roles or policy as its substitute.
+          const matches = (row: ConversationMessage) => row.id === owner
+            && row.conversationId === activeId && isTurnPrompt(row);
+          let prompt = view.messages.find(matches);
+          if (!prompt) {
+            const page = await api.getConversationTimelinePage(activeId, { anchorMessageId: owner, limit: 1 });
+            if (activeIdRef.current !== activeId || signal?.aborted) return false;
+            prompt = page?.messages.find(matches);
+          }
+          previous = prompt?.artifacts ?? null;
+        }
+        const runtime = findProviderPreset(configForSend)?.runtime;
+        const policy = readChatArchitecture(activeId, previous, continuing);
+        options = { ...options, ...architectureForSend(runtime === 'acp' ? 'acp' : runtime ? 'subscription' : 'api', policy) };
+      }
+      const { signal: _signal, onConversationAllocated: _allocated, continuationUserMessageId: _owner, ...savedOptions } = options ?? {};
+      const submittedDraft = !activeId && options?.powerMode
+        ? readChatArchitecture(conversationDraftKey(null, initialProjectId)) : null;
+
       // Auto-create conversation if none active
       const ownsConversationCreation = !convId;
       if (!convId) {
@@ -1241,6 +1279,14 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
           lastUserMessageRef.current.turnId = handle.turnId;
         }
         if (createdConversationForSend) {
+          if (submittedDraft) {
+            if (navigationGenerationRef.current === activationGeneration) {
+              promoteChatArchitecture(initialProjectId, convId);
+            } else {
+              // A newer route may already be editing another draft.
+              saveChatArchitecture(convId, submittedDraft);
+            }
+          }
           const committedConversation = { ...createdConversationForSend as Conversation, agentConfigId: configForSend.id,
             modelSelection: modelSelectionForConfig(configForSend) };
           setConversations((prev) => [committedConversation, ...prev.filter(row => row.id !== convId)]);
@@ -1286,7 +1332,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         }
       }
     },
-    [activeId, activePersonaId, agentConfig, allocateConversation, configs, initialCollectionContext, loadConversations, timeline, streamSend, onConversationCreated, setMessagesForConversation, t],
+    [activeId, activePersonaId, agentConfig, allocateConversation, configs, initialCollectionContext, initialProjectId, loadConversations, timeline, streamSend, onConversationCreated, setMessagesForConversation, t],
   );
 
   const stop = useCallback(() => {
@@ -1567,6 +1613,13 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   const activeTaskRun = isViewingStreamingConversation
     ? (streamTaskRun ?? latestPersistedTaskRun)
     : latestPersistedTaskRun;
+  // A controller wait and the first answer token arrive independently of
+  // task snapshots. Prefer them over a stale reasoning phase.
+  const taskPhase = activeIsStreaming && waitingForSubagents
+    ? 'waiting_for_subagents'
+    : activeIsStreaming && hasAnswer && !['reviewing', 'approval', 'finalizing', 'cancelling'].includes(activeTaskRun?.phase ?? '')
+      ? 'generating'
+      : activeTaskRun?.phase ?? null;
   const activeTaskEvents = shouldShowLivePreview ? streamTaskEvents : [];
   const activeTurnTiming = shouldShowLivePreview
     ? streamTurnTiming
@@ -1737,6 +1790,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     runningConversationIds,
     setConversations,
     isStreaming: activeIsStreaming,
+    taskPhase,
     livePreviewId: shouldShowLivePreview ? activeId : null,
     hasLiveTimelineItems: shouldShowLivePreview && hasTraceOrRounds,
     toolCalls: activeToolCalls,
