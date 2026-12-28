@@ -392,7 +392,8 @@ mod tests {
 
     #[cfg(all(windows, feature = "desktop-control"))]
     #[tokio::test]
-    async fn nexa_mode_desktop_submission_uses_the_turn_grant_without_prompting() {
+    async fn nexa_mode_desktop_submission_requires_the_specific_review_choice() {
+        use crate::approval::ApprovalDecision;
         use crate::live_analysis::fast_control;
         use crate::tools::computer_use_tool::fast_live::Desktop;
         struct DesktopFixture(Arc<Desktop>, Arc<AtomicUsize>);
@@ -427,7 +428,12 @@ mod tests {
                 Ok(ToolResult::from_output(ctx.call_id, false, output))
             }
         }
-        for provider in ["live", "fixture_subscription"] {
+        for (provider, choice) in [
+            ("live", ApprovalDecision::SelectOption(0)),
+            ("fixture_subscription", ApprovalDecision::SelectOption(0)),
+            ("live", ApprovalDecision::AllowSession),
+            ("fixture_subscription", ApprovalDecision::SelectOption(1)),
+        ] {
             let (fixture, count, mut events) = session(8);
             let mut input = fixture.input;
             input.tools = ToolRegistry::new();
@@ -440,7 +446,11 @@ mod tests {
                 minimum_reasoning: false,
             };
             input.config.tool_approval_mode = ToolApprovalMode::Ask;
-            input.approval = Arc::new(|_| panic!("no per-action confirmation in Nexa Mode"));
+            input.approval = Arc::new(move |request| {
+                assert_eq!(request.tool_name, "desktop_review");
+                assert_eq!(request.target_kind, "desktop_before_review");
+                Box::pin(async move { choice })
+            });
             let host = ExternalToolSession::new(input).unwrap();
             let args = serde_json::json!({"action":"press","key_sequence":"enter","frame":1});
             assert!(crate::live_analysis::control_session::sensitive_action(
@@ -457,11 +467,16 @@ mod tests {
                 .await
                 .unwrap()
                 .result;
-            assert!(!sent.is_error, "{}", sent.content);
-            assert_eq!(count.load(Ordering::SeqCst), 1);
+            let approved = choice == ApprovalDecision::SelectOption(0);
+            assert_eq!(sent.is_error, !approved, "{}", sent.content);
+            assert_eq!(count.load(Ordering::SeqCst), usize::from(approved));
+            let mut reviews = 0;
             while let Ok(event) = events.try_recv() {
-                assert!(!matches!(event, AgentEvent::ApprovalRequested { .. }));
+                if matches!(event, AgentEvent::ApprovalRequested { .. }) {
+                    reviews += 1;
+                }
             }
+            assert_eq!(reviews, 1, "do not also prompt for the generic turn grant");
         }
     }
 
