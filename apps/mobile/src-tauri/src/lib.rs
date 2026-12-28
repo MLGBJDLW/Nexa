@@ -1349,6 +1349,10 @@ async fn mobile_remote(
                     app,
                     host_id,
                     connection_id.ok_or("Missing connection owner.")?,
+                    params
+                        .as_ref()
+                        .and_then(|v| v["deviceId"].as_str())
+                        .ok_or("Missing pairing identity.")?,
                 )
                 .await?;
             Ok(Value::Null)
@@ -1383,7 +1387,11 @@ async fn mobile_remote(
                 .filter(|_| deleting)
                 .and_then(|args| args["conversationId"].as_str())
                 .map(str::to_owned);
-            let result = if remote::route_scoped_request(&method, params.as_ref()) {
+            let result = if matches!(method.as_str(), "chat.fastStart" | "chat.fastTarget") {
+                state
+                    .control_rpc(&app, &host_id, connection_id.as_deref(), method, params)
+                    .await?
+            } else if remote::route_scoped_request(&method, params.as_ref()) {
                 let mut route = state
                     .watch_route(&host_id, connection_id.as_deref())
                     .await?;

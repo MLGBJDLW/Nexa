@@ -104,8 +104,9 @@ export class NativeClient implements RemoteChatClient {
   subscribe(listener: (event: RemoteEnvelope) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   subscribeConnection(listener: (state: RemoteConnection) => void) { this.connections.add(listener); listener(this.state); return () => { this.connections.delete(listener); }; }
   async start() {
-    const unlisten = await listen<RemoteEnvelope & { hostId: string }>('mobile:remote', ({ payload }) => {
-      if (this.closed || payload.hostId !== this.paired.id) return;
+    const unlisten = await listen<RemoteEnvelope & { hostId: string; connectionId?: string }>('mobile:remote', ({ payload }) => {
+      if (this.closed || payload.hostId !== this.paired.id ||
+          (payload.connectionId && payload.connectionId !== this.connectionId)) return;
       if (payload.event === 'connection:ready' || payload.event === 'connection:manifest') {
         const manifest = payload.event === 'connection:ready' ? payload.payload?.manifest : payload.payload;
         if (manifest?.serverId === this.paired.manifest.serverId) {
@@ -122,7 +123,8 @@ export class NativeClient implements RemoteChatClient {
     });
     if (this.closed) { unlisten(); return; }
     this.unlisten = unlisten;
-    await invoke('mobile_remote', { hostId: this.paired.id, connectionId: this.connectionId, action: 'connect' });
+    await invoke('mobile_remote', { hostId: this.paired.id, connectionId: this.connectionId, action: 'connect',
+      params: { deviceId: this.paired.device.id } });
     if (this.closed) await invoke('mobile_remote', { hostId: this.paired.id, connectionId: this.connectionId, action: 'close' });
   }
   rpc<T>(method: string, params?: unknown): Promise<T> {

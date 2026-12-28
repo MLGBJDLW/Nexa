@@ -54,10 +54,11 @@ struct AudioFrame {
 }
 struct EventConnection {
     owner: String,
+    device: String,
     cancel: CancellationToken,
     audio: Arc<Mutex<Option<tokio::sync::mpsc::Sender<AudioFrame>>>>,
     reconnect: Arc<tokio::sync::Notify>,
-    route_changes: tokio::sync::watch::Sender<()>,
+    route_changes: tokio::sync::watch::Sender<bool>,
     voice: tokio::sync::watch::Sender<bool>,
 }
 
@@ -341,6 +342,20 @@ pub async fn pair(
     list.retain(|item| item["manifest"]["serverId"].as_str() != Some(expected));
     list.push(paired.clone());
     platform::save_secret(app, "remote-hosts", Some(&saved)).await?;
+    drop(_guard);
+    // An old webview may still have a command waiting for negotiation.
+    // Retire that channel even if the new pairing uses the same server ID.
+    let hosts = app.state::<Arc<RemoteHosts>>();
+    let old = hosts
+        .connections
+        .lock()
+        .await
+        .get(expected)
+        .filter(|entry| paired["device"]["id"] != entry.device)
+        .map(|entry| entry.owner.clone());
+    if let Some(owner) = old {
+        hosts.close(expected, Some(&owner)).await;
+    }
     Ok(public_host(&paired))
 }
 
@@ -388,7 +403,12 @@ fn apply_manifest(saved: &mut Value, manifest: &Value) -> Result<bool, String> {
     Ok(!current_retained)
 }
 
-async fn update_manifest(app: &AppHandle, id: &str, manifest: &Value) -> Result<(), String> {
+async fn update_manifest(
+    app: &AppHandle,
+    id: &str,
+    device: &str,
+    manifest: &Value,
+) -> Result<(), String> {
     let _guard = HOST_STORE.lock().await;
     let mut saved = platform::read_secret(app, "remote-hosts")
         .await?
@@ -400,6 +420,9 @@ async fn update_manifest(app: &AppHandle, id: &str, manifest: &Value) -> Result<
                 .find(|item| item["manifest"]["serverId"] == id)
         })
         .ok_or("This computer is no longer paired.")?;
+    if item["device"]["id"] != device {
+        return Err("The paired device changed.".into());
+    }
     apply_manifest(item, manifest)?;
     platform::save_secret(app, "remote-hosts", Some(&saved)).await
 }
@@ -487,6 +510,19 @@ pub async fn rpc(
     method: String,
     params: Option<Value>,
 ) -> Result<Value, String> {
+    if matches!(method.as_str(), "chat.fastStart" | "chat.fastTarget") {
+        return Err("A live paired control connection is required.".into());
+    }
+    rpc_bound(app, id, method, params, None).await
+}
+
+async fn rpc_bound(
+    app: &AppHandle,
+    id: &str,
+    method: String,
+    params: Option<Value>,
+    device: Option<&str>,
+) -> Result<Value, String> {
     // The server retains its typed command allowlist; this bridge has no desktop
     // IPC dispatch and sends only to a freshly identity-checked paired host.
     // A delayed 401 belongs to this connection, never a replacement call.
@@ -496,8 +532,11 @@ pub async fn rpc(
         .lock()
         .await
         .get(id)
-        .map(|entry| entry.cancel.clone());
+        .map(|entry| (entry.cancel.clone(), entry.owner.clone()));
     let saved = host(app, id).await?;
+    if device.is_some_and(|expected| saved["device"]["id"] != expected) {
+        return Err("The paired device changed. Reconnect before continuing.".into());
+    }
     let http = client().await?;
     let endpoint = reachable(&http, &saved).await?;
     let route_scoped = route_scoped_request(&method, params.as_ref());
@@ -527,12 +566,16 @@ pub async fn rpc(
     if reply.status() == reqwest::StatusCode::UNAUTHORIZED
         && connection
             .as_ref()
-            .is_none_or(|token| !token.is_cancelled())
+            .is_none_or(|(token, _)| !token.is_cancelled())
     {
-        if let Some(cancel) = connection {
+        if let Some((cancel, _)) = &connection {
             cancel.cancel();
         }
-        emit_revoked(app, id);
+        emit_revoked(
+            app,
+            id,
+            connection.as_ref().map(|(_, owner)| owner.as_str()),
+        );
     }
     if method == "sync.serviceCredentials"
         && reply.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY
@@ -543,7 +586,7 @@ pub async fn rpc(
     Ok(result["result"].clone())
 }
 
-fn emit_revoked(app: &AppHandle, id: &str) {
+fn emit_revoked(app: &AppHandle, id: &str, owner: Option<&str>) {
     let control_app = app.clone();
     let control_id = id.to_owned();
     tauri::async_runtime::spawn(async move {
@@ -554,7 +597,7 @@ fn emit_revoked(app: &AppHandle, id: &str) {
         )
         .await;
     });
-    let _ = app.emit("mobile:remote", json!({"hostId":id,"event":"connection:state","payload":{"phase":"revoked","endpoint":null}}));
+    let _ = app.emit("mobile:remote", json!({"hostId":id,"connectionId":owner,"event":"connection:state","payload":{"phase":"revoked","endpoint":null}}));
 }
 
 impl RemoteHosts {
@@ -586,7 +629,7 @@ impl RemoteHosts {
         &self,
         host: &str,
         owner: Option<&str>,
-    ) -> Result<tokio::sync::watch::Receiver<()>, String> {
+    ) -> Result<tokio::sync::watch::Receiver<bool>, String> {
         self.connections
             .lock()
             .await
@@ -596,6 +639,39 @@ impl RemoteHosts {
             .ok_or_else(|| "The remote route changed. Reconnect and try again.".to_string())
     }
 
+    async fn control_route(
+        &self,
+        host: &str,
+        owner: Option<&str>,
+    ) -> Result<(String, tokio::sync::watch::Receiver<bool>), String> {
+        let connections = self.connections.lock().await;
+        let entry = connections
+            .get(host)
+            .filter(|entry| Some(entry.owner.as_str()) == owner && !entry.cancel.is_cancelled())
+            .ok_or("The paired control route changed.")?;
+        let ready = entry.route_changes.subscribe();
+        if !*ready.borrow() || entry.device.is_empty() {
+            return Err("The paired control route is offline.".into());
+        }
+        Ok((entry.device.clone(), ready))
+    }
+
+    pub async fn control_rpc(
+        &self,
+        app: &AppHandle,
+        host: &str,
+        owner: Option<&str>,
+        method: String,
+        params: Option<Value>,
+    ) -> Result<Value, String> {
+        let (device, mut route) = self.control_route(host, owner).await?;
+        tokio::select! {
+            biased;
+            _ = route.changed() => Err("The control connection changed. Check the original computer before continuing.".into()),
+            result = rpc_bound(app,host,method,params,Some(&device)) => result,
+        }
+    }
+
     pub async fn close(&self, id: &str, connection_id: Option<&str>) {
         let mut connections = self.connections.lock().await;
         if connections
@@ -603,7 +679,7 @@ impl RemoteHosts {
             .is_some_and(|entry| connection_id.is_none_or(|id| id == entry.owner))
         {
             if let Some(entry) = connections.remove(id) {
-                entry.route_changes.send_replace(());
+                entry.route_changes.send_replace(false);
                 entry.cancel.cancel();
             }
         }
@@ -667,16 +743,22 @@ impl RemoteHosts {
         app: AppHandle,
         id: String,
         connection_id: String,
+        expected_device: &str,
     ) -> Result<(), String> {
         let mut connections = self.connections.lock().await;
         let mut saved = host(&app, &id).await?;
+        if expected_device.is_empty() || saved["device"]["id"] != expected_device {
+            return Err("The paired device changed.".into());
+        }
+        let device = expected_device.to_owned();
         let cancel = CancellationToken::new();
         let audio = Arc::new(Mutex::new(None));
         let reconnect = Arc::new(tokio::sync::Notify::new());
-        let (route_changes, _) = tokio::sync::watch::channel(());
+        let (route_changes, _) = tokio::sync::watch::channel(false);
         let (voice, mut listening) = tokio::sync::watch::channel(false);
         let entry = EventConnection {
-            owner: connection_id,
+            owner: connection_id.clone(),
+            device: device.clone(),
             cancel: cancel.clone(),
             audio: audio.clone(),
             reconnect: reconnect.clone(),
@@ -684,7 +766,7 @@ impl RemoteHosts {
             voice,
         };
         if let Some(previous) = connections.insert(id.clone(), entry) {
-            previous.route_changes.send_replace(());
+            previous.route_changes.send_replace(false);
             previous.cancel.cancel();
         }
         let mut background = self.background.subscribe();
@@ -705,7 +787,7 @@ impl RemoteHosts {
                     }
                     continue;
                 }
-                let _ = app.emit("mobile:remote", json!({"hostId":id,"event":"connection:state","payload":{"phase":"reconnecting","endpoint":null}}));
+                let _ = app.emit("mobile:remote", json!({"hostId":id,"connectionId":connection_id,"event":"connection:state","payload":{"phase":"reconnecting","endpoint":null}}));
                 let attempt = async {
                     let endpoint = reachable(&http, &saved).await?;
                     let mut request =
@@ -794,7 +876,7 @@ impl RemoteHosts {
                                 last_message = tokio::time::Instant::now();
                                 if let Message::Close(Some(frame)) = &message {
                                     if frame.code == tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Policy {
-                                        emit_revoked(&app, &id);
+                                        emit_revoked(&app, &id,Some(&connection_id));
                                         return Ok(false);
                                     }
                                 }
@@ -809,11 +891,14 @@ impl RemoteHosts {
                                         continue;
                                     }
                                     let ready = event["event"] == "connection:ready";
+                                    if ready && event["payload"]["device"]["id"].as_str().is_some_and(|d|d!=device) {
+                                        return Err("The paired device changed.".into());
+                                    }
                                     if ready || event["event"] == "connection:manifest" {
                                         let manifest = if ready { &event["payload"]["manifest"] } else { &event["payload"] };
                                         saved["endpoint"] = json!(endpoint);
                                         let reconnect = apply_manifest(&mut saved, manifest)?;
-                                        update_manifest(&app, &id, manifest).await?;
+                                        update_manifest(&app, &id, &device, manifest).await?;
                                         if reconnect && !ready { return Err("The computer routes changed.".into()); }
                                     }
                                     if ready {
@@ -826,10 +911,11 @@ impl RemoteHosts {
                                         }
                                         *audio.lock().await = Some(audio_sender.clone());
                                         failures = 0;
-                                        let _ = app.emit("mobile:remote", json!({"hostId":id,"event":"connection:state","payload":{"phase":"connected","endpoint":{"url":endpoint,"kind":endpoint_kind(&saved["manifest"], &endpoint)}}}));
+                                        route_changes.send_replace(true);
+                                        let _ = app.emit("mobile:remote", json!({"hostId":id,"connectionId":connection_id,"event":"connection:state","payload":{"phase":"connected","endpoint":{"url":endpoint,"kind":endpoint_kind(&saved["manifest"], &endpoint)}}}));
                                     }
                                     if event["event"] == "connection:revoked" {
-                                        emit_revoked(&app, &id);
+                                        emit_revoked(&app, &id,Some(&connection_id));
                                         return Ok(false);
                                     }
                                     if event["event"] == "device:control-cancel" {
@@ -876,14 +962,14 @@ impl RemoteHosts {
                                         });
                                         continue;
                                     }
-                                    let _ = app.emit("mobile:remote", json!({"hostId":id,"event":event["event"],"payload":event["payload"]}));
+                                    let _ = app.emit("mobile:remote", json!({"hostId":id,"connectionId":connection_id,"event":event["event"],"payload":event["payload"]}));
                                 }
                             }
                         }
                     }
                 };
                 let stopped = tokio::select! { _ = cancel.cancelled() => true, result = attempt => matches!(result, Ok(false)) };
-                route_changes.send_replace(());
+                route_changes.send_replace(false);
                 if stopped {
                     break;
                 }
@@ -901,6 +987,46 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn paired_target_control_requires_live_owner_and_cannot_cross_a_reconnect() {
+        let hosts = RemoteHosts::default();
+        let (route_changes, _) = tokio::sync::watch::channel(false);
+        let token = CancellationToken::new();
+        hosts.connections.lock().await.insert(
+            "machine".into(),
+            EventConnection {
+                device: "pair-a".into(),
+                owner: "connection-a".into(),
+                cancel: token.clone(),
+                audio: Default::default(),
+                reconnect: Default::default(),
+                route_changes: route_changes.clone(),
+                voice: Default::default(),
+            },
+        );
+        let route = || hosts.control_route("machine", Some("connection-a"));
+        assert!(route().await.is_err());
+        route_changes.send_replace(true);
+        assert!(hosts.control_route("machine", None).await.is_err());
+        assert!(hosts.control_route("machine", Some("old")).await.is_err());
+        assert!(hosts
+            .control_route("other", Some("connection-a"))
+            .await
+            .is_err());
+        let (device, mut previous) = route().await.unwrap();
+        assert_eq!(device, "pair-a");
+        route_changes.send_replace(false);
+        route_changes.send_replace(true);
+        assert!(previous.has_changed().unwrap());
+        previous.changed().await.unwrap();
+        let (_, current) = route().await.unwrap();
+        hosts.close("machine", Some("old")).await;
+        assert!(!current.has_changed().unwrap());
+        hosts.close("machine", Some("connection-a")).await;
+        assert!(token.is_cancelled() && current.has_changed().unwrap());
+        assert!(route().await.is_err());
+    }
+
+    #[tokio::test]
     async fn background_voice_follows_one_pairing_and_releases_on_stop_or_disconnect() {
         let hosts = RemoteHosts::default();
         let (voice, mut watching) = tokio::sync::watch::channel(false);
@@ -908,6 +1034,7 @@ mod tests {
             "desktop".into(),
             EventConnection {
                 owner: "session".into(),
+                device: "paired".into(),
                 cancel: CancellationToken::new(),
                 audio: Default::default(),
                 reconnect: Default::default(),

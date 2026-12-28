@@ -1463,6 +1463,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     .await;
 
     let cancel_token = stream_event_seq.turn_cancellation_token();
+    let paired_control = crate::remote::bind_paired_control(&cancel_token);
     if let Some(claim) = &voice_claim {
         claim.bind(&launch_record.turn_id, cancel_token.clone());
     }
@@ -1527,6 +1528,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         })
     });
     let initialize_turn = async move {
+        let _paired_control = paired_control;
         let _voice_claim = voice_claim;
         let _workspace_lease = workspace_lease;
         let _foreground_work_lease = background_work.foreground_lease();

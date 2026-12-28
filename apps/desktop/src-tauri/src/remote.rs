@@ -280,7 +280,13 @@ async fn build_remote_runtime(
     let auth = tokio::task::spawn_blocking(move || AuthStore::open(&auth_path))
         .await
         .map_err(|e| e.to_string())??;
-    let server = RemoteServer::new(auth, Arc::new(DesktopHost { app: app.clone() }));
+    let server = RemoteServer::new(
+        auth,
+        Arc::new(DesktopHost {
+            app: app.clone(),
+            control_links: PairedControlLinks::default(),
+        }),
+    );
     let loopback = server.listen(([127, 0, 0, 1], 8790).into(), None).await?;
     let loopback_url = format!("http://{}", loopback.address);
     let mut runtime = RemoteRuntime {
@@ -519,6 +525,68 @@ pub fn remote_pairing_cmd(
 
 struct DesktopHost {
     app: AppHandle,
+    control_links: PairedControlLinks,
+}
+
+// Each authenticated device has one link for its current connection
+// lifetime. Only StartFastTurn can bind an executor. A dropped connection
+// never resolves a conversation to its (possibly different) current run.
+type TurnToken = nexa_core::agent::CancellationToken;
+type ControlLink = Arc<Mutex<Option<Vec<std::sync::Weak<TurnToken>>>>>;
+
+#[derive(Default)]
+struct PairedControlLinks(Mutex<std::collections::HashMap<String, ControlLink>>);
+
+impl PairedControlLinks {
+    fn connected(&self, owner: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(owner.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(Some(Vec::new()))));
+    }
+    fn current(&self, owner: &str) -> Result<ControlLink, String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(owner)
+            .cloned()
+            .ok_or_else(|| {
+                "The paired connection changed. Reconnect before starting Nexa Mode.".into()
+            })
+    }
+    fn revoke(&self, owner: &str) {
+        let link = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(owner);
+        if let Some(link) = link {
+            let active = link.lock().unwrap_or_else(|e| e.into_inner()).take();
+            for token in active.into_iter().flatten().filter_map(|t| t.upgrade()) {
+                token.cancel();
+            }
+        }
+    }
+}
+
+tokio::task_local! { static PAIRED_CONTROL: ControlLink; }
+
+pub(crate) fn bind_paired_control(cancel: &TurnToken) -> Option<Arc<TurnToken>> {
+    PAIRED_CONTROL
+        .try_with(|link| {
+            let token = Arc::new(cancel.clone());
+            let mut active = link.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(active) = active.as_mut() {
+                active.retain(|prior| prior.strong_count() > 0);
+                active.push(Arc::downgrade(&token));
+            } else {
+                // Revocation can race the DB launch transaction.
+                token.cancel();
+            }
+            token
+        })
+        .ok()
 }
 fn value<T: Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
@@ -615,12 +683,21 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
     ]
 }
 
-fn verify_control_target(selected: Option<&str>, host: &str, enabled: bool) -> Result<(), String> {
+fn verify_control_target(
+    selected: Option<&str>,
+    host: &str,
+    enabled: bool,
+    input: bool,
+    read_only: bool,
+) -> Result<(), String> {
     if selected.is_some_and(|id| id != host) {
         return Err("The selected computer changed. Reconnect to the original target.".into());
     }
     if !enabled {
         return Err("Enable Nexa Mode on the paired computer first.".into());
+    }
+    if !read_only && !input {
+        return Err("Input disabled on this computer.".into());
     }
     Ok(())
 }
@@ -628,10 +705,55 @@ fn verify_control_target(selected: Option<&str>, host: &str, enabled: bool) -> R
 #[cfg(test)]
 #[test]
 fn paired_target_never_transfers_an_action_to_a_different_host() {
-    assert!(verify_control_target(Some("alpha"), "beta", true).is_err());
-    assert!(verify_control_target(Some("alpha"), "alpha", false).is_err());
-    assert!(verify_control_target(Some("alpha"), "alpha", true).is_ok());
-    assert!(verify_control_target(None, "alpha", true).is_ok());
+    assert!(verify_control_target(Some("alpha"), "beta", true, true, false).is_err());
+    for selected in [Some("alpha"), None] {
+        assert!(verify_control_target(selected, "alpha", false, false, true).is_err());
+        assert!(verify_control_target(selected, "alpha", true, false, false).is_err());
+        assert!(verify_control_target(selected, "alpha", true, false, true).is_ok());
+        assert!(verify_control_target(selected, "alpha", true, true, false).is_ok());
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn paired_target_disconnect_stops_only_the_bound_run_and_fences_late_launches() {
+    let links = PairedControlLinks::default();
+    assert!(links.current("a").is_err());
+    links.connected("a");
+    links.connected("b");
+    let first = links.current("a").unwrap();
+    let token = TurnToken::new();
+    assert!(bind_paired_control(&token).is_none());
+    let _live = PAIRED_CONTROL
+        .scope(first.clone(), async { bind_paired_control(&token) })
+        .await
+        .unwrap();
+    let peer = TurnToken::new();
+    let _peer = PAIRED_CONTROL
+        .scope(links.current("b").unwrap(), async {
+            bind_paired_control(&peer)
+        })
+        .await
+        .unwrap();
+    links.revoke("a");
+    assert!(token.is_cancelled() && !peer.is_cancelled());
+    assert!(links.current("a").is_err());
+    links.connected("a");
+    let replacement = TurnToken::new();
+    let _new = PAIRED_CONTROL
+        .scope(links.current("a").unwrap(), async {
+            bind_paired_control(&replacement)
+        })
+        .await
+        .unwrap();
+    let late = TurnToken::new();
+    PAIRED_CONTROL
+        .scope(first, async { bind_paired_control(&late) })
+        .await
+        .unwrap();
+    assert!(late.is_cancelled() && !replacement.is_cancelled());
+    links.revoke("b");
+    assert!(peer.is_cancelled() && !replacement.is_cancelled());
 }
 
 #[async_trait::async_trait]
@@ -643,6 +765,7 @@ impl RemoteHost for DesktopHost {
         let app = &self.app;
         let state = app.state::<AppState>();
         use RemoteCommand::*;
+        let mut control_link = None;
         // This is a capability query over the authenticated pairing. It
         // allocates neither a desktop view nor an input lease.
         if matches!(&command, FastTarget | StartFastTurn { .. }) {
@@ -669,11 +792,10 @@ impl RemoteHost for DesktopHost {
                 ..
             } = &command
             {
-                verify_control_target(target_id.as_deref(), &id, enabled)?;
-                if target_id.is_some() && !*read_only && !input {
-                    return Err("Input disabled on this computer.".into());
-                }
+                verify_control_target(target_id.as_deref(), &id, enabled, input, *read_only)?;
+                control_link = Some(self.control_links.current(owner)?);
             } else {
+                self.control_links.current(owner)?;
                 return Ok(
                     json!({"kind":"desktop","targetId":id,"enabled":enabled,"view":enabled,
                     "input":input,"live":false, "reason":if !enabled{Some("mode_disabled")}else if !input{Some("input_disabled")}else{None}}),
@@ -922,7 +1044,8 @@ impl RemoteHost for DesktopHost {
                     "attachments":[], "userArtifacts":{"kind":"fastComputerUse","computerUseFast":true,
                         "skipPersonalMemory":true,"computerUseModelReasoning":reasoning,"computerUseAdaptive":adaptive,"controlSurface":"paired","pairedTargetId":target_id,"pairedObservationOnly":read_only}
                 })).map_err(|e|e.to_string())?;
-                value(commands::agent_chat_cmd(app.state(),app.state(),app.state(),app.state(),app.state(),app.state(),app.clone(),request).await?)
+                let link = control_link.ok_or("No active paired control session.")?;
+                value(PAIRED_CONTROL.scope(link, commands::agent_chat_cmd(app.state(),app.state(),app.state(),app.state(),app.state(),app.state(),app.clone(),request)).await?)
             }
             StartTurn { conversation_id, connection_id, message, idempotency_key, model_selection, attachments, execution_mode, power_mode, collaboration_mode, vision_turn_override, goal } => {
                 let artifacts = goal.map(|value| serde_json::from_value::<nexa_core::conversation::goal::GoalStart>(*value))
@@ -1071,6 +1194,7 @@ impl RemoteHost for DesktopHost {
         }
     }
     async fn disconnected(&self, owner: &str) {
+        self.control_links.revoke(owner);
         self.app
             .state::<crate::remote_screen::RemoteScreenState>()
             .stop(owner);
@@ -1087,7 +1211,10 @@ impl RemoteHost for DesktopHost {
         crate::app_events::emit_main_window_event(&self.app, "remote:status-changed", &());
     }
     async fn connection_changed(&self, owner: &str, connected: bool) {
-        if !connected {
+        if connected {
+            self.control_links.connected(owner);
+        } else {
+            self.control_links.revoke(owner);
             self.app
                 .state::<crate::remote_screen::RemoteScreenState>()
                 .stop(owner);
