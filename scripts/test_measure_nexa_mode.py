@@ -54,6 +54,14 @@ class ModeMeasurements(unittest.TestCase):
         self.event("toolStarted", seconds, callId=key, toolName="computer_use",
                    arguments=json.dumps({"action": action, "text": SECRET}))
 
+    def stage(self, code):
+        self.seq += 1
+        self.db.execute("""INSERT INTO agent_run_events(run_id,turn_id,event_seq,version,kind,phase,
+                           display_kind,payload_json,created_at,visibility)
+                           VALUES(?,?,?,2,'status','responding','status',?,?,'developer')""",
+                        (self.current, self.current, self.seq,
+                         json.dumps({"code": code, "content": SECRET}), START))
+
     def finish(self, key, seconds=0, error=False, **artifacts):
         self.event("toolCompleted", seconds, callId=key, toolName="computer_use", isError=error,
                    artifacts=artifacts or {"data": {"evidence": {"delivery": "delivered", "uncertain": False}}})
@@ -131,6 +139,100 @@ class ModeMeasurements(unittest.TestCase):
         self.assertEqual(stats["completedWithoutFurtherInputFraction"],
                          {"numerator": 1, "denominator": 4, "value": 0.25})
         self.assertIsNone(stats["confirmedInputsPerInference"]["value"])
+
+    def test_trigger_denominators_use_only_observed_eligible_turns(self):
+        click = {"action":"click","status":"verified","check":"selection_matched"}
+        focus = {"action":"click","status":"verified","check":"editor_focus_matched"}
+        text = {"action":"type","status":"verified","check":"field_value_matched"}
+        self.turn("chain", ["success"])
+        self.stage("verified_chain_eligible")
+        self.stage("verified_chain_eligible")
+        self.stage("verified_chain_proposed")
+        self.start("a","verified_sequence")
+        self.finish("a", sequence={"kind":"control_chain","total":3,"completed":3,
+                                    "steps":[click,focus,text],"replay":False})
+        self.event("done")
+        self.turn("unconfirmed")
+        self.stage("verified_chain_eligible")
+        self.stage("verified_chain_proposed")
+        self.start("b","verified_sequence")
+        self.finish("b",sequence={"kind":"control_chain","total":2,"completed":2,
+                                   "steps":[click,text],"replay":False})
+        self.event("done")
+        self.turn("no-match")
+        self.stage("verified_chain_eligible")
+        self.event("done")
+        self.turn("missing-terminal")
+        self.stage("verified_chain_eligible")
+        self.turn("denied",status="cancelled")
+        self.stage("verified_form_eligible")
+        self.stage("verified_form_proposed")
+        self.event("error")
+        self.turn("legacy")
+        self.start("c","verified_sequence")
+        field = {"action":"set_text","status":"verified","check":"field_value_matched"}
+        self.finish("c",sequence={"total":2,"completed":2,"steps":[field,field],"replay":False})
+        self.start("d","verified_sequence")
+        self.finish("d",sequence={"total":2,"completed":2})
+        self.event("done")
+        stats = self.report()
+        self.assertEqual(stats["confirmedInputsPerInference"]["numerator"], 3)
+        batches = stats["verifiedBatches"]
+        self.assertEqual(batches["classifiedReceiptFraction"]["value"],.75)
+        self.assertEqual(batches["form"]["triggerFraction"]["value"],1)
+        self.assertEqual(batches["form"]["triggeredTurnsWithReceipt"]["value"],0)
+        self.assertEqual(batches["form"]["verifiedReceiptFraction"]["value"],1)
+        self.assertEqual(batches["form"]["verifiedTriggeredTurnFraction"]["value"],0)
+        chain = batches["controlChain"]
+        self.assertEqual(chain["triggerCoverage"]["value"],.75)
+        self.assertEqual(chain["triggerFraction"], {"numerator":2,"denominator":3,"value":.6667})
+        self.assertEqual(chain["verifiedReceiptFraction"]["value"],.5)
+        self.assertEqual(chain["verifiedTriggeredTurnFraction"]["value"],.5)
+
+    def test_reset_and_resume_use_durable_progress_only(self):
+        self.turn("one")
+        self.stage("control_checkpoint_restored")
+        self.event("done")
+        old = self.report()["verifiedBatches"]
+        self.assertIsNone(old["checkpointRestore"]["successFraction"]["value"])
+        self.assertEqual(old["taskProgressCoverage"]["numerator"],0)
+        for script in ["v192_control_resume.sql","v193_control_progress.sql"]:
+            self.db.executescript((HERE.parent / "crates/core/src/migrations"/script).read_text(encoding="utf-8"))
+        for name in ["two","three","expired"]:
+            self.turn(name)
+            if name != "three":
+                self.stage("control_checkpoint_restored")
+            self.event("done")
+        for name,pending,resumed in [("one",0,1),("two",1,1),("three",1,0)]:
+            self.db.execute("""INSERT INTO control_resume_notes(conversation_id,turn_id,sealed_note,
+                expires_at,pending,resumed) VALUES('fast-control-test',?,?,unixepoch()+3600,?,?)""",
+                            (name, SECRET, pending, resumed))
+        stats = self.report()["verifiedBatches"]
+        self.assertEqual(stats["checkpointRestore"]["coverage"]["denominator"],3)
+        self.assertEqual(stats["checkpointRestore"]["successFraction"]["value"],.5)
+        self.assertEqual(stats["crossRequestResume"]["successFraction"]["value"],.5)
+        self.assertEqual(stats["taskProgressCoverage"]["value"],.75)
+
+    def test_prefetch_uses_a_numeric_allowlist(self):
+        path = self.path.with_suffix(".jsonl")
+        path.write_text(json.dumps({"metrics":{"transport":{
+            "prefetchedFrames":8,"prefetchedResponses":3,"lastCaptureToIngressMs":4,
+            "lastFrameWriteMs":11,"secret":SECRET,"lastResponseAckMs":SECRET}}}), encoding="utf-8")
+        session = MEASURE["sample"](path)["sessions"][0]
+        self.assertEqual(session, {"prefetchedFrames":8,"prefetchedResponses":3,
+                                   "lastCaptureToIngressMs":4,"lastFrameWriteMs":11,"verified":None})
+
+    def test_wpf_sample_is_not_an_inference_or_an_eligibility_marker(self):
+        path = self.path.with_suffix(".log")
+        receipt = {"kind":"form","total":2,"completed":2,"replay":False,"elapsedMs":140,
+                   "steps":[{"action":"set_text","status":"verified","check":"field_value_matched",
+                             "text":SECRET,"elapsedMs":60}]*2}
+        path.write_text("case=form elapsed_ms=320 code=null receipt=" + json.dumps(receipt), encoding="utf-8")
+        report = MEASURE["sample"](path)
+        self.assertNotIn(SECRET, json.dumps(report))
+        self.assertEqual(report["nativeBatches"], [{"kind":"form","receiptVerified":True,
+            "observeAndBatchMs":320,"batchMs":140,"stepMs":[60,60]}])
+        self.assertIsNone(report["autonomy"]["verifiedBatches"]["form"]["triggerFraction"]["value"])
 
     def test_legacy_batch_without_per_step_proof_has_unknown_input_count(self):
         self.turn("legacy", ["success"])

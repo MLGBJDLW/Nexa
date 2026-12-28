@@ -1,7 +1,10 @@
 """Read-only, standard-library-only summary of local Nexa Mode measurements.
 
 Batch share counts identifiable input proposals, including interrupted attempts.
-Eligible opportunities and which actions the model itself planned are unknown.
+Trigger rates cover turns with explicit host eligibility markers and a terminal
+event. A trigger means the host proposed the typed batch, even on later denial.
+Completion rates use structurally verified receipts. Task success after reset
+or resume requires durable task state. Missing coverage has no success rate.
 Inputs per inference pools receipt-confirmed gestures over successful agent_main
 requests in covered turns. Local shortcuts in those turns also contribute.
 Completion means a terminal completed run without recorded steering, a question
@@ -17,12 +20,47 @@ import collections
 import json
 import math
 from pathlib import Path
+import re
 import sqlite3
 
 
 def ratio(numerator, denominator):
     return {"numerator": numerator, "denominator": denominator,
             "value": round(numerator / denominator, 4) if denominator else None}
+
+
+def batch_metrics(entries):
+    def total(key):
+        return sum(r.get(key) or 0 for r in entries)
+
+    def category(prefix):
+        eligible = [r for r in entries if r.get(prefix + "_eligible")]
+        covered = [r for r in eligible if r.get("completed_without_further_input") is not None]
+        triggered = [r for r in covered if r.get(prefix + "_triggered")]
+        return {
+            "eligibleTurns": len(eligible),
+            "triggerCoverage": ratio(len(covered), len(eligible)),
+            "triggerFraction": ratio(len(triggered), len(covered)),
+            "triggeredTurnsWithReceipt": ratio(
+                sum(bool(r.get(prefix + "_receipts")) for r in triggered), len(triggered)),
+            "verifiedTriggeredTurnFraction": ratio(
+                sum(bool(r.get("successful_" + prefix + "s")) for r in triggered), len(triggered)),
+            "verifiedReceiptFraction": ratio(total("successful_" + prefix + "s"), total(prefix + "_receipts")),
+        }
+
+    def completion(key):
+        restored = [r for r in entries if r.get(key)]
+        covered = [r for r in restored if r.get("task_done") is not None]
+        return {"observedTurns": len(restored), "coverage": ratio(len(covered), len(restored)),
+                "successFraction": ratio(sum(r["task_done"] for r in covered), len(covered))}
+
+    return {
+        "classifiedReceiptFraction": ratio(total("classified_receipts"), total("batch_receipts")),
+        "form": category("form"), "controlChain": category("chain"),
+        "taskProgressCoverage": ratio(sum(r.get("task_done") is not None for r in entries), len(entries)),
+        "checkpointRestore": completion("checkpoint_restored"),
+        "crossRequestResume": completion("resumed_task"),
+    }
 
 
 def autonomy(entries):
@@ -41,6 +79,7 @@ def autonomy(entries):
         "turnsWithBatchFraction": ratio(sum(r["batch_proposals"] > 0 for r in proposed), len(proposed)),
         "completedWithoutFurtherInputFraction": ratio(
             sum(r["completed_without_further_input"] for r in tracked), len(tracked)),
+        "verifiedBatches": batch_metrics(entries),
     }
 
 
@@ -58,6 +97,9 @@ def history(path, surface, since, until):
         db.execute("PRAGMA query_only=ON")
         db.row_factory = sqlite3.Row
         sql = Path(__file__).with_name("fast-mode-latency.sql").read_text(encoding="utf-8")
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='control_task_progress'").fetchone():
+            sql = sql.replace("SELECT run_id, resumed, state FROM control_task_progress",
+                              "SELECT NULL AS run_id, NULL AS resumed, NULL AS state WHERE 0")
         rows = [dict(row) for row in db.execute(sql, dict(surface=surface, since=since, until=until))]
     finally:
         db.close()
@@ -93,15 +135,46 @@ def counters(event, names):
     return {key: value for key in names if (value := nonnegative(event.get(key))) is not None}
 
 
+def native_batch(line):
+    """Read only the isolated WPF fixture's status and timing facts."""
+    match = re.fullmatch(r"case=(form|control_chain) elapsed_ms=(\d{1,10}) code=null receipt=(\{.*\})", line)
+    if not match:
+        return None
+    category, elapsed, raw = match.groups()
+    try:
+        receipt = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    expected = {
+        "form": [("set_text", "field_value_matched")] * 2,
+        "control_chain": [("click", "selection_matched"), ("click", "editor_focus_matched"),
+                          ("type", "field_value_matched")],
+    }[category]
+    rows = receipt.get("steps")
+    if not isinstance(rows, list) or len(rows) != len(expected) or not all(isinstance(r, dict) for r in rows):
+        return None
+    verified = (receipt.get("replay") is False and receipt.get("kind") == category
+                and receipt.get("completed") == receipt.get("total") == len(expected)
+                and all(row.get("status") == "verified" and (row.get("action"), row.get("check")) == proof
+                        for row, proof in zip(rows, expected)))
+    return {"kind": category, "receiptVerified": verified, "observeAndBatchMs": int(elapsed),
+            "batchMs": nonnegative(receipt.get("elapsedMs")),
+            "stepMs": [nonnegative(row.get("elapsedMs")) for row in rows]}
+
+
 def sample(path):
     """Summarize lab runs without copying transcripts, ids, tool arguments or images."""
-    rows, probes, sessions, attempts, delays = [], [], [], [], []
+    rows, probes, sessions, attempts, delays, fixtures = [], [], [], [], [], []
     asr = None
     batch_steps = proposals = batches = 0
     input_actions = {"verified_sequence", "click", "move", "scroll", "press", "type", "drag",
                      "open_app", "open_url", "switch_app", "tap", "set_text", "scroll_forward",
                      "scroll_backward", "back", "home", "recents"}
     for line in path.read_text(encoding="utf-8-sig").splitlines():
+        if line.startswith("case="):
+            if (record := native_batch(line)) is not None:
+                fixtures.append(record)
+            continue
         if line.startswith("LIVE_MEDIA_SERIES "):
             probe = json.loads(line.removeprefix("LIVE_MEDIA_SERIES "))
             if isinstance(probe, dict) and probe.get("unit") == "us" and isinstance(probe.get("durations"), list):
@@ -132,7 +205,8 @@ def sample(path):
             sessions.append({
                 **counters(m, ["framesReceived", "framesSubmitted", "framesReplaced", "audioMs"]),
                 **counters(m.get("transport"), ["lastFrameQueueMs", "lastCommitAckMs", "lastResponseAckMs",
-                           "audioCommits", "responseRequests", "responseStarts", "unexpectedCommits"]),
+                           "audioCommits", "responseRequests", "responseStarts", "unexpectedCommits",
+                           "prefetchedFrames", "prefetchedResponses", "lastCaptureToIngressMs", "lastFrameWriteMs"]),
                 "verified": event.get("verified") if type(event.get("verified")) is bool else None,
             })
         if "finish" in event:
@@ -156,7 +230,7 @@ def sample(path):
             batch_steps = proposals = batches = 0
     return {"attempts": len(rows), "verified": sum(int(r["ok"]) for r in rows),
             "verifiedMs": quantiles(r["ms"] for r in rows if r["ok"]), "rows": rows,
-            "probes": probes, "sessions": sessions,
+            "probes": probes, "sessions": sessions, "nativeBatches": fixtures,
             "autonomy": {**autonomy(attempts), "steeringToActionStartMs": quantiles(delays)}}
 
 

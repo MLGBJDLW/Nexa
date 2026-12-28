@@ -3,6 +3,8 @@
 -- Bind :surface to 'bar' (default), 'device' (phone or paired chat) or 'all'.
 -- NULL dates select the latest 50 finished matching turns across all dates.
 -- No message text, target names, tool arguments, screenshots or IDs in output.
+-- The Python reader substitutes an empty progress relation on pre-v193
+-- databases. Coverage then remains unknown, never inferred from chat text.
 WITH turns AS MATERIALIZED (
     SELECT r.id, r.turn_id, r.started_at, r.finished_at, r.status,
            CASE WHEN r.conversation_id GLOB 'fast-control-*' THEN 'bar' ELSE 'device' END AS origin,
@@ -18,6 +20,8 @@ WITH turns AS MATERIALIZED (
       AND (:since IS NULL OR julianday(r.started_at) >= julianday(:since))
       AND (:until IS NULL OR julianday(r.started_at) < julianday(:until))
     ORDER BY r.started_at DESC, r.rowid DESC LIMIT 50
+), progress AS (
+    SELECT run_id, resumed, state FROM control_task_progress
 ), calls AS (
     -- A failed request can lack a run_id and have no timing sample.
     SELECT u.turn_id, count(*) AS requests,
@@ -54,16 +58,19 @@ WITH turns AS MATERIALIZED (
     GROUP BY v.id
 ), bounded_events AS (
     -- Drive the lookup from the bounded sample, not every chat output event.
-    SELECT e.run_id, e.event_seq, e.kind, e.display_kind, e.phase, e.status,
+    SELECT e.run_id, e.event_seq, e.kind, e.display_kind, e.phase, e.status, e.visibility,
            unixepoch(e.created_at) - unixepoch(t.started_at) AS elapsed_s,
            CASE WHEN typeof(e.payload_json) = 'text' AND json_valid(e.payload_json)
                 THEN e.payload_json END AS payload_json
     FROM turns t CROSS JOIN agent_run_events e
     WHERE e.run_id = t.id AND (e.kind IN ('outputDelta', 'outputSnapshot', 'toolStarted', 'toolCompleted',
         'approvalRequested', 'approvalResolved', 'done', 'error') OR e.display_kind = 'steering'
-        OR e.phase = 'awaiting_user_input' OR e.status = 'awaiting_user_input')
+        OR e.phase = 'awaiting_user_input' OR e.status = 'awaiting_user_input'
+        OR (e.kind = 'status' AND e.visibility = 'developer'))
 ), events AS (
     SELECT e.run_id, e.event_seq, e.kind, e.elapsed_s,
+           CASE WHEN e.kind='status' AND e.visibility='developer'
+                THEN json_extract(e.payload_json,'$.code') END AS host_stage,
            e.display_kind = 'steering' AS steering,
            e.kind IN ('approvalRequested', 'approvalResolved') OR e.display_kind = 'steering'
                OR e.phase = 'awaiting_user_input' OR e.status = 'awaiting_user_input' AS prompted,
@@ -86,6 +93,8 @@ WITH turns AS MATERIALIZED (
            json_extract(e.payload_json, '$.run.artifacts.data.ageMs') AS frame_age_ms,
            json_extract(e.payload_json, '$.run.artifacts.sequence.total') AS batch_planned,
            json_extract(e.payload_json, '$.run.artifacts.sequence.completed') AS batch_completed,
+           json_extract(e.payload_json, '$.run.artifacts.sequence.kind') AS declared_kind,
+           json_extract(e.payload_json, '$.run.artifacts.sequence.replay') AS batch_replay,
            CASE WHEN json_type(e.payload_json, '$.run.artifacts.sequence.steps') = 'array'
                 THEN json_extract(e.payload_json, '$.run.artifacts.sequence.steps') END AS batch_steps,
            json_extract(e.payload_json, '$.run.artifacts.result.actionPerformed') AS phone_performed,
@@ -109,7 +118,7 @@ WITH turns AS MATERIALIZED (
                    SELECT count(*) FROM json_each(batch_steps) step
                    WHERE CASE WHEN step.type = 'object' THEN json_extract(step.value, '$.status') = 'verified'
                          AND json_extract(step.value, '$.action') IN
-                             ('move', 'scroll', 'click', 'set_text', 'scroll_forward', 'scroll_backward') END
+                             ('move', 'scroll', 'click', 'type', 'set_text', 'scroll_forward', 'scroll_backward') END
                )
                WHEN failed = 0 AND ((delivery = 'delivered' AND uncertain = 0)
                                  OR (phone_performed = 1 AND phone_unknown = 0)) THEN 1
@@ -118,6 +127,49 @@ WITH turns AS MATERIALIZED (
     FROM events e
     WHERE e.tool_name IN ('computer_use', 'nexa_desktop', 'phone_control')
       AND e.kind IN ('toolStarted', 'toolCompleted')
+), batch_receipts AS (
+    -- Only reclassify old receipts with a recognizable first action. A
+    -- malformed or missing receipt is never a successfully verified batch.
+    SELECT run_id, failed, error_code, batch_replay, batch_planned, batch_completed, batch_steps,
+           CASE WHEN declared_kind IN ('form','control_chain','navigation') THEN declared_kind
+                WHEN declared_kind IS NULL THEN CASE json_extract(batch_steps,'$[0].action')
+                    WHEN 'set_text' THEN 'form' WHEN 'click' THEN 'control_chain'
+                    WHEN 'move' THEN 'navigation' WHEN 'scroll' THEN 'navigation'
+                    WHEN 'scroll_forward' THEN 'navigation' WHEN 'scroll_backward' THEN 'navigation' END
+           END AS category
+    FROM controls WHERE kind='toolCompleted' AND (batch_planned IS NOT NULL OR batch_steps IS NOT NULL)
+), batches AS (
+    SELECT run_id, category,
+           CASE WHEN failed=0 AND error_code IS NULL AND batch_replay=0
+                 AND batch_planned IN (2,3) AND batch_completed=batch_planned
+                 AND json_array_length(batch_steps)=batch_planned
+                 AND NOT EXISTS (
+                     SELECT 1 FROM json_each(batch_steps) s
+                     WHERE CASE WHEN s.type='object' THEN
+                         json_extract(s.value,'$.status') IS NOT 'verified' OR
+                         CASE category
+                           WHEN 'form' THEN json_extract(s.value,'$.action') IS NOT 'set_text'
+                           WHEN 'control_chain' THEN
+                             coalesce(json_extract(s.value,'$.action'),'') NOT IN ('type','click')
+                             OR (json_extract(s.value,'$.action')='type' AND CASE WHEN s.key=0 THEN 1
+                                 ELSE json_extract(batch_steps,'$['||(s.key-1)||'].action') IS NOT 'click' END)
+                           ELSE 1 END
+                         OR json_extract(s.value,'$.check') IS NOT CASE json_extract(s.value,'$.action')
+                              WHEN 'type' THEN 'field_value_matched'
+                              WHEN 'set_text' THEN 'field_value_matched'
+                              WHEN 'click' THEN CASE WHEN json_extract(batch_steps,'$['||(s.key+1)||'].action')='type'
+                                                   THEN 'editor_focus_matched' ELSE 'selection_matched' END
+                              ELSE 'unsupported' END
+                         ELSE 1 END)
+                THEN 1 ELSE 0 END AS fully_verified
+    FROM batch_receipts
+), batch_counts AS (
+    SELECT run_id, count(*) AS receipts, count(category) AS classified_receipts,
+           count(*) FILTER (WHERE category='form') AS form_receipts,
+           count(*) FILTER (WHERE category='control_chain') AS chain_receipts,
+           count(*) FILTER (WHERE category='form' AND fully_verified) AS successful_forms,
+           count(*) FILTER (WHERE category='control_chain' AND fully_verified) AS successful_chains
+    FROM batches GROUP BY run_id
 ), control_counts AS (
     SELECT run_id, count(*) FILTER (WHERE input_proposal) AS input_proposals,
            count(*) FILTER (WHERE proposal = 'verified_sequence') AS batch_proposals,
@@ -143,6 +195,11 @@ WITH turns AS MATERIALIZED (
     FROM responses WHERE position = 1 AND delay_s >= 0 GROUP BY run_id
 ), receipts AS (
     SELECT run_id, count(*) FILTER (WHERE kind = 'toolCompleted') AS tools,
+           max(host_stage IS 'verified_form_eligible') AS form_eligible,
+           max(host_stage IS 'verified_chain_eligible') AS chain_eligible,
+           max(host_stage IS 'verified_form_proposed') AS form_triggered,
+           max(host_stage IS 'verified_chain_proposed') AS chain_triggered,
+           max(host_stage IS 'control_checkpoint_restored') AS checkpoint_restored,
            count(*) FILTER (WHERE steering) AS corrections,
            count(*) FILTER (WHERE prompted OR (kind = 'toolCompleted' AND failed = 0
                                                AND tool_name = 'request_user_input')) AS prompt_events,
@@ -199,10 +256,17 @@ SELECT row_number() OVER (ORDER BY t.started_at, t.id) AS sample, t.origin, t.st
             THEN round(1.0 * coalesce(i.confirmed_inputs, 0) / c.inferences, 4) END AS inputs_per_inference,
        CASE WHEN a.terminal_events > 0 AND coalesce(t.failure, '') <> 'event_write'
             THEN t.status = 'completed' AND a.prompt_events = 0 END AS completed_without_further_input,
-       a.corrections, d.steering_to_action_start_s
+       a.corrections, d.steering_to_action_start_s,
+       a.form_eligible, a.chain_eligible, a.form_triggered, a.chain_triggered,
+       b.receipts AS batch_receipts, b.classified_receipts,
+       b.form_receipts, b.chain_receipts, b.successful_forms, b.successful_chains,
+       a.checkpoint_restored, p.resumed AS resumed_task,
+       CASE WHEN p.state IS NOT NULL THEN p.state='done' END AS task_done
 FROM turns t LEFT JOIN calls c ON c.turn_id = t.turn_id
 LEFT JOIN tool_samples s ON s.turn_id = t.turn_id
 LEFT JOIN receipts a ON a.run_id = t.id
 LEFT JOIN control_counts i ON i.run_id = t.id
+LEFT JOIN batch_counts b ON b.run_id = t.id
+LEFT JOIN progress p ON p.run_id = t.id
 LEFT JOIN delays d ON d.run_id = t.id
 ORDER BY sample;
