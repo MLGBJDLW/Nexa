@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.6.28](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.27...nexa-mobile-v0.6.28) (2026-12-29)
 
 ### Highlights
 
@@ -11,9 +11,6 @@
 - Get an immediate local result for short subtraction requests such as `82-17`, even when offline.
 - Nexa checks the last page of control receipts before reporting completion. Confirmed phone actions no longer appear as uncertain after a successful tap or scroll.
 - Updated the shared model catalogs and bundled SQLCipher.
-
-## [0.6.28](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.27...nexa-mobile-v0.6.28) (2026-12-29)
-
 
 ### Features
 
