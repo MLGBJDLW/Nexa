@@ -488,9 +488,25 @@ async fn round_trip(
         assert_fixture_pair(from, to);
         let after = if live {
             let producer = async {
+                let mut transient = 0;
                 loop {
                     tokio::time::sleep(Duration::from_millis(75)).await;
-                    camera.sample().unwrap();
+                    // An intentional Alt+Tab can cross the middle of a
+                    // capture. As in the live host, discard that frame and
+                    // sample again without ever reissuing the shortcut.
+                    let reader = camera.clone();
+                    match tokio::task::spawn_blocking(move || reader.sample())
+                        .await
+                        .unwrap()
+                    {
+                        Ok(_) => transient = 0,
+                        Err(e) if e == "desktop_foreground_changed" && transient < 3 => {
+                            assert_fixture_pair(to, from);
+                            transient += 1;
+                            continue;
+                        }
+                        Err(e) => panic!("Live switch capture failed: {e}"),
+                    }
                     camera.publish_latest();
                 }
             };

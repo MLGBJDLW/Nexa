@@ -239,7 +239,7 @@ class Chat : Control {
             AutoScaleMode=AutoScaleMode.None, MaximizeBox=false, ClientSize=new Size(700,420) };
         var chat=new Chat();
         f.Controls.Add(chat);
-        if (chat.grid) f.TopMost=true;
+        f.TopMost=true;
         if (File.Exists("popup-only")) {
             var area=Screen.PrimaryScreen.WorkingArea;
             f.StartPosition=FormStartPosition.Manual;
@@ -262,9 +262,9 @@ class Chat : Control {
             var activation=new Timer {Interval=320};
             activation.Tick+=delegate {
             activation.Stop();
-            if ((chat.grid || File.Exists("popup-only")) && GetForegroundWindow()!=f.Handle) FocusFixture(f);
+            if (GetForegroundWindow()!=f.Handle) FocusFixture(f);
             var p=chat.PointToScreen(Point.Empty);
-            if (chat.grid) {
+            if (!File.Exists("popup-only")) {
                 // UI Automation may still be bringing this exact form to
                 // the foreground. Never manufacture a focus-loss receipt
                 // before the first target has actually been presented.
@@ -272,11 +272,11 @@ class Chat : Control {
                 ready.Tick+=delegate {
                     if(GetForegroundWindow()!=f.Handle) return;
                     ready.Stop();
-                    chat.Present();
+                    if (chat.grid) chat.Present();
                     chat.Record("ready");
                 };
                 ready.Start();
-            } else if (!File.Exists("popup-only") || GetForegroundWindow()==f.Handle) chat.Record("ready");
+            } else if (GetForegroundWindow()==f.Handle) chat.Record("ready");
             File.WriteAllText("origin",p.X+" "+p.Y);
             File.WriteAllText("window.tmp",f.Handle.ToInt64()+" "+Process.GetCurrentProcess().Id);
             File.Move("window.tmp","window");
@@ -302,7 +302,7 @@ class Chat : Control {
         (Get-Content -LiteralPath $ready -Raw).Trim().Split(' ')[1] -ne "$($app.Id)") {
         throw 'Could not verify the disposable chat.'
     }
-    if ($PopupOnly -or $Grid) {
+    if (!$app.HasExited) {
         # Show can return before Windows grants focus. Set focus only on
         # our temporary owner. The test independently checks HWND + PID
         # before creating the notification and again before dispatch.
@@ -310,14 +310,14 @@ class Chat : Control {
         $main=[IntPtr]::new([long]((Get-Content -LiteralPath $ready -Raw).Trim().Split(' ')[0]))
         $element=[System.Windows.Automation.AutomationElement]::FromHandle($main)
         if ($app.HasExited -or $element.Current.ProcessId -ne $app.Id -or $element.Current.Name -ne $tag) {
-            throw 'Temporary notification owner changed.'
+            throw 'Temporary pointer fixture changed.'
         }
         if (!$element.Current.HasKeyboardFocus) {
             try { $element.SetFocus() } catch [System.InvalidOperationException] {}
         }
         Start-Sleep -Milliseconds 200
     }
-    if ($Grid) {
+    if (!$PopupOnly) {
         for ($i=0; $i -lt 20 -and !(Test-Path -LiteralPath (Join-Path $dir 'events')); $i++) {
             Start-Sleep -Milliseconds 50
         }
@@ -326,10 +326,10 @@ class Chat : Control {
             if (Test-Path -LiteralPath $failed) {
                 $reason=(Get-Content -LiteralPath $failed -Raw).Trim()
                 if ($reason -in 'covered','caption','changed','setup','focus','initial-focus','compositor') {
-                    throw "Grid focus check failed: $reason"
+                    throw "Pointer fixture focus check failed: $reason"
                 }
             }
-            throw 'Grid never acquired the foreground. No control input sent.'
+            throw 'The pointer fixture never acquired the foreground. No control input sent.'
         }
     }
     $env:NEXA_POINTER_FIXTURE = $dir
