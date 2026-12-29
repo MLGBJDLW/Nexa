@@ -7,6 +7,19 @@ availability, a vendor's advertised capabilities, and working inference with a
 particular account are separate evidence. Never retire a saved model merely
 because a request failed or an account-scoped list omitted it.
 
+## December 29, 2026 review
+
+The [review index](R7_DUPLEX_MODELS.zh-CN.md) covers all seven model
+operations, agent presets, subscriptions and a separate duplex catalog.
+Run `npm run catalog:audit:test` after editing the shared manifests.
+The audit reports [duplex presets](../../shared/duplex-provider-presets.json)
+separately because discovery on a chat endpoint cannot establish a streaming
+audio contract. Change that JSON for models, replacements, deadlines, voices,
+capability profiles or account options. Reuse an existing wire profile only
+when the handshake and event contracts match. Add adapter tests for new
+protocols. Keep authentication and host validation in the native runtime.
+Rebuild both applications after changing the embedded presets.
+
 ## December 28, 2026 follow-up
 
 At 09:43 UTC the public audit validated 2,352 model projections on 122

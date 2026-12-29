@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Highlights
+
+- Customize up to eight advisors, save teams with their review cadence and execution settings, and follow results in Live Fleet.
+- Windows Nexa Mode follows explicitly ordered tasks of up to 24 steps. Start a longer task with one confirmation and see the remaining time and continuations. A verified result advances the task without waiting for a fixed polling interval.
+- Draw on a paired screen locally. Touch gestures deliver one tap even on browsers that omit the follow-up click.
+- Open Duplex models to use Grok Voice or StepAudio Realtime, review upgrades and choose a regional voice. Desktop and Android share one catalog for voice models, tools and retirement notices.
+- Updated text, decision, speech, image, video and embedding presets. Existing accounts retain their selections. Windows also supports local Mandarin speech refinement and optional migration of existing databases to encrypted storage.
+
 ## [0.22.30](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.29...nexa-monorepo-v0.22.30) (2026-12-28)
 
 ### Highlights
