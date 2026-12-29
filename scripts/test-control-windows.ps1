@@ -82,7 +82,12 @@ try {
     $filters = @('control_workflow','control_task','verified_sequence','scratchpad_pages','hybrid_task_notes',
         'desktop_annotation','drawing_raster','private_database::','allow_all','phone_control','paired_retry',
         'fast_voice_refines','paired_video_requires','local_answer_seals','omni_stages','custom_team')
-    $arguments = @('test','--locked','-p','nexa-core','-p','nexa-desktop','-p','nexa-remote',
+    # Reuse the Windows terminal/browser test build. The desktop still
+    # enables host-tools, including native input. Full runs retain the
+    # optional embedding, OCR and video features.
+    $arguments = @('test','--locked')
+    if (!$Full) { $arguments += '--no-default-features' }
+    $arguments += @('-p','nexa-core','-p','nexa-desktop','-p','nexa-remote',
         '--features','nexa-core/desktop-control','--lib','--bin','nexa-desktop','--test','remote_protocol','-j',$Jobs,
         '--','--test-threads=6')
     if (!$Full) { $arguments += $filters }
