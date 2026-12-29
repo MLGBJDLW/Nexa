@@ -53,7 +53,7 @@ impl Session {
         self.update(|s| {
             observe(&mut s.metrics.transport);
             LiveEventKind::Metrics {
-                metrics: s.metrics.clone(),
+                metrics: Box::new(s.metrics.clone()),
             }
         });
     }

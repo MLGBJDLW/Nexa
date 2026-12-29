@@ -196,9 +196,7 @@ pub(super) fn encode_with_overview(
     // and copy the body once, without painting over every pixel twice.
     let mut canvas = RgbImage::new(width, height + BAND);
     let (band, body) = canvas.split_at_mut(width as usize * BAND as usize * 3);
-    for pixel in band.chunks_exact_mut(3) {
-        pixel.copy_from_slice(&[20, 35, 56]);
-    }
+    band.as_chunks_mut::<3>().0.fill([20, 35, 56]);
     body.copy_from_slice(&view.as_raw()[..body.len()]);
     // Annotate a provider-only copy, never the user's desktop, the pixel
     // guard or the change detector. Keep the exact impact pixel visible.

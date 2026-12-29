@@ -100,7 +100,7 @@ impl Session {
             });
             if !current || text.trim().is_empty() {
                 return LiveEventKind::Metrics {
-                    metrics: snapshot.metrics.clone(),
+                    metrics: Box::new(snapshot.metrics.clone()),
                 };
             }
             let result = MeetingResult {

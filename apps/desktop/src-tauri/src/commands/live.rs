@@ -1269,7 +1269,7 @@ mod tests {
                         session_id: "live-1".into(),
                         sequence: 1,
                         kind: LiveEventKind::Metrics {
-                            metrics: LiveMetrics::default(),
+                            metrics: Box::default(),
                         },
                     })
                     .unwrap();

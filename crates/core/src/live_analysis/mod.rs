@@ -181,7 +181,7 @@ pub enum LiveEventKind {
         entry: LiveEntry,
     },
     Metrics {
-        metrics: LiveMetrics,
+        metrics: Box<LiveMetrics>,
     },
 }
 
@@ -525,7 +525,7 @@ impl Session {
             snapshot.metrics.frames_submitted += 1;
             snapshot.metrics.frames_replaced += replaced;
             LiveEventKind::Metrics {
-                metrics: snapshot.metrics.clone(),
+                metrics: Box::new(snapshot.metrics.clone()),
             }
         });
     }
@@ -533,7 +533,7 @@ impl Session {
         self.update(|snapshot| {
             snapshot.metrics.last_response_ms = Some(started.elapsed().as_millis() as u64);
             LiveEventKind::Metrics {
-                metrics: snapshot.metrics.clone(),
+                metrics: Box::new(snapshot.metrics.clone()),
             }
         });
     }
