@@ -1,4 +1,4 @@
-import { measureCommand, type CommandTiming } from './fastTiming';
+import { measureCommand, uncertainInput, type CommandTiming } from './fastTiming';
 import { canPreviewLocalAnswer } from './fastReply';
 import { isControlNoise, isControlStop } from './controlSpeech';
 import { usePointerReply } from './FastPointerReply';
@@ -264,26 +264,22 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   const afterClickStop = present.current && !queued && !starting && workspace.toolCalls.some(
     call => (call.artifacts as {data?: {afterClickReview?:string}} | undefined)?.data?.afterClickReview === 'taken_over',
   );
-  const uncertain=workspace.toolCalls.some(call=>{
-    const info=call.artifacts as {code?:string;sideEffect?:string;data?:{evidence?:{uncertain?:boolean}}}|undefined;
-    return info?.code==='computer_action_uncertain'||info?.sideEffect==='may_have_occurred'||info?.data?.evidence?.uncertain;
-  });
+  const uncertain=workspace.toolCalls.some(call=>uncertainInput(call.artifacts));
+  const interrupted=takenOver || afterClickStop;
   const failed=present.current && !queued && !starting && !workspace.isStreaming && !!workspace.error;
   useLayoutEffect(()=>{
     const timing=measuring.current;
     if(!timing || timing.finished || !present.current)return;
     timing.count(workspace.toolCalls.length,workspace.toolCalls.filter(call=>call.isError).length);
-    for(const call of workspace.toolCalls) timing.pointer(call);
-    if(last){
-      timing.mark('firstTool');
-      const facts=(last.artifacts as {data?:{evidence?:{delivery?:string;effectObserved?:boolean}}}|undefined)?.data?.evidence;
-      if(last.status==='done'&&!last.isError&&facts?.delivery==='delivered')timing.mark('delivery');
-      if(last.status==='done' && facts?.effectObserved)timing.mark('verification');
+    if(last)timing.mark('firstTool');
+    for(const call of workspace.toolCalls){
+      timing.pointer(call);
+      if(call.status==='done')timing.receipt(call);
     }
     if(!workspace.isStreaming && !starting && !queued && !needsReview){
-      timing.end(failed?(uncertain?'uncertain':'failed'):'completed');
+      timing.end(uncertain?'uncertain':interrupted?'interrupted':failed?'failed':'completed');
     }
-  },[workspace.isStreaming,workspace.toolCalls,queued,starting,failed,uncertain,needsReview,finalAnswer,last]);
+  },[workspace.isStreaming,workspace.toolCalls,queued,starting,failed,uncertain,interrupted,needsReview,finalAnswer,last]);
   const progress:ComputerPanelData['progress']=queued ? (workspace.isStreaming?'draining':'accepted')
     : voice.inputStage ?? (starting?'accepted':busy && present.current ?
       last?.status==='done'||last?.isError?'checking':last?.capabilities?.readOnly?'viewing':last?'operating':'accepted'
@@ -292,7 +288,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     workflowAvailable, workflow:workspace.workflow, annotationAvailable: windows && !!workspace.activeId,
     annotations:canvas?.workspace===workspace.activeId ? canvas?.state : undefined,
     progress,canRecall:workspace.canRecall,recovered,
-    guideVisible,answered:!!finalAnswer&&!uncertain&&!failed&&!queued,
+    guideVisible,answered:!!finalAnswer&&!uncertain&&!interrupted&&!failed&&!queued,
     controlRunId:busy && workspace.activeId ? streamStore.getRunId(workspace.activeId) : undefined,
     epoch, workspaceId:workspace.activeId??null, runId: busy ? runId : undefined, plan:false, canSend:voice.shared || (canSend && (!voice.active || !!voice.status?.textInput)), busy, approval: needsReview && (busy || voice.active), path,
     displays: busy && present.current && !starting && !queued ? displayOverview(last) : undefined,
@@ -302,7 +298,8 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       needsReview && !workspace.approval ? t('settings.toolApproval') :
       afterClickStop ? t(uncertain ? 'settings.fastCheckPrevious' : 'settings.controlStoppedAfter') :
       takenOver ? t(uncertain ? 'settings.fastCheckPrevious' : 'settings.fastTakenOver') :
-      failed ? t(uncertain?'settings.fastCheckPrevious':panelErrorKey(workspace.error)) : ''),
+      uncertain && present.current && !busy && !starting && !queued ? t('settings.fastCheckPrevious') :
+      failed ? t(panelErrorKey(workspace.error)) : ''),
     response, micBlocked, pet:preferences.pet, continuous: !realtime && !!preferences.continuous, handsFree, realtime:voice.status,
     transcript, dictation: voice.meter ?? (dictation.id ? {id:dictation.id, recording:dictation.recording,
       processing:dictation.processing, levels:dictation.levels} : undefined),

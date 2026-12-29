@@ -5,6 +5,7 @@ import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
@@ -17,6 +18,15 @@ class PhoneAudioPlayer {
     private var player: MediaPlayer? = null
     private var pending: Invoke? = null
     private var position = 0
+    private var requestedAt = 0L
+    private var playbackStartMs: Long? = null
+    private val sampleStart = Runnable {
+        // Read the media clock once, after the output buffer has started.
+        // Engines without a progressing clock leave this sample absent.
+        val played = runCatching { player?.currentPosition }.getOrNull() ?: return@Runnable
+        val elapsed = SystemClock.elapsedRealtime() - requestedAt
+        if (played > 0 && played <= elapsed) playbackStartMs = elapsed - played
+    }
     private val watchdog = object : Runnable {
         override fun run() {
             if (pending == null) return
@@ -30,6 +40,7 @@ class PhoneAudioPlayer {
     fun play(invoke: Invoke) {
         stop()
         pending = invoke
+        requestedAt = SystemClock.elapsedRealtime()
         main.postDelayed(watchdog, 15_000)
         val encoded = invoke.getArgs().getString("audioBase64", "").orEmpty()
         if (encoded.length > 12 * 1024 * 1024) { stop("speech_failed"); return }
@@ -61,6 +72,7 @@ class PhoneAudioPlayer {
                 main.removeCallbacks(watchdog)
                 main.postDelayed(watchdog, 15_000)
                 try { session.start() } catch (_: IllegalStateException) { stop("speech_failed") }
+                if (player === session) main.postDelayed(sampleStart, 180)
             }
             session.setOnCompletionListener { if (player === session) stop() }
             session.setOnErrorListener { _, _, _ -> if (player === session) stop("speech_failed"); true }
@@ -72,11 +84,15 @@ class PhoneAudioPlayer {
 
     fun stop(error: String? = null) {
         main.removeCallbacks(watchdog)
+        main.removeCallbacks(sampleStart)
         position = 0
         val invoke = pending; pending = null
         val previous = player; player = null
         runCatching { previous?.release() }
-        if (error == null) invoke?.resolve(JSObject()) else invoke?.reject(error)
+        val output = JSObject()
+        playbackStartMs?.let { output.put("playbackStartMs", it) }
+        playbackStartMs = null
+        if (error == null) invoke?.resolve(output) else invoke?.reject(error)
     }
 
     fun close() { stop(); decoder.shutdownNow() }

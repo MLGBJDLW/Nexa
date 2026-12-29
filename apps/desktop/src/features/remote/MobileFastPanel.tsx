@@ -8,7 +8,7 @@ import { NativeError, nativeErrorDetail } from './nativeError';
 import { useMobileControlVoice } from './useMobileControlVoice';
 import { useFastTarget } from './useFastTarget';
 import { isControlNoise, isControlStop, isPlaybackTail } from '../computerUse/controlSpeech';
-import { measureCommand, type CommandTiming, type SpeechTiming } from '../computerUse/fastTiming';
+import { afterVisibleText, measureCommand, uncertainInput, type CommandTiming, type SpeechTiming } from '../computerUse/fastTiming';
 import { DesktopReview } from '../computerUse/DesktopReview';
 import { FastDiagnostics } from '../computerUse/FastDiagnostics';
 import { canPreviewLocalAnswer, compactControlReply, MobileControlReply, visibleControlReply } from '../computerUse/fastReply';
@@ -128,6 +128,7 @@ interface Attempt {
   reading: boolean;
   again: boolean;
   initialReadRetried?: boolean;
+  uncertain?: boolean;
   preview: MobileControlReply;
   missingSince?: number;
 }
@@ -172,6 +173,7 @@ export function MobileFastPanel({
   const [recognizing, setRecognizing] = useState(false);
   const [discarded, setDiscarded] = useState(false);
   const replyTimer = useRef<CommandTiming | undefined>(undefined);
+  const replyBox = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
   const [listening, setListening] = useState(false);
   const [requestingMic, setRequestingMic] = useState(false);
@@ -423,13 +425,14 @@ export function MobileFastPanel({
           toolName?: string;
           providerExecuted?: boolean;
           isError?: boolean;
-          artifacts?: { data?: { evidence?: { delivery?: string; effectObserved?: boolean } } };
+          artifacts?: unknown;
         };
       };
-      if (payload?.run) a.command.timing.pointer(payload.run);
-      const evidence = payload?.run?.artifacts?.data?.evidence;
-      if (!payload?.run?.isError && evidence?.delivery === 'delivered') a.command.timing.mark('delivery');
-      if (evidence?.effectObserved) a.command.timing.mark('verification');
+      if (payload?.run) {
+        a.command.timing.pointer(payload.run);
+        a.command.timing.receipt(payload.run);
+        a.uncertain ||= uncertainInput(payload.run.artifacts);
+      }
     }
   }
   async function refresh(a: Attempt) {
@@ -457,24 +460,32 @@ export function MobileFastPanel({
         }
         return;
       }
+      const events = (page.events ?? []).filter((e) => e.runId === a.run && e.eventSeq > a.cursor);
+      const cursor = Math.max(a.cursor, page.nextSequence ?? 0, ...events.map((e) => e.eventSeq));
+      if (page.hasMore && !(cursor > a.cursor)) throw new Error(t('settings.fastConnectionLost'));
       if (a.missingSince !== undefined) {
         a.missingSince = undefined;
         setError('');
       }
       const run = page.run;
-      const events = (page.events ?? []).filter((e) => e.runId === a.run && e.eventSeq > a.cursor);
-      a.cursor = Math.max(a.cursor, page.nextSequence ?? 0, ...events.map((e) => e.eventSeq));
-      if (page.hasMore && events.length) a.again = true;
+      a.cursor = cursor;
       for (const event of events) project(a, event);
+      // The run snapshot can already be terminal while the last input
+      // receipt and Stop decision are still on the next event page.
+      if (page.hasMore) { a.again = true; return; }
       if (endStates.includes(run.status)) {
         a.command.timing.end(
-          run.status === 'completed' ? 'completed' : run.status === 'cancelled' ? 'interrupted' : 'failed',
+          a.uncertain ? 'uncertain' : run.status === 'completed' ? 'completed' : run.status === 'cancelled' ? 'interrupted' : 'failed',
         );
         if (a.revoked) {
           retire(a);
           return;
         }
-        if (run.status === 'completed') {
+        if (a.uncertain) {
+          endMic();
+          setStage('failed');
+          setError(t('settings.fastCheckPrevious'));
+        } else if (run.status === 'completed') {
           // A complete answer in the matching terminal event can be shown
           // without another RPC. Never substitute a previous round's answer.
           const event = events.find((e) => e.kind === 'done')?.payload as
@@ -508,7 +519,7 @@ export function MobileFastPanel({
               && !call.current?.pendingTranscript
               && !mic.current?.speaking && !realtime.hearing()) {
             const restart = latest.current.continuous && (!!mic.current || retryMic.current !== undefined || realtime.active());
-            void speak(compactControlReply(reply) || reply, restart);
+            void speak(compactControlReply(reply) || reply, restart, a.command.timing);
           }
           setStage('done');
         } else if (run.status === 'cancelled') setStage('ready');
@@ -883,7 +894,7 @@ export function MobileFastPanel({
       }
     }
   }
-  async function speak(text = answer, restart = false) {
+  async function speak(text = answer, restart = false, timing?: CommandTiming) {
     if (!speech) return;
     if (playback.current) {
       quiet(true);
@@ -905,7 +916,9 @@ export function MobileFastPanel({
         } else await cancelDictation();
         if (!(await verifyCall(owner)) || entry.cancelled || playback.current !== entry) return;
       }
-      await speech.speak(text, locale, owner?.id);
+      const recordPlayback = timing?.playback();
+      const receipt = await speech.speak(text, locale, owner?.id);
+      if (playback.current === entry && !entry.cancelled) recordPlayback?.(receipt);
     } catch (cause) {
       if (alive.current && playback.current === entry && !entry.cancelled) {
         if (owner) endMic();
@@ -964,12 +977,9 @@ export function MobileFastPanel({
   }
   useEffect(() => {
     const timing = replyTimer.current;
-    if (!timing || (!answer && !preview) || document.hidden) return;
-    let id = requestAnimationFrame(() => {
-      id = requestAnimationFrame(() => timing.mark('replyPaint'));
-    });
-    return () => cancelAnimationFrame(id);
-  }, [answer, preview]);
+    const node = replyBox.current?.querySelector('p');
+    if (timing && node) return afterVisibleText(node, () => timing.mark('replyPaint'));
+  }, [answer, preview, approval, error]);
   useEffect(() => {
     alive.current = true;
     const offConnection = client.subscribeConnection(({phase}) => {
@@ -1146,12 +1156,12 @@ export function MobileFastPanel({
           <div className="mf-reply-pending" aria-hidden="true"><i /><i /><i /></div>
         )}
         {preview && !answer && !approval && !error && (
-          <div className="mf-answer">
+          <div ref={replyBox} className="mf-answer">
             <p>{preview}</p>
           </div>
         )}
         {answer && (
-          <div className="mf-answer">
+          <div ref={replyBox} className="mf-answer">
             <ControlAnswer key={answer} text={answer}/>
             {speech && (
               <button

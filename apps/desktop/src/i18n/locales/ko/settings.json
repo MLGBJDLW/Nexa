@@ -33,6 +33,7 @@
   "fastConnectionLost": "연결이 끊겼습니다. 마지막 작업을 확인하고 다시 시도하세요.",
   "fastOpenAppCheck": "이 휴대폰에서 앱을 여시겠어요?",
   "fastOperationDetails": "작업 세부 정보",
+  "fastPlaybackStart": "읽어주기 재생 시작",
   "fastInitialConnection": "음성 연결 설정",
   "fastConnectionOverlap": "전사 중 연결 대기 시간",
   "fastTimings": "응답 시간",

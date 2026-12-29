@@ -1,6 +1,6 @@
 // Measurements use local monotonic clocks. No transcript, target, account,
 // ticket, tool arguments or stable request identifiers leave the controller.
-type Stage = 'queue' | 'launch' | 'firstTool' | 'delivery' | 'verification' | 'terminal' | 'replyPaint';
+type Stage = 'queue' | 'launch' | 'firstTool' | 'delivery' | 'verification' | 'terminal' | 'replyPaint' | 'playbackStart';
 type Path = 'voice' | 'keyboard' | 'dictation' | 'phone' | 'paired';
 export interface SpeechTiming {
   voiceConnectMs?: number;
@@ -29,6 +29,13 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function uncertainInput(artifacts: unknown) {
+  const root = record(artifacts);
+  return root?.code === 'computer_action_uncertain' || root?.sideEffect === 'may_have_occurred' ||
+    record(record(root?.data)?.evidence)?.uncertain === true ||
+    record(root?.result)?.actionOutcomeUnknown === true;
 }
 
 // Only the host can attest to accepted SendInput events. Never derive a
@@ -61,6 +68,22 @@ type Row = SpeechTiming &
     pointer?: PointerDispatch[];
   };
 const history: Row[] = [];
+// A DOM commit can precede both the first glyph and the host window showing.
+// Sample a painted text box across a frame boundary. A hidden or superseded
+// reply has no sample. This cannot measure physical display scan-out.
+export function afterVisibleText(node: HTMLElement, report: () => void) {
+  const visible = () => {
+    if (document.hidden || !node.isConnected || !node.textContent?.trim()) return false;
+    const box = node.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && box.bottom > 0 && box.right > 0 &&
+      box.left < window.innerWidth && box.top < window.innerHeight &&
+      (node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ?? getComputedStyle(node).visibility === 'visible');
+  };
+  let frame = requestAnimationFrame(() => {
+    if (visible()) frame = requestAnimationFrame(() => { if (visible()) report(); });
+  });
+  return () => cancelAnimationFrame(frame);
+}
 const ms = (x: number) => Math.max(0, Math.min(3600000, Math.round(x)));
 export function measureCommand(source: Path, timing?: SpeechTiming) {
   const started = performance.now();
@@ -85,11 +108,14 @@ export function measureCommand(source: Path, timing?: SpeechTiming) {
     row[stage] = ms(performance.now() - started);
     if (stage === 'replyPaint') window.dispatchEvent(new Event('nexa:fast-measurements'));
   }
+  let paintId: string | undefined;
   function painting() {
     if (row.replyPaint !== undefined || typeof BroadcastChannel === 'undefined') return;
+    if (paintId) return paintId;
     const id = crypto.randomUUID();
+    paintId = id;
     const signal = new BroadcastChannel('nexa:bar-paint');
-    const end = window.setTimeout(() => signal.close(), 22000);
+    const end = window.setTimeout(() => { signal.close(); paintId = undefined; }, 22000);
     signal.onmessage = (event) => {
       if (event.data !== id) return;
       window.clearTimeout(end);
@@ -101,6 +127,23 @@ export function measureCommand(source: Path, timing?: SpeechTiming) {
   return {
     mark,
     painting,
+    receipt(run: {isError?: boolean; providerExecuted?: boolean; artifacts?: unknown}) {
+      if (run.providerExecuted || row.outcome) return;
+      const facts = record(record(record(run.artifacts)?.data)?.evidence);
+      if (facts?.delivery === 'delivered') mark('delivery');
+      // An observation can fail after delivery. Never count it as readback.
+      if (!run.isError && facts?.effectObserved === true && !uncertainInput(run.artifacts)) mark('verification');
+    },
+    playback() {
+      const requested = performance.now();
+      return (response: unknown) => {
+        const duration = record(response)?.playbackStartMs;
+        if (row.playbackStart !== undefined || !count(duration) ||
+            duration > Math.ceil(performance.now() - requested)) return;
+        row.playbackStart = ms(requested - started + duration);
+        window.dispatchEvent(new Event('nexa:fast-measurements'));
+      };
+    },
     pointer(run: {callId?: string; toolName?: string; providerExecuted?: boolean; artifacts?: unknown}) {
       if (row.outcome || !run.callId || run.providerExecuted ||
           !['computer_use','computer_control','nexa_desktop'].includes(run.toolName ?? '')) return;

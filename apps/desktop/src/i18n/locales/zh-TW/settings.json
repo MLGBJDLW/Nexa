@@ -33,6 +33,7 @@
   "fastConnectionLost": "連線中斷，請核對上次操作後重試。",
   "fastOpenAppCheck": "允許在此手機上開啟應用程式嗎？",
   "fastOperationDetails": "操作詳細資料",
+  "fastPlaybackStart": "開始播放朗讀",
   "fastInitialConnection": "建立語音連線",
   "fastConnectionOverlap": "等待轉寫時用於連線的時間",
   "fastTimings": "回應耗時",

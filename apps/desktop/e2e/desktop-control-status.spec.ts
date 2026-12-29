@@ -391,11 +391,14 @@ test('Fast cursor window sizes to plain text, flips in place and clears on retir
     localStorage.setItem('nexa-theme','aurora');
     const w=window as any;
     w.__placements=[];
+    w.__paints=[];
+    w.__paintChannel=new BroadcastChannel('nexa:bar-paint');
+    w.__paintChannel.onmessage=(event:MessageEvent)=>w.__paints.push(event.data);
     w.__TAURI_INTERNALS__={
       metadata:{currentWindow:{label:'fast-pointer-reply'},currentWebview:{label:'fast-pointer-reply'}},
       transformCallback(){return 1;},unregisterCallback(){},
       async invoke(command:string,args:any){
-        if(command==='fast_pointer_subscribe_cmd'){w.__reply=args.updates;return {revision:7,text:'日历在中间，笔记在右侧。',reverse:false};}
+        if(command==='fast_pointer_subscribe_cmd'){w.__reply=args.updates;return {revision:7,text:'日历在中间，笔记在右侧。',reverse:false,paint:'test-paint',presented:false};}
         if(command==='fast_pointer_place_cmd'){
           w.__placements.push(args);
           if(args.dismiss){w.__reply.onmessage(null);return null;}
@@ -413,7 +416,9 @@ test('Fast cursor window sizes to plain text, flips in place and clears on retir
   await expect(reply).toHaveCSS('pointer-events','none');
   await expect(reply).toHaveAttribute('data-reverse','false');
   await expect.poll(()=>page.evaluate(()=>(window as any).__placements.length)).toBe(1);
-  await page.evaluate(()=>(window as any).__reply.onmessage({revision:7,text:'日历在中间，笔记在右侧。',reverse:true}));
+  expect(await page.evaluate(()=>(window as any).__paints)).toEqual([]);
+  await page.evaluate(()=>(window as any).__reply.onmessage({revision:7,text:'日历在中间，笔记在右侧。',reverse:true,paint:'test-paint',presented:true}));
+  await expect.poll(()=>page.evaluate(()=>(window as any).__paints)).toEqual(['test-paint']);
   await expect(reply).toHaveAttribute('data-reverse','true');
   await page.evaluate(()=>new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
   expect(await page.evaluate(()=>(window as any).__placements.length)).toBe(1);

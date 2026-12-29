@@ -33,6 +33,7 @@
   "fastConnectionLost": "Connexion interrompue. Vérifiez la dernière action avant de réessayer.",
   "fastOpenAppCheck": "Ouvrir cette application sur ce téléphone ?",
   "fastOperationDetails": "Détails de l’action",
+  "fastPlaybackStart": "Début de la lecture à voix haute",
   "fastInitialConnection": "Connexion vocale",
   "fastConnectionOverlap": "Attente de connexion pendant la transcription",
   "fastTimings": "Temps de réponse",

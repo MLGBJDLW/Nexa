@@ -259,12 +259,11 @@ pub(super) fn run(app: AppHandle, handle: usize) {
         }
         inner.visible = true;
         inner.position = Some(next);
-        if let Some(caption) = inner
-            .caption
-            .as_mut()
-            .filter(|c| c.revision == revision && c.reverse != reverse)
-        {
+        if let Some(caption) = inner.caption.as_mut().filter(|c| {
+            c.revision == revision && (c.reverse != reverse || (!c.presented && c.paint.is_some()))
+        }) {
             caption.reverse = reverse;
+            caption.presented = true;
             let update = caption.clone();
             let sink = inner.sink.clone();
             drop(inner);

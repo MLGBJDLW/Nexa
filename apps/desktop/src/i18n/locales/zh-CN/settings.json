@@ -33,6 +33,7 @@
   "fastConnectionLost": "连接已中断，请核对上次操作后重试。",
   "fastOpenAppCheck": "允许在此手机上打开应用吗？",
   "fastOperationDetails": "操作详情",
+  "fastPlaybackStart": "开始播放朗读",
   "fastInitialConnection": "语音连接建立",
   "fastConnectionOverlap": "转写等待中用于建连的时间",
   "fastTimings": "响应耗时",

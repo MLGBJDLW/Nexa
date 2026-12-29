@@ -33,6 +33,7 @@
   "fastConnectionLost": "Связь прервана. Перед повторной попыткой проверьте последнее действие.",
   "fastOpenAppCheck": "Открыть приложение на этом телефоне?",
   "fastOperationDetails": "Детали действия",
+  "fastPlaybackStart": "Начало озвучивания",
   "fastInitialConnection": "Подключение голоса",
   "fastConnectionOverlap": "Из времени распознавания — ожидание связи",
   "fastTimings": "Время отклика",
