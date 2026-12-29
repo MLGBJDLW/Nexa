@@ -287,11 +287,19 @@ test('video variants expose only their supported frame operations and durations'
       assert.equal(option.durationsSeconds.includes(-1), false);
     }
   }
-  for (const id of ['heygen/heygen-avatar-6', 'heygen/heygen-avatar-6-turbo']) {
+  for (const id of ['heygen/avatar-iv', 'heygen/heygen-avatar-6', 'heygen/heygen-avatar-6-turbo']) {
     const avatar = video.find(row => row.modelId === id);
-    assert.equal(avatar.selectable, false);
-    assert.equal(avatar.releaseStatus, 'contract_pending');
-    assert.deepEqual(avatar.operationCapabilities, []);
+    assert.equal(avatar.selectable, true);
+    const [op] = avatar.operationCapabilities;
+    assert.equal(op.durationSource, 'reference_audio');
+    assert.equal(op.inputRoles.includes('reference_video'), id !== 'heygen/avatar-iv');
+    assert.equal(op.supportsAudio, false);
+  }
+  for (const [id, seconds] of [['black-forest-labs/flux-video-edit', 15], ['black-forest-labs/flux-video-upscale', 60], ['runway/aleph-2', 30]]) {
+    const [op] = video.find(row => row.modelId === id).operationCapabilities;
+    assert.equal(op.durationSource, 'input_video');
+    assert.deepEqual(op.inputRoles, ['input_video']);
+    assert.ok(op.durationOptions.every(option => option.maxDurationSeconds === seconds));
   }
 });
 

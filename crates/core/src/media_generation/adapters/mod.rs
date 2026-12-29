@@ -230,6 +230,9 @@ pub trait VideoGenerationAdapter: Send + Sync {
     fn provider_id(&self) -> &'static str;
     fn provider_source(&self) -> &str;
     fn get_capabilities(&self) -> Vec<VideoModelManifest>;
+    fn requires_input_probe(&self, _request: &NormalizedVideoRequest) -> bool {
+        true
+    }
     fn validate(&self, request: &NormalizedVideoRequest) -> ValidationResult;
     async fn estimate_cost(
         &self,

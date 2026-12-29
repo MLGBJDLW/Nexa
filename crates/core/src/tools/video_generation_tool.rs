@@ -91,7 +91,7 @@ impl Tool for GenerateVideoTool {
                         "modelId": {"type": "string","description":"Exact model ID. May be omitted when provider_id is explicit and that provider has a saved default model."},
                         "operation": {"type": "string"},
                         "prompt": {"type": "string"},
-                        "durationSeconds": {"type": "integer"},
+                        "durationSeconds": {"type": "integer", "description":"When the operation lists durationSource, use that asset's duration rounded up to whole seconds. Nexa verifies it before submission."},
                         "resolution": {"type": "string"},
                         "aspectRatio": {"type": "string"},
                         "seed": {"type": "integer"},
@@ -236,7 +236,7 @@ impl GenerateVideoTool {
             generate_audio: input.generate_audio,
             callback_url: None,
         };
-        if adapter.provider_id() != "openrouter" && !request.input_assets.is_empty() {
+        if !request.input_assets.is_empty() && adapter.requires_input_probe(&request) {
             privacy.ensure_current()?;
             // Reject unsupported operations, roles and reference counts before fetching media.
             // Dimensions, durations and byte lengths are validated after probing the files.

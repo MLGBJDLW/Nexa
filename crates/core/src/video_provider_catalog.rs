@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::media_generation::MediaOperation;
+use crate::media_generation::{adapters::VideoInputRole, MediaOperation};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,6 +66,9 @@ pub struct VideoModelManifest {
 #[serde(rename_all = "camelCase")]
 pub struct VideoOperationCapability {
     pub operation: MediaOperation,
+    /// An edit or a lip-synced clip inherits the verified input length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_source: Option<VideoInputRole>,
     #[serde(default)]
     pub duration_options: Vec<VideoDurationOption>,
     #[serde(default)]
