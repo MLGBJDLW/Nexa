@@ -321,6 +321,12 @@ mod tests {
         let plain = request(&config).unwrap();
         assert!(plain.contains("engine_model_type=16k_zh_en_2.0&"));
         assert!(!plain.contains("speaker_diarization"));
+        config.model = "16k_zh_en_meeting_speaker".into();
+        let meeting = request(&config).unwrap();
+        assert!(meeting.contains("engine_model_type=16k_zh_en_meeting_speaker&"));
+        assert!(meeting.contains("&speaker_diarization=1&"));
+        assert!(!meeting.contains("speaker_context"));
+        assert!(!Stream::new(&config).plain);
         config.model = "16k_zh_en_2.0&unsafe=1".into();
         assert!(request(&config).is_err());
         config.model = "16k_zh_en_speaker_2.0".into();

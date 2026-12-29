@@ -11,7 +11,7 @@ const compiled = await build({
   stdin: {
     contents: `export * from './providerPresets.ts';
       export { defaultReasoningEffort } from './reasoningControls.ts';
-      export { EMBEDDING_PROVIDER_PRESETS, findEmbeddingProviderPreset } from './embeddingProviderPresets.ts';`,
+      export { EMBEDDING_PROVIDER_PRESETS, findEmbeddingProviderPreset, embeddingDimensionsValid } from './embeddingProviderPresets.ts';`,
     resolveDir: fileURLToPath(new URL('../src/lib', import.meta.url)),
   },
   bundle: true, platform: 'node', format: 'esm', write: false,
@@ -21,7 +21,7 @@ const {
   isRemovedProviderModel, retiredProviderTypes, removedProviderModel,
   getReasoningCapability, defaultReasoningEffort, modelServiceTiers,
   catalogModelsForSnapshot, resolveProviderModelCatalog,
-  EMBEDDING_PROVIDER_PRESETS, findEmbeddingProviderPreset,
+  EMBEDDING_PROVIDER_PRESETS, findEmbeddingProviderPreset, embeddingDimensionsValid,
 } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 
 test('native models project current limits and preserve gated preview identity in the picker', () => {
@@ -105,11 +105,14 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   assert.deepEqual(helium.capabilities.reasoning.effortLevels, []);
   const flash = find({ provider: 'open_ai', baseUrl: 'https://api.qnaigc.com/v1', model: 'kimi-k3.2-flash' });
   assert.equal(flash.id, 'moonshotai/kimi-k3.2-flash');
-  assert.equal(flash.descriptor.lifecycle, 'gated');
+  assert.equal(flash.descriptor.lifecycle, 'active');
+  assert.equal(flash.descriptor.access, 'public');
+  assert.equal(flash.recommended, false);
   assert.equal(flash.descriptor.limits.maxOutputTokens, null);
   const direct = find({ provider: 'moonshot', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.2-flash' });
-  assert.equal(direct.descriptor.lifecycle, 'gated');
-  assert.equal(direct.descriptor.access, 'application');
+  assert.equal(direct.descriptor.lifecycle, 'active');
+  assert.equal(direct.descriptor.access, 'public');
+  assert.equal(direct.descriptor.limits.maxOutputTokens, 1_048_576);
   assert.equal(direct.recommended, false);
   const vercel = { provider: 'open_ai', baseUrl: 'https://ai-gateway.vercel.sh/v1' };
   for (const [endpoint, model, limit, video] of [
@@ -217,6 +220,19 @@ for (const [model, vision] of [['antdigital/Ling-3.1-flash', false], ['antdigita
     }
   });
 }
+
+test('manual embedding dimensions stay bound to the selected route', () => {
+  const byId=(provider,id)=>EMBEDDING_PROVIDER_PRESETS.find(p=>p.id===provider).models.find(m=>m.id===id);
+  const id='Qwen/Qwen3-Embedding-4B';
+  assert.equal(embeddingDimensionsValid(byId('siliconflow-cn',id),2560),true);
+  assert.equal(embeddingDimensionsValid(byId('siliconflow-international',id),2560),false);
+  assert.equal(embeddingDimensionsValid(byId('cohere','embed-v5.0-fast'),768),true);
+  assert.equal(embeddingDimensionsValid(byId('cohere','embed-v4.0'),768),false);
+  assert.equal(embeddingDimensionsValid(byId('mistral','mistral-embed'),1536),false);
+  assert.equal(embeddingDimensionsValid(byId('mistral','codestral-embed'),3072),true);
+  assert.equal(embeddingDimensionsValid(undefined,512),true);
+  for(const value of [0,1.5,65537,NaN]) assert.equal(embeddingDimensionsValid(undefined,value),false);
+});
 
 test('embedding models keep regional vector dimensions and batch limits', () => {
   const presets = EMBEDDING_PROVIDER_PRESETS;
@@ -395,8 +411,15 @@ test('retired routes are removed while future shutdowns remain deprecated', () =
   }
   assert.equal(isRemovedProviderModel('alibaba-model-studio', 'MiniMax/MiniMax-M2.7'), false);
   for (const id of ['qwen-dashscope-cn','qwen-dashscope-intl']) {
-    const row = images.find(p => p.id === id).models.find(m => m.id === 'qwen-image-2.1-turbo');
-    assert.equal(row.status, 'active'); assert.equal(row.capabilities.imageEditing, false);
+    const rows = images.find(p => p.id === id).models;
+    assert.equal(rows.find(m => m.id === 'qwen-image-2.1-turbo').status, 'active');
+    for(const [name,limit] of [['qwen-image-2.1-turbo',10],['qwen-image-2.1-pro',10],['qwen-image-3.0',3],['qwen-image-3.0-pro',3]]) {
+      const row=rows.find(m=>m.id===name);
+      assert.equal(row.capabilities.imageEditing,true);
+      assert.equal(row.capabilities.multiReferenceEditing,true);
+      assert.equal(row.maxImages,limit);
+      assert.deepEqual(row.inputModalities,['text','image']);
+    }
   }
   const image1 = images.find(p => p.id === 'openai').models.find(m => m.id === 'gpt-image-1');
   assert.equal(image1.status, 'removed'); assert.equal(image1.deprecationDate, '2026-10-23');

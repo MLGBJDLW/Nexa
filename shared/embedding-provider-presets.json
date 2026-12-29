@@ -11,15 +11,22 @@
         "name": "Text Embedding 3 Small",
         "dimensions": 1536,
         "supportsDimensionOverride": true,
-        "source": "curated",
+        "source": "official",
         "productReadiness": "known",
-        "recommended": true
+        "recommended": true,
+        "documentationRef": "https://developers.openai.com/api/docs/guides/embeddings",
+        "lastVerifiedAt": "2026-12-29",
+        "contextTokens": 8192
       },
       {
         "id": "text-embedding-3-large",
         "name": "Text Embedding 3 Large",
         "dimensions": 3072,
-        "supportsDimensionOverride": true
+        "supportsDimensionOverride": true,
+        "documentationRef": "https://developers.openai.com/api/docs/guides/embeddings",
+        "lastVerifiedAt": "2026-12-29",
+        "contextTokens": 8192,
+        "source": "official"
       },
       {
         "id": "text-embedding-ada-002",
@@ -861,7 +868,7 @@
         "recommended": true,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-09-26",
+        "lastVerifiedAt": "2026-12-29",
         "allowedDimensions": [
           64,
           128,
@@ -869,7 +876,8 @@
           512,
           768,
           1024
-        ]
+        ],
+        "documentationRef": "https://docs.siliconflow.com/en/api-reference/embeddings/create-embeddings"
       },
       {
         "id": "Qwen/Qwen3-Embedding-4B",
@@ -879,7 +887,7 @@
         "recommended": false,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-09-26",
+        "lastVerifiedAt": "2026-12-29",
         "allowedDimensions": [
           64,
           128,
@@ -888,7 +896,8 @@
           768,
           1024,
           2048
-        ]
+        ],
+        "documentationRef": "https://docs.siliconflow.com/en/api-reference/embeddings/create-embeddings"
       },
       {
         "id": "Qwen/Qwen3-Embedding-8B",
@@ -898,7 +907,7 @@
         "recommended": false,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-09-26",
+        "lastVerifiedAt": "2026-12-29",
         "allowedDimensions": [
           64,
           128,
@@ -908,7 +917,8 @@
           1024,
           2048,
           4096
-        ]
+        ],
+        "documentationRef": "https://docs.siliconflow.com/en/api-reference/embeddings/create-embeddings"
       }
     ],
     "documentationUrl": "https://docs.siliconflow.com/en/api-reference/embeddings/create-embeddings"
@@ -933,13 +943,14 @@
         "recommended": true,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-24",
+        "lastVerifiedAt": "2026-12-29",
         "allowedDimensions": [
           256,
           512,
           1024,
           2048
-        ]
+        ],
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/embedding/embedding-3"
       },
       {
         "id": "embedding-2",
@@ -952,7 +963,8 @@
         "recommended": false,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-24"
+        "lastVerifiedAt": "2026-12-29",
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/embedding/embedding-2"
       }
     ],
     "documentationUrl": "https://docs.bigmodel.cn/api-reference/模型-api/文本嵌入"
@@ -975,9 +987,10 @@
         "recommended": true,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-18",
+        "lastVerifiedAt": "2026-12-29",
         "contextTokens": 384,
-        "effectiveInputTokens": 384
+        "effectiveInputTokens": 384,
+        "documentationRef": "https://cloud.baidu.com/doc/qianfan-api/s/qmwbl45cf"
       },
       {
         "id": "bge-large-zh",
@@ -1383,20 +1396,22 @@
         "recommended": false,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-09-26",
+        "lastVerifiedAt": "2026-12-29",
         "allowedDimensions": [
           256,
           512,
           1024,
           1536
-        ]
+        ],
+        "documentationRef": "https://docs.cohere.com/docs/cohere-embed",
+        "contextTokens": 128000
       },
       {
         "id": "embed-v5.0-fast",
         "name": "Cohere Embed v5.0 fast",
         "source": "official",
         "status": "active",
-        "lastVerifiedAt": "2026-09-30",
+        "lastVerifiedAt": "2026-12-29",
         "dimensions": 2048,
         "supportsDimensionOverride": true,
         "allowedDimensions": [
@@ -1409,14 +1424,15 @@
         ],
         "recommended": true,
         "documentationRef": "https://docs.cohere.com/docs/cohere-embed",
-        "productReadiness": "known"
+        "productReadiness": "known",
+        "contextTokens": 128000
       },
       {
         "id": "embed-v5.0-pro",
         "name": "Cohere Embed v5.0 pro",
         "source": "official",
         "status": "active",
-        "lastVerifiedAt": "2026-09-30",
+        "lastVerifiedAt": "2026-12-29",
         "dimensions": 2048,
         "supportsDimensionOverride": true,
         "allowedDimensions": [
@@ -1429,7 +1445,8 @@
         ],
         "recommended": false,
         "documentationRef": "https://docs.cohere.com/docs/cohere-embed",
-        "productReadiness": "known"
+        "productReadiness": "known",
+        "contextTokens": 128000
       },
       {
         "id": "embed-multilingual-v3.0",
@@ -1439,7 +1456,10 @@
         "recommended": false,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-09-26"
+        "lastVerifiedAt": "2026-12-29",
+        "documentationRef": "https://docs.cohere.com/docs/cohere-embed",
+        "contextTokens": 512,
+        "effectiveInputTokens": 512
       },
       {
         "id": "embed-english-v3.0",
@@ -1449,7 +1469,10 @@
         "recommended": false,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-09-26"
+        "lastVerifiedAt": "2026-12-29",
+        "documentationRef": "https://docs.cohere.com/docs/cohere-embed",
+        "contextTokens": 512,
+        "effectiveInputTokens": 512
       },
       {
         "id": "embed-english-light-v3.0",
@@ -1460,8 +1483,10 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-17",
-        "documentationRef": "https://docs.cohere.com/docs/cohere-embed"
+        "lastVerifiedAt": "2026-12-29",
+        "documentationRef": "https://docs.cohere.com/docs/cohere-embed",
+        "contextTokens": 512,
+        "effectiveInputTokens": 512
       },
       {
         "id": "embed-multilingual-light-v3.0",
@@ -1472,8 +1497,10 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-17",
-        "documentationRef": "https://docs.cohere.com/docs/cohere-embed"
+        "lastVerifiedAt": "2026-12-29",
+        "documentationRef": "https://docs.cohere.com/docs/cohere-embed",
+        "contextTokens": 512,
+        "effectiveInputTokens": 512
       }
     ],
     "documentationUrl": "https://docs.cohere.com/reference/embed"
@@ -1507,11 +1534,12 @@
         "recommended": false,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-10-13",
+        "lastVerifiedAt": "2026-12-29",
         "minDimensions": 128,
         "status": "deprecated",
         "deprecationDate": "2028-05-14",
-        "documentationRef": "https://ai.google.dev/gemini-api/docs/deprecations"
+        "documentationRef": "https://ai.google.dev/gemini-api/docs/deprecations",
+        "replacementModelId": "gemini-embedding-2"
       }
     ],
     "documentationUrl": "https://ai.google.dev/gemini-api/docs/embeddings"

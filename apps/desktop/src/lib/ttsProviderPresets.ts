@@ -99,6 +99,7 @@ export function ttsVoiceSupportsModel(voice: TtsCatalogItem, model: string, remo
 /** Change a known incompatible preset voice with the model, but retain private
  * voice IDs. A custom-only model deliberately has no automatic system voice. */
 export function ttsVoiceForModel(preset: TtsProviderPreset, model: string, currentVoice = '', baseUrl: string | null = preset.baseUrl): string {
+  if (preset.apiStyle === 'deepgram_flux_speech') return '';
   if (currentVoice.trim() && !ttsPresetEndpointMatches(preset, baseUrl)) return currentVoice;
   const current = preset.voices.find((voice) => voice.id === currentVoice.trim());
   if (currentVoice.trim() && (!current || ttsVoiceSupportsModel(current, model))) return currentVoice;

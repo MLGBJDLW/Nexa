@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import * as api from '../../lib/api';
 import { getModelStatus, invalidate as invalidateModelStatus } from '../../lib/modelStatusCache';
 import type { SpeechToTextConfig } from '../../types/conversation';
-import { retiredSttModel, sttRuntimeCapabilities, validTencentAsrCredentials } from '../../lib/sttProviderPresets';
+import { findSttProviderPreset, retiredSttModel, sttRuntimeCapabilities, validTencentAsrCredentials } from '../../lib/sttProviderPresets';
 import type { VideoConfig, WhisperModel } from '../../types/video';
 import { useMicrophoneDevices } from './useMicrophoneDevices';
 import { useVoiceRecorder } from './useVoiceRecorder';
@@ -114,6 +114,12 @@ export function isSpeechToTextConfigured(config?: SpeechToTextConfig | null): bo
     || config.apiStyle === 'dashscope_streaming_asr') {
     return isRealtimeTranscriptionConfig(config)
       && Boolean(config.apiKey.trim() && config.baseUrl?.trim() && config.model.trim());
+  }
+  if (config.apiStyle === 'elevenlabs_asr') {
+    const id = config.model.trim();
+    return Boolean(config.apiKey.trim() && config.baseUrl?.trim() && findSttProviderPreset(config)?.models.some(
+      model => model.descriptor.lifecycle !== 'removed' && (model.id === id || model.descriptor.aliases.includes(id)),
+    ));
   }
   if (['openai_transcription', 'dashscope_asr', 'dashscope_audio_asr', 'gemini_interactions_asr', 'meta_asr'].includes(config.apiStyle)) {
     return Boolean(config.apiKey.trim() && config.baseUrl?.trim() && config.model.trim() && !retiredSttModel(config));

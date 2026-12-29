@@ -240,6 +240,12 @@
                 "minDurationSeconds": 5,
                 "maxDurationSeconds": 15,
                 "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
               }
             ],
             "aspectRatios": [
@@ -268,6 +274,12 @@
                 "minDurationSeconds": 5,
                 "maxDurationSeconds": 15,
                 "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
               }
             ],
             "aspectRatios": [
@@ -290,6 +302,12 @@
               },
               {
                 "resolution": "768P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
                 "minDurationSeconds": 5,
                 "maxDurationSeconds": 15,
                 "durationsSeconds": []
@@ -316,6 +334,12 @@
               },
               {
                 "resolution": "768P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
                 "minDurationSeconds": 5,
                 "maxDurationSeconds": 15,
                 "durationsSeconds": []
@@ -368,6 +392,10 @@
               "durationSeconds": null,
               "amountMicros": null,
               "microsPerSecond": 80000
+            },
+            {
+              "resolution": "1080P",
+              "microsPerSecond": 160000
             }
           ],
           "inputVideoTiers": [
@@ -382,14 +410,18 @@
               "durationSeconds": null,
               "amountMicros": null,
               "microsPerSecond": 143000
+            },
+            {
+              "resolution": "1080P",
+              "microsPerSecond": 143000
             }
           ],
-          "note": "H3 Max output and reference-video rates differ. First two images are free, then USD 0.074 each; reference audio is free. Verified 2026-09-30: https://platform.minimax.io/docs/guides/pricing-paygo"
+          "note": "H3 Max output and reference-video rates differ. First two images are free, then USD 0.074 each; reference audio is free. Verified 2026-12-29. https://platform.minimax.io/docs/pricing/overview"
         },
         "outputUrlTtl": "time_limited",
         "watermarkPolicy": "unknown",
         "provenancePolicy": "nexa_local_lineage_only",
-        "lastVerifiedAt": "2026-12-04"
+        "lastVerifiedAt": "2026-12-29"
       },
       {
         "providerId": "minimax",
@@ -746,33 +778,137 @@
         "operationCapabilities": [
           {
             "operation": "text_to_video",
-            "durationOptions": [{"resolution":"480P","minDurationSeconds":5,"maxDurationSeconds":15,"durationsSeconds":[]},{"resolution":"768P","minDurationSeconds":5,"maxDurationSeconds":15,"durationsSeconds":[]}],
-            "aspectRatios": ["21:9","16:9","4:3","1:1","3:4","9:16"],
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "768P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
             "inputRoles": [],
             "supportsAudio": true,
             "supportsSeed": false
           },
           {
             "operation": "image_to_video",
-            "durationOptions": [{"resolution":"480P","minDurationSeconds":5,"maxDurationSeconds":15,"durationsSeconds":[]},{"resolution":"768P","minDurationSeconds":5,"maxDurationSeconds":15,"durationsSeconds":[]}],
-            "aspectRatios": ["adaptive"],
-            "inputRoles": ["first_frame"],
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "768P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "adaptive"
+            ],
+            "inputRoles": [
+              "first_frame"
+            ],
             "supportsAudio": true,
             "supportsSeed": false
           },
           {
             "operation": "first_last_frame",
-            "durationOptions": [{"resolution":"480P","minDurationSeconds":5,"maxDurationSeconds":15,"durationsSeconds":[]},{"resolution":"768P","minDurationSeconds":5,"maxDurationSeconds":15,"durationsSeconds":[]}],
-            "aspectRatios": ["adaptive"],
-            "inputRoles": ["first_frame","last_frame"],
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "768P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "adaptive"
+            ],
+            "inputRoles": [
+              "first_frame",
+              "last_frame"
+            ],
             "supportsAudio": true,
             "supportsSeed": false
           },
           {
             "operation": "video_to_video",
-            "durationOptions": [{"resolution":"480P","minDurationSeconds":5,"maxDurationSeconds":15,"durationsSeconds":[]},{"resolution":"768P","minDurationSeconds":5,"maxDurationSeconds":15,"durationsSeconds":[]}],
-            "aspectRatios": ["adaptive","21:9","16:9","4:3","1:1","3:4","9:16"],
-            "inputRoles": ["reference_image","reference_video","reference_audio"],
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "768P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
+                "minDurationSeconds": 5,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "adaptive",
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
+            "inputRoles": [
+              "reference_image",
+              "reference_video",
+              "reference_audio"
+            ],
             "supportsAudio": true,
             "supportsSeed": false
           }
@@ -790,21 +926,49 @@
           "freeReferenceImages": 2,
           "additionalReferenceImageMicros": 60000,
           "tiers": [
-            {"resolution":"480P","microsPerSecond":25000},
-            {"resolution":"480P","microsPerSecond":50000,"operation":"video_to_video"},
-            {"resolution":"768P","microsPerSecond":40000},
-            {"resolution":"768P","microsPerSecond":80000,"operation":"video_to_video"}
+            {
+              "resolution": "480P",
+              "microsPerSecond": 25000
+            },
+            {
+              "resolution": "480P",
+              "microsPerSecond": 50000,
+              "operation": "video_to_video"
+            },
+            {
+              "resolution": "768P",
+              "microsPerSecond": 40000
+            },
+            {
+              "resolution": "768P",
+              "microsPerSecond": 80000,
+              "operation": "video_to_video"
+            },
+            {
+              "resolution": "1080P",
+              "microsPerSecond": 80000
+            }
           ],
           "inputVideoTiers": [
-            {"resolution":"480P","microsPerSecond":40000},
-            {"resolution":"768P","microsPerSecond":120000}
+            {
+              "resolution": "480P",
+              "microsPerSecond": 40000
+            },
+            {
+              "resolution": "768P",
+              "microsPerSecond": 120000
+            },
+            {
+              "resolution": "1080P",
+              "microsPerSecond": 120000
+            }
           ],
-          "note": "fal charges reference generation at separate output and input-video rates. The first two images are free, then USD 0.06 per image."
+          "note": "fal charges reference generation at separate output and input-video rates. The first two images are free, then USD 0.06 per image. Verified 2026-12-29. https://platform.minimax.io/docs/pricing/overview"
         },
         "outputUrlTtl": "time_limited",
         "watermarkPolicy": "unknown",
         "provenancePolicy": "nexa_local_lineage_only",
-        "lastVerifiedAt": "2026-12-04"
+        "lastVerifiedAt": "2026-12-29"
       },
       {
         "providerId": "minimax",
@@ -8493,7 +8657,7 @@
       {"providerId":"runway","modelId":"seedance2_6","displayName":"Seedance 2.6","apiVersion":"2024-11-06","releaseStatus":"ga","selectable":true,"operationCapabilities":[{"operation":"text_to_video","durationOptions":[{"resolution":"720P","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080P","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4K","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["21:9","16:9","4:3","1:1","3:4","9:16"],"inputRoles":["reference_image","reference_video","reference_audio"],"supportsAudio":true,"supportsSeed":true,"wireContract":{"ratios":{"720P":{"21:9":"1470:630","16:9":"1280:720","4:3":"1112:834","1:1":"960:960","3:4":"834:1112","9:16":"720:1280"},"1080P":{"21:9":"2206:946","16:9":"1920:1080","4:3":"1664:1248","1:1":"1440:1440","3:4":"1248:1664","9:16":"1080:1920"},"4K":{"21:9":"4398:1886","16:9":"3840:2160","4:3":"3326:2494","1:1":"2880:2880","3:4":"2494:3326","9:16":"2160:3840"}},"ratioField":"ratio","durationField":true,"promptMin":1,"promptMax":15000,"maxReferenceImages":30,"maxReferenceVideos":10,"maxReferenceAudio":10,"maxTotalVideoMs":30000,"maxTotalAudioMs":29999,"promptRequired":true}},{"operation":"image_to_video","durationOptions":[{"resolution":"720P","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080P","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4K","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"inputRoles":["first_frame","reference_audio"],"supportsAudio":true,"supportsSeed":true,"wireContract":{"ratios":{"720P":{"adaptive":"1280:720"},"1080P":{"adaptive":"1920:1080"},"4K":{"adaptive":"3840:2160"}},"ratioField":"ratio","durationField":true,"promptMin":1,"promptMax":15000,"maxReferenceImages":0,"maxReferenceVideos":0,"maxReferenceAudio":10,"maxTotalAudioMs":29999,"promptRequired":false}},{"operation":"first_last_frame","durationOptions":[{"resolution":"720P","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080P","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4K","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"inputRoles":["first_frame","reference_audio","last_frame"],"supportsAudio":true,"supportsSeed":true,"wireContract":{"ratios":{"720P":{"adaptive":"1280:720"},"1080P":{"adaptive":"1920:1080"},"4K":{"adaptive":"3840:2160"}},"ratioField":"ratio","durationField":true,"promptMin":1,"promptMax":15000,"maxReferenceImages":0,"maxReferenceVideos":0,"maxReferenceAudio":10,"maxTotalAudioMs":29999,"promptRequired":false}},{"operation":"video_to_video","durationOptions":[{"resolution":"720P","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080P","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4K","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["21:9","16:9","4:3","1:1","3:4","9:16"],"inputRoles":["input_video","reference_image","reference_video","reference_audio"],"supportsAudio":true,"supportsSeed":true,"wireContract":{"ratios":{"720P":{"21:9":"1470:630","16:9":"1280:720","4:3":"1112:834","1:1":"960:960","3:4":"834:1112","9:16":"720:1280"},"1080P":{"21:9":"2206:946","16:9":"1920:1080","4:3":"1664:1248","1:1":"1440:1440","3:4":"1248:1664","9:16":"1080:1920"},"4K":{"21:9":"4398:1886","16:9":"3840:2160","4:3":"3326:2494","1:1":"2880:2880","3:4":"2494:3326","9:16":"2160:3840"}},"ratioField":"ratio","durationField":true,"promptMin":1,"promptMax":15000,"maxReferenceImages":30,"maxReferenceVideos":9,"maxReferenceAudio":10,"maxTotalVideoMs":30000,"maxTotalAudioMs":29999,"videoField":"promptVideo","videoMode":"reference","promptRequired":false}}],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":true,"cancellationScope":"non_terminal_task","cancellationMayDeleteTerminalRecord":true,"regions":["provider_managed"],"moderationPolicy":"Runway content moderation; moderated generations may still incur cost.","pricing":{"currency":"USD","kind":"tiered_per_second","minimumAmountMicros":1280000,"note":"Runway bills output seconds and input video seconds separately, with a 128-credit minimum.","tiers":[{"resolution":"720P","microsPerSecond":320000},{"resolution":"1080P","microsPerSecond":720000},{"resolution":"4K","microsPerSecond":1170000}],"inputVideoTiers":[{"resolution":"720P","microsPerSecond":160000},{"resolution":"1080P","microsPerSecond":360000},{"resolution":"4K","microsPerSecond":610000}]},"outputUrlTtl":"24_to_48_hours","watermarkPolicy":"unknown","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-19"},
       {"providerId":"runway","modelId":"kling_4_5","displayName":"Kling 4.5","apiVersion":"2024-11-06","releaseStatus":"ga","selectable":true,"operationCapabilities":[{"operation":"text_to_video","durationOptions":[{"resolution":"480P","minDurationSeconds":3,"maxDurationSeconds":45},{"resolution":"1080P","minDurationSeconds":3,"maxDurationSeconds":45}],"aspectRatios":["21:9","16:9","4:3","1:1","3:4","9:16"],"inputRoles":[],"supportsAudio":false,"supportsSeed":false,"wireContract":{"ratios":{"480P":{"21:9":"992:432","16:9":"854:480","4:3":"752:560","1:1":"640:640","3:4":"560:752","9:16":"480:854"},"1080P":{"21:9":"2206:946","16:9":"1920:1080","4:3":"1664:1248","1:1":"1440:1440","3:4":"1248:1664","9:16":"1080:1920"}},"ratioField":"ratio","durationField":true,"promptMin":1,"promptMax":52000,"maxReferenceImages":0,"maxReferenceVideos":0,"maxReferenceAudio":0,"promptRequired":true}},{"operation":"image_to_video","durationOptions":[{"resolution":"480P","minDurationSeconds":3,"maxDurationSeconds":45},{"resolution":"1080P","minDurationSeconds":3,"maxDurationSeconds":45}],"aspectRatios":["adaptive"],"inputRoles":["first_frame"],"supportsAudio":false,"supportsSeed":false,"wireContract":{"ratios":{"480P":{"adaptive":"auto_480p"},"1080P":{"adaptive":"auto_1080p"}},"ratioField":"ratio","durationField":true,"promptMin":1,"promptMax":52000,"maxReferenceImages":0,"maxReferenceVideos":0,"maxReferenceAudio":0,"promptRequired":false}},{"operation":"first_last_frame","durationOptions":[{"resolution":"480P","minDurationSeconds":3,"maxDurationSeconds":45},{"resolution":"1080P","minDurationSeconds":3,"maxDurationSeconds":45}],"aspectRatios":["adaptive"],"inputRoles":["first_frame","last_frame"],"supportsAudio":false,"supportsSeed":false,"wireContract":{"ratios":{"480P":{"adaptive":"auto_480p"},"1080P":{"adaptive":"auto_1080p"}},"ratioField":"ratio","durationField":true,"promptMin":1,"promptMax":52000,"maxReferenceImages":0,"maxReferenceVideos":0,"maxReferenceAudio":0,"promptRequired":false}}],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":true,"cancellationScope":"non_terminal_task","cancellationMayDeleteTerminalRecord":true,"regions":["provider_managed"],"moderationPolicy":"Runway content moderation; moderated generations may still incur cost.","pricing":{"currency":"USD","kind":"tiered_per_second","minimumAmountMicros":200000,"note":"480p generates a draft. Runway charges for the chosen resolution and rounds up to a whole credit.","tiers":[{"resolution":"480P","microsPerSecond":66000},{"resolution":"1080P","microsPerSecond":246000}]},"outputUrlTtl":"24_to_48_hours","watermarkPolicy":"unknown","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-19"},
       {"providerId":"runway","modelId":"pixverse_v7","displayName":"PixVerse V7","apiVersion":"2024-11-06","releaseStatus":"ga","selectable":true,"operationCapabilities":[{"operation":"text_to_video","durationOptions":[{"resolution":"480P","minDurationSeconds":3,"maxDurationSeconds":60},{"resolution":"720P","minDurationSeconds":3,"maxDurationSeconds":60},{"resolution":"1080P","minDurationSeconds":3,"maxDurationSeconds":60},{"resolution":"2K","minDurationSeconds":3,"maxDurationSeconds":60}],"aspectRatios":["16:9","4:3","3:2","21:9","1:1","9:16","3:4","2:3"],"inputRoles":["reference_image","reference_video","reference_audio"],"supportsAudio":true,"supportsSeed":true,"wireContract":{"ratios":{"480P":{"16:9":"16:9","4:3":"4:3","3:2":"3:2","21:9":"21:9","1:1":"1:1","9:16":"9:16","3:4":"3:4","2:3":"2:3"},"720P":{"16:9":"16:9","4:3":"4:3","3:2":"3:2","21:9":"21:9","1:1":"1:1","9:16":"9:16","3:4":"3:4","2:3":"2:3"},"1080P":{"16:9":"16:9","4:3":"4:3","3:2":"3:2","21:9":"21:9","1:1":"1:1","9:16":"9:16","3:4":"3:4","2:3":"2:3"},"2K":{"16:9":"16:9","4:3":"4:3","3:2":"3:2","21:9":"21:9","1:1":"1:1","9:16":"9:16","3:4":"3:4","2:3":"2:3"}},"ratioField":"ratio","resolutionField":"resolution","durationField":true,"promptMin":1,"maxReferenceImages":30,"maxReferenceVideos":5,"maxReferenceAudio":5,"maxSeed":2147483647,"maxTotalVideoMs":30000,"audioDurationRangeMs":[3000,30000],"videoDurationRangeMs":[3000,30000],"videoMediaTypes":["video/mp4","video/quicktime"],"maxTotalAudioMs":30000,"promptRequired":true}},{"operation":"image_to_video","durationOptions":[{"resolution":"480P","minDurationSeconds":3,"maxDurationSeconds":60},{"resolution":"720P","minDurationSeconds":3,"maxDurationSeconds":60},{"resolution":"1080P","minDurationSeconds":3,"maxDurationSeconds":60},{"resolution":"2K","minDurationSeconds":3,"maxDurationSeconds":60}],"aspectRatios":["adaptive"],"inputRoles":["first_frame"],"supportsAudio":true,"supportsSeed":true,"wireContract":{"ratios":{"480P":{"adaptive":"adaptive"},"720P":{"adaptive":"adaptive"},"1080P":{"adaptive":"adaptive"},"2K":{"adaptive":"adaptive"}},"resolutionField":"resolution","durationField":true,"promptMin":1,"maxReferenceImages":0,"maxReferenceVideos":0,"maxReferenceAudio":0,"maxSeed":2147483647,"promptRequired":false}},{"operation":"video_to_video","durationOptions":[{"resolution":"480P","minDurationSeconds":3,"maxDurationSeconds":60},{"resolution":"720P","minDurationSeconds":3,"maxDurationSeconds":60},{"resolution":"1080P","minDurationSeconds":3,"maxDurationSeconds":60},{"resolution":"2K","minDurationSeconds":3,"maxDurationSeconds":60}],"aspectRatios":["16:9","4:3","3:2","21:9","1:1","9:16","3:4","2:3"],"inputRoles":["input_video","reference_image","reference_video","reference_audio"],"supportsAudio":true,"supportsSeed":true,"wireContract":{"ratios":{"480P":{"16:9":"16:9","4:3":"4:3","3:2":"3:2","21:9":"21:9","1:1":"1:1","9:16":"9:16","3:4":"3:4","2:3":"2:3"},"720P":{"16:9":"16:9","4:3":"4:3","3:2":"3:2","21:9":"21:9","1:1":"1:1","9:16":"9:16","3:4":"3:4","2:3":"2:3"},"1080P":{"16:9":"16:9","4:3":"4:3","3:2":"3:2","21:9":"21:9","1:1":"1:1","9:16":"9:16","3:4":"3:4","2:3":"2:3"},"2K":{"16:9":"16:9","4:3":"4:3","3:2":"3:2","21:9":"21:9","1:1":"1:1","9:16":"9:16","3:4":"3:4","2:3":"2:3"}},"ratioField":"ratio","resolutionField":"resolution","durationField":true,"promptMin":1,"maxReferenceImages":30,"maxReferenceVideos":4,"maxReferenceAudio":5,"maxSeed":2147483647,"maxTotalVideoMs":30000,"audioDurationRangeMs":[3000,30000],"videoDurationRangeMs":[3000,30000],"videoMediaTypes":["video/mp4","video/quicktime"],"maxTotalAudioMs":30000,"videoField":"promptVideo","promptRequired":true}}],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":true,"cancellationScope":"non_terminal_task","cancellationMayDeleteTerminalRecord":true,"regions":["provider_managed"],"moderationPolicy":"Runway content moderation; moderated generations may still incur cost.","pricing":{"currency":"USD","kind":"tiered_per_second","minimumAmountMicros":110000,"note":"Runway rounds combined reference video duration up to whole seconds and the total to whole credits.","tiers":[{"resolution":"480P","microsPerSecond":35520},{"resolution":"720P","microsPerSecond":71040},{"resolution":"1080P","microsPerSecond":142080},{"resolution":"2K","microsPerSecond":266400}],"inputVideoTiers":[{"resolution":"480P","microsPerSecond":35520},{"resolution":"720P","microsPerSecond":71040},{"resolution":"1080P","microsPerSecond":142080},{"resolution":"2K","microsPerSecond":266400}]},"outputUrlTtl":"24_to_48_hours","watermarkPolicy":"unknown","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-19"},
-      {"providerId":"runway","modelId":"muse_video_2","displayName":"Muse Video 2","apiVersion":"2024-11-06","releaseStatus":"ga","selectable":true,"operationCapabilities":[{"operation":"text_to_video","durationOptions":[{"resolution":"720P","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["21:9","16:9","4:3","1:1","3:4","9:16"],"inputRoles":["reference_image"],"supportsAudio":false,"supportsSeed":false,"wireContract":{"ratios":{"720P":{"21:9":"1680:720","16:9":"1280:720","4:3":"960:720","1:1":"720:720","3:4":"720:960","9:16":"720:1280"}},"ratioField":"ratio","durationField":true,"promptMin":1,"promptMax":32000,"maxReferenceImages":20,"maxReferenceVideos":0,"maxReferenceAudio":0,"promptRequired":true}}],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":true,"cancellationScope":"non_terminal_task","cancellationMayDeleteTerminalRecord":true,"regions":["provider_managed"],"moderationPolicy":"Runway content moderation; moderated generations may still incur cost.","pricing":{"currency":"USD","kind":"unavailable","note":"The exact model and input-media price is not available in this catalog; review the provider estimate before submission."},"outputUrlTtl":"24_to_48_hours","watermarkPolicy":"unknown","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-19"}
+      {"providerId":"runway","modelId":"muse_video_2","displayName":"Muse Video 2","apiVersion":"2024-11-06","releaseStatus":"ga","selectable":true,"operationCapabilities":[{"operation":"text_to_video","durationOptions":[{"resolution":"720P","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["21:9","16:9","4:3","1:1","3:4","9:16"],"inputRoles":["reference_image","reference_video","reference_audio"],"supportsAudio":false,"supportsSeed":false,"wireContract":{"ratios":{"720P":{"21:9":"1680:720","16:9":"1280:720","4:3":"960:720","1:1":"720:720","3:4":"720:960","9:16":"720:1280"}},"ratioField":"ratio","durationField":true,"promptMin":1,"promptMax":32000,"maxReferenceImages":20,"maxReferenceVideos":5,"maxReferenceAudio":5,"promptRequired":true,"videoDurationRangeMs":[4000,30000],"maxTotalVideoMs":30000,"audioMediaTypes":["audio/mpeg","audio/mp3","audio/wav","audio/x-wav","audio/wave"]}}],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":true,"cancellationScope":"non_terminal_task","cancellationMayDeleteTerminalRecord":true,"regions":["provider_managed"],"moderationPolicy":"Runway content moderation; moderated generations may still incur cost.","pricing":{"currency":"USD","kind":"per_second","creditsPerSecond":8,"microsPerSecond":80000,"note":"8 credits per output second. No reference input surcharge. https://docs.dev.runwayml.com/changelog/"},"outputUrlTtl":"24_to_48_hours","watermarkPolicy":"unknown","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-29"}
     ]
   },
   {

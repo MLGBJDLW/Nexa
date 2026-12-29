@@ -366,7 +366,12 @@ impl SpeechToTextConfig {
             }
             "tencent_realtime_asr" => {
                 let mut parts = self.api_key.trim().split(':');
-                matches!(self.model.trim(), "16k_zh_en_speaker_2.0" | "16k_zh_en_2.0")
+                crate::speech_credentials::speech_input_presets()
+                    .iter()
+                    .any(|preset| {
+                        preset.api_style == self.api_style
+                            && preset.resolve_model(Some(&self.model)).is_some()
+                    })
                     && self.base_url.as_deref() == Some("wss://asr.cloud.tencent.com/asr/v2")
                     && parts
                         .next()
@@ -410,6 +415,20 @@ impl SpeechToTextConfig {
                     && self.base_url.as_deref().is_some_and(|base| {
                         crate::dashscope_speech::streaming_model_available(base, &self.model)
                     })
+            }
+            "elevenlabs_asr" => {
+                crate::speech_credentials::speech_input_presets()
+                    .iter()
+                    .any(|preset| {
+                        preset.provider == self.provider
+                            && preset.api_style == self.api_style
+                            && preset.resolve_model(Some(&self.model)).is_some()
+                    })
+                    && !self.api_key.trim().is_empty()
+                    && self
+                        .base_url
+                        .as_deref()
+                        .is_some_and(|v| !v.trim().is_empty())
             }
             "openai_transcription"
             | "dashscope_asr"

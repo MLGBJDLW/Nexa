@@ -17,6 +17,54 @@ const stt = await loadCatalog('sttProviderPresets');
 const playback = await loadCatalog('../features/voice/speechPlaybackRequest');
 const { finalAnswerToSpeechText, isTextToSpeechConfigured } = await loadCatalog('autoSpeech');
 
+test('new STT choices keep old explicit IDs selectable and separate synthesis from transcription', () => {
+  for (const [preset, next, old] of [
+    ['google-transcribe', 'gemini-transcribe-1', 'gemini-3.5-transcribe'],
+    ['google-transcribe-live', 'gemini-transcribe-live-1', 'gemini-3.5-transcribe-live'],
+    ['elevenlabs-scribe', 'scribe_v3', 'scribe_v2'],
+    ['mistral', 'voxtral-mini-transcribe-3-1', 'voxtral-mini-transcribe-3-0'],
+    ['mistral-realtime', 'voxtral-mini-transcribe-realtime-3-1', 'voxtral-mini-transcribe-realtime-3-0'],
+  ]) {
+    const row = stt.STT_PROVIDER_PRESETS.find(p=>p.id===preset);
+    assert.equal(stt.defaultSttItem(row.models).id, next);
+    assert.equal(row.models.find(m=>m.id===old).recommended, false);
+    assert.equal(stt.retiredSttModel({...row,model:old}),false);
+    assert.deepEqual(stt.sttRuntimeCapabilities({...row,model:old}), row.transcription);
+  }
+  const scribe = stt.STT_PROVIDER_PRESETS.find(p=>p.id==='elevenlabs-scribe');
+  assert.equal(scribe.transcription.audioInput,'completeFile');
+  const flux = tts.TTS_PROVIDER_PRESETS.find(p=>p.id==='deepgram-flux-tts');
+  assert.equal(flux.models.length, 356);
+  assert.equal(new Set(flux.models.map(m=>m.id)).size,flux.models.length);
+  const stableLanguages = new Set(['en','de','nl','fr','hi','it','ja','pt','ru','es']);
+  for (const model of flux.models) {
+    const language = model.id.split('-').at(-1);
+    assert.equal(model.descriptor.lifecycle,stableLanguages.has(language) ? 'active' : 'preview');
+    assert.equal(model.descriptor.availableToCredential,null);
+  }
+  assert.ok(flux.models.every(m=>m.id.startsWith('flux-') && !m.id.startsWith('flux-general-') && m.voiceOptional));
+  assert.equal(tts.defaultTtsItem(flux.models).id,'flux-sienna-en');
+  assert.equal(tts.ttsVoiceForModel(flux, 'flux-bo-zh', 'old-voice'), '');
+  const config = {...flux, apiKey:'test-only', model:'flux-bo-zh', voice:'', outputFormat:'mp3'};
+  assert.ok(isTextToSpeechConfigured(config));
+  assert.equal(playback.speechPlaybackInputLimit(config),2000);
+  assert.equal(isTextToSpeechConfigured({...config, model:'flux-general-en'}),false);
+  for (const id of ['mistral','mistral-realtime']) {
+    const row=tts.TTS_PROVIDER_PRESETS.find(p=>p.id===id);
+    assert.equal(tts.defaultTtsItem(row.models).id,'voxtral-mini-tts-3-1');
+    assert.ok(row.models.some(m=>m.id==='voxtral-mini-tts-3-0' && !m.recommended));
+    assert.equal(row.voices.filter(voice=>voice.id.startsWith('voice_')).length,43);
+    assert.equal(tts.ttsVoiceForModel(row,'voxtral-mini-tts-3-1'),'voice_478');
+    assert.equal(tts.ttsVoiceForModel(row,'voxtral-mini-tts-3-1','my-private-voice'),'my-private-voice');
+  }
+  const google=tts.TTS_PROVIDER_PRESETS.find(p=>p.id==='google-gemini');
+  assert.equal(google.voices.length,30);
+  assert.equal(tts.ttsVoiceForModel(google,'gemini-3.8-flash-tts'),'Kore');
+  const qwen=tts.TTS_PROVIDER_PRESETS.find(p=>p.id==='dashscope-cosyvoice');
+  assert.equal(qwen.voices.filter(v=>tts.ttsVoiceSupportsModel(v,'qwen-audio-3.1-tts-flash')).length,84);
+  assert.equal(qwen.voices.filter(v=>tts.ttsVoiceSupportsModel(v,'qwen-audio-3.1-tts-plus')).length,4);
+});
+
 test('read-aloud keeps prose and link labels while dropping citation targets, footnotes and bare URLs', () => {
   const markdown = [
     'See the [release **notes**](https://example.test/v(2)) and [guide][docs].',
@@ -197,7 +245,7 @@ test('new models are bound to implemented transports and unknown realtime models
   }
   for (const provider of stt.STT_PROVIDER_PRESETS) {
     for (const { id: model } of provider.models) {
-      const native = provider.id === 'deepgram-realtime' || model === '16k_zh_en_speaker_2.0'
+      const native = provider.id === 'deepgram-realtime' || ['16k_zh_en_speaker_2.0', '16k_zh_en_meeting_speaker'].includes(model)
         || ['voxtral-mini-transcribe-realtime-3-0', 'voxtral-mini-transcribe-realtime-3-1'].includes(model);
       assert.equal(stt.sttHasNativeDiarization({ ...provider, model }), native, model);
     }

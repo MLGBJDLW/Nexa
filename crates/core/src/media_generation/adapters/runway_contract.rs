@@ -666,6 +666,49 @@ mod tests {
         request.seed = Some(1);
         assert!(!adapter.validate(&request).valid);
     }
+    #[tokio::test]
+    async fn muse_video_2_accepts_bounded_references_without_charging_reference_seconds() {
+        let adapter = RunwayVideoAdapter::for_test("http://127.0.0.1");
+        let mut request: NormalizedVideoRequest = serde_json::from_value(json!({
+            "idempotencyKey":"fixture","modelId":"muse_video_2","operation":"text_to_video",
+            "prompt":"Use @Video1 as the motion reference and @Audio1 as narration.",
+            "durationSeconds":5,"resolution":"720P","aspectRatio":"16:9"
+        }))
+        .unwrap();
+        let mut video = input(VideoInputRole::InputVideo, 6);
+        video.role = VideoInputRole::ReferenceVideo;
+        let mut audio = input(VideoInputRole::ReferenceAudio, 5);
+        audio.media_type = "audio/wav".into();
+        audio.duration_ms = Some(5000);
+        audio.width = None;
+        audio.height = None;
+        request.input_assets = vec![video.clone(); 5];
+        request.input_assets.push(audio.clone());
+        assert!(adapter.validate(&request).valid);
+        assert_eq!(
+            adapter.estimate_cost(&request).await.unwrap().amount_micros,
+            Some(400_000)
+        );
+        let body = payload(&request).unwrap();
+        assert_eq!(
+            body["referenceVideos"][0],
+            json!({"type":"video","uri":video.uri})
+        );
+        assert_eq!(
+            body["referenceAudio"][0],
+            json!({"type":"audio","uri":audio.uri})
+        );
+        assert!(body.get("audio").is_none());
+        for ms in [3999, 6001] {
+            request.input_assets[0].duration_ms = Some(ms);
+            assert!(!adapter.validate(&request).valid);
+        }
+        request.input_assets = vec![audio.clone(); 6];
+        assert!(!adapter.validate(&request).valid);
+        audio.media_type = "audio/flac".into();
+        request.input_assets = vec![audio];
+        assert!(!adapter.validate(&request).valid);
+    }
     #[test]
     fn video_edits_omit_unpublished_fields_and_wrong_optional_controls_are_rejected() {
         let mut request:NormalizedVideoRequest=serde_json::from_value(json!({
@@ -736,6 +779,7 @@ pub(super) struct WireContract {
     pub video_duration_range_ms: Option<[u64; 2]>,
     pub video_frame_rate_range: Option<[f64; 2]>,
     pub video_media_types: Option<Vec<String>>,
+    pub audio_media_types: Option<Vec<String>>,
     pub max_input_bytes: Option<u64>,
 }
 
@@ -994,6 +1038,18 @@ pub(super) fn validate(
                 &format!("inputAssets[{index}].byteLength"),
                 "input_too_large",
                 "Reference image exceeds the model's per-image limit",
+            ));
+        }
+        if asset.role == VideoInputRole::ReferenceAudio
+            && wire
+                .audio_media_types
+                .as_ref()
+                .is_some_and(|types| !types.contains(&asset.media_type))
+        {
+            issues.push(issue(
+                &format!("inputAssets[{index}].mediaType"),
+                "unsupported_audio_container",
+                "Audio container is unsupported for this model",
             ));
         }
         if asset.role == VideoInputRole::ReferenceAudio

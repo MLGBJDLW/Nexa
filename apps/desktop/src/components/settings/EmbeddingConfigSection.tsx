@@ -9,6 +9,7 @@ import {
   EMBEDDING_PROVIDER_PRESETS,
   findEmbeddingProviderPreset,
   embeddingApiKeyRequired,
+  embeddingDimensionsValid,
 } from '../../lib/embeddingProviderPresets';
 import { ProviderIcon } from '../../lib/providerIcons';
 import {
@@ -69,11 +70,13 @@ export function EmbeddingConfigSection({
   );
   const selectedModelDescriptor = selectedModel?.descriptor;
   const retiredModel = selectedModelDescriptor?.lifecycle === 'removed';
+  const wrongDimensions = embedConfig?.provider === 'api' &&
+    !embeddingDimensionsValid(selectedModel,embedConfig.vectorDimensions);
 
   useEffect(() => {
     setIndexStatus(null);
     if (embedConfig?.provider !== 'api' || !modelId || !embedConfig.apiBaseUrl.trim()
-      || retiredModel || embedSaveLoading || rebuildEmbedLoading) return;
+      || retiredModel || wrongDimensions || embedSaveLoading || rebuildEmbedLoading) return;
     let disposed = false;
     const timer = setTimeout(() => {
       void invoke<typeof indexStatus>('get_embedding_index_status_cmd', { config: { ...embedConfig, apiKey: '' } })
@@ -81,7 +84,7 @@ export function EmbeddingConfigSection({
         .catch(() => {});
     }, 150);
     return () => { disposed = true; clearTimeout(timer); };
-  }, [embedConfig?.provider, embedConfig?.apiBaseUrl, modelId, embedConfig?.vectorDimensions, retiredModel, embedSaveLoading, rebuildEmbedLoading]);
+  }, [embedConfig?.provider, embedConfig?.apiBaseUrl, modelId, embedConfig?.vectorDimensions, retiredModel, wrongDimensions, embedSaveLoading, rebuildEmbedLoading]);
 
   const updateConfig = (patch: Partial<EmbedderConfig>) => {
     if (!embedConfig) return;
@@ -280,23 +283,33 @@ export function EmbeddingConfigSection({
                     onChange={event => updateConfig({ vectorDimensions: Number(event.target.value) })}
                     className="h-10 w-full rounded-md border border-border bg-surface-1 px-3 text-sm"
                     aria-label={t('settings.embeddingDimensions')}
-                  >{selectedModel.allowedDimensions.map(dimension => <option key={dimension} value={dimension}>{dimension}</option>)}</NexaSelect> : <Input
+                  >{wrongDimensions && <option disabled value={embedConfig.vectorDimensions}>{embedConfig.vectorDimensions}</option>}
+                    {selectedModel.allowedDimensions.map(dimension => <option key={dimension} value={dimension}>{dimension}</option>)}</NexaSelect> : <Input
                     type="number"
                     aria-label={t('settings.embeddingDimensions')}
                     min={selectedModel?.minDimensions ?? 1}
+                    aria-invalid={wrongDimensions}
                     value={embedConfig.vectorDimensions}
                     onChange={(event) => updateConfig({ vectorDimensions: Math.max(1, Number(event.target.value) || 1) })}
                     disabled={Boolean(selectedModel && !selectedModel.supportsDimensionOverride)}
-                    max={selectedModel?.supportsDimensionOverride ? selectedModel.maxDimensions ?? selectedModel.dimensions : undefined}
+                    max={selectedModel?.supportsDimensionOverride ? selectedModel.maxDimensions ?? selectedModel.dimensions : 65536}
                   />}
                 </SettingsRow>
+              {wrongDimensions && <div role="alert" className="flex items-center gap-2 text-xs text-warning">
+                <AlertTriangle size={14} />
+                <span>{t('settings.embeddingDimensions')} · {embedConfig.vectorDimensions}d</span>
+                {selectedModel && <Button size="sm" variant="secondary" data-testid="embedding-restore-dimensions"
+                  onClick={() => updateConfig({vectorDimensions:selectedModel.dimensions})}>
+                  {t('settings.embeddingDimensions')} → {selectedModel.dimensions}d
+                </Button>}
+              </div>}
               <Button
                 variant="secondary"
                 size="sm"
                 icon={testLoading ? <Loader2 size={14} className="animate-spin" /> : <Zap size={14} />}
                 loading={testLoading}
                 onClick={() => onTestConnection((embedConfig?.connectionId ? embedConfig : materializedConfig) ?? undefined)}
-                disabled={retiredModel || (!resolvedApiKey && embeddingApiKeyRequired(embedConfig.apiBaseUrl)) || !embedConfig.apiBaseUrl.trim() || !modelId}
+                disabled={retiredModel || wrongDimensions || (!resolvedApiKey && embeddingApiKeyRequired(embedConfig.apiBaseUrl)) || !embedConfig.apiBaseUrl.trim() || !modelId}
               >
                 {t('settings.embeddingTestConnection')}
               </Button>
@@ -328,7 +341,7 @@ export function EmbeddingConfigSection({
                 size="sm"
                 icon={<Save size={16} />}
                 loading={embedSaveLoading}
-                disabled={retiredModel}
+                disabled={retiredModel || wrongDimensions}
                 onClick={() => onSave((embedConfig?.connectionId ? embedConfig : materializedConfig) ?? undefined)}
               >
                 {t('settings.embeddingSave')}
@@ -338,7 +351,7 @@ export function EmbeddingConfigSection({
                 size="sm"
                 icon={rebuildEmbedLoading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
                 loading={rebuildEmbedLoading}
-                disabled={retiredModel}
+                disabled={retiredModel || wrongDimensions}
                 onClick={onRebuild}
               >
                 {rebuildEmbedLoading ? t('settings.embeddingRebuilding') : t('settings.embeddingRebuild')}

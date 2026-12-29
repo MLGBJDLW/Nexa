@@ -35,6 +35,54 @@ async fn reply(socket: &mut tokio::net::TcpStream, content_type: &str, body: &st
 }
 
 #[tokio::test]
+async fn deepgram_flux_speech_uses_voice_as_model_and_rejects_transcription_routes() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let (headers, body) = read_json_request(&mut socket).await;
+        assert!(headers.starts_with("POST /v2/speak?model=flux-bo-zh&encoding=mp3 "));
+        assert!(headers
+            .to_ascii_lowercase()
+            .contains("authorization: token fixture"));
+        assert_eq!(body, json!({"text":"测试"}));
+        reply(&mut socket, "audio/mpeg", "ID3").await;
+    });
+    let mut config = TextToSpeechConfig {
+        provider: "deepgram".into(),
+        api_style: "deepgram_flux_speech".into(),
+        base_url: None,
+        model: "flux-bo-zh".into(),
+        voice: String::new(),
+        api_key: "fixture".into(),
+        output_format: "mp3".into(),
+        ..Default::default()
+    };
+    assert!(config.is_configured());
+    assert_eq!(base_url(&config), "https://api.deepgram.com/v2");
+    assert!(crate::tts_provider_catalog::validate_tts_selection(
+        &config,
+        &config.model,
+        "",
+        &"字".repeat(2001)
+    )
+    .is_err());
+    config.base_url = Some(format!("http://{address}/v2"));
+    let client = reqwest::Client::new();
+    for model in ["flux-general-en", "nova-3", "flux-sienna-en&callback=test"] {
+        assert!(synthesize_flux(&client, &config, "test", model, "")
+            .await
+            .is_err());
+    }
+    let audio = synthesize_flux(&client, &config, "测试", &config.model, "")
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(audio.bytes, b"ID3");
+    assert_eq!(audio.media_type, "audio/mpeg");
+}
+
+#[tokio::test]
 async fn mistral_speech_uses_voice_id_and_decodes_json_audio_instead_of_saving_json_as_mp3() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

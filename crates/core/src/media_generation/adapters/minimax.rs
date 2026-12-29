@@ -168,6 +168,7 @@ impl VideoGenerationAdapter for MiniMaxVideoAdapter {
         let valid_resolution = match request.resolution.as_str() {
             "480P" => model != MG_MODEL_ID,
             "768P" => true,
+            "1080P" => max_model,
             "2K" => matches!(model, MODEL_ID | MG_MODEL_ID),
             _ => false,
         };
@@ -1013,6 +1014,8 @@ mod tests {
             (HIGHSPEED_MODEL_ID, "768P", 4, 240_000, 360_000),
             (LITE_MODEL_ID, "768P", 4, 160_000, 240_000),
             (MAX_TURBO_MODEL_ID, "480P", 5, 125_000, 330_000),
+            (MAX_MODEL_ID, "1080P", 5, 800_000, 1_086_000),
+            (MAX_TURBO_MODEL_ID, "1080P", 5, 400_000, 640_000),
             (MG_MODEL_ID, "2K", 4, 400_000, 720_000),
             (NC_MODEL_ID, "768P", 4, 120_000, 180_000),
             (NC_MODEL_ID, "480P", 4, 88_000, 132_000),

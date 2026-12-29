@@ -11276,7 +11276,6 @@
         "id": "google/gemini-3.1-flash-lite-preview",
         "name": "Google: Gemini 3.1 Flash Lite Preview",
         "status": "removed",
-        "recommended": false,
         "tagKey": "providers.tagReasoning",
         "capabilities": {
           "vision": true,
@@ -11327,7 +11326,8 @@
         "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://openrouter.ai/google/gemini-3.1-flash-lite-preview",
         "maxOutputTokens": 65536,
-        "deprecationDate": "2026-12-28"
+        "deprecationDate": "2026-12-28",
+        "recommended": false
       },
       {
         "id": "bytedance-seed/seed-2.0-mini",
@@ -17229,7 +17229,6 @@
         "id": "google/gemini-2.5-pro-preview",
         "name": "Google: Gemini 2.5 Pro Preview 06-05",
         "status": "removed",
-        "recommended": false,
         "tagKey": "providers.tagReasoning",
         "capabilities": {
           "vision": true,
@@ -17272,7 +17271,8 @@
         "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://openrouter.ai/google/gemini-2.5-pro-preview",
         "maxOutputTokens": 65536,
-        "deprecationDate": "2026-12-28"
+        "deprecationDate": "2026-12-28",
+        "recommended": false
       },
       {
         "id": "deepseek/deepseek-r1-0528",
@@ -18514,21 +18514,22 @@
           "text"
         ],
         "supportsTools": false,
-        "supportsStructuredOutput": false,
+        "supportsStructuredOutput": true,
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
           "max_tokens",
           "presence_penalty",
           "reasoning",
+          "structured_outputs",
           "temperature",
           "top_k",
           "top_p",
           "web_search_options"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://openrouter.ai/perplexity/sonar-reasoning-pro",
+        "lastVerifiedAt": "2026-12-29",
+        "documentationRef": "https://openrouter.ai/api/v1/models/perplexity/sonar-reasoning-pro/endpoints",
         "maxOutputTokens": 115200
       },
       {
@@ -18586,21 +18587,22 @@
           "text"
         ],
         "supportsTools": false,
-        "supportsStructuredOutput": false,
+        "supportsStructuredOutput": true,
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
           "max_tokens",
           "presence_penalty",
           "reasoning",
+          "structured_outputs",
           "temperature",
           "top_k",
           "top_p",
           "web_search_options"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://openrouter.ai/perplexity/sonar-deep-research",
+        "lastVerifiedAt": "2026-12-29",
+        "documentationRef": "https://openrouter.ai/api/v1/models/perplexity/sonar-deep-research/endpoints",
         "maxOutputTokens": 115200
       },
       {
@@ -18989,19 +18991,20 @@
           "text"
         ],
         "supportsTools": false,
-        "supportsStructuredOutput": false,
+        "supportsStructuredOutput": true,
         "supportedParameters": [
           "frequency_penalty",
           "max_tokens",
           "presence_penalty",
+          "structured_outputs",
           "temperature",
           "top_k",
           "top_p",
           "web_search_options"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
-        "documentationRef": "https://openrouter.ai/perplexity/sonar",
+        "lastVerifiedAt": "2026-12-29",
+        "documentationRef": "https://openrouter.ai/api/v1/models/perplexity/sonar/endpoints",
         "maxOutputTokens": 114364
       },
       {
@@ -26461,7 +26464,6 @@
         "name": "inclusionAI: Ling 3.2 Flash",
         "source": "official",
         "status": "deprecated",
-        "deprecationDate": "2027-01-04",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
@@ -26509,7 +26511,8 @@
             "effortBudgetExclusive": true,
             "defaultEnabled": true
           }
-        }
+        },
+        "deprecationDate": "2027-01-04"
       },
       {
         "id": "inclusionai/ling-3.2-flash:free",
@@ -27249,7 +27252,7 @@
         },
         "documentationRef": "https://www.qiniu.com/ai/model/deepseek/deepseek-v4.1-flash-1214"
       },
-      {"id":"moonshotai/kimi-k3.2-flash","name":"Kimi K3.2 Flash (limited availability)","aliases":["kimi-k3.2-flash"],"source":"official","status":"gated","access":"account_enablement","productReadiness":"discoverable","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-22","documentationRef":"https://www.qiniu.com/ai/model/moonshotai/kimi-k3.2-flash","regions":["cn-mainland"],"contextTokens":1048576,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
+      {"id":"moonshotai/kimi-k3.2-flash","name":"Kimi K3.2 Flash","aliases":["kimi-k3.2-flash"],"source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-29","releaseDate":"2026-12-22","documentationRef":"https://www.qiniu.com/ai/model/moonshotai/kimi-k3.2-flash","regions":["cn-mainland"],"contextTokens":1048576,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
       {"id":"bytedance/doubao-seed-2-1-lite","name":"Doubao-Seed-2.1-lite","aliases":["doubao-seed-2-1-lite","doubao-seed-2.1-lite"],"source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/bytedance/doubao-seed-2-1-lite","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":1024000,"maxOutputTokens":256000,"inputModalities":["text","image","video","audio"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"audioInput":true,"reasoning":{}}},
       {"id":"bytedance/doubao-seed-2-1-pro","name":"Doubao-Seed-2.1-pro","aliases":["doubao-seed-2-1-pro","doubao-seed-2.1-pro"],"source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/bytedance/doubao-seed-2-1-pro","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":256000,"maxOutputTokens":256000,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
       {"id":"bytedance/doubao-seed-2-1-turbo","name":"Doubao-Seed-2.1-turbo","aliases":["doubao-seed-2-1-turbo","doubao-seed-2.1-turbo"],"source":"official","recommended":false,"lastVerifiedAt":"2026-12-24","documentationRef":"https://www.qiniu.com/ai/model/bytedance/doubao-seed-2-1-turbo","status":"active","productReadiness":"known","regions":["cn-mainland"],"contextTokens":256000,"maxOutputTokens":256000,"inputModalities":["text","image","video"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"videoInput":true,"reasoning":{}}},
@@ -34592,13 +34595,13 @@
       },
       {
         "id": "kimi-k3.2-flash",
-        "name": "Kimi K3.2 Flash (sales access only)",
+        "name": "Kimi K3.2 Flash",
         "source": "official",
-        "status": "gated",
-        "access": "application",
+        "status": "active",
+        "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-26",
+        "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart",
         "inputModalities": ["text", "image", "video"],
         "outputModalities": ["text"],

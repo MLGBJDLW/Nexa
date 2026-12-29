@@ -50,6 +50,7 @@ fn async_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(30 * 60))
             .build()
@@ -61,6 +62,7 @@ fn blocking_client() -> &'static reqwest::blocking::Client {
     static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(180))
             .build()
@@ -79,7 +81,7 @@ pub async fn transcribe_cloud_wav(
     }
     match config.api_style.as_str() {
         "openai_transcription" => transcribe_openai_compatible_wav(audio_data, config).await,
-        "gemini_interactions_asr" | "meta_asr" => {
+        "gemini_interactions_asr" | "meta_asr" | "elevenlabs_asr" => {
             native_audio::transcribe(audio_data, config).await
         }
         "dashscope_asr" | "dashscope_audio_asr" => {
@@ -145,7 +147,7 @@ pub async fn transcribe_cloud_wav_path(
         file.read_exact(&mut segment[44..]).await?;
         let segment_transcript = match config.api_style.as_str() {
             "openai_transcription" => transcribe_openai_compatible_wav(segment, config).await?,
-            "gemini_interactions_asr" | "meta_asr" => {
+            "gemini_interactions_asr" | "meta_asr" | "elevenlabs_asr" => {
                 native_audio::transcribe(segment, config).await?
             }
             "dashscope_asr" | "dashscope_audio_asr" => {
@@ -647,7 +649,7 @@ pub fn transcribe_cloud_wav_blocking(
     let mut last_error = None;
     for attempt in 0..3 {
         let result = match config.api_style.as_str() {
-            "gemini_interactions_asr" | "meta_asr" => {
+            "gemini_interactions_asr" | "meta_asr" | "elevenlabs_asr" => {
                 native_audio::transcribe_blocking(&audio_data, config)
             }
             "openai_transcription" => {

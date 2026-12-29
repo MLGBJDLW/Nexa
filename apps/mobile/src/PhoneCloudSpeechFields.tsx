@@ -7,10 +7,10 @@ import { TTS_PROVIDER_PRESETS, defaultTtsItem, removedTtsVoiceIds, ttsOutputForm
 import { loadTtsVoiceCatalog, saveTtsVoiceCatalog, type TtsVoiceCatalogSnapshot } from '../../desktop/src/lib/ttsVoiceCatalog';
 import type { SpeechToTextConfig, TextToSpeechConfig } from '../../desktop/src/types/conversation';
 
-export const phoneInputPresets = STT_PROVIDER_PRESETS.filter(preset => !preset.local && ['openai_transcription', 'dashscope_asr', 'dashscope_audio_asr', 'gemini_interactions_asr', 'meta_asr'].includes(preset.apiStyle));
+export const phoneInputPresets = STT_PROVIDER_PRESETS.filter(preset => !preset.local && ['openai_transcription', 'dashscope_asr', 'dashscope_audio_asr', 'gemini_interactions_asr', 'meta_asr', 'elevenlabs_asr'].includes(preset.apiStyle));
 export const phoneMeetingPresets = STT_PROVIDER_PRESETS.filter(({ transcription }) =>
   transcription.audioInput === 'chunkStream' && transcription.sampleRateHz === 16_000);
-export const phoneOutputPresets = TTS_PROVIDER_PRESETS.filter(preset => !preset.local && ['openai_speech', 'elevenlabs_speech', 'mistral_speech', 'mistral_realtime_speech', 'minimax_speech', 'azure_speech', 'dashscope_speech', 'dashscope_audio_generation', 'gemini_interactions_speech'].includes(preset.apiStyle));
+export const phoneOutputPresets = TTS_PROVIDER_PRESETS.filter(preset => !preset.local && ['openai_speech', 'deepgram_flux_speech', 'elevenlabs_speech', 'mistral_speech', 'mistral_realtime_speech', 'minimax_speech', 'azure_speech', 'dashscope_speech', 'dashscope_audio_generation', 'gemini_interactions_speech'].includes(preset.apiStyle));
 interface SpeechRoute { presetId: string; baseUrl: string }
 export interface PhoneSpeechConnection {
   id: string; name: string; input: SpeechRoute[]; output: SpeechRoute[];
@@ -95,7 +95,7 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
       <label>{t('settings.apiKey')}<input type="password" value={config.apiKey} autoComplete="off" onChange={event => patch({ apiKey: event.target.value })}/></label>
       <label>{t('settings.baseUrl')}<input type="url" value={config.baseUrl ?? ''} autoCapitalize="none" spellCheck={false} onChange={event => patch({ baseUrl: event.target.value })}/></label>
     </>}
-    {output && 'voice' in config && <PhoneOutputVoice key={JSON.stringify([preset?.id, config.baseUrl, config.model])}
+    {output && 'voice' in config && config.apiStyle !== 'deepgram_flux_speech' && <PhoneOutputVoice key={JSON.stringify([preset?.id, config.baseUrl, config.model])}
       config={config} preset={outputPreset} onChange={voice => patch({ voice })}/>}
   </fieldset>;
 }

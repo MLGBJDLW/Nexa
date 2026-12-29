@@ -393,6 +393,7 @@ pub async fn transcribe_voice_audio_spool_cmd(
         | "dashscope_asr"
         | "dashscope_audio_asr"
         | "gemini_interactions_asr"
+        | "elevenlabs_asr"
         | "meta_asr" => {
             nexa_core::speech_to_text::transcribe_cloud_wav_path(&wav_path, &speech_config)
                 .await
