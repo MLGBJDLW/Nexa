@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.22.31](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.30...nexa-monorepo-v0.22.31) (2026-12-29)
 
 ### Highlights
 
@@ -11,9 +11,6 @@
 - Open Duplex models to use Grok Voice or StepAudio Realtime, review upgrades and choose a regional voice. Desktop and Android share one catalog for voice models, tools and retirement notices.
 - Use Deepgram Aura for speech, source media with six more OpenRouter video models, or a Beijing pay-as-you-go account for seven direct Seedance models. Retired routes remain identifiable in saved settings.
 - Updated bundled SQLCipher. Windows keeps existing databases with their original keys and recovery journals. Privacy filters now apply to the contents of protected control records.
-
-## [0.22.31](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.30...nexa-monorepo-v0.22.31) (2026-12-29)
-
 
 ### Features
 
