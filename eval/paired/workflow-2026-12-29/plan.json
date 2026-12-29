@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "comparison": "orchestration",
+  "repeats": 4,
+  "arms": {
+    "baseline": {
+      "project": "Nexa",
+      "version": "84655277b299ec9579d9d233c08dc93cdcc8126ecf9d1537e00033bac2cfde28",
+      "configuration": "manual-continue"
+    },
+    "candidate": {
+      "project": "Nexa",
+      "version": "84655277b299ec9579d9d233c08dc93cdcc8126ecf9d1537e00033bac2cfde28",
+      "configuration": "approved-follow-up"
+    }
+  },
+  "controls": {
+    "model": "none",
+    "budget": "3-requests-5000ms-per-step-650ms-tail",
+    "environment": "win32-x64-10.0.26300-msedge-159.0.4402.78-v24.16.0",
+    "rubric": "workflow-3b5f53d8161fff96bf29ffc7122305753cc65dc9019062543faca204c6ce867c",
+    "adapter": "workflow-a6a6f6b4c87bb16901b6a977d96d3ee7aaf5e9c03962d8cdbae7f98314d4f940"
+  },
+  "tasks": [
+    {
+      "id": "history-en",
+      "domain": "desktop",
+      "split": "public"
+    },
+    {
+      "id": "history-zh",
+      "domain": "desktop",
+      "split": "public"
+    }
+  ]
+}

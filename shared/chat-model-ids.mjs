@@ -1,3 +1,4 @@
+import duplex from './duplex-provider-presets.json' with { type: 'json' };
 import text from './provider-presets.json' with { type: 'json' };
 import image from './image-provider-presets.json' with { type: 'json' };
 import embedding from './embedding-provider-presets.json' with { type: 'json' };
@@ -23,6 +24,11 @@ export function isChatModelId(value, presetId) {
     for (const preset of [...image, ...embedding, ...stt, ...tts, ...decisions, ...video]) {
       for (const model of preset.models) {
         for (const key of [model.id ?? model.modelId, ...(model.aliases ?? [])]) dedicatedIds.add(key.toLowerCase());
+      }
+    }
+    for (const route of duplex.protocols) {
+      for (const key of [...route.models.map(model=>model.id),route.translator,route.serviceModel]) {
+        if (key) dedicatedIds.add(key.toLowerCase());
       }
     }
     // A model can independently implement both chat and a specialized API.

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useScreenDrawing } from './ScreenDrawing';
 import { NativeError, nativeErrorDetail } from './nativeError';
 import { ArrowLeft, ArrowDown, ArrowUp, Home, Monitor, PanelsTopLeft, Pause, Play, Send, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
@@ -9,6 +10,8 @@ export interface ScreenFrame {
   observationId?: string; windowId?: number; packageName?: string; title?: string; controlAvailable?: boolean;
   phoneControlVersion?: number;
   image?: { base64: string; mimeType: string; width: number; height: number };
+  /** Local-only decoded OS picker frame. Never an observation for input. */
+  videoCanvas?: HTMLCanvasElement;
   nodes?: { nodeId: number; focused: boolean; editable: boolean; scrollable: boolean }[];
   code?: string; message?: string;
 }
@@ -17,6 +20,7 @@ export interface ScreenTransport {
   frame(knownFrameId?: string): Promise<ScreenFrame>;
   input(value: Record<string, unknown>, sessionId?: string): Promise<unknown>;
   stop?(sessionId?: string): Promise<unknown>;
+  resetVideo?(): void;
 }
 
 /** One frame in flight, no background backlog and no automatic input replay. */
@@ -37,7 +41,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
   const capturing = useRef<Promise<ScreenFrame> | null>(null);
   const inputPending = useRef(false);
   const captureValid = useRef(false);
-  const pointer = useRef({x:0,y:0});
+  const pointer = useRef<{id:number;at:number;x:number;y:number;epoch:number;frame:ScreenFrame} | null>(null);
   const scrollTarget = useRef({x:0.5,y:0.5});
   const current = useRef(frame);
   const inputEpoch = useRef(0);
@@ -45,7 +49,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
   const refresh = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
     setFrame(null); setControl(false); setText(''); setError(''); setCaptureError(''); setFresh(false); setActing(false); setActive(true); setZoom(1);
-    current.current = null; captureValid.current = false; setReceipt('');
+    current.current = null; pointer.current = null; captureValid.current = false; setReceipt('');
     setDoubleTap(false);
     scrollTarget.current = {x:0.5,y:0.5};
   }, [transport]);
@@ -81,14 +85,16 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
           return;
         }
         const image = next.unchanged && !replaced && next.frameId && next.frameId === before?.frameId ? before.image : next.image;
-        if (!image) {
+        const videoCanvas = !transport.phone && next.controlAvailable === false &&
+          !next.observationId && next.videoCanvas instanceof HTMLCanvasElement ? next.videoCanvas : undefined;
+        if (!image && !videoCanvas) {
           current.current = null; setFrame(null);
           const detail = (next.message || next.code) ? nativeErrorDetail(next) : t('remote.screenUnavailable');
           throw new Error(detail);
         }
-        const received = {...next, image};
+        const received = {...next, image, videoCanvas};
         current.current = received; setFrame(received); setCaptureError(''); setFresh(true); captureValid.current = true;
-        delay = next.unchanged ? Math.min(delay + 500, 3000) : 1000;
+        delay = videoCanvas ? 500 : next.unchanged ? Math.min(delay + 500, 3000) : 1000;
       } catch (error) {
         if (mine === generation.current && visibility === visibilityEpoch) {
           setCaptureError(nativeErrorDetail(error)); setFresh(false); captureValid.current = false;
@@ -100,12 +106,13 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
     };
     refresh.current = capture;
     const visible = () => {
+      transport.resetVideo?.();
       visibilityEpoch++; inputEpoch.current++; captureValid.current = false; setFresh(false); clearTimeout(timer);
       if (document.visibilityState === 'visible') { delay = 1000; void capture(); }
     };
     document.addEventListener('visibilitychange', visible);
     void capture();
-    return () => { generation.current++; clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
+    return () => { generation.current++; transport.resetVideo?.(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
   }, [transport, active, t]);
   const send = async (action: string, values: Record<string, unknown> = {}) => {
     const observed = frame;
@@ -137,7 +144,41 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
       }
       if (action === 'type_text' || action === 'set_text') setText(draft => draft === values.text ? '' : draft);
     } catch (error) { if (mine === generation.current && epoch === inputEpoch.current) setError(<NativeError detail={nativeErrorDetail(error)}/>); }
-    finally { working.current = false; inputPending.current = false; if (mine === generation.current) { captureValid.current = false; setFresh(false); setActing(false); void refresh.current(); } }
+    finally {
+      // Only one input owns this lock. A pause invalidates its result but
+      // still needs to release the buttons when the pending frame returns.
+      working.current = false; inputPending.current = false; setActing(false);
+      if (mine === generation.current) { captureValid.current = false; setFresh(false); void refresh.current(); }
+    }
+  };
+  const commitPoint=(event: MouseEvent<HTMLImageElement>)=>{
+    const start = pointer.current;
+    pointer.current = null;
+    if (!start || !frame?.image || start.epoch !== inputEpoch.current ||
+        Math.hypot(event.clientX-start.x,event.clientY-start.y)>10) return;
+    // A refresh between touchstart and click must never silently target
+    // a different screen. Stable Android observations survive polling.
+    if (start.frame.observationId !== frame.observationId || start.frame.packageName !== frame.packageName ||
+        start.frame.windowId !== frame.windowId || start.frame.sessionId !== frame.sessionId) {
+      setDoubleTap(false); setReceipt(''); setError(t('remote.screenInputNotSent')); return;
+    }
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX >= bounds.right ||
+        event.clientY < bounds.top || event.clientY >= bounds.bottom) return;
+    const image = frame.image;
+    const x = Math.min(image.width - 1, Math.max(0, (event.clientX-bounds.left)*image.width/bounds.width));
+    const y = Math.min(image.height - 1, Math.max(0, (event.clientY-bounds.top)*image.height/bounds.height));
+    scrollTarget.current = {x:x/image.width,y:y/image.height};
+    if (transport.phone && doubleTap) {
+      // Send one explicit native gesture. Never emulate it by
+      // replaying a second tap against a newly loaded screen.
+      if (!gestures) { setError(t('remote.screenInputNotSent')); setDoubleTap(false); return; }
+      if (!fresh || !control || acting) return;
+      setDoubleTap(false);
+      void send('tap', {x,y,tapCount:2});
+    } else if (!gestures || event.detail < 2) {
+      void send(transport.phone ? 'tap' : 'click', {x,y});
+    }
   };
   const scrollDesktop = (direction: number) => {
     const image = current.current?.image;
@@ -162,41 +203,55 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
   };
   const editor = frame?.nodes?.find(node => node.focused && node.editable)?.nodeId;
   const button = `${remoteButton} min-h-11 min-w-11`;
+  const drawing = useScreenDrawing(transport, frame, button, !acting && !captureError, ()=>{
+    inputEpoch.current++;
+    pointer.current=null;
+    setDoubleTap(false);
+    setControl(false);
+    setReceipt('');
+  });
   return <section className="space-y-3 rounded-xl border border-border bg-surface-1 p-3" data-testid="device-screen">
     <div className="flex flex-wrap items-center gap-2">
       <Monitor size={17}/><h3 className="mr-auto min-w-0 truncate text-sm font-medium">{frame?.title || t('remote.screenTitle')}</h3>
-      <button className={button} onClick={() => { captureValid.current = false; setFresh(false); setActive(value => !value); }} aria-label={t(active ? 'remote.screenPause' : 'remote.screenResume')}>{active ? <Pause size={16}/> : <Play size={16}/>}</button>
+      {drawing.toggle}
+      <button className={button} onClick={() => { inputEpoch.current++; captureValid.current = false; setFresh(false); setActive(value => !value); }} aria-label={t(active ? 'remote.screenPause' : 'remote.screenResume')}>{active ? <Pause size={16}/> : <Play size={16}/>}</button>
       <button className={button} onClick={() => setZoom(value => value === 1 ? 2 : 1)} aria-label={t('remote.screenZoom')}>{zoom}×</button>
       <button className={button} onClick={stop} aria-label={t('remote.screenStop')}><X size={16}/></button>
     </div>
-    <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={control} onChange={event => { inputEpoch.current++; setDoubleTap(false); setControl(event.target.checked); }} disabled={!active || !fresh || !frame?.observationId || frame.controlAvailable === false}/>{t('remote.screenControl')}</label>
+    {drawing.toolbar}
+    <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={control} onChange={event => { inputEpoch.current++; setDoubleTap(false); setControl(event.target.checked); }} disabled={drawing.editing || !active || !fresh || !frame?.observationId || frame.controlAvailable === false}/>{t('remote.screenControl')}</label>
     {(error || captureError) && <div role="alert" className="break-words text-xs text-danger">{error || <NativeError detail={captureError} fallback="remote.screenUnavailable"/>}</div>}
     {receipt && !error && <p role="status" className="text-xs text-text-secondary">{receipt}</p>}
     <div className={`relative min-h-40 max-h-[65dvh] overflow-auto rounded-lg bg-black ${acting ? 'ring-2 ring-accent' : ''}`}>
       <div className={`grid min-h-40 min-w-full place-items-center ${zoom === 1 ? 'w-full' : 'w-max'}`}>
-      {frame?.image ? <img alt={t('remote.screenTitle')} draggable={false} src={`data:${frame.image.mimeType};base64,${frame.image.base64}`}
+      <div className="relative max-w-full">
+      {frame?.videoCanvas ? <canvas data-testid="paired-video" role="img" aria-label={t('remote.screenTitle')}
+        width={frame.videoCanvas.width} height={frame.videoCanvas.height}
+        ref={target => { if (target && frame.videoCanvas) target.getContext('2d')?.drawImage(frame.videoCanvas,0,0); }}
+        className={`block select-none object-contain ${zoom === 1 ? 'max-h-[65dvh] max-w-full' : 'max-w-none'}`}/>
+      : frame?.image ? <img alt={t('remote.screenTitle')} draggable={false} src={`data:${frame.image.mimeType};base64,${frame.image.base64}`}
         className={`block select-none object-contain ${zoom === 1 ? 'max-h-[65dvh] max-w-full' : 'max-w-none'} ${control && fresh ? 'cursor-crosshair' : ''}`}
         style={zoom > 1 ? {width:frame.image.width} : undefined}
-        onPointerDown={event => {pointer.current={x:event.clientX,y:event.clientY};}}
-        onClick={event => {
-          if (Math.abs(event.clientX-pointer.current.x)+Math.abs(event.clientY-pointer.current.y)>10) return;
-          const bounds = event.currentTarget.getBoundingClientRect();
-          const image = frame.image!;
-          const x = Math.min(image.width - 1, Math.max(0, (event.clientX-bounds.left)*image.width/bounds.width));
-          const y = Math.min(image.height - 1, Math.max(0, (event.clientY-bounds.top)*image.height/bounds.height));
-          scrollTarget.current = {x:x/image.width,y:y/image.height};
-          if (transport.phone && doubleTap) {
-            // Send one explicit native gesture. Never emulate it by
-            // replaying a second tap against a newly loaded screen.
-            if (!gestures) { setError(t('remote.screenInputNotSent')); setDoubleTap(false); return; }
-            if (!fresh || !control || acting) return;
-            setDoubleTap(false);
-            void send('tap', {x,y,tapCount:2});
-          } else if (!gestures || event.detail < 2) {
-            void send(transport.phone ? 'tap' : 'click', {x,y});
+        onPointerDown={event => {
+          pointer.current = event.isPrimary && event.button === 0 && control && fresh && !acting
+            ? {id:event.pointerId,at:event.timeStamp,x:event.clientX,y:event.clientY,epoch:inputEpoch.current,frame} : null;
+        }}
+        onPointerCancel={() => {pointer.current = null;}}
+        onPointerUp={event=>{
+          // A WebView may drop click after a swipe. Consume the physical
+          // release exactly once, including when a synthetic click follows.
+          if(event.pointerType!=='touch') return;
+          const start=pointer.current;
+          if(!start || start.id!==event.pointerId || event.timeStamp-start.at>650) {
+            pointer.current=null;
+            return;
           }
-        }}/>
+          commitPoint(event);
+        }}
+        onClick={commitPoint}/>
         : <p className="p-5 text-center text-sm text-white/70">{t('remote.screenWaiting')}</p>}
+        {drawing.layer}
+      </div>
       </div>
     </div>
     {control && <><div className="flex flex-wrap gap-2">

@@ -46,6 +46,7 @@
       "resources/pptxgenjs-runtime/": "pptxgenjs-runtime/",
       "resources/shell-tools/": "shell-tools/",
       "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "../licenses/database.txt": "licenses/database.txt",
       "../licenses/pdf-rendering.txt": "licenses/pdf-rendering.txt"
     },
     "targets": [

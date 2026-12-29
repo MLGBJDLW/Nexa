@@ -1,4 +1,12 @@
 {
+  "savedTeams": "저장한 팀",
+  "teamName": "팀 이름",
+  "teamHint": "모델과 역할, 품질 설정을 이 기기에 저장하여 다른 채팅에서 사용할 수 있습니다.",
+  "customAdvisor": "맞춤 자문가",
+  "advisorName": "고유한 이름",
+  "advisorBrief": "역할 및 검토 범위",
+  "advisorDefault": "기본 구성은 주 연결을 사용합니다. 다른 모델에 역할을 할당할 수 있습니다. 추가 호출은 토큰을 사용합니다.",
+  "advisorSkipped": "건너뜀",
   "architecture": "아키텍처",
   "roleAssignment": "모델 역할",
   "actorRole": "실행 및 응답",

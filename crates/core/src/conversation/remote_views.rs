@@ -883,6 +883,102 @@ mod tests {
     }
 
     #[test]
+    fn paired_retry_keeps_the_host_advisor_roster_private_and_fails_closed_on_drift() {
+        let db = Database::open_memory().unwrap();
+        let account = |id: &str| {
+            db.save_agent_config(
+                &serde_json::from_value(json!({
+                    "id":id,"name":id,"provider":"open_ai","model":"gpt-5",
+                    "apiKey":"private-key","isDefault":id=="actor"
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let actor = account("actor");
+        let advisor = account("advisor");
+        let chat = db
+            .create_routed_conversation(&actor.provider, &actor.id, &(&actor).into())
+            .unwrap();
+        let roles = json!({"advisors":[{"name":"Verifier","brief":"never-forward-this",
+            "route":{"connectionId":advisor.id,"provider":advisor.provider,
+                     "providerEndpointId":advisor.provider_endpoint_id,"model":"gpt-5-mini"}}]});
+        let artifacts = json!({
+            "collaborationMode":{"kind":"agentCollaborationMode","version":1,"mode":"mixtureOfAgents","preset":"custom"},
+            "orchestrationProfile":{"kind":"orchestrationProfile","version":1,"profile":"custom"},
+            "customOrchestration":{"maxParallel":3,"maxCallsPerTurn":5},"moaRoles":roles
+        });
+        let prompt: ConversationMessage = serde_json::from_value(json!({
+            "id":"root","conversationId":chat.id,"role":"user","content":"Review",
+            "toolCalls":[],"tokenCount":1,"createdAt":"","sortOrder":0,"artifacts":artifacts
+        }))
+        .unwrap();
+        let selection = (&actor).into();
+        let route = crate::conversation::TurnModelRoute::Conversation {
+            provider: &actor.provider,
+            connection_id: &actor.id,
+            selection: &selection,
+        };
+        let run = db
+            .create_agent_turn_with_route(&prompt, "Review", route, "initial", None)
+            .unwrap();
+        db.finish_agent_task_run(&run.run_id, "cancelled", None, None, None)
+            .unwrap();
+        db.finalize_conversation_turn(&run.turn_id, "cancelled", None, None)
+            .unwrap();
+        let revision = phone_revision(&db, &chat.id);
+        let retry = || db.paired_reply_retry(&chat.id, &run.run_id, &revision, true);
+        let request = retry().unwrap();
+        assert_eq!(request.execution_mode.as_str(), "plan");
+        assert_eq!(
+            request.custom_orchestration.unwrap().max_calls_per_turn,
+            Some(5)
+        );
+        let restored = request.moa_roles.unwrap();
+        assert_eq!(restored.advisors[0].brief, "never-forward-this");
+        assert_eq!(restored.advisors[0].route.connection_id, advisor.id);
+        assert_eq!(restored.advisors[0].route.model, "gpt-5-mini");
+        for view in [
+            db.remote_messages(&chat.id, None).unwrap(),
+            db.remote_current_run(&chat.id).unwrap(),
+            db.remote_run_page(&chat.id, None, 0, None).unwrap(),
+        ] {
+            let output = view.to_string();
+            assert!(!output.contains("never-forward-this") && !output.contains("private-key"));
+        }
+        // A runtime can set tighter limits. Embedded roles in the snapshot
+        // have no authority to replace the original per-account selection.
+        let runtime = |preset: &str| {
+            let data = json!({"runtimeSession":{"config":{"conversationId":chat.id,
+                "taskRunId":run.run_id,"provider":actor.provider,"model":actor.model,
+                "metadata":{"agentConfigId":actor.id},"collaborationMode":"mixtureOfAgents",
+                "moaPreset":preset,"moaRoles":{"advisors":[]},"orchestrationProfile":"custom",
+                "customOrchestration":{"maxCallsPerTurn":1}}}});
+            db.conn()
+                .execute(
+                    "UPDATE agent_task_runs SET artifacts_json=?2 WHERE id=?1",
+                    params![run.run_id, data.to_string()],
+                )
+                .unwrap();
+        };
+        runtime("fastReview");
+        assert!(retry().is_err());
+        runtime("custom");
+        let retry_with_runtime = retry().unwrap();
+        assert_eq!(
+            retry_with_runtime
+                .custom_orchestration
+                .unwrap()
+                .max_calls_per_turn,
+            Some(1)
+        );
+        assert_eq!(retry_with_runtime.moa_roles.unwrap(), restored);
+        db.delete_agent_config(&advisor.id).unwrap();
+        let error = retry().unwrap_err().to_string();
+        assert!(!error.contains("never-forward-this"));
+    }
+
+    #[test]
     fn paired_retry_before_runtime_setup_keeps_the_launch_account_and_selection() {
         use crate::conversation::{TurnModelRoute, TurnModelSelection};
         let db = Database::open_memory().unwrap();

@@ -424,8 +424,10 @@ pub(super) async fn handshake(
     setup: Value,
 ) -> Result<(), LinkError> {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let mut setup = Some(setup);
-        if !config.protocol.requires_microphone() {
+        let mut setup = Some(protocol::client_event(config.protocol, setup));
+        if !config.protocol.requires_microphone()
+            && config.protocol != NativeLiveProtocol::StepRealtime
+        {
             send(socket, setup.take().unwrap())
                 .await
                 .map_err(LinkError::interrupted)?;
@@ -652,6 +654,7 @@ pub(super) async fn run_socket(
     let mut pending = None;
     let setup = if let Some(state) = interaction.as_mut() {
         let setup = gemini_duplex::create(
+            &config.model,
             &instructions,
             options.voice.as_deref(),
             &options.history,
@@ -685,7 +688,7 @@ pub(super) async fn run_socket(
         handshake(&mut socket, config, &mut decoder, setup.clone()).await?;
         if voice {
             for packet in options.history.after_setup(config) {
-                send(&mut socket, packet).await?;
+                send(&mut socket, protocol::client_event(config.protocol, packet)).await?;
             }
         }
         setup
@@ -713,6 +716,9 @@ pub(super) async fn run_socket(
     // Keep no second JPEG copy. The normal watch slot owns the latest
     // pixels. This timestamp only records a successful in-flight upload.
     let mut prefetched: Option<Instant> = None;
+    let buffered_image = prefetch && config.protocol == NativeLiveProtocol::QwenRealtime;
+    let mut staged_commit = false;
+    let mut manual_commits = super::media::ManualCommits::default();
     let mut gemini_next_frame = None;
     let fast_omni = fast && config.protocol == NativeLiveProtocol::QwenRealtime;
     // Host readbacks and the continuous watch stream have independent
@@ -735,7 +741,10 @@ pub(super) async fn run_socket(
     let qwen_live = config.protocol == NativeLiveProtocol::QwenAudioLive;
     let response_control = matches!(
         config.protocol,
-        NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime
+        NativeLiveProtocol::OpenAiRealtime
+            | NativeLiveProtocol::GrokVoice
+            | NativeLiveProtocol::StepRealtime
+            | NativeLiveProtocol::QwenRealtime
     );
     let mut captions = ContinuousCaptions::default();
     let mut speech_revision = 0u64;
@@ -829,6 +838,13 @@ pub(super) async fn run_socket(
                 let message = message.ok_or("Live connection ended; reconnect to continue")?.map_err(|_| "Live provider connection was interrupted")?;
                 if let Message::Ping(bytes) = message { sink.send(Message::Pong(bytes)).await.map_err(|_| "Live connection closed")?; continue; }
                 if let Some(value) = decode(&message, config)? {
+                    if config.protocol == NativeLiveProtocol::QwenRealtime && !voice
+                        && value["type"] == "input_audio_buffer.committed"
+                        && !manual_commits.accept(awaiting_commit, value["item_id"].as_str())
+                    {
+                        session.transport(|t|t.unexpected_commits+=1);
+                        continue;
+                    }
                     wire.acknowledged(session, value["type"].as_str());
                     if gemini_resume {
                         // A handle from before a tool call or a spoken turn can roll
@@ -1113,16 +1129,10 @@ pub(super) async fn run_socket(
                                 }
                             }
                             NativeEvent::AudioCommitted => {
-                                // Manual Qwen observations own exactly one outstanding commit.
-                                // A late or unsolicited acknowledgement must not open another
-                                // turn over the same image, or advance the transcript counter.
-                                if config.protocol == NativeLiveProtocol::QwenRealtime && !voice && !awaiting_commit {
-                                    session.transport(|t|t.unexpected_commits+=1);
-                                    continue;
-                                }
                                 awaiting_commit = false;
                                 if !fast_omni {
                                     needs_response = !voice;
+                                    used_prefetch = std::mem::take(&mut staged_commit);
                                     if voice && config.protocol == NativeLiveProtocol::QwenRealtime {
                                         // Server VAD just consumed the buffer. Future images
                                         // must follow real audio for the new buffer.
@@ -1136,6 +1146,16 @@ pub(super) async fn run_socket(
                             NativeEvent::TurnComplete => {
                                 draft.finish_turn(session, config.protocol, &value);
                                 let newer = frames.borrow().as_ref().is_some_and(|f| f.sequence > frame_sequence);
+                                if buffered_image && prefetched.take().is_some() && !closing {
+                                    // One JPEG is already in the next manual audio buffer.
+                                    // A newer camera sample remains replaceable for the
+                                    // next buffer. Only its own ACK can request a response.
+                                    outbound.push(serde_json::json!({"type":"input_audio_buffer.commit"}));
+                                    pending_audio_bytes = 0;
+                                    awaiting_commit = true;
+                                    staged_commit = true;
+                                    last_progress = Instant::now();
+                                }
                                 if let Some(at) = prefetched.take().filter(|_| !newer && !closing && pending_text.is_none()) {
                                     // The frame is already on this ordered transport.
                                     // Never re-upload it or prompt for an expired view.
@@ -1437,7 +1457,7 @@ pub(super) async fn run_socket(
                             outbound.push(cancel_response(config.protocol, &cancel_prefix, active_response_id.as_deref()));
                         }
                     }
-                    if config.protocol == NativeLiveProtocol::OpenAiRealtime {
+                    if matches!(config.protocol,NativeLiveProtocol::OpenAiRealtime|NativeLiveProtocol::GrokVoice) {
                         let mut truncate = serde_json::json!({"type":"conversation.item.truncate","item_id":item_id,"content_index":content_index,"audio_end_ms":audio_end_ms});
                         if playback_overrun {
                             let id = format!("{truncate_prefix}{}", uuid::Uuid::new_v4().simple());
@@ -1518,11 +1538,15 @@ pub(super) async fn run_socket(
                 } else if fast && turns.calls.values().any(|call| call.control) {
                     // The host will publish the first verified post-action view.
                     frames.borrow_and_update();
-                } else if prefetch && responding && !input.is_empty() {
+                } else if (voice || prefetch) && !input.is_empty() {
                     // A cadence tick may coincide with a new burst after an
                     // idle interval. Drain ready audio and corrections first;
                     // leave the newest image in place for the next wake.
                     ticker.reset_after(Duration::from_millis(10));
+                } else if buffered_image && responding && prefetched.is_some() {
+                    // Never accumulate an unbounded list of pictures in one
+                    // manual input buffer, even during a long generation.
+                    frames.borrow_and_update();
                 } else if let Some(at) = gemini_next_frame.filter(|at| *at > tokio::time::Instant::now()) {
                     // Gemini Live supports one frame per second. Keep only
                     // the newest watch value during the remainder of the gap.
@@ -1569,7 +1593,7 @@ pub(super) async fn run_socket(
                             needs_response = !voice && config.protocol != NativeLiveProtocol::QwenRealtime;
                         }
                     }
-                    if !voice && config.protocol == NativeLiveProtocol::QwenRealtime && pending_audio_bytes >= 3200 {
+                    if !voice && !responding && config.protocol == NativeLiveProtocol::QwenRealtime && pending_audio_bytes >= 3200 {
                         outbound.push(serde_json::json!({"type":"input_audio_buffer.commit"}));
                         pending_audio_bytes = 0;
                         awaiting_commit = true;
@@ -1684,6 +1708,7 @@ pub(super) async fn run_socket(
         }
         let writing = Instant::now();
         for value in outbound {
+            let value = protocol::client_event(config.protocol, value);
             if session.cancel.is_cancelled() && !closing && fast {
                 return Ok(());
             }

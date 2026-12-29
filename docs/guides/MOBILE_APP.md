@@ -153,6 +153,7 @@ read another page. For ambiguous names, apps already in Recents and paired
 Nexa Mode sessions, inspect the visible icon on Home or in Recents.
 
 The accessibility service prefers the app's click, text and scroll actions.
+The first local screen command waits for the foreground task's Stop action.
 It can also recognize a single projected button center or scroll pane in a
 fresh screenshot. A missing action can use a checked gesture. A delayed
 acknowledgement never triggers a second tap. On Android 11 and
@@ -161,9 +162,26 @@ display bounds may be larger than the screenshot. Use its `tapPoint` or
 `screenshotBounds` for a pixel gesture. Use `clickNodeId` to activate
 a row whose label is a child, and `scrollNodeId` for a scrolling parent.
 
+For several actions on **This phone**, name the visible controls in order.
+For example, ask “Tap Customer, type Hangzhou, then scroll down” or
+“点击客户；输入杭州；向下滚动”. A chain can also start with a named app,
+as in “Open Clock, then tap Alarms”. Nexa resolves each control again from
+the latest Android view. The phone checks the clicked receiver, editor focus,
+exact text readback or the scroll event from that pane before taking the next
+step. Renumbering the controls during a layout change is fine.
+
+The local controller handles up to 24 explicit operations within the current
+turn and its remaining tool budget. It fills only an empty, focused field
+matching the previous click. A stale target can trigger one fresh read if
+Android confirms that no input was sent. Ambiguous targets return to ordinary
+planning. An uncertain delivery stops the local chain. System permissions,
+submissions and destructive actions stay outside this shortcut. The Stop
+notification and normal approval settings still apply. Setting
+`NEXA_CONTROL_TASK_DRIVER=0` disables this controller in a test build.
+
 For a short form on this phone, type `Fill: Title=Example; City=Hangzhou`
 or `填写：标题=示例；城市=杭州` using the exact visible field labels. A
-`verified_sequence` can fill two or three blank native text fields. Each
+`verified_sequence` can fill two to six blank native text fields. Each
 step checks the same app, window, field identity, focus and value before
 continuing. Missing evidence, sensitive fields or changed labels interrupt
 the sequence. Submission is a separate operation. The same tool can scroll
@@ -178,12 +196,14 @@ Android displays its full-screen tutorial, review it on the phone and request
 a fresh observation. A focused dialog, an unknown accessibility overlay,
 a protected screen or a change of foreground can still prevent capture.
 
-In a game identified by Android, a single tap on a canvas without an editor
-or actionable native controls can survive an unrelated background repaint.
-The original observation must be at most six seconds old. The target, contact
-tiles, 44 dp margin, masks, controls, display orientation and window must
-still match. A changed target returns the new image without tapping. Double
-taps retain the full-frame check. See [Android display cutouts](https://developer.android.com/develop/ui/views/layout/display-cutout)
+Nexa rechecks the foreground window, display orientation, keyboard masks,
+editor and native controls at the actual point of contact. A clock or
+animation elsewhere can change without interrupting a tap. A named button
+can also change color while retaining its native click action. Coordinate
+gestures compare fresh image tiles around the tap with a 12 dp margin.
+Swipes check the entire path with a 44 dp margin. A replacement control
+or an overlapping window requires a fresh observation. See
+[Android display cutouts](https://developer.android.com/develop/ui/views/layout/display-cutout)
 and [window capture](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#takeScreenshotOfWindow(int,%20java.util.concurrent.Executor,%20android.accessibilityservice.AccessibilityService.TakeScreenshotCallback)).
 
 The v2 pairing protocol supports a two-tap gesture, Recents and scrolling

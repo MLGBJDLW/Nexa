@@ -34,6 +34,8 @@ export function StorageUsageCard({ service = storageService, mobile = false }: {
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false);
   const [manage, setManage] = useState(false);
+  const [changingProtection,setChangingProtection]=useState(false);
+  const [confirmProtection,setConfirmProtection]=useState(false);
   const [changingAccess, setChangingAccess] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
@@ -127,12 +129,31 @@ export function StorageUsageCard({ service = storageService, mobile = false }: {
           <Button size="sm" disabled={loading || changingAccess} onClick={() => void optimize()}>{t('common.confirm')}</Button>
         </div>
       </div>}
+      {stats?.database.protection && service.protect && <div className="space-y-2 border-t border-border pt-3 text-xs text-text-secondary" data-testid="database-protection">
+        {stats.database.protection==='encrypted' ? <p>{t('settings.protectedDb')}</p> : <>
+          <p>{t(stats.database.protection==='pending' ? 'settings.protectDbPending' : stats.database.protection==='deferred' ? 'settings.protectDbDeferred' : 'settings.protectDbInfo')}</p>
+          <div className="flex gap-2">
+            {confirmProtection && <button type="button" className="rounded-md border border-border px-3 py-2"
+              onClick={()=>setConfirmProtection(false)}>{t('common.cancel')}</button>}
+            <button type="button" disabled={changingProtection || optimizing || loading}
+              className="rounded-md border border-border px-3 py-2 font-medium text-accent disabled:opacity-50"
+              onClick={async()=>{
+                if(stats.database.protection!=='pending' && !confirmProtection){setConfirmProtection(true);return;}
+                setChangingProtection(true);
+                try { await service.protect?.(stats.database.protection!=='pending'); setConfirmProtection(false);refresh(); }
+                catch(reason){setError(String(reason));}
+                finally{setChangingProtection(false);}
+              }}>{t(stats.database.protection==='pending'?'common.cancel':confirmProtection?'common.confirm':'settings.protectDb')}</button>
+          </div>
+        </>}
+      </div>}
       {optimizing && <p role="status" className="flex items-center gap-2 text-xs text-text-secondary">
         <RefreshCw className="animate-spin" size={14} aria-hidden="true" />{t('settings.storageOptimizing')}
       </p>}
       {report && !confirming && <div role="status" className="space-y-1 text-xs leading-5 text-text-secondary">
         {report.status !== 'complete' && <p>{t(report.status === 'inUse' ? 'settings.storageOptimizeBusy'
           : report.status === 'lowSpace' ? 'settings.storageOptimizeSpace' : 'settings.storageOptimizePending')}</p>}
+        {!!report.protectedFields && <p>{t('settings.storageProtected',{count:report.protectedFields})}</p>}
         {(report.status === 'complete' || report.packedEntries > 0 || report.reclaimedBytes > 0) &&
           <p>{t('settings.storageOptimizeResult', { count: report.packedEntries, packed: size(report.packedBytes), freed: size(report.reclaimedBytes) })}</p>}
       </div>}

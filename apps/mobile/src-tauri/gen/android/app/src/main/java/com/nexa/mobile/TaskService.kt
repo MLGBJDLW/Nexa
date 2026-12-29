@@ -47,6 +47,32 @@ class TaskService : Service() {
         // the nonce. Its old timer cannot stop the replacement task.
         @Volatile var guideLease: String? = null
         @Volatile private var activeService: TaskService? = null
+        // startForegroundService only enqueues onStartCommand. A local model
+        // or deterministic controller can issue its first read immediately.
+        // Acknowledge startup on the main thread only after Stop is available.
+        private val starting = mutableSetOf<Invoke>()
+        fun startLocalAndWait(activity: Activity, invoke: Invoke) {
+            stopRequested.set(false)
+            localTaskActive = true
+            try {
+                ContextCompat.startForegroundService(activity, Intent(activity, TaskService::class.java))
+            } catch (error: Exception) {
+                localTaskActive = false
+                throw error
+            }
+            starting.add(invoke)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                if (invoke in starting) requestStop(activity.applicationContext)
+            }, 5000)
+        }
+        private fun finishStartup(ready: Boolean) {
+            val pending = starting.toList()
+            starting.clear()
+            pending.forEach {
+                if (ready) it.resolve(JSObject())
+                else it.reject("The task stopped before the foreground notification was ready. No screen action was sent.")
+            }
+        }
         fun claimLocalControl(session: String): Boolean {
             val service = activeService ?: return false
             if (!localTaskActive || remoteHost != null || !service.statusPosted || stopRequested.get()
@@ -91,6 +117,7 @@ class TaskService : Service() {
             guideLease = null
             remoteHost = null
             localTaskActive = false
+            finishStartup(false)
             if (running) {
                 PhoneAccessibilityService.instance?.cancelAllRequests()
                 PhonePlugin.instance?.taskStopped()
@@ -102,6 +129,12 @@ class TaskService : Service() {
         private val stopWaiters = mutableListOf<Invoke>()
         @Synchronized fun stopAndWait(activity: Activity, invoke: Invoke) {
             stopWaiters.add(invoke)
+            // Android must see startForeground even if the user immediately
+            // cancels. The pending onStartCommand posts Stop then calls stopSelf.
+            if (starting.isNotEmpty() && activeService?.statusPosted != true) {
+                requestStop(activity)
+                return
+            }
             if (!activity.stopService(Intent(activity, TaskService::class.java))) {
                 stopWaiters.remove(invoke); invoke.resolve(JSObject())
             }
@@ -171,6 +204,7 @@ class TaskService : Service() {
         if (wakeLock == null) {
             wakeLock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Nexa:PhoneTask").apply { acquire() }
         }
+        finishStartup(localTaskActive && remoteHost == null)
         return START_NOT_STICKY
     }
     private fun publishStatus() {

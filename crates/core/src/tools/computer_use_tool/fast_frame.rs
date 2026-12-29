@@ -192,8 +192,12 @@ pub(super) fn encode_with_overview(
     if width < 240 || height < 48 {
         return Err("The captured area is too small for Fast".into());
     }
-    let mut canvas = RgbImage::from_pixel(width, height + BAND, Rgb([20, 35, 56]));
-    image::imageops::replace(&mut canvas, view, 0, BAND.into());
+    // The guarded image is already tightly packed RGB. Fill only the band
+    // and copy the body once, without painting over every pixel twice.
+    let mut canvas = RgbImage::new(width, height + BAND);
+    let (band, body) = canvas.split_at_mut(width as usize * BAND as usize * 3);
+    band.as_chunks_mut::<3>().0.fill([20, 35, 56]);
+    body.copy_from_slice(&view.as_raw()[..body.len()]);
     // Annotate a provider-only copy, never the user's desktop, the pixel
     // guard or the change detector. Keep the exact impact pixel visible.
     if let Some((x, y)) = cross {
@@ -283,13 +287,21 @@ pub(super) fn encode_with_overview(
             i64::from((BAND - strip.height()) / 2),
         );
     }
+    // Stop each oversized attempt immediately. The encoder writes to a
+    // bounded slice and never publishes a partial frame or an old suffix.
+    const LIMIT: usize = 192 * 1024;
+    let mut data = vec![0; LIMIT];
     for quality in [82, 60, 40, 24, 12] {
-        let mut data = vec![];
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, quality)
-            .encode_image(&canvas)
-            .map_err(|e| e.to_string())?;
-        if data.len() <= 192 * 1024 {
-            return Ok((STANDARD.encode(data), height));
+        let mut remaining = data.as_mut_slice();
+        let encoded = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut remaining, quality)
+            .encode_image(&canvas);
+        match encoded {
+            Ok(()) => {
+                let size = LIMIT - remaining.len();
+                return Ok((STANDARD.encode(&data[..size]), height));
+            }
+            Err(image::ImageError::IoError(e)) if e.kind() == std::io::ErrorKind::WriteZero => {}
+            Err(e) => return Err(e.to_string()),
         }
     }
     Err("The image exceeds the realtime frame limit".into())
@@ -298,6 +310,20 @@ pub(super) fn encode_with_overview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fast_frame_discards_an_oversized_attempt_before_publishing() {
+        let mut seed = 1u32;
+        let pixels = RgbImage::from_fn(840, 560, |_, _| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            Rgb([(seed >> 24) as u8; 3])
+        });
+        let (encoded, height) = encode_view(&pixels, 42).unwrap();
+        let jpeg = STANDARD.decode(encoded).unwrap();
+        assert!(jpeg.len() <= 192 * 1024 && jpeg.ends_with(&[0xff, 0xd9]));
+        let decoded = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!(decoded.height(), height + BAND);
+        assert_eq!(decoded.width(), pixels.width());
+    }
     #[test]
     fn browser_mask_precedes_numbering_and_pixel_comparison() {
         let render = |color| {

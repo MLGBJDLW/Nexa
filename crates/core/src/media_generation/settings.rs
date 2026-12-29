@@ -102,7 +102,11 @@ pub(crate) fn presets() -> Result<Vec<&'static VideoProviderPreset>, CoreError> 
         .filter(|p| {
             matches!(
                 p.api_style.as_str(),
-                "openrouter_video_v1" | "runway_tasks" | "minimax_video_v1" | "minimax_video_v2"
+                "openrouter_video_v1"
+                    | "runway_tasks"
+                    | "minimax_video_v1"
+                    | "minimax_video_v2"
+                    | "ark_video_v3"
             )
         })
         .collect())
@@ -137,11 +141,39 @@ fn scope(config: &AgentConfig) -> Option<String> {
 }
 
 fn source_scope(provider: &str, endpoint: Option<&str>) -> Option<String> {
+    // Only the pay-as-you-go Beijing route can be explicitly bound to Ark
+    // video. Coding, agent plans and custom chat hosts have separate scopes.
+    if provider == "doubao"
+        && endpoint.is_some_and(|url| {
+            url.trim().trim_end_matches('/') == super::adapters::ArkVideoAdapter::BASE
+        })
+    {
+        return Some("bytedance".into());
+    }
     if endpoint.is_none_or(|s| s.trim().is_empty()) && provider != "openrouter" {
         return None;
     }
     let provider = crate::provider_credentials::scope(provider, endpoint)?;
     matches!(provider.as_str(), "openrouter" | "runway" | "minimax").then_some(provider)
+}
+
+#[cfg(test)]
+#[test]
+fn ark_video_only_accepts_explicit_pay_as_you_go_connections() {
+    let base = super::adapters::ArkVideoAdapter::BASE;
+    assert_eq!(
+        source_scope("doubao", Some(base)).as_deref(),
+        Some("bytedance")
+    );
+    assert_eq!(source_scope("custom", Some(base)), None);
+    for url in [
+        "https://ark.cn-beijing.volces.com/api/plan/v3",
+        "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "https://ark.cn-beijing.volces.com.example/api/v3",
+        "https://ark.cn-beijing.volces.com/api/v3?other=true",
+    ] {
+        assert_eq!(source_scope("doubao", Some(url)), None);
+    }
 }
 
 impl Database {
@@ -309,6 +341,11 @@ impl Database {
         }
         if !account.encrypted_key.is_empty() {
             return crate::crypto::decrypt_api_key(&account.encrypted_key);
+        }
+        if provider == "bytedance" {
+            return Err(CoreError::InvalidInput(
+                "Choose an Ark Beijing connection or configure a dedicated video API key.".into(),
+            ));
         }
         let mut keys = self.saved_video_keys(provider)?.into_iter();
         let key = keys.next().ok_or_else(|| {

@@ -1,4 +1,12 @@
 {
+  "savedTeams": "已保存的团队",
+  "teamName": "团队名称",
+  "teamHint": "在本机保存指定模型、顾问职责和编排质量设置，供其他会话复用。",
+  "customAdvisor": "自定义顾问",
+  "advisorName": "顾问名称（不可重复）",
+  "advisorBrief": "职责与复核重点",
+  "advisorDefault": "预设默认使用主连接。为顾问指定其他模型即可跨模型协作。每次咨询都会额外消耗 Token。",
+  "advisorSkipped": "未调用",
   "architecture": "架构",
   "roleAssignment": "模型分工",
   "actorRole": "执行与回答",

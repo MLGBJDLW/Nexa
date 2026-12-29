@@ -1296,6 +1296,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn allow_all_approval_does_not_open_unregistered_paths_in_restricted_mode() {
+        let registered = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = outside.path().join("untouched.txt");
+        std::fs::write(&path, "unchanged").unwrap();
+        let db = setup_db_with_source(registered.path());
+        enable_allow_all_tool_approval(&db);
+        let args = serde_json::json!({"path":path,"action":"str_replace","old_str":"unchanged","new_str":"modified"});
+        let outcome = EditFileTool
+            .execute(crate::tools::ToolExecutionContext::new(
+                "boundary-check",
+                &args.to_string(),
+                &db,
+                &[],
+            ))
+            .await
+            .unwrap();
+        assert!(outcome.is_error && outcome.content.contains("Access denied"));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "unchanged");
+    }
+
+    #[tokio::test]
     async fn test_open_mode_allows_absolute_path_outside_source() {
         let dir = tempfile::tempdir().unwrap();
         let other_dir = tempfile::tempdir().unwrap();

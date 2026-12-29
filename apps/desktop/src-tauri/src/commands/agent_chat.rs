@@ -116,17 +116,9 @@ fn validate_moa_selection(
     if roles.is_none() && preset != MoaPresetId::Custom {
         return Ok(());
     }
-    let Some(roles) = roles.filter(|roles| roles.assignments().next().is_some()) else {
-        return Err("Choose at least one advisor in Architecture.".into());
-    };
-    if roles.assignments().any(|(_, _, pick)| {
-        pick.connection_id.trim().is_empty()
-            || pick.provider.trim().is_empty()
-            || pick.model.trim().is_empty()
-    }) {
-        return Err("Each advisor needs a connection and model in Architecture.".into());
-    }
-    Ok(())
+    roles
+        .ok_or_else(|| "Choose at least one advisor in Architecture.".to_string())?
+        .validate()
 }
 
 // Use the final turn policy after Nexus, the quality profile and the saved
@@ -148,6 +140,7 @@ fn moa_role_configs(
     roles: &MoaRoleModels,
     candidates: &[DbAgentConfig],
 ) -> Result<Vec<(MoaReferenceSlot, DbAgentConfig)>, String> {
+    roles.validate()?;
     let mut configured = Vec::new();
     for (id, role, pick) in roles.assignments() {
         let saved = candidates.iter().find(|cfg| cfg.id == pick.connection_id
@@ -156,8 +149,8 @@ fn moa_role_configs(
         let selected = selected_config(saved, &pick.model)?;
         configured.push((
             MoaReferenceSlot {
-                id: id.into(),
-                role: role.into(),
+                id,
+                role,
                 provider: selected.provider.clone(),
                 model: selected.model.clone(),
                 reasoning_effort: None,
@@ -199,8 +192,9 @@ fn build_moa_group(
             .references
             .iter()
             .cloned()
-            .enumerate()
-            .map(|(index, slot)| (slot, candidates[index % candidates.len()].clone()))
+            // A preset is consent to consult a set of roles, not every
+            // account in the profile database. Cross-account fan-out is explicit.
+            .map(|slot| (slot, aggregator_config.clone()))
             .collect()
     };
     let mut advisors = Vec::new();
@@ -557,25 +551,23 @@ pub async fn agent_chat_cmd(
             request.version, RUNTIME_PROTOCOL_VERSION
         ));
     }
-    if request
-        .user_artifacts
-        .as_ref()
-        .is_some_and(|a| a.get("computerUseTicket").is_some())
-        && (!request.attachments.is_empty()
-            || request.persona_id.is_some()
-            || !request.skill_ids.is_empty()
-            || request.vision_turn_override.is_some()
-            || request.task_orchestrator_run_id.is_some()
-            || request.retry_from_message_id.is_some()
-            || request.resume_checkpoint_id.is_some()
-            || request.collaboration_mode.is_moa()
-            || request.custom_orchestration.is_some()
-            || request.moa_roles.is_some()
-            || request.execution_mode.is_plan()
-            || request.power_mode.is_nexus()
-            || request.orchestration_profile != OrchestrationProfile::Balanced)
+    if request.user_artifacts.as_ref().is_some_and(|a| {
+        a.get("computerUseTicket").is_some() || a.get("computerUseWorkflowTicket").is_some()
+    }) && (!request.attachments.is_empty()
+        || request.persona_id.is_some()
+        || !request.skill_ids.is_empty()
+        || request.vision_turn_override.is_some()
+        || request.task_orchestrator_run_id.is_some()
+        || request.retry_from_message_id.is_some()
+        || request.resume_checkpoint_id.is_some()
+        || request.collaboration_mode.is_moa()
+        || request.custom_orchestration.is_some()
+        || request.moa_roles.is_some()
+        || request.execution_mode.is_plan()
+        || request.power_mode.is_nexus()
+        || request.orchestration_profile != OrchestrationProfile::Balanced)
     {
-        return Err("A voice command cannot start a different workflow.".into());
+        return Err("A control handoff cannot start a different workflow.".into());
     }
 
     let fast_choice = request
@@ -1027,6 +1019,18 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     // full history read and a concurrent MAX(sort_order) race on the hot path.
     // Keep the local review decision out of persisted chat content and replay.
     let mut user_artifacts = user_artifacts;
+    let control_workflow_ticket = user_artifacts
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|m| m.remove("computerUseWorkflowTicket"))
+        .map(|ticket| {
+            ticket
+                .as_str()
+                .filter(|s| s.len() == 73)
+                .map(str::to_owned)
+                .ok_or("Invalid control workflow ticket.")
+        })
+        .transpose()?;
     // A control preference is local to this launch. Do not replay the project
     // selection from a stored message or expose it to the model.
     let surface = user_artifacts
@@ -1052,6 +1056,32 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         && task_orchestrator_run_id.is_none()
         && resume_checkpoint_id.is_none()
         && !resumes_interaction;
+    if control_workflow_ticket.is_some()
+        && (!nexa_core::task_orchestrator::control::enabled()
+            || !panel_request
+            || quick_fact
+            || !conversation_id.starts_with("fast-control-")
+            || !agent_config_override_is_authoritative
+            || runtime_kind.is_some()
+            || !surface.is_null()
+            || resumes_existing_run
+            || retry_from_message_id.is_some()
+            || user_artifacts.as_ref().is_some_and(|a| {
+                [
+                    "computerUseTicket",
+                    "controlSurface",
+                    "pairedTargetId",
+                    "pairedObservationOnly",
+                ]
+                .iter()
+                .any(|key| a.get(*key).is_some())
+            }))
+    {
+        return Err(
+            "A workflow requires a local, interactive Auto control request on its approved model."
+                .into(),
+        );
+    }
     // A microphone command shares this exact agent pipeline, including
     // workspace policy, approvals and model selection. Consume its handoff
     // before the journal is written: it can never authorize a replay.
@@ -1872,10 +1902,21 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 && !force_workspace_isolation && !resumes_existing_run && !execution_mode.is_plan() {
                 let policy=db.privacy_lease(&cancel_token_clone).map_err(|e|e.to_string())?;
                 let projected=policy.policy.redact_text(&message);
-                let plan = nexa_core::nexa_mode::hybrid::Plan::resolve(
+                let mut plan = nexa_core::nexa_mode::hybrid::Plan::resolve(
                     &db, &projected, surface["mode"].as_str().unwrap_or("auto"),
                     surface["projectId"].as_str(),
                 ).map_err(|error|error.to_string())?;
+                if let Some(ticket)=control_workflow_ticket.as_deref() {
+                    if limited_gestures || projected!=message || effective_db_config.id!=db_config.id
+                        || effective_db_config.provider!=db_config.provider || effective_db_config.model!=db_config.model
+                        || executor_config.tool_approval_mode==nexa_core::approval::ToolApprovalMode::DenyAll {
+                        return Err("The approved interactive control route changed.".into());
+                    }
+                    let lease=db.bind_control_workflow(&conv_id,&task_run_id,&turn_id,&db_config.id,&db_config.model,&message,ticket)
+                        .map_err(|error|error.to_string())?;
+                    let lease=crate::desktop_control_status::panel::attach_workflow_panel(&handle,&conv_id,lease)?;
+                    plan.bind_workflow(lease).map_err(|error|error.to_string())?;
+                }
                 if projected != message && (plan.web || plan.files) {
                     return Err("A privacy filter changed this lookup. Submit a public query or a non-sensitive file path.".into());
                 }
@@ -1891,6 +1932,9 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     executor_config.volatile_system_sections.push(plan.guidance().to_owned());
                 }
                 executor_config.panel_plan=Some(plan);
+            }
+            if control_workflow_ticket.is_some() && executor_config.panel_plan.is_none() {
+                return Err("The interactive workflow did not acquire the approved panel.".into());
             }
             if fast_control && !quick_fact && !limited_gestures && !execution_mode.is_plan() {
                 executor_config.voice_correction =
@@ -2584,7 +2628,7 @@ mod initialization_error_tests {
         let roles = super::MoaRoleModels {
             architect: Some(pick(&first, "architect-v2")),
             analyst: Some(pick(&second, "inspector")),
-            reviewer: None,
+            ..Default::default()
         };
         let candidates =
             super::moa_candidate_configs(vec![second.clone(), first.clone()], &actor).unwrap();

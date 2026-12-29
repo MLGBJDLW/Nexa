@@ -13,7 +13,7 @@ import {
   featureCredential,
   providerCredentialScope,
 } from '../../lib/providerCredentials';
-import { defaultTtsItem, findTtsProviderPreset, removedTtsVoiceIds, TTS_PROVIDER_PRESETS, ttsOutputFormatForModel, ttsOutputFormats, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceForModel, ttsVoiceSupportsModel } from '../../lib/ttsProviderPresets';
+import { defaultTtsItem, findTtsProviderPreset, removedTtsVoiceIds, TTS_PROVIDER_PRESETS, ttsModelSelectsVoice, ttsOutputFormatForModel, ttsOutputFormats, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceForModel, ttsVoiceSupportsModel } from '../../lib/ttsProviderPresets';
 import {
   bindTtsVoiceCatalogCredential,
   isTtsVoiceCatalogStale,
@@ -235,7 +235,7 @@ export function TextToSpeechSettingsPanel({
   return (
     <div ref={surfaceRef} tabIndex={target ? -1 : undefined} className="rounded-lg border border-border bg-surface-2" data-testid="text-to-speech-settings-panel">
       <SpeechSettingsHeader icon={<Volume2 size={18} />} title={t('settings.textToSpeech')}
-        summary={`${activePreset.name} · ${config.model} · ${config.voice}`}
+        summary={[activePreset.name, config.model, config.voice].filter(Boolean).join(' · ')}
         expanded={expanded} onToggle={() => setExpanded((value) => !value)}>
         <Badge
           variant="default"
@@ -362,7 +362,7 @@ export function TextToSpeechSettingsPanel({
               <ModelDescriptorBadges descriptor={selectedModelDescriptor} surface="text_to_speech" />
             </div>
 
-            {config.apiStyle !== 'dashscope_audio_generation' && <div className="space-y-2 md:col-span-2">
+            {config.apiStyle !== 'dashscope_audio_generation' && !ttsModelSelectsVoice(config.apiStyle) && <div className="space-y-2 md:col-span-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-sm font-medium text-text-primary">
                   {localProvider ? t('settings.ttsSpeakerId') : t('settings.ttsVoice')}

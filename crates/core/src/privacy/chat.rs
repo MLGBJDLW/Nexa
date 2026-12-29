@@ -481,6 +481,39 @@ fn project_value(redactor: &Redactor, kind: &str, value: &mut Value) {
     }
 }
 
+fn project_control(
+    redactor: &Redactor,
+    chat: &str,
+    id: &str,
+    column: &str,
+    raw: String,
+) -> Result<String, CoreError> {
+    let text = |field: &str, stored| {
+        crate::control_history::project_text(chat, id, field, stored, |s| redactor.text(s))
+    };
+    if column != "artifacts_json" {
+        return text(column, raw);
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(redactor.text(&raw));
+    };
+    // Only the two host-owned top-level fields have seals. Project them once
+    // and keep nested objects on the regular structured privacy path.
+    let mut projected = Vec::new();
+    for (key, field) in crate::control_history::ARTIFACT_TEXT {
+        if let Some(Value::String(data)) = value.get_mut(key) {
+            projected.push((key, text(field, std::mem::take(data))?));
+        }
+    }
+    redactor.structured(&mut value);
+    for (key, data) in projected {
+        if let Some(slot) = value.get_mut(key) {
+            *slot = Value::String(data);
+        }
+    }
+    Ok(value.to_string())
+}
+
 /// SQL passes the policy value from its own transaction. No connection access
 /// or mutable global policy is allowed inside a SQLite callback.
 pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
@@ -497,6 +530,40 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
                 .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
             policy["_chatRevision"] = Value::String(revision);
             Ok(policy.to_string())
+        },
+    )?;
+    // Re-sealing changed text uses fresh randomness. Do not mark this callback
+    // deterministic or allow a projected value from a different row.
+    let cache = Mutex::new(RedactorCache::default());
+    conn.create_scalar_function(
+        "nexa_control_privacy_v1",
+        5,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
+        move |ctx| {
+            let Some(raw) = ctx.get::<Option<String>>(4)? else {
+                return Ok(None);
+            };
+            let Some(policy) = ctx.get::<Option<String>>(0)? else {
+                return Ok(Some(raw));
+            };
+            let Some(redactor) = cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&policy)?
+            else {
+                return Ok(Some(raw));
+            };
+            project_control(
+                &redactor,
+                ctx.get_raw(1).as_str()?,
+                ctx.get_raw(2).as_str()?,
+                ctx.get_raw(3).as_str()?,
+                raw,
+            )
+            .map(Some)
+            .map_err(|_| {
+                rusqlite::Error::UserFunctionError("Cannot project private control history".into())
+            })
         },
     )?;
     let cache = Mutex::new(RedactorCache::default());

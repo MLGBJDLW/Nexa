@@ -135,7 +135,17 @@ export async function renderMobileDuplex() {
     if(fast){
       if(method==='chat.create'){actions.push({method,input});return {...chat,id:'control'};}
       if(input?.conversationId==='control'){
-        if(method==='chat.resume')return {run:fastRun,events:fastEvents,hasMore:false,nextSequence:fastEvents.length};
+        if(method==='chat.resume'){
+          if(location.search.includes('paged-receipt') && fastRun?.status==='completed'){
+            const after=Number(input.afterSequence||0);
+            const events=[
+              {runId:fastRun.id,eventSeq:1,kind:'toolStarted',payload:{}},
+              {runId:fastRun.id,eventSeq:2,kind:'toolCompleted',payload:{run:{toolName:'phone_control',artifacts:{result:{actionOutcomeUnknown:true}}}}},
+            ];
+            return {run:fastRun,events:events.slice(after,after+1),hasMore:after===0,nextSequence:after+1};
+          }
+          return {run:fastRun,events:fastEvents,hasMore:false,nextSequence:fastEvents.length};
+        }
         if(method==='chat.read')return {messages:[{role:'assistant',id:fastRun?.finalMessageId,content:'The fixture is ready.'}]};
         if(method==='chat.fastStart'||method==='chat.start'){
           actions.push({method,input});fastEvents.length=0;fastRun={id:'control-'+(++fastCount),status:'running'};
@@ -248,6 +258,7 @@ export async function renderMobileDuplex() {
       if(action==='speak'){
         spoken.push(arg.text);
         if(blockPlayback)await new Promise<void>(resolve=>{releasePlayback=resolve;});
+        return {playbackStartMs:0};
       }
       if(action==='stop'){releasePlayback?.();releasePlayback=undefined;}
       return null;

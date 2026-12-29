@@ -6,9 +6,125 @@ import { useApprovalQueue } from '../../lib/useApprovalQueue';
 import { modelSelectionForConfig } from '../../lib/conversationModelSelection';
 import { streamStore } from '../../lib/streamStore';
 import type { AgentConfig } from '../../types/conversation';
-import { controlSurface, supportsRapidReply, type ComputerPreferences, type PanelSubmit } from './panel';
+import { controlSurface, supportsRapidReply, type ComputerPreferences, type PanelSubmit,
+  type ControlWorkflow, type WorkflowCommand } from './panel';
 import { firstControlSentence, visibleControlReply } from './fastReply';
 import { useFastVoiceChoice } from './voiceRoute';
+
+type WorkflowReply = ControlWorkflow & { ticket?: string };
+type WorkflowRun = {
+  id:string; workspace:string; generation:number; paused:boolean;
+  timer?:ReturnType<typeof setTimeout>;
+  unsubscribe?:()=>void;
+  pendingChecks?:number;
+  controller:AbortController;
+  command:(action:WorkflowCommand|'poll')=>Promise<WorkflowReply>;
+  send:(ticket:string,signal:AbortSignal)=>Promise<unknown>;
+};
+
+function disarmWakeup(run:WorkflowRun) {
+  clearTimeout(run.timer);
+  run.unsubscribe?.();
+  run.unsubscribe=undefined;
+}
+
+// The stream's terminal edge wakes the scheduler. Only the native
+// scheduler can decide whether progress warrants a new single-use ticket.
+function useControlWorkflow(epoch:string, stop:(workspace:string)=>void, fail:(error:string)=>void) {
+  const current=useRef<WorkflowRun|undefined>(undefined);
+  const [workflow,setWorkflow]=useState<ControlWorkflow>();
+  function retire(run:WorkflowRun) {
+    if(current.current!==run)return;
+    current.current=undefined;
+    disarmWakeup(run);
+    ++run.generation;
+    run.controller.abort();
+  }
+  function cancel(run:WorkflowRun) {
+    retire(run);
+    void run.command('cancel').catch(()=>{});
+  }
+  useLayoutEffect(()=>{
+    setWorkflow(undefined);
+    return ()=>{const run=current.current;if(run)cancel(run);};
+  },[epoch]);
+
+  async function drive(run:WorkflowRun, action:WorkflowCommand|'poll', first?:WorkflowReply) {
+    if(current.current!==run)return;
+    const generation=++run.generation;
+    disarmWakeup(run);
+    const live=()=>current.current===run && run.generation===generation;
+    const schedule=(justLaunched=false)=>{
+      if(!live())return;
+      // Wait until send resolves before subscribing. If the turn finished
+      // during that await, the snapshot below delivers its edge once.
+      let seenStreaming=justLaunched;
+      let fired=false;
+      const wake=()=>{
+        if(fired||!live())return;
+        fired=true;
+        disarmWakeup(run);
+        queueMicrotask(()=>{if(live())void drive(run,'poll');});
+      };
+      const check=()=>{
+        const active=streamStore.selectStream(run.workspace,s=>s?.isStreaming);
+        if(active)seenStreaming=true;
+        else if(active===false&&seenStreaming)wake();
+      };
+      run.unsubscribe=streamStore.subscribe(id=>{if(id===run.workspace)check();});
+      // A native run can be committing after the terminal packet. Do not
+      // spin on the old idle snapshot or resubmit a queued ticket.
+      const active=streamStore.selectStream(run.workspace,s=>s?.isStreaming);
+      const delay=active ? 1500 : Math.min(1200,80*2**Math.min(4,run.pendingChecks??0));
+      if(!active&&!justLaunched)run.pendingChecks=(run.pendingChecks??0)+1;
+      run.timer=setTimeout(wake,delay);
+      check();
+    };
+    if(action==='cancel'||action==='pause'){
+      run.controller.abort();
+      stop(run.workspace);
+    }
+    if(action==='poll'&&!first&&streamStore.selectStream(run.workspace,s=>s)?.isStreaming){
+      schedule();
+      return;
+    }
+    try{
+      const {ticket,...status}=first??await run.command(action);
+      if(!live()||status.id!==run.id)return;
+      setWorkflow(status);
+      if(['cancelled','blocked','expired','done'].includes(status.state)){retire(run);return;}
+      run.paused=status.state==='paused';
+      if(run.paused)return;
+      if(ticket){
+        if(streamStore.selectStream(run.workspace,s=>s)?.isStreaming)throw new Error('Another turn is active.');
+        if(run.controller.signal.aborted)run.controller=new AbortController();
+        await run.send(ticket,run.controller.signal);
+        if(!live())return;
+        run.pendingChecks=0;
+        if(live())setWorkflow({...status,state:'running'});
+      }
+      schedule(!!ticket);
+    }catch(cause){
+      if(!live())return;
+      cancel(run);
+      setWorkflow({id:run.id,state:'blocked',remaining:0});
+      fail(String(cause));
+      if(first)throw cause;
+    }
+  }
+  async function start(run:WorkflowRun,status:WorkflowReply){
+    if(current.current)cancel(current.current);
+    current.current=run;
+    await drive(run,'poll',status);
+  }
+  async function workflowAction(action:WorkflowCommand, expectedId?:string) {
+    const run=current.current;
+    if(!run||(expectedId&&expectedId!==run.id))return;
+    if((action==='resume'||action==='retry')&&!run.paused)return;
+    await drive(run,action);
+  }
+  return {workflow,start,workflowAction,current,clearOutcome:()=>{if(!current.current)setWorkflow(undefined);}};
+}
 
 // A panel owns a private run stream. Opening it does not write anything,
 // navigate, bind a chat draft, or gain access to a chat's files and tools.
@@ -42,11 +158,14 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
   const canRecall=!!previous && !activeId && !!actor && !!model;
   const recall=async()=>{
     if(!canRecall || session.current || !previous || !actor || !model)return null;
-    return invoke<{request:string;views:number;delivered:number;uncertain:boolean;remaining?:number;
+    return invoke<{request:string;views?:number;delivered:number;uncertain:boolean;remaining?:number;
+      workflowId?:string;recoveryKey?:string;
       lastBatch?:{verified:number;unverified:number;withheld:number;notStarted:number}|null}|null>(
       'fast_bar_checkpoint_cmd',{workspace:previous,connectionId:actor,model});
   };
   const epoch=useMemo(()=>crypto.randomUUID(),[scope]);
+  const {workflow,start:startWorkflow,workflowAction,current:currentWorkflow,clearOutcome}=
+    useControlWorkflow(epoch,stream.stop,setError);
   const currentEpoch=useRef(epoch);
   useLayoutEffect(()=>{
     if(currentEpoch.current===epoch)return;
@@ -109,32 +228,73 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
 
   const submit:PanelSubmit=async (message,instructions,launch)=>{
     if(!launch || !agentConfig || launch.signal.aborted || approval)return false;
+    clearOutcome();
     setError('');
-    const id=await ensure(launch.signal);
+    const rebind=launch.rebind;
+    if(rebind&&(!launch.workflowApproved||!canRecall||creating.current||session.current))return false;
+    const id=rebind?previous:await ensure(launch.signal);
+    if(!id)return false;
     launch.signal.throwIfAborted();
     if (!mounted.current || currentEpoch.current !== epoch || (launch.voiceTicket && !voice.choice)) return false;
+    if(currentWorkflow.current){
+      await workflowAction('cancel',currentWorkflow.current.id);
+      launch.signal.throwIfAborted();
+      return false;
+    }
     const active=streamStore.selectStream(id,s=>s);
     if(active?.isStreaming){
       // A spoken correction owns a fresh, revocable native handoff. It
       // cannot become steering for an older command that is winding down.
-      if(launch.voiceTicket)return false;
+      if(launch.voiceTicket||launch.workflowApproved)return false;
       await agentSteer(id,message);
       return !launch.signal.aborted;
     }
-    await stream.send({
-      conversationId:id,message,agentConfigId:agentConfig.id,modelSelection:modelSelectionForConfig(agentConfig),
+    const send=(text:string,signal:AbortSignal,ticket?:string)=>stream.send({
+      conversationId:id,message:text,agentConfigId:agentConfig.id,modelSelection:modelSelectionForConfig(agentConfig),
       executionMode:'normal',powerMode:'standard',collaborationMode:'direct',orchestrationProfile:'balanced',
       userArtifacts:{
         kind:'fastComputerUse',computerUseFast:true,skipPersonalMemory:true,
+        ...(ticket && {computerUseWorkflowTicket:ticket}),
         ...(!launch.voiceTicket && surface && {computerUseSurface:surface}),
         ...(launch.voiceTicket && {computerUseTicket:launch.voiceTicket}),
         ...(launch.fastModel && {computerUseModel:launch.fastModel}),
         ...(launch.useModelReasoning && {computerUseModelReasoning:true}),
         ...(launch.adaptive && {computerUseAdaptive:true}),
-        ...(rapid && {computerUseRapidReply:true}),
+        ...(rapid && !ticket && {computerUseRapidReply:true}),
         ...(instructions?.trim() && {computerUseInstructions:instructions.trim()}),
       },
-    },{propagateErrors:true,signal:launch.signal});
+    },{propagateErrors:true,signal});
+    if(launch.workflowApproved){
+      if(!actor||!model||surface||launch.voiceTicket)return false;
+      const scope={workspace:id,connectionId:actor,model,owner,epoch};
+      const grant=await invoke<WorkflowReply>('fast_control_workflow_cmd',{
+        command:rebind?{...scope,id:rebind.id,action:'rebind',approved:true,message:rebind.key}
+          :{...scope,action:'approve',approved:true,message},
+      });
+      const command=(action:WorkflowCommand|'poll')=>invoke<WorkflowReply>('fast_control_workflow_cmd',{
+        command:{...scope,id:grant.id,action,approved:action==='resume'||action==='retry'},
+      });
+      if(!grant.ticket||!mounted.current||currentEpoch.current!==epoch||launch.signal.aborted||
+          (rebind&&(grant.id!==rebind.id||creating.current||session.current))){
+        await command('cancel').catch(()=>{});
+        return false;
+      }
+      if(rebind){
+        session.current=id;
+        voiceBound.current=false;
+        setId(id);
+      }
+      const controller=new AbortController();
+      const onAbort=()=>{controller.abort();void workflowAction('cancel',grant.id);};
+      launch.signal.addEventListener('abort',onAbort,{once:true});
+      try{
+        const first=grant.ticket;
+        await startWorkflow({id:grant.id,workspace:id,generation:0,paused:false,controller,command,
+          send:(ticket,signal)=>send(!rebind&&ticket===first?message:message.match(/[\u3400-\u9fff]/)?'继续':'continue',signal,ticket)},grant);
+      }finally{
+        launch.signal.removeEventListener('abort',onAbort);
+      }
+    }else await send(message,launch.signal);
     if(!launch.signal.aborted && currentEpoch.current===epoch && id.startsWith('fast-control-')){
       try{localStorage.setItem(slot,id);}catch{/* Recovery is optional. */}
     }
@@ -153,5 +313,6 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
   return {preview,agentConfig,loading,activeId,canRecall,recall,ensure,submit,approval,epoch,voice,isStreaming:stream.isStreaming,
     toolCalls:stream.toolCalls,error:error||stream.error,streamText:answer,
     needsReview:!!approval||stream.taskRun?.status==='waiting_approval'||stream.toolCalls.some(call=>call.status==='approvalPending'),
-    stop:()=>{if(activeId)stream.stop(activeId);}};
+    workflow,workflowAction,
+    stop:()=>{if(currentWorkflow.current)void workflowAction('cancel');else if(activeId)stream.stop(activeId);}};
 }

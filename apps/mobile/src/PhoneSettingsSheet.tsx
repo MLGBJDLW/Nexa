@@ -28,6 +28,7 @@ import { ComputerUseGlyph } from '../../desktop/src/components/ComputerUseGlyph'
 import type { StorageService } from '../../desktop/src/lib/api';
 
 const phoneStorage: StorageService = {
+  protect: allowed => invoke('mobile_storage', {action:'protect',allowed}),
   optimize: () => invoke('mobile_storage', { action: 'optimize' }),
   setReportAccess: allowed => invoke('mobile_storage', { action: 'access', allowed }),
   usage: () => invoke('mobile_storage', { action: 'usage' }),
@@ -139,13 +140,16 @@ function PhoneDuplexSettings({ activeId, onConfigure }: { activeId?: string | nu
   const { t } = useTranslation();
   const [accounts, setAccounts] = useState<LiveConnection[]>([]);
   const [selection, setSelection] = useState(() => legacyDuplexPreference(phoneDuplexScope));
+  const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   useEffect(() => {
     let current = true;
+    setLoadingAccounts(true);
     void invoke<LiveConnection[]>('mobile_live', {action:'connections', input:{}}).then(items => {
-      if (current) setAccounts(items);
-    }).catch(cause => { if (current) setError(String(cause)); });
+      if (current) { setAccounts(items); setError(''); }
+    }).catch(cause => { if (current) setError(String(cause)); })
+      .finally(() => { if (current) setLoadingAccounts(false); });
     return () => { current = false; };
   }, [activeId]);
   const save = (choice: DuplexSelection) => {
@@ -155,7 +159,22 @@ function PhoneDuplexSettings({ activeId, onConfigure }: { activeId?: string | nu
       window.dispatchEvent(new Event('nexa:duplex-preference-changed'));
     } catch (cause) { setError(String(cause)); }
   };
+  const saveAccount = async (protocol: LiveProtocol, baseUrl: string | null, key: string) => {
+    const item = await invoke<LiveConnection>('mobile_live', {action:'saveVoiceAccount', input:{protocol, baseUrl, key}});
+    setAccounts(current => [...current.filter(c => c.id !== item.id), item]);
+    window.dispatchEvent(new Event('nexa:duplex-preference-changed'));
+    return item;
+  };
+  const removeAccount = async (id: string) => {
+    await invoke('mobile_live', {action:'removeVoiceAccount', input:{id}});
+    setAccounts(current => current.filter(c => c.id !== id));
+    // Keep a saved choice unresolved until the user explicitly picks a
+    // replacement. Never silently redirect the microphone to another key.
+    window.dispatchEvent(new Event('nexa:duplex-preference-changed'));
+  };
   return <DuplexModelSetup embedded connections={accounts} selection={selection ?? defaultDuplexSelection(accounts, activeId) ?? undefined}
+    disabled={loadingAccounts} onSaveAccount={saveAccount} onRemoveAccount={removeAccount}
+    onTest={choice => invoke<void>('mobile_live', {action:'testHandshake', input:choice})}
     error={error} savedNotice={saved ? t('live.duplexSaved') : undefined} onEdit={() => setSaved(false)} onUse={save} onConfigure={onConfigure}/>;
 }
 

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::media_generation::MediaOperation;
+use crate::media_generation::{adapters::VideoInputRole, MediaOperation};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,6 +66,9 @@ pub struct VideoModelManifest {
 #[serde(rename_all = "camelCase")]
 pub struct VideoOperationCapability {
     pub operation: MediaOperation,
+    /// An edit or a lip-synced clip inherits the verified input length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_source: Option<VideoInputRole>,
     #[serde(default)]
     pub duration_options: Vec<VideoDurationOption>,
     #[serde(default)]
@@ -215,10 +218,10 @@ mod tests {
             .iter()
             .find(|preset| preset.provider_id == "bytedance")
             .and_then(|preset| preset.models.first())
-            .expect("direct-provider watchlist should be present");
+            .expect("Ark Beijing presets should be present");
         assert_eq!(direct_seedance.release_status, VideoModelReleaseStatus::Ga);
         assert_eq!(direct_seedance.model_id, "doubao-seedance-2-5-260628");
-        assert!(!direct_seedance.selectable);
+        assert!(direct_seedance.selectable);
     }
 
     #[test]

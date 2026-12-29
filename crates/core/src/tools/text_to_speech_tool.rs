@@ -102,6 +102,9 @@ pub async fn synthesize_speech_audio(
             CoreError::InvalidInput(format!("Failed to build HTTP client: {error}"))
         })?;
     let generated = match config.api_style.as_str() {
+        "deepgram_aura_speech" | "deepgram_flux_speech" => {
+            synthesize_deepgram(&client, config, text, &model, &voice).await?
+        }
         "gemini_interactions_speech" => {
             google::synthesize(&client, config, text, &model, &voice).await?
         }
@@ -131,6 +134,61 @@ pub async fn synthesize_speech_audio(
     };
 
     Ok(generated)
+}
+
+// Aura v1 and Flux v2 share a REST envelope. The model selects the
+// voice and language, and must belong to the configured API version.
+async fn synthesize_deepgram(
+    client: &reqwest::Client,
+    config: &TextToSpeechConfig,
+    text: &str,
+    model: &str,
+    voice: &str,
+) -> Result<GeneratedSpeech, CoreError> {
+    let preset = crate::tts_provider_catalog::cached_tts_provider_presets()?
+        .iter()
+        .find(|p| p.api_style == config.api_style && p.provider == config.provider)
+        .ok_or_else(|| CoreError::InvalidInput("Unknown Deepgram speech route.".into()))?;
+    if !preset.models.iter().any(|m| m.id == model)
+        || !voice.is_empty()
+        || config.output_format != "mp3"
+        || text.chars().count() > 2000
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "Choose a {} voice model and MP3. Each request accepts up to 2,000 characters.",
+            preset.name
+        )));
+    }
+    let root = base_url(config);
+    let root = root.trim_end_matches('/');
+    let url = format!("{}/speak", root.strip_suffix("/speak").unwrap_or(root));
+    let request = client
+        .post(url)
+        .query(&[("model", model), ("encoding", "mp3")])
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Token {}", config.api_key.trim()),
+        )
+        .header(ACCEPT, "audio/mpeg")
+        .json(&json!({"text":text}));
+    let response = speech_http::send(request, &preset.name, &config.api_key).await?;
+    if response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|mime| {
+            !matches!(
+                mime.split(';').next(),
+                Some("audio/mpeg" | "audio/mp3" | "application/octet-stream")
+            )
+        })
+    {
+        return Err(CoreError::Parse(format!(
+            "{} did not return MP3 audio.",
+            preset.name
+        )));
+    }
+    binary_response(response, &preset.name, "audio/mpeg").await
 }
 
 pub async fn synthesize_speech_preview(

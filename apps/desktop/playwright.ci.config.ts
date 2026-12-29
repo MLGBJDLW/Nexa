@@ -62,6 +62,9 @@ export default defineConfig({
         "missing saved connection keeps",
         "thinking stays enabled",
         "storage management measures",
+        "database protection requires confirmation",
+        "Architecture edits custom advisors",
+        "Architecture reopens the latest advisor receipts",
         "ACP reasoning",
         "registry agents",
         "settings-update-panel",
@@ -181,6 +184,8 @@ export default defineConfig({
       name: "live-phone",
       testMatch: [
         "**/e2e/device-screen.spec.ts",
+        "**/e2e/paired-screen-video.spec.ts",
+        "**/e2e/mobile-fast-targets.spec.ts",
         "**/e2e/live-observation.spec.ts",
         "**/e2e/remote-phone.spec.ts",
         "**/e2e/remote-setup.spec.ts",

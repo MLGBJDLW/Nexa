@@ -134,7 +134,7 @@ class Fixture:Form{
             }
             window.Shown+=(s,e)=>{
                 window.Activate();
-                if (reference && File.Exists("start-only") && GetForegroundWindow()!=window.Handle)
+                if ((File.Exists("cross-app") || (reference && File.Exists("start-only"))) && GetForegroundWindow()!=window.Handle)
                     SetForegroundWindow(window.Handle);
                 File.WriteAllText(reference ? "reference" : "editor",
                     window.Handle.ToInt64()+" "+Process.GetCurrentProcess().Id);
@@ -228,6 +228,7 @@ try {
     $other = Join-Path $dir "Reference$name.exe"
     if ($ObserveOnly) { Set-Content -LiteralPath (Join-Path $dir 'observe-only') -Value $Surface -Encoding ascii }
     if ($Continuous) { Set-Content -LiteralPath (Join-Path $dir 'continuous') -Value 1 -Encoding ascii }
+    if ($CrossAppOnly) { Set-Content -LiteralPath (Join-Path $dir 'cross-app') -Value 1 -Encoding ascii }
     if ($StartOnly) { Set-Content -LiteralPath (Join-Path $dir 'start-only') -Value 1 -Encoding ascii }
     if ($ShellOnly) { Set-Content -LiteralPath (Join-Path $dir 'shell') -Value $ShellOnly -Encoding ascii }
     if ($WaitForStart) { Set-Content -LiteralPath (Join-Path $dir 'manual') -Value '1' -Encoding ascii }
@@ -253,6 +254,18 @@ try {
         if ($app.HasExited -or !(Test-Path -LiteralPath $ready) -or
             (Get-Content -LiteralPath $ready -Raw).Trim().Split(' ')[1] -ne "$($app.Id)") {
             throw "Could not verify the $role process."
+        }
+        if ($CrossAppOnly) {
+            # Establish both verified switcher entries before the test.
+            # No synthetic key or click is used to acquire focus.
+            Add-Type -AssemblyName UIAutomationClient
+            $handle=[IntPtr]::new([long]((Get-Content -LiteralPath $ready -Raw).Trim().Split(' ')[0]))
+            $element=[System.Windows.Automation.AutomationElement]::FromHandle($handle)
+            if ($app.HasExited -or $element.Current.ProcessId -ne $app.Id) { throw 'The switch fixture changed.' }
+            if (!$element.Current.HasKeyboardFocus) {
+                try { $element.SetFocus() } catch [System.InvalidOperationException] {}
+            }
+            Start-Sleep -Milliseconds 200
         }
         if ($WaitForStart -and $role -eq 'reference') {
             for ($attempt=0;$attempt -lt 900 -and !$reference.HasExited -and !(Test-Path -LiteralPath (Join-Path $dir 'ready'));$attempt++) {
@@ -316,7 +329,7 @@ try {
         }
     }
     if ((!$fixture -or $fixture.HasExited) -and (!$reference -or $reference.HasExited) -and (Get-Item -LiteralPath $dir).FullName -eq [IO.Path]::GetFullPath($dir)) {
-        foreach ($file in @('name','Form.cs',"$name.exe","Reference$name.exe",'editor','reference','target','receipt','shift-enter','ctrl-click','shift-drag','start-switch','windows','motion-target','measure','trajectory','manual','ready','observe-only','continuous','reference-pid','change','change-target')) {
+        foreach ($file in @('name','Form.cs',"$name.exe","Reference$name.exe",'editor','reference','target','receipt','shift-enter','ctrl-click','shift-drag','start-switch','windows','motion-target','measure','trajectory','manual','ready','observe-only','continuous','cross-app','reference-pid','change','change-target')) {
             $item=Join-Path $dir $file
             if (Test-Path -LiteralPath $item -PathType Leaf) { Remove-Item -LiteralPath $item }
         }

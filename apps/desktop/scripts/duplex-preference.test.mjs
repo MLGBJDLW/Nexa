@@ -55,3 +55,34 @@ test('saved voices follow the advertised account and model across local and pair
   assert.deepEqual(await resolve({ ...saved, model: 'retired' }, [route]), primary);
   assert.deepEqual(await resolve(saved, [gemini]), secondary);
 });
+
+import catalog from '../../../shared/duplex-provider-presets.json' with { type:'json' };
+import { duplexProviders, liveModelInfo, duplexModels, acceptsDuplexSelection } from '../src/features/live/duplexPreference.ts';
+
+test('every duplex route inherits the reviewed catalog while a paired host owns its advertised subset',()=>{
+  for (const route of catalog.protocols) {
+    assert.equal(duplexProviders[route.id].model,route.defaultModel);
+    assert.deepEqual(duplexModels({},route.id),[route.defaultModel]);
+    const connection={id:'account',voiceConversation:true,nativeProtocols:[route.id],duplexModels:{[route.id]:[route.defaultModel]}};
+    for(const row of route.models) {
+      const profile=liveModelInfo(route.id,row.id);
+      assert.equal(profile.capabilities,catalog.profiles[row.profile]);
+      assert.equal(acceptsDuplexSelection([connection],{connectionId:'account',protocol:route.id,model:row.id}),row.id===route.defaultModel);
+    }
+  }
+  const m=liveModelInfo('openAiRealtime','gpt-realtime-mini');
+  assert.equal(m.expiresAt,'2027-01-20');
+  assert.equal(m.replacement,'gpt-realtime-2.1-mini');
+  assert.equal(liveModelInfo('geminiLive','models/gemini-live-duplex-1').capabilities.wire,'geminiInteractions');
+  assert.equal(liveModelInfo('stepRealtime','grok-voice-3.0'),undefined);
+});
+
+test('an unavailable dedicated voice account cannot switch credentials during call setup', async () => {
+  const dedicated = { ...explicit, connectionId: 'voice-account:gone' };
+  const transport = { duplexPreference: async () => dedicated };
+  for (const chat of [undefined, null, openai.id]) {
+    assert.equal(await resolveDuplexPreference(transport, [openai, gemini], undefined, chat), null);
+    const other = { ...gemini, id: dedicated.connectionId, duplexOnly: true };
+    assert.equal(await resolveDuplexPreference(transport, [openai, other], undefined, chat), null);
+  }
+});

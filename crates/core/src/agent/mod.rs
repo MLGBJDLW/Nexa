@@ -511,6 +511,18 @@ pub fn fast_minimum_reasoning(message: &str, use_model: bool, adaptive: bool) ->
         .filter(|part| part.trim().chars().count() >= 3)
         .take(4)
         .count();
+    // Four or more literal assignments can still be one verified proposal.
+    // Keep the host compiler reachable in adaptive mode, without changing
+    // an explicit model choice or accepting a qualified request.
+    if !detailed
+        && stages >= 4
+        && message.len() <= 4096
+        && !crate::nexa_mode::restrict_gestures(message)
+        && (crate::tools::verified_sequence::explicit_chain(message).is_some()
+            || crate::tools::verified_sequence::explicit_assignments(message).is_some())
+    {
+        return true;
+    }
     !(detailed || text.chars().count() > 240 || stages >= 4)
 }
 
@@ -528,6 +540,18 @@ fn fast_actor_effort_respects_explicit_choices_and_never_adds_a_model_request() 
         false
     ));
     assert!(!fast_minimum_reasoning("点击", true, true));
+    for words in [
+        "Fill: Title=April; City=Venice; Country=Italy; Year=2027",
+        r#"Click "Title"; type "April"; click "City"; type "Venice"; click "Year"; type "2027""#,
+    ] {
+        assert!(fast_minimum_reasoning(words, false, true));
+        assert!(!fast_minimum_reasoning(words, true, true));
+    }
+    assert!(!fast_minimum_reasoning(
+        "open Mail; click Drafts; click Body; type June",
+        false,
+        true
+    ));
 }
 
 pub use crate::nexa_mode::recent_control_dialogue;

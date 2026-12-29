@@ -38,6 +38,8 @@ fn browser_session_arguments_contain_sensitive_input(arguments: &Value) -> bool 
 
 pub fn tool_arguments_contain_sensitive_input(tool_name: &str, arguments: &Value) -> bool {
     is_sensitive_computer_control_name(tool_name)
+        || (tool_name.trim().eq_ignore_ascii_case("update_scratchpad")
+            && (arguments.get("path").is_some() || arguments["named"] == true))
         || (is_browser_session_name(tool_name)
             && browser_session_arguments_contain_sensitive_input(arguments))
 }
@@ -46,7 +48,9 @@ pub fn tool_call_contains_sensitive_input(tool_name: &str, arguments: &str) -> b
     match serde_json::from_str::<Value>(arguments) {
         Ok(arguments) => tool_arguments_contain_sensitive_input(tool_name, &arguments),
         Err(_) => {
-            is_sensitive_computer_control_name(tool_name) || is_browser_session_name(tool_name)
+            is_sensitive_computer_control_name(tool_name)
+                || is_browser_session_name(tool_name)
+                || tool_name.trim().eq_ignore_ascii_case("update_scratchpad")
         }
     }
 }
@@ -131,6 +135,14 @@ fn redacted_invalid_value(kind: &str, value: &Value) -> Value {
 
 /// Return the audit-safe form of a parsed tool argument object.
 pub fn audit_safe_arguments(tool_name: &str, arguments: &Value) -> Value {
+    if tool_name.trim().eq_ignore_ascii_case("update_scratchpad")
+        && tool_arguments_contain_sensitive_input(tool_name, arguments)
+    {
+        let action = arguments["action"]
+            .as_str()
+            .filter(|v| matches!(*v, "list" | "read" | "append" | "replace" | "clear"));
+        return json!({"action":action,"named":true,"redacted":true});
+    }
     // The batch name and count are host facts. Never retain child field
     // values, accessibility identifiers or a replayable command list.
     if matches!(tool_name.trim(), "phone_control" | "nexa_desktop")
@@ -139,13 +151,16 @@ pub fn audit_safe_arguments(tool_name: &str, arguments: &Value) -> Value {
         let count = arguments["commands"]
             .as_array()
             .map(Vec::len)
-            .filter(|n| (2..=3).contains(n));
+            .filter(|n| (2..=crate::tools::verified_sequence::MAX_NAMED_STEPS).contains(n));
         if let Some(count) = count {
             return json!({"action":crate::tools::verified_sequence::ACTION,"stepCount":count});
         }
         return redacted_invalid_value("invalidSequence", arguments);
     }
     if tool_name.eq_ignore_ascii_case("nexa_desktop") {
+        if arguments["action"] == "annotate" {
+            return json!({"action":"annotate","editCount":arguments["edits"].as_array().map(Vec::len)});
+        }
         let mut result = audit_safe_computer_control_arguments(arguments);
         if let Some(map) = result.as_object_mut() {
             map.remove("url");
@@ -807,6 +822,7 @@ pub fn audit_safe_arguments_string(tool_name: &str, arguments: &str) -> String {
             .unwrap_or_else(|_| "{\"redacted\":true}".to_string()),
         Err(_)
             if is_sensitive_computer_control_name(tool_name)
+                || tool_name.trim().eq_ignore_ascii_case("update_scratchpad")
                 || is_browser_session_name(tool_name) =>
         {
             "{\"redacted\":true,\"kind\":\"incompleteSensitiveInteractionArguments\"}".to_string()

@@ -16,7 +16,7 @@ import type { LiveVideoSource } from './useLiveSession';
 import { useMeetingWorkspace } from './useMeetingWorkspace';
 import { LiveRecordPanels } from './LiveRecordPanels';
 import { DuplexVoicePicker } from './DuplexVoicePicker';
-import { duplexModels, duplexProviders, isLiveProtocol, readDuplexPreference, sessionDelegationHandler, type DuplexSelection } from './duplexPreference';
+import { duplexModels, duplexProviders, liveModelInfo, isLiveProtocol, readDuplexPreference, sessionDelegationHandler, type DuplexSelection } from './duplexPreference';
 import { ConnectionModelPicker } from '../models/ConnectionModelPicker';
 import type { TurnModelSelection } from '../models/modelChoices';
 import { LiveVideoSourcePicker } from './LiveVideoSourcePicker';
@@ -32,7 +32,7 @@ function workspaceProtocols(connection: LiveConnection, clientTasks: boolean) {
 }
 function workspaceModel(connection: LiveConnection, protocol: LiveProtocol, clientTasks: boolean) {
   const models = duplexModels(connection, protocol);
-  return models.find(model => protocol === 'qwenAudioLive' || !connection.audioOnlyModels?.includes(model)
+  return models.find(model => duplexProviders[protocol].standaloneVoice || !connection.audioOnlyModels?.includes(model)
     || sessionDelegationHandler(connection, protocol, model) === 'host'
     || (clientTasks && sessionDelegationHandler(connection, protocol, model) === 'client')) ?? '';
 }
@@ -149,10 +149,11 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const summaryConnection = connections.find(item => item.id === summaryId);
   const clientTasks = Boolean(transport.startBoundTask);
   const modes = selected ? workspaceProtocols(selected, clientTasks) : [];
-  const translator = protocol === 'geminiLive' ? 'gemini-4-live-translate' : protocol === 'openAiRealtime' ? 'gpt-realtime-translate' : '';
+  const translator = protocol ? duplexProviders[protocol].translator ?? '' : '';
   const translating = !!translator && (protocol === 'geminiLive' ? model.trim().replace(/^models\//, '') : model.trim()) === translator;
-  const voiceService = protocol === 'qwenAudioLive' || (protocol === 'geminiLive' && model.trim() === 'gemini-live-duplex-1');
-  const audioOnly = translating || protocol === 'qwenAudioLive' || Boolean(protocol && selected?.audioOnlyModels?.includes(model.trim()));
+  const voiceService = !!protocol && (duplexProviders[protocol].standaloneVoice ||
+    liveModelInfo(protocol,model)?.capabilities.wire==='geminiInteractions');
+  const audioOnly = translating || Boolean(protocol && (duplexProviders[protocol].standaloneVoice || selected?.audioOnlyModels?.includes(model.trim())));
   const incremental = transport.incrementalMicrophone !== false || Boolean(skill && (live.speech || choices?.length));
   const audioAvailable = !!protocol || incremental;
   const taskHandler = protocol && selected ? sessionDelegationHandler(selected, protocol, model.trim()) : undefined;
@@ -210,7 +211,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   useEffect(() => {
     if (!selected || live.active || (phone && live.speech === undefined)) return;
     if (!protocol && (selected.duplexOnly || (skill && !incremental))) {
-      const native = skill ? modes.find(mode => mode !== 'qwenAudioLive') : modes[0];
+      const native = skill ? modes.find(mode => !duplexProviders[mode].standaloneVoice) : modes[0];
       if (native) { setProtocol(native); setModel(workspaceModel(selected, native, clientTasks)); }
     } else if (protocol && !modes.includes(protocol)) { setProtocol(''); setModel(''); }
   }, [selected, protocol, live.active, skill, phone, live.speech, incremental]);
@@ -253,7 +254,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     if (next) {
       setBoundChat('');
       if (transport.incrementalMicrophone === false && !live.speech && !protocol) {
-        const native = modes.find(m => m !== 'qwenAudioLive');
+        const native = modes.find(m => !duplexProviders[m].standaloneVoice);
         if (native && selected) { setProtocol(native); setModel(workspaceModel(selected, native, clientTasks)); }
       }
     } else setKeepAudio(false);
@@ -455,7 +456,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
           {!protocol && transport.models && <ConnectionModelPicker forLive connectionId={connectionId} externalAgent={selected?.externalAgent} defaultModel={selected?.model || ''} value={observerModel} onChange={setObserverModel} load={transport.models} label={t('live.observationModel')} disabled={live.active || loading} />}
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.mode')}</span><NexaSelect className={field} value={protocol} onChange={event => { const value = event.target.value as LiveProtocol | ''; setProtocol(value); setModel(selected && value ? workspaceModel(selected, value, clientTasks) : ''); }}>{!selected?.duplexOnly && !(skill && !incremental) && <option value="">{t(phone && skill ? 'live.phoneSpeech' : 'live.incremental')}</option>}{modes.map(value => <option key={value} value={value}>{duplexProviders[value].name}</option>)}</NexaSelect></label>
           <p className="text-xs leading-relaxed text-text-tertiary">{protocol ? t('live.nativeHint') : t(phone && skill ? 'live.phoneSpeechHint' : 'live.incrementalHint')}</p>
-          {protocol && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.model')}</span>{protocol === 'qwenAudioLive' && selected
+          {protocol && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.model')}</span>{duplexProviders[protocol].standaloneVoice && selected
             ? <NexaSelect className={field} value={model} onChange={e => setModel(e.target.value)}>{duplexModels(selected, protocol).map(id => <option key={id} value={id}>{id}</option>)}</NexaSelect>
             : <input className={field} value={model} placeholder={duplexProviders[protocol].model} maxLength={160} onChange={event => setModel(event.target.value)} />}</label>}
           {voiceService && protocol === 'geminiLive' && <p className="text-xs text-text-secondary">{t('live.geminiDuplexHint')}</p>}

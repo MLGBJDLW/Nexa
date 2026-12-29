@@ -428,6 +428,21 @@ pub async fn get_database_storage_stats_cmd(
 }
 
 #[tauri::command]
+pub fn schedule_database_protection_cmd(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Open storage settings in the main window.".into());
+    }
+    state
+        .db
+        .schedule_database_protection(enabled)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 pub fn set_storage_report_access_cmd(state: tauri::State<'_, AppState>, allowed: bool) {
     state.db.set_storage_report_access(allowed);
 }

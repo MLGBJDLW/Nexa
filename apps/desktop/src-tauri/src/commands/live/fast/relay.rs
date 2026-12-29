@@ -37,8 +37,11 @@ struct Running {
 // A closed set of phrases can only redirect an existing decision. An
 // ambiguous sentence or an extra clause always gets a new handoff.
 fn is_correction(text: &str) -> bool {
-    if text.len() > 120 {
+    if text.len() > 120 || text.chars().any(char::is_control) {
         return false;
+    }
+    if nexa_core::nexa_mode::named_target_correction(text) {
+        return std::env::var_os("NEXA_VOICE_RETARGET").is_none_or(|v| v != "0");
     }
     let text = text
         .trim()
@@ -63,10 +66,16 @@ fn is_correction(text: &str) -> bool {
             '圖' => '图',
             '線' => '线',
             '條' => '条',
+            '頁' => '页',
+            '滾' => '滚',
+            '動' => '动',
+            '積' => '积',
+            '擊' => '击',
             '狀' => '状',
             '餅' => '饼',
             '錯' => '错',
             '還' => '还',
+            '後' => '后',
             '嗎' => '吗',
             '請' => '请',
             '說' => '说',
@@ -117,7 +126,15 @@ fn is_correction(text: &str) -> bool {
             | "just draft it"
     ) || matches!(
         phrase,
-        "只起草" | "只起草，不发送" | "保留草稿" | "不要发送" | "先别发送"
+        "只起草"
+            | "只起草，不发送"
+            | "保留草稿"
+            | "不要发送"
+            | "先别发送"
+            | "改为向上滚动"
+            | "改为向下滚动"
+            | "改成向上翻一页"
+            | "改成向下翻一页"
     ) {
         return true;
     }
@@ -139,6 +156,14 @@ fn is_correction(text: &str) -> bool {
                 | "第三个"
                 | "第四个"
                 | "第五个"
+                | "上一个"
+                | "下一个"
+                | "最后一个"
+                | "倒数第二个"
+                | "左上角那个"
+                | "左下角那个"
+                | "右上角那个"
+                | "右下角那个"
         )
     }) {
         return true;
@@ -156,6 +181,18 @@ fn is_correction(text: &str) -> bool {
             | "the left one"
             | "the right one"
             | "the second one"
+            | "the first one"
+            | "the third one"
+            | "the fourth one"
+            | "the fifth one"
+            | "the last one"
+            | "the next one"
+            | "the previous one"
+            | "the top one"
+            | "the bottom one"
+            | "scroll up instead"
+            | "scroll down instead"
+            | "keep it as a draft"
             | "click the one on the left"
             | "click the one on the right"
     )
@@ -504,7 +541,13 @@ impl Listener {
     }
 
     #[cfg(windows)]
-    fn resolve_pause(&self, turn: u64, pause: PausedSample, correction: Option<String>) {
+    fn resolve_pause(
+        &self,
+        turn: u64,
+        running_id: String,
+        pause: PausedSample,
+        correction: Option<String>,
+    ) {
         let app = self.app.clone();
         let capture = self.capture.clone();
         // The socket callback holds the audio gate. Never block it on a
@@ -542,7 +585,11 @@ impl Listener {
             .await
             .is_ok_and(|r| r.unwrap_or(false));
             let mut gate = listener.gate.lock().unwrap();
-            if gate.closed || gate.turn != turn || gate.hearing {
+            if gate.closed
+                || gate.turn != turn
+                || gate.hearing
+                || !gate.running.as_ref().is_some_and(|r| r.turn == running_id)
+            {
                 return;
             }
             let current = valid
@@ -577,6 +624,27 @@ impl Listener {
         let mut gate = self.gate.lock().unwrap();
         if gate.closed || gate.turn > cutoff {
             return Err(ENDED.into());
+        }
+        // A typed correction can arrive while waiting for a visual decision
+        // or while a speech correction is itself being transcribed. Reuse
+        // only the suspended sample, never a pending or delivered gesture.
+        #[cfg(windows)]
+        if gate.turn == cutoff && is_correction(text) {
+            if let Some((id, correction)) = gate
+                .running
+                .as_ref()
+                .filter(|r| !r.cancel.is_cancelled())
+                .map(|r| (r.turn.clone(), r.correction.clone()))
+            {
+                if let Some(pause) = gate.paused.take().or_else(|| correction.pause()) {
+                    gate.hearing = false;
+                    if let Some(buffer) = &self.preparation {
+                        buffer.clear();
+                    }
+                    self.resolve_pause(cutoff, id, pause, Some(text.to_owned()));
+                    return Ok(());
+                }
+            }
         }
         gate.revoke(&self.conversation);
         gate.turn = cutoff;
@@ -616,6 +684,29 @@ impl LiveToolBridge for Listener {
             let _ = self.updates.send(json!({"kind":"preview","hint":preview}));
         }
     }
+    fn voice_local_answer(&self, turn: u64, answer: &str) -> bool {
+        let mut gate = self.gate.lock().unwrap();
+        if gate.closed
+            || !gate.hearing
+            || gate.turn != turn
+            || gate.sealed.is_none()
+            || gate.running.is_some()
+            || gate.paused.is_some()
+            || !self.mic.lock().unwrap().current()
+            || !self.visible()
+        {
+            return false;
+        }
+        // The local route never receives a ticket, never uploads a view,
+        // and cannot refine an interrupted action.
+        #[cfg(windows)]
+        if let Some(buffer) = &self.preparation {
+            buffer.clear();
+        }
+        gate.hearing = false;
+        let _ = self.updates.send(json!({"kind":"answer","text":answer}));
+        true
+    }
     fn voice_input(&self, event: Event) {
         if let Event::Partial { turn, text } = &event {
             self.voice_preview(*turn, &nexa_core::live_analysis::voice_input::preview(text));
@@ -644,12 +735,16 @@ impl LiveToolBridge for Listener {
                 }
                 #[cfg(windows)]
                 if !read_only && is_correction(&text) {
-                    if let Some(pause) = gate.paused.take() {
+                    if let Some((pause, id)) = gate
+                        .paused
+                        .take()
+                        .zip(gate.running.as_ref().map(|r| r.turn.clone()))
+                    {
                         gate.hearing = false;
                         if let Some(buffer) = &self.preparation {
                             buffer.clear();
                         }
-                        self.resolve_pause(turn, pause, Some(text));
+                        self.resolve_pause(turn, id, pause, Some(text));
                         return;
                     }
                 }
@@ -675,8 +770,12 @@ impl LiveToolBridge for Listener {
                 gate.hearing = false;
                 #[cfg(windows)]
                 if matches!(event, Event::BackgroundSound { .. }) {
-                    if let Some(pause) = gate.paused.take() {
-                        self.resolve_pause(turn, pause, None);
+                    if let Some((pause, id)) = gate
+                        .paused
+                        .take()
+                        .zip(gate.running.as_ref().map(|r| r.turn.clone()))
+                    {
+                        self.resolve_pause(turn, id, pause, None);
                         return;
                     }
                 }
@@ -804,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn fast_voice_refines_only_a_single_relative_correction() {
+    fn fast_voice_refines_only_a_single_bounded_correction() {
         for words in [
             "点错了，改左边那个",
             "不是这个，换第二个",
@@ -819,6 +918,14 @@ mod tests {
             "能改成周五吗？",
             "改成星期四，可以吗？",
             "能不能改成折線圖嗎？",
+            "改点左上角那个",
+            "改為向下滾動。",
+            "請改為向上滾動",
+            "改成面積圖",
+            "Scroll up instead.",
+            "The third one",
+            "The previous one.",
+            "不對，換最後一個。",
         ] {
             assert!(is_correction(words), "{words}");
         }
@@ -832,6 +939,13 @@ mod tests {
             "是第二个吗？",
             "能发送吗？",
             "switch to another app",
+            "改点左上角那个并发送",
+            "改为向上\n滚动",
+            "scroll up instead and click submit",
+            "改点搜索框并发送",
+            "click the search box instead and type my password",
+            "改点确认付款",
+            "改点另一个应用的搜索框",
         ] {
             assert!(!is_correction(words), "{words}");
         }

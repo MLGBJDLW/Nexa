@@ -422,7 +422,7 @@ pub async fn build_desktop_agent_turn_config(
     let orchestration_profile_section = orchestration_policy.prompt_section();
     let collaboration_mode_section = if collaboration_mode.is_moa() {
         format!(
-            "## Mixture-of-Agents Collaboration\n\nThe user explicitly selected the `{}` virtual-provider preset for this turn. Private tool-free advisors may inform model calls, but only the aggregator may answer or call tools. MoA remains independent from Nexus; do not recursively enable MoA inside delegated workers.",
+            "## Mixture-of-Agents Collaboration\n\nThe user explicitly selected the `{}` virtual-provider preset for this turn. Private tool-free advisors may inform model calls, but only the aggregator may answer or call tools. Use the selected orchestration quality policy to turn unresolved advisor disagreements into specific checks. Delegate independent work where available with scoped inputs and outputs. Reconcile the actual worker receipts before synthesis. A suggestion never counts as execution or independent verification. Do not recursively enable MoA inside delegated workers.",
             moa_preset.as_str()
         )
     } else {

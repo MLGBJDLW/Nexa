@@ -94,6 +94,8 @@ async fn protocol_fixture(
             protocol,
             model: if protocol == NativeLiveProtocol::GeminiLive {
                 "gemini-3.8-live".into()
+            } else if protocol == NativeLiveProtocol::QwenRealtime {
+                protocol.default_model().into()
             } else {
                 "gpt-realtime-2.1-mini".into()
             },
@@ -117,6 +119,9 @@ async fn protocol_fixture(
         assert!(packet(&mut peer).await["setup"].is_object());
         send(&mut peer, json!({"setupComplete":{}})).await;
     } else {
+        if protocol == NativeLiveProtocol::QwenRealtime {
+            send(&mut peer, json!({"type":"session.created"})).await;
+        }
         assert_eq!(packet(&mut peer).await["type"], "session.update");
         send(&mut peer, json!({"type":"session.updated"})).await;
     }
@@ -186,10 +191,69 @@ async fn live_media_prefetch_overlaps_generation_without_an_extra_response() {
         assert_eq!(metrics.transport.prefetched_frames, 1);
         assert_eq!(metrics.transport.prefetched_responses, 1);
     }
-    assert!(!media::can_prefetch(QwenRealtime, false, false));
+    assert!(media::can_prefetch(QwenRealtime, false, false));
+    assert!(!media::can_prefetch(QwenRealtime, true, false));
+    assert!(!media::can_prefetch(QwenRealtime, false, true));
     assert!(!media::can_prefetch(QwenAudioLive, false, false));
     assert!(!media::can_prefetch(OpenAiRealtime, true, false));
     assert!(!media::can_prefetch(GeminiLive, false, true));
+}
+
+#[tokio::test]
+async fn live_media_omni_stages_one_image_after_real_audio_and_waits_for_both_edges() {
+    let (manager, id, mut peer) = protocol_fixture(false, NativeLiveProtocol::QwenRealtime).await;
+    let ack = |id: &str| json!({"type":"input_audio_buffer.committed","item_id":id});
+    let first = image_data(1);
+    let second = image_data(2);
+    manager.frame("fixture", &id, "image/jpeg", &first).unwrap();
+    manager
+        .audio("fixture", &id, speech_gate::voice(16000, 120))
+        .unwrap();
+    assert_eq!(packet(&mut peer).await["type"], "input_audio_buffer.append");
+    assert_eq!(packet(&mut peer).await["image"], first);
+    assert_eq!(packet(&mut peer).await["type"], "input_audio_buffer.commit");
+    send(&mut peer, ack("one")).await;
+    assert_eq!(packet(&mut peer).await["type"], "response.create");
+    manager
+        .frame("fixture", &id, "image/jpeg", &second)
+        .unwrap();
+    assert!(timeout(Duration::from_millis(1100), peer.next())
+        .await
+        .is_err());
+    manager
+        .audio("fixture", &id, speech_gate::voice(16000, 120))
+        .unwrap();
+    assert_eq!(packet(&mut peer).await["type"], "input_audio_buffer.append");
+    assert_eq!(packet(&mut peer).await["image"], second);
+    manager
+        .frame("fixture", &id, "image/jpeg", &image_data(3))
+        .unwrap();
+    assert!(timeout(Duration::from_millis(1100), peer.next())
+        .await
+        .is_err());
+    send(
+        &mut peer,
+        json!({"type":"response.done","response":{"id":"r1","status":"completed"}}),
+    )
+    .await;
+    assert_eq!(packet(&mut peer).await["type"], "input_audio_buffer.commit");
+    send(&mut peer, ack("one")).await;
+    assert!(timeout(Duration::from_millis(80), peer.next())
+        .await
+        .is_err());
+    send(&mut peer, ack("two")).await;
+    assert_eq!(packet(&mut peer).await["type"], "response.create");
+    let t = manager
+        .stop("fixture", &id)
+        .await
+        .unwrap()
+        .metrics
+        .transport;
+    assert_eq!(
+        (t.audio_commits, t.response_requests, t.unexpected_commits),
+        (2, 2, 1)
+    );
+    assert_eq!((t.prefetched_frames, t.prefetched_responses), (1, 1));
 }
 
 #[tokio::test]

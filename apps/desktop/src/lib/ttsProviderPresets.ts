@@ -96,9 +96,15 @@ export function ttsVoiceSupportsModel(voice: TtsCatalogItem, model: string, remo
   return !removed?.includes(voice.id.trim()) && (!voice.modelIds?.length || voice.modelIds.includes(model.trim()));
 }
 
+/** The voice and language are encoded in the model on both Deepgram versions. */
+export function ttsModelSelectsVoice(apiStyle: string): boolean {
+  return apiStyle === 'deepgram_flux_speech' || apiStyle === 'deepgram_aura_speech';
+}
+
 /** Change a known incompatible preset voice with the model, but retain private
  * voice IDs. A custom-only model deliberately has no automatic system voice. */
 export function ttsVoiceForModel(preset: TtsProviderPreset, model: string, currentVoice = '', baseUrl: string | null = preset.baseUrl): string {
+  if (ttsModelSelectsVoice(preset.apiStyle)) return '';
   if (currentVoice.trim() && !ttsPresetEndpointMatches(preset, baseUrl)) return currentVoice;
   const current = preset.voices.find((voice) => voice.id === currentVoice.trim());
   if (currentVoice.trim() && (!current || ttsVoiceSupportsModel(current, model))) return currentVoice;

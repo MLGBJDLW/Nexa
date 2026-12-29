@@ -196,7 +196,7 @@ impl LocalRuntime {
     pub async fn open(directory: PathBuf) -> Result<Arc<Self>, String> {
         let workspace_dir = directory.join(crate::workspace_files::DIRECTORY);
         std::fs::create_dir_all(&workspace_dir).map_err(err)?;
-        let db = Database::new(directory.join("nexa-mobile.db")).map_err(err)?;
+        let db = Database::open_private(directory.join("nexa-mobile.db")).map_err(err)?;
         db.initialize_phone_chat_projects().map_err(err)?;
         let db_executor = DatabaseExecutor::new(db.clone(), 64).map_err(err)?;
         let legacy_workspace = workspace_dir.clone();

@@ -5,6 +5,9 @@ const ID: &str = "openrouter";
 const BASE: &str = "https://openrouter.ai/api/v1";
 const FLUX_31_VIDEO: &str = "black-forest-labs/flux-3-1-video";
 const FLUX_31_VIDEO_REFERENCE_LIMIT: usize = 8;
+const FLUX_EDIT: &str = "black-forest-labs/flux-video-edit";
+const FLUX_UPSCALE: &str = "black-forest-labs/flux-video-upscale";
+const AVATAR_IV: &str = "heygen/avatar-iv";
 
 pub struct OpenRouterVideoAdapter {
     client: reqwest::Client,
@@ -81,8 +84,35 @@ impl OpenRouterVideoAdapter {
     }
 
     fn body(request: &NormalizedVideoRequest) -> Value {
-        let mut body = json!({"model":request.model_id,"prompt":request.prompt,
-            "duration":request.duration_seconds,"resolution":request.resolution});
+        let mut body = json!({"model":request.model_id,"prompt":request.prompt});
+        if operation_for(ID, request)
+            .and_then(|op| op.duration_source)
+            .is_none()
+        {
+            body["duration"] = json!(request.duration_seconds);
+            body["resolution"] = json!(request.resolution);
+        } else {
+            match request.model_id.as_str() {
+                FLUX_EDIT => body["task"] = json!("edit"),
+                FLUX_UPSCALE => {
+                    // Only catalog settings pass validation. OpenRouter uses
+                    // numeric controls instead of a target pixel size.
+                    if let Some((factor, mode)) = request.resolution.split_once("x ") {
+                        body["upscale_factor"] = json!(factor.parse::<u32>().ok());
+                        body["creativity"] = json!(u32::from(mode == "creative"));
+                    }
+                }
+                AVATAR_IV => {
+                    // With supplied audio, a top-level prompt would be a second speech script.
+                    body = json!({"model":request.model_id, "resolution":request.resolution,
+                        "provider":{"options":{"heygen":{"motion_prompt":request.prompt}}}});
+                }
+                _ if request.resolution != "SOURCE" => {
+                    body["resolution"] = json!(request.resolution)
+                }
+                _ => {}
+            }
+        }
         if request.aspect_ratio != "adaptive" {
             body["aspect_ratio"] = json!(request.aspect_ratio);
         }
@@ -150,19 +180,14 @@ impl VideoGenerationAdapter for OpenRouterVideoAdapter {
     fn get_capabilities(&self) -> Vec<VideoModelManifest> {
         find_capabilities(ID)
     }
+    fn requires_input_probe(&self, request: &NormalizedVideoRequest) -> bool {
+        operation_for(ID, request).is_some_and(|op| op.duration_source.is_some())
+    }
 
     fn validate(&self, request: &NormalizedVideoRequest) -> ValidationResult {
-        let mut issues = common_validation(request, false);
-        let models = self.get_capabilities();
-        let operation = models
-            .iter()
-            .find(|model| model.selectable && model.model_id == request.model_id)
-            .and_then(|model| {
-                model
-                    .operation_capabilities
-                    .iter()
-                    .find(|op| op.operation == request.operation)
-            });
+        let operation = operation_for(ID, request);
+        let source = operation.and_then(|op| op.duration_source);
+        let mut issues = common_validation(request, source.is_some());
         let Some(operation) = operation else {
             issues.push(issue(
                 "operation",
@@ -173,7 +198,17 @@ impl VideoGenerationAdapter for OpenRouterVideoAdapter {
         };
         if !operation.duration_options.iter().any(|option| {
             option.resolution == request.resolution
-                && option.durations_seconds.contains(&request.duration_seconds)
+                && if source.is_some() {
+                    request.duration_seconds > 0
+                        && option
+                            .min_duration_seconds
+                            .is_none_or(|min| request.duration_seconds >= min)
+                        && option
+                            .max_duration_seconds
+                            .is_none_or(|max| request.duration_seconds <= max)
+                } else {
+                    option.durations_seconds.contains(&request.duration_seconds)
+                }
         }) {
             issues.push(issue(
                 "durationSeconds",
@@ -202,6 +237,20 @@ impl VideoGenerationAdapter for OpenRouterVideoAdapter {
             .map(|asset| asset.role)
             .collect::<Vec<_>>();
         let valid_roles = match request.operation {
+            MediaOperation::VideoToVideo if source.is_some() => {
+                roles == [VideoInputRole::InputVideo]
+            }
+            MediaOperation::ReferenceToVideo if source.is_some() => {
+                let count = |role| roles.iter().filter(|&&item| item == role).count();
+                let images = count(VideoInputRole::ReferenceImage);
+                let videos = count(VideoInputRole::ReferenceVideo);
+                count(VideoInputRole::ReferenceAudio) == 1
+                    && images + videos + 1 == roles.len()
+                    && images <= 1
+                    && videos <= 1
+                    && images + videos >= 1
+                    && (request.model_id != AVATAR_IV || videos == 0)
+            }
             MediaOperation::TextToVideo => roles.is_empty(),
             MediaOperation::ImageToVideo => roles == [VideoInputRole::FirstFrame],
             MediaOperation::FirstLastFrame => {
@@ -261,6 +310,42 @@ impl VideoGenerationAdapter for OpenRouterVideoAdapter {
                 "invalid_assets",
                 "Supply the required OpenRouter input roles and public HTTPS media URLs.",
             ));
+        }
+        if let Some(asset) = request
+            .input_assets
+            .iter()
+            .find(|a| Some(a.role) == source && a.metadata_verified)
+        {
+            if asset
+                .duration_ms
+                .is_none_or(|ms| ms.div_ceil(1000) != u64::from(request.duration_seconds))
+            {
+                issues.push(issue(
+                    "durationSeconds",
+                    "source_duration_required",
+                    "Use the source duration rounded up to whole seconds.",
+                ));
+            }
+            if request.model_id == FLUX_EDIT
+                && asset.byte_length.is_none_or(|n| n > 50 * 1024 * 1024)
+            {
+                issues.push(issue(
+                    "inputAssets",
+                    "source_too_large",
+                    "FLUX Video Edit accepts up to 50 MiB.",
+                ));
+            }
+            if request.model_id == FLUX_UPSCALE
+                && asset
+                    .frame_rate
+                    .is_none_or(|fps| !(0.0 < fps && fps <= 30.0))
+            {
+                issues.push(issue(
+                    "inputAssets",
+                    "invalid_frame_rate",
+                    "FLUX Video Upscale requires a source at up to 30 fps.",
+                ));
+            }
         }
         ValidationResult::new(issues)
     }
@@ -446,6 +531,105 @@ impl VideoGenerationAdapter for OpenRouterVideoAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_driven_video_uses_verified_length_and_model_specific_inputs() {
+        let adapter = OpenRouterVideoAdapter::new("test-key", "scope").unwrap();
+        let asset = |role, mime: &str| VideoInputAsset {
+            role,
+            uri: format!("https://cdn.example/{mime}"),
+            media_type: mime.to_owned(),
+            metadata_verified: true,
+            byte_length: Some(1024),
+            width: Some(1280),
+            height: Some(720),
+            duration_ms: Some(4520),
+            frame_rate: Some(24.0),
+            video_codec: None,
+        };
+        let mut req = NormalizedVideoRequest {
+            idempotency_key: "verified-input".into(),
+            model_id: FLUX_EDIT.into(),
+            operation: MediaOperation::VideoToVideo,
+            prompt: "Show a snowy scene".into(),
+            duration_seconds: 5,
+            resolution: "SOURCE".into(),
+            aspect_ratio: "adaptive".into(),
+            input_assets: vec![asset(VideoInputRole::InputVideo, "video/mp4")],
+            seed: None,
+            generate_audio: None,
+            callback_url: None,
+        };
+        let checked_body = |request: &NormalizedVideoRequest| {
+            assert!(adapter.requires_input_probe(request));
+            assert!(adapter.validate(request).valid, "{}", request.model_id);
+            let body = OpenRouterVideoAdapter::body(request);
+            assert!(body.get("duration").is_none() && body.get("frame_images").is_none());
+            body
+        };
+        let edit = checked_body(&req);
+        assert_eq!(edit["task"], "edit");
+        assert_eq!(edit["input_references"][0]["type"], "video_url");
+        assert!(edit.get("resolution").is_none());
+        req.input_assets[0].metadata_verified = false;
+        assert!(!adapter.validate(&req).valid);
+        req.input_assets[0].metadata_verified = true;
+        req.input_assets[0].byte_length = Some(50 * 1024 * 1024 + 1);
+        assert!(!adapter.validate(&req).valid);
+        req.input_assets[0].byte_length = Some(1024);
+        req.duration_seconds = 4;
+        assert!(!adapter.validate(&req).valid);
+        req.duration_seconds = 5;
+        req.model_id = "runway/aleph-2".into();
+        req.seed = Some(42);
+        let aleph = checked_body(&req);
+        assert_eq!(aleph["seed"], 42);
+        assert!(aleph.get("task").is_none() && aleph.get("resolution").is_none());
+        req.seed = None;
+        req.model_id = FLUX_UPSCALE.into();
+        for (mode, factor, creativity) in [("3x precise", 3, 0), ("5x creative", 5, 1)] {
+            req.resolution = mode.into();
+            let body = checked_body(&req);
+            assert_eq!(body["upscale_factor"], factor);
+            assert_eq!(body["creativity"], creativity);
+            assert!(body.get("resolution").is_none());
+        }
+        req.resolution = "5x precise".into();
+        assert!(!adapter.validate(&req).valid);
+        req.resolution = "3x precise".into();
+        req.input_assets[0].frame_rate = Some(31.0);
+        assert!(!adapter.validate(&req).valid);
+        req.operation = MediaOperation::ReferenceToVideo;
+        req.resolution = "1080p".into();
+        for id in [
+            AVATAR_IV,
+            "heygen/heygen-avatar-6",
+            "heygen/heygen-avatar-6-turbo",
+        ] {
+            req.model_id = id.into();
+            req.aspect_ratio = if id == AVATAR_IV { "16:9" } else { "adaptive" }.into();
+            req.input_assets = vec![asset(VideoInputRole::ReferenceImage, "image/png")];
+            assert!(!adapter.validate(&req).valid);
+            req.input_assets
+                .push(asset(VideoInputRole::ReferenceAudio, "audio/mpeg"));
+            let body = checked_body(&req);
+            assert_eq!(body["resolution"], "1080p");
+            assert_eq!(body["input_references"][1]["type"], "audio_url");
+            if id == AVATAR_IV {
+                assert!(body.get("prompt").is_none());
+                assert_eq!(
+                    body["provider"]["options"]["heygen"]["motion_prompt"],
+                    req.prompt
+                );
+            } else {
+                assert_eq!(body["prompt"], req.prompt);
+            }
+            req.input_assets[0] = asset(VideoInputRole::ReferenceVideo, "video/mp4");
+            assert_eq!(adapter.validate(&req).valid, id != AVATAR_IV);
+            req.input_assets.push(req.input_assets[1].clone());
+            assert!(!adapter.validate(&req).valid);
+        }
+    }
 
     #[test]
     fn rejects_unverified_routes_and_projects_documented_first_frame() {

@@ -3,6 +3,9 @@
 use super::fast_frame::adapt;
 #[cfg(test)]
 use super::fast_frame::encode_marked;
+mod annotations;
+pub use annotations::annotation_panel;
+pub(crate) use annotations::annotations_enabled;
 mod app_context;
 mod continuous;
 mod effects;
@@ -367,6 +370,7 @@ pub struct Desktop {
     speech_view: speech_view::Pending,
     layout: Mutex<Option<(u64, DisplayRects)>>,
     display_marks: Mutex<peek::DisplayMarks>,
+    annotations: Mutex<annotations::Book>,
     probe: probe::Worker,
 }
 
@@ -717,6 +721,7 @@ impl Default for Desktop {
             speech_view: Mutex::default(),
             layout: Mutex::default(),
             display_marks: Mutex::default(),
+            annotations: Mutex::default(),
             probe: Default::default(),
             next: AtomicU64::new(100 + (uuid::Uuid::new_v4().as_u128() % 800) as u64),
             invalid_through: AtomicU64::new(0),
@@ -962,7 +967,7 @@ impl Desktop {
 
     /// Only a captured foreground can be compared to an inventory. A panel
     /// hint describes a previous recipient for keyboard restoration.
-    pub(in crate::tools) fn inventory_foreground(&self, frame: u64) -> Option<(u64, u32, u64)> {
+    pub(crate) fn inventory_foreground(&self, frame: u64) -> Option<(u64, u32, u64)> {
         let frames = self.frames.lock().ok()?;
         let f = frames.iter().rev().find(|f| f.published)?;
         if f.number != frame

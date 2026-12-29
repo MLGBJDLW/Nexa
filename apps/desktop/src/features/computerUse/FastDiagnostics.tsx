@@ -26,6 +26,7 @@ export function FastDiagnostics() {
     ['delivery', 'settings.fastFirstAction'],
     ['verification', 'settings.fastFirstReadback'],
     ['replyPaint', 'settings.computerUseReplyReady'],
+    ['playbackStart', 'settings.fastPlaybackStart'],
     ['terminal', 'settings.fastEnded'],
   ] as const;
   return (

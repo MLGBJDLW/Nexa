@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Highlights
+
+- Customize up to eight advisors, save teams with their review cadence and execution settings, and follow results in Live Fleet.
+- Start a Windows task of up to 24 steps with one confirmation. Nexa Mode keeps the original instructions and verified position across turns. Stop stays available between steps. After a restart or disconnection, review the checkpoint before resuming.
+- Correct a destination by voice while Nexa is planning. Supported corrections trigger a fresh check of the same window. Reply timing now waits for the caption to appear.
+- Draw on a paired screen locally. Touch gestures deliver one tap even on browsers that omit the follow-up click.
+- Open Duplex models to use Grok Voice or StepAudio Realtime, review upgrades and choose a regional voice. Desktop and Android share one catalog for voice models, tools and retirement notices.
+- Use Deepgram Aura for speech, source media with six more OpenRouter video models, or a Beijing pay-as-you-go account for seven direct Seedance models. Retired routes remain identifiable in saved settings.
+- Updated bundled SQLCipher. Windows keeps existing databases with their original keys and recovery journals. Privacy filters now apply to the contents of protected control records.
+
 ## [0.22.30](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.29...nexa-monorepo-v0.22.30) (2026-12-28)
 
 ### Highlights

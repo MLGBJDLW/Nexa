@@ -9,6 +9,12 @@ pub(super) enum Navigation {
     Taskbar,
     PreviousTab,
     NextTab,
+    PageUp,
+    PageDown,
+    VolumeUp,
+    VolumeDown,
+    ToggleMute,
+    TogglePlayback,
 }
 
 impl Navigation {
@@ -67,6 +73,24 @@ impl Navigation {
             return Some(Self::Taskbar);
         }
         match literal {
+            // One literal key only. A toggle cannot guarantee the resulting
+            // state, so never map “mute”, “pause” or a numeric target to it.
+            "向上翻一页" | "向上翻一頁" | "向上滚动一页" | "按 page up" | "scroll up one page"
+            | "press page up" => Some(Self::PageUp),
+            "向下翻一页"
+            | "向下翻一頁"
+            | "向下滚动一页"
+            | "按 page down"
+            | "scroll down one page"
+            | "press page down" => Some(Self::PageDown),
+            "音量调高一点" | "音量調高一點" | "调高音量" | "按音量加" | "volume up"
+            | "raise the volume" | "press volume up" => Some(Self::VolumeUp),
+            "音量调低一点" | "音量調低一點" | "调低音量" | "按音量减" | "volume down"
+            | "lower the volume" | "press volume down" => Some(Self::VolumeDown),
+            "按静音键" | "按靜音鍵" | "切换静音" | "切換靜音" | "toggle mute"
+            | "press the mute key" => Some(Self::ToggleMute),
+            "按播放暂停键" | "按播放暫停鍵" | "切换播放暂停" | "toggle playback"
+            | "press play pause" => Some(Self::TogglePlayback),
             "切回上一个窗口"
             | "切回去"
             | "切回刚才那个"
@@ -205,6 +229,12 @@ impl Navigation {
             Self::Taskbar => "win+t",
             Self::PreviousTab => "ctrl+shift+tab",
             Self::NextTab => "ctrl+tab",
+            Self::PageUp => "pageup",
+            Self::PageDown => "pagedown",
+            Self::VolumeUp => "volume_up",
+            Self::VolumeDown => "volume_down",
+            Self::ToggleMute => "volume_mute",
+            Self::TogglePlayback => "media_play_pause",
         }
     }
 
@@ -240,7 +270,15 @@ impl Navigation {
     ) -> String {
         let chinese = words.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}'));
         let receipt = match (calls, results) {
-            ([call], [result]) if call.id == result.call_id => Some(result),
+            ([call], [result])
+                if call.id == result.call_id
+                    && call.name == "computer_use"
+                    && serde_json::from_str::<Value>(&call.arguments).ok().as_ref()
+                        == Some(action)
+                    && action["action"] == "press" =>
+            {
+                Some(result)
+            }
             _ => None,
         };
         let meta = receipt
@@ -283,6 +321,26 @@ impl Navigation {
             && data["status"] == "tab_shortcut_delivered"
         {
             ("已按下切换标签页的快捷键。", "Tab shortcut sent.")
+        } else if delivered
+            && data["status"] == "input_delivered"
+            && data["baselineFrame"] == action["frame"]
+            && data["sameReceiver"] == true
+            && matches!(
+                self,
+                Self::PageUp
+                    | Self::PageDown
+                    | Self::VolumeUp
+                    | Self::VolumeDown
+                    | Self::ToggleMute
+                    | Self::TogglePlayback
+            )
+        {
+            match self {
+                Self::PageUp | Self::PageDown => ("已发送翻页键。", "Page key sent."),
+                Self::VolumeUp | Self::VolumeDown => ("已发送音量键。", "Volume key sent."),
+                Self::ToggleMute => ("已发送静音切换键。", "Mute toggle sent."),
+                _ => ("已发送播放/暂停键。", "Play/pause key sent."),
+            }
         } else if meta["sideEffect"] == "not_started" || evidence["delivery"] == "not_sent" {
             (
                 "目标已变化或操作受限，未发送快捷键。",
@@ -290,7 +348,7 @@ impl Navigation {
             )
         } else {
             (
-                "无法核实切换结果，请先查看当前画面。",
+                "无法核实操作结果，请先查看当前画面。",
                 "Check the current view before trying again.",
             )
         };
@@ -313,6 +371,12 @@ mod tests {
             ("按一下 Alt Tab", "alt+tab"),
             ("切到下一个标签页", "ctrl+tab"),
             ("Please press Ctrl+Shift+Tab.", "ctrl+shift+tab"),
+            ("向下滚动一页", "pagedown"),
+            ("请向上翻一页", "pageup"),
+            ("调高音量", "volume_up"),
+            ("Please lower the volume.", "volume_down"),
+            ("按静音键", "volume_mute"),
+            ("Toggle playback", "media_play_pause"),
         ] {
             assert_eq!(Navigation::parse(words).unwrap().chord(), key);
         }
@@ -332,9 +396,45 @@ mod tests {
             "close tab",
             "press ctrl+w",
             "press enter",
+            "静音",
+            "暂停",
+            "音量调高到最大",
+            "调低音量，然后发送",
+            "scroll down one page if safe",
+            "pause playback",
+            "toggle mute twice",
         ] {
             assert!(Navigation::parse(words).is_none(), "{words}");
         }
+    }
+    #[test]
+    fn fast_navigation_keys_require_a_matching_readback_and_report_only_delivery() {
+        let nav = Navigation::TogglePlayback;
+        let args = json!({"action":"press","frame":42,"key_sequence":nav.chord()});
+        let calls = [ToolCallRequest {
+            id: "one".into(),
+            name: "computer_use".into(),
+            arguments: args.to_string(),
+            thought_signature: None,
+        }];
+        let mut receipts = [ToolDispatchSummary {
+            call_id: "one".into(),
+            content: String::new(),
+            is_error: false,
+            artifacts: Some(
+                json!({"data":{"status":"input_delivered","baselineFrame":42,
+                "frame":43,"sameReceiver":true,"inputEpochMatched":true,
+                "evidence":{"delivery":"delivered","effectObserved":true,"uncertain":false}}}),
+            ),
+        }];
+        assert_eq!(
+            nav.reply("toggle playback", &args, &calls, &receipts),
+            "Play/pause key sent."
+        );
+        receipts[0].artifacts.as_mut().unwrap()["data"]["baselineFrame"] = json!(41);
+        assert!(nav
+            .reply("toggle playback", &args, &calls, &receipts)
+            .starts_with("Check"));
     }
     #[test]
     fn fast_navigation_returns_once_only_for_an_explicit_previous_window() {

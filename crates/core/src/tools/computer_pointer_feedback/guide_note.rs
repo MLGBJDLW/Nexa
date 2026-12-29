@@ -137,7 +137,7 @@ pub(super) fn compose(
     Some(place)
 }
 
-fn rasterize(label: &str, available: i32, scale: f64) -> Option<(i32, i32, Vec<u8>)> {
+pub(super) fn rasterize(label: &str, available: i32, scale: f64) -> Option<(i32, i32, Vec<u8>)> {
     let dip = |n: f64| (n * scale).round() as i32;
     let mut text = label.encode_utf16().collect::<Vec<_>>();
     let brand = "Nexa".encode_utf16().collect::<Vec<_>>();

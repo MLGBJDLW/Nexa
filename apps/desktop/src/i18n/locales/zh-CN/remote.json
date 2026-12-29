@@ -1,4 +1,9 @@
 {
+  "localDrawing": "本地标注",
+  "penTool": "画笔",
+  "arrowTool": "箭头",
+  "rectTool": "矩形",
+  "drawingScope": "标注只在本机显示。绘制时不会发送点击，切换设备后清除。",
   "retrySavedAnswers": "使用已保存的回答重试",
   "retrySavedOnComputer": "请在已配对的电脑上打开此对话，使用已保存的回答重试。",
   "meetingPrompt": "摘要提示词",

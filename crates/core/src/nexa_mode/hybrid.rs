@@ -36,6 +36,8 @@ pub struct Plan {
     pub web: bool,
     pub files: bool,
     pub first: Option<Read>,
+    task_notes: bool,
+    pub(crate) workflow: Option<crate::task_orchestrator::control::Lease>,
     // A selected project contributes only its validated file roots. It
     // never attaches its messages, memories, tools or system instructions.
     project: Option<(String, Workspace)>,
@@ -393,18 +395,46 @@ impl Plan {
             first = None
         }
         let desktop = !no_screen && (!(files || web) || (mixed && first.is_some()));
+        // A normal panel invocation remains a single control surface. A
+        // local multi-step task may also use its own protected pages. A
+        // literal resume only advertises availability. Authorization still
+        // requires the controller to bind a live, same-route task.
+        let task_notes = desktop
+            && !limited
+            && !screen_only
+            && !web
+            && !files
+            && crate::agent::scratchpad::TaskNotes::available()
+            && (crate::control_history::task::Checklist::start(words).pending()
+                || crate::control_history::task::resume_request(words));
         Ok(Self {
             desktop,
             visual_only: screen_only,
             web,
             files,
             first,
+            task_notes,
+            workflow: None,
             project,
         })
     }
 
     pub fn workspace(&self) -> Option<&Workspace> {
         self.project.as_ref().map(|(_, ws)| ws)
+    }
+    pub fn bind_workflow(
+        &mut self,
+        lease: crate::task_orchestrator::control::Lease,
+    ) -> Result<(), CoreError> {
+        if !self.desktop || self.visual_only || self.web || self.files || self.project.is_some() {
+            return Err(CoreError::InvalidInput(
+                "Interactive workflows require the local desktop in Auto mode.".into(),
+            ));
+        }
+        self.task_notes = false;
+        self.visual_only = true;
+        self.workflow = Some(lease);
+        Ok(())
     }
 
     pub fn tools(&self) -> Vec<String> {
@@ -414,6 +444,9 @@ impl Plan {
             if !self.visual_only {
                 names.push("desktop_automation".to_owned())
             }
+        }
+        if self.task_notes {
+            names.push("update_scratchpad".to_owned());
         }
         if self.files && self.project.is_some() {
             if self.desktop {
@@ -463,6 +496,9 @@ pub(crate) struct Boundary {
 }
 
 impl Boundary {
+    pub(crate) fn workflow(&self) -> Option<&crate::task_orchestrator::control::Lease> {
+        self.plan.workflow.as_ref()
+    }
     #[cfg(any(test, all(windows, feature = "desktop-control")))]
     pub(crate) fn new(plan: Plan) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
@@ -489,6 +525,12 @@ impl Boundary {
             if !self.plan.desktop || !self.ready.load(Ordering::Acquire) {
                 return Err(refused());
             }
+            return Ok(());
+        }
+        if name == "update_scratchpad"
+            && self.plan.task_notes
+            && (args["action"] == "list" || args["path"].is_string())
+        {
             return Ok(());
         }
         if WEB_READERS.contains(&name) && self.plan.web {
@@ -537,6 +579,41 @@ impl Boundary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn hybrid_task_notes_require_local_multi_step_scope_and_a_path() {
+        let db = Database::open_memory().unwrap();
+        for (words, preference, offered) in [
+            ("open calculator; click History", "auto", true),
+            ("继续", "auto", true),
+            ("open calculator", "auto", false),
+            ("open calculator; click History", "screen", false),
+            ("open calculator; click History", "tools", false),
+            ("search online for weather then type it here", "auto", false),
+        ] {
+            let plan = Plan::resolve(&db, words, preference, None).unwrap();
+            assert_eq!(
+                plan.tools().iter().any(|name| name == "update_scratchpad"),
+                offered
+            );
+            let boundary = Boundary::new(plan);
+            assert!(boundary
+                .admit(&db, "update_scratchpad", &json!({"action":"clear"}))
+                .is_err());
+            assert_eq!(
+                boundary
+                    .admit(
+                        &db,
+                        "update_scratchpad",
+                        &json!({"action":"read","path":"check.md"})
+                    )
+                    .is_ok(),
+                offered
+            );
+        }
+    }
+
     #[test]
     fn hybrid_route_separates_direct_reads_visual_work_and_mixed_tasks() {
         let db = Database::open_memory().unwrap();

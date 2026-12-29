@@ -4,6 +4,7 @@
 //! not own retry policy, durable state, lineage, or database access; callers
 //! persist their outputs through [`super::MediaGenerationRuntime`].
 
+mod ark;
 mod http;
 mod input_media;
 pub(crate) use input_media::verify_input_media;
@@ -22,6 +23,7 @@ use sha2::{Digest, Sha256};
 use crate::media_generation::MediaOperation;
 use crate::video_provider_catalog::{VideoModelManifest, VideoModelPricing, VideoPriceTier};
 
+pub use ark::ArkVideoAdapter;
 pub use minimax::MiniMaxVideoAdapter;
 pub use minimax_hailuo::MiniMaxHailuoVideoAdapter;
 pub use openrouter::OpenRouterVideoAdapter;
@@ -230,6 +232,9 @@ pub trait VideoGenerationAdapter: Send + Sync {
     fn provider_id(&self) -> &'static str;
     fn provider_source(&self) -> &str;
     fn get_capabilities(&self) -> Vec<VideoModelManifest>;
+    fn requires_input_probe(&self, _request: &NormalizedVideoRequest) -> bool {
+        true
+    }
     fn validate(&self, request: &NormalizedVideoRequest) -> ValidationResult;
     async fn estimate_cost(
         &self,
@@ -463,6 +468,21 @@ fn find_capabilities(provider_id: &str) -> Vec<VideoModelManifest> {
         .filter(|preset| preset.provider_id == provider_id)
         .flat_map(|preset| preset.models.iter().cloned())
         .collect()
+}
+
+fn operation_for(
+    provider_id: &str,
+    request: &NormalizedVideoRequest,
+) -> Option<&'static crate::video_provider_catalog::VideoOperationCapability> {
+    crate::video_provider_catalog::video_provider_presets()
+        .ok()?
+        .iter()
+        .filter(|p| p.provider_id == provider_id)
+        .flat_map(|p| &p.models)
+        .find(|m| m.selectable && m.model_id == request.model_id)?
+        .operation_capabilities
+        .iter()
+        .find(|op| op.operation == request.operation)
 }
 
 fn pricing_estimate(

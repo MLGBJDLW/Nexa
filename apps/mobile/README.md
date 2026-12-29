@@ -17,6 +17,15 @@ Pair with Desktop 0.18 or later to share saved cloud model connections and API
 keys in both directions. Phone settings can also add independent connections.
 Each device keeps its own selected model, tools, history and workspace.
 
+In **Phone settings → Duplex voice models**, select a provider and choose
+**Dedicated voice key**. Select the official endpoint, enter your key and tap
+**Add**. Choose the model and voice, then tap **Save**. **Test Connection**
+opens a provider session only when you request it, without recording audio or
+including your chat history. These credentials stay in the phone's encrypted
+voice account store and do not appear among model connections shared with a
+computer. After removing a selected voice account, save a new selection before
+using duplex voice again.
+
 Tap the model beside the message box to change the next turn. Tap **Default
 Model** to restore the device's default connection and reasoning settings. In
 **This phone**, **Set as Default** also saves the selection for new phone chats.
@@ -87,3 +96,16 @@ Use JDK 21, Android SDK 36, NDK `27.2.12479018`, and the Rust Android targets.
 Set `ANDROID_HOME` and `NDK_HOME`. Windows native Android builds require Developer
 Mode for Tauri's library symlinks; release CI runs on Linux. The mobile Cargo
 workspace and lockfile keep desktop-only feature dependencies out of the APK.
+
+To compile the native debug library separately on Windows, use an x64 MSVC
+developer PowerShell session with Git for Windows and the Android NDK. The
+[ARM64 build helper](../../scripts/build-android-arm64.ps1) uses the NDK
+compiler and make, plus Git's Unix Perl for the Android OpenSSL build. If
+Git omits Perl modules, supply a full Perl distribution's library directory.
+The helper stages the missing modules in the Cargo target directory. It
+does not package an APK, install the app or change global settings.
+
+```powershell
+# From the repository root, after the mobile frontend build
+./scripts/build-android-arm64.ps1 -PerlLibrary C:/Strawberry/perl/lib
+```

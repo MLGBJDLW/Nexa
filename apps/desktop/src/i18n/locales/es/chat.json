@@ -1,4 +1,12 @@
 {
+  "savedTeams": "Equipos guardados",
+  "teamName": "Nombre del equipo",
+  "teamHint": "Guarda modelos, funciones y ajustes de calidad en este dispositivo para usarlos en otros chats.",
+  "customAdvisor": "Asesor personalizado",
+  "advisorName": "Nombre único",
+  "advisorBrief": "Responsabilidades y puntos a revisar",
+  "advisorDefault": "Los ajustes usan la conexión principal. Asigna roles para incluir otros modelos. Las consultas adicionales consumen tokens.",
+  "advisorSkipped": "Omitido",
   "architecture": "Arquitectura",
   "roleAssignment": "Funciones de modelos",
   "actorRole": "Ejecución y respuesta",

@@ -177,7 +177,13 @@ impl TextToSpeechConfig {
                     .is_some_and(|value| !value.trim().is_empty())
             } else {
                 let model = crate::tts_provider_catalog::tts_catalog_model(self, &self.model);
-                if self.voice.trim().is_empty() {
+                if matches!(
+                    self.api_style.as_str(),
+                    "deepgram_aura_speech" | "deepgram_flux_speech"
+                ) && (!self.voice.trim().is_empty() || self.output_format != "mp3")
+                {
+                    false
+                } else if self.voice.trim().is_empty() {
                     model.is_some_and(|model| model.voice_optional)
                 } else {
                     model.is_none_or(|model| !model.voice_removed(&self.voice))
@@ -366,7 +372,12 @@ impl SpeechToTextConfig {
             }
             "tencent_realtime_asr" => {
                 let mut parts = self.api_key.trim().split(':');
-                matches!(self.model.trim(), "16k_zh_en_speaker_2.0" | "16k_zh_en_2.0")
+                crate::speech_credentials::speech_input_presets()
+                    .iter()
+                    .any(|preset| {
+                        preset.api_style == self.api_style
+                            && preset.resolve_model(Some(&self.model)).is_some()
+                    })
                     && self.base_url.as_deref() == Some("wss://asr.cloud.tencent.com/asr/v2")
                     && parts
                         .next()
@@ -410,6 +421,20 @@ impl SpeechToTextConfig {
                     && self.base_url.as_deref().is_some_and(|base| {
                         crate::dashscope_speech::streaming_model_available(base, &self.model)
                     })
+            }
+            "elevenlabs_asr" => {
+                crate::speech_credentials::speech_input_presets()
+                    .iter()
+                    .any(|preset| {
+                        preset.provider == self.provider
+                            && preset.api_style == self.api_style
+                            && preset.resolve_model(Some(&self.model)).is_some()
+                    })
+                    && !self.api_key.trim().is_empty()
+                    && self
+                        .base_url
+                        .as_deref()
+                        .is_some_and(|v| !v.trim().is_empty())
             }
             "openai_transcription"
             | "dashscope_asr"
@@ -1345,6 +1370,24 @@ fn read_computer_use_mode(conn: &rusqlite::Connection) -> Result<ComputerUseMode
     } else {
         ComputerUseMode::Standard
     })
+}
+
+/// Read both gates in the caller's transaction. A workflow poll or input
+/// must never decrypt service credentials or migrate unrelated settings.
+pub(crate) fn control_workflow_allowed(conn: &rusqlite::Connection) -> Result<bool, CoreError> {
+    if !conn.table_exists(None, "app_config")? {
+        return Ok(false);
+    }
+    // A legacy row without toolApprovalMode uses the default Ask policy.
+    // Reject explicit nulls and unrecognized values.
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_config WHERE key=?1
+            AND json_extract(value,'$.computerUseMode')='fast'
+            AND (json_type(value,'$.toolApprovalMode') IS NULL
+              OR json_extract(value,'$.toolApprovalMode') IN ('ask','allow_all')))",
+        [APP_CONFIG_KEY],
+        |r| r.get(0),
+    )?)
 }
 
 impl Database {

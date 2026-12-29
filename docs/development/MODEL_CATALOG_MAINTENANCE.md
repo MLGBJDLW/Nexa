@@ -7,6 +7,48 @@ availability, a vendor's advertised capabilities, and working inference with a
 particular account are separate evidence. Never retire a saved model merely
 because a request failed or an account-scoped list omitted it.
 
+## December 29, 2026 review
+
+At 04:50 UTC the [public audit](../../eval/provider-review-2026-12-29.json)
+checked 2,815 records across 125 endpoints. All 14 public operation inventories
+responded. The count includes 504 retired records. The [video review](R7_MEDIA_MODELS.md)
+covers all 37 listed OpenRouter video models and seven direct Ark routes.
+[Deepgram v1](https://api.deepgram.com/v1/models) supplies both streaming Nova
+and Aura in a single anonymous request. The audit deduplicates versions and
+languages within each operation. The [Flux API](https://developers.deepgram.com/reference/speak/v-2/audio/generate)
+uses its own v2 model IDs.
+
+The follow-up covered 589 distinct publisher links outside OpenRouter. After
+retries, the only missing page was a Mistral release note. Its two references
+now point to the [1017 model card](https://docs.mistral.ai/models/deepseek-v4-flash-1017)
+and [1214 rate limits](https://docs.mistral.ai/inference/rate-limits).
+For 130 OpenRouter chat IDs with parameter or token-limit drift, 107 exact lookups
+returned serving backends and 23 returned empty lists. All 107 already have presets.
+Of these, 84 differed in parameters only, nine in limits only and 14 in both.
+Every extra parameter was absent on at least one backend. All five new chat IDs
+lacked a serving endpoint. The [lifecycle decisions](MODEL_CATALOG_EVIDENCE_2026_12_29.md)
+preserve historical selections and isolate direct, gateway and regional routes.
+
+The [Claude SDK](https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/types/model_param.py)
+confirmed the dated Haiku 4.5 alias. [OpenAI Responses](https://github.com/openai/openai-python/blob/main/src/openai/types/shared/responses_model.py)
+and [Vercel AI SDK](https://github.com/vercel/ai/blob/main/packages/gateway/src/gateway-provider.ts)
+separate operation-specific models from ordinary chat. All 45 pinned agents
+matched the [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json).
+Read-only subscription discovery returned nine visible Codex models and 30
+Copilot entries, one disabled by policy. Ollama, LM Studio and Strata were
+offline at their default addresses. No inference or model download ran.
+
+The [review index](R7_DUPLEX_MODELS.zh-CN.md) covers all seven model
+operations, agent presets, subscriptions and a separate duplex catalog.
+Run `npm run catalog:audit:test` after editing the shared manifests.
+The audit reports [duplex presets](../../shared/duplex-provider-presets.json)
+separately because discovery on a chat endpoint cannot establish a streaming
+audio contract. Change that JSON for models, replacements, deadlines, voices,
+capability profiles or account options. Reuse an existing wire profile only
+when the handshake and event contracts match. Add adapter tests for new
+protocols. Keep authentication and host validation in the native runtime.
+Rebuild both applications after changing the embedded presets.
+
 ## December 28, 2026 follow-up
 
 At 09:43 UTC the public audit validated 2,352 model projections on 122

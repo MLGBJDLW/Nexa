@@ -179,6 +179,7 @@ export function useFastVoice(options:{
       if(event.kind==='answer') {
         const answer = compactControlReply(event.text);
         if (event.text.trim() && !answer) return;
+        if(answer) setInputStage(undefined);
         setHint(undefined);
         clearWarning();
         capture.hasAnswer=!!answer;

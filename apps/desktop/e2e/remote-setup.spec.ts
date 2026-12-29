@@ -115,15 +115,16 @@ test('the system picker supplies a view-only JPEG on demand and releases the tra
       const response = await original(cmd, args);
       if (cmd === 'remote_screen_share_cmd' && args.pickerEvents) {
         channel = args.pickerEvents;
+        (window as any).__pickerChannel = channel;
         channel!.onmessage('first-frame');
       } else if (cmd === 'remote_screen_share_cmd' && args.source === null && !response.active) channel?.onmessage(null);
       return response;
     };
     navigator.mediaDevices.getDisplayMedia = async () => {
       const canvas = document.createElement('canvas');
-      canvas.width = 64; canvas.height = 32;
+      canvas.width = 320; canvas.height = 180;
       const stream = canvas.captureStream();
-      canvas.getContext('2d')!.fillRect(0, 0, 64, 32);
+      canvas.getContext('2d')!.fillRect(0, 0, 320, 180);
       (window as any).__pickerTrack = stream.getVideoTracks()[0];
       return stream;
     };
@@ -135,7 +136,17 @@ test('the system picker supplies a view-only JPEG on demand and releases the tra
   await expect.poll(() => page.evaluate(() => {
     const reply = (window as any).__remoteSetupCalls.find((call: {cmd: string}) => call.cmd === 'remote_screen_picker_reply_cmd');
     return reply && [reply.args.requestId, reply.args.image?.width, reply.args.image?.height, reply.args.image?.base64.startsWith('/9j/')];
-  })).toEqual(['first-frame', 64, 32, true]);
+  })).toEqual(['first-frame', 320, 180, true]);
+  // A capable viewer can switch the existing read-only grant to an AVC
+  // stream. A missing encoder falls back to a JPEG on the very same pull.
+  const offered = await page.evaluate(async () => {
+    await (window as any).__pickerChannel.onmessage({requestId:'video',continueStream:false});
+    const calls = (window as any).__remoteSetupCalls;
+    const unit = calls.find((call:any)=>call.cmd==='remote_screen_picker_reply_cmd' && call.args.requestId==='video').args.image;
+    return unit.codec ? [unit.codec,unit.keyFrame] : ['jpeg',unit.base64.startsWith('/9j/')];
+  });
+  expect(offered[1]).toBe(true);
+  if (process.env.NEXA_REQUIRE_AVC) expect(offered[0]).toBe('avc1.42E01F');
   await page.getByTestId('remote-settings').getByRole('button', {name: '停止共享'}).click();
   await expect.poll(() => page.evaluate(() => (window as any).__pickerTrack.readyState)).toBe('ended');
 });

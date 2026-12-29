@@ -51,8 +51,9 @@ function useFleetPresentation(keys: string, narrow: boolean, open: boolean, setO
   }, [keys, narrow, open, setOpen]);
 }
 
-export function ChatFleet({ context, conversationId, liveWorkers, streaming, isolated, revision, renderCapsule, children }: {
+export function ChatFleet({ context, conversationId, consulting, liveWorkers, streaming, isolated, revision, renderCapsule, children }: {
   context: ChatFleetContext;
+  consulting?: boolean;
   conversationId: string;
   liveWorkers: string[];
   streaming: boolean;
@@ -103,7 +104,7 @@ export function ChatFleet({ context, conversationId, liveWorkers, streaming, iso
   const manual = useRef(true);
   const present = useCallback((value: boolean) => { manual.current = false; setOpen(value); }, [setOpen]);
   useFleetPresentation(events, narrow || !!context.otherDock, open, present);
-  const visible = liveWorkers.length > 0 || runningCount >= 2 || isolated || leases.length > 0 || candidates.length > 0 || attention.length > 0;
+  const visible = consulting || liveWorkers.length > 0 || runningCount >= 2 || isolated || leases.length > 0 || candidates.length > 0 || attention.length > 0;
   // The dock is portalled into the same corner. Keep the original board mounted
   // for focus and local expansion state, but never paint two capsules there.
   const covered = !!host && (open || context.otherDock === 'capsule');

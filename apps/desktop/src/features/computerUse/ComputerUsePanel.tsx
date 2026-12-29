@@ -1,12 +1,12 @@
 import { ApprovalDialog } from '../../components/chat/ApprovalDialog';
 import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { AppWindow, FolderOpen, Globe2, Monitor, MousePointerClick, Wrench, MonitorPlay, History, ArrowUp, ChevronDown, ChevronUp, Eraser, Loader2, Mic, MicOff, Square, X } from 'lucide-react';
+import { Workflow, Undo2, Redo2, AppWindow, FolderOpen, Globe2, Monitor, MousePointerClick, Wrench, MonitorPlay, History, ArrowUp, ChevronDown, ChevronUp, Eraser, Loader2, Mic, MicOff, Square, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { formatPaletteShortcut } from '../../lib/shortcuts';
 import type { ComputerPanelAction, ComputerPanelCommand, ComputerPanelView, SpeechStatus } from './panel';
 import { usePanelAvatar } from './PanelAvatar';
-import { panelErrorKey } from './panel';
+import { panelErrorKey, suggestLongTask } from './panel';
 import { panelWidth, usePillMotion, type PanelLayout } from './panelGeometry';
 import './computerUsePanel.css';
 
@@ -76,6 +76,27 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const editor = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
   const lastRecall=useRef('');
+  const [showTask,setShowTask]=useState(false);
+  const [consent,setConsent]=useState<{text:string;epoch:string}>();
+  const [allowFollowup,setAllowFollowup]=useState(false);
+  const workflow=data.workflow;
+  const hasTask=workflow && !['done','cancelled','expired','blocked'].includes(workflow.state);
+  const showOutcome=workflow && !hasTask && !data.busy && !draft.trim() && !data.handsFree;
+  const rebindKey=data.canRecall && data.workflowAvailable && data.recovered?.text===draft
+    ? data.recovered.recoveryKey : undefined;
+  const taskTools=!!(data.workflowAvailable || data.annotationAvailable || hasTask);
+  const offer = (!showTask || !!rebindKey) && !collapsed && !hasTask && !!data.workflowAvailable && data.canSend &&
+    !data.busy && !data.handsFree && !data.dictation && !data.approval && !data.review &&
+    (!!rebindKey || (!data.recovered && suggestLongTask(draft)));
+  const displayTools=!collapsed && !data.approval && !data.review && !data.dictation && !!(offer || showTask || hasTask || showOutcome);
+  useLayoutEffect(()=>{
+    setConsent(undefined);setAllowFollowup(false);setShowTask(false);
+  },[data.epoch,collapsed,data.workspaceId]);
+  useLayoutEffect(()=>{
+    if(data.busy || data.dictation || data.approval || data.review) {
+      setConsent(undefined);setAllowFollowup(false);
+    }
+  },[data.busy,data.dictation,data.approval,data.review]);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [editingVoice, setEditingVoice] = useState(false);
@@ -94,7 +115,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const listening = !collapsed && !!data.realtime && !!dictation?.recording && !editingVoice && !draft &&
     !nativeControl && !warning && !data.review && !data.approval && !data.notice && !error;
   const layout = data.review ? 'review' : listening ? 'listening'
-    : nativeControl || warning || data.notice || error || draft.length > 24 || draft.includes('\n') ? 'expanded' : 'idle';
+    : displayTools || nativeControl || warning || data.notice || error || draft.length > 24 || draft.includes('\n') ? 'expanded' : 'idle';
   const position = useCallback(() => {
     const element = root.current;
     const at = parked.current;
@@ -147,21 +168,33 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
       setStartingMic(undefined);
     }
   }, [startingMic,dictation?.id,data.transcript?.id,data.micBlocked,data.notice,data.epoch]);
-  const send = useCallback(async (text: string, recordingId?:string) => {
+  const send = useCallback(async (text:string, recordingId?:string, approval?:'reviewed'|'direct') => {
     if (!text.trim() || !ready || submission.current) return;
+    // Do not send recovery text as a new instruction. Only a fresh
+    // authorization can transfer a verified prefix to the new panel.
+    if (rebindKey && text===draft && approval!=='direct') return;
+    const scoped = allowFollowup && data.workflowAvailable && !hasTask && !active && !recordingId && !liveCapture;
+    if (approval==='direct' && (!offer || active || recordingId || liveCapture || draft!==text)) return;
+    if (approval==='reviewed' && (!scoped || text!==draft || consent?.text!==text || consent.epoch!==data.epoch)) return;
+    if (scoped && !approval) {
+      setConsent({text,epoch:data.epoch});
+      return;
+    }
+    setConsent(undefined);setAllowFollowup(false);setShowTask(false);
     const id = crypto.randomUUID();
     submission.current = {id,text,epoch:data.epoch,recordingId};
     setPending(true); setError('');
     try {
       await dispatch(liveCapture ? {kind:'liveText',id,text,captureId:liveCapture,epoch:data.epoch}
-        : {kind:'submit',id,text,recordingId,epoch:data.epoch});
+        : {kind:'submit',id,text,recordingId,epoch:data.epoch,...(approval && {workflowApproved:true}),
+          ...(approval==='direct' && rebindKey && {recoveryKey:rebindKey})});
     }
     catch (cause) {
       if (submission.current?.id !== id) return;
       if (recordingId) act({kind:'cancelDictation',id:recordingId});
       setError(t(panelErrorKey(cause))); setPending(false); submission.current = null;
     }
-  }, [ready, liveCapture, data.epoch, dispatch, act, t]);
+  }, [ready, liveCapture, data.epoch, data.workflowAvailable, dispatch, act, t, allowFollowup,active,hasTask,consent,draft,offer,rebindKey]);
   useLayoutEffect(() => {
     // Changing route or project revokes outstanding launches. A late receipt
     // from the old scope must not clear or lock the next editable draft.
@@ -335,12 +368,12 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   // badge must not move the Stop button while the user is reaching for it.
   const showStopKeys = active && compact && !listening && !collapsed;
   const controlWidth = showStopKeys ? Math.max(baseWidth, pet.enabled ? 226 : 324) : baseWidth;
-  const width = Math.min(530, controlWidth + (canClear && compact && !collapsed ? 30 : 0) + (sharing ? 93 : 0));
+  const width = Math.min(530, Math.max(displayTools ? 425 : 0, controlWidth) + (taskTools && !compact && !collapsed ? 31 : 0) + (canClear && compact && !collapsed ? 30 : 0) + (sharing ? 93 : 0));
   useFitPanel(root, owner, collapsed, layout, width, inline);
   usePillMotion(root, !!pet.reduced);
   const peak = dictation?.recording ? Math.max(0,...dictation.levels.slice(12,23)) : 0;
   const strength = Number.isFinite(peak) ? Math.min(1,peak) : 0;
-  const detail = !!(!collapsed && (data.review || data.notice || error || nativeControl || warning ||
+  const detail = !!(!collapsed && (displayTools || data.review || data.notice || error || nativeControl || warning ||
     (dictation && !dictation.recording && data.realtime) || data.approval || (!compact && discarded)));
   const button = (name:string, icon:ReactNode, onClick:()=>void, disabled=false, tone='', help?:string) => (
     <button type="button" aria-description={help} aria-label={name} className={`cu-button ${tone}`} onClick={onClick} disabled={disabled}>{icon}</button>
@@ -471,7 +504,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
                   setStartingMic(undefined);
                   act({kind:'cancelDictation',id:recordingId});
                 }
-                setDraft(event.target.value);
+                setConsent(undefined);setDraft(event.target.value);
               }}
               onKeyDown={event => {
                 if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
@@ -479,9 +512,15 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
               }}/>
             {compact && working && activity}
           </div>
+          {taskTools && !compact && !data.approval && !dictation &&
+            <button type="button" aria-label={t('settings.fastTaskTools')} data-testid="fast-task-tools" className="cu-button"
+              aria-expanded={showTask} onClick={()=>{
+                if(!showTask && data.annotationAvailable && data.workspaceId)act({kind:'annotation',workspace:data.workspaceId,action:'list',displayIndex:0});
+                setShowTask(!showTask);setConsent(undefined);setAllowFollowup(false);
+              }}><Workflow size={16}/></button>}
           {data.canRecall && !draft && !active && button(t('settings.fastContinue'),<History size={16}/>,()=>act({kind:'recall'}),!ready,'cu-recall')}
           {(!pet.enabled || !compact) && mic}
-          {draft.trim() && button(t('chat.send'), pending ? <Loader2 size={17} className="animate-spin"/> : <ArrowUp size={18} strokeWidth={2.4}/>,
+          {draft.trim() && !rebindKey && button(t('chat.send'), pending ? <Loader2 size={17} className="animate-spin"/> : <ArrowUp size={18} strokeWidth={2.4}/>,
             () => void send(draft), !ready, 'cu-send')}
         </>}
         {canClear && !collapsed && clear}
@@ -491,6 +530,59 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
         {!pet.enabled && minimize}
         {collapsed && !active && button(t('common.close'),<X size={15}/>,()=>act({kind:'close'}))}
       </div>
+      {displayTools && <div className="cu-task" data-testid="fast-task-controls">
+        {offer && !active && <div className="cu-task-offer">
+          <span>{t('settings.fastTaskScope')}</span>
+          <button type="button" data-testid={rebindKey?'fast-task-rebind':'fast-task-direct'} disabled={!ready}
+            onClick={()=>void send(draft,undefined,'direct')}>{t('settings.fastTaskStart')}</button>
+        </div>}
+        {showTask && !rebindKey && data.workflowAvailable && !active && !hasTask && <>
+          <label className="cu-task-row">
+            <input type="checkbox" checked={allowFollowup} data-testid="fast-task-opt-in"
+              onChange={e=>{setAllowFollowup(e.target.checked);setConsent(undefined);}}/>
+            {t('settings.fastTaskFollow')}
+          </label>
+          {allowFollowup && <p>{t('settings.fastTaskScope')}</p>}
+          {consent && <div className="cu-task-row" role="group" aria-label={t('settings.fastTaskScope')}>
+            <button type="button" onClick={()=>{setConsent(undefined);setAllowFollowup(false);}}>{t('common.cancel')}</button>
+            <button type="button" data-testid="fast-task-confirm" className="cu-task-accept" disabled={!ready}
+              onClick={()=>void send(draft,undefined,'reviewed')}>{t('settings.fastTaskStart')}</button>
+          </div>}
+        </>}
+        {workflow && (hasTask || showTask || showOutcome) && <div className="cu-task-row" role="status" data-testid="fast-task-status">
+          <span>{t(({
+            queued:'chat.taskRunQueued',running:'chat.taskRunRunning',ready:'settings.fastTaskReady',
+            paused:'settings.fastTaskPaused',blocked:'settings.fastTaskBlocked',done:'chat.taskRunCompleted',
+            cancelled:'chat.taskRunCancelled',expired:'settings.fastTaskExpired',
+          } as const)[workflow.state])} {hasTask && t('settings.fastTaskLeft',{count:workflow.remaining})}
+            {workflow.reason==='connection_interrupted' && <> {t('settings.fastConnectionLost')}</>}
+            {hasTask && workflow.expiresAt && <time className="ml-2 font-mono tabular-nums" dateTime={new Date(workflow.expiresAt*1000).toISOString()}>
+              {t('settings.fastTaskUntil',{time:new Date(workflow.expiresAt*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})})}
+            </time>}</span>
+          {hasTask && <>
+            {workflow.state==='paused' && (workflow.reason==='no_progress'||workflow.reason==='connection_interrupted') ?
+              <button type="button" onClick={()=>act({kind:'workflow',action:'retry',id:workflow.id})}>{t('common.retry')}</button> :
+              workflow.state==='paused' ?
+                <button type="button" onClick={()=>act({kind:'workflow',action:'resume',id:workflow.id})}>{t('taskCenter.resume')}</button> :
+                <button type="button" onClick={()=>act({kind:'workflow',action:'pause',id:workflow.id})}>{t('taskCenter.pause')}</button>}
+            <button type="button" onClick={()=>act({kind:'workflow',action:'cancel',id:workflow.id})}>{t('chat.stop')}</button>
+          </>}
+        </div>}
+        {showTask && data.annotationAvailable && data.workspaceId && data.annotations?.enabled && <>
+          <div className="cu-task-row"><strong>{t('settings.fastDrawing')}</strong>
+            {!!data.annotations.displays.length && <button type="button" onClick={()=>act({kind:'annotation',workspace:data.workspaceId!,action:'dismiss',displayIndex:0})}>{t('common.clearAll')}</button>}
+          </div>
+          {!data.annotations.displays.length && <p>{t('settings.fastDrawingHint')}</p>}
+          {data.annotations.displays.map(display=><div className="cu-task-row" key={display.index}>
+            <span>{t('settings.fastDrawingCount',{display:display.index+1,count:display.count})}</span>
+            {(['undo','redo','clear'] as const).map(action=><button type="button" key={action}
+              onClick={()=>act({kind:'annotation',workspace:data.workspaceId!,action,displayIndex:display.index})}
+              aria-label={t(action==='undo'?'common.undo':action==='redo'?'settings.fastDrawingRedo':'common.clear')}>
+              {action==='undo'?<Undo2 size={14}/>:action==='redo'?<Redo2 size={14}/>:<Eraser size={14}/>}
+            </button>)}
+          </div>)}
+        </>}
+      </div>}
       {voiceHint && <span className="sr-only" role="status" data-testid="fast-voice-preview">{voiceHint}</span>}
       {!collapsed && data.realtime && dictation && !nativeControl && !data.review && !data.notice && !error && <div className={warning || !dictation.recording ? 'cu-state' : 'sr-only'} data-testid="fast-voice-status">
         <span role="status">{liveStatus}{!warning && <> · {data.realtime.model}</>}</span>

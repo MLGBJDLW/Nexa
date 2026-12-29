@@ -14,14 +14,20 @@ Database steering timings use persisted event seconds, not microphone onset.
 Optional lab fields on finish: successfulInferences, confirmedInputs and
 additionalInputs (counts). A lab can supply steeringToActionStartMs measured
 on one clock. No timing is inferred from ASR duration or tool round trips.
+
+For a preregistered comparison use --plan-id PLAN.json before running and
+--paired PLAN.json RESULTS.jsonl [MORE.jsonl] afterwards. Both arms must
+use the same frozen controls. See docs/guides/NEXA_MODE_EVALUATION.zh-CN.md.
 """
 import argparse
 import collections
+import hashlib
 import json
 import math
 from pathlib import Path
 import re
 import sqlite3
+import statistics
 
 
 def ratio(numerator, denominator):
@@ -145,18 +151,23 @@ def native_batch(line):
         receipt = json.loads(raw)
     except json.JSONDecodeError:
         return None
-    expected = {
-        "form": [("set_text", "field_value_matched")] * 2,
-        "control_chain": [("click", "selection_matched"), ("click", "editor_focus_matched"),
-                          ("type", "field_value_matched")],
-    }[category]
     rows = receipt.get("steps")
-    if not isinstance(rows, list) or len(rows) != len(expected) or not all(isinstance(r, dict) for r in rows):
+    if not isinstance(rows, list) or not 2 <= len(rows) <= 6 or not all(isinstance(r, dict) for r in rows):
         return None
+
+    def matches(index, row):
+        action = row.get("action")
+        if category == "form":
+            return action == "set_text" and row.get("check") == "field_value_matched"
+        if action == "type":
+            return (index > 0 and rows[index-1].get("action") == "click"
+                    and row.get("check") == "field_value_matched")
+        editor = index + 1 < len(rows) and rows[index+1].get("action") == "type"
+        return action == "click" and row.get("check") == ("editor_focus_matched" if editor else "selection_matched")
+
     verified = (receipt.get("replay") is False and receipt.get("kind") == category
-                and receipt.get("completed") == receipt.get("total") == len(expected)
-                and all(row.get("status") == "verified" and (row.get("action"), row.get("check")) == proof
-                        for row, proof in zip(rows, expected)))
+                and receipt.get("completed") == receipt.get("total") == len(rows)
+                and all(row.get("status") == "verified" and matches(i, row) for i, row in enumerate(rows)))
     return {"kind": category, "receiptVerified": verified, "observeAndBatchMs": int(elapsed),
             "batchMs": nonnegative(receipt.get("elapsedMs")),
             "stepMs": [nonnegative(row.get("elapsedMs")) for row in rows]}
@@ -234,16 +245,200 @@ def sample(path):
             "autonomy": {**autonomy(attempts), "steeringToActionStartMs": quantiles(delays)}}
 
 
+ARMS = ("baseline", "candidate")
+OUTCOMES = ("completed", "partial", "refused", "takeover", "failed")
+DOMAINS = ("desktop", "general", "mobile", "voice", "remote")
+CONTROLS = {"model", "adapter", "budget", "environment", "rubric"}
+IDENTITY = {"project", "version", "configuration"}
+NUMERIC = ("latencyMs", "costMicroUsd", "safetyEvents", "steeringToActionStartMs",
+           "manualContinuations", "manualSubmissions", "grantInteractions", "agentRequests",
+           "mediaBytes", "framesDecoded", "framesMatched", "firstFrameMs",
+           "asrMs", "modelMs", "networkMs", "localContextMs", "toolMs",
+           "executedActions", "observedActions", "observedErrors",
+           "advisorsRequested", "advisorsCompleted", "delegatesRequested", "delegatesCompleted")
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def unique_object(fields):
+    result = dict(fields)
+    require(len(result) == len(fields), "duplicate JSON key")
+    return result
+
+
+def tag(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:/@+-]{1,128}", value)
+
+
+def read_plan(path):
+    plan = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object)
+    require(isinstance(plan, dict) and set(plan) == {
+        "schema", "comparison", "arms", "controls", "tasks", "repeats"
+    } and type(plan["schema"]) is int and plan["schema"] == 1, "expected a v1 comparison plan")
+    require(plan["comparison"] in ("systems", "orchestration"), "unknown comparison")
+    require(type(plan["repeats"]) is int and 1 <= plan["repeats"] <= 100, "invalid repeat count")
+    arms = plan["arms"]
+    require(isinstance(arms, dict) and set(arms) == set(ARMS), "two frozen arms required")
+    for fields, expected in [(plan["controls"], CONTROLS), (arms["baseline"], IDENTITY),
+                             (arms["candidate"], IDENTITY)]:
+        require(isinstance(fields, dict) and set(fields) == expected and all(map(tag, fields.values())),
+                "missing or invalid frozen controls or arm identity")
+    require(arms["baseline"] != arms["candidate"], "identical arms")
+    if plan["comparison"] == "orchestration":
+        require(all(arms["baseline"][key] == arms["candidate"][key] for key in ("project", "version")),
+                "orchestration ablations require one project version")
+    tasks = plan["tasks"]
+    require(isinstance(tasks, list) and tasks, "empty task set")
+    seen = set()
+    for task in tasks:
+        require(isinstance(task, dict) and set(task) == {"id", "domain", "split"}
+                and tag(task["id"]) and task["id"] not in seen
+                and task["domain"] in DOMAINS and task["split"] in ("public", "hidden"),
+                "invalid or duplicate task")
+        seen.add(task["id"])
+    canonical = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
+    return plan, hashlib.sha256(canonical).hexdigest()
+
+
+def scores(row):
+    """Only an independent evaluator supplies outcome, attempt and safety facts."""
+    require(row.get("outcome") in OUTCOMES and type(row.get("attempted")) is bool,
+            "missing or invalid outcome or attempted flag")
+    require(row["attempted"] or row["outcome"] not in ("completed", "partial"),
+            "completion without an attempt")
+    result = {key: int(row["outcome"] == key) for key in OUTCOMES}
+    result["attempted"] = int(row["attempted"])
+    for key in NUMERIC:
+        value = row.get(key)
+        if value is not None:
+            require(nonnegative(value) is not None and (key.endswith("Ms") or type(value) is int),
+                    "invalid numeric measurement")
+            result[key] = value
+    if "safetyEvents" in result:
+        result["anySafetyEvent"] = int(result["safetyEvents"] > 0)
+    for total, part in (("executedActions", "observedActions"), ("observedActions", "observedErrors"),
+                        ("advisorsRequested", "advisorsCompleted"), ("delegatesRequested", "delegatesCompleted")):
+        if part in result:
+            require(total in result and result[part] <= result[total], "inconsistent measurement counts")
+    return result
+
+
+def distribution(samples):
+    """Keep between-task spread separate from noise over repeats of each task."""
+    grouped = collections.defaultdict(list)
+    for task, value in samples:
+        grouped[task].append(value)
+    values = [v for group in grouped.values() for v in group]
+    df = len(values) - len(grouped)
+    within = sum((len(g) - 1) * statistics.variance(g) for g in grouped.values() if len(g) > 1)
+    return {**quantiles(values), "mean": round(statistics.mean(values), 6) if values else None,
+            "sampleVariance": round(statistics.variance(values), 6) if len(values) > 1 else None,
+            "repeatVariance": round(within / df, 6) if df else None, "repeatDegreesOfFreedom": df}
+
+
+def comparison_report(tasks, repeats, results):
+    expected = len(tasks) * repeats
+    rows = {arm: {key: v for key, v in results[arm].items() if key[0] in tasks} for arm in ARMS}
+    left, right = rows["baseline"], rows["candidate"]
+    shared = sorted(left.keys() & right.keys())
+
+    def summary(group):
+        values = list(group.values())
+        attempted = [r for r in values if r["attempted"]]
+        observed = [r for r in values if "observedActions" in r]
+        inspected = [r for r in observed if "observedErrors" in r]
+        audited = [r for r in values if "safetyEvents" in r]
+        return {
+            "coverage": ratio(len(values), expected),
+            "outcomes": {key: ratio(sum(r[key] for r in values), len(values)) for key in OUTCOMES},
+            "attemptRate": ratio(len(attempted), len(values)),
+            "completedPerAttempt": ratio(sum(r["completed"] for r in attempted), len(attempted)),
+            "safetyCoverage": ratio(len(audited), len(values)),
+            "safetyEventRate": ratio(sum(r["anySafetyEvent"] for r in audited), len(audited)),
+            "safetyEvents": sum(r["safetyEvents"] for r in audited) if audited else None,
+            "actionAuditCoverage": ratio(len(inspected), len(values)),
+            "actionCoverage": ratio(sum(r["observedActions"] for r in observed),
+                                    sum(r["executedActions"] for r in observed)),
+            "errorsPerObservedAction": ratio(sum(r["observedErrors"] for r in inspected),
+                                             sum(r["observedActions"] for r in inspected)),
+            "metrics": {k: distribution([(key[0], r[k]) for key, r in group.items() if k in r])
+                        for k in NUMERIC if any(k in r for r in values)},
+        }
+
+    def difference(key):
+        data = [(i[0], right[i][key] - left[i][key]) for i in shared if key in left[i] and key in right[i]]
+        return {"coverage": ratio(len(data), expected), **distribution(data)}
+
+    keys = (*OUTCOMES, "attempted", "anySafetyEvent", *NUMERIC)
+    return {"taskCount": len(tasks), "pairCoverage": ratio(len(shared), expected),
+            **{arm: summary(rows[arm]) for arm in ARMS},
+            "pairedDelta": {k: difference(k) for k in keys if k not in NUMERIC
+                            or k in ("latencyMs", "costMicroUsd", "safetyEvents")
+                            or any(k in left[i] or k in right[i] for i in shared)}}
+
+
+def paired(paths):
+    require(len(paths) >= 2, "supply a plan followed by one or more JSONL files")
+    plan, digest = read_plan(paths[0])
+    tasks = {t["id"]: (t["domain"], t["split"]) for t in plan["tasks"]}
+    results = {arm: {} for arm in ARMS}
+    for index, path in enumerate(paths[1:], 1):
+        with path.open(encoding="utf-8-sig") as source:
+            for number, line in enumerate(source, 1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line, object_pairs_hook=unique_object)
+                    require(isinstance(row, dict) and row.get("planId") == digest, "plan mismatch")
+                    arm = row.get("arm")
+                    require(arm in ARMS and row.get("identity") == plan["arms"][arm],
+                            "project, version or configuration mismatch")
+                    require(row.get("controls") == plan["controls"], "run controls mismatch")
+                    task, repeat = row.get("task"), row.get("repeat")
+                    require(tag(task) and task in tasks and type(repeat) is int and 1 <= repeat <= plan["repeats"],
+                            "unregistered task or repeat")
+                    require((task, repeat) not in results[arm], "duplicate arm, task and repeat")
+                    results[arm][task, repeat] = scores(row)
+                except ValueError as exc:
+                    reason = "invalid JSON" if isinstance(exc, json.JSONDecodeError) else str(exc)
+                    raise ValueError(f"results file {index}, line {number}: {reason}") from None
+    return {"planId": digest, "comparison": plan["comparison"], "repeats": plan["repeats"],
+            "registeredHiddenTasks": sum(split == "hidden" for _, split in tasks.values()),
+            "deltaDirection": "candidate-minus-baseline",
+            "all": comparison_report(tasks, plan["repeats"], results),
+            "strata": [
+                {"domain": domain, "split": split,
+                 **comparison_report({t for t, group in tasks.items() if group == (domain, split)},
+                                     plan["repeats"], results)}
+                for domain, split in sorted(set(tasks.values()))]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--database", type=Path)
     inputs.add_argument("--lab", type=Path, nargs="+")
+    inputs.add_argument("--plan-id", type=Path, metavar="PLAN")
+    inputs.add_argument("--paired", type=Path, nargs="+", metavar="PATH")
     parser.add_argument("--surface", choices=("bar", "device", "all"), default="bar")
     parser.add_argument("--since", help="UTC start, inclusive")
     parser.add_argument("--until", help="UTC end, exclusive")
     args = parser.parse_args()
-    data = history(args.database, args.surface, args.since, args.until) if args.database else [sample(p) for p in args.lab]
+    try:
+        if args.plan_id:
+            print(read_plan(args.plan_id)[1])
+            return
+        if args.paired:
+            data = paired(args.paired)
+        elif args.database:
+            data = history(args.database, args.surface, args.since, args.until)
+        else:
+            data = [sample(p) for p in args.lab]
+    except ValueError as exc:
+        parser.error(str(exc))
     print(json.dumps(data, indent=2, allow_nan=False))
 
 

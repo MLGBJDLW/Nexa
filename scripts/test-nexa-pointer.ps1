@@ -1,7 +1,8 @@
 # Opt-in Windows pointer regression. Only a disposable chat-like WinForms
 # control receives input. No accounts, real chats, providers or network.
-param([string]$TestBinary, [switch]$PopupOnly)
+param([string]$TestBinary, [switch]$PopupOnly, [switch]$Grid)
 $ErrorActionPreference = 'Stop'
+if ($PopupOnly -and $Grid) { throw 'Use a separate fixture for each surface.' }
 $case = 'pointer_flow::chat_hover_clicks_double_click_and_wheel'
 if ($PopupOnly) { $case = 'pointer_flow::transient_notice_receives_one_click_without_taking_focus' }
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -24,6 +25,7 @@ $app = $null
 New-Item -ItemType Directory -Path $dir | Out-Null
 try {
     if ($PopupOnly) { Set-Content -LiteralPath (Join-Path $dir 'popup-only') -Value 1 -Encoding ascii }
+    if ($Grid) { Set-Content -LiteralPath (Join-Path $dir 'grid') -Value 1 -Encoding ascii }
     @'
 using System;
 using System.IO;
@@ -93,6 +95,19 @@ class Notice : NativeWindow {
 }
 
 class Chat : Control {
+    [DllImport("dwmapi.dll")] static extern int DwmFlush();
+    readonly bool grid=File.Exists("grid");
+    int cell=0, round=0;
+    long presented, reaction;
+    void Present() {
+        Refresh();
+        if(DwmFlush()!=0) File.WriteAllText("lost","compositor");
+        presented=Stopwatch.GetTimestamp();
+    }
+    bool Hit(MouseEventArgs e) {
+        return e.Button==MouseButtons.Left && GetForegroundWindow()==FindForm().Handle &&
+            Math.Abs(e.X-(110+160*(cell%4)))<40 && Math.Abs(e.Y-(80+130*(cell/4)))<40;
+    }
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
@@ -148,6 +163,22 @@ class Chat : Control {
         Dock=DockStyle.Fill;
         BackColor=Color.White;
         DoubleBuffered=true;
+        if(grid) {
+            MouseDown+=(s,e)=>{
+                var now=Stopwatch.GetTimestamp();
+                if(!Hit(e) || presented==0 || reaction!=0) {File.WriteAllText("lost","down"); return;}
+                reaction=(now-presented)*1000000/Stopwatch.Frequency;
+            };
+            MouseUp+=(s,e)=>{
+                if(!Hit(e) || reaction<=0) {File.WriteAllText("lost","up"); return;}
+                File.AppendAllText("hits",round+" "+cell+" "+reaction+"\n");
+                reaction=0;
+                round++;
+                cell=(cell+5)%12;
+                Present();
+            };
+            return;
+        }
         SetStyle(ControlStyles.StandardDoubleClick|ControlStyles.StandardClick|ControlStyles.Selectable,true);
         MouseMove += (s,e) => {
             int next=Row(e.Location);
@@ -180,6 +211,13 @@ class Chat : Control {
     }
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);
+        if(grid) {
+            for(int i=0;i<12;i++) {
+                var brush=i==cell ? Brushes.DarkViolet : Brushes.LightGray;
+                e.Graphics.FillRectangle(brush,60+160*(i%4),30+130*(i/4),100,100);
+            }
+            return;
+        }
         for(int i=0;i<5;i++) {
             var color=i==hover ? Color.FromArgb(32,165,112) : Color.FromArgb(232,235,240);
             using(var brush=new SolidBrush(color)) e.Graphics.FillRectangle(brush,12,10+i*80,264,76);
@@ -201,6 +239,7 @@ class Chat : Control {
             AutoScaleMode=AutoScaleMode.None, MaximizeBox=false, ClientSize=new Size(700,420) };
         var chat=new Chat();
         f.Controls.Add(chat);
+        f.TopMost=true;
         if (File.Exists("popup-only")) {
             var area=Screen.PrimaryScreen.WorkingArea;
             f.StartPosition=FormStartPosition.Manual;
@@ -223,16 +262,28 @@ class Chat : Control {
             var activation=new Timer {Interval=320};
             activation.Tick+=delegate {
             activation.Stop();
-            if (File.Exists("popup-only") && GetForegroundWindow()!=f.Handle) FocusFixture(f);
+            if (GetForegroundWindow()!=f.Handle) FocusFixture(f);
             var p=chat.PointToScreen(Point.Empty);
-            if (!File.Exists("popup-only") || GetForegroundWindow()==f.Handle) chat.Record("ready");
+            if (!File.Exists("popup-only")) {
+                // UI Automation may still be bringing this exact form to
+                // the foreground. Never manufacture a focus-loss receipt
+                // before the first target has actually been presented.
+                var ready = new Timer { Interval=30 };
+                ready.Tick+=delegate {
+                    if(GetForegroundWindow()!=f.Handle) return;
+                    ready.Stop();
+                    if (chat.grid) chat.Present();
+                    chat.Record("ready");
+                };
+                ready.Start();
+            } else if (GetForegroundWindow()==f.Handle) chat.Record("ready");
             File.WriteAllText("origin",p.X+" "+p.Y);
             File.WriteAllText("window.tmp",f.Handle.ToInt64()+" "+Process.GetCurrentProcess().Id);
             File.Move("window.tmp","window");
             };
             activation.Start();
         };
-        var end=new Timer { Interval=60000 };
+        var end=new Timer { Interval=chat.grid ? 180000 : 60000 };
         end.Tick+=delegate { f.Close(); };
         end.Start();
         Application.Run(f);
@@ -251,7 +302,7 @@ class Chat : Control {
         (Get-Content -LiteralPath $ready -Raw).Trim().Split(' ')[1] -ne "$($app.Id)") {
         throw 'Could not verify the disposable chat.'
     }
-    if ($PopupOnly) {
+    if (!$app.HasExited) {
         # Show can return before Windows grants focus. Set focus only on
         # our temporary owner. The test independently checks HWND + PID
         # before creating the notification and again before dispatch.
@@ -259,16 +310,35 @@ class Chat : Control {
         $main=[IntPtr]::new([long]((Get-Content -LiteralPath $ready -Raw).Trim().Split(' ')[0]))
         $element=[System.Windows.Automation.AutomationElement]::FromHandle($main)
         if ($app.HasExited -or $element.Current.ProcessId -ne $app.Id -or $element.Current.Name -ne $tag) {
-            throw 'Temporary notification owner changed.'
+            throw 'Temporary pointer fixture changed.'
         }
         if (!$element.Current.HasKeyboardFocus) {
             try { $element.SetFocus() } catch [System.InvalidOperationException] {}
         }
         Start-Sleep -Milliseconds 200
     }
+    if (!$PopupOnly) {
+        for ($i=0; $i -lt 20 -and !(Test-Path -LiteralPath (Join-Path $dir 'events')); $i++) {
+            Start-Sleep -Milliseconds 50
+        }
+        if (!(Test-Path -LiteralPath (Join-Path $dir 'events'))) {
+            $failed=Join-Path $dir 'lost'
+            if (Test-Path -LiteralPath $failed) {
+                $reason=(Get-Content -LiteralPath $failed -Raw).Trim()
+                if ($reason -in 'covered','caption','changed','setup','focus','initial-focus','compositor') {
+                    throw "Pointer fixture focus check failed: $reason"
+                }
+            }
+            throw 'The pointer fixture never acquired the foreground. No control input sent.'
+        }
+    }
     $env:NEXA_POINTER_FIXTURE = $dir
     & $TestBinary --ignored --exact $case --nocapture
     if ($LASTEXITCODE) {
+        if ($Grid -and (Test-Path -LiteralPath (Join-Path $dir 'lost'))) {
+            $why=(Get-Content -LiteralPath (Join-Path $dir 'lost') -Raw).Trim()
+            if ($why -in 'down','up','compositor','focus','initial-focus') {Write-Output "Grid aborted: $why"}
+        }
         if ($PopupOnly) {
             $failure=Join-Path $dir 'lost'
             if (Test-Path -LiteralPath $failure) {
@@ -288,7 +358,7 @@ class Chat : Control {
         [void]$app.WaitForExit(2500)
     }
     if ((!$app -or $app.HasExited) -and (Get-Item -LiteralPath $dir).FullName -eq [IO.Path]::GetFullPath($dir)) {
-        foreach($file in 'Chat.cs','Chat.exe','events','origin','window','window.tmp','lost','popup-only','show','popup.tmp','popup','point','buttons') {
+        foreach($file in 'Chat.cs','Chat.exe','events','origin','window','window.tmp','lost','popup-only','show','popup.tmp','popup','point','buttons','grid','hits') {
             $item=Join-Path $dir $file
             if (Test-Path -LiteralPath $item -PathType Leaf) { Remove-Item -LiteralPath $item }
         }

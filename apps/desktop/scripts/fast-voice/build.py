@@ -1,4 +1,4 @@
-"""Build the optional Mandarin partial recognizer alongside a desktop binary.
+"""Build the optional Mandarin streaming recognizer alongside a desktop binary.
 
 Provide an extracted sherpa_onnx wheel/package and Zipformer directory. This
 script does not download anything or modify the system Python environment.
@@ -8,6 +8,7 @@ import hashlib
 import pathlib
 import shutil
 import subprocess
+import struct
 import sys
 
 P = pathlib.Path
@@ -47,7 +48,13 @@ for name, target in (
 for license_file in args.sherpa.parent.glob("sherpa_onnx-*.dist-info/licenses/LICENSE"):
     shutil.copy2(license_file, out / "LICENSE-sherpa-onnx")
 subprocess.run([args.cc, "-O2", "-Wall", "-I", args.sherpa / "include", source, *link, "-o", worker], check=True)
-check = subprocess.run([worker, "16000"], cwd=out, input=b"", capture_output=True, check=True, timeout=30)
-if check.stdout.strip() != b"ready":
-    raise RuntimeError("Recognizer startup failed")
+for rate in (16000, 24000):
+    # Two synthetic silent utterances. A stale or repeated end marker must
+    # never finalize another stream. No recording device is opened.
+    packet = lambda epoch, n=0: struct.pack("<II", epoch, n) + bytes(n * 2)
+    samples = packet(1, rate // 4) + packet(1) + packet(2, rate // 4) + packet(1) + packet(2) * 2
+    check = subprocess.run([worker, str(rate)], cwd=out, input=samples, capture_output=True,
+                           check=True, timeout=30)
+    if check.stdout.splitlines() != [b"ready\tfinal-v1", b"1\tfinal\t", b"2\tfinal\t"]:
+        raise RuntimeError(f"Recognizer initialization or turn binding failed for {rate} Hz")
 print("Verified", worker, hashlib.sha256(worker.read_bytes()).hexdigest())

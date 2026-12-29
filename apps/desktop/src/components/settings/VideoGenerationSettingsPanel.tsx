@@ -23,6 +23,7 @@ interface Settings {
 
 const providerNames: Record<string, string> = {
   openrouter: 'OpenRouter',
+  bytedance: 'Volcengine Ark (Beijing)',
   minimax: 'MiniMax',
   runway: 'Runway',
 };

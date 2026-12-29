@@ -89,6 +89,12 @@ pub trait LiveToolBridge: Send + Sync {
     fn voice_input(&self, _event: super::voice_input::Event) {}
     /// Local, uncommitted preview only. This is never an action or a ticket.
     fn voice_preview(&self, _turn: u64, _preview: &super::voice_input::Preview) {}
+    /// Opt in only for a sealed deterministic local answer. The callback owns
+    /// presentation, never a command ticket or a transcript. Returning false
+    /// keeps the configured recognizer authoritative for this utterance.
+    fn voice_local_answer(&self, _turn: u64, _answer: &str) -> bool {
+        false
+    }
     /// Optional transcription model for this very same realtime account.
     /// It never changes the connection or the configured visual executor.
     fn input_recognizer(&self) -> Option<&str> {

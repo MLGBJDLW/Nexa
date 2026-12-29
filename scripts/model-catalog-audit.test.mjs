@@ -1,3 +1,6 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { inspectDuplexCatalog } from './duplex-catalog.mjs';
+import duplexCatalog from '../shared/duplex-provider-presets.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import { isChatModelId } from '../shared/chat-model-ids.mjs';
 import agents from '../shared/external-agent-presets.json' with { type: 'json' };
@@ -10,6 +13,7 @@ import videoPresets from '../shared/video-provider-presets.json' with { type: 'j
 import {
   compareEndpointModels,
   compareCatalogInventory,
+  deepgramCatalogRows,
   fetchCatalogPages,
   googleCatalogMethod,
   mistralCatalogCapability,
@@ -295,6 +299,10 @@ await assert.rejects(fetchCatalogPages('https://catalog.example/models', {
 
 assert.deepEqual(normalizeCatalogModel('video', { modelId: 'MiniMax-H3', displayName: 'MiniMax H3', releaseStatus: 'ga', selectable: true }), { modelId: 'MiniMax-H3', displayName: 'MiniMax H3', releaseStatus: 'ga', selectable: true, id: 'MiniMax-H3', name: 'MiniMax H3', status: 'active' });
 assert.equal(normalizeCatalogModel('video', { modelId: 'gated', displayName: 'Gated', releaseStatus: 'unverified' }).status, 'gated');
+for (const model of videoPresets.flatMap(preset => preset.models).filter(m => m.releaseStatus === 'contract_pending')) {
+  assert.equal(normalizeCatalogModel('video', model).status, 'gated');
+  assert.equal(model.selectable, false);
+}
 
 // A withdrawn deadline is explicit evidence, unlike missing metadata; it is
 // not by itself permission to reactivate a retired model.
@@ -307,6 +315,21 @@ for (const metadata of [{}, { expiration_date: undefined }, { expiration_date: '
 }
 assert.deepEqual(compareEndpointModels(endpoint, [{ id: 'model-a', expiration_date: null }]).expirationChanged, []);
 
+const deepgramPage = {
+  stt: [
+    { canonical_name: 'nova-3-general', streaming: true },
+    { canonical_name: 'nova-3-general', streaming: true },
+    { canonical_name: 'nova-2-batch', streaming: false },
+    { canonical_name: 'flux-general-en', streaming: true },
+  ],
+  tts: [{ canonical_name: 'aura-2-thalia-en' }, { canonical_name: 'flux-sienna-en' }],
+};
+assert.deepEqual(deepgramCatalogRows(deepgramPage), [
+  { id: 'nova-3-general', operation: 'speech_to_text' },
+  { id: 'aura-2-thalia-en', operation: 'text_to_speech' },
+]);
+assert.throws(() => deepgramCatalogRows({ ...deepgramPage, stt: [{}] }), /invalid_catalog/);
+assert.throws(() => deepgramCatalogRows({ ...deepgramPage, tts: [] }), /incomplete_catalog/);
 const speechOutput = (voices, formats) => ({
   type: 'speech',
   supported_parameters: {
@@ -502,10 +525,11 @@ for (const [provider, modelId, existingDefault, apiStyle, audioInput, finalizati
   assert.equal(preset.transcription.audioInput, audioInput);
   assert.equal(preset.transcription.finalization, finalization);
   assert.ok(preset.requiresApiKey);
-  assert.deepEqual(preset.models.filter(model => model.recommended).map(model => model.id), [existingDefault]);
+  assert.deepEqual(preset.models.filter(model => model.recommended).map(model => model.id), [modelId]);
+  assert.equal(preset.models.find(model=>model.id===existingDefault)?.recommended,false);
   const model = preset.models.find(model => model.id === modelId);
   assert.equal(model.status, 'active');
-  assert.equal(model.recommended, false);
+  assert.equal(model.recommended, true);
   assert.equal(model.aliases, undefined);
   assert.deepEqual(sttPresets.filter(p => p.models.some(model => model.id === modelId)).map(p => p.id), [provider]);
   assert.ok(!isChatModelId(`models/${modelId}`));
@@ -558,15 +582,27 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
     assert.equal(model('openrouter', id).status, 'deprecated', id);
     assert.equal(model('openrouter', id).deprecationDate, date, id);
   }
-  for (const id of ['google/gemini-3.1-flash-lite-preview', 'google/gemini-2.5-pro-preview']) {
-    assert.deepEqual([model('openrouter', id).status, model('openrouter', id).deprecationDate, model('openrouter', id).recommended, model('openrouter', id).replacementModelId], ['removed', '2026-12-28', false, undefined]);
+  for (const id of ['google/gemini-3.1-flash-lite-preview','google/gemini-2.5-pro-preview']) {
+    const entry = orText(id);
+    assert.deepEqual([entry.status,entry.recommended,entry.deprecationDate,entry.replacementModelId],
+      ['removed',false,'2026-12-28',undefined]);
   }
+  for (const id of ['perplexity/sonar','perplexity/sonar-deep-research','perplexity/sonar-reasoning-pro']) {
+    const entry = orText(id);
+    assert.equal(entry.supportsStructuredOutput,true);
+    assert.ok(entry.supportedParameters.includes('structured_outputs'));
+    assert.ok(!entry.supportedParameters.includes('response_format'));
+    assert.equal(entry.supportsTools,false);
+  }
+  assert.equal(orText('perplexity/sonar-pro').supportsStructuredOutput,false);
   assert.equal(model('vercel-ai-gateway', 'subquadratic/subq-savant-1.5').maxOutputTokens, 4_194_304);
   assert.equal(orText('subquadratic/subq-savant-1.5').maxOutputTokens, 32_768);
   assert.equal(openRouterDecision.models.find(row => row.id === 'subquadratic/subq-snap-1.3').contextTokens, 393_216);
   assert.equal(isChatModelId('subquadratic/subq-snap-1.3'), false);
   assert.equal(model('openai', 'gpt-5').status, 'removed');
   assert.equal(model('google', 'gemini-4-argon').replacementModelId, 'gemini-4-carbon');
+  assert.equal(model('google', 'gemini-4-argon').access, 'account_enablement');
+  assert.ok(model('anthropic', 'claude-haiku-4-5').aliases.includes('claude-haiku-4-5-20251001'));
   assert.equal(model('vertex', 'gemini-4-argon').status, 'active');
   assert.equal(model('openrouter', 'google/gemini-4-argon').status, 'active');
 }
@@ -653,14 +689,15 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
     ['qwen-code', '0.34.0', 'qwen', '@qwen-code/qwen-code'],
     ['qoder', '1.2.7', 'npx', '@qoder-ai/qodercli'],
+    ['minimax-code', '0.9.3', 'npx', '@minimax-ai/code-acp'],
   ]) {
     const row = agents.find(item => item.registryId === id);
     const pin = pack + '@' + version;
     assert.deepEqual([row.registryVersion, row.command, row.distribution.npx.package], [version, command, pin]);
-    if (command === 'npx') assert.deepEqual(row.args, ['--yes', pin, '--acp']);
+    const flag = id === 'minimax-code' ? 'acp' : '--acp';
+    if (command === 'npx') assert.deepEqual(row.args, ['--yes', pin, flag]);
+    assert.deepEqual(row.distribution.npx.args, id === 'codex-acp' ? undefined : [flag]);
   }
-  const minimax = agents.find(row => row.registryId === 'minimax-code');
-  assert.deepEqual([minimax.registryVersion, minimax.command, minimax.args, minimax.distribution.npx], ['0.9.3', 'npx', ['--yes', '@minimax-ai/code-acp@0.9.3', 'acp'], {package: '@minimax-ai/code-acp@0.9.3', args: ['acp']}]);
   assert.ok(!agents.some(row => ['agoragentic-acp', 'kimi'].includes(row.registryId)));
 }
 
@@ -691,7 +728,6 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
   }
 }
 
-process.stdout.write('model catalog audit fixtures passed\n');
 
 // Versioned ACP archives retain all eight Claude desktop platforms and exact pins.
 {
@@ -739,3 +775,48 @@ process.stdout.write('model catalog audit fixtures passed\n');
   }
   assert.ok(!agents.some(row => row.registryId === 'kimi'));
 }
+
+
+{
+  const checked = inspectDuplexCatalog(duplexCatalog, textPresets);
+  assert.deepEqual(checked.errors, []);
+  const identities = new Set();
+  for (const route of duplexCatalog.protocols) {
+    for (const id of [...route.models.map(row => row.id), route.translator, route.serviceModel].filter(Boolean)) {
+      assert.equal(isChatModelId(id), false, id);
+      identities.add(id);
+    }
+    const damaged = structuredClone(duplexCatalog);
+    damaged.profiles[route.models[0].profile].voiceSetsByHost = { 'invalid.example.com': 'missing' };
+    assert.ok(inspectDuplexCatalog(damaged, textPresets).errors.length);
+  }
+  for (const mutate of [
+    route => { route.defaultModel = 'nonexistent'; },
+    route => { route.models[0].profile = 'unsupported'; },
+    route => { route.models[0].replacement = route.models[0].id; },
+    route => { route.accountBases = ['http://insecure.invalid/v1']; },
+    route => { route.models.push({ ...route.models[0] }); },
+    route => { route.models[0].expiresAt = '2027-02-31'; },
+  ]) {
+    const damaged = structuredClone(duplexCatalog);
+    mutate(damaged.protocols[0]);
+    assert.ok(inspectDuplexCatalog(damaged, textPresets).errors.length);
+  }
+
+  // Refuse a second list of exact model IDs in the live adapters or selectors.
+  // Tests can use literal fixtures to exercise a particular protocol version.
+  for (const folder of ['crates/core/src/live_analysis/', 'apps/desktop/src/features/live/',
+    'apps/desktop/src-tauri/src/commands/live/', 'apps/mobile/src-tauri/src/']) {
+    const root = new URL('../' + folder, import.meta.url);
+    for (const file of readdirSync(root)) {
+      if (!/\.(rs|tsx?)$/.test(file) || /tests?\./.test(file)) continue;
+      if (folder.includes('/mobile/') && file !== 'live.rs') continue;
+      const production = readFileSync(new URL(file, root), 'utf8').split(/^#\[(?:cfg\(test\)|test|tokio::test)\]/m)[0];
+      for (const match of production.matchAll(/["'\x60]([^"'\x60\r\n]+)["'\x60]/g)) {
+        assert.ok(!identities.has(match[1]), folder + file + ': read ' + match[1] + ' from the shared duplex catalog');
+      }
+    }
+  }
+}
+
+process.stdout.write('model catalog audit fixtures passed\n');

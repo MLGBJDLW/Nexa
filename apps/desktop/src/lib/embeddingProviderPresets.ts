@@ -62,6 +62,16 @@ export function defaultEmbeddingModel(preset: EmbeddingProviderPreset): Embeddin
     && model.descriptor.availableToCredential !== false) ?? null;
 }
 
+// Mirror the host validation for manually entered model IDs and older
+// saved dimensions. A validation failure must never change a vector space.
+export function embeddingDimensionsValid(model: EmbeddingModelPreset | undefined, dimensions: number): boolean {
+  if (!Number.isInteger(dimensions) || dimensions < 1 || dimensions > 65536) return false;
+  if (!model) return true;
+  if (!model.supportsDimensionOverride) return dimensions === model.dimensions;
+  if (model.allowedDimensions?.length) return model.allowedDimensions.includes(dimensions);
+  return dimensions >= (model.minDimensions ?? 1) && dimensions <= (model.maxDimensions ?? model.dimensions);
+}
+
 export function findEmbeddingProviderPreset(baseUrl: string): EmbeddingProviderPreset | null {
   const normalized = normalizeModelEndpointUrl(baseUrl);
   const region = alibabaWorkspaceRegion(baseUrl);

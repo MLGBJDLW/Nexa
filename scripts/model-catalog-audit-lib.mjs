@@ -13,7 +13,10 @@ function stringArray(value) {
 /** Video presets carry operation contracts under their own public schema. */
 export function normalizeCatalogModel(surface, model) {
   if (surface !== 'video') return model;
-  const status = { ga: 'active', preview: 'preview', deprecated: 'deprecated', retired: 'removed', unverified: 'gated' }[model.releaseStatus];
+  const status = {
+    ga: 'active', preview: 'preview', deprecated: 'deprecated', retired: 'removed',
+    unverified: 'gated', contract_pending: 'gated',
+  }[model.releaseStatus];
   return { ...model, id: model.modelId, name: model.displayName, ...(status ? { status } : {}) };
 }
 
@@ -358,8 +361,24 @@ export function compareCatalogInventory(endpoint, rows) {
   return comparison;
 }
 
+/** Deepgram v1 lists separate voices and many per-language/per-version ASR rows.
+ * Keep only streaming Nova 2+ and Aura. Flux uses the independent v2 API. */
+export function deepgramCatalogRows(payload) {
+  const { stt, tts } = payload ?? {};
+  const valid = row => typeof row?.canonical_name === 'string' && row.canonical_name.trim();
+  if (!Array.isArray(stt) || !Array.isArray(tts)
+    || stt.some(row => !valid(row) || typeof row.streaming !== 'boolean')
+    || tts.some(row => !valid(row))) throw new Error('invalid_catalog');
+  const nova = stt.filter(row => row.streaming && /^nova-(?:[2-9]|\d{2,})(?:-|$)/.test(row.canonical_name));
+  const aura = tts.filter(row => row.canonical_name.startsWith('aura-'));
+  if (!nova.length || !aura.length) throw new Error('incomplete_catalog');
+  const project = (rows, operation) => [...new Set(rows.map(row => row.canonical_name))]
+    .map(id => ({ id, operation }));
+  return [...project(nova, 'speech_to_text'), ...project(aura, 'text_to_speech')];
+}
+
 /** Follow catalog-owned pagination under one deadline and origin boundary. */
-export async function fetchCatalogPages(initialUrl, { headers, fetchImpl = fetch } = {}) {
+export async function fetchCatalogPages(initialUrl, { headers, fetchImpl = fetch, readPage } = {}) {
   const origin = new URL(initialUrl).origin;
   const seen = new Set();
   const rows = [];
@@ -373,7 +392,7 @@ export async function fetchCatalogPages(initialUrl, { headers, fetchImpl = fetch
     const response = await fetchImpl(parsed.href, { headers, signal, redirect: 'error' });
     if (!response.ok) throw new Error(`http_${response.status}`);
     const payload = await response.json();
-    const page = payload?.data ?? payload?.models;
+    const page = readPage ? readPage(payload) : payload?.data ?? payload?.models;
     if (!Array.isArray(page) || page.some(model => typeof (model?.id ?? model?.name) !== 'string')) throw new Error('invalid_catalog');
     rows.push(...page);
     if (Number.isInteger(payload.total_count)) total = payload.total_count;

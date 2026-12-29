@@ -48,6 +48,8 @@ class PhoneSpeech(private val activity: Activity) {
     private var tts: TextToSpeech? = null
     private var ready = false
     private var speaking: Invoke? = null
+    private var speechRequestedAt = 0L
+    private var playbackStartMs: Long? = null
     private var speechId = ""
     private var engineGeneration = 0L
     private var initTimeout: Runnable? = null
@@ -200,6 +202,8 @@ class PhoneSpeech(private val activity: Activity) {
         finishRecognition(error = "speech_cancelled")
         stopSpeech()
         speaking = invoke
+        speechRequestedAt = SystemClock.elapsedRealtime()
+        playbackStartMs = null
         val requestId = UUID.randomUUID().toString(); speechId = requestId
         if (ready) play(invoke, requestId)
         else if (tts == null) {
@@ -261,7 +265,12 @@ class PhoneSpeech(private val activity: Activity) {
             private fun current(id: String?, action: () -> Unit) {
                 main.post { if (speechId == requestId && id == currentId) action() }
             }
-            override fun onStart(utteranceId: String?) = current(utteranceId) { expectProgress(durationBudget) }
+            override fun onStart(utteranceId: String?) = current(utteranceId) {
+                if (playbackStartMs == null && utteranceId == "$requestId:0") {
+                    playbackStartMs = SystemClock.elapsedRealtime() - speechRequestedAt
+                }
+                expectProgress(durationBudget)
+            }
             override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) =
                 current(utteranceId) { expectProgress(20_000) }
             override fun onDone(utteranceId: String?) = current(utteranceId) { next() }
@@ -279,7 +288,10 @@ class PhoneSpeech(private val activity: Activity) {
         main.removeCallbacks(playbackTimeout)
         val pending = speaking; speaking = null; speechId = ""
         runCatching { tts?.setOnUtteranceProgressListener(null) }
-        if (error == null) pending?.resolve(JSObject()) else pending?.reject(error)
+        val output = JSObject()
+        playbackStartMs?.let { output.put("playbackStartMs", it) }
+        playbackStartMs = null
+        if (error == null) pending?.resolve(output) else pending?.reject(error)
     }
     fun play(invoke: Invoke) = activity.runOnUiThread { cancelListening(); stopSpeech(); audioPlayer.play(invoke) }
     fun stopSpeech() {

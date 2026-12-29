@@ -15,6 +15,13 @@ that owns the behavior.
   Windows needs Microsoft C++ Build Tools with Desktop development with C++, an
   MSVC Rust toolchain, and WebView2; macOS needs Xcode or its command-line tools;
   Linux needs the distribution's WebKitGTK 4.1 and associated development libraries.
+- Windows and Android bundle SQLCipher with a source build of OpenSSL.
+  Use native Perl on Windows (for example Strawberry Perl) and have
+  `cl.exe`, `link.exe`, `nmake.exe` and the Windows SDK available in the same
+  x64 developer shell. Linux Android builds require Perl, Make and the NDK.
+  For Android cross-compilation on Windows, [the ARM64 script](scripts/build-android-arm64.ps1)
+  selects Git's Unix Perl for OpenSSL. Pass `-PerlLibrary` pointing at a full
+  Perl installation's lib directory when the Git installation lacks modules.
 - Optional feature runtimes depend on the work: FFmpeg/ffprobe and speech models
   for media ingestion, model files for OCR/local embeddings, and Office runtimes
   for native document acceptance.
@@ -22,6 +29,18 @@ that owns the behavior.
 For the exact Linux CI package set, see [ci.yml](.github/workflows/ci.yml).
 The application bundle's macOS minimum is declared in
 [tauri.conf.json](apps/desktop/src-tauri/tauri.conf.json).
+
+## Run control tests on Windows
+
+From the repository root, run `pwsh -NoProfile -File scripts/test-control-windows.ps1`.
+Use `-Full` to run the complete core, desktop and remote suites in one Cargo
+invocation. The script locates an x64 Visual Studio developer environment
+or the extracted MSVC toolset under `target/vctools` and an xwin SDK.
+It checks the linker and native Perl, runs the locked MSVC build and
+requires positive test counts. Results go to `target/control-validation`.
+Use `-EnvironmentOnly` in the current PowerShell process to prepare other
+Cargo commands. Git Perl is appropriate for Android's Unix target only.
+The optional Windows overlay smoke requires an interactive desktop.
 
 ## Development
 

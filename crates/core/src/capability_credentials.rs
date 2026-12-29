@@ -28,6 +28,8 @@ pub struct RouteModel {
     #[serde(default)]
     pub native_diarization: bool,
     #[serde(default)]
+    pub(crate) secondary_language_hints: bool,
+    #[serde(default)]
     recommended: bool,
     status: Option<String>,
     pub(crate) language_options: Option<Vec<String>>,

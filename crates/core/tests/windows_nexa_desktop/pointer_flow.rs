@@ -199,7 +199,7 @@ async fn chat_hover_clicks_double_click_and_wheel() {
     // Every click moves onto a different row, changing the hover paint
     // between the source frame and the real button-down. Expected counters:
     // left down/up, right down/up, double-click, wheel detents, first message.
-    for (id, row, mut args, expected) in [
+    let chat = [
         (
             "initial",
             -1,
@@ -248,11 +248,32 @@ async fn chat_hover_clicks_double_click_and_wheel() {
             json!({"action":"scroll","scroll_y":-3,"wait_ms":500}),
             [4, 4, 1, 1, 1, 6, 0],
         ),
-    ] {
+    ];
+    // One unscored warm-up, then four passes over each of twelve cells.
+    // Counterbalance the extra observe for each cell across successive passes.
+    let grid = dir.join("grid").is_file();
+    let mut cell = None;
+    let mut hits = 0;
+    let mut extra_ms = 0;
+    let mut steps = vec![chat[0].clone()];
+    if grid {
+        for i in 0..=48 {
+            if i > 0 && ((i - 1) % 2 + (i - 1) / 12) % 2 == 0 {
+                steps.push(chat[0].clone());
+            }
+            steps.push(("grid", -1, json!({"action":"click","wait_ms":80}), [0; 7]));
+        }
+    } else {
+        steps.extend(chat.into_iter().skip(1));
+    }
+    let center = |index: i32| (left + 110 + 160 * (index % 4), top + 80 + 130 * (index / 4));
+    for (id, row, mut args, expected) in steps {
         println!("pointer_step={id} source_frame={frame}");
         check(id);
-        if frame != 0 {
-            let (px, py) = if row >= 0 {
+        if id != "initial" {
+            let (px, py) = if grid {
+                center(cell.take().expect("missing observed target"))
+            } else if row >= 0 {
                 (left + 175, top + 48 + 80 * row)
             } else {
                 (left + 485, top + 205)
@@ -322,14 +343,14 @@ async fn chat_hover_clicks_double_click_and_wheel() {
             },
             data["pointerDispatch"]
         );
-        if frame != 0 {
+        if id != "initial" {
             let p = &data["pointerDispatch"];
             assert_eq!(
                 p["requestedDelivered"], true,
                 "{id}: missing actual input receipt"
             );
             match id {
-                "single" | "left" | "right" | "double" => {
+                "single" | "left" | "right" | "double" | "grid" => {
                     let count = if id == "double" { 2 } else { 1 };
                     assert_eq!(p["buttonDown"], count);
                     assert_eq!(p["buttonUp"], count);
@@ -347,6 +368,39 @@ async fn chat_hover_clicks_double_click_and_wheel() {
         let next = data["frame"].as_u64().unwrap();
         assert!(next > frame, "{id}: stale image");
         frame = next;
+        let meta = camera.frame_metadata(frame).unwrap();
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(out.attachments[0].data["base64"].as_str().unwrap())
+            .unwrap();
+        let image = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        if grid {
+            let mut candidates = (0..12).filter(|&index| {
+                let (px, py) = center(index);
+                let (x, y) = point(&meta, px - 22, py - 22);
+                let [r, g, b] = image
+                    .get_pixel(
+                        (image.width() - 1) * x / 1000,
+                        (image.height() - 1) * y / 1000,
+                    )
+                    .0;
+                (95..200).contains(&r) && g < 55 && b > 160
+            });
+            let seen = candidates.next().expect("target missing or masked");
+            assert!(candidates.next().is_none(), "ambiguous target");
+            if id == "grid" {
+                let log = std::fs::read_to_string(dir.join("hits")).unwrap();
+                assert_eq!(log.lines().count(), hits + 1);
+                let receipt = log.lines().last().unwrap();
+                println!("GRID {receipt} {extra_ms}");
+                hits += 1;
+                extra_ms = 0;
+            } else {
+                assert!(cell.is_none_or(|previous| previous == seen));
+                extra_ms = started.elapsed().as_millis();
+            }
+            cell = Some(seen);
+            continue;
+        }
         assert_eq!(
             &receipt[1..8],
             &expected,
@@ -361,11 +415,6 @@ async fn chat_hover_clicks_double_click_and_wheel() {
                 assert_eq!(receipt[10], row, "{id}: wrong double-click target");
             }
         }
-        let meta = camera.frame_metadata(frame).unwrap();
-        let jpeg = base64::engine::general_purpose::STANDARD
-            .decode(out.attachments[0].data["base64"].as_str().unwrap())
-            .unwrap();
-        let image = image::load_from_memory(&jpeg).unwrap().to_rgb8();
         let (x, y, color) = if row >= 0 {
             (240, 48 + 80 * row, [32, 165, 112])
         } else {

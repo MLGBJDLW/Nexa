@@ -13,6 +13,8 @@
 | [Phone access](remote-access.md) | Pair a phone, select LAN/public routes, use remote chat, or diagnose a connection |
 | [Native mobile application](MOBILE_APP.md) | Run tasks on Android, pair a computer, manage phone-control permissions, or build the independent mobile release |
 | [Voice and Live](LIVE.md) | Use dictation, live audio/video input, records, and summaries |
+| [顾问团队与执行分工](ADVISOR_TEAMS.zh-CN.md) | 自定义顾问、复用团队、查看顾问与执行线程的结果 |
+| [Nexa Mode 配对评测与实时链路](NEXA_MODE_EVALUATION.zh-CN.md) | 比较顾问编排、检查任务覆盖率、验证实时图像与本地识别 |
 | [Computer Use and local images](COMPUTER_USE.md) | Native input, physical coordinates, control feedback, recovery, and direct image inspection |
 | [Desktop Pets](DESKTOP_PETS.md) | Pick a pet, follow project tasks, import a pack or recover a hidden pet |
 | [Local HTML preview](local-html-preview.md) | Open interactive local HTML with an explicit asset list |

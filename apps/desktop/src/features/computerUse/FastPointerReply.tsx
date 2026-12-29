@@ -3,10 +3,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom';
 import { adjustLook, replyLookStyle, type ReplyLook, type OverlayEdit } from './replyAppearance';
 import { compactControlReply as shortReply, visibleControlReply } from './fastReply';
+import { afterVisibleText, type CommandTiming } from './fastTiming';
 import './fastPointerReply.css';
 
 // Windows supplies orientation changes from the compositor-paced native worker.
-type Caption = {revision:number; text:string; look?:ReplyLook; reverse?:boolean; paint?:string};
+type Caption = {revision:number; text:string; look?:ReplyLook; reverse?:boolean; paint?:string; presented?:boolean};
+type InlineCaption = Caption & { measurement?: CommandTiming };
 const lifetime = (text:string)=>Math.min(18000,Math.max(5500,1600+Array.from(text).length*110));
 
 export { shortReply };
@@ -81,15 +83,17 @@ export function FastPointerReplyPage() {
   const revision=caption?.revision;
   const text=caption && shortReply(caption.text);
   const nativeFollow=caption?.reverse!==undefined;
+  const [placed,setPlaced]=useState<number>();
   useEffect(()=>{
-    if(!text || !caption?.paint||typeof BroadcastChannel==='undefined')return;
+    const glyph=root.current?.querySelector('span');
+    if(!text || !glyph || !caption?.paint || typeof BroadcastChannel==='undefined' ||
+        !(nativeFollow ? caption.presented : placed===revision))return;
     const id=caption.paint;
-    const frame=requestAnimationFrame(()=>{
+    return afterVisibleText(glyph,()=>{
       const channel=new BroadcastChannel('nexa:bar-paint');
       channel.postMessage(id);channel.close();
     });
-    return ()=>cancelAnimationFrame(frame);
-  },[caption?.paint,text]);
+  },[caption?.paint,caption?.presented,nativeFollow,placed,revision,text]);
   useLayoutEffect(()=>{
     const element=root.current;
     if(!element||!text||revision===undefined)return;
@@ -100,6 +104,7 @@ export function FastPointerReplyPage() {
       try{
         const flipped=await invoke<boolean|null>('fast_pointer_place_cmd',{revision,width,height,dismiss:false});
         if(stopped || nativeFollow || flipped===null)return;
+        setPlaced(revision);
         setReverse(flipped);
         frame=window.requestAnimationFrame(place);
       }catch{/* The host may have retired this caption. */}
@@ -121,8 +126,13 @@ export function FastPointerReplyPage() {
 
 // Inline fallback for a non-native host. Match the placement contract of
 // the click-through desktop window, including edges and pointer movement.
-function InlineReply({caption}:{caption:Caption}) {
+function InlineReply({caption}:{caption:InlineCaption}) {
   const ref=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    const glyph=ref.current?.querySelector('span');
+    const measurement=caption.measurement;
+    if (glyph && measurement) return afterVisibleText(glyph,()=>measurement.mark('replyPaint'));
+  },[caption]);
   const [reverse,setReverse]=useState(false);
   useLayoutEffect(()=>{
     function place(x:number,y:number){
@@ -170,7 +180,7 @@ function receiptOnly(answer:string) {
 }
 
 export function usePointerReply(owner:string,epoch:string,collapsed:boolean,answer:string,completedInput:boolean,measurement?:import('./fastTiming').CommandTiming,preview?:string) {
-  const [inline,setInline]=useState<Caption|null>(null);
+  const [inline,setInline]=useState<InlineCaption|null>(null);
   const serial=useRef(0);
   const last=useRef('');
   const visible=useRef<{text:string;until:number}|undefined>(undefined);
@@ -183,7 +193,7 @@ export function usePointerReply(owner:string,epoch:string,collapsed:boolean,answ
     const revision=++serial.current;
     if(isTauri()){
       void invoke('fast_pointer_reply_cmd',{owner,text,look:look.current,paint:text?measure?.painting():undefined}).catch(()=>{});
-    }else {setInline(text?{revision,text,look:look.current}:null);if(text&&measure)requestAnimationFrame(()=>requestAnimationFrame(()=>measure.mark('replyPaint')));}
+    }else setInline(text?{revision,text,look:look.current,measurement:measure}:null);
   },[owner]);
   const tracking=useRef(false);
   const provisional=useRef(false);

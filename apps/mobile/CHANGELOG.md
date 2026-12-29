@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Highlights
+
+- Ask Android to tap a named control, enter text and scroll in one request. Nexa checks the effect at each step and can refresh a stale view before sending input.
+- Taps survive unrelated animation and missing browser clicks. Use the pen, arrow or rectangle in a paired screen viewer to mark a point locally without operating the other device.
+- Save, test or remove a dedicated voice key on the phone, including Grok Voice and StepAudio Realtime. Pick an account region and voice, and review suggested upgrades before saving. A removed voice key cannot silently send calls to a different account.
+- Select Deepgram Aura voices and see when automatic read-aloud starts on supported devices.
+- Get an immediate local result for short subtraction requests such as `82-17`, even when offline.
+- Nexa checks the last page of control receipts before reporting completion. Confirmed phone actions no longer appear as uncertain after a successful tap or scroll.
+- Updated the shared model catalogs and bundled SQLCipher.
+
 ## [0.6.27](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.26...nexa-mobile-v0.6.27) (2026-12-28)
 
 ### Highlights

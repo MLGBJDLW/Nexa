@@ -1823,6 +1823,11 @@ impl Database {
             return Ok(None);
         }
         let db = self.conn();
+        if let Some(preview) =
+            crate::task_orchestrator::control::recovery_preview(&db, workspace, connection, model)?
+        {
+            return Ok(Some(preview));
+        }
         let mut stmt=db.prepare(
             "SELECT r.id,r.status,m.content,r.error_message IS NOT NULL,m.id,r.turn_id
              FROM agent_task_runs r
@@ -3092,7 +3097,7 @@ impl Database {
                 crate::control_history::artifacts(&message.conversation_id,&message.id,artifacts_json,true)?,
                 message.token_count,
                 next,
-                &message.thinking,
+                message.thinking.as_deref().map(|text|crate::control_history::store(&message.conversation_id,&message.id,"thinking",text)).transpose()?.as_deref(),
                 images.store(&tx)?,
             ],
         )?;
@@ -3811,7 +3816,7 @@ impl Database {
             "SELECT id, run_id, event_type, label, status, payload_json, created_at
              FROM agent_task_run_events
              WHERE run_id = ?1
-             ORDER BY created_at ASC",
+             ORDER BY created_at ASC, rowid ASC",
         )?;
         let rows = stmt.query_map(rusqlite::params![run_id], |row| {
             Ok(AgentTaskRunEvent {
@@ -6889,7 +6894,12 @@ mod tests {
         assert_eq!(restored[0].content, head.content);
         assert_eq!(restored[0].artifacts, head.artifacts);
         assert!(db.conn().query_row("SELECT content LIKE 'nexa-bar:v1:%' AND instr(artifacts_json,'private rules')=0 FROM messages WHERE id='head'",[],|r|r.get::<_,bool>(0)).unwrap());
-        db.conn().execute("UPDATE messages SET content=(SELECT content FROM messages WHERE id='head') WHERE id='tail'",[]).unwrap();
+        let swapped = "UPDATE messages SET content=(SELECT content FROM messages WHERE id='head') WHERE id='tail'";
+        assert!(db.conn().execute(swapped, []).is_err());
+        // Simulate pre-existing damage and retain independent branch validation.
+        db.conn().execute_batch(&format!(
+            "UPDATE privacy_chat_state SET guard=1; {swapped}; UPDATE privacy_chat_state SET guard=0;"
+        )).unwrap();
         let count = || {
             db.conn()
                 .query_row("SELECT count(*) FROM conversations", [], |r| {

@@ -1,4 +1,12 @@
 {
+  "savedTeams": "Équipes enregistrées",
+  "teamName": "Nom de l’équipe",
+  "teamHint": "Enregistrez les modèles, les rôles et les réglages de qualité sur cet appareil pour les réutiliser dans d’autres discussions.",
+  "customAdvisor": "Conseiller personnalisé",
+  "advisorName": "Nom unique",
+  "advisorBrief": "Rôle et points à vérifier",
+  "advisorDefault": "Les préréglages utilisent la connexion principale. Attribuez des rôles pour consulter d’autres modèles. Chaque appel consomme des jetons.",
+  "advisorSkipped": "Ignoré",
   "architecture": "Architecture",
   "roleAssignment": "Rôles des modèles",
   "actorRole": "Exécution et réponse",

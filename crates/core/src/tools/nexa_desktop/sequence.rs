@@ -101,6 +101,7 @@ pub(super) fn extend_schema(fields: &mut Value) {
         .unwrap()
         .push(json!(plan::ACTION));
     let commands = &mut fields["commands"];
+    commands["maxItems"] = json!(plan::MAX_NAMED_STEPS);
     commands["description"] = json!("Prefer verified_sequence for 2–3 known moves and scrolls in one foreground window, including at least one scroll. Provide x,y on each. Use one outer frame. Stop and inspect if a later target depends on new content. For sequence use click+type, move+click or hold+drag+release only.");
     let item = &mut commands["items"]["properties"];
     item["action"]["enum"]
@@ -446,6 +447,11 @@ mod tests {
                 r#"Click "Drafts"; click "Search"; type "Orchard""#,
                 "control_chain",
                 3,
+            ),
+            "ExtendedChain" => (
+                r#"Click "Title"; type "Spring"; click "City"; type "Kyoto"; click "Search"; type "Orchard""#,
+                "control_chain",
+                6,
             ),
             _ => panic!("Unknown fixture case"),
         };

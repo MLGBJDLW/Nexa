@@ -31,6 +31,7 @@ pub struct StoredDocumentChunk {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseStorageStats {
+    pub protection: Option<&'static str>,
     pub allocated_bytes: u64,
     pub reusable_bytes: u64,
     pub optimization_temp_bytes: u64,
@@ -54,6 +55,7 @@ impl Database {
     /// Open a file-backed database with WAL mode, PRAGMAs, and auto-migration.
     pub fn new(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let mut conn = Connection::open(path.as_ref())?;
+        crate::private_database::unlock(&conn, path.as_ref())?;
         // The Android SQLite build keeps temporary databases in memory. New
         // files can instead return free pages in small incremental batches.
         // Changing an existing file would require a full rebuild.
@@ -189,6 +191,7 @@ impl Database {
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        crate::private_database::unlock(&conn, path)?;
         crate::lexical::register(&conn)?;
         crate::privacy::chat::register(&conn)?;
         crate::snapshot_store::register(&conn)?;
@@ -243,7 +246,13 @@ impl Database {
         &self,
         conn: &Connection,
     ) -> Result<DatabaseStorageStats, CoreError> {
-        let page_size: u64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        // A keyed connection returns a decimal string for PRAGMA page_size.
+        // The table-valued pragma has a stable name across both codecs.
+        let page_size: u64 = conn.query_row(
+            "SELECT CAST(page_size AS INTEGER) FROM pragma_page_size()",
+            [],
+            |row| row.get(0),
+        )?;
         let page_count: u64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
         let free_pages: u64 = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
         let main_file_bytes = self
@@ -260,6 +269,7 @@ impl Database {
         });
         let allocated_bytes = page_count.saturating_mul(page_size);
         Ok(DatabaseStorageStats {
+            protection: crate::private_database::state(self.db_path()),
             allocated_bytes,
             optimization_temp_bytes: crate::storage_optimization::temporary_space(
                 conn,

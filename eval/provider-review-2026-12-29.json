@@ -1,0 +1,1064 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-29T04:50:57.467Z",
+  "hasDrift": true,
+  "completedProbeCount": 14,
+  "attemptedProbeCount": 14,
+  "failedProbeCount": 0,
+  "staticValidation": {
+    "endpointCount": 125,
+    "modelCount": 2815,
+    "errors": []
+  },
+  "duplex": {
+    "errors": [],
+    "reviewedAt": "2026-12-29",
+    "routes": [
+      {
+        "protocol": "openAiRealtime",
+        "defaultModel": "gpt-realtime-2.1",
+        "documentationRef": "https://developers.openai.com/api/docs/guides/realtime-conversations",
+        "translator": "gpt-realtime-translate",
+        "models": [
+          {
+            "id": "gpt-realtime-2.1",
+            "profile": "realtime",
+            "wire": "realtime",
+            "voices": 10,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gpt-realtime-2.1-mini",
+            "profile": "realtime",
+            "wire": "realtime",
+            "voices": 10,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gpt-realtime-2",
+            "profile": "realtime",
+            "status": "deprecated",
+            "expiresAt": "2027-06-01",
+            "replacement": "gpt-realtime-2.1",
+            "wire": "realtime",
+            "voices": 10,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gpt-realtime-1.5",
+            "profile": "realtime",
+            "wire": "realtime",
+            "voices": 10,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gpt-realtime",
+            "profile": "realtime",
+            "status": "deprecated",
+            "expiresAt": "2027-01-20",
+            "replacement": "gpt-realtime-2.1",
+            "wire": "realtime",
+            "voices": 10,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gpt-realtime-2025-08-28",
+            "profile": "realtime",
+            "status": "deprecated",
+            "expiresAt": "2027-01-20",
+            "replacement": "gpt-realtime-2.1",
+            "wire": "realtime",
+            "voices": 10,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gpt-realtime-mini",
+            "profile": "realtime",
+            "status": "deprecated",
+            "expiresAt": "2027-01-20",
+            "replacement": "gpt-realtime-2.1-mini",
+            "wire": "realtime",
+            "voices": 10,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gpt-realtime-mini-2025-12-15",
+            "profile": "realtime",
+            "status": "deprecated",
+            "expiresAt": "2027-01-20",
+            "replacement": "gpt-realtime-2.1-mini",
+            "wire": "realtime",
+            "voices": 10,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gpt-live-1.2",
+            "profile": "gptLive",
+            "wire": "gptLive",
+            "voices": 48,
+            "frameInput": false,
+            "tools": false,
+            "delegation": true
+          },
+          {
+            "id": "gpt-live-1.1",
+            "profile": "gptLive",
+            "wire": "gptLive",
+            "voices": 48,
+            "frameInput": false,
+            "tools": false,
+            "delegation": true
+          },
+          {
+            "id": "gpt-live-1",
+            "profile": "gptLive",
+            "status": "deprecated",
+            "expiresAt": "2027-06-01",
+            "replacement": "gpt-live-1.1",
+            "wire": "gptLive",
+            "voices": 48,
+            "frameInput": false,
+            "tools": false,
+            "delegation": true
+          }
+        ]
+      },
+      {
+        "protocol": "geminiLive",
+        "defaultModel": "gemini-live-1",
+        "documentationRef": "https://aistudio.google.com/docs/live-api",
+        "translator": "gemini-4-live-translate",
+        "models": [
+          {
+            "id": "gemini-live-1",
+            "profile": "geminiLive",
+            "wire": "geminiBidi",
+            "voices": 30,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gemini-live-duplex-1",
+            "profile": "geminiDuplex",
+            "status": "preview",
+            "wire": "geminiInteractions",
+            "voices": 31,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gemini-4-live",
+            "profile": "geminiFour",
+            "wire": "geminiBidi",
+            "voices": 30,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gemini-3.8-live",
+            "profile": "geminiLegacy",
+            "replacement": "gemini-live-1",
+            "wire": "geminiBidi",
+            "voices": 30,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "gemini-3.8-live-extended-thinking",
+            "profile": "geminiThinking",
+            "replacement": "gemini-live-1",
+            "wire": "geminiBidi",
+            "voices": 30,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          }
+        ]
+      },
+      {
+        "protocol": "qwenRealtime",
+        "defaultModel": "qwen3.5-omni-flash-realtime",
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/realtime-api-overview",
+        "models": [
+          {
+            "id": "qwen3.8-omni-flash-realtime",
+            "profile": "omniWorkspace",
+            "wire": "omniNested",
+            "voices": 56,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "qwen3.5-omni-flash-realtime",
+            "profile": "omni",
+            "wire": "omni",
+            "voices": 56,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "qwen3.5-omni-plus-realtime",
+            "profile": "omni",
+            "wire": "omni",
+            "voices": 56,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "qwen3.5-omni-plus-realtime-2026-03-15",
+            "profile": "omni",
+            "wire": "omni",
+            "voices": 56,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "qwen3.5-omni-flash-realtime-2026-03-15",
+            "profile": "omni",
+            "wire": "omni",
+            "voices": 56,
+            "frameInput": true,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "qwen-audio-3.1-realtime-plus",
+            "profile": "qwenAudio31",
+            "wire": "qwenAudio",
+            "voices": 5,
+            "frameInput": false,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "qwen-audio-3.1-realtime-flash",
+            "profile": "qwenAudio31",
+            "wire": "qwenAudio",
+            "voices": 5,
+            "frameInput": false,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "qwen-audio-3.0-realtime-plus",
+            "profile": "qwenAudio30",
+            "wire": "qwenAudio",
+            "voices": 5,
+            "frameInput": false,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "qwen-audio-3.0-realtime-flash",
+            "profile": "qwenAudio30",
+            "wire": "qwenAudio",
+            "voices": 5,
+            "frameInput": false,
+            "tools": true,
+            "delegation": false
+          }
+        ]
+      },
+      {
+        "protocol": "qwenAudioLive",
+        "defaultModel": "qwen-audio-4.0-realtime-preview",
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/qwen-audio-live-client-events",
+        "serviceModel": "qwen-audio-3.1-live",
+        "models": [
+          {
+            "id": "qwen-audio-4.0-realtime-preview",
+            "profile": "qwenDuplex",
+            "status": "preview",
+            "wire": "qwenLive",
+            "voices": 8,
+            "frameInput": false,
+            "tools": true,
+            "delegation": true
+          },
+          {
+            "id": "qwen-audio-3.1-realtime-flash",
+            "profile": "qwenLive",
+            "wire": "qwenLive",
+            "voices": 8,
+            "frameInput": false,
+            "tools": true,
+            "delegation": true
+          }
+        ]
+      },
+      {
+        "protocol": "grokVoice",
+        "defaultModel": "grok-voice-3.0",
+        "documentationRef": "https://docs.grok.com/developers/model-capabilities/audio/speech-to-speech",
+        "models": [
+          {
+            "id": "grok-voice-3.0",
+            "profile": "grok",
+            "wire": "grok",
+            "voices": 28,
+            "frameInput": false,
+            "tools": true,
+            "delegation": false
+          },
+          {
+            "id": "grok-voice-latest",
+            "profile": "grok",
+            "wire": "grok",
+            "voices": 28,
+            "frameInput": false,
+            "tools": true,
+            "delegation": false
+          }
+        ]
+      },
+      {
+        "protocol": "stepRealtime",
+        "defaultModel": "stepaudio-3-realtime",
+        "documentationRef": "https://platform.stepfun.com/docs/zh/api-reference/realtime/chat",
+        "models": [
+          {
+            "id": "stepaudio-3-realtime",
+            "profile": "step",
+            "wire": "step",
+            "voices": 3,
+            "voicesByHost": {
+              "api.stepfun.ai": 7
+            },
+            "frameInput": false,
+            "tools": true,
+            "delegation": false
+          }
+        ]
+      }
+    ],
+    "modelCount": 30,
+    "translatorCount": 2,
+    "authenticatedInference": false
+  },
+  "catalogProbes": [
+    {
+      "endpointId": "text:github-copilot-api",
+      "status": "skipped",
+      "reason": "discovery_not_supported"
+    },
+    {
+      "endpointId": "text:openai",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:openrouter",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 491,
+      "differences": {
+        "unavailableCandidates": 5,
+        "newIds": [
+          "anthropic/claude-mythos-5",
+          "anthropic/claude-mythos-5.1",
+          "anthropic/claude-mythos-5.2",
+          "openai/gpt-5.6-cyber",
+          "openai/gpt-6.2-cyber"
+        ],
+        "missingIds": [
+          "baidu/ernie-5.5-flash-preview:free",
+          "moonshotai/kimi-k3:tee",
+          "z-ai/glm-5.2:tee",
+          "~google/gemini-hydrogen-latest",
+          "~moonshotai/kimi-latest:tee"
+        ],
+        "limitChanged": 34,
+        "parameterChanged": 113
+      }
+    },
+    {
+      "endpointId": "text:vercel-ai-gateway",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 280,
+      "dynamicallyDiscoveredCount": 263,
+      "differences": {
+        "limitChanged": 1
+      }
+    },
+    {
+      "endpointId": "text:qiniu-ai",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 96,
+      "dynamicallyDiscoveredCount": 0,
+      "differences": {
+        "relistedIds": 45
+      }
+    },
+    {
+      "endpointId": "text:anthropic",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:vertex",
+      "status": "skipped",
+      "reason": "discovery_not_supported"
+    },
+    {
+      "endpointId": "text:vertex-anthropic",
+      "status": "skipped",
+      "reason": "discovery_not_supported"
+    },
+    {
+      "endpointId": "text:bedrock",
+      "status": "skipped",
+      "reason": "discovery_not_supported"
+    },
+    {
+      "endpointId": "text:google",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:deepseek",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:xai",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:xiaomi-mimo",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:meta-model-api",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:minimax",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:minimax-us",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:mistral",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:ollama",
+      "status": "skipped",
+      "reason": "discovery_not_supported"
+    },
+    {
+      "endpointId": "text:strata",
+      "status": "skipped",
+      "reason": "local_runtime_required"
+    },
+    {
+      "endpointId": "text:lmstudio",
+      "status": "skipped",
+      "reason": "discovery_not_supported"
+    },
+    {
+      "endpointId": "text:zhipu",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:zhipu-intl",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:moonshot",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:siliconflow",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:siliconflow-international",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:qwen-token-plan-cn",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:qwen-token-plan-global",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:qwen-cloud-intl",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:alibaba-model-studio",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:doubao",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:yi",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:baichuan",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:baseten",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:verda",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:friendli",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 4,
+      "dynamicallyDiscoveredCount": 0,
+      "differences": {
+        "unavailableCandidates": 1,
+        "missingIds": [
+          "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+        ]
+      }
+    },
+    {
+      "endpointId": "text:zenmux",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 185,
+      "dynamicallyDiscoveredCount": 171,
+      "differences": {
+        "limitChanged": 1
+      }
+    },
+    {
+      "endpointId": "text:tencent-tokenhub-cn",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:tencent-tokenhub-cn-sg",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:tencent-tokenhub-intl",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:tencent-token-plan-cn",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:tencent-token-plan-intl",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:ark-coding-plan",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "text:ark-agent-plan",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "image:openai",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "image:xai",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "image:google-gemini",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "image:qwen-dashscope-cn",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "image:qwen-dashscope-intl",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "image:zhipu-cogview",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "image:openrouter-images",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 68,
+      "differences": {}
+    },
+    {
+      "endpointId": "image:custom-openai-images",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "image:meta-model-api",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:openai",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:alibaba-model-studio-cn",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:alibaba-model-studio-sg",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:alibaba-model-studio-hk",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:jina",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 32,
+      "differences": {}
+    },
+    {
+      "endpointId": "embedding:mistral",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:siliconflow-cn",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "embedding:siliconflow-international",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "embedding:zhipu",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:baidu-qianfan",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "embedding:voyage",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:cohere",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:google-gemini",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "embedding:openrouter",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 42,
+      "differences": {
+        "unavailableCandidates": 1,
+        "missingIds": [
+          "nvidia/nemotron-3.5-embed-1b:free"
+        ]
+      }
+    },
+    {
+      "endpointId": "embedding:ollama",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:lmstudio",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "embedding:custom",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:local-whisper",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:openai",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:openrouter",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 41,
+      "differences": {}
+    },
+    {
+      "endpointId": "speech_to_text:openai-live",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:groq",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:alibaba-qwen-audio-streaming",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:alibaba-qwen-audio",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:alibaba-qwen-asr",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:alibaba-qwen-realtime",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:siliconflow",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "speech_to_text:siliconflow-international",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "speech_to_text:sherpa-sense-voice",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:sherpa-zipformer",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:custom-openai",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:google-transcribe",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:elevenlabs-scribe",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:meta-transcribe",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:google-transcribe-live",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:tencent-realtime",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "speech_to_text:deepgram-realtime",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 15,
+      "differences": {
+        "newIds": [
+          "nova-2-ea"
+        ]
+      }
+    },
+    {
+      "endpointId": "speech_to_text:mistral-realtime",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "speech_to_text:mistral",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "speech_to_text:deepgram-flux",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:openai",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:openrouter",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 56,
+      "differences": {}
+    },
+    {
+      "endpointId": "text_to_speech:groq",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:deepgram-flux-tts",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:deepgram-aura-tts",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 104,
+      "differences": {}
+    },
+    {
+      "endpointId": "text_to_speech:elevenlabs",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:azure-speech",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:minimax",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:qwen-audio-generation",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:dashscope-cosyvoice",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:sherpa-onnx",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:siliconflow",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:siliconflow-international",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:google-gemini",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:mistral-realtime",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:mistral",
+      "status": "skipped",
+      "reason": "credential_not_configured"
+    },
+    {
+      "endpointId": "decision:typesafe",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "decision:openai",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "decision:jina",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "decision:openrouter",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 53,
+      "differences": {
+        "unavailableCandidates": 1,
+        "missingIds": [
+          "nvidia/nemotron-3.5-decision-8b:free"
+        ]
+      }
+    },
+    {
+      "endpointId": "decision:siliconflow-cn",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "decision:siliconflow-international",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "decision:alibaba-model-studio-cn",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "decision:alibaba-model-studio-intl",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "decision:alibaba-model-studio-us",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "decision:alibaba-model-studio-de",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "decision:alibaba-model-studio-jp",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "decision:alibaba-model-studio-hk",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "video:minimax-global",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "video:minimax-hailuo-global",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "video:runway-global",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "video:ark-beijing",
+      "status": "skipped",
+      "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "video:openrouter-video",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 37,
+      "differences": {}
+    }
+  ]
+}

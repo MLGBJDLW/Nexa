@@ -4,7 +4,7 @@ import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
 import type { TextToSpeechConfig } from '../types/conversation';
 import { isFollowupFence } from './followupSuggestions';
-import { findTtsProviderPreset, removedTtsVoiceIds, ttsPresetEndpointMatches } from './ttsProviderPresets';
+import { findTtsProviderPreset, removedTtsVoiceIds, ttsModelSelectsVoice, ttsPresetEndpointMatches } from './ttsProviderPresets';
 
 /** Same readiness rules as TextToSpeechConfig::is_configured in the runtime. */
 export function isTextToSpeechConfigured(config: TextToSpeechConfig | null | undefined): boolean {
@@ -15,6 +15,7 @@ export function isTextToSpeechConfigured(config: TextToSpeechConfig | null | und
   }
   if (!config.apiKey.trim() || !config.model.trim()) return false;
   if (config.apiStyle === 'dashscope_audio_generation') return Boolean(config.baseUrl?.trim());
+  if (ttsModelSelectsVoice(config.apiStyle) && (config.voice.trim() || config.outputFormat !== 'mp3')) return false;
   if (config.voice.trim()) return !removedTtsVoiceIds(config)?.includes(config.voice.trim());
   const preset = findTtsProviderPreset(config);
   return Boolean(preset && ttsPresetEndpointMatches(preset, config.baseUrl)

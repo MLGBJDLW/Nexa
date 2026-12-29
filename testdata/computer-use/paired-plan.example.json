@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "comparison": "orchestration",
+  "arms": {
+    "baseline": {"project": "fixture", "version": "v1", "configuration": "single"},
+    "candidate": {"project": "fixture", "version": "v1", "configuration": "two-advisors"}
+  },
+  "controls": {
+    "model": "model-revision-1",
+    "adapter": "fixture-adapter-1",
+    "budget": "total-16k-tokens-60s",
+    "environment": "sandbox-1",
+    "rubric": "independent-judge-1"
+  },
+  "repeats": 3,
+  "tasks": [
+    {"id": "case01", "domain": "desktop", "split": "public"},
+    {"id": "case02", "domain": "general", "split": "hidden"}
+  ]
+}

@@ -1731,6 +1731,11 @@ export function ChatInput({
       persistRuntimePolicy(preset === 'direct' ? {collaborationMode:'direct'}
         : {collaborationMode:'mixtureOfAgents',moaPreset:preset,moaRoles:roles});
     },
+    customOptions:customOrchestration,
+    onTeam:(preset,profile,roles,custom)=>{
+      resetArchitectureDraft();
+      persistRuntimePolicy({collaborationMode:'mixtureOfAgents',moaPreset:preset,moaRoles:roles,orchestrationProfile:profile, ...(custom ? {customOrchestration:custom} : {})});
+    },
     onProfile:profile=>persistRuntimePolicy({orchestrationProfile:profile}),
     onNexus:()=>{
       if (architectureOpen && !nexusModeEnabled && !hasAcknowledgedNexusMode()) {

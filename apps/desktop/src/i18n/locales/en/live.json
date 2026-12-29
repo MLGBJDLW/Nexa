@@ -1,4 +1,6 @@
 {
+  "recommendedVoiceModel": "Recommended upgrade",
+  "voiceSunset": "Retires {date}",
   "typeMessage": "Type a message",
   "textUnavailable": "End this call to continue typing in chat.",
   "rollingHint": "Notes update automatically as people speak. Each update replaces the previous draft.",

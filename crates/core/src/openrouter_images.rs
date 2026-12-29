@@ -303,6 +303,8 @@ mod tests {
             "microsoft/mai-image-2.5",
             "microsoft/mai-image-2.5-pro",
             "recraft/recraft-v4.1-flash-v2:free",
+            "google/gemini-3.1-flash-image-preview",
+            "google/gemini-3-pro-image-preview",
         ] {
             let stale = parse_models(&json!({"data":[{
                 "id": id,

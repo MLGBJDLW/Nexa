@@ -1,4 +1,9 @@
 {
+  "localDrawing": "Annoter ici",
+  "penTool": "Stylo",
+  "arrowTool": "Flèche",
+  "rectTool": "Rectangle",
+  "drawingScope": "Les annotations restent locales. Aucun clic transmis. Changer d’appareil efface les dessins.",
   "retrySavedAnswers": "Réessayer avec les réponses enregistrées",
   "retrySavedOnComputer": "Ouvrez cette conversation sur l’ordinateur associé pour réessayer avec vos réponses enregistrées.",
   "meetingPrompt": "Consignes de synthèse",

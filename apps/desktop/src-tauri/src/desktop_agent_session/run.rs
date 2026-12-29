@@ -43,6 +43,7 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
     }
     let advisors = advisors.map(|group| {
         let events = events_tx.downgrade();
+        let run_id = stream.task_run_id.clone();
         let native = matches!(&backend, DesktopAgentBackend::Runtime { .. });
         let db = db.clone();
         let conversation = conversation_id.clone();
@@ -90,7 +91,27 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
                 MoaProgress::Finished {
                     accepted,
                     timed_out,
+                    receipts,
                 } => {
+                    use nexa_core::task_timeline::{TaskTimelineEvent, TaskTimelineEventKind};
+                    let status = if accepted == 0 {
+                        "failed"
+                    } else if accepted < receipts.len() {
+                        "partial"
+                    } else {
+                        "completed"
+                    };
+                    let event = TaskTimelineEvent::new(
+                        TaskTimelineEventKind::AdvisorReview,
+                        &format!("Advisor review · {accepted}/{}", receipts.len()),
+                        Some(status),
+                        Some(&serde_json::json!({ "receipts": receipts })),
+                    );
+                    if let Err(error) = nexa_core::task_run::AgentTaskRuntime::new(&db)
+                        .record_timeline_event(&run_id, &event)
+                    {
+                        warn!("Could not record advisor review: {error}");
+                    }
                     let suffix = if timed_out { " (deadline reached)" } else { "" };
                     (
                         "moa_review_finished",

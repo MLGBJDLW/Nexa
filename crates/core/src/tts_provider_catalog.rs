@@ -156,6 +156,8 @@ pub fn tts_api_base_url(config: &TextToSpeechConfig) -> String {
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| match config.api_style.as_str() {
+            "deepgram_aura_speech" => "https://api.deepgram.com/v1".to_string(),
+            "deepgram_flux_speech" => "https://api.deepgram.com/v2".to_string(),
             "elevenlabs_speech" => "https://api.elevenlabs.io/v1".to_string(),
             "gemini_interactions_speech" => {
                 "https://generativelanguage.googleapis.com/v1beta".to_string()
@@ -917,7 +919,20 @@ mod tests {
             } else {
                 assert!(preset.models.iter().any(|model| model.recommended));
             }
-            if preset.api_style == "dashscope_audio_generation" {
+            if preset.provider == "deepgram" {
+                assert!(preset.voices.is_empty());
+                assert!(preset
+                    .models
+                    .iter()
+                    .all(|m| m.voice_optional && m.max_input_characters == Some(2000)));
+                let (base, example) = match preset.api_style.as_str() {
+                    "deepgram_aura_speech" => ("https://api.deepgram.com/v1", "aura-2-thalia-en"),
+                    "deepgram_flux_speech" => ("https://api.deepgram.com/v2", "flux-bo-zh"),
+                    _ => panic!("unexpected Deepgram speech route"),
+                };
+                assert_eq!(preset.base_url, base);
+                assert!(preset.models.iter().any(|m| m.id == example));
+            } else if preset.api_style == "dashscope_audio_generation" {
                 // TTS Next describes the voice in text_prompt instead of a voice ID.
                 assert!(preset.voices.is_empty());
             } else {

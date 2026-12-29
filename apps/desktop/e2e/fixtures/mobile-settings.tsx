@@ -34,6 +34,7 @@ export function renderMobileSettings(kind = 'web') {
       baseUrl: connections[0].output[0].baseUrl, model: 'private-tts', voice: 'private-voice' };
   }
   let failLink = true;
+  const dedicated = new Map<string, Record<string, unknown>>();
   let savedAccount: Record<string, unknown> = {};
   let modelPolicy: ModelContextPolicy = { contextWindow: null, autoCompactPercent: null };
   let finish: ((value: {text:string})=>void) | null = null;
@@ -44,7 +45,28 @@ export function renderMobileSettings(kind = 'web') {
   };
   (window as any).__TAURI_INTERNALS__ = {
     invoke: async (command: string, args: any) => {
+      if (command === 'mobile_live' && args.action === 'saveVoiceAccount') {
+        const { protocol, baseUrl, key } = args.input;
+        if (!key || !['stepRealtime','grokVoice'].includes(protocol)) throw new Error('Invalid voice fixture');
+        const model = protocol === 'stepRealtime' ? 'stepaudio-3-realtime' : 'grok-voice-3.0';
+        const id = 'voice-account:' + protocol;
+        const row = { id, name: protocol + ' account', model, nativeProtocols:[protocol],
+          duplexModels: { [protocol]: [model] }, duplexOnly:true, voiceConversation:true };
+        dedicated.set(id,row);
+        calls.push({command, args:{action:args.action, input:{protocol,baseUrl}}});
+        return row;
+      }
+      if (command === 'mobile_live' && args.action === 'removeVoiceAccount') {
+        if (!dedicated.delete(args.input.id)) throw new Error('This is not a voice-only account');
+        calls.push({command,args});
+        return;
+      }
       calls.push({ command, args });
+      if (command === 'mobile_live' && args.action === 'testHandshake') {
+        const account = dedicated.get(args.input.connectionId);
+        if (!account || args.input.model !== account.model) throw new Error('Missing voice model');
+        return;
+      }
       if (command === 'mobile_local' && args.action === 'modelContextPolicy') {
         modelPolicy = args.input.policy ?? modelPolicy;
         return { model: args.input.model, policy: modelPolicy, modelLimit: 8192,
@@ -55,7 +77,7 @@ export function renderMobileSettings(kind = 'web') {
       if (command === 'mobile_live' && args.action === 'connections') {
         return [{ id: 'google-personal', name: 'Personal Google', model: 'gemini-4-carbon', isDefault: true,
           nativeProtocols: ['geminiLive'], duplexModels: { geminiLive: ['gemini-3.8-live', 'gemini-4-live'] },
-          vision: 'supported', voiceConversation: true }];
+          vision: 'supported', voiceConversation: true }, ...dedicated.values()];
       }
       if (command === 'mobile_service_accounts' || command === 'remote_service_accounts_cmd') {
         if (args.action === 'offer') accounts.outgoing=accounts.local.filter(row=>args.ids.includes(row.id)).map(row=>({...row,id:'offered-'+row.id}));

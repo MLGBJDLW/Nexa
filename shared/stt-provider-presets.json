@@ -301,20 +301,20 @@
       {
         "id": "gemini-3.5-transcribe",
         "name": "Gemini 3.5 Transcribe",
-        "recommended": true,
-        "source": "official",
-        "status": "active",
-        "productReadiness": "known",
-        "lastVerifiedAt": "2026-10-15"
-      },
-      {
-        "id": "gemini-transcribe-1",
-        "name": "Gemini Transcribe 1",
         "recommended": false,
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-11",
+        "lastVerifiedAt": "2026-12-29"
+      },
+      {
+        "id": "gemini-transcribe-1",
+        "name": "Gemini Transcribe 1",
+        "recommended": true,
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://aistudio.google.com/docs/transcribe"
       }
     ],
@@ -322,7 +322,23 @@
       "https://ai.google.dev/gemini-api/docs/transcribe"
     ],
     "requiresApiKey": true,
-    "lastVerifiedAt": "2026-10-15"
+    "lastVerifiedAt": "2026-12-29"
+  },
+  {
+    "id": "elevenlabs-scribe",
+    "name": "ElevenLabs Scribe",
+    "provider": "elevenlabs",
+    "apiStyle": "elevenlabs_asr",
+    "requiresApiKey": true,
+    "baseUrl": "https://api.elevenlabs.io/v1",
+    "description": "Scribe v3 and v2 for completed recordings. Scribe v3 accepts additional language hints for multilingual audio.",
+    "transcription": {"audioInput":"completeFile","transcriptDelivery":"finalOnly","interimSemantics":"none","finalization":"endOfFile","transport":"httpMultipart","sampleRateHz":16000,"engineStreamingCapable":false},
+    "models": [
+      {"id":"scribe_v3","name":"Scribe v3","secondaryLanguageHints":true,"recommended":true,"source":"official","status":"active","access":"public","productReadiness":"known","lastVerifiedAt":"2026-12-29","documentationRef":"https://elevenlabs.io/docs/overview/models"},
+      {"id":"scribe_v2","name":"Scribe v2","recommended":false,"source":"official","status":"active","access":"public","productReadiness":"known","lastVerifiedAt":"2026-12-29","documentationRef":"https://elevenlabs.io/docs/api-reference/speech-to-text/convert"}
+    ],
+    "lastVerifiedAt": "2026-12-29",
+    "documentationUrls": ["https://elevenlabs.io/docs/overview/models","https://elevenlabs.io/docs/api-reference/speech-to-text/convert"]
   },
   {
     "id": "meta-transcribe",
@@ -378,24 +394,24 @@
       {
         "id": "gemini-3.5-transcribe-live",
         "name": "Gemini 3.5 Transcribe Live",
-        "recommended": true,
-        "source": "official",
-        "status": "active",
-        "productReadiness": "known",
-        "lastVerifiedAt": "2026-10-15"
-      },
-      {
-        "id": "gemini-transcribe-live-1",
-        "name": "Gemini Transcribe Live 1",
         "recommended": false,
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-11",
+        "lastVerifiedAt": "2026-12-29"
+      },
+      {
+        "id": "gemini-transcribe-live-1",
+        "name": "Gemini Transcribe Live 1",
+        "recommended": true,
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://aistudio.google.com/docs/live-api/live-transcribe"
       }
     ],
-    "lastVerifiedAt": "2026-10-15",
+    "lastVerifiedAt": "2026-12-29",
     "documentationUrls": [
       "https://ai.google.dev/gemini-api/docs/live-api/live-transcribe"
     ]
@@ -407,7 +423,7 @@
     "apiStyle": "tencent_realtime_asr",
     "requiresApiKey": true,
     "baseUrl": "wss://asr.cloud.tencent.com/asr/v2",
-    "description": "Tencent Cloud ASR V2 for Chinese, English and regional dialects. Speaker 2.0 labels speakers in real time. Speaker context sharing is off.",
+    "description": "Tencent Cloud ASR V2 for Chinese, English and regional dialects. Speaker 2.0 and Meeting Speaker support live speaker labels. Speaker context sharing is off.",
     "transcription": {
       "audioInput": "chunkStream",
       "transcriptDelivery": "interimAndFinal",
@@ -429,6 +445,17 @@
         "lastVerifiedAt": "2026-12-14"
       },
       {
+        "id": "16k_zh_en_meeting_speaker",
+        "name": "Chinese + English · Meeting Speaker",
+        "nativeDiarization": true,
+        "recommended": false,
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-29",
+        "documentationRef": "https://cloud.tencent.com/document/product/1093/131127"
+      },
+      {
         "id": "16k_zh_en_2.0",
         "name": "Chinese + English · 2.0",
         "recommended": false,
@@ -438,7 +465,7 @@
         "lastVerifiedAt": "2026-12-14"
       }
     ],
-    "lastVerifiedAt": "2026-12-14",
+    "lastVerifiedAt": "2026-12-29",
     "documentationUrls": [
       "https://cloud.tencent.com/document/product/1093/131127",
       "https://cloud.tencent.com/document/product/1093/130881"
@@ -549,8 +576,8 @@
         "source": "official",
         "status": "preview",
         "productReadiness": "known",
-        "recommended": true,
-        "lastVerifiedAt": "2026-12-14",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://docs.mistral.ai/studio/audio/speech-to-text/transcribe-in-realtime"
       },
       {
@@ -560,8 +587,8 @@
         "source": "official",
         "status": "preview",
         "productReadiness": "known",
-        "recommended": false,
-        "lastVerifiedAt": "2026-12-22",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://docs.mistral.ai/models/voxtral-mini-transcribe-realtime-3-1",
         "nativeDiarization": true
       },
@@ -575,7 +602,7 @@
         "status": "deprecated",
         "deprecationDate": "2027-04-30",
         "replacementModelId": "voxtral-mini-transcribe-realtime-3-0",
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://docs.mistral.ai/models/voxtral-mini-transcribe-realtime-26-02"
       }
     ],
@@ -583,7 +610,7 @@
       "https://docs.mistral.ai/studio/audio/speech-to-text/transcribe-in-realtime",
       "https://docs.mistral.ai/studio/audio/speech-to-text/diarize-speakers"
     ],
-    "lastVerifiedAt": "2026-12-14"
+    "lastVerifiedAt": "2026-12-29"
   },
   {
     "id": "mistral",
@@ -610,8 +637,8 @@
         "source": "official",
         "status": "preview",
         "productReadiness": "known",
-        "recommended": false,
-        "lastVerifiedAt": "2026-12-22",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://docs.mistral.ai/models/voxtral-mini-transcribe-3-1"
       },
       {
@@ -620,11 +647,11 @@
         "documentationRef": "https://docs.mistral.ai/studio/audio/migrate-from-voxtral-2",
         "access": "public",
         "name": "Voxtral Mini Transcribe 3",
-        "recommended": true,
+        "recommended": false,
         "source": "official",
         "productReadiness": "known",
         "status": "preview",
-        "lastVerifiedAt": "2026-12-19"
+        "lastVerifiedAt": "2026-12-29"
       },
       {
         "id": "voxtral-small-transcribe-3-1",
@@ -634,7 +661,7 @@
         "status": "preview",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-22",
+        "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://docs.mistral.ai/models/voxtral-small-transcribe-3-1"
       },
       {
@@ -646,7 +673,7 @@
         "source": "official",
         "productReadiness": "known",
         "status": "preview",
-        "lastVerifiedAt": "2026-12-19"
+        "lastVerifiedAt": "2026-12-29"
       },
       {
         "id": "voxtral-mini-2602",
@@ -658,11 +685,11 @@
         "status": "deprecated",
         "deprecationDate": "2027-04-30",
         "replacementModelId": "voxtral-mini-transcribe-3-0",
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-12-29",
         "documentationRef": "https://docs.mistral.ai/models/voxtral-mini-transcribe-26-02"
       }
     ],
-    "lastVerifiedAt": "2026-11-19",
+    "lastVerifiedAt": "2026-12-29",
     "documentationUrls": [
       "https://docs.mistral.ai/studio/audio/speech-to-text/transcribe-files",
       "https://docs.mistral.ai/api/endpoint/audio/transcriptions"

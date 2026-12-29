@@ -715,6 +715,223 @@ async fn check_literal_open(samples: usize) {
 
 #[cfg(all(windows, feature = "desktop-control"))]
 #[tokio::test]
+async fn control_task_default_keeps_working_in_one_turn_after_verified_progress() {
+    // No opt-in grant or external service. The scripted actor proposes a
+    // premature answer after the first gesture. Both actions must complete
+    // in the same run and against the latest native receipt.
+    struct Actor(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>);
+    #[async_trait]
+    impl LlmProvider for Actor {
+        fn name(&self) -> &str {
+            "workflow-fixture"
+        }
+        async fn list_models(&self) -> Result<Vec<String>, CoreError> {
+            Ok(vec!["mock-model".into()])
+        }
+        async fn health_check(&self) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn complete(&self, _: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
+            unreachable!()
+        }
+        async fn stream_events(
+            &self,
+            request: &CompletionRequest,
+        ) -> Result<BoxStream<'_, crate::llm::ProviderStreamEvent>, CoreError> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            let frame = self.1.load(Ordering::SeqCst);
+            assert!(frame > 0, "a local read should precede the model");
+            if n == 2 {
+                *self.2.lock().unwrap() = request
+                    .messages
+                    .iter()
+                    .filter(|m| m.role == crate::llm::Role::User)
+                    .map(|m| m.text_content())
+                    .collect();
+            }
+            let args = match n {
+                0 => Some(json!({"action":"scroll","frame":frame,"x":400,"y":500,"scroll_y":2})),
+                2 => Some(json!({"action":"move","frame":frame,"x":450,"y":510})),
+                _ => None,
+            };
+            let chunk = StreamChunk {
+                delta: if args.is_some() {
+                    String::new()
+                } else if n == 1 {
+                    "First step only.".into()
+                } else {
+                    "All requested navigation completed.".into()
+                },
+                tool_call_delta: args.map(|a| ToolCallDelta {
+                    id: format!("nav-{n}"),
+                    name: Some("computer_use".into()),
+                    arguments_delta: a.to_string().into(),
+                    index: Some(0),
+                    thought_signature: None,
+                }),
+                finish_reason: Some(FinishReason::Stop),
+                thinking_delta: None,
+                usage: None,
+            };
+            crate::llm::provider_events_from_chunk_stream(Box::pin(stream::iter(vec![Ok(chunk)])))
+        }
+    }
+    struct Screen(Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>);
+    #[async_trait]
+    impl Tool for Screen {
+        fn name(&self) -> &str {
+            "nexa_desktop"
+        }
+        fn description(&self) -> &str {
+            "Isolated test desktop"
+        }
+        fn ownership_selector(&self) -> &str {
+            "computer_control"
+        }
+        fn parameters_schema(&self) -> Value {
+            use crate::live_analysis::fast_control;
+            fast_control::desktop_definition(fast_control::definition(), false, true).parameters
+        }
+        fn is_read_only(&self, a: &Value) -> bool {
+            a["action"] == "observe"
+        }
+        async fn execute(
+            &self,
+            ctx: crate::tools::ToolExecutionContext<'_>,
+        ) -> Result<ToolResult, CoreError> {
+            let a: Value = serde_json::from_str(ctx.arguments).unwrap();
+            let old = self.0.fetch_add(1, Ordering::SeqCst);
+            let action = a["action"].as_str().unwrap();
+            let inspect = action == "observe";
+            if !inspect {
+                assert_eq!(a["frame"], old);
+                self.1.lock().unwrap().push(action.into());
+            }
+            let mut out = ToolOutput::text("fixture receipt");
+            out.data = Some(
+                json!({"status":if inspect{"inspection"}else{"input_delivered"},
+                "frame":old+1,"sourceFrame":old,"baselineFrame":old,"captureMs":1,"fullDesktop":true,
+                "screenChanged":true,"targetRegionChanged":true,"inputEpochMatched":true,"sameReceiver":true,
+                "evidence":{"delivery":if inspect{"not_sent"}else{"delivered"},"uncertain":false,
+                    "effectObserved":!inspect,"effectVerified":!inspect}}),
+            );
+            out.llm_content = format!("FRAME {}", old + 1);
+            Ok(ToolResult::from_output(ctx.call_id, false, out))
+        }
+    }
+    let db = Database::open_memory().unwrap();
+    let chat = "fast-control-nav";
+    db.conn().execute_batch("INSERT INTO conversations(id,provider,model) VALUES('fast-control-nav','fixture','mock-model');
+        INSERT INTO messages(id,conversation_id,role,content,artifacts_json,sort_order)
+        VALUES('u','fast-control-nav','user','scroll down then move to May','{\"kind\":\"fastComputerUse\"}',0);
+        INSERT INTO conversation_turns(id,conversation_id,user_message_id) VALUES('t','fast-control-nav','u');
+        INSERT INTO agent_task_runs(id,turn_id,conversation_id,user_message_id,model,provider,status)
+        VALUES('r','t','fast-control-nav','u','mock-model','fixture','running');").unwrap();
+    let frame = Arc::new(AtomicUsize::new(0));
+    let gestures = Arc::new(Mutex::new(Vec::new()));
+    let samples = Arc::new(AtomicUsize::new(0));
+    let mut tools =
+        ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+    tools.register(Box::new(Screen(frame.clone(), gestures.clone())));
+    let user_context = Arc::new(Mutex::new(Vec::new()));
+    let executor = AgentExecutor::new(
+        Box::new(Actor(samples.clone(), frame.clone(), user_context.clone())),
+        tools,
+        AgentConfig {
+            model: Some("mock-model".into()),
+            system_prompt: FAST_COMPUTER_USE_PROMPT.into(),
+            native_vision: Some(true),
+            request_kind: AgentRequestKind::FastComputerUse {
+                minimum_reasoning: false,
+            },
+            tool_approval_mode: ToolApprovalMode::AllowAll,
+            max_iterations: 10,
+            ..Default::default()
+        },
+    );
+    let (tx, _rx) = mpsc::channel(512);
+    let reply = executor
+        .run(
+            vec![],
+            vec![ContentPart::Text {
+                text: "scroll down then move to May".into(),
+            }],
+            &db,
+            Some(chat),
+            Some("t"),
+            tx,
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(*gestures.lock().unwrap(), ["scroll", "move"]);
+    assert!(!reply.text_content().contains("First step only."));
+    assert_eq!(
+        db.control_note(chat, "t").unwrap().unwrap().task.position(),
+        2
+    );
+    assert_eq!(
+        db.conn()
+            .query_row("SELECT count(*) FROM control_workflows", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    println!("control_task_default steps=2 requests=1 workflow_grants=0 early_answers_withheld=1 model_fixture_samples={}",samples.load(Ordering::SeqCst));
+
+    // Simulate an interruption after only the first receipt. Even with
+    // empty model history, continuation must restore the exact user target,
+    // observe again and avoid replaying the first operation.
+    let mut prior = crate::control_history::Note {
+        task: crate::control_history::task::Checklist::start("scroll down then move to May"),
+        ..Default::default()
+    };
+    prior.task.observe(
+        &json!({"action":"scroll"}),
+        &json!({"data":{
+            "inputEpochMatched":true,"targetRegionChanged":true,
+            "evidence":{"delivery":"delivered","uncertain":false,"effectObserved":true}
+        }}),
+        false,
+    );
+    db.save_control_note(chat, "t", &prior).unwrap();
+    db.finish_agent_task_run("r", "completed", None, None, None)
+        .unwrap();
+    db.conn().execute_batch("INSERT INTO messages(id,conversation_id,role,content,artifacts_json,sort_order)
+        VALUES('u2','fast-control-nav','user','continue','{\"kind\":\"fastComputerUse\"}',100);
+        INSERT INTO conversation_turns(id,conversation_id,user_message_id) VALUES('t2','fast-control-nav','u2');
+        INSERT INTO agent_task_runs(id,turn_id,conversation_id,user_message_id,model,provider,status)
+        VALUES('r2','t2','fast-control-nav','u2','mock-model','fixture','running');").unwrap();
+    frame.store(0, Ordering::SeqCst);
+    samples.store(2, Ordering::SeqCst);
+    gestures.lock().unwrap().clear();
+    user_context.lock().unwrap().clear();
+    let (tx, _rx) = mpsc::channel(512);
+    executor
+        .run(
+            vec![],
+            vec![ContentPart::Text {
+                text: "continue".into(),
+            }],
+            &db,
+            Some(chat),
+            Some("t2"),
+            tx,
+            101,
+        )
+        .await
+        .unwrap();
+    assert_eq!(*gestures.lock().unwrap(), ["move"]);
+    assert!(user_context
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|text| text.contains("scroll down then move to May")
+            && text.contains("Continue from operation 2")));
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[tokio::test]
 async fn fast_computer_use_only_observes_when_the_model_requests_it() {
     struct Screen(Arc<Mutex<Vec<Value>>>);
 
@@ -1194,6 +1411,251 @@ async fn fast_phone_button_routes_through_real_observation_and_highlight_without
 
 /// Only the Android IPC boundary is simulated. Keep the real local controller,
 /// public computer_use routing, observation fence, and durable action receipts.
+#[cfg(windows)]
+#[tokio::test]
+async fn phone_named_steps_reobserve_only_undelivered_actions_and_remap_the_next_target() {
+    use crate::tools::phone_control_tool::{ControlFence, PhoneControlHost, PhoneControlTool};
+    const REQUEST: &str = "点击客户；输入杭州；向下滚动";
+    struct Device {
+        calls: AtomicUsize,
+        fence: Mutex<ControlFence>,
+        uncertain: bool,
+    }
+    #[async_trait]
+    impl PhoneControlHost for Device {
+        fn local_only(&self) -> bool {
+            true
+        }
+        async fn control(
+            &self,
+            _: &str,
+            args: Value,
+            cancel: tokio_util::sync::CancellationToken,
+        ) -> Result<Value, CoreError> {
+            assert!(!cancel.is_cancelled());
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            assert!(
+                n < 6 && (!self.uncertain || n <= 1),
+                "unexpected replay {n}"
+            );
+            assert_eq!(args["deviceId"], "local");
+            assert!(!self.fence.lock().unwrap().reserve(&args)?);
+            let mut view = json!({"packageName":"demo.people","observationId":format!("view-{n}"),"truncated":false,
+                "containsSensitiveFields":false,"nodes":[
+                {"nodeId":n+1,"clickNodeId":n+1,"editorHint":"客户","showingHint":n<4,"editable":true,
+                 "class":"android.widget.EditText","enabled":true,"focused":n==3||n==4,
+                 "text":if n<4{"客户"}else{"杭州"},"visibleBounds":[20,100,260,180]},
+                {"nodeId":n+10,"scrollNodeId":n+10,"scrollable":true,"editable":false,"enabled":true,
+                 "class":"android.widget.ScrollView","visibleBounds":[10,30,270,580]}]});
+            if n == 0 || n == 2 {
+                assert_eq!(args["action"], "observe");
+            } else {
+                assert_eq!(args["packageName"], "demo.people");
+                assert_eq!(args["observationId"], format!("view-{}", n - 1));
+                assert_eq!(args["nodeId"], if n == 5 { 14 } else { n });
+                if n == 1 {
+                    assert_eq!(args["action"], "click");
+                    view["code"] = json!("stale_observation");
+                    view["retryable"] = json!(true);
+                    view["actionPerformed"] = json!(false);
+                    view["actionOutcomeUnknown"] = json!(self.uncertain);
+                } else {
+                    let (action, method, effect) = match n {
+                        3 => ("click", "accessibility_click", "editor_focused"),
+                        4 => ("set_text", "accessibility_set_text", ""),
+                        _ => ("scroll_forward", "accessibility_scroll", "target_scrolled"),
+                    };
+                    assert_eq!(args["action"], action);
+                    if n == 4 {
+                        assert_eq!(args["text"], "杭州");
+                    }
+                    view["inputMethod"] = json!(method);
+                    view["nativeEffect"] = json!(effect);
+                    view["effectNodeId"] = args["nodeId"].clone();
+                    view["actionAccepted"] = json!(true);
+                    view["actionPerformed"] = json!(true);
+                    view["actionOutcomeUnknown"] = json!(false);
+                    view["verified"] = json!(true);
+                    view["textMatched"] = json!(n == 4);
+                    view["screenChanged"] = json!(n != 3);
+                }
+            }
+            self.fence
+                .lock()
+                .unwrap()
+                .finish(args["action"].as_str().unwrap(), false, &view);
+            Ok(view)
+        }
+    }
+    for uncertain in [false, true] {
+        let db = Database::open_memory().unwrap();
+        let chat = "fast-control-phone-chain";
+        db.conn().execute_batch("INSERT INTO conversations(id,provider,model) VALUES('fast-control-phone-chain','fixture','mock-model');
+        INSERT INTO messages(id,conversation_id,role,content,artifacts_json,sort_order)
+        VALUES('u','fast-control-phone-chain','user','点击客户；输入杭州；向下滚动','{\"kind\":\"fastComputerUse\"}',0);
+        INSERT INTO conversation_turns(id,conversation_id,user_message_id) VALUES('t','fast-control-phone-chain','u');
+        INSERT INTO agent_task_runs(id,turn_id,conversation_id,user_message_id,model,provider,status)
+        VALUES('r','t','fast-control-phone-chain','u','mock-model','fixture','running');").unwrap();
+        let device = Arc::new(Device {
+            calls: AtomicUsize::new(0),
+            fence: Mutex::new(ControlFence::new(REQUEST)),
+            uncertain,
+        });
+        let mut tools =
+            ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+        tools.register(Box::new(PhoneControlTool(device.clone())));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let executor = AgentExecutor::new(
+            Box::new(super::ToolSurfaceCapturingProvider {
+                tool_names: requests.clone(),
+                latest_user_texts: Default::default(),
+            }),
+            tools,
+            AgentConfig {
+                model: Some("mock-model".into()),
+                system_prompt: FAST_PHONE_PROMPT.into(),
+                native_vision: Some(false),
+                request_kind: AgentRequestKind::FastComputerUse {
+                    minimum_reasoning: false,
+                },
+                tool_approval_mode: ToolApprovalMode::Ask,
+                max_iterations: 10,
+                ..Default::default()
+            },
+        )
+        .with_activity_runtime(
+            crate::activity::ActivityRuntime::with_database(db.clone()).unwrap(),
+        );
+        let (tx, _rx) = mpsc::channel(512);
+        let result = executor
+            .run(
+                vec![],
+                vec![ContentPart::Text {
+                    text: REQUEST.into(),
+                }],
+                &db,
+                Some(chat),
+                Some("t"),
+                tx,
+                1,
+            )
+            .await;
+        assert_eq!(
+            device.calls.load(Ordering::SeqCst),
+            if uncertain { 2 } else { 6 }
+        );
+        let note = db.control_note(chat, "t").unwrap().unwrap();
+        if uncertain {
+            assert!(note.uncertain);
+            assert_eq!(note.task.position(), 0);
+        } else {
+            let reply = result.unwrap();
+            assert!(requests.lock().unwrap().is_empty());
+            assert!(reply.text_content().contains("3 步操作"));
+            assert_eq!(note.task.position(), 3);
+            assert!(!note.uncertain && !note.task.pending());
+        }
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn control_task_phone_verified_sequence_remaps_one_scroll_pane_without_model_or_replay() {
+    use crate::tools::phone_control_tool::{PhoneControlHost, PhoneControlTool};
+    struct Pane(AtomicUsize);
+    #[async_trait]
+    impl PhoneControlHost for Pane {
+        fn local_only(&self) -> bool {
+            true
+        }
+        async fn control(
+            &self,
+            _: &str,
+            args: Value,
+            _: tokio_util::sync::CancellationToken,
+        ) -> Result<Value, CoreError> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(args["deviceId"], "local");
+            let id = n + 1;
+            let mut view = json!({"packageName":"demo.reader","observationId":format!("obs-{n}"),
+                "nodes":[{"nodeId":id,"class":"android.widget.ScrollView","scrollNodeId":id,
+                "scrollable":true,"enabled":true,"editable":false,"visibleBounds":[0,0,300,600]}],
+                "truncated":false,"containsSensitiveFields":false});
+            if n == 0 {
+                assert_eq!(args["action"], "observe");
+            } else {
+                assert!(n <= 2, "unexpected replay");
+                assert_eq!(args["action"], "scroll_forward");
+                assert_eq!(args["observationId"], format!("obs-{}", n - 1));
+                assert_eq!(args["nodeId"], n);
+                assert_eq!(args["nexaSequence"]["index"], n - 1);
+                view["nativeSequence"] = json!({"index":n-1,"nodeIds":[id]});
+                view["frameId"] = json!(format!("frame-{n}"));
+                view["image"] = json!({"width":300,"height":600,"base64":"aGVsbG8="});
+                view["actionAccepted"] = json!(true);
+                view["actionPerformed"] = json!(true);
+                view["actionOutcomeUnknown"] = json!(false);
+                view["screenChanged"] = json!(true);
+                view["inputMethod"] = json!("accessibility_scroll");
+            }
+            Ok(view)
+        }
+    }
+    let db = Database::open_memory().unwrap();
+    let chat = "fast-control-scroll";
+    db.conn().execute_batch("INSERT INTO conversations(id,provider,model) VALUES('fast-control-scroll','fixture','mock-model');
+        INSERT INTO messages(id,conversation_id,role,content,artifacts_json,sort_order)
+        VALUES('u','fast-control-scroll','user','向下滚动两次','{\"kind\":\"fastComputerUse\"}',0);
+        INSERT INTO conversation_turns(id,conversation_id,user_message_id) VALUES('t','fast-control-scroll','u');
+        INSERT INTO agent_task_runs(id,turn_id,conversation_id,user_message_id,model,provider,status)
+        VALUES('r','t','fast-control-scroll','u','mock-model','fixture','running');").unwrap();
+    let device = Arc::new(Pane(AtomicUsize::new(0)));
+    let mut tools =
+        ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
+    tools.register(Box::new(PhoneControlTool(device.clone())));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let executor = AgentExecutor::new(
+        Box::new(super::ToolSurfaceCapturingProvider {
+            tool_names: requests.clone(),
+            latest_user_texts: Default::default(),
+        }),
+        tools,
+        AgentConfig {
+            model: Some("mock-model".into()),
+            system_prompt: FAST_PHONE_PROMPT.into(),
+            native_vision: Some(false),
+            request_kind: AgentRequestKind::FastComputerUse {
+                minimum_reasoning: true,
+            },
+            tool_approval_mode: ToolApprovalMode::Ask,
+            max_iterations: 5,
+            ..Default::default()
+        },
+    )
+    .with_activity_runtime(crate::activity::ActivityRuntime::with_database(db.clone()).unwrap());
+    let (tx, _rx) = mpsc::channel(256);
+    let reply = executor
+        .run(
+            vec![],
+            vec![ContentPart::Text {
+                text: "向下滚动两次".into(),
+            }],
+            &db,
+            Some(chat),
+            Some("t"),
+            tx,
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(device.0.load(Ordering::SeqCst), 3);
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(reply.text_content().contains("已滚动 2 次"));
+    let note = db.control_note(chat, "t").unwrap().unwrap();
+    assert_eq!(note.task.position(), 2);
+    assert!(!note.uncertain && !note.task.pending());
+}
+
 #[tokio::test]
 async fn fast_phone_verified_sequence_fills_two_fields_without_model_or_replay() {
     use crate::tools::phone_control_tool::{

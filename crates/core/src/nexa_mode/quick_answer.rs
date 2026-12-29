@@ -193,6 +193,25 @@ impl Parser<'_> {
     }
 }
 
+// Hyphenated dates and zero-padded codes often appear alone in dictation.
+// A short pair like 82-17 cannot be a calendar date in either order.
+fn short_difference(words: &str) -> bool {
+    let Some((left, right)) = words.split_once('-') else {
+        return false;
+    };
+    let operand = |s: &str| {
+        if s.len() > 3
+            || (s.len() > 1 && s.starts_with('0'))
+            || !s.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        s.parse::<u16>().ok()
+    };
+    matches!((operand(left), operand(right)), (Some(a), Some(b))
+        if a == 0 || b == 0 || a.max(b) > 31 || a.min(b) > 12)
+}
+
 fn expression(words: &str, question: bool) -> Option<String> {
     let mut s = words;
     let mut explicit = false;
@@ -246,6 +265,7 @@ fn expression(words: &str, question: bool) -> Option<String> {
     if !explicit
         && !s.contains(['+', '*', '×', '加', '乘', '减', '減', '÷', '除'])
         && (!question || s.matches(['-', '/']).count() != 1)
+        && !short_difference(s)
     {
         return None;
     }
@@ -420,7 +440,8 @@ pub(super) fn answer(text: &str) -> Option<String> {
     if compact.chars().count() > 96 {
         return None;
     }
-    expression(&compact, question).or_else(|| units(&compact))
+    let math = question || s.contains('−') || s.contains(" - ");
+    expression(&compact, math).or_else(|| units(&compact))
 }
 
 #[cfg(test)]
@@ -447,6 +468,9 @@ mod tests {
             ("１＋１＝", "2"),
             ("十二除以三是多少", "4"),
             ("3+5*2", "13"),
+            ("82-17", "65"),
+            ("１２−５", "7"),
+            ("12 - 5", "7"),
             ("（3＋5）×2", "16"),
             ("请问一百零二加三是多少？", "105"),
             ("3.1 + 0.2 = ?", "3.3"),
@@ -468,6 +492,12 @@ mod tests {
             "3除2",
             "12/21/2026",
             "2026-04-11",
+            "2026-12",
+            "12-05",
+            "12-5",
+            "17-4",
+            "001-999",
+            "A82-17",
             "3/4",
             "17",
             "9*",

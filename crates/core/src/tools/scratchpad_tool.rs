@@ -124,7 +124,7 @@ impl Tool for UpdateScratchpadTool {
             let database = db.clone();
             let cancellation = cancel_token.cloned();
             let result = tokio::task::spawn_blocking(move || {
-                owner.execute(
+                owner.bind_control(&database)?.execute(
                     &database,
                     &action,
                     args.path.as_deref(),
@@ -147,6 +147,12 @@ impl Tool for UpdateScratchpadTool {
                     "Secure task notes are unavailable on this host. The conversation scratchpad remains separate.")),
                 Err(error) => Err(error),
             };
+        }
+        if conversation_id.starts_with("fast-control-") {
+            return Ok(error_result(
+                call_id,
+                "Control tasks support only named, protected pages. Specify a path.",
+            ));
         }
         match action.as_str() {
             "append" => {

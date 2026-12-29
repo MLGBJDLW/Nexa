@@ -457,6 +457,11 @@ test('Nexa Mode pauses dictation for playback and only resumes if still open', a
   });
   await expect(panel.locator('.mf-request')).toHaveText('Say hello');
   await expect.poll(recording).toBe(true);
+  await page.evaluate(() => (window as any).phoneDuplex.controlEvent('toolCompleted', {run: {
+    toolName:'phone_control',isError:false,artifacts:{kind:'phoneObservation',sideEffect:'may_have_occurred',
+      result:{actionAccepted:true,actionPerformed:true,actionOutcomeUnknown:false,verified:true,
+        inputMethod:'accessibility_scroll',nativeEffect:'target_scrolled'}},
+  }}));
   await page.evaluate(() => (window as any).phoneDuplex.changeFast('completed'));
   await expect
     .poll(() => page.evaluate(() => (window as any).phoneDuplex.spoken))
@@ -471,9 +476,22 @@ test('Nexa Mode pauses dictation for playback and only resumes if still open', a
   const diag = panel.getByTestId('fast-diagnostics');
   await diag.locator('summary').tap();
   await expect(diag).toContainText('P90');
+  await expect(diag).toContainText('Read-aloud playback start');
   await expect(diag).not.toContainText('Say hello');
   await page.keyboard.press('Escape');
   await expect.poll(recording).toBe(false);
+});
+
+test('Nexa Mode reads the last input receipt before reporting success', async ({ page }) => {
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone&paged-receipt');
+  await page.getByTestId('mobile-fast-open').tap();
+  const panel = page.getByTestId('mobile-fast-panel');
+  await panel.getByRole('textbox').fill('Tap the test button');
+  await panel.getByRole('button', { name: 'Send', exact: true }).tap();
+  await expect(panel.locator('.mf-reply-pending')).toBeVisible();
+  await page.evaluate(() => (window as any).phoneDuplex.changeFast('completed'));
+  await expect(panel.getByRole('alert')).toContainText('unconfirmed');
+  await expect(panel.locator('.mf-answer')).toHaveCount(0);
 });
 
 test('Nexa Mode keeps an unfinished correction across task completion and cancels a silence retry on Stop', async ({page}) => {

@@ -1,7 +1,7 @@
 use crate::{conversation::ConversationMessage, llm::Role};
 mod correction;
 pub mod hybrid;
-pub use correction::{PausedSample, VoiceCorrection};
+pub use correction::{named_target_correction, PausedSample, VoiceCorrection};
 mod quick_answer;
 mod request;
 #[cfg(all(windows, feature = "desktop-control"))]
@@ -29,6 +29,7 @@ pub(crate) fn limit_guide_schema(schema: &mut serde_json::Value) {
                     | "wait_ms"
                     | "highlight_style"
                     | "guide_label"
+                    | "edits"
                     | "points"
             )
         });
@@ -40,7 +41,7 @@ pub(crate) fn limit_guide_schema(schema: &mut serde_json::Value) {
             allowed.retain(|v| {
                 matches!(
                     v.as_str(),
-                    Some("look" | "observe" | "list_windows" | "highlight")
+                    Some("look" | "observe" | "list_windows" | "highlight" | "annotate")
                 )
             });
         }

@@ -1,3 +1,4 @@
+import { liveModelInfo } from './duplexPreference';
 import { captureVideoFrame, liveFrameSender } from './captureVideoFrame';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
@@ -295,7 +296,7 @@ export function useLiveSession(
   }, [transport]);
   const interruptPlayback = useCallback((id: string) => {
     const positions = playback.current?.interrupt() ?? [];
-    if (playbackProtocol.current === 'openAiRealtime' || continuousPlayback.current) void reportPlayback(id, positions);
+    if (playbackProtocol.current === 'openAiRealtime' || playbackProtocol.current === 'grokVoice' || continuousPlayback.current) void reportPlayback(id, positions);
   }, [reportPlayback]);
   const refresh = useCallback(async (id: string) => {
     if (refreshing.current) return;
@@ -447,9 +448,8 @@ export function useLiveSession(
       if (request.voiceConversation) {
         const context = new AudioContext();
         playbackProtocol.current = request.protocol;
-        continuousPlayback.current = request.protocol === 'qwenAudioLive'
-          || (request.protocol === 'geminiLive' && request.nativeModel === 'gemini-live-duplex-1')
-          || (request.protocol === 'openAiRealtime' && !!request.nativeModel?.startsWith('gpt-live-'));
+        continuousPlayback.current = !!(request.protocol && request.nativeModel &&
+          liveModelInfo(request.protocol,request.nativeModel)?.capabilities?.continuous);
         playback.current = new LivePlayback(context, active => { if (mounted.current) setSpeaking(active); }, continuousPlayback.current, fail);
         outputReady = context.resume();
         // Surface a rejection below even if it arrives while the source picker is open.

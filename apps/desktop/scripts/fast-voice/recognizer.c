@@ -1,6 +1,7 @@
 // Optional local Mandarin streaming recognizer. Runs out of process so its
 // ONNX Runtime version does not constrain the desktop's OCR/embedding stack.
-// stdin: little-endian epoch, sample count, PCM16. stdout: epoch TAB hypothesis.
+// stdin: little-endian epoch, sample count, PCM16. A zero count seals a turn.
+// stdout: epoch TAB hypothesis or epoch TAB final TAB complete text.
 // No network, audio files, logging of transcripts, or desktop access.
 #include <fcntl.h>
 #ifdef _WIN32
@@ -31,7 +32,7 @@ int main(int argc, char **argv) {
     cfg.decoding_method = "modified_beam_search";
     cfg.max_active_paths = 4;
     cfg.model_config.modeling_unit = "cjkchar";
-    cfg.hotwords_buf = "小助手\n打开\n点击\n改成\n改点\n停下\n停止\n";
+    cfg.hotwords_buf = "小助手\n打开\n点击\n改成\n改点\n停下\n停止\n等于几\n等于多少\n星期几\n";
     cfg.hotwords_buf_size = (int)strlen(cfg.hotwords_buf);
     cfg.hotwords_score = 1.55f;
     const SherpaOnnxOnlineRecognizer *r = SherpaOnnxCreateOnlineRecognizer(&cfg);
@@ -41,11 +42,30 @@ int main(int argc, char **argv) {
     int16_t samples[16384];
     float wave[16384];
     char last[4096] = {0};
-    puts("ready");
+    puts("ready\tfinal-v1");
     fflush(stdout);
     while (fread(header, sizeof(header), 1, stdin) == 1) {
         const uint32_t n = header[1];
-        if (n == 0 || n > 16384 || fread(samples, 2, n, stdin) != n) break;
+        if (n > 16384 || fread(samples, 2, n, stdin) != n) break;
+        if (n == 0) {
+            if (!s || current != header[0]) continue;
+            // The streaming model needs right context. It stays entirely
+            // inside this worker and is never sent to the audio transport.
+            const float tail[12000] = {0};
+            SherpaOnnxOnlineStreamAcceptWaveform(s, rate, tail, rate / 2);
+            SherpaOnnxOnlineStreamInputFinished(s);
+            while (SherpaOnnxIsOnlineStreamReady(r, s)) SherpaOnnxDecodeOnlineStream(r, s);
+            const SherpaOnnxOnlineRecognizerResult *res = SherpaOnnxGetOnlineStreamResult(r, s);
+            const char *text = res && res->text ? res->text : "";
+            if (strlen(text) < sizeof(last) && !strpbrk(text, "\t\n\r")) {
+                printf("%u\tfinal\t%s\n", current, text);
+                fflush(stdout);
+            }
+            if (res) SherpaOnnxDestroyOnlineRecognizerResult(res);
+            SherpaOnnxDestroyOnlineStream(s);
+            s = NULL;
+            continue;
+        }
         if (current != header[0] || !s) {
             if (s) SherpaOnnxDestroyOnlineStream(s);
             s = SherpaOnnxCreateOnlineStream(r);

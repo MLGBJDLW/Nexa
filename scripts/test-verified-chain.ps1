@@ -3,7 +3,7 @@
 # Only synthetic inputs are typed. Screen pixels stay in the test process.
 param(
     [Parameter(Mandatory=$true)][string]$TestBinary,
-    [ValidateSet('Form','ControlChain','Both')][string]$Case='Both',
+    [ValidateSet('Form','ControlChain','ExtendedChain','Both')][string]$Case='Both',
     [switch]$BuildFixtureOnly,
     [switch]$Caption,
     [switch]$ProbeOnly
@@ -74,7 +74,8 @@ class Fixture {
             if (!File.Exists(args[1]+".ready")) File.WriteAllText(args[1]+".ready",handle.ToInt64().ToString());
             bool ok = args[1]=="ControlChain" ?
                 (sections.SelectedIndex==1 && editors[0].Text=="" && editors[1].Text=="" && editors[2].Text=="Orchard") :
-                (sections.SelectedIndex==0 && editors[0].Text=="Spring" && editors[1].Text=="Kyoto" && editors[2].Text=="");
+                (sections.SelectedIndex==0 && editors[0].Text=="Spring" && editors[1].Text=="Kyoto" &&
+                 editors[2].Text==(args[1]=="ExtendedChain" ? "Orchard" : ""));
             if (ok) File.WriteAllText(args[1]+".ok","verified");
             else if (File.Exists(args[1]+".ok")) File.Delete(args[1]+".ok");
         };
@@ -97,7 +98,11 @@ class Fixture {
             $fixture.Refresh()
             if ($fixture.HasExited -or !(Test-Path -LiteralPath $ready) -or
                 $fixture.MainWindowHandle.ToInt64() -ne [long](Get-Content -LiteralPath $ready -Raw)) {
-                throw 'Foreground fixture unavailable. No test input sent.'
+                $status = if ($fixture.HasExited) { "exited with code $($fixture.ExitCode)" }
+                    elseif ($fixture.MainWindowHandle -eq [IntPtr]::Zero) { 'window was not visible' }
+                    elseif (!(Test-Path -LiteralPath $ready)) { 'window did not acquire focus' }
+                    else { 'window identity changed' }
+                throw "Foreground fixture unavailable ($status). No test input sent."
             }
             $env:NEXA_CHAIN_FIXTURE = $name
             $env:NEXA_CHAIN_PID = $fixture.Id
@@ -146,7 +151,7 @@ class Fixture {
 } finally {
     $env:NEXA_CHAIN_FIXTURE,$env:NEXA_CHAIN_PID,$env:NEXA_CHAIN_WINDOW,$env:NEXA_CHAIN_CASE = $prior
     if ((!$fixture -or $fixture.HasExited) -and (Get-Item -LiteralPath $dir).FullName -eq [IO.Path]::GetFullPath($dir)) {
-        foreach ($file in @('Fixture.cs',"$name.exe",'Form.ready','Form.ok','ControlChain.ready','ControlChain.ok')) {
+        foreach ($file in @('Fixture.cs',"$name.exe",'Form.ready','Form.ok','ControlChain.ready','ControlChain.ok','ExtendedChain.ready','ExtendedChain.ok')) {
             $path=Join-Path $dir $file
             if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
         }

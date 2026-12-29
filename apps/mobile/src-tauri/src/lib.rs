@@ -852,6 +852,11 @@ async fn mobile_storage(
     let changed_ids = ids.clone().unwrap_or_default();
     let operation = action.clone();
     let result = tokio::task::spawn_blocking(move || match action.as_str() {
+        "protect" => {
+            db.schedule_database_protection(allowed.ok_or("Missing database protection choice.")?)
+                .map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
         "access" => {
             db.set_storage_report_access(allowed.ok_or("Missing storage access choice.")?);
             Ok(Value::Null)

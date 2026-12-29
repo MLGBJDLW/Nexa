@@ -131,6 +131,10 @@ pub fn create_fast_workspace_cmd(
         .as_mut()
         .filter(|b| b.view.owner == owner && b.view.data["epoch"] == epoch)
     {
+        if binding.workflow.workspace.is_some() && binding.workflow.live.is_some() {
+            binding.workflow.revoke();
+        }
+        binding.workflow.workspace = Some(workspace.clone());
         if binding.voice.claimed {
             binding.voice = VoiceBinding::default();
         }
@@ -141,6 +145,110 @@ pub fn create_fast_workspace_cmd(
         });
     }
     Ok(workspace)
+}
+
+#[tauri::command]
+pub async fn fast_control_workflow_cmd(
+    app: AppHandle,
+    webview: Webview,
+    command: nexa_core::task_orchestrator::control::Command,
+) -> Result<nexa_core::task_orchestrator::control::Status, String> {
+    if !owns_view(&webview, "main") {
+        return Err("Only the main control panel may manage interactive workflows.".into());
+    }
+    if command.action != "cancel" {
+        if !nexa_core::task_orchestrator::control::enabled()
+            || !computer_use_bar_enabled_cmd(app.clone())
+        {
+            return Err("Interactive desktop workflows are disabled.".into());
+        }
+        let state = app.state::<DesktopControlStatusState>();
+        let mut active = state.panel.active.lock().map_err(|_| "Panel unavailable")?;
+        let binding = active
+            .as_mut()
+            .filter(|b| {
+                b.view.owner == command.owner
+                    && b.view.data["epoch"] == command.epoch
+                    && (b.workflow.workspace.as_ref() == Some(&command.workspace)
+                        || (command.action == "rebind" && b.workflow.workspace.is_none()))
+            })
+            .ok_or("The originating control panel is no longer active.")?;
+        if matches!(
+            command.action.as_str(),
+            "approve" | "resume" | "retry" | "rebind"
+        ) {
+            let payload = if matches!(command.action.as_str(), "approve" | "rebind") {
+                command.message.as_deref()
+            } else {
+                command.id.as_deref()
+            };
+            if !command.approved
+                || !binding.workflow.consume(
+                    &command.action,
+                    payload.ok_or("Missing workflow confirmation")?,
+                )
+            {
+                return Err("Confirm this task from the native control panel.".into());
+            }
+            if command.action == "rebind" {
+                binding.workflow.workspace = Some(command.workspace.clone());
+            }
+        }
+    }
+    app.state::<crate::commands::AppState>()
+        .db_executor
+        .write(move |db| db.control_workflow_command(command))
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn annotation_panel_cmd(
+    app: AppHandle,
+    webview: Webview,
+    owner: String,
+    epoch: String,
+    workspace: String,
+    display_index: usize,
+    action: String,
+) -> Result<Value, String> {
+    if !owns_view(&webview, "main")
+        || !workspace.starts_with("fast-control-")
+        || !matches!(
+            action.as_str(),
+            "list" | "undo" | "redo" | "clear" | "dismiss"
+        )
+        || !computer_use_bar_enabled_cmd(app.clone())
+    {
+        return Err("Annotation panel unavailable".into());
+    }
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(move || {
+            let panel = app.state::<DesktopControlStatusState>();
+            let current = panel.panel.active.lock().map_err(|_| "Panel unavailable")?;
+            if !current.as_ref().is_some_and(|binding| {
+                binding.view.owner == owner
+                    && binding.view.data["epoch"] == epoch
+                    && binding.view.data["workspaceId"] == workspace
+            }) {
+                return Err("This Computer Use session ended".into());
+            }
+            nexa_core::tools::computer_use_tool::fast_live::annotation_panel(
+                &workspace,
+                display_index,
+                &action,
+            )
+        })
+        .await
+        .map_err(|_| "Annotation panel unavailable".to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (owner, epoch, display_index);
+        Err("Annotation panel unavailable".into())
+    }
 }
 
 #[tauri::command]
@@ -371,6 +479,113 @@ struct Binding {
     actions: Channel<Value>,
     request_focus: Option<FocusRequest>,
     voice: VoiceBinding,
+    workflow: WorkflowMount,
+}
+
+#[derive(Default)]
+struct WorkflowMount {
+    workspace: Option<String>,
+    pending: Option<(blake3::Hash, std::time::Instant)>,
+    live: Option<Arc<AtomicBool>>,
+    attached: Option<nexa_core::task_orchestrator::control::Lease>,
+}
+impl Drop for WorkflowMount {
+    fn drop(&mut self) {
+        self.revoke()
+    }
+}
+impl WorkflowMount {
+    fn revoke(&mut self) {
+        self.pending = None;
+        if let Some(live) = self.live.take() {
+            live.store(false, Ordering::Release)
+        }
+        if let Some(lease) = self.attached.take() {
+            lease.revoke();
+        }
+    }
+    fn mark(&mut self, action: &str, payload: &str) {
+        self.pending = Some((
+            blake3::hash(format!("{action}\0{payload}").as_bytes()),
+            std::time::Instant::now(),
+        ));
+    }
+    fn consume(&mut self, action: &str, payload: &str) -> bool {
+        if !self.pending.take().is_some_and(|(hash, time)| {
+            time.elapsed().as_secs() < 30
+                && hash == blake3::hash(format!("{action}\0{payload}").as_bytes())
+        }) {
+            return false;
+        }
+        self.revoke();
+        self.live = Some(Arc::new(AtomicBool::new(true)));
+        true
+    }
+}
+
+pub(crate) fn attach_workflow_panel(
+    app: &AppHandle,
+    workspace: &str,
+    lease: nexa_core::task_orchestrator::control::Lease,
+) -> Result<nexa_core::task_orchestrator::control::Lease, String> {
+    let state = app.state::<DesktopControlStatusState>();
+    let mut active = state.panel.active.lock().map_err(|_| "Panel unavailable")?;
+    let binding = active
+        .as_mut()
+        .filter(|b| b.workflow.workspace.as_deref() == Some(workspace))
+        .ok_or("Control panel changed")?;
+    if !binding
+        .workflow
+        .live
+        .as_ref()
+        .is_some_and(|live| live.load(Ordering::Acquire))
+    {
+        return Err("Control workflow stopped".into());
+    }
+    // Give each automatic continuation its own Stop signal. A delayed
+    // cancellation from the previous run cannot cancel this one.
+    let live = Arc::new(AtomicBool::new(true));
+    let lease = lease
+        .attach_panel(
+            &binding.view.owner,
+            binding.view.data["epoch"]
+                .as_str()
+                .ok_or("Missing panel revision")?,
+            live.clone(),
+        )
+        .map_err(|e| e.to_string())?;
+    binding.workflow.revoke();
+    binding.workflow.live = Some(live);
+    binding.workflow.attached = Some(lease.clone());
+    Ok(lease)
+}
+
+#[cfg(windows)]
+fn drawing_owner(view: &PanelView) -> Option<(String, String, String)> {
+    let scope = view.data["workspaceId"]
+        .as_str()?
+        .strip_prefix("fast-control-")?;
+    if scope.is_empty() {
+        return None;
+    }
+    Some((
+        view.owner.clone(),
+        view.data["epoch"].as_str()?.to_owned(),
+        format!("fast-control-{scope}"),
+    ))
+}
+
+#[cfg(windows)]
+fn retire_drawings(old: Option<(String, String, String)>, current: Option<&PanelView>) {
+    if let Some(previous) = old {
+        if current.and_then(drawing_owner).as_ref() != Some(&previous) {
+            let _ = nexa_core::tools::computer_use_tool::fast_live::annotation_panel(
+                &previous.2,
+                0,
+                "dismiss",
+            );
+        }
+    }
 }
 
 // WebView2 can take time to start. The user may already have switched
@@ -437,7 +652,11 @@ impl PanelState {
         if let Ok(mut tracker) = self.focus_tracker.lock() {
             tracker.take();
         }
-        self.active.lock().ok()?.take()
+        let mut active = self.active.lock().ok()?;
+        let prior = active.take();
+        #[cfg(windows)]
+        retire_drawings(prior.as_ref().and_then(|b| drawing_owner(&b.view)), None);
+        prior
     }
 
     pub(super) fn forget_main_view(&self) -> bool {
@@ -472,6 +691,7 @@ impl PanelState {
             let channel = self.active.lock().ok().and_then(|mut active| {
                 active.as_mut().map(|binding| {
                     binding.voice.gesture = None;
+                    binding.workflow.revoke();
                     binding.actions.clone()
                 })
             });
@@ -518,11 +738,12 @@ impl PanelState {
     pub(super) fn request_close(&self) {
         // Alt+F4 is a request to the owner. The main chat may still have
         // capture or a launch pending and needs a chance to stop it.
-        let channel = self
-            .active
-            .lock()
-            .ok()
-            .and_then(|active| active.as_ref().map(|binding| binding.actions.clone()));
+        let channel = self.active.lock().ok().and_then(|mut active| {
+            active.as_mut().map(|binding| {
+                binding.workflow.revoke();
+                binding.actions.clone()
+            })
+        });
         if let Some(channel) = channel {
             let _ = channel.send(json!({"kind":"nativeClose"}));
         }
@@ -662,6 +883,8 @@ pub fn sync_computer_use_panel_cmd(
     let state = app.state::<DesktopControlStatusState>();
     let mut active = state.panel.active.lock().map_err(|_| "Panel unavailable")?;
     #[cfg(windows)]
+    let old_drawing_owner = active.as_ref().and_then(|b| drawing_owner(&b.view));
+    #[cfg(windows)]
     let old_protocol = active.as_ref().filter(|b| !b.view.collapsed).and_then(|b| {
         b.view.data["realtime"]["protocol"]
             .as_str()
@@ -684,6 +907,7 @@ pub fn sync_computer_use_panel_cmd(
                 view,
                 actions: actions.channel_on(webview),
                 voice: VoiceBinding::default(),
+                workflow: WorkflowMount::default(),
             });
         } else if let Some(binding) = active.as_mut().filter(|b| b.view.owner == owner) {
             let rotate = binding.view.data["epoch"] != view.data["epoch"];
@@ -692,6 +916,7 @@ pub fn sync_computer_use_panel_cmd(
             };
             if rotate {
                 binding.voice = VoiceBinding::default();
+                binding.workflow = WorkflowMount::default();
             }
             if binding.view.collapsed {
                 binding.voice.gesture = None;
@@ -719,6 +944,10 @@ pub fn sync_computer_use_panel_cmd(
         }
         serde_json::from_value::<nexa_core::live_analysis::NativeLiveProtocol>(json!(protocol)).ok()
     });
+    // Close only the accepted previous owner's drawings. Late updates exit
+    // above. Collapsing the editor leaves its display-local work visible.
+    #[cfg(windows)]
+    retire_drawings(old_drawing_owner, active.as_ref().map(|b| &b.view));
     drop(active);
     #[cfg(windows)]
     if let Some(protocol) = preload {
@@ -832,6 +1061,47 @@ pub fn computer_use_panel_action_cmd(
             binding.view.owner == owner && action["epoch"] == binding.view.data["epoch"]
         })
         .and_then(|binding| {
+            // Only the status webview's physical confirmation can arm the
+            // main-window IPC. A copied artifact or panel snapshot cannot.
+            if action["kind"] == "submit" && action["workflowApproved"] == true {
+                if binding.view.collapsed
+                    || action["recordingId"].is_string()
+                    || binding.view.data["workflowAvailable"] != true
+                    || binding.view.data["busy"] == true
+                {
+                    return None;
+                }
+                if let Some(key) = action["recoveryKey"].as_str() {
+                    let prior = &binding.view.data["recovered"];
+                    if prior["recoveryKey"] != key
+                        || prior["text"] != action["text"]
+                        || binding.view.data["workspaceId"].is_string()
+                    {
+                        return None;
+                    }
+                    binding.workflow.mark("rebind", key);
+                } else {
+                    binding.workflow.mark("approve", action["text"].as_str()?);
+                }
+            } else if action["kind"] == "workflow" {
+                let id = action["id"].as_str()?;
+                if binding.view.data["workflow"]["id"] != id {
+                    return None;
+                }
+                match action["action"].as_str()? {
+                    verb @ ("resume" | "retry") if !binding.view.collapsed => {
+                        binding.workflow.mark(verb, id)
+                    }
+                    "cancel" | "pause" => binding.workflow.revoke(),
+                    _ => return None,
+                }
+            } else if action["kind"] == "close"
+                || (action["kind"] == "stop"
+                    && action["runId"].is_string()
+                    && binding.view.data["runId"] == action["runId"])
+            {
+                binding.workflow.revoke();
+            }
             if action["kind"] == "startDictation"
                 && !binding.view.collapsed
                 && binding.view.data["realtime"]["model"].is_string()
@@ -886,7 +1156,8 @@ pub fn computer_use_panel_action_cmd(
         Some("drag") => webview.window().start_dragging().map_err(|e| e.to_string()),
         Some(
             "submit" | "liveText" | "stop" | "startDictation" | "finishDictation"
-            | "cancelDictation" | "collapse" | "expand" | "close" | "clear" | "recall",
+            | "cancelDictation" | "collapse" | "expand" | "close" | "clear" | "recall"
+            | "annotation" | "workflow",
         ) => channel.send(action).map_err(|e| e.to_string()),
         _ => Err("Unsupported Computer Use control".into()),
     }
@@ -934,6 +1205,34 @@ pub fn dismiss_computer_use_guides_cmd(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn control_workflow_native_consent_is_single_use_scoped_and_dies_with_the_owner() {
+        let mut mount = super::WorkflowMount::default();
+        assert!(!mount.consume("approve", "click History; scroll down"));
+        mount.mark("approve", "click History; scroll down");
+        assert!(!mount.consume("approve", "click Other; scroll down"));
+        assert!(!mount.consume("approve", "click History; scroll down"));
+        mount.mark("approve", "click History; scroll down");
+        assert!(mount.consume("approve", "click History; scroll down"));
+        let original = mount.live.clone().unwrap();
+        assert!(!mount.consume("approve", "click History; scroll down"));
+        mount.revoke();
+        assert!(!original.load(std::sync::atomic::Ordering::Acquire));
+        mount.mark("resume", "original");
+        assert!(!mount.consume("retry", "original"));
+        mount.mark("resume", "original");
+        assert!(mount.consume("resume", "original"));
+        let resumed = mount.live.clone().unwrap();
+        mount.mark("rebind", "checkpoint");
+        assert!(!mount.consume("rebind", "other"));
+        mount.mark("rebind", "checkpoint");
+        assert!(mount.consume("rebind", "checkpoint"));
+        assert!(!resumed.load(std::sync::atomic::Ordering::Acquire));
+        let rebound = mount.live.clone().unwrap();
+        assert!(!mount.consume("rebind", "checkpoint"));
+        drop(mount);
+        assert!(!rebound.load(std::sync::atomic::Ordering::Acquire));
+    }
     use super::*;
 
     #[test]
@@ -1005,6 +1304,7 @@ mod tests {
                 request_focus: Some(FocusRequest::current()),
                 actions: Channel::new(|_| Ok(())),
                 voice: VoiceBinding::default(),
+                workflow: WorkflowMount::default(),
             });
         };
         install(view.clone());

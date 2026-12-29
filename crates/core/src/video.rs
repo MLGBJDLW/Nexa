@@ -1700,6 +1700,7 @@ fn transcribe_media_wav(
             | "dashscope_asr"
             | "dashscope_audio_asr"
             | "gemini_interactions_asr"
+            | "elevenlabs_asr"
             | "meta_asr" => transcribe_cloud_wav_chunks(wav_path, speech),
             "sherpa_onnx" => {
                 let text = crate::speech_to_text::transcribe_sherpa_wav(wav_path, speech)?;

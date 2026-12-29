@@ -44,6 +44,8 @@ pub struct Caption {
     look: Option<ReplyLook>,
     #[cfg(windows)]
     reverse: bool,
+    #[cfg(windows)]
+    presented: bool,
 }
 
 #[derive(Default)]
@@ -163,6 +165,8 @@ pub fn fast_pointer_reply_cmd(
         paint: paint.filter(|s| uuid::Uuid::parse_str(s).is_ok()),
         #[cfg(windows)]
         reverse: inner.caption.as_ref().is_some_and(|c| c.reverse),
+        #[cfg(windows)]
+        presented: inner.visible,
         text,
     };
     inner.caption = Some(caption.clone());

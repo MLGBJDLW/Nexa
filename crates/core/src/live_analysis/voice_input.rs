@@ -86,14 +86,7 @@ pub fn preview(text: &str) -> Preview {
     {
         return Preview::Cleared;
     }
-    if let Some(n) = crate::nexa_mode::quick_reply(&s).filter(|v| {
-        v.len() <= 16
-            && v.bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'/' | b'.'))
-            && s.contains([
-                '+', '*', '/', '÷', '×', '＋', '加', '减', '減', '乘', '除', '-',
-            ])
-    }) {
+    if let Some(n) = calculation(&s) {
         return Preview::Calculation(n);
     }
     if !fast_speech::actionable(&s) && !fast_speech::question(&s) {
@@ -126,6 +119,17 @@ pub fn preview(text: &str) -> Preview {
         return Preview::Selection;
     }
     Preview::Cleared
+}
+
+fn calculation(text: &str) -> Option<String> {
+    crate::nexa_mode::quick_reply(text).filter(|v| {
+        v.len() <= 16
+            && v.bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'/' | b'.'))
+            && text.contains([
+                '+', '*', '/', '÷', '×', '＋', '加', '减', '減', '乘', '除', '-',
+            ])
+    })
 }
 
 /// Some(true) restricts this request to answers or visual guidance. Do
@@ -226,6 +230,42 @@ struct Gate {
     last_request: Option<Instant>,
     local: Option<fast_speech::Listener>,
     hint: Option<Preview>,
+    sealed: Option<Instant>,
+    shadow: Option<(blake3::Hash, u64)>,
+}
+
+struct Comparison {
+    matched: bool,
+    local_ms: u64,
+    remote_ms: u64,
+}
+
+impl Gate {
+    // Only final results from the same already-authorized audio are compared.
+    // A digest lives in memory until the remote final or retirement. Neither
+    // digest nor transcript is exported or used to decide an action.
+    fn record_local(&mut self, text: &str) {
+        if let Some(at) = self.sealed {
+            self.shadow = Some((
+                blake3::hash(text.trim().as_bytes()),
+                at.elapsed().as_millis() as u64,
+            ));
+        }
+    }
+
+    fn compare(&mut self, turn: u64, remote: &str) -> Option<Comparison> {
+        if turn != self.turn {
+            return None;
+        }
+        let (local, local_ms) = self.shadow.take()?;
+        let remote = remote.trim();
+        let remote_ms = self.sealed?.elapsed().as_millis() as u64;
+        (!remote.is_empty()).then(|| Comparison {
+            matched: local == blake3::hash(remote.as_bytes()),
+            local_ms,
+            remote_ms,
+        })
+    }
 }
 
 pub(super) struct Chunk {
@@ -245,6 +285,8 @@ impl Capture {
             gate.floor.clear_audio();
             gate.hint = None;
             gate.retired = gate.turn;
+            gate.shadow = None;
+            gate.sealed = None;
             gate.local.take()
         };
         drop(local);
@@ -269,6 +311,7 @@ impl Capture {
             }
             return true;
         }
+        let complete = local.take_final();
         if let Some(text) = local.take_preview() {
             let next = preview(&text);
             if g.hint.as_ref() != Some(&next) && (next != Preview::Cleared || g.hint.is_some()) {
@@ -278,7 +321,34 @@ impl Capture {
                 g.hint = Some(next);
             }
         }
-        false
+        complete.is_some_and(|text| {
+            g.record_local(&text);
+            self.local_answer(g, &text)
+        })
+    }
+
+    fn local_answer(&self, g: &mut Gate, text: &str) -> bool {
+        // No local transcript may create an action offer, initiate a model
+        // request or supply a correction. Race the remote recognizer only
+        // for a complete, deterministic request in this exact turn. The
+        // host receives a generated answer, never the recognized words.
+        if g.turn <= g.retired || !matches!(fast_speech::classify(text), Intent::Other) {
+            return false;
+        }
+        let Some(answer) = crate::nexa_mode::quick_reply(text) else {
+            return false;
+        };
+        if !self
+            .bridge
+            .upgrade()
+            .is_some_and(|host| host.voice_local_answer(g.turn, &answer))
+        {
+            return false;
+        }
+        g.retired = g.turn;
+        g.hint = None;
+        g.last_request = None;
+        true
     }
 
     // Run on capture, not the websocket task. Even a stalled write cannot
@@ -292,11 +362,14 @@ impl Capture {
         if begin {
             g.turn += 1;
             g.hint = None;
+            g.sealed = None;
+            g.shadow = None;
             self.bridge
                 .upgrade()?
                 .voice_input(Event::Begin { turn: g.turn });
         }
         if end && g.turn > g.retired {
+            g.sealed = Some(Instant::now());
             self.bridge.upgrade()?.voice_committed(g.turn);
         }
         let Some(pcm) = pcm else {
@@ -316,6 +389,11 @@ impl Capture {
         // microphone, screenshot, action offer, or extra provider call.
         if self.local_update(&mut g, Some((&pcm, begin))) {
             return None;
+        }
+        if end {
+            if let Some(local) = &mut g.local {
+                local.finish();
+            }
         }
         Some(Chunk {
             captured,
@@ -351,6 +429,8 @@ impl Capture {
         }
         g.retired = turn;
         g.hint = None;
+        g.shadow = None;
+        g.sealed = None;
         // A caption is neither a new request nor a reason to lose the
         // previous selection context. Silence and failed ASR stay separate.
         if fast_speech::ambient_sound(&fast_speech::compact(text)) {
@@ -409,6 +489,8 @@ impl LiveSessionManager {
         g.retired = g.turn;
         g.last_request = None;
         g.hint = None;
+        g.shadow = None;
+        g.sealed = None;
         // Muting mid-word must close the utterance as well as discarding
         // its audio. The next syllable starts a new turn immediately.
         g.floor = Floor::default();
@@ -429,12 +511,18 @@ struct Commit {
 struct Transcripts {
     ack_ms: Option<u64>,
     final_ms: Option<u64>,
+    comparison: Option<Comparison>,
     waiting: VecDeque<Commit>,
     early: VecDeque<NativeEvent>,
     recent: VecDeque<String>,
 }
 impl Transcripts {
     fn commit(&mut self, turn: u64) -> Result<(), String> {
+        // A new microphone edge has already revoked older turns. Once an
+        // item ID is known, recent[] rejects its late final/duplicate ACK.
+        // Keep all unacknowledged slots in order for the FIFO binding.
+        self.waiting
+            .retain(|item| item.id.is_none() || item.turn >= turn);
         if self.waiting.len() >= 8 {
             return Err("Voice transcription fell behind".into());
         }
@@ -507,6 +595,7 @@ impl Transcripts {
         };
         let item = &mut self.waiting[index];
         if complete {
+            self.comparison = cap.gate.lock().unwrap().compare(item.turn, text);
             // Never promote a fragment when the final transcript is empty.
             if cap.current(item.turn) && !text.trim().is_empty() {
                 self.final_ms = Some(item.at.elapsed().as_millis() as u64);
@@ -599,10 +688,17 @@ pub(super) async fn run(
                 }
                 let ack=transcripts.ack_ms.take();
                 let final_ms=transcripts.final_ms.take();
-                if ack.is_some() || final_ms.is_some() {
+                let comparison=transcripts.comparison.take();
+                if ack.is_some() || final_ms.is_some() || comparison.is_some() {
                     session.transport(|m|{
                         if ack.is_some(){m.last_commit_ack_ms=ack;}
                         if final_ms.is_some(){m.last_transcript_ms=final_ms;}
+                        if let Some(pair)=comparison {
+                            m.local_transcript_pairs=m.local_transcript_pairs.saturating_add(1);
+                            m.local_transcript_matches=m.local_transcript_matches.saturating_add(u64::from(pair.matched));
+                            m.last_paired_local_ms=Some(pair.local_ms);
+                            m.last_paired_remote_ms=Some(pair.remote_ms);
+                        }
                     });
                 }
             }
@@ -653,6 +749,127 @@ mod tests {
         fn voice_input(&self, event: Event) {
             self.0.send(event).unwrap();
         }
+    }
+
+    #[test]
+    fn voice_input_slow_finals_do_not_end_live_corrections_or_shift_the_ack_queue() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let opts = options(Arc::new(Recipient(tx)));
+        let cap = capture(&opts, LiveMode::OpenAiRealtime, "fixture")
+            .unwrap()
+            .unwrap();
+        let mut pending = Transcripts::default();
+        for turn in 1..=32 {
+            cap.gate.lock().unwrap().turn = turn;
+            pending.commit(turn).unwrap();
+            assert_eq!(pending.waiting.len(), 1);
+            pending
+                .accept(
+                    NativeEvent::AudioCommitted,
+                    &json!({"item_id":turn.to_string()}),
+                    &cap,
+                )
+                .unwrap();
+        }
+        pending.commit(33).unwrap();
+        pending.commit(34).unwrap();
+        for id in ["32", "33", "34"] {
+            pending
+                .accept(NativeEvent::AudioCommitted, &json!({"item_id":id}), &cap)
+                .unwrap();
+        }
+        assert_eq!(pending.waiting[0].id.as_deref(), Some("input:33"));
+        assert_eq!(pending.waiting[1].id.as_deref(), Some("input:34"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn voice_input_shadow_scores_only_correlated_final_words_without_handling_commands() {
+        let mut g = Gate {
+            turn: 2,
+            ..Gate::default()
+        };
+        g.record_local("打开 Chrome");
+        assert!(g.shadow.is_none());
+        g.sealed = Some(Instant::now());
+        for (local, remote, expected) in [
+            ("打开 Chrome", "打开 Chrome", true),
+            ("打开日历", "打开日历然后点击暂停", false),
+            ("", "打开日历", false),
+        ] {
+            g.record_local(local);
+            assert!(g.compare(1, remote).is_none());
+            let pair = g.compare(2, remote).unwrap();
+            assert_eq!(pair.matched, expected);
+            assert!(pair.remote_ms >= pair.local_ms);
+            assert!(g.compare(2, remote).is_none());
+        }
+        g.record_local("执行");
+        assert!(g.compare(2, "").is_none());
+        assert!(g.shadow.is_none());
+        assert_eq!(g.retired, 0);
+        assert!(g.last_request.is_none());
+    }
+
+    #[test]
+    fn local_answer_seals_only_one_complete_request_and_never_forwards_words() {
+        struct Display(mpsc::UnboundedSender<String>);
+        #[async_trait::async_trait]
+        impl LiveToolBridge for Display {
+            fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+                vec![]
+            }
+            async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+                panic!("a local answer has no tools")
+            }
+            fn voice_local_answer(&self, turn: u64, answer: &str) -> bool {
+                assert!((1..=4).contains(&turn));
+                self.0.send(answer.to_owned()).unwrap();
+                true
+            }
+            fn voice_input(&self, _: Event) {
+                panic!("late remote transcript caused a second handoff")
+            }
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let opts = options(Arc::new(Display(tx)));
+        let cap = capture(&opts, LiveMode::OpenAiRealtime, "fixture")
+            .unwrap()
+            .unwrap();
+        {
+            let mut gate = cap.gate.lock().unwrap();
+            gate.turn = 1;
+            for words in [
+                "",
+                "打开日历",
+                "一加一然后点击",
+                "三加四并发送",
+                "把1+1填进去",
+            ] {
+                assert!(!cap.local_answer(&mut gate, words));
+            }
+            assert!(cap.local_answer(&mut gate, "一加一等于几"));
+            assert!(!cap.local_answer(&mut gate, "一加二等于几"));
+        }
+        cap.notify(1, "打开日历", true);
+        assert_eq!(rx.try_recv().unwrap(), "2");
+        for (turn, text) in [
+            (2, "1.5小时等于多少分钟"),
+            (3, "今天星期几"),
+            (4, "能听到我说话吗"),
+        ] {
+            let mut gate = cap.gate.lock().unwrap();
+            gate.turn = turn;
+            assert!(!cap.local_answer(&mut gate, &format!("{text}，然后发送")));
+            assert!(cap.local_answer(&mut gate, text));
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                crate::nexa_mode::quick_reply(text).unwrap()
+            );
+            drop(gate);
+            cap.notify(turn, "打开日历", true);
+        }
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -925,6 +1142,8 @@ mod tests {
                 }
                 tx.send(packet(json!({"type":"conversation.item.input_audio_transcription.failed","item_id":"b"}))).await.unwrap();
                 tx.send(words("b","打开邮件")).await.unwrap();
+                manager.session("mic",id).unwrap().microphone.as_ref().unwrap()
+                    .gate.lock().unwrap().record_local("点发送");
                 tx.send(words("c","改成周五")).await.unwrap();
                 tx.send(commit("c")).await.unwrap();
                 tx.send(words("c","重复")).await.unwrap();
@@ -938,8 +1157,12 @@ mod tests {
                 assert!(timing.last_audio_queue_ms.is_some());
                 assert!(timing.last_commit_ack_ms.is_some());
                 assert!(timing.last_transcript_ms.is_some());
+                assert_eq!(timing.local_transcript_pairs,1);
+                assert_eq!(timing.local_transcript_matches,0);
+                assert!(timing.last_paired_local_ms.is_some());
+                assert!(timing.last_paired_remote_ms >= timing.last_paired_local_ms);
                 let report = serde_json::to_string(timing).unwrap();
-                assert!(!report.contains("改成") && !report.contains("fixture"));
+                assert!(!report.contains("改成") && !report.contains("点发送") && !report.contains("fixture"));
             }).await.unwrap();
             manager.stop("mic", id).await.unwrap();
             assert!(manager.voice_input_sample_rate("mic", id).is_err());

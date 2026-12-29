@@ -10,12 +10,11 @@ use std::{collections::HashMap, time::Duration};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
-pub(super) const MODEL: &str = "gemini-live-duplex-1";
 pub(super) const ENDPOINT: &str =
     "wss://generativelanguage.googleapis.com/v1beta/interactions/live";
 
 pub(super) fn is_duplex(model: &str) -> bool {
-    model.trim().trim_start_matches("models/") == MODEL
+    NativeLiveProtocol::GeminiLive.uses_live_interactions(model)
 }
 
 impl NativeLiveConfig {
@@ -25,6 +24,7 @@ impl NativeLiveConfig {
 }
 
 pub(super) fn create(
+    model: &str,
     instructions: &str,
     voice: Option<&str>,
     history: &DuplexHistory,
@@ -32,11 +32,11 @@ pub(super) fn create(
     definitions: Option<&[crate::llm::ToolDefinition]>,
 ) -> Value {
     let mut request = json!({
-        "event_type":"interaction.create", "model":MODEL, "store":false,
+        "event_type":"interaction.create", "model":model.trim_start_matches("models/"), "store":false,
         "system_instruction":instructions,
         "generation_config":{
             "audio_config":{"input_stream":"audio/pcm;rate=16000"},
-            "speech_config":[{"voice":voice.unwrap_or("Fola")}]
+            "speech_config":[{"voice":voice.or_else(||NativeLiveProtocol::GeminiLive.default_voice(model))}]
         }
     });
     if !history.is_empty() {
@@ -228,6 +228,7 @@ pub(super) async fn test_handshake(
     definitions: &[crate::llm::ToolDefinition],
 ) -> Result<(), String> {
     let setup = create(
+        &config.model,
         "Voice configuration check",
         voice,
         &DuplexHistory::default(),
@@ -306,7 +307,7 @@ mod tests {
                 LiveRoute::NativeSocket {
                     config: NativeLiveConfig {
                         protocol: NativeLiveProtocol::GeminiLive,
-                        model: MODEL.into(),
+                        model: "gemini-live-duplex-1".into(),
                         api_key: "fixture".into(),
                         base_url: None,
                     },
@@ -374,7 +375,7 @@ mod tests {
         db.conn().execute("INSERT INTO messages(id,conversation_id,role,content,sort_order) VALUES ('other-model',?1,'user','Earlier question',1)",[&chat]).unwrap();
         let config = NativeLiveConfig {
             protocol: NativeLiveProtocol::GeminiLive,
-            model: MODEL.into(),
+            model: "gemini-live-duplex-1".into(),
             api_key: "fixture-key".into(),
             base_url: None,
         };

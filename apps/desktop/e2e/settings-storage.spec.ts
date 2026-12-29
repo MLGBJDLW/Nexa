@@ -35,3 +35,18 @@ test('storage management measures categories and archives or deletes an explicit
   await expect.poll(() => page.evaluate(() => (window as any).storageMutations[1]?.ids.length)).toBe(103);
   await expect(page.getByRole('checkbox')).toHaveCount(0);
 });
+
+test('database protection requires confirmation, can be cancelled before restart and never offers downgrade',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('nexa-locale','en'));
+  await page.goto('/e2e/fixtures/storage-settings.html');
+  const card=page.getByTestId('database-protection');
+  await card.getByRole('button',{name:'Encrypt database'}).click();
+  await expect(card.getByText('Encryption pending restart')).toHaveCount(0);
+  await card.getByRole('button',{name:'Confirm'}).click();
+  await expect(card).toContainText('Encryption pending restart');
+  await card.getByRole('button',{name:'Cancel'}).click();
+  await expect(card.getByRole('button',{name:'Encrypt database'})).toBeEnabled();
+  await page.goto('/e2e/fixtures/storage-settings.html?protected');
+  await expect(card).toContainText('Database encrypted');
+  await expect(card.getByRole('button')).toHaveCount(0);
+});

@@ -44,6 +44,14 @@ class PhoneAccessibilityService : AccessibilityService() {
         var scrolled: Boolean = false,
     )
     private var stepWitness: StepWitness? = null
+    // A single local action may cross a layout rebuild. Keep the actual
+    // Android receiver until readback, never a reusable list index or click.
+    private data class ActionWitness(
+        val receiver: AccessibilityNodeInfo, val requested: Int, val scroll: Boolean,
+        val focused: Boolean, val selected: Boolean, val checked: Boolean,
+        var matchedEvent: Boolean = false,
+    )
+    private var actionWitness: ActionWitness? = null
     private var observedPackage = ""
     private var observedAt = 0L
     private var observedWindow = -1
@@ -97,6 +105,16 @@ class PhoneAccessibilityService : AccessibilityService() {
             // Our overlay and the explicit approval shade are separate from
             // target content. Foreground identity is checked again on return.
             val targetChanged = contentChanged && event.packageName?.toString() == observedPackage && event.windowId == observedWindow
+            actionWitness?.takeIf { witness ->
+                targetChanged && event.eventType == (if (witness.scroll) AccessibilityEvent.TYPE_VIEW_SCROLLED
+                    else AccessibilityEvent.TYPE_VIEW_CLICKED)
+            }?.let { witness ->
+                val source=event.source
+                @Suppress("DEPRECATION")
+                try {
+                    if (source != null && source == witness.receiver) witness.matchedEvent=true
+                } finally {source?.recycle()}
+            }
             if (targetChanged && event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
                 scrollRevision++
                 stepWitness?.takeIf { it.operation.startsWith("scroll_") }?.let { step ->
@@ -197,10 +215,43 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (node.isPassword || (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)) return true
         return protectedField(node.inputType, node.isEditable, node.viewIdResourceName, node.hintText, node.contentDescription)
     }
-    private fun signature(node: AccessibilityNodeInfo): String {
+    // WebView contenteditable may expose only a stale prefix on EditText
+    // while its single visible, non-interactive text leaf has the full value.
+    // Never concatenate siblings, read a hint or borrow another editor's text.
+    @Suppress("DEPRECATION")
+    private fun displayedText(node: AccessibilityNodeInfo): String? {
+        val reported = node.text?.toString()
+        if (!node.isEditable || !node.isFocused || node.childCount != 1 || reported.isNullOrEmpty() ||
+            node.isShowingHintText || node.className?.toString() != "android.widget.EditText") return reported
+        val leaf = node.getChild(0) ?: return reported
+        try {
+            if (!leaf.refresh() || leaf.windowId != node.windowId || leaf.packageName != node.packageName ||
+                !leaf.isVisibleToUser || leaf.isEditable || leaf.isClickable || leaf.isFocusable || leaf.childCount != 0 ||
+                leaf.className?.toString() != "android.widget.TextView" || leaf.isShowingHintText ||
+                !leaf.contentDescription.isNullOrBlank() || isProtected(leaf)) return reported
+            val value = leaf.text?.toString() ?: return reported
+            if (value.length <= reported.length || value.length > 64000 || !value.startsWith(reported) ||
+                value == node.hintText?.toString()) return reported
+            val bounds = Rect().also { node.getBoundsInScreen(it) }
+            if (!bounds.contains(Rect().also { leaf.getBoundsInScreen(it) })) return reported
+            var ancestor = node.parent
+            try {
+                repeat(12) {
+                    val current = ancestor ?: return reported
+                    if (current.packageName != node.packageName || current.windowId != node.windowId ||
+                        isProtected(current)) return reported
+                    if (current.className?.toString() == "android.webkit.WebView") return value
+                    ancestor = current.parent
+                    current.recycle()
+                }
+            } finally { ancestor?.recycle() }
+            return reported
+        } finally { leaf.recycle() }
+    }
+    private fun signature(node: AccessibilityNodeInfo, displayed: String? = displayedText(node)): String {
         val bounds = Rect(); node.getBoundsInScreen(bounds)
         val protected = android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive
-        return "${node.windowId}|${node.packageName}|${node.viewIdResourceName}|${node.className}|${node.text}|${node.contentDescription}|${bounds.flattenToString()}|${node.isEnabled}|${node.isPassword}|$protected|${node.isClickable}|${node.isScrollable}|${node.isChecked}|${node.isSelected}"
+        return "${node.windowId}|${node.packageName}|${node.viewIdResourceName}|${node.className}|$displayed|${node.contentDescription}|${bounds.flattenToString()}|${node.isEnabled}|${node.isPassword}|$protected|${node.isClickable}|${node.isScrollable}|${node.isChecked}|${node.isSelected}"
     }
     private fun AccessibilityNodeInfo.supports(id: Int) = actionList.any { it.id == id }
     private fun AccessibilityNodeInfo.canScroll() = isScrollable ||
@@ -262,12 +313,15 @@ class PhoneAccessibilityService : AccessibilityService() {
                     if (node.isClickable || node.supports(AccessibilityNodeInfo.ACTION_CLICK)) click = id
                     if (node.canScroll()) scroll = id
                 }
-                nodes[id] = Target(copy, signature(node), node.isFocused, visible, click, scroll)
-                result.put(JSONObject().put("nodeId",id).put("text",node.text?.toString()?.take(2000) ?: "")
+                val displayed = displayedText(node)
+                nodes[id] = Target(copy, signature(node,displayed), node.isFocused, visible, click, scroll)
+                result.put(JSONObject().put("nodeId",id).put("text",displayed?.take(2000) ?: "")
                     .put("description",node.contentDescription?.toString()?.take(1000) ?: "").put("class",node.className)
                     .put("clickable",node.isClickable).put("editable",node.isEditable).put("focused",node.isFocused).put("scrollable",node.isScrollable)
                     .put("enabled",node.isEnabled)
                     .put("fieldLabel", formLabel(node))
+                    .put("editorHint", if (node.isEditable) node.hintText?.toString()?.take(120) else null)
+                    .put("showingHint", node.isShowingHintText)
                     .put("clickNodeId",click).put("scrollNodeId",scroll)
                     .put("visibleBounds",visible?.let { JSONArray(it.edges()) })
                     .put("bounds",JSONArray(listOf(bounds.left,bounds.top,bounds.right,bounds.bottom))))
@@ -302,6 +356,9 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     private fun reply(invoke: Invoke, value: JSObject) {
         if (activeRequest !== invoke) return
+        @Suppress("DEPRECATION")
+        actionWitness?.receiver?.recycle()
+        actionWitness = null
         val step = stepWitness
         stepWitness = null
         if (step != null) {
@@ -477,7 +534,13 @@ class PhoneAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun performNodeAction(invoke: Invoke, target: Target, action: Int, method: String, pixels: Boolean) {
+    @Suppress("DEPRECATION")
+    private fun performNodeAction(invoke: Invoke, target: Target, action: Int, method: String, pixels: Boolean,
+                                  requested: Int? = null) {
+        if (requested != null && fastFeedback && activeRemoteHost == null && stepWitness == null) {
+            actionWitness = ActionWitness(AccessibilityNodeInfo.obtain(target.node),requested,
+                action != AccessibilityNodeInfo.ACTION_CLICK,target.node.isFocused,target.node.isSelected,target.node.isChecked)
+        }
         if (attemptInput(invoke, method) { target.node.performAction(action) }) {
             completeAction(invoke, true, pixels = pixels, extra = JSObject().apply { put("inputMethod", method) })
         }
@@ -585,7 +648,20 @@ class PhoneAccessibilityService : AccessibilityService() {
             else focus.windowId to Rect().also { focus.getBoundsInScreen(it) }
         } finally { focus.recycle() }
     }
-    private fun captureObservation(knownFrameId: String? = null, complete: (Result<PhoneCapture>) -> Unit) {
+    private data class Hit(val id: Int, val signature: String, val focused: Boolean, val clickable: Boolean)
+
+    // Match by Android identity, never the list index. Unrelated view inserts,
+    // progress animations and ticking clocks can renumber the complete tree.
+    private fun hitStack(point: Pair<Float, Float>): List<Hit> {
+        val (x, y) = point
+        return nodes.mapNotNull { (id, target) ->
+            val area = target.visible ?: return@mapNotNull null
+            if (!area.contains(x,y) && !area.contains(kotlin.math.floor(x+.5f),kotlin.math.floor(y+.5f))) return@mapNotNull null
+            Hit(id, target.signature, target.focused, target.clickOwner == id)
+        }
+    }
+    private fun captureObservation(knownFrameId: String? = null, contact: Pair<Float, Float>? = null,
+                                   complete: (Result<PhoneCapture>) -> Unit) {
         val request = activeRequest
         val epoch = cancellationEpoch
         overlay.suspend()
@@ -602,6 +678,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                 val previousId = observation
                 val previousEvidence = screenshotEvidence
                 val previousEditor = observedEditor
+                val hits = contact?.let(::hitStack)
                 // Native equality includes the source-node and window IDs,
                 // unlike matching only labels and bounds on replacement views.
                 @Suppress("DEPRECATION")
@@ -632,6 +709,14 @@ class PhoneAccessibilityService : AccessibilityService() {
                             val sameNativeControls = previousNodes.size == nodes.size && previousNodes.zip(nodes.values).all { (previous, current) -> previous == current.node }
                             frame.sameNativeTarget = sameNativeControls && previousEditor === observedEditor &&
                                 previousEvidence?.copy(fingerprint = frame.fingerprint) == evidence
+                            if (contact != null && hits != null && previousEditor === observedEditor &&
+                                previousEvidence?.copy(fingerprint = frame.fingerprint, revision = version,
+                                    controls = evidence.controls) == evidence) {
+                                val current = hitStack(contact)
+                                frame.sameTouchTarget = current.size == hits.size && current.zip(hits).all { (now, then) ->
+                                    previousNodes[then.id] == nodes[now.id]?.node && then.copy(id = now.id) == now
+                                }
+                            }
                             observation = retainPhoneObservationId(previousId, previousEvidence, previousEditor, id, evidence, observedEditor, sameNativeControls)
                             frame.state.put("observationId", observation)
                             screenshotEvidence = evidence
@@ -665,7 +750,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             if (witness != null) {
                 val stillMatched = state.has("observationId") && observedPackage == originalPackage &&
                     observedWindow == originalWindow && nodes.values.any {
-                        it.node == witness && !isProtected(it.node) && it.node.text?.toString() == expectedText
+                        it.node == witness && !isProtected(it.node) && displayedText(it.node) == expectedText
                     }
                 witness.recycle()
                 if (!stillMatched) markTextUnverified(extra)
@@ -674,7 +759,24 @@ class PhoneAccessibilityService : AccessibilityService() {
             val after = readback()
             val uncertain = extra.optBoolean("actionOutcomeUnknown",false) || (accepted && !fresh)
             state.put("actionAccepted", accepted)
-            state.put("verified", extra.optBoolean("textMatched", false) ||
+            val effect=actionWitness?.takeIf {
+                accepted && fresh && !uncertain && !sensitive && !incompleteTree && observedPackage == originalPackage
+            }?.let { witness ->
+                val live=nodes.values.singleOrNull { it.node == witness.receiver && it.visible != null }?.node
+                when {
+                    witness.scroll -> if (witness.matchedEvent && live != null && originalWindow == observedWindow)
+                        "target_scrolled" else null
+                    live?.isEditable == true && !witness.focused && live.isFocused -> "editor_focused"
+                    live != null && (live.isSelected != witness.selected || live.isChecked != witness.checked) -> "selection_changed"
+                    witness.matchedEvent -> "target_clicked"
+                    else -> null
+                }
+            }
+            if (effect != null) {
+                state.put("nativeEffect",effect)
+                state.put("effectNodeId",actionWitness?.requested)
+            }
+            state.put("verified", effect != null || extra.optBoolean("textMatched", false) ||
                 (fresh && launchedPackage != null && state.optString("packageName") == launchedPackage))
             state.put("actionPerformed", accepted || uncertain)
             state.put("actionOutcomeUnknown", uncertain)
@@ -735,19 +837,6 @@ class PhoneAccessibilityService : AccessibilityService() {
         settled()
     }
 
-    @Suppress("DEPRECATION")
-    private fun gameCanvas(): Boolean {
-        if (!fastFeedback || sensitive || incompleteTree || nodes.isEmpty() || observedEditor != null ||
-            nodes.values.any { it.node.isEditable || it.clickOwner != null || it.scrollOwner != null }) return false
-        // Use the OS classification of the observed package. Neither a
-        // screen label nor a model argument can opt a regular app in.
-        return runCatching {
-            val app = packageManager.getApplicationInfo(observedPackage,0)
-            app.category == android.content.pm.ApplicationInfo.CATEGORY_GAME ||
-                app.flags and android.content.pm.ApplicationInfo.FLAG_IS_GAME != 0
-        }.getOrDefault(false)
-    }
-
     private fun pixelGesture(invoke: Invoke, args: JSObject, scroll: Boolean) {
         validateTarget(args)
         require(!args.has("nodeId") && args.opt("x") is Number && args.opt("y") is Number) {
@@ -776,20 +865,22 @@ class PhoneAccessibilityService : AccessibilityService() {
                 ?: viewport.visible(observedMasks,anchor) ?: throw PhoneStale("The scroll region is covered.")
             phoneSwipe(pane, args.getString("action") == "scroll_forward", density, anchor)?.let { listOf(it) }
         } else phoneTaps(pointX,pointY,count)
-        // A swipe may start while the scroll bar is fading. Only the same
-        // application, native identities, content revision, geometry, masks
-        // and entire contact strip can survive that unrelated repaint. A
-        // single tap in a verified game canvas also needs a stable margin.
-        val region = when {
-            strokes == null || count != 1 -> null
-            scroll -> expected.contactRegion(strokes.single(),density)
-            else -> expected.gameContact(strokes.single(),density,android.os.SystemClock.elapsedRealtime()-observedAt,gameCanvas())
-        }
-        captureObservation { result -> result.fold({ frame ->
+        // Recheck the full swipe path. For taps, compare the actual contact
+        // neighborhood instead of vetoing unrelated motion across the screen.
+        val region = strokes?.firstOrNull()?.let { expected.contactRegion(it, density) }
+        captureObservation(contact = if (scroll) null else anchor) { result -> result.fold({ frame ->
             if (activeRequest !== invoke) return@fold
-            val samePath = region != null && frame.sameNativeTarget && (scroll || gameCanvas()) &&
+            val samePath = region != null && (if (scroll) frame.sameNativeTarget else frame.sameTouchTarget) &&
                 oldGrid?.matches(frame.grid,region) == true
             if (observation != expectedId && !samePath) {
+                // Pressed colors and focus animations can repaint even the
+                // contact itself. Only a stable, named native button can
+                // resolve that ambiguity. Never fall back after dispatch.
+                if (!scroll && count == 1 && frame.sameTouchTarget) {
+                    try {
+                        if (semanticPoint(invoke, args, frame, pointX, pointY, false, repaint = true)) return@fold
+                    } catch (error: Exception) { finishError(invoke,error); return@fold }
+                }
                 frame.state.put("code", "stale_observation"); frame.state.put("retryable", true); frame.state.put("actionPerformed", false)
                 frame.state.put("change", when {
                     observedPackage != expected.packageName || observedWindow != expected.windowId || observedRotation != expected.rotation -> "foreground"
@@ -822,7 +913,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun semanticPoint(invoke: Invoke, args: JSObject, frame: PhoneCapture, x: Float, y: Float, scroll: Boolean): Boolean {
+    private fun semanticPoint(invoke: Invoke, args: JSObject, frame: PhoneCapture, x: Float, y: Float,
+                              scroll: Boolean, repaint: Boolean = false): Boolean {
         val candidate = nodes.entries.singleOrNull { (id, target) ->
             target.visible?.contains(x, y) == true && id == (if (scroll) target.scrollOwner else target.clickOwner)
         } ?: return false
@@ -830,8 +922,14 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (!scroll) {
             if (target.node.isEditable || !target.node.className.toString().endsWith("Button") &&
                 !target.node.isCheckable) return false
-            val point = frame.state.getJSONArray("nodes").getJSONObject(candidate.key).optJSONArray("tapPoint") ?: return false
-            if (args.getDouble("x") != point.getDouble(0) || args.getDouble("y") != point.getDouble(1)) return false
+            if (repaint) {
+                if (target.node.text.isNullOrBlank() && target.node.contentDescription.isNullOrBlank() &&
+                    target.node.viewIdResourceName.isNullOrBlank()) return false
+                if (target.visible?.contains(kotlin.math.floor(x+.5f),kotlin.math.floor(y+.5f)) != true) return false
+            } else {
+                val point = frame.state.getJSONArray("nodes").getJSONObject(candidate.key).optJSONArray("tapPoint") ?: return false
+                if (args.getDouble("x") != point.getDouble(0) || args.getDouble("y") != point.getDouble(1)) return false
+            }
         }
         validateNode(target)
         val action = target.node.semanticAction(scroll, args.getString("action") == "scroll_forward") ?: return false
@@ -936,7 +1034,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         check(controlAllowed() && foregroundMatchesObservation())
         val method = if (scroll) "accessibility_scroll" else "accessibility_click"
-        performNodeAction(invoke, owner, action, if (target === owner) method else method+"_ancestor", pixels = stepWitness != null)
+        performNodeAction(invoke, owner, action, if (target === owner) method else method+"_ancestor",
+            pixels = stepWitness != null, requested = args.getInt("nodeId"))
     }
 
     private fun target(args: JSObject): Target {
@@ -988,13 +1087,13 @@ class PhoneAccessibilityService : AccessibilityService() {
         val labels = marker.getJSONArray("labels")
         val action = args.getString("action")
         val form = action == "set_text"
-        require(index in 0..2)
+        require(index in 0..5)
         if (form) {
-            require(ids.length() in 2..3 && index < ids.length() && labels.length() == ids.length())
+            require(ids.length() in 2..6 && index < ids.length() && labels.length() == ids.length())
             require(args.getInt("nodeId") == ids.getInt(index))
             require(args.getString("text").let { it.isNotEmpty() && it.length <= 512 && it.none(Char::isISOControl) })
         } else {
-            require(ids.length() == 1 && labels.length() == 0)
+            require(index in 0..2 && ids.length() == 1 && labels.length() == 0)
             require(action == "screenshot" || (action in listOf("scroll_forward","scroll_backward") &&
                 args.getInt("nodeId") == ids.getInt(0)))
         }
@@ -1101,7 +1200,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         fun check() {
             if (activeRequest !== invoke) return
             if (!foregroundMatchesObservation() || TaskService.stopRequested.get()) { finish(false); return }
-            if (target != null && target.node.refresh() && !isProtected(target.node) && target.node.text?.toString() == expected) { finish(true); return }
+            if (target != null && target.node.refresh() && !isProtected(target.node) && displayedText(target.node) == expected) { finish(true); return }
             if (target != null && android.os.SystemClock.elapsedRealtime() - started < 1500) { main.postDelayed({ check() }, 80); return }
             if (native && android.os.Build.VERSION.SDK_INT >= 33 && safeNativeEditor()) {
                 val connection = inputMethod?.currentInputConnection

@@ -1,4 +1,6 @@
 {
+  "recommendedVoiceModel": "建議升級",
+  "voiceSunset": "{date} 停止服務",
   "typeMessage": "輸入訊息",
   "textUnavailable": "此通話不支援文字，請結束通話後在聊天中繼續輸入。",
   "rollingHint": "發言後會自動整理重點，最新結果會取代上一版。",

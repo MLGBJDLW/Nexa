@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ArrowLeft, Blocks, Check, ChevronDown, ChevronRight, GitFork, Search, ShieldCheck, SlidersHorizontal, Sparkles, Clock3, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
+import { advisorTeams, removeAdvisorTeam, saveAdvisorTeam } from '../../lib/chatOrchestrationPolicy';
+import type { CustomOrchestrationOptions } from '../../lib/agentChatRequest';
 import { findProviderPreset } from '../../lib/providerPresets';
 import type { AgentConfig } from '../../types/conversation';
-import type { OrchestrationProfile, MoaPresetId, MoaRole, MoaRoleModel, MoaRoleModels } from '../../lib/agentChatRequest';
+import { advisorRoutes, MAX_ADVISORS, readMoaRoles, type CustomAdvisor, type OrchestrationProfile, type MoaPresetId, type MoaRole, type MoaRoleModel, type MoaRoleModels } from '../../lib/agentChatRequest';
 import { desktopModelChoices } from '../../features/models/desktopModelChoices';
 import type { ModelChoice } from '../../features/models/modelChoices';
 import { NexaPopover, NexaPopoverContent, NexaPopoverTrigger, NexaSelect } from '../ui/overlay';
@@ -32,6 +34,8 @@ export type ArchitectureSettings = {
   nexus: boolean;
   customFields?: ReactNode;
   onPreset: (preset: MoaPresetId | 'direct', roles?: MoaRoleModels) => void;
+  customOptions: CustomOrchestrationOptions;
+  onTeam: (preset: MoaPresetId, profile: OrchestrationProfile, roles?: MoaRoleModels, custom?:CustomOrchestrationOptions) => void;
   onProfile: (profile: OrchestrationProfile) => void;
   onNexus: () => void;
   onFleet?: () => void;
@@ -51,7 +55,8 @@ function sameConnection(current: AgentConfig, pick: MoaRoleModel) {
     && (current.providerEndpointId ?? null) === pick.providerEndpointId;
 }
 
-function ModelList({choices, selected, mainId, onPick}: {
+function ModelList({choices, selected, mainId, onPick, allowOff = true}: {
+  allowOff?: boolean;
   choices: AgentConfig[]; selected?: MoaRoleModel; mainId?:string;
   onPick: (selection?:MoaRoleModel)=>void;
 }) {
@@ -108,10 +113,62 @@ function ModelList({choices, selected, mainId, onPick}: {
       })}
       {!models.length && <p className="p-3 text-xs text-text-tertiary">{loaded?.id===connection?.id ? t('settings.modelSearchNoResults') : t('common.loading')}</p>}
     </div>
-    <button type="button" className="w-full rounded-md border border-border py-2 text-xs hover:bg-surface-2" onClick={()=>onPick()}>{t('chat.roleOff')}</button>
+    {allowOff && <button type="button" className="w-full rounded-md border border-border py-2 text-xs hover:bg-surface-2" onClick={()=>onPick()}>{t('chat.roleOff')}</button>}
   </div>;
 }
 
+
+function AdvisorEditor({existing, others, choices, mainId, disabled, onSave}: {
+  existing?: CustomAdvisor;
+  others: CustomAdvisor[];
+  choices: AgentConfig[];
+  mainId?: string;
+  disabled: boolean;
+  onSave: (entry?:CustomAdvisor)=>void;
+}) {
+  const {t} = useTranslation();
+  const [name,setName] = useState(existing?.name ?? '');
+  const [brief,setBrief] = useState(existing?.brief ?? '');
+  const [route,setRoute] = useState(existing?.route);
+  const [picking,setPicking] = useState(false);
+  const connection = route && choices.find(c=>sameConnection(c,route));
+  const valid = route && connection && readMoaRoles({advisors:[...others,{name,brief,route}]});
+  const field = 'mt-1 w-full rounded-lg border border-border bg-surface-0 px-2.5 py-2 text-sm text-text-primary focus:border-accent';
+  if (picking) return <>
+    <button type="button" className="mx-3 mt-2 text-xs text-accent" onClick={()=>setPicking(false)}>{t('common.cancel')}</button>
+    <ModelList choices={choices} mainId={mainId} selected={route} allowOff={false}
+      onPick={pick=>{setRoute(pick);setPicking(false);}}/>
+  </>;
+  return <div className="space-y-3 p-4 text-xs text-text-secondary" onKeyDown={e=>{if (e.key==='Enter') e.stopPropagation();}}>
+    <label className="block">{t('chat.advisorName')}
+      <input data-testid="advisor-name" value={name} maxLength={48} className={field} onChange={e=>setName(e.target.value)}/>
+    </label>
+    <label className="block">{t('chat.advisorBrief')}
+      <textarea data-testid="advisor-brief" value={brief} maxLength={1200} rows={4} className={field} onChange={e=>setBrief(e.target.value)}/>
+    </label>
+    <button type="button" data-testid="advisor-route" className="flex w-full items-center justify-between gap-2 rounded-lg bg-surface-2 p-3 text-left"
+      onClick={()=>setPicking(true)} disabled={!choices.length}>
+      <span className="min-w-0 truncate">{connection ? connection.name+' · '+route?.model : t(route ? 'chat.roleUnavailable' : 'settings.selectModel')}</span>
+      <ChevronRight size={14}/>
+    </button>
+    <p className="leading-5 text-text-tertiary">{t('chat.roleHint')}</p>
+    <div className="flex items-center justify-end gap-3">
+      {existing && <button type="button" data-testid="advisor-remove" className="mr-auto" disabled={disabled}
+        onClick={()=>onSave()}>{t('common.remove')}</button>}
+      <button type="button" className="rounded-lg bg-accent px-3 py-2 font-medium text-white disabled:opacity-40" disabled={disabled || !valid}
+        data-testid="advisor-save" onClick={()=>route && onSave({name:name.trim(),brief:brief.trim(),route})}>{t('common.save')}</button>
+    </div>
+  </div>;
+}
+
+// Recipes tune review cadence and the host execution policy together.
+// Keep explicit assignments and never enable Nexus on the user's behalf.
+const teams = [
+  ['fastReview','balanced'],
+  ['milestone','deep'],
+  ['crossModelCodeReview','codeUltra'],
+  ['deepResearch','researchUltra'],
+] as const;
 
 const presets = ['fastReview', 'milestone', 'deepResearch', 'crossModelCodeReview', 'custom'] as const;
 const profiles = ['balanced', 'deep', 'codeUltra', 'researchUltra', 'custom'] as const;
@@ -129,10 +186,16 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
   const activePreset = props.active ? props.preset : 'direct';
   const selected = props.customPreset || (pending && !props.active) ? 'custom' : activePreset;
   const draft = pending ?? props.roles ?? {};
-  const count = Object.keys(draft).length;
+  const [library,setLibrary] = useState(advisorTeams);
+  const [name,setName] = useState('');
+  const routes = advisorRoutes(draft);
+  const count = routes.length;
+  const [custom, setCustom] = useState<number>();
+  const advisors = draft.advisors ?? [];
+  const limited = count >= MAX_ADVISORS;
   const choices = useMemo(() => props.connections.filter(c => !findProviderPreset(c)?.runtime
     || c.provider === 'openai_codex' || c.provider === 'github_copilot'), [props.connections]);
-  const invalid = Object.values(draft).some(v => !choices.some(c => sameConnection(c, v)));
+  const invalid = routes.some(v => !choices.some(c => sameConnection(c, v)));
   const availablePresets = props.runtime === 'acp'
     ? presets.filter(id => id === 'custom' || (id === 'fastReview' && !!props.roles))
     : presets;
@@ -149,23 +212,29 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
   const card = 'flex min-w-0 flex-col gap-1.5 text-xs text-text-secondary';
   const control = 'h-8 w-full min-w-0 rounded-lg border border-border bg-surface-1 px-2 text-xs text-text-primary';
   return <div className="min-w-0 text-text-primary" onKeyDown={event => {
-    if (event.key === 'Escape' && editing && !event.defaultPrevented) {
+    if (event.key === 'Escape' && (editing || custom !== undefined) && !event.defaultPrevented) {
       event.preventDefault();
       event.stopPropagation();
-      setEditing(undefined);
+      setEditing(undefined); setCustom(undefined);
     }
   }}>
     <div className="flex items-center gap-2 border-b border-border/70 px-4 py-2.5">
-      {editing
-        ? <button type="button" aria-label={t('chat.architecture')} onClick={() => setEditing(undefined)}><ArrowLeft size={16}/></button>
+      {editing || custom !== undefined
+        ? <button type="button" aria-label={t('chat.architecture')} onClick={() => {setEditing(undefined);setCustom(undefined);}}><ArrowLeft size={16}/></button>
         : <GitFork size={16} className="text-accent"/>}
-      <strong className="flex-1 text-sm font-semibold">{t(selectedRole?.title ?? (props.close ? 'workflows.orchestrator' : 'chat.roleAssignment'))}</strong>
+      <strong className="flex-1 text-sm font-semibold">{custom !== undefined ? t('chat.customAdvisor') : t(selectedRole?.title ?? (props.close ? 'workflows.orchestrator' : 'chat.roleAssignment'))}</strong>
       {props.close && <button type="button" onClick={props.close} aria-label={t('common.close')} className="rounded p-1 text-text-tertiary hover:bg-surface-2"><X size={15}/></button>}
     </div>
     {props.streaming && <div role="status" data-testid="architecture-next-turn" className="flex items-start gap-2 bg-accent/5 px-4 py-2 text-xs leading-5 text-accent">
       <Clock3 size={14} className="mt-0.5 shrink-0"/>{t('chat.architectureNextTurn')}
     </div>}
-    {editing ? <ModelList key={editing} choices={choices} selected={draft[editing]} mainId={props.mainId} onPick={pick=>{
+    {custom !== undefined ? <AdvisorEditor existing={advisors[custom]} choices={choices} mainId={props.mainId}
+      disabled={props.disabled} others={advisors.filter((_,i)=>i!==custom)} onSave={advisor=>{
+        const next = [...advisors];
+        next.splice(custom,1,...(advisor ? [advisor] : []));
+        setPending({...draft,advisors:next});
+        setCustom(undefined);
+      }}/> : editing ? <ModelList key={editing} choices={choices} selected={draft[editing]} mainId={props.mainId} onPick={pick=>{
       const next={...draft};
       if (pick) next[editing]=pick; else delete next[editing];
       setPending(next);setEditing(undefined);
@@ -177,6 +246,23 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
         <p className="mt-1 text-xs leading-5 text-text-secondary">{t(props.runtime === 'api' ? 'chat.actorDetail' : props.runtime === 'acp' ? 'chat.acpAdvisorDetail' : 'chat.architectureUnavailable')}</p>
       </div>
       <div className="space-y-2 px-4 pt-3">
+        {props.runtime === 'api' && <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs font-medium text-text-secondary">
+            {t('workflows.orchestrator')}
+            <span className="text-text-tertiary">{count || (selected === 'direct' || selected === 'custom' ? 0 :
+              selected === 'deepResearch' ? 4 : selected === 'crossModelCodeReview' ? 3 : 2)} / {MAX_ADVISORS}</span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {teams.map(([preset,profile])=><button type="button" key={preset} data-testid={'team-'+profile}
+              disabled={props.disabled || invalid || !!pending} aria-pressed={selected===preset && props.profile===profile}
+              onClick={()=>props.onTeam(preset,profile,props.roles)}
+              className="rounded-lg border border-border px-2.5 py-2 text-left text-xs hover:bg-surface-2 aria-pressed:border-accent/40 aria-pressed:bg-accent/10 disabled:opacity-50">
+              <span className="block truncate font-medium">{t(`chat.moaPreset.${preset}` as const)}</span>
+              <span className="mt-1 block truncate text-text-secondary">{t(`chat.qualityProfile.${profile}` as const)}</span>
+            </button>)}
+          </div>
+          {!count && <p className="text-xs leading-5 text-text-tertiary">{t('chat.advisorDefault')}</p>}
+        </div>}
         <div className="grid grid-cols-2 items-end gap-2">
           {props.runtime !== 'subscription' && <label className={card} data-testid="chat-moa-control">
             {t('chat.moaMode')}
@@ -214,7 +300,7 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
           {roles.map(({id,title,detail,icon:Icon})=>{
             const pick=draft[id];
             const account=pick && choices.find(c=>sameConnection(c,pick));
-            return <button key={id} type="button" data-testid={`architecture-role-${id}`} disabled={props.disabled || !choices.length}
+            return <button key={id} type="button" data-testid={`architecture-role-${id}`} disabled={props.disabled || !choices.length || (limited && !pick)}
               onClick={()=>setEditing(id)}
               className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left hover:bg-surface-2 focus-visible:bg-surface-2">
               <Icon size={16} className={`shrink-0 ${pick ? 'text-accent' : 'text-text-tertiary'}`}/>
@@ -227,7 +313,55 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
               <ChevronRight size={14} className="shrink-0 text-text-tertiary"/>
             </button>;
           })}
+          {advisors.map(({name,brief,route},index)=><button type="button" key={index} data-testid={`advisor-${index}`}
+            className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left hover:bg-surface-2"
+            onClick={()=>setCustom(index)} disabled={props.disabled}>
+            <GitFork size={16} className="shrink-0 text-accent"/>
+            <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{name}</span>
+              <span className="block truncate text-xs text-text-tertiary">{brief}</span></span>
+            <span className="max-w-[40%] truncate text-right text-xs text-accent">{route.model}
+              <span className="block truncate text-text-tertiary">{choices.find(c=>sameConnection(c,route))?.name || t('chat.roleUnavailable')}</span></span>
+            <ChevronRight size={14}/></button>)}
+          <button type="button" data-testid="add-advisor" onClick={()=>setCustom(advisors.length)}
+            className="flex w-full items-center justify-between rounded-lg border border-dashed border-border px-3 py-2 text-xs text-accent hover:bg-surface-2 disabled:opacity-50"
+            disabled={limited || !choices.length || props.disabled}>
+            <span>＋ {t('chat.customAdvisor')}</span><span>{count} / {MAX_ADVISORS}</span>
+          </button>
         </div>
+        <details className="mx-4 mb-2 text-xs text-text-secondary" data-testid="team-library">
+          <summary className="cursor-pointer py-1.5 font-medium">{t('chat.savedTeams')} · {library.length}</summary>
+          {library.map(team=>{
+            const unavailable = advisorRoutes(team.roles).some(pick=>!choices.some(c=>sameConnection(c,pick)))
+              || (props.runtime==='acp' && !['fastReview','custom'].includes(team.preset));
+            return <div className="flex items-center gap-2 border-t border-border py-2" key={team.name}>
+              <button type="button" data-testid="team-load" disabled={unavailable || props.disabled || !!pending}
+                className="min-w-0 flex-1 text-left disabled:opacity-50"
+                onClick={()=>props.onTeam(team.preset,team.profile,team.roles,team.custom)}>
+                <span className="block truncate font-medium text-accent">{team.name}</span>
+                <span className="block truncate">{unavailable ? t('chat.roleUnavailable') :
+                  t(`chat.moaPreset.${team.preset}` as const)+' · '+t(`chat.qualityProfile.${team.profile}` as const)}</span>
+                <span className="block break-words text-text-tertiary">{advisorRoutes(team.roles).map(r=>
+                  (choices.find(c=>sameConnection(c,r))?.name || t('chat.roleUnavailable'))+' / '+r.model).join(' · ')}</span>
+              </button>
+              <button type="button" disabled={props.disabled} onClick={()=>setLibrary(removeAdvisorTeam(team.name))}
+                aria-label={t('common.remove')+' '+team.name} className="px-1 py-2">{t('common.remove')}</button>
+            </div>;
+          })}
+          <form className="flex gap-2 py-1" onSubmit={event=>{
+            event.preventDefault();event.stopPropagation();
+            if (props.disabled || !count || invalid || !name.trim() || library.some(team=>team.name===name.trim())) return;
+            setLibrary(saveAdvisorTeam({name,roles:draft,preset:selected==='direct' ? 'custom' : selected,
+              profile:props.profile,custom:props.customOptions}));
+            setName('');
+          }}>
+            <input data-testid="team-name" className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-surface-0 px-2"
+              placeholder={t('chat.teamName')} aria-label={t('chat.teamName')} maxLength={60} value={name}
+              onChange={event=>setName(event.target.value)} onKeyDown={e=>{if(e.key==='Enter') e.stopPropagation();}}/>
+            <button type="submit" data-testid="team-save" disabled={props.disabled || invalid || !count || !name.trim() || library.some(team=>team.name===name.trim())}
+              className="px-2 font-medium text-accent disabled:opacity-40">{t('common.save')}</button>
+          </form>
+          <p className="leading-5">{t('chat.teamHint')}</p>
+        </details>
         <div className="space-y-2 border-t border-border/70 px-4 pt-2.5">
           <p className="text-xs leading-5 text-text-secondary">{!choices.length ? t('chat.acpAdvisorSetup') : invalid ? t('chat.roleUnavailable') : count ? t('chat.roleCost',{count}) : selected !== 'direct' && selected !== 'custom' ? t('chat.moaBannerSummary') : t('chat.roleHint')}</p>
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -250,7 +384,7 @@ export function ArchitectureEditor(props: ArchitectureSettings & {
 export function ArchitectureMenu(props: Props) {
   const {t} = useTranslation();
   const close = () => props.onOpenChange(false);
-  const activeCount = props.active && props.roles ? Object.keys(props.roles).length : 0;
+  const activeCount = props.active && props.roles ? advisorRoutes(props.roles).length : 0;
   const enabled = props.active || props.nexus || props.profile !== 'balanced';
   return <NexaPopover open={props.open} onOpenChange={props.onOpenChange}>
     <NexaPopoverTrigger asChild>

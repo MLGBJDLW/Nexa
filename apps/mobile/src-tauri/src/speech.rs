@@ -177,12 +177,19 @@ impl SpeechRuntime {
             _ = token.cancelled() => Err("speech_cancelled".into()),
             result = async {
                 let Some(config) = config else { return platform::call(app, "speech", args).await };
+                let started = std::time::Instant::now();
                 let text = args["text"].as_str().unwrap_or_default();
                 let audio = tokio::time::timeout(std::time::Duration::from_secs(90), nexa_core::tools::text_to_speech_tool::synthesize_speech_audio(&config, text, None, None, None)).await
                     .map_err(|_| "speech_timeout")?.map_err(|_| "speech_cloud_failed")?;
                 if audio.bytes.len() > 8 * 1024 * 1024 { return Err("speech_failed".into()); }
-                platform::call(app, "speech", json!({"action":"play","voiceCallId":args["voiceCallId"],
-                    "audioBase64":base64::engine::general_purpose::STANDARD.encode(audio.bytes),"mimeType":audio.media_type})).await
+                let play = json!({"action":"play","voiceCallId":args["voiceCallId"],
+                    "audioBase64":base64::engine::general_purpose::STANDARD.encode(audio.bytes),"mimeType":audio.media_type});
+                let synthesis_ms = started.elapsed().as_millis() as u64;
+                let mut receipt = platform::call(app, "speech", play).await?;
+                if let Some(ms) = receipt["playbackStartMs"].as_u64() {
+                    receipt["playbackStartMs"] = json!(synthesis_ms.saturating_add(ms));
+                }
+                Ok(receipt)
             } => result,
         };
         let mut slot = self.output.lock().await;

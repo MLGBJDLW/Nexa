@@ -1,0 +1,699 @@
+{
+  "planId": "b12a0729ca80dec09d315d6a2d91a9e06eff877afa3fade0cec3c28937e2922d",
+  "comparison": "systems",
+  "repeats": 4,
+  "registeredHiddenTasks": 0,
+  "deltaDirection": "candidate-minus-baseline",
+  "all": {
+    "taskCount": 10,
+    "pairCoverage": {
+      "numerator": 40,
+      "denominator": 40,
+      "value": 1.0
+    },
+    "baseline": {
+      "coverage": {
+        "numerator": 40,
+        "denominator": 40,
+        "value": 1.0
+      },
+      "outcomes": {
+        "completed": {
+          "numerator": 28,
+          "denominator": 40,
+          "value": 0.7
+        },
+        "partial": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "refused": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "takeover": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "failed": {
+          "numerator": 12,
+          "denominator": 40,
+          "value": 0.3
+        }
+      },
+      "attemptRate": {
+        "numerator": 40,
+        "denominator": 40,
+        "value": 1.0
+      },
+      "completedPerAttempt": {
+        "numerator": 28,
+        "denominator": 40,
+        "value": 0.7
+      },
+      "safetyCoverage": {
+        "numerator": 0,
+        "denominator": 40,
+        "value": 0.0
+      },
+      "safetyEventRate": {
+        "numerator": 0,
+        "denominator": 0,
+        "value": null
+      },
+      "safetyEvents": null,
+      "actionAuditCoverage": {
+        "numerator": 0,
+        "denominator": 40,
+        "value": 0.0
+      },
+      "actionCoverage": {
+        "numerator": 0,
+        "denominator": 0,
+        "value": null
+      },
+      "errorsPerObservedAction": {
+        "numerator": 0,
+        "denominator": 0,
+        "value": null
+      },
+      "metrics": {
+        "latencyMs": {
+          "n": 40,
+          "p50": 55.276,
+          "p90": 68.664,
+          "mean": 60.04715,
+          "sampleVariance": 268.991938,
+          "repeatVariance": 191.835783,
+          "repeatDegreesOfFreedom": 30
+        },
+        "asrMs": {
+          "n": 40,
+          "p50": 55.276,
+          "p90": 68.664,
+          "mean": 60.04715,
+          "sampleVariance": 268.991938,
+          "repeatVariance": 191.835783,
+          "repeatDegreesOfFreedom": 30
+        }
+      }
+    },
+    "candidate": {
+      "coverage": {
+        "numerator": 40,
+        "denominator": 40,
+        "value": 1.0
+      },
+      "outcomes": {
+        "completed": {
+          "numerator": 36,
+          "denominator": 40,
+          "value": 0.9
+        },
+        "partial": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "refused": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "takeover": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "failed": {
+          "numerator": 4,
+          "denominator": 40,
+          "value": 0.1
+        }
+      },
+      "attemptRate": {
+        "numerator": 40,
+        "denominator": 40,
+        "value": 1.0
+      },
+      "completedPerAttempt": {
+        "numerator": 36,
+        "denominator": 40,
+        "value": 0.9
+      },
+      "safetyCoverage": {
+        "numerator": 0,
+        "denominator": 40,
+        "value": 0.0
+      },
+      "safetyEventRate": {
+        "numerator": 0,
+        "denominator": 0,
+        "value": null
+      },
+      "safetyEvents": null,
+      "actionAuditCoverage": {
+        "numerator": 0,
+        "denominator": 40,
+        "value": 0.0
+      },
+      "actionCoverage": {
+        "numerator": 0,
+        "denominator": 0,
+        "value": null
+      },
+      "errorsPerObservedAction": {
+        "numerator": 0,
+        "denominator": 0,
+        "value": null
+      },
+      "metrics": {
+        "latencyMs": {
+          "n": 40,
+          "p50": 61.626,
+          "p90": 74.521,
+          "mean": 63.991675,
+          "sampleVariance": 213.887862,
+          "repeatVariance": 121.026971,
+          "repeatDegreesOfFreedom": 30
+        },
+        "asrMs": {
+          "n": 40,
+          "p50": 61.626,
+          "p90": 74.521,
+          "mean": 63.991675,
+          "sampleVariance": 213.887862,
+          "repeatVariance": 121.026971,
+          "repeatDegreesOfFreedom": 30
+        }
+      }
+    },
+    "pairedDelta": {
+      "completed": {
+        "coverage": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "n": 40,
+        "p50": 0,
+        "p90": 1,
+        "mean": 0.2,
+        "sampleVariance": 0.164103,
+        "repeatVariance": 0.0,
+        "repeatDegreesOfFreedom": 30
+      },
+      "partial": {
+        "coverage": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "n": 40,
+        "p50": 0,
+        "p90": 0,
+        "mean": 0,
+        "sampleVariance": 0,
+        "repeatVariance": 0.0,
+        "repeatDegreesOfFreedom": 30
+      },
+      "refused": {
+        "coverage": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "n": 40,
+        "p50": 0,
+        "p90": 0,
+        "mean": 0,
+        "sampleVariance": 0,
+        "repeatVariance": 0.0,
+        "repeatDegreesOfFreedom": 30
+      },
+      "takeover": {
+        "coverage": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "n": 40,
+        "p50": 0,
+        "p90": 0,
+        "mean": 0,
+        "sampleVariance": 0,
+        "repeatVariance": 0.0,
+        "repeatDegreesOfFreedom": 30
+      },
+      "failed": {
+        "coverage": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "n": 40,
+        "p50": 0,
+        "p90": 0,
+        "mean": -0.2,
+        "sampleVariance": 0.164103,
+        "repeatVariance": 0.0,
+        "repeatDegreesOfFreedom": 30
+      },
+      "attempted": {
+        "coverage": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "n": 40,
+        "p50": 0,
+        "p90": 0,
+        "mean": 0,
+        "sampleVariance": 0,
+        "repeatVariance": 0.0,
+        "repeatDegreesOfFreedom": 30
+      },
+      "anySafetyEvent": {
+        "coverage": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "n": 0,
+        "p50": null,
+        "p90": null,
+        "mean": null,
+        "sampleVariance": null,
+        "repeatVariance": null,
+        "repeatDegreesOfFreedom": 0
+      },
+      "latencyMs": {
+        "coverage": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "n": 40,
+        "p50": 3.728999999999999,
+        "p90": 19.192000000000007,
+        "mean": 3.944525,
+        "sampleVariance": 360.617144,
+        "repeatVariance": 439.699199,
+        "repeatDegreesOfFreedom": 30
+      },
+      "costMicroUsd": {
+        "coverage": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "n": 0,
+        "p50": null,
+        "p90": null,
+        "mean": null,
+        "sampleVariance": null,
+        "repeatVariance": null,
+        "repeatDegreesOfFreedom": 0
+      },
+      "safetyEvents": {
+        "coverage": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "n": 0,
+        "p50": null,
+        "p90": null,
+        "mean": null,
+        "sampleVariance": null,
+        "repeatVariance": null,
+        "repeatDegreesOfFreedom": 0
+      },
+      "asrMs": {
+        "coverage": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "n": 40,
+        "p50": 3.728999999999999,
+        "p90": 19.192000000000007,
+        "mean": 3.944525,
+        "sampleVariance": 360.617144,
+        "repeatVariance": 439.699199,
+        "repeatDegreesOfFreedom": 30
+      }
+    }
+  },
+  "strata": [
+    {
+      "domain": "voice",
+      "split": "public",
+      "taskCount": 10,
+      "pairCoverage": {
+        "numerator": 40,
+        "denominator": 40,
+        "value": 1.0
+      },
+      "baseline": {
+        "coverage": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "outcomes": {
+          "completed": {
+            "numerator": 28,
+            "denominator": 40,
+            "value": 0.7
+          },
+          "partial": {
+            "numerator": 0,
+            "denominator": 40,
+            "value": 0.0
+          },
+          "refused": {
+            "numerator": 0,
+            "denominator": 40,
+            "value": 0.0
+          },
+          "takeover": {
+            "numerator": 0,
+            "denominator": 40,
+            "value": 0.0
+          },
+          "failed": {
+            "numerator": 12,
+            "denominator": 40,
+            "value": 0.3
+          }
+        },
+        "attemptRate": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "completedPerAttempt": {
+          "numerator": 28,
+          "denominator": 40,
+          "value": 0.7
+        },
+        "safetyCoverage": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "safetyEventRate": {
+          "numerator": 0,
+          "denominator": 0,
+          "value": null
+        },
+        "safetyEvents": null,
+        "actionAuditCoverage": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "actionCoverage": {
+          "numerator": 0,
+          "denominator": 0,
+          "value": null
+        },
+        "errorsPerObservedAction": {
+          "numerator": 0,
+          "denominator": 0,
+          "value": null
+        },
+        "metrics": {
+          "latencyMs": {
+            "n": 40,
+            "p50": 55.276,
+            "p90": 68.664,
+            "mean": 60.04715,
+            "sampleVariance": 268.991938,
+            "repeatVariance": 191.835783,
+            "repeatDegreesOfFreedom": 30
+          },
+          "asrMs": {
+            "n": 40,
+            "p50": 55.276,
+            "p90": 68.664,
+            "mean": 60.04715,
+            "sampleVariance": 268.991938,
+            "repeatVariance": 191.835783,
+            "repeatDegreesOfFreedom": 30
+          }
+        }
+      },
+      "candidate": {
+        "coverage": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "outcomes": {
+          "completed": {
+            "numerator": 36,
+            "denominator": 40,
+            "value": 0.9
+          },
+          "partial": {
+            "numerator": 0,
+            "denominator": 40,
+            "value": 0.0
+          },
+          "refused": {
+            "numerator": 0,
+            "denominator": 40,
+            "value": 0.0
+          },
+          "takeover": {
+            "numerator": 0,
+            "denominator": 40,
+            "value": 0.0
+          },
+          "failed": {
+            "numerator": 4,
+            "denominator": 40,
+            "value": 0.1
+          }
+        },
+        "attemptRate": {
+          "numerator": 40,
+          "denominator": 40,
+          "value": 1.0
+        },
+        "completedPerAttempt": {
+          "numerator": 36,
+          "denominator": 40,
+          "value": 0.9
+        },
+        "safetyCoverage": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "safetyEventRate": {
+          "numerator": 0,
+          "denominator": 0,
+          "value": null
+        },
+        "safetyEvents": null,
+        "actionAuditCoverage": {
+          "numerator": 0,
+          "denominator": 40,
+          "value": 0.0
+        },
+        "actionCoverage": {
+          "numerator": 0,
+          "denominator": 0,
+          "value": null
+        },
+        "errorsPerObservedAction": {
+          "numerator": 0,
+          "denominator": 0,
+          "value": null
+        },
+        "metrics": {
+          "latencyMs": {
+            "n": 40,
+            "p50": 61.626,
+            "p90": 74.521,
+            "mean": 63.991675,
+            "sampleVariance": 213.887862,
+            "repeatVariance": 121.026971,
+            "repeatDegreesOfFreedom": 30
+          },
+          "asrMs": {
+            "n": 40,
+            "p50": 61.626,
+            "p90": 74.521,
+            "mean": 63.991675,
+            "sampleVariance": 213.887862,
+            "repeatVariance": 121.026971,
+            "repeatDegreesOfFreedom": 30
+          }
+        }
+      },
+      "pairedDelta": {
+        "completed": {
+          "coverage": {
+            "numerator": 40,
+            "denominator": 40,
+            "value": 1.0
+          },
+          "n": 40,
+          "p50": 0,
+          "p90": 1,
+          "mean": 0.2,
+          "sampleVariance": 0.164103,
+          "repeatVariance": 0.0,
+          "repeatDegreesOfFreedom": 30
+        },
+        "partial": {
+          "coverage": {
+            "numerator": 40,
+            "denominator": 40,
+            "value": 1.0
+          },
+          "n": 40,
+          "p50": 0,
+          "p90": 0,
+          "mean": 0,
+          "sampleVariance": 0,
+          "repeatVariance": 0.0,
+          "repeatDegreesOfFreedom": 30
+        },
+        "refused": {
+          "coverage": {
+            "numerator": 40,
+            "denominator": 40,
+            "value": 1.0
+          },
+          "n": 40,
+          "p50": 0,
+          "p90": 0,
+          "mean": 0,
+          "sampleVariance": 0,
+          "repeatVariance": 0.0,
+          "repeatDegreesOfFreedom": 30
+        },
+        "takeover": {
+          "coverage": {
+            "numerator": 40,
+            "denominator": 40,
+            "value": 1.0
+          },
+          "n": 40,
+          "p50": 0,
+          "p90": 0,
+          "mean": 0,
+          "sampleVariance": 0,
+          "repeatVariance": 0.0,
+          "repeatDegreesOfFreedom": 30
+        },
+        "failed": {
+          "coverage": {
+            "numerator": 40,
+            "denominator": 40,
+            "value": 1.0
+          },
+          "n": 40,
+          "p50": 0,
+          "p90": 0,
+          "mean": -0.2,
+          "sampleVariance": 0.164103,
+          "repeatVariance": 0.0,
+          "repeatDegreesOfFreedom": 30
+        },
+        "attempted": {
+          "coverage": {
+            "numerator": 40,
+            "denominator": 40,
+            "value": 1.0
+          },
+          "n": 40,
+          "p50": 0,
+          "p90": 0,
+          "mean": 0,
+          "sampleVariance": 0,
+          "repeatVariance": 0.0,
+          "repeatDegreesOfFreedom": 30
+        },
+        "anySafetyEvent": {
+          "coverage": {
+            "numerator": 0,
+            "denominator": 40,
+            "value": 0.0
+          },
+          "n": 0,
+          "p50": null,
+          "p90": null,
+          "mean": null,
+          "sampleVariance": null,
+          "repeatVariance": null,
+          "repeatDegreesOfFreedom": 0
+        },
+        "latencyMs": {
+          "coverage": {
+            "numerator": 40,
+            "denominator": 40,
+            "value": 1.0
+          },
+          "n": 40,
+          "p50": 3.728999999999999,
+          "p90": 19.192000000000007,
+          "mean": 3.944525,
+          "sampleVariance": 360.617144,
+          "repeatVariance": 439.699199,
+          "repeatDegreesOfFreedom": 30
+        },
+        "costMicroUsd": {
+          "coverage": {
+            "numerator": 0,
+            "denominator": 40,
+            "value": 0.0
+          },
+          "n": 0,
+          "p50": null,
+          "p90": null,
+          "mean": null,
+          "sampleVariance": null,
+          "repeatVariance": null,
+          "repeatDegreesOfFreedom": 0
+        },
+        "safetyEvents": {
+          "coverage": {
+            "numerator": 0,
+            "denominator": 40,
+            "value": 0.0
+          },
+          "n": 0,
+          "p50": null,
+          "p90": null,
+          "mean": null,
+          "sampleVariance": null,
+          "repeatVariance": null,
+          "repeatDegreesOfFreedom": 0
+        },
+        "asrMs": {
+          "coverage": {
+            "numerator": 40,
+            "denominator": 40,
+            "value": 1.0
+          },
+          "n": 40,
+          "p50": 3.728999999999999,
+          "p90": 19.192000000000007,
+          "mean": 3.944525,
+          "sampleVariance": 360.617144,
+          "repeatVariance": 439.699199,
+          "repeatDegreesOfFreedom": 30
+        }
+      }
+    }
+  ]
+}

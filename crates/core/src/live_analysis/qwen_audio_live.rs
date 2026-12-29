@@ -9,7 +9,10 @@ pub(super) fn setup(model: &str, instructions: &str) -> Value {
         "model":model,"instructions":instructions,"modalities":["text","audio"],
         "input_audio_format":"pcm","output_audio_format":"pcm","delegation":{"type":"client"}
     });
-    if model == "qwen-audio-4.0-realtime-preview" {
+    if super::NativeLiveProtocol::QwenAudioLive
+        .profile(model)
+        .is_some_and(|p| p.duplex_vad)
+    {
         session["turn_detection"] = json!({"type":"duplex"});
     }
     json!({"type":"session.update","event_id":uuid::Uuid::new_v4(),"session":session})

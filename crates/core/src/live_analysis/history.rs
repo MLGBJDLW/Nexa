@@ -191,9 +191,9 @@ fn excerpt(privacy: &ChatPrivacyPolicy, text: &str, limit: usize) -> String {
 pub(super) const RECALL_TOOL: &str = "nexa_read_prior_conversation";
 
 fn gemini_initial_history(model: &str) -> bool {
-    model
-        .trim_start_matches("models/")
-        .starts_with("gemini-3.8-")
+    NativeLiveProtocol::GeminiLive
+        .profile(model)
+        .is_some_and(|p| p.initial_history)
 }
 
 impl HistoryMessage {
@@ -241,9 +241,7 @@ impl DuplexHistory {
                 setup["session"]["input"] =
                     json!(self.0.iter().map(HistoryMessage::item).collect::<Vec<_>>());
             }
-            NativeLiveProtocol::GeminiLive
-                if config.model.trim_start_matches("models/") == "gemini-live-1" =>
-            {
+            NativeLiveProtocol::GeminiLive if config.protocol.archive_input(&config.model) => {
                 // BidiGenerateContent accepts neither historyConfig nor model turns on Live 1.
                 // Keep trusted instructions separate from the untrusted archive.
                 if let Some(parts) = setup["setup"]["systemInstruction"]["parts"].as_array_mut() {
@@ -286,7 +284,7 @@ impl DuplexHistory {
             return vec![];
         }
         match config.protocol {
-            NativeLiveProtocol::GeminiLive if config.model.trim_start_matches("models/") == "gemini-live-1" => {
+            NativeLiveProtocol::GeminiLive if config.protocol.archive_input(&config.model) => {
                 let archive = self.archive_json();
                 vec![json!({"clientContent":{"turns":[{"role":"user","parts":[{"text":archive}]}],"turnComplete":false}})]
             }

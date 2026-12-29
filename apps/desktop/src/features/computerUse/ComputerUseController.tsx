@@ -1,4 +1,4 @@
-import { measureCommand, type CommandTiming } from './fastTiming';
+import { measureCommand, uncertainInput, type CommandTiming } from './fastTiming';
 import { canPreviewLocalAnswer } from './fastReply';
 import { isControlNoise, isControlStop } from './controlSpeech';
 import { usePointerReply } from './FastPointerReply';
@@ -61,16 +61,27 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   };
   const agent = workspace.agentConfig;
   const epoch=workspace.epoch;
+  const [nativeUnavailable,setNativeUnavailable]=useState(false);
+  const windows = isTauri() && !nativeUnavailable && navigator.platform.startsWith('Win');
+  const workflowAvailable = windows && (preferences.surfaceMode ?? 'auto')==='auto' && !preferences.surfaceProjectId;
+  const [canvas,setCanvas]=useState<{workspace:string; state:NonNullable<ComputerPanelData['annotations']>}>();
+  const canvasRevision=useRef(0);
+  useLayoutEffect(()=>{canvasRevision.current++;setCanvas(undefined);},[epoch,workspace.activeId]);
   // A tool round can contain an abandoned plan or a failed attempt. Keep it
   // private until the text turn has a final answer. Approval has its own UI.
-  const finalAnswer = !present.current || starting || workspace.isStreaming || workspace.error || needsReview ? '' : workspace.streamText;
+  const workflow = workspace.workflow;
+  const following = workflow && ['queued','ready','running'].includes(workflow.state);
+  const holding = following || workflow?.state === 'paused';
+  const uncertain=workspace.toolCalls.some(call=>uncertainInput(call.artifacts,call.isError));
+  const finalAnswer = !present.current || starting || workspace.isStreaming || workspace.error || needsReview ||
+    (workflow && workflow.state !== 'done') ? '' : workspace.streamText;
   const completedInput = !!finalAnswer && workspace.toolCalls.some(call =>
     call.toolName === 'computer_use' && call.status === 'done' && !call.isError && !call.capabilities?.readOnly);
   const exact=localReply && localReply.key===measuring.current && localReply.scope===epoch &&
     present.current && !needsReview && (starting || (!workspace.error && !workspace.toolCalls.length && workspace.isStreaming))
     ? localReply.text : undefined;
-  const pointer=usePointerReply(owner,epoch,collapsed,finalAnswer,completedInput,measuring.current,
-    exact || (!starting && !workspace.error && present.current && !needsReview ? workspace.preview : undefined));
+  const pointer=usePointerReply(owner,epoch,collapsed,finalAnswer,completedInput || uncertain,measuring.current,
+    !workflow && !uncertain ? exact || (!starting && !workspace.error && present.current && !needsReview ? workspace.preview : undefined) : undefined);
   function beginReply(text:string,signal:AbortSignal,steering=false){
     pointer.begin();
     setLocalReply(undefined);
@@ -87,18 +98,20 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   }
   // A failed native panel cannot issue a real microphone gesture. Offer
   // the ordinary dictation button instead, with a fresh explicit click.
-  const [nativeUnavailable,setNativeUnavailable]=useState(false);
   const realtime=nativeUnavailable?undefined:workspace.voice.choice;
   const choosing=!nativeUnavailable && workspace.voice.pending;
   const stream = workspace.activeId ? streamStore.selectStream(workspace.activeId, state => state) : undefined;
   // Pending launches do not always have a run ID yet. Use the exact stream
   // instance so a late Stop can never target a replacement in this workspace.
-  const runId = useMemo(() => workspace.isStreaming && stream ? crypto.randomUUID() : undefined, [workspace.isStreaming, stream]);
+  const streamId = useMemo(() => workspace.isStreaming && stream ? crypto.randomUUID() : undefined, [workspace.isStreaming, stream]);
+  // A verified task owns all its constituent streams, including the gap
+  // between a terminal packet and the next single-use continuation.
+  const runId = following ? workflow.id : streamId;
   const activeCommand = useRef(false);
-  const busy = workspace.isStreaming && activeCommand.current;
+  const busy = !!following || (workspace.isStreaming && activeCommand.current);
   useLayoutEffect(() => {
-    if (!workspace.isStreaming && !launch.current) activeCommand.current = false;
-  }, [workspace.isStreaming]);
+    if (!workspace.isStreaming && !launch.current && !holding) activeCommand.current = false;
+  }, [workspace.isStreaming,holding]);
   const canSend = !!agent && !workspace.loading && !needsReview && (!workspace.isStreaming || busy);
   // Audio and execution are separate lifetimes. Leave the microphone open
   // while an agent works or waits for review. Keep only the newest handoff.
@@ -259,33 +272,35 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   const afterClickStop = present.current && !queued && !starting && workspace.toolCalls.some(
     call => (call.artifacts as {data?: {afterClickReview?:string}} | undefined)?.data?.afterClickReview === 'taken_over',
   );
-  const uncertain=workspace.toolCalls.some(call=>{
-    const info=call.artifacts as {code?:string;sideEffect?:string;data?:{evidence?:{uncertain?:boolean}}}|undefined;
-    return info?.code==='computer_action_uncertain'||info?.sideEffect==='may_have_occurred'||info?.data?.evidence?.uncertain;
-  });
-  const failed=present.current && !queued && !starting && !workspace.isStreaming && !!workspace.error;
+  const interrupted=takenOver || afterClickStop || workflow?.state==='cancelled';
+  const failed=present.current && !queued && !starting && !workspace.isStreaming &&
+    (!!workspace.error || workflow?.state==='expired' || workflow?.state==='blocked');
+  const hostRun = workspace.activeId ? streamStore.getRunId(workspace.activeId) : undefined;
   useLayoutEffect(()=>{
     const timing=measuring.current;
     if(!timing || timing.finished || !present.current)return;
-    timing.count(workspace.toolCalls.length,workspace.toolCalls.filter(call=>call.isError).length);
-    for(const call of workspace.toolCalls) timing.pointer(call);
-    if(last){
-      timing.mark('firstTool');
-      const facts=(last.artifacts as {data?:{evidence?:{delivery?:string;effectObserved?:boolean}}}|undefined)?.data?.evidence;
-      if(last.status==='done'&&!last.isError&&facts?.delivery==='delivered')timing.mark('delivery');
-      if(last.status==='done' && facts?.effectObserved)timing.mark('verification');
+    if(!starting && !queued && (!workflow || hostRun)){
+      timing.count(workspace.toolCalls.length,workspace.toolCalls.filter(call=>call.isError).length,hostRun);
+      if(last)timing.mark('firstTool');
+      for(const call of workspace.toolCalls){
+        timing.pointer(call);
+        if(call.status==='done')timing.receipt(call);
+      }
     }
-    if(!workspace.isStreaming && !starting && !queued && !needsReview){
-      timing.end(failed?(uncertain?'uncertain':'failed'):'completed');
+    if(!holding && !workspace.isStreaming && !starting && !queued && !needsReview){
+      timing.end(uncertain?'uncertain':interrupted?'interrupted':failed?'failed':'completed');
     }
-  },[workspace.isStreaming,workspace.toolCalls,queued,starting,failed,uncertain,needsReview,finalAnswer,last]);
+  },[workspace.isStreaming,workspace.toolCalls,queued,starting,failed,uncertain,interrupted,needsReview,finalAnswer,last,holding,workflow,hostRun]);
   const progress:ComputerPanelData['progress']=queued ? (workspace.isStreaming?'draining':'accepted')
     : voice.inputStage ?? (starting?'accepted':busy && present.current ?
       last?.status==='done'||last?.isError?'checking':last?.capabilities?.readOnly?'viewing':last?'operating':'accepted'
       :undefined);
-  const data: ComputerPanelData = {progress,canRecall:workspace.canRecall,recovered,
-    guideVisible,answered:!!finalAnswer&&!uncertain&&!failed&&!queued,
-    controlRunId:busy && workspace.activeId ? streamStore.getRunId(workspace.activeId) : undefined,
+  const data: ComputerPanelData = {
+    workflowAvailable, workflow:workspace.workflow, annotationAvailable: windows && !!workspace.activeId,
+    annotations:canvas?.workspace===workspace.activeId ? canvas?.state : undefined,
+    progress,canRecall:workspace.canRecall,recovered,
+    guideVisible,answered:!!finalAnswer&&!uncertain&&!interrupted&&!failed&&!queued,
+    controlRunId:busy && workspace.isStreaming ? hostRun : undefined,
     epoch, workspaceId:workspace.activeId??null, runId: busy ? runId : undefined, plan:false, canSend:voice.shared || (canSend && (!voice.active || !!voice.status?.textInput)), busy, approval: needsReview && (busy || voice.active), path,
     displays: busy && present.current && !starting && !queued ? displayOverview(last) : undefined,
     operationSource: busy && present.current && !starting && !queued ? operationSource(last) : undefined,
@@ -294,7 +309,8 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       needsReview && !workspace.approval ? t('settings.toolApproval') :
       afterClickStop ? t(uncertain ? 'settings.fastCheckPrevious' : 'settings.controlStoppedAfter') :
       takenOver ? t(uncertain ? 'settings.fastCheckPrevious' : 'settings.fastTakenOver') :
-      failed ? t(uncertain?'settings.fastCheckPrevious':panelErrorKey(workspace.error)) : ''),
+      uncertain && present.current && !busy && !starting && !queued ? t('settings.fastCheckPrevious') :
+      failed && workspace.error ? t(panelErrorKey(workspace.error)) : ''),
     response, micBlocked, pet:preferences.pet, continuous: !realtime && !!preferences.continuous, handsFree, realtime:voice.status,
     transcript, dictation: voice.meter ?? (dictation.id ? {id:dictation.id, recording:dictation.recording,
       processing:dictation.processing, levels:dictation.levels} : undefined),
@@ -319,10 +335,12 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       disarm();
       voice.stop();
       dictation.cancel();
+      if (workspace.workflow) void workspace.workflowAction('cancel',workspace.workflow.id);
       setTranscript(undefined);
       return;
     }
     if (action.kind === 'nativeClose') {
+      if (workspace.workflow) void workspace.workflowAction('cancel',workspace.workflow.id);
       disarm();
       voice.stop();
       dictation.cancel();
@@ -332,6 +350,20 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       return;
     }
     if (!('epoch' in action)) return;
+    if(action.kind==='workflow'){
+      if(action.epoch!==epoch || !action.id || workspace.workflow?.id!==action.id) return;
+      await workspace.workflowAction(action.action,action.id);
+      return;
+    }
+    if(action.kind==='annotation'){
+      if(action.epoch!==epoch || !windows || !workspace.activeId || workspace.activeId!==action.workspace) return;
+      const ticket=++canvasRevision.current;
+      const state=await invoke<NonNullable<ComputerPanelData['annotations']>>('annotation_panel_cmd',{
+        owner,epoch,workspace:action.workspace,displayIndex:action.displayIndex,action:action.action,
+      });
+      if(alive.current && ticket===canvasRevision.current) setCanvas({workspace:action.workspace,state});
+      return;
+    }
     if(action.kind==='clear' && action.recoveryId){
       if(action.epoch===epoch && action.recoveryId===recovered?.id){
         setRecovered(undefined);
@@ -347,7 +379,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       // The history button only fills an editable draft. Keep the previous
       // request quoted, without a tool call, ticket or execution grant.
       const note=[
-        t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)}),
+        ...(prior.views===undefined?[]:[t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)})]),
         ...(prior.remaining ? [t('settings.fastCheckpointRemaining',{count:String(prior.remaining)})] : []),
         ...(prior.lastBatch ? [t('settings.fastCheckpointBatch',{
           verified:String(prior.lastBatch.verified),unverified:String(prior.lastBatch.unverified),
@@ -356,7 +388,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
         ...(prior.uncertain ? [t('settings.fastCheckPrevious')] : []),
         JSON.stringify(prior.request),
       ].join('\n');
-      setRecovered({id:crypto.randomUUID(),text:note});return;
+      setRecovered({id:crypto.randomUUID(),text:note,workflowId:prior.workflowId,recoveryKey:prior.recoveryKey});return;
     }
     if (action.kind==='liveText') {
       let accepted=false;
@@ -372,7 +404,12 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       const dictated = action.recordingId !== undefined;
       const staleSpeech = dictated && (micBlocked || !ticket || ticket.epoch !== epoch || ticket.runId !== runId ||
         ticket.id !== action.recordingId || ticket.text !== action.text);
-      if (!canSend || collapsed || launch.current || action.epoch !== epoch || voice.running() || dictation.active || staleSpeech ||
+      const rebind=action.workflowApproved && action.recoveryKey && recovered?.workflowId &&
+        recovered.text===action.text && recovered.recoveryKey===action.recoveryKey && workspace.canRecall
+        ? {id:recovered.workflowId,key:action.recoveryKey} : undefined;
+      if ((action.workflowApproved && (busy || dictated || !workflowAvailable)) ||
+          (action.recoveryKey!==undefined&&!rebind) ||
+          !canSend || collapsed || launch.current || action.epoch !== epoch || voice.running() || dictation.active || staleSpeech ||
           "voiceId" in action || "screenshotId" in action || !action.text.trim()) {
         setResponse({ id: action.id, accepted: false });
         if (action.recordingId && (continuation.current === action.recordingId || ticket?.id === action.recordingId)) disarm();
@@ -402,7 +439,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       try {
         const accepted = await submit(action.text, busy ? '' : preferences.instructions,
           {signal:controller.signal,useModelReasoning:preferences.useModelReasoning,adaptive:preferences.adaptive,
-            fastModel:preferences.fastModel});
+            ...(action.workflowApproved === true && {workflowApproved:true,rebind}),fastModel:preferences.fastModel});
         if (!accepted) throw new Error(t('common.retry'));
         if(!busy && !controller.signal.aborted)measuring.current?.mark('launch');
         if (alive.current && !controller.signal.aborted) {
@@ -480,7 +517,8 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
         // The desktop Stop button uses its own run-scoped command. This one
         // must only address the command represented by the clicked view.
         const actual = workspace.activeId ? streamStore.selectStream(workspace.activeId, state => state) : undefined;
-        const stopRun = busy && actual === stream && (pending || (action.runId && action.runId === runId));
+        const stopRun = following ? action.runId === workflow.id || pending :
+          busy && actual === stream && (pending || (action.runId && action.runId === runId));
         if (stopRun) {retire();workspace.stop();}
         break;
       }

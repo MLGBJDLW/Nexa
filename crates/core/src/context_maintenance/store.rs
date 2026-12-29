@@ -1099,10 +1099,12 @@ mod tests {
             vec!["message-2".into()],
             2,
         );
-        db.conn().execute(
-            "UPDATE messages SET artifacts_json=(SELECT artifacts_json FROM messages WHERE id='message-2') WHERE id='message-0'",
-            [],
-        ).unwrap();
+        let swapped = "UPDATE messages SET artifacts_json=(SELECT artifacts_json FROM messages WHERE id='message-2') WHERE id='message-0'";
+        assert!(db.conn().execute(swapped, []).is_err());
+        // Also exercise readback of a database already damaged before v200.
+        db.conn().execute_batch(&format!(
+            "UPDATE privacy_chat_state SET guard=1; {swapped}; UPDATE privacy_chat_state SET guard=0;"
+        )).unwrap();
         assert!(commit_context_checkpoint(&db, &input, &CancellationToken::new()).is_err());
         assert!(active_checkpoint(&db.conn(), CONTROL_CHAT)
             .unwrap()

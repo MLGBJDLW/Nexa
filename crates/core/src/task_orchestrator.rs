@@ -12,6 +12,8 @@ use crate::workflow_automation::{
 
 pub const TASK_ORCHESTRATOR_CONTRACT_VERSION: u16 = 1;
 
+pub mod control;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskOrchestratorState {

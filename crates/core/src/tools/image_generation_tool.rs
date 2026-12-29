@@ -271,8 +271,9 @@ impl Tool for GenerateImageTool {
                 && !native_mask
                 && runtime.provider != ImageProvider::Google
                 && runtime.provider != ImageProvider::Xai
+                && runtime.provider != ImageProvider::Qwen
             {
-                return Err(CoreError::InvalidInput("This image route does not support editing. Select GPT Image, Muse Image 2, Gemini, xAI, or a compatible OpenRouter image model in Settings.".into()));
+                return Err(CoreError::InvalidInput("This image route does not support editing. Select GPT Image, Muse Image 2, Gemini, Qwen Image 2.1/3.0, xAI, or a compatible OpenRouter image model in Settings.".into()));
             }
             if !native_mask {
                 if let Some(guide) = args.input_guide.take() {
@@ -285,6 +286,9 @@ impl Tool for GenerateImageTool {
                 return Err(CoreError::InvalidInput(
                     "Muse Image 2 accepts at most ten input images.".into(),
                 ));
+            }
+            if runtime.provider == ImageProvider::Qwen {
+                validate_qwen_references(&runtime.model, &args.input_references)?;
             }
         }
         let prompt_mode = args.effective_prompt_mode();
@@ -475,6 +479,46 @@ fn supports_explicit_prompt_enhancement(provider: ImageProvider) -> bool {
 
 fn is_wan27_image(model: &str) -> bool {
     matches!(model, "wan2.7-image" | "wan2.7-image-pro")
+}
+
+fn validate_qwen_references(model: &str, references: &[String]) -> Result<(), CoreError> {
+    let limit = match model {
+        "qwen-image-3.0" | "qwen-image-3.0-pro" => 3,
+        "qwen-image-2.1-pro" | "qwen-image-2.1-turbo" => 10,
+        _ => {
+            return Err(CoreError::InvalidInput(
+                "Choose Qwen Image 2.1 or 3.0 for editing on this route.".into(),
+            ))
+        }
+    };
+    // The optional guide is a separate image in the provider's count.
+    if references.len() > limit {
+        return Err(CoreError::InvalidInput(format!(
+            "{model} accepts up to {limit} input images including the edit guide."
+        )));
+    }
+    for reference in references {
+        let invalid = || {
+            CoreError::InvalidInput("Qwen Image requires local raster images up to 10 MB, 8000px per side and a 10:1 aspect ratio.".into())
+        };
+        let (_, data) = parse_image_data_url(reference).ok_or_else(invalid)?;
+        let bytes = STANDARD.decode(data).map_err(|_| invalid())?;
+        if bytes.len() > 10 * 1024 * 1024 {
+            return Err(invalid());
+        }
+        let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| invalid())?
+            .into_dimensions()
+            .map_err(|_| invalid())?;
+        if width.min(height) == 0
+            || width.max(height) > 8000
+            || width.max(height) > width.min(height) * 10
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 fn google_image_config(size: Option<&str>) -> Option<Value> {
@@ -809,7 +853,23 @@ fn validate_image_options(
     output_format: &str,
 ) -> Result<(), CoreError> {
     let invalid = |message: &str| CoreError::InvalidInput(message.to_string());
+    let dimensions = || {
+        let size = selected_image_size(config, args, model);
+        let (w, h) = size.split_once('x')?;
+        Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+    };
     if is_meta_image_endpoint(config) {
+        if model == "muse-image-2.0"
+            && !dimensions().is_some_and(|(w, h)| {
+                let (w, h) = (u64::from(w), u64::from(h));
+                w.min(h) > 0
+                    && w.max(h) <= 4 * w.min(h)
+                    && w.max(h) <= 4608000
+                    && (262144..=4608000).contains(&(w.div_ceil(16) * h.div_ceil(16) * 256))
+            })
+        {
+            return Err(invalid("Muse Image 2 requires WxH pixels, 1:4 to 4:1, and 262144–4608000 pixels after rounding each edge up to 16."));
+        }
         if args
             .background
             .as_deref()
@@ -829,14 +889,28 @@ fn validate_image_options(
         }
         return Ok(());
     }
-    if config.provider == "zhipu"
-        && model == "glm-image"
-        && args
+    if config.provider == "zhipu" && model == "glm-image" {
+        if args
             .quality
             .as_deref()
             .is_some_and(|quality| quality != "hd")
-    {
-        return Err(invalid("GLM Image accepts hd quality only."));
+        {
+            return Err(invalid("GLM Image accepts hd quality only."));
+        }
+        if args.prompt.chars().count() > 1000 {
+            return Err(invalid(
+                "GLM Image prompts must contain at most 1000 characters.",
+            ));
+        }
+        if !dimensions().is_some_and(|(w, h)| {
+            [w, h]
+                .iter()
+                .all(|d| (512..=2048).contains(d) && d.is_multiple_of(32))
+        }) {
+            return Err(invalid(
+                "GLM Image requires WxH dimensions, each 512–2048 pixels and a multiple of 32.",
+            ));
+        }
     }
     let wan27 = is_wan27_image(model);
     let qwen21 = matches!(model, "qwen-image-2.1-pro" | "qwen-image-2.1-turbo");
@@ -1345,10 +1419,17 @@ async fn generate_qwen_image(
             )
         })?;
 
+    let output = materialize_image_payload(
+        client,
+        &ImagePayload::Url(image_url),
+        "image/png",
+        "Qwen image",
+    )
+    .await?;
     Ok(GeneratedImage {
-        bytes: download_image(client, image_url).await?,
-        media_type: "image/png".to_string(),
-        provider_image_url: Some(image_url.to_string()),
+        bytes: output.bytes,
+        media_type: output.media_type,
+        provider_image_url: output.provider_image_url,
         usage: value.get("usage").cloned(),
         revised_prompt: value
             .pointer("/output/actual_prompt")
@@ -1382,12 +1463,18 @@ fn build_qwen_image_body(
         parameters["negative_prompt"] = json!(negative);
     }
 
+    let mut content = args
+        .input_references
+        .iter()
+        .map(|url| json!({"image":url}))
+        .collect::<Vec<_>>();
+    content.push(json!({"text":args.prompt.as_str()}));
     json!({
         "model": model,
         "input": {
             "messages": [{
                 "role": "user",
-                "content": [{ "text": args.prompt.as_str() }]
+                "content": content
             }]
         },
         "parameters": parameters
@@ -1733,6 +1820,49 @@ mod tests {
     }
 
     #[test]
+    fn image_routes_reject_invalid_muse_and_glm_requests_before_network() {
+        let muse = test_config("open_ai", Some("https://api.meta.ai/v1"));
+        let mut args = test_args();
+        for (size, ok) in [
+            ("1280x720", true),
+            ("2144x2144", true),
+            ("2145x2145", false),
+            ("16x9", false),
+            ("4096x512", false),
+            ("0x0", false),
+        ] {
+            args.size = Some(size.to_string());
+            assert_eq!(
+                validate_image_options(
+                    &muse,
+                    &args,
+                    "muse-image-2.0",
+                    ImageProvider::OpenAi,
+                    "png"
+                )
+                .is_ok(),
+                ok,
+                "{size}"
+            );
+        }
+        let glm = test_config("zhipu", Some("https://open.bigmodel.cn/api/paas/v4"));
+        args.size = Some("1568x1056".into());
+        args.prompt = "图".repeat(1000);
+        assert!(
+            validate_image_options(&glm, &args, "glm-image", ImageProvider::OpenAi, "png").is_ok()
+        );
+        args.prompt.push('字');
+        assert!(
+            validate_image_options(&glm, &args, "glm-image", ImageProvider::OpenAi, "png").is_err()
+        );
+        args.prompt.clear();
+        args.size = Some("1025x1024".into());
+        assert!(
+            validate_image_options(&glm, &args, "glm-image", ImageProvider::OpenAi, "png").is_err()
+        );
+    }
+
+    #[test]
     fn meta_muse_generation_uses_supported_fields_and_rejects_transparency() {
         let mut config = test_config("open_ai", Some("https://api.meta.ai/v1"));
         config.quality = Some("high".into());
@@ -2035,6 +2165,31 @@ mod tests {
         assert_eq!(
             references,
             vec![format!("data:image/png;base64,{}", STANDARD.encode(&bytes))]
+        );
+        let qwen = test_config("qwen", None);
+        let mut args = test_args();
+        for (model, limit) in [
+            ("qwen-image-3.0", 3),
+            ("qwen-image-3.0-pro", 3),
+            ("qwen-image-2.1-pro", 10),
+            ("qwen-image-2.1-turbo", 10),
+        ] {
+            args.input_references = vec![references[0].clone(); limit];
+            validate_qwen_references(model, &args.input_references).unwrap();
+            let body = build_qwen_image_body(&qwen, &args, model);
+            let content = body["input"]["messages"][0]["content"].as_array().unwrap();
+            assert_eq!(content.len(), limit + 1);
+            assert!(content[..limit]
+                .iter()
+                .all(|item| item["image"] == references[0]));
+            assert_eq!(content[limit]["text"], args.prompt);
+            args.input_references.push(references[0].clone());
+            assert!(validate_qwen_references(model, &args.input_references).is_err());
+        }
+        assert!(validate_qwen_references("qwen-image-2.0", &references).is_err());
+        assert!(
+            validate_qwen_references("qwen-image-3.0", &["https://example.test/pixel".into()])
+                .is_err()
         );
         assert!(load_reference_images(&context, &[foreign.to_string_lossy().into()]).is_err());
         let malformed = root.path().join("invalid.png");

@@ -1,4 +1,9 @@
 {
+  "localDrawing": "端末上で描画",
+  "penTool": "ペン",
+  "arrowTool": "矢印",
+  "rectTool": "長方形",
+  "drawingScope": "注釈は端末内のみで、描画中はクリックを送信しません。端末切替で消去します。",
   "retrySavedAnswers": "保存済みの回答で再試行",
   "retrySavedOnComputer": "ペアリングしたパソコンでこのチャットを開き、保存済みの回答で再試行してください。",
   "meetingPrompt": "要約の指示",

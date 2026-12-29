@@ -15,6 +15,7 @@ pub const TASK_TIMELINE_EVENT_VERSION: u16 = 1;
 pub enum TaskTimelineEventKind {
     Subtask,
     Verification,
+    AdvisorReview,
 }
 
 impl TaskTimelineEventKind {
@@ -22,6 +23,7 @@ impl TaskTimelineEventKind {
         match self {
             Self::Subtask => "subtask",
             Self::Verification => "verification",
+            Self::AdvisorReview => "advisorReview",
         }
     }
 }

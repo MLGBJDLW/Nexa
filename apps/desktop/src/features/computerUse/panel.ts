@@ -15,7 +15,30 @@ export interface FastModelChoice {
   model: string;
 }
 
+export type WorkflowCommand = 'pause'|'resume'|'retry'|'cancel';
+export type AnnotationCommand = 'list'|'undo'|'redo'|'clear'|'dismiss';
+export interface AnnotationState { enabled:boolean; displays:{index:number;count:number;ids:string[]}[] }
+export interface ControlWorkflow {
+  id: string;
+  state: 'queued'|'running'|'ready'|'paused'|'done'|'cancelled'|'expired'|'blocked';
+  remaining: number;
+  limit?: number;
+  expiresAt?: number;
+  reason?: string;
+}
+
+// This only controls the visibility of the one-click shortcut. The host
+// validates the exact request, selected window and remaining work.
+export function suggestLongTask(request: string): boolean {
+  if (request.length>4096 || /[?？]|提交|支付|删除|发送|转账|打开|切换|不要|别点|如果|\b(?:send|delete|pay|submit|open|switch|unless|if)\b/iu.test(request)) return false;
+  const parts = request.trim().split(/[;；\n]+|(?:然后|接着|再点击|再点|再向)|\s+(?:and\s+)?then\s+/iu)
+    .map(part=>part.trim()).filter(Boolean);
+  return parts.length>=2 && parts.length<=24 && /点击|点按|滚动|滑动|移动|拖动|输入|(?:按下?\s*|\bpress\s+)(?:shift\+)?tab\b|\b(?:click|move|drag|tap|type|scroll)\b/iu.test(parts[0]);
+}
+
 export interface PanelLaunch {
+  workflowApproved?: boolean;
+  rebind?: { id:string; key:string };
   voiceTicket?: string;
   fastModel?: FastModelChoice;
   useModelReasoning?: boolean;
@@ -26,7 +49,9 @@ export type PanelSubmit = (text: string, instructions?: string, launch?: PanelLa
 
 export type ComputerPanelCommand =
   | {kind:'liveText'; id:string; captureId:string; text:string}
-  | { kind: 'submit'; id: string; text: string; recordingId?: string }
+  | { kind: 'submit'; id: string; text: string; recordingId?: string; workflowApproved?: boolean; recoveryKey?: string }
+  | { kind: 'workflow'; action: WorkflowCommand; id: string }
+  | { kind: 'annotation'; action: AnnotationCommand; displayIndex: number; workspace: string }
   | { kind: 'stop'; launchId?: string; runId?: string; dictationId?: string }
   | { kind: 'startDictation'; id:string; liveView?:boolean; continuous?:boolean; after?:string }
   | { kind: 'finishDictation' | 'cancelDictation'; id: string }
@@ -40,6 +65,10 @@ export type ComputerPanelAction =
 export type SpeechStatus = 'understanding' | 'noAction' | 'targetChanged' | 'screenDelayed' | 'invalidAction' | 'noTranscript';
 
 export interface ComputerPanelData {
+  workflowAvailable?: boolean;
+  workflow?: ControlWorkflow;
+  annotationAvailable?: boolean;
+  annotations?: AnnotationState;
   epoch: string;
   workspaceId?:string|null;
   runId?: string;
@@ -59,7 +88,7 @@ export interface ComputerPanelData {
   answered?: boolean;
   guideVisible?: boolean;
   canRecall?: boolean;
-  recovered?: {id:string;text:string};
+  recovered?: {id:string;text:string;workflowId?:string;recoveryKey?:string};
   progress?: 'accepted'|'viewing'|'checking'|'operating'|'draining'|'recognizing'|'connecting'|'discarded';
   response?: {id: string; accepted: boolean; listenAgain?: boolean};
   micBlocked: boolean;

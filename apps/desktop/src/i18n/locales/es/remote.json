@@ -1,4 +1,9 @@
 {
+  "localDrawing": "Anotar aquí",
+  "penTool": "Lápiz",
+  "arrowTool": "Flecha",
+  "rectTool": "Rectángulo",
+  "drawingScope": "Las marcas son locales. Dibujar no envía clics. Cambiar de dispositivo borra la capa.",
   "retrySavedAnswers": "Reintentar con las respuestas guardadas",
   "retrySavedOnComputer": "Abre este chat en el ordenador vinculado para volver a intentarlo con tus respuestas guardadas.",
   "meetingPrompt": "Instrucciones para el resumen",
