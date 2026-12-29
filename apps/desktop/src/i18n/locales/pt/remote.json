@@ -1,4 +1,9 @@
 {
+  "localDrawing": "Anotar aqui",
+  "penTool": "Caneta",
+  "arrowTool": "Seta",
+  "rectTool": "Retângulo",
+  "drawingScope": "As marcações são locais. Desenhar não envia cliques. Trocar de dispositivo limpa a camada.",
   "retrySavedAnswers": "Tentar novamente com as respostas salvas",
   "retrySavedOnComputer": "Abra esta conversa no computador pareado para tentar novamente com suas respostas salvas.",
   "meetingPrompt": "Instruções para o resumo",

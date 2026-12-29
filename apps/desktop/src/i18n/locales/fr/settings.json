@@ -1,9 +1,10 @@
 {
+  "fastTaskUntil": "jusqu’à {time}",
   "protectDbDeferred": "Base toujours non chiffrée. Vérifiez l’espace libre et fermez les autres instances avant de réessayer.",
   "fastTaskTools": "Tâche et annotations",
   "fastTaskFollow": "Poursuivre cette tâche automatiquement",
-  "fastTaskScope": "Uniquement cette demande et cette fenêtre, 3 reprises en 5 minutes. Aucun changement d’application ni envoi. L’arrêt révoque l’autorisation.",
-  "fastTaskStart": "Autoriser et démarrer",
+  "fastTaskScope": "Même fenêtre, 12 reprises maximum en 30 minutes. Aucun changement d’application ni envoi. Arrêt à tout moment.",
+  "fastTaskStart": "Autoriser et lancer",
   "fastTaskReady": "Prêt",
   "fastTaskPaused": "En pause",
   "fastTaskBlocked": "À vérifier",

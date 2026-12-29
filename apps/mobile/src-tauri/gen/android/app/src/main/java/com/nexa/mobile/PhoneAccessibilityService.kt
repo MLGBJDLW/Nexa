@@ -44,6 +44,14 @@ class PhoneAccessibilityService : AccessibilityService() {
         var scrolled: Boolean = false,
     )
     private var stepWitness: StepWitness? = null
+    // A single local action may cross a layout rebuild. Keep the actual
+    // Android receiver until readback, never a reusable list index or click.
+    private data class ActionWitness(
+        val receiver: AccessibilityNodeInfo, val requested: Int, val scroll: Boolean,
+        val focused: Boolean, val selected: Boolean, val checked: Boolean,
+        var matchedEvent: Boolean = false,
+    )
+    private var actionWitness: ActionWitness? = null
     private var observedPackage = ""
     private var observedAt = 0L
     private var observedWindow = -1
@@ -97,6 +105,16 @@ class PhoneAccessibilityService : AccessibilityService() {
             // Our overlay and the explicit approval shade are separate from
             // target content. Foreground identity is checked again on return.
             val targetChanged = contentChanged && event.packageName?.toString() == observedPackage && event.windowId == observedWindow
+            actionWitness?.takeIf { witness ->
+                targetChanged && event.eventType == (if (witness.scroll) AccessibilityEvent.TYPE_VIEW_SCROLLED
+                    else AccessibilityEvent.TYPE_VIEW_CLICKED)
+            }?.let { witness ->
+                val source=event.source
+                @Suppress("DEPRECATION")
+                try {
+                    if (source != null && source == witness.receiver) witness.matchedEvent=true
+                } finally {source?.recycle()}
+            }
             if (targetChanged && event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
                 scrollRevision++
                 stepWitness?.takeIf { it.operation.startsWith("scroll_") }?.let { step ->
@@ -302,6 +320,8 @@ class PhoneAccessibilityService : AccessibilityService() {
                     .put("clickable",node.isClickable).put("editable",node.isEditable).put("focused",node.isFocused).put("scrollable",node.isScrollable)
                     .put("enabled",node.isEnabled)
                     .put("fieldLabel", formLabel(node))
+                    .put("editorHint", if (node.isEditable) node.hintText?.toString()?.take(120) else null)
+                    .put("showingHint", node.isShowingHintText)
                     .put("clickNodeId",click).put("scrollNodeId",scroll)
                     .put("visibleBounds",visible?.let { JSONArray(it.edges()) })
                     .put("bounds",JSONArray(listOf(bounds.left,bounds.top,bounds.right,bounds.bottom))))
@@ -336,6 +356,9 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     private fun reply(invoke: Invoke, value: JSObject) {
         if (activeRequest !== invoke) return
+        @Suppress("DEPRECATION")
+        actionWitness?.receiver?.recycle()
+        actionWitness = null
         val step = stepWitness
         stepWitness = null
         if (step != null) {
@@ -511,7 +534,13 @@ class PhoneAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun performNodeAction(invoke: Invoke, target: Target, action: Int, method: String, pixels: Boolean) {
+    @Suppress("DEPRECATION")
+    private fun performNodeAction(invoke: Invoke, target: Target, action: Int, method: String, pixels: Boolean,
+                                  requested: Int? = null) {
+        if (requested != null && fastFeedback && activeRemoteHost == null && stepWitness == null) {
+            actionWitness = ActionWitness(AccessibilityNodeInfo.obtain(target.node),requested,
+                action != AccessibilityNodeInfo.ACTION_CLICK,target.node.isFocused,target.node.isSelected,target.node.isChecked)
+        }
         if (attemptInput(invoke, method) { target.node.performAction(action) }) {
             completeAction(invoke, true, pixels = pixels, extra = JSObject().apply { put("inputMethod", method) })
         }
@@ -730,7 +759,24 @@ class PhoneAccessibilityService : AccessibilityService() {
             val after = readback()
             val uncertain = extra.optBoolean("actionOutcomeUnknown",false) || (accepted && !fresh)
             state.put("actionAccepted", accepted)
-            state.put("verified", extra.optBoolean("textMatched", false) ||
+            val effect=actionWitness?.takeIf {
+                accepted && fresh && !uncertain && !sensitive && !incompleteTree && observedPackage == originalPackage
+            }?.let { witness ->
+                val live=nodes.values.singleOrNull { it.node == witness.receiver && it.visible != null }?.node
+                when {
+                    witness.scroll -> if (witness.matchedEvent && live != null && originalWindow == observedWindow)
+                        "target_scrolled" else null
+                    live?.isEditable == true && !witness.focused && live.isFocused -> "editor_focused"
+                    live != null && (live.isSelected != witness.selected || live.isChecked != witness.checked) -> "selection_changed"
+                    witness.matchedEvent -> "target_clicked"
+                    else -> null
+                }
+            }
+            if (effect != null) {
+                state.put("nativeEffect",effect)
+                state.put("effectNodeId",actionWitness?.requested)
+            }
+            state.put("verified", effect != null || extra.optBoolean("textMatched", false) ||
                 (fresh && launchedPackage != null && state.optString("packageName") == launchedPackage))
             state.put("actionPerformed", accepted || uncertain)
             state.put("actionOutcomeUnknown", uncertain)
@@ -988,7 +1034,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         check(controlAllowed() && foregroundMatchesObservation())
         val method = if (scroll) "accessibility_scroll" else "accessibility_click"
-        performNodeAction(invoke, owner, action, if (target === owner) method else method+"_ancestor", pixels = stepWitness != null)
+        performNodeAction(invoke, owner, action, if (target === owner) method else method+"_ancestor",
+            pixels = stepWitness != null, requested = args.getInt("nodeId"))
     }
 
     private fun target(args: JSObject): Target {

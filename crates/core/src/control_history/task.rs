@@ -91,7 +91,7 @@ fn requested(words: &str) -> Vec<Operation> {
             .collect();
     }
     let text = words.to_lowercase();
-    if text.contains(['"', '「', '」', '“', '”', '\n', '\r', '?', '？', '`'])
+    if text.contains(['?', '？', '`'])
         || crate::live_analysis::control_session::sensitive_words(words)
         || [
             "不要",
@@ -104,6 +104,12 @@ fn requested(words: &str) -> Vec<Operation> {
             "等我",
             "关闭",
             "确认",
+            "回车",
+            "按键",
+            "等一下",
+            "直到",
+            "等到",
+            "先停",
             "don't",
             "do not",
             "if ",
@@ -112,27 +118,42 @@ fn requested(words: &str) -> Vec<Operation> {
             "wait for ",
             "close ",
             "confirm ",
+            "until ",
+            "stop ",
+            "press ",
+            "except ",
+            "cancel ",
+            "not ",
         ]
         .iter()
         .any(|s| text.contains(s))
     {
         return Vec::new();
     }
-    let text = text
-        .replace("然后", ";")
-        .replace(" and then ", ";")
-        .replace(" then ", ";");
-    let steps: Option<Vec<_>> = text
-        .split([';', '；'])
+    // Only complete clauses become progress hints. A separator inside a
+    // quoted field leaves an unmatched quote and rejects the whole chain.
+    static SPLIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:[,，;；。\r\n]+[ \t]*(?:然后|接着|随后|最后|再|下一步|and then |then |next |finally |and )?|[ \t]+(?:and then|then|and|next|finally|after that)[ \t]+|然后|接着|随后|最后)").unwrap()
+    });
+    static PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(?:[-*•]|[0-9]{1,2}[.、)）]|第[一二三四五六七八九十0-9]{1,3}步[:：]?)[ \t]*",
+        )
+        .unwrap()
+    });
+    let steps: Option<Vec<_>> = SPLIT
+        .split(text.trim().trim_end_matches(['.', '。', '；', ';']))
         .map(|part| {
-            let part = part
-                .trim()
-                .trim_matches(['，', ','])
-                .trim()
+            let stripped = PREFIX.replace(part.trim(), "");
+            let part = stripped
                 .trim_start_matches("请帮我")
                 .trim_start_matches("帮我")
                 .trim_start_matches('请')
                 .trim_start_matches("please ")
+                .trim_start_matches("首先")
+                .trim_start_matches('先')
+                .trim_start_matches("first ")
+                .trim_start_matches("再")
                 .trim_start();
             [
                 ("打开", Operation::Open),
@@ -140,25 +161,47 @@ fn requested(words: &str) -> Vec<Operation> {
                 ("切换到", Operation::Open),
                 ("switch to ", Operation::Open),
                 ("点击", Operation::Click),
+                ("单击", Operation::Click),
+                ("点开", Operation::Click),
+                ("选择", Operation::Click),
+                ("选中", Operation::Click),
+                ("聚焦", Operation::Click),
                 ("点按", Operation::Click),
                 ("click ", Operation::Click),
                 ("tap ", Operation::Click),
+                ("select ", Operation::Click),
+                ("focus ", Operation::Click),
                 ("滚动", Operation::Scroll),
                 ("向下滚", Operation::Scroll),
                 ("向上滚", Operation::Scroll),
+                ("往下滚", Operation::Scroll),
+                ("往上滚", Operation::Scroll),
+                ("向下滑", Operation::Scroll),
+                ("向上滑", Operation::Scroll),
                 ("scroll ", Operation::Scroll),
                 ("拖动", Operation::Drag),
+                ("拖拽", Operation::Drag),
                 ("drag ", Operation::Drag),
                 ("移动到", Operation::Move),
+                ("移到", Operation::Move),
+                ("鼠标移到", Operation::Move),
+                ("悬停在", Operation::Move),
                 ("move to ", Operation::Move),
+                ("move the pointer to ", Operation::Move),
+                ("hover over ", Operation::Move),
                 ("输入", Operation::Type),
+                ("键入", Operation::Type),
                 ("type ", Operation::Type),
             ]
             .into_iter()
             .find_map(|(verb, op)| {
-                part.strip_prefix(verb)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|_| op)
+                let value = part.strip_prefix(verb)?.trim();
+                let value = [('「', '」'), ('“', '”'), ('"', '"')]
+                    .into_iter()
+                    .find_map(|(a, b)| value.strip_prefix(a)?.strip_suffix(b))
+                    .unwrap_or(value);
+                (!value.trim().is_empty() && !value.contains(['"', '「', '」', '“', '”']))
+                    .then_some(op)
             })
         })
         .collect();
@@ -198,6 +241,42 @@ pub(crate) fn explicit_scroll(words: &str) -> Option<(&'static str, usize)> {
     Some((direction, count))
 }
 
+/// A confirmed accessibility event can be stronger than a pixel delta
+/// (for example, a focused empty editor without a visible caret yet).
+pub(super) fn verified_phone_event(result: &Value) -> bool {
+    result["verified"] == true
+        && matches!(
+            (
+                result["inputMethod"].as_str(),
+                result["nativeEffect"].as_str()
+            ),
+            (
+                Some("accessibility_click" | "accessibility_click_ancestor"),
+                Some("target_clicked" | "editor_focused" | "selection_changed")
+            ) | (Some("accessibility_scroll"), Some("target_scrolled"))
+        )
+}
+
+/// Only positive no-delivery evidence can buy a fresh inspection. A
+/// timeout, a withheld batch and a cancellation never qualify.
+pub(crate) fn retryable_desktop_read(a: &Value) -> bool {
+    let evidence = &a["data"]["evidence"];
+    a["sideEffect"] == "not_started"
+        && a.get("sequence").is_none()
+        && a["actionOutcomeUnknown"] != true
+        && evidence["delivery"] == "not_sent"
+        && evidence["uncertain"] == false
+        && matches!(
+            a["code"].as_str(),
+            Some(
+                "computer_observation_stale"
+                    | "computer_target_occluded"
+                    | "desktop_capture_busy"
+                    | "desktop_observation_superseded"
+            )
+        )
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(default)]
 pub(crate) struct Checklist {
@@ -211,7 +290,7 @@ impl Checklist {
     /// The typed workflow accepts only navigation within a pinned receiver.
     /// A model cannot change the class of the next authorized operation.
     pub(crate) fn workflow_navigation(&self) -> bool {
-        (2..=4).contains(&self.steps.len())
+        (2..=24).contains(&self.steps.len())
             && self.steps.iter().all(|op| {
                 matches!(
                     op,
@@ -260,6 +339,13 @@ impl Checklist {
     pub(crate) fn paused(&self) -> bool {
         self.paused
     }
+    pub(crate) fn advances(&self, previous: &Self) -> bool {
+        !self.paused
+            && !previous.paused
+            && self.steps == previous.steps
+            && self.resumed == previous.resumed
+            && self.verified == previous.verified + 1
+    }
 
     pub(crate) fn pause(&mut self) {
         if self.pending() {
@@ -277,18 +363,40 @@ impl Checklist {
         if !self.pending() || self.paused {
             return;
         }
+        let phone = &artifacts["result"];
+        if error
+            && (retryable_desktop_read(artifacts)
+                || (artifacts["kind"] == "phoneObservation"
+                    && artifacts["sideEffect"] == "not_started"
+                    && artifacts.get("sequence").is_none()
+                    && phone["actionPerformed"] == false
+                    && phone["retryable"] == true
+                    && phone["actionOutcomeUnknown"] != true
+                    && matches!(
+                        phone["code"]
+                            .as_str()
+                            .or_else(|| artifacts["code"].as_str()),
+                        Some("stale_observation" | "ui_unavailable" | "control_busy")
+                    )))
+        {
+            return;
+        }
         // A stale preflight can be corrected against the fresh replacement
         // view. Never convert a rejected proposal into a completed gesture.
         if error
             && artifacts["sideEffect"] == "not_started"
             && artifacts.get("sequence").is_none()
+            && artifacts["actionOutcomeUnknown"] != true
             && artifacts["result"]["actionOutcomeUnknown"] != true
             && artifacts["data"]["evidence"]["uncertain"] != true
+            && matches!(
+                artifacts["data"]["evidence"]["delivery"].as_str(),
+                None | Some("not_sent")
+            )
             && matches!(
                 artifacts["code"].as_str(),
                 Some(
                     "computer_observation_stale"
-                        | "stale_observation"
                         | "invalid_tool_request"
                         | "computer_target_occluded"
                 )
@@ -363,7 +471,7 @@ impl Checklist {
                 self.paused = true;
                 return;
             }
-            let changed = result["screenChanged"] == true;
+            let changed = result["screenChanged"] == true || verified_phone_event(result);
             match (args["action"].as_str(), result["inputMethod"].as_str()) {
                 (Some("open_app"), Some("package_intent")) if result["verified"] == true => {
                     self.accept(Operation::Open)
@@ -372,9 +480,10 @@ impl Checklist {
                     Some("scroll_forward" | "scroll_backward"),
                     Some("accessibility_scroll" | "swipe"),
                 ) if changed => self.accept(Operation::Scroll),
-                (Some("click" | "tap"), Some("accessibility_click" | "tap"))
-                    if changed && args["tapCount"].as_u64().unwrap_or(1) == 1 =>
-                {
+                (
+                    Some("click" | "tap"),
+                    Some("accessibility_click" | "accessibility_click_ancestor" | "tap"),
+                ) if changed && args["tapCount"].as_u64().unwrap_or(1) == 1 => {
                     self.accept(Operation::Click)
                 }
                 (Some("set_text"), Some("accessibility_set_text" | "native_input_connection"))
@@ -566,6 +675,71 @@ mod tests {
         pending.uncertain = true;
         assert_eq!(pending.advance(&tapped, true), Some(Drive::Pause));
         assert_eq!(typed.advance(&pending, true), None);
+    }
+
+    #[test]
+    fn control_task_natural_navigation_parses_ordered_clauses_and_bounded_lists() {
+        for (words, n) in [
+            ("先点击列表，然后向下滚动，接着选中五月，最后移到日期", 4),
+            (
+                "Click History, then scroll down and select May, finally move to the date",
+                4,
+            ),
+            ("1. 点击客户\n2. 输入杭州\n3. 向下滚动", 3),
+            ("点击客户；输入杭州；向下滚动", 3),
+            ("点击「列表」，再滚动到五月；选择“本周”", 3),
+        ] {
+            let task = Checklist::start(words);
+            assert_eq!(task.remaining(), n, "{words}");
+            assert!(task.workflow_navigation());
+        }
+        let launch = Checklist::start("打开时钟；点击闹钟；向下滚动");
+        assert_eq!(launch.remaining(), 3);
+        assert!(
+            !launch.workflow_navigation(),
+            "a long-running grant cannot switch apps"
+        );
+        assert!(Checklist::start(&["scroll down"; 24].join("\n")).workflow_navigation());
+        for text in [
+            "click A then click Submit",
+            "点击「A；输入B」；点击C",
+            "请勿点击；滚动到最下方",
+            "点击列表，然后等我确认，再选择五月",
+            "click A and then stop here",
+            "type \"a; click b\"",
+            &["scroll down"; 25].join("\n"),
+        ] {
+            assert!(!Checklist::start(text).workflow_navigation(), "{text}")
+        }
+    }
+
+    #[test]
+    fn control_task_phone_native_events_and_transient_receipts_do_not_replay() {
+        let mut note = Note {
+            task: Checklist::start("点击列表；向下滚动"),
+            ..Default::default()
+        };
+        let action = json!({"deviceId":"local","packageName":"demo","observationId":"first","action":"click"});
+        for code in ["stale_observation", "control_busy", "ui_unavailable"] {
+            let stale = json!({"kind":"phoneObservation","sideEffect":"not_started","result":{
+                "code":code,"retryable":true,"actionPerformed":false}});
+            note.task.observe(&action, &stale, true);
+            assert!(!note.task.paused());
+            assert_eq!(note.task.position(), 0);
+        }
+        let mut receipt = json!({"kind":"phoneObservation","sideEffect":"may_have_occurred","result":{
+            "deviceId":"local","packageName":"demo","observationId":"new","actionAccepted":true,
+            "actionPerformed":true,"actionOutcomeUnknown":false,"verified":true,"screenChanged":false,
+            "inputMethod":"accessibility_click_ancestor","nativeEffect":"target_clicked"}});
+        note.record("computer_use", false, Some(&receipt));
+        note.task.observe(&action, &receipt, false);
+        assert!(!note.uncertain && note.task.can_continue());
+        receipt["result"]["inputMethod"] = json!("accessibility_scroll");
+        receipt["result"]["nativeEffect"] = json!("target_scrolled");
+        receipt["result"]["observationId"] = json!("last");
+        note.record("computer_use", false, Some(&receipt));
+        note.task.observe(&json!({"deviceId":"local","packageName":"demo","observationId":"new","action":"scroll_forward"}),&receipt,false);
+        assert!(!note.task.pending() && !note.uncertain);
     }
 
     #[test]

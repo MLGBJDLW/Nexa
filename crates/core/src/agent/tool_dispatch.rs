@@ -1592,8 +1592,10 @@ impl ToolDispatchRuntime<'_> {
                             let phone = execution_call.name=="phone_control";
                             let host_sensitive = submission_review || (phone && self.tools.get("phone_control")
                                 .is_some_and(|tool|tool.sensitive_control_target(parsed_args)));
-                            let workflow_review = bounded && (matches!(parsed_args["action"].as_str(),Some("drag"|"type"))
-                                || (parsed_args["action"]=="click" && self.config.tool_approval_mode==ToolApprovalMode::Ask));
+                            // The panel's explicit task approval already covers
+                            // ordinary left clicks. Sensitive actions still go
+                            // through the host classifier below.
+                            let workflow_review = bounded && matches!(parsed_args["action"].as_str(),Some("drag"|"type"));
                             if let Some(reason)=super::desktop_review::classify(
                                 &execution_call.name,if phone{phone_prompt}else{desktop_prompt},parsed_args,host_sensitive
                             ).or(workflow_review.then_some("sensitive")) {

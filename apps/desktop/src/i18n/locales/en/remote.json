@@ -1,4 +1,9 @@
 {
+  "localDrawing": "Draw locally",
+  "penTool": "Pen",
+  "arrowTool": "Arrow",
+  "rectTool": "Rectangle",
+  "drawingScope": "Drawings stay on this device. Drawing sends no clicks. Switching devices clears the layer.",
   "retrySavedAnswers": "Retry with saved answers",
   "retrySavedOnComputer": "Open this chat on the paired computer to retry with your saved answers.",
   "meetingPrompt": "Summary instructions",

@@ -1637,6 +1637,7 @@ impl AgentExecutor {
             && reset_note.task.pending();
         let mut drive_observation = drive_task && reset_note.task.resumed;
         let mut drive_stop = drive_task && reset_note.task.paused();
+        let mut task_recovery_reads = 0u8;
         if control_workflow.is_some() {
             if !drive_task || !local_desktop_task {
                 return Err(CoreError::InvalidInput(
@@ -1670,12 +1671,37 @@ impl AgentExecutor {
             };
             local_guide::record_control_stage(&tx, code).await;
         }
+        // Ordinary typed navigation is already authorized for this request.
+        // Start with a current view even on the adaptive reasoning path,
+        // where the model may otherwise close the turn before looking.
+        let desktop_chain = drive_task
+            && local_desktop_task
+            && !desktop_form
+            && reset_note.task.workflow_navigation();
+        if desktop_chain {
+            drive_observation = true;
+            controller_state_sections_owned.push(reset_note.task.prompt());
+        }
         #[cfg(all(windows, feature = "desktop-control"))]
         let mut pending_form = None;
+        // A local phone plan owns one candidate at a time, including the
+        // initial observation. It never survives a new turn or correction.
+        use crate::tools::phone_control_tool::steps as phone_steps;
+        let mut phone_plan = (task_driver_enabled
+            && local_phone_task
+            && control_owner.is_some()
+            && !phone_form
+            && !phone_scroll
+            && !reset_note.uncertain
+            && !reset_note.task.paused()
+            && !reset_note.task.resumed)
+            .then(|| phone_steps::Plan::new(&user_query_text_for_tools))
+            .flatten();
         let phone_view = phone_guide
             || phone_form
             || phone_scroll
             || (phone_entry
+                && phone_plan.is_none()
                 && crate::nexa_mode::desktop_intent(&user_query_text_for_tools).requests_view()
                 && self.tools.get("phone_control").is_some_and(|tool| {
                     let schema = tool.parameters_schema();
@@ -1714,7 +1740,7 @@ impl AgentExecutor {
                     && !answer_only_bar
                     && fast_profile::short_gesture(&user_query_text_for_tools)
             });
-        let mut pending_marker: Option<serde_json::Value> = None;
+        let mut pending_marker = phone_plan.as_ref().map(phone_steps::Plan::current);
         let mut pending_controller_reply = (fresh_fast_request
             && answer_only_bar
             && (base == crate::nexa_mode::TEXT.trim() || base == super::FAST_PHONE_PROMPT)
@@ -2003,6 +2029,14 @@ impl AgentExecutor {
                               progress: &mut desktop_progress::DesktopProgress,
                               words: &[String]|
          -> Result<(), CoreError> {
+            // A correction is a new objective. Never apply an old workflow's
+            // approval to edited control text, even during an in-flight turn.
+            if let Some(workflow) = control_workflow {
+                workflow.revoke();
+                return Err(CoreError::Cancelled(
+                    "Control task changed. The previous workflow approval was revoked.".into(),
+                ));
+            }
             if let Some((chat, turn)) = control_owner {
                 progress.task = words
                     .last()
@@ -2422,6 +2456,7 @@ impl AgentExecutor {
             if !steering_texts.is_empty() {
                 pending_controller_reply = None;
                 pending_marker = None;
+                phone_plan = None;
                 requested_read = None;
                 after_read = false;
                 start_menu = None;
@@ -2805,7 +2840,14 @@ impl AgentExecutor {
                 && !controller_step
                 && !buffer_answer_projection
                 && !action_reconciliation.blocks_interactive_input()
-                && desktop_progress.task.can_continue()
+                && (desktop_progress.task.can_continue()
+                    || (drive_task
+                        && desktop_chain
+                        && desktop_progress.task.pending()
+                        && !desktop_progress.task.paused()
+                        && !reset_note.uncertain
+                        && reset_note.completed > 0
+                        && reset_note.failed == 0))
                 && reviewed_position != Some(desktop_progress.task.position());
             let awaiting_workers = delegation::outstanding(&self.tools);
             let model_step_result = if let Some(first) = read.clone() {
@@ -4549,10 +4591,17 @@ impl AgentExecutor {
                 }),
                 dispatch,
             );
-            let dispatch_outcome = match crate::tools::conversation_goal_tool::GOAL_OWNER
-                .scope(owner, dispatch)
-                .await
-            {
+            let phone_step = phone_plan.is_some()
+                && marker.is_some()
+                && tool_calls.len() == 1
+                && !self.cancel_token.is_cancelled()
+                && steering_texts.is_empty();
+            // Keep the dispatch state machine off the nested task-local
+            // futures' stack, including turns with no phone plan.
+            let dispatch =
+                crate::tools::conversation_goal_tool::GOAL_OWNER.scope(owner, Box::pin(dispatch));
+            let (dispatched, phone_view_result) = phone_steps::inspect(phone_step, dispatch).await;
+            let dispatch_outcome = match dispatched {
                 Ok(summaries) => summaries,
                 Err(error) => {
                     emit_tool_dispatch_failure(
@@ -4688,6 +4737,39 @@ impl AgentExecutor {
                         };
                         pending_marker = Some(args);
                         start_menu = Some(path);
+                    }
+                }
+            } else if let Some(mut plan) = phone_plan.take() {
+                if phone_step
+                    && !action_reconciliation.blocks_interactive_input()
+                    && !self.cancel_token.is_cancelled()
+                    && steering_texts.is_empty()
+                {
+                    privacy_lease.ensure_current()?;
+                    if let ([call], [summary], Some(view)) = (
+                        tool_calls.as_slice(),
+                        dispatch_summaries.as_slice(),
+                        phone_view_result,
+                    ) {
+                        if call.name == "computer_use"
+                            && call.id == summary.call_id
+                            && call.id == view.id
+                        {
+                            let requested =
+                                serde_json::from_str(&call.arguments).unwrap_or_default();
+                            if let Some(receipt) = summary.artifacts.as_ref() {
+                                match plan.after(&requested, receipt, summary.is_error, view) {
+                                    phone_steps::Decision::Propose(args) => {
+                                        pending_marker = Some(args);
+                                        phone_plan = Some(plan);
+                                    }
+                                    phone_steps::Decision::Report(text) => {
+                                        pending_controller_reply = Some(text)
+                                    }
+                                    phone_steps::Decision::Replan => {}
+                                }
+                            }
+                        }
                     }
                 }
             } else if let Some(args) = marker.as_ref() {
@@ -4862,22 +4944,20 @@ impl AgentExecutor {
                         // A generic class match can describe an intermediate
                         // navigation click. Only an exact end-to-end local
                         // receipt can replace the model's final review.
-                        drive_stop = control_workflow.is_some()
-                            || next == Drive::Pause
-                            || (next == Drive::Report && pending_controller_reply.is_some());
+                        drive_stop = next == Drive::Pause
+                            || (next == Drive::Report
+                                && (control_workflow.is_some()
+                                    || pending_controller_reply.is_some()));
+                        task_recovery_reads = 0;
                         drive_observation = next == Drive::Observe
                             || (next == Drive::Report && !drive_stop && !fresh_view);
                         if drive_stop {
                             pending_marker = None;
                         }
-                        let directive = if control_workflow.is_some() {
-                            "End this iteration. Describe only the verified step or the blocker. The host owns the next workflow step.".into()
-                        } else {
-                            match next {
+                        let directive = match next {
                             Drive::Pause => "The task paused. Report only the verified prefix and the blocker. Do not repeat or continue input.".into(),
                             Drive::Report => "All requested operation classes were matched. Verify the actual destination and result before answering. Never replay an effect. Explain any unresolved result.".into(),
                             Drive::Observe | Drive::Replan => reset_note.task.prompt(),
-                        }
                         };
                         if let Some(message) = prompt_ir::controller_state_message(directive) {
                             messages.push(message);
@@ -5047,7 +5127,41 @@ impl AgentExecutor {
                     agent_trace.workflow_ir = serde_json::to_value(&*workflow).ok();
                 }
             }
-            if let Some(workflow) = control_workflow {
+            // A transient read or a proven pre-input race may spend a small
+            // part of this run on observation, never on replaying a gesture.
+            let mut recovering_control = false;
+            if desktop_chain
+                && drive_task
+                && !drive_stop
+                && task_recovery_reads < 2
+                && !reset_note.uncertain
+                && !reset_note.task.paused()
+                && reset_note.task.pending()
+                && steering_texts.is_empty()
+                && !self.cancel_token.is_cancelled()
+                && !action_reconciliation.blocks_interactive_input()
+            {
+                if let [receipt] = dispatch_summaries.as_slice() {
+                    if let Some(meta) = receipt.artifacts.as_ref().filter(|a| {
+                        receipt.is_error && crate::control_history::task::retryable_desktop_read(a)
+                    }) {
+                        recovering_control = match control_workflow {
+                            Some(workflow) => workflow.recover(db, &reset_note, meta)?,
+                            None => true,
+                        };
+                        if recovering_control {
+                            task_recovery_reads += 1;
+                            drive_observation = true;
+                            pending_marker = None;
+                            pending_controller_reply = None;
+                            next_controls = None;
+                            local_guide::record_control_stage(&tx, "control_task_reobserving")
+                                .await;
+                        }
+                    }
+                }
+            }
+            if let Some(workflow) = control_workflow.filter(|_| !recovering_control) {
                 let gate = workflow_ir.as_ref().is_some_and(|ir| {
                     !ir.local_evidence_pending() && !ir.has_pending_local_targets()
                 }) && !action_reconciliation.blocks_interactive_input()

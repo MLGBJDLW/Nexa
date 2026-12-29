@@ -22,7 +22,18 @@ export interface ControlWorkflow {
   id: string;
   state: 'queued'|'running'|'ready'|'paused'|'done'|'cancelled'|'expired'|'blocked';
   remaining: number;
+  limit?: number;
+  expiresAt?: number;
   reason?: string;
+}
+
+// This only controls the visibility of the one-click shortcut. The host
+// validates the exact request, selected window and remaining work.
+export function suggestLongTask(request: string): boolean {
+  if (request.length>4096 || /[?？]|提交|支付|删除|发送|转账|打开|切换|不要|别点|如果|\b(?:send|delete|pay|submit|open|switch|unless|if)\b/iu.test(request)) return false;
+  const parts = request.trim().split(/[;；\n]+|(?:然后|接着|再点击|再点|再向)|\s+(?:and\s+)?then\s+/iu)
+    .map(part=>part.trim()).filter(Boolean);
+  return parts.length>=2 && parts.length<=24 && /点击|点按|滚动|滑动|移动|拖动|输入|\b(?:click|move|drag|tap|type|scroll)\b/iu.test(parts[0]);
 }
 
 export interface PanelLaunch {

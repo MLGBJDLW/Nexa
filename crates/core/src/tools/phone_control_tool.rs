@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 mod sequence;
+pub(crate) mod steps;
 pub use sequence::FormIntent;
 
 #[async_trait]
@@ -916,6 +917,9 @@ impl PhoneControlTool {
             .get_mut("image")
             .and_then(Value::as_object_mut)
             .and_then(|image| image.remove("base64"));
+        if self.0.local_only() {
+            steps::record(context.call_id, &value);
+        }
         let mut artifacts = json!({"kind":"phoneObservation","result":value,
             "code":value["code"],"sideEffect":if mutation && value["effectMayHaveOccurred"] == true {"may_have_occurred"} else {"not_started"}});
         if let Some(pixels) = pixels.and_then(|value| value.as_str().map(str::to_owned)) {

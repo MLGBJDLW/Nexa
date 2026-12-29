@@ -1,4 +1,9 @@
 {
+  "localDrawing": "本機標註",
+  "penTool": "畫筆",
+  "arrowTool": "箭頭",
+  "rectTool": "矩形",
+  "drawingScope": "標註僅在本機顯示。繪製時不會傳送點擊，切換裝置後清除。",
   "retrySavedAnswers": "使用已儲存的回答重試",
   "retrySavedOnComputer": "請在已配對的電腦上開啟此對話，使用已儲存的回答重試。",
   "meetingPrompt": "摘要提示詞",

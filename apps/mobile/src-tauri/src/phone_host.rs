@@ -60,6 +60,12 @@ fn requested_app(request: &str) -> Option<String> {
     .or_else(|| words.strip_suffix(" 열어줘"))?
     .split(" and then ")
     .next()?
+    .split(" then ")
+    .next()?
+    .split("然后")
+    .next()?
+    .split("接着")
+    .next()?
     .trim()
     .trim_end_matches(['.', '?', '？'])
     .trim_matches(['"', '\'', '“', '”', '「', '」']);
@@ -268,6 +274,14 @@ impl PhoneControlHost for PhoneHost {
 
 #[test]
 fn launch_requires_a_unique_user_named_app_from_this_turn_and_consumes_it() {
+    assert_eq!(
+        requested_app("打开时钟然后点击闹钟").as_deref(),
+        Some("时钟")
+    );
+    assert_eq!(
+        requested_app("Open Clock then tap Alarms").as_deref(),
+        Some("clock")
+    );
     let entry =
         json!({"name":"Clock","packageName":"app.clock","launcherActivity":"app.clock.Main"});
     let inventory = || json!({"apps":[entry,{"name":"Other","packageName":"app.other","launcherActivity":"Other"}]});

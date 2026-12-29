@@ -1,9 +1,10 @@
 {
+  "fastTaskUntil": "{time}まで",
   "protectDbDeferred": "未暗号化です。空き容量を確認して他のインスタンスを閉じ、再試行してください。",
   "fastTaskTools": "タスクと画面注釈",
   "fastTaskFollow": "今回のタスクを自動継続",
-  "fastTaskScope": "この依頼とウィンドウのみ、5 分間に最大 3 回。アプリ切替と送信は禁止。停止で許可を取り消します。",
-  "fastTaskStart": "許可して開始",
+  "fastTaskScope": "同じウィンドウで30分間に最大12回継続。アプリ切替や送信は行いません。いつでも停止できます。",
+  "fastTaskStart": "許可して実行",
   "fastTaskReady": "待機中",
   "fastTaskPaused": "一時停止",
   "fastTaskBlocked": "要確認",

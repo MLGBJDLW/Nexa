@@ -297,7 +297,9 @@ some applications, precision and resize cursors can still look different.
 ## Complete several steps
 
 Give actions in order, for example “Open Calendar then click Week then scroll
-down.” Nexa uses confirmed results to track the remaining work. If an action
+down.” For ordinary tasks, press **Send**. Nexa can work through several
+steps in that request without a separate workflow approval. It uses confirmed
+results to track the remaining work. If an action
 is uncertain, check the screen and specify the next unfinished step. To resume
 a paused task, use “continue” in the same control conversation with the same
 model and device. Changing targets or starting another request ends that
@@ -314,19 +316,22 @@ batches cannot submit the form or switch apps.
 See the [control task decision](../runtime/CONTROL_TASKS.md) for the
 verification boundary, protected pages and recovery behavior.
 
-### Let the Windows bar continue one task
+### Let the Windows bar continue across requests
 
-In the native Windows bar, use **Auto** without a project. Open **Task and
-drawing controls** and check **Continue this task automatically** for the
-current typed request. Describe two to four actions in one foreground
-window, for example “click History then scroll down”. Send the text, read
-the scope and select **Approve and start**. Editing the draft invalidates
-that confirmation. The option starts unchecked for the next request.
+In the native Windows bar, use **Auto** without a project. Describe 2–24
+actions in one foreground window. You can use a numbered list or type
+“click History, then scroll down and select May”. To let Nexa continue if
+the current run ends early, read the scope and choose **Authorize and run**.
+To review the text before authorizing, open **Task and drawing controls**,
+check **Continue this task automatically** and send the draft for review.
+Editing the draft invalidates that confirmation. Approval applies to this
+task only.
 
-Nexa checks each step and obtains a fresh view before the next one. The
-limit is three continuations within five minutes, including retries.
-Clicking follows your review setting. Dragging or typing requires another
-review. A key shortcut, app switch, form submission or direct file
+Nexa checks each step and obtains a fresh view before the next one. It can
+perform several steps in a single run. The allowance scales with task length
+from 3 continuations in 5 minutes up to 12 in 30 minutes, including retries.
+Ordinary clicks, moves and scrolling are covered by your approval. Dragging
+or typing requires another review. A key shortcut, app switch, form submission or direct file
 operation needs a separate request. Use the normal bar for those tasks.
 
 - **Pause** stops scheduling. **Resume** requests a fresh view when the

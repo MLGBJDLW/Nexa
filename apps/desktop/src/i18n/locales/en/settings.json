@@ -1,9 +1,10 @@
 {
+  "fastTaskUntil": "until {time}",
   "protectDbDeferred": "Encryption was deferred. The original database is still unencrypted. Check free space and close other instances before retrying.",
   "fastTaskTools": "Task and drawing controls",
   "fastTaskFollow": "Continue this task automatically",
-  "fastTaskScope": "Only this request and window, up to 3 continuations within 5 minutes. No app switching or submission. Stop cancels permission.",
-  "fastTaskStart": "Approve and start",
+  "fastTaskScope": "Same window only, up to 12 continuations in 30 minutes. No app switching or submissions. Stop anytime.",
+  "fastTaskStart": "Authorize and run",
   "fastTaskReady": "Ready",
   "fastTaskPaused": "Paused",
   "fastTaskBlocked": "Needs review",

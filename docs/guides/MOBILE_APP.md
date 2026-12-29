@@ -162,6 +162,23 @@ display bounds may be larger than the screenshot. Use its `tapPoint` or
 `screenshotBounds` for a pixel gesture. Use `clickNodeId` to activate
 a row whose label is a child, and `scrollNodeId` for a scrolling parent.
 
+For several actions on **This phone**, name the visible controls in order.
+For example, ask “Tap Customer, type Hangzhou, then scroll down” or
+“点击客户；输入杭州；向下滚动”. A chain can also start with a named app,
+as in “Open Clock, then tap Alarms”. Nexa resolves each control again from
+the latest Android view. The phone checks the clicked receiver, editor focus,
+exact text readback or the scroll event from that pane before taking the next
+step. Renumbering the controls during a layout change is fine.
+
+The local controller handles up to 24 explicit operations within the current
+turn and its remaining tool budget. It fills only an empty, focused field
+matching the previous click. A stale target can trigger one fresh read if
+Android confirms that no input was sent. Ambiguous targets return to ordinary
+planning. An uncertain delivery stops the local chain. System permissions,
+submissions and destructive actions stay outside this shortcut. The Stop
+notification and normal approval settings still apply. Setting
+`NEXA_CONTROL_TASK_DRIVER=0` disables this controller in a test build.
+
 For a short form on this phone, type `Fill: Title=Example; City=Hangzhou`
 or `填写：标题=示例；城市=杭州` using the exact visible field labels. A
 `verified_sequence` can fill two to six blank native text fields. Each

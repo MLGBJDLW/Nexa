@@ -150,6 +150,66 @@ class PhoneControlInstrumentedTest {
         }
     }
 
+    @Test fun namedEditorThenScrollUsesFreshNodesAndOnlyTargetEvents() {
+        val activity=requireNotNull(PhoneControlFixtureActivity.current)
+        lateinit var editor:android.widget.EditText
+        lateinit var pane:android.widget.ScrollView
+        lateinit var fields:android.widget.LinearLayout
+        var deliveries=0
+        instrumentation.runOnMainSync {
+            fields=android.widget.LinearLayout(activity).apply{
+                orientation=android.widget.LinearLayout.VERTICAL
+                isFocusableInTouchMode=true
+                setPadding(20,90,20,25)
+            }
+            editor=android.widget.EditText(activity).apply{
+                hint="客户"
+                inputType=android.text.InputType.TYPE_CLASS_TEXT
+                showSoftInputOnFocus=false
+                setOnClickListener{deliveries++}
+            }
+            fields.addView(editor)
+            repeat(48){ i ->fields.addView(android.widget.TextView(activity).apply{text="Entry $i";minHeight=80})}
+            pane=android.widget.ScrollView(activity).apply{addView(fields)}
+            activity.setContentView(pane)
+            fields.requestFocus()
+        }
+        instrumentation.waitForIdleSync()
+        fun id(frame: JSONObject,prop:String):Int{
+            val nodes=frame.getJSONArray("nodes")
+            return (0 until nodes.length()).map {nodes.getJSONObject(it)}.single{it.optBoolean(prop)}.getInt("nodeId")
+        }
+        val before=call(JSONObject().put("action","observe"))
+        val old=id(before,"editable")
+        instrumentation.runOnMainSync {
+            fields.addView(android.widget.TextView(activity).apply{text="Contacts";minHeight=55},0)
+        }
+        instrumentation.waitForIdleSync()
+        val stale=call(args(before,"click").put("nodeId",old).put("nexaFastFeedback",true))
+        assertEquals(summary(stale),"stale_observation",stale.optString("code"))
+        assertFalse(stale.getBoolean("actionPerformed"))
+        assertEquals(0,deliveries)
+        val observed=call(JSONObject().put("action","observe"))
+        val current=id(observed,"editable")
+        assertNotEquals(old,current)
+        val focus=call(args(observed,"click").put("nodeId",current).put("nexaFastFeedback",true))
+        assertEquals(summary(focus),"editor_focused",focus.optString("nativeEffect"))
+        assertEquals(current,focus.getInt("effectNodeId"))
+        assertTrue(focus.getBoolean("verified"))
+        val write=call(args(focus,"set_text").put("nodeId",id(focus,"editable")).put("text","杭州").put("nexaFastFeedback",true))
+        assertTrue(summary(write),write.optBoolean("textMatched"))
+        val scrollId=id(write,"scrollable")
+        val moved=call(args(write,"scroll_forward").put("nodeId",scrollId).put("nexaFastFeedback",true))
+        assertEquals(summary(moved),"target_scrolled",moved.optString("nativeEffect"))
+        assertEquals(scrollId,moved.getInt("effectNodeId"))
+        assertTrue(moved.getBoolean("verified"))
+        instrumentation.runOnMainSync {
+            assertTrue(pane.scrollY>0)
+            assertEquals(1,deliveries)
+            assertEquals("杭州",editor.text.toString())
+        }
+    }
+
     @Test fun sixFieldSequenceChecksEveryTargetBeforeContinuing() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30)
         val activity = requireNotNull(PhoneControlFixtureActivity.current)

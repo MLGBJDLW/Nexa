@@ -1,6 +1,7 @@
 import { expectDraft } from './draft-editor';
 import { expect, test } from './timeline-test';
 import { RUN_EVENT_FIXTURE_INIT_SCRIPT } from './run-event-fixture';
+import { registerWorkflowTrials } from '../../../eval/paired/workflow.mts';
 
 for (const finalDelta of [false, true]) {
   test(`chat-steering keeps Done after the correction through durable handoff (final delta: ${finalDelta})`, async ({ page }) => {
@@ -1320,7 +1321,9 @@ test('Fast control access fences voice tickets and project IDs across surface ch
   expect((await snapshot()).requests.at(-1).userArtifacts?.computerUseSurface).toBeUndefined();
 });
 
-for (const outcome of ['manual','complete','cancel','nativeClose','rotate','resume','retry'] as const) {
+if (process.env.NEXA_PAIRED_WORKFLOW === '1') registerWorkflowTrials(test);
+
+for (const outcome of ['manual','direct','complete','cancel','nativeClose','rotate','resume','retry'] as const) {
   test('Fast interactive workflow requires approval and follows the native scheduler to '+outcome, async ({page})=>{
     await page.addInitScript(()=>localStorage.setItem('e2e-title-once','1'));
     await page.goto('/chat/conv-steering');
@@ -1367,13 +1370,22 @@ for (const outcome of ['manual','complete','cancel','nativeClose','rotate','resu
     },outcome);
     await page.getByTestId('open-computer-use-panel').click();
     const bar=page.getByTestId('computer-use-panel');
-    await bar.getByTestId('fast-task-tools').click();
-    const opt=bar.getByTestId('fast-task-opt-in');
-    await expect(opt).not.toBeChecked();
-    if(outcome!=='manual')await opt.check();
     const editor=bar.getByRole('textbox');
-    await editor.fill('click History; scroll down');
-    await editor.press('Enter');
+    if(outcome==='direct'){
+      await editor.fill('click History; click Send');
+      await expect(bar.getByTestId('fast-task-direct')).toHaveCount(0);
+      await editor.fill('click History; scroll down');
+      await expect(bar.getByTestId('fast-task-direct')).toBeVisible();
+      expect(await page.evaluate(()=>(window as any).__controlTask.commands)).toEqual([]);
+      await bar.getByTestId('fast-task-direct').click();
+    }else{
+      await bar.getByTestId('fast-task-tools').click();
+      const opt=bar.getByTestId('fast-task-opt-in');
+      await expect(opt).not.toBeChecked();
+      if(outcome!=='manual')await opt.check();
+      await editor.fill('click History; scroll down');
+      await editor.press('Enter');
+    }
     if(outcome==='manual'){
       await page.waitForFunction(()=>(window as any).__controlTask.requests.length===1);
       // Observe two complete scheduler intervals after the terminal packet.
@@ -1387,9 +1399,11 @@ for (const outcome of ['manual','complete','cancel','nativeClose','rotate','resu
       console.log('workflow fixture manual, one request, zero automatic continuations');
       return;
     }
-    await expect(bar.getByTestId('fast-task-confirm')).toBeVisible();
-    expect(await page.evaluate(()=>(window as any).__controlTask.commands)).toEqual([]);
-    await bar.getByTestId('fast-task-confirm').click();
+    if(outcome!=='direct'){
+      await expect(bar.getByTestId('fast-task-confirm')).toBeVisible();
+      expect(await page.evaluate(()=>(window as any).__controlTask.commands)).toEqual([]);
+      await bar.getByTestId('fast-task-confirm').click();
+    }
     const read=()=>page.evaluate(()=>{
       const state=(window as any).__controlTask;
       return {state:state.view?.data.workflow?.state,commands:state.commands.map((c:any)=>c.action),

@@ -368,6 +368,7 @@ impl Note {
                 && phone["actionOutcomeUnknown"] == false
                 && (phone["textMatched"] == true
                     || phone["screenChanged"] == true
+                    || task::verified_phone_event(phone)
                     || (phone["verified"] == true && phone["inputMethod"] == "package_intent"));
             a["data"]["evidence"]["uncertain"] == true
                 || a["actionOutcomeUnknown"] == true

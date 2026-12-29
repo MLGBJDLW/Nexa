@@ -5,10 +5,18 @@
 ## Decision
 
 The local host owns scheduling and completion of explicit multi-step control
-requests. By default each request owns its input authority. The task persists operation
+requests. A normal request can perform several verified gestures without a
+workflow grant. The task persists operation
 classes, counts and uncertainty across an explicit continuation. It never
 stores a replayable proposal, raw input, target locator, previous observation
 or grant in the checkpoint.
+
+For typed navigation, the host recognizes ordered clauses and numbered
+lists of up to 24 steps in English and Chinese. It obtains the first fresh
+view and checks a proposed early answer once per verified position.
+Guidance, observation-only requests and conditions do not authorize the
+task driver. The operation list supplies progress hints only. Each model
+proposal still passes the native adapter and the user's approval policy.
 
 The [turn loop](../../crates/core/src/agent/turn_loop.rs) writes a sealed
 uncertainty fence before dispatch. The [task controller](../../crates/core/src/control_history/task.rs)
@@ -34,7 +42,7 @@ epoch. Only the main webview can consume that confirmation. The
 [workspace controller](../../apps/desktop/src/features/computerUse/useFastWorkspace.ts)
 requests a one-use ticket and submits it through the normal agent launch.
 The launch removes this private field before message storage or model
-projection. The bar polls for another ticket only after the stream settles.
+projection. The bar requests another ticket when the stream settles. A fallback timer handles missed notifications.
 Closing the panel, losing its renderer or rotating its epoch revokes the
 in-memory lease independently of delivery of the frontend cancellation.
 
@@ -42,9 +50,12 @@ The [control scheduler](../../crates/core/src/task_orchestrator/control.rs)
 uses the shared task orchestrator transitions. A
 [separate sealed row](../../crates/core/src/migrations/v199_control_workflows.sql)
 binds the request digest, account configuration, privacy revision, model,
-ordered operation classes, receiver identity and remaining allowance. The
-local host can issue at most three follow-ups within five minutes. A new
-ticket costs one follow-up even if the client disappears before dispatch.
+ordered operation classes, receiver identity and remaining allowance.
+The host assigns a lifetime of 75 seconds per requested step, bounded
+between five and thirty minutes. The continuation count is half the
+number of steps rounded up, plus one, bounded between three and twelve.
+A fresh ticket costs one continuation even if the client disappears
+before dispatch. Individual actions within a run spend no continuations.
 The scheduler consumes a ticket under an immediate SQLite transaction.
 Only the latest run can advance its owner. There is no cron entry point,
 credential transfer, application launch or stored coordinate macro.
@@ -53,14 +64,19 @@ The runtime admits only the local `computer_use` adapter, keeps the
 `DenyWrites` workspace policy and requires a successful foreground
 observation in each turn. The first observation binds a non-shell window
 handle, process ID and process start time. The next gesture must match
-that receiver and the next operation class. Only one input can be in
-flight. A normal click follows the approval setting. Drag and text input
+that receiver and the next operation class, using a later frame than the
+previous gesture. Only one input can be in flight. The task approval
+covers ordinary clicks, moves and scrolls. Drag and text input
 require fresh review even with Allow All. Recognized submission targets,
-combined actions, extra tools and app switches are rejected.
+combined actions, extra tools and app switches are rejected. Deny All,
+archival, attachment to a project and changes in privacy revision or account
+prevent dispatch. These checks also apply when Allow All is selected.
 
 The verification gate checks the host receipt, remaining workflow IR
 obligations, cancellation and action reconciliation. Each newly matched
-step ends that iteration. A completed run with no progress pauses until
+step releases the next step in the same run. A transient capture failure
+or stale target can trigger at most two recovery reads per position if the
+host confirms that no input was sent. A completed run with no progress pauses until
 an explicit retry. Unverified effects block the workflow. A late receipt
 cannot reopen a paused lease. An expired grant or a new owner requires
 another user decision. Closing and reopening the database preserves
@@ -92,11 +108,13 @@ Run the `control_task`, `control_workflow`, `verified_sequence`, `hybrid_task_no
 on Windows. Include stale observations, cancelled or ambiguous batches, late
 receipts, route changes, expiry and attempts to swap notebook owners.
 
-Run `cargo test -p nexa-core --lib control_workflow_ablation -- --nocapture`
-for a paired dispatch fixture. Both arms use the same scripted native
-receipt and task. The count measures the scheduler's ability to hand off
-a verified prefix. It cannot establish human task success or compare
-models. In `apps/desktop`, run
+Run `cargo test -p nexa-core --lib control_workflow -- --nocapture`
+for permission checks and the paired dispatch fixture. Both arms use the
+same scripted native receipt and intentionally end the first run after
+one step. This isolates cross-request handoff. Separate tests cover six
+steps in one authorized run and a normal ungranted request with a scripted
+early answer (`control_task_default`). They measure dispatch behavior only.
+In `apps/desktop`, run
 `npx playwright test e2e/chat-steering.spec.ts -g "Fast interactive workflow"`
 to exercise the panel and workspace against a simulated native channel.
 

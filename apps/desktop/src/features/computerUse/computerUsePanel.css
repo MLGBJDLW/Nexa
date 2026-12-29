@@ -500,3 +500,9 @@
 .cu-task-row button { min-height:28px; padding:4px 9px; border:1px solid var(--cu-line); border-radius:8px; }
 .cu-task-row button:is(:hover,:focus-visible) { border-color:var(--color-accent); }
 .cu-task-row .cu-task-accept { color:white; background:var(--color-accent); }
+
+.cu-task-offer { display:flex; align-items:center; gap:12px; color:var(--color-text-secondary); }
+.cu-task-offer span { flex:1; font-size:11px; line-height:1.4; }
+.cu-task-offer button { flex:none; max-width:45%; border-radius:9px; border:1px solid var(--cu-line);
+  color:var(--cu-accent); background:color-mix(in srgb,var(--cu-accent) 8%,transparent); padding:7px 10px; font-weight:600; }
+.cu-task-offer button:is(:hover,:focus-visible) { border-color:var(--cu-accent); }

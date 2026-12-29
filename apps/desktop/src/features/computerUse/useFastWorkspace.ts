@@ -15,20 +15,28 @@ type WorkflowReply = ControlWorkflow & { ticket?: string };
 type WorkflowRun = {
   id:string; workspace:string; generation:number; paused:boolean;
   timer?:ReturnType<typeof setTimeout>;
+  unsubscribe?:()=>void;
+  pendingChecks?:number;
   controller:AbortController;
   command:(action:WorkflowCommand|'poll')=>Promise<WorkflowReply>;
   send:(ticket:string,signal:AbortSignal)=>Promise<unknown>;
 };
 
-// The panel can poll for delivery, never infer success from streamed text.
-// Only the native scheduler can issue a single-use continuation ticket.
+function disarmWakeup(run:WorkflowRun) {
+  clearTimeout(run.timer);
+  run.unsubscribe?.();
+  run.unsubscribe=undefined;
+}
+
+// The stream's terminal edge wakes the scheduler. Only the native
+// scheduler can decide whether progress warrants a new single-use ticket.
 function useControlWorkflow(epoch:string, stop:(workspace:string)=>void, fail:(error:string)=>void) {
   const current=useRef<WorkflowRun|undefined>(undefined);
   const [workflow,setWorkflow]=useState<ControlWorkflow>();
   function retire(run:WorkflowRun) {
     if(current.current!==run)return;
     current.current=undefined;
-    clearTimeout(run.timer);
+    disarmWakeup(run);
     ++run.generation;
     run.controller.abort();
   }
@@ -44,9 +52,34 @@ function useControlWorkflow(epoch:string, stop:(workspace:string)=>void, fail:(e
   async function drive(run:WorkflowRun, action:WorkflowCommand|'poll', first?:WorkflowReply) {
     if(current.current!==run)return;
     const generation=++run.generation;
-    clearTimeout(run.timer);
+    disarmWakeup(run);
     const live=()=>current.current===run && run.generation===generation;
-    const schedule=()=>{if(live())run.timer=setTimeout(()=>void drive(run,'poll'),500);};
+    const schedule=(justLaunched=false)=>{
+      if(!live())return;
+      // Wait until send resolves before subscribing. If the turn finished
+      // during that await, the snapshot below delivers its edge once.
+      let seenStreaming=justLaunched;
+      let fired=false;
+      const wake=()=>{
+        if(fired||!live())return;
+        fired=true;
+        disarmWakeup(run);
+        queueMicrotask(()=>{if(live())void drive(run,'poll');});
+      };
+      const check=()=>{
+        const active=streamStore.selectStream(run.workspace,s=>s?.isStreaming);
+        if(active)seenStreaming=true;
+        else if(active===false&&seenStreaming)wake();
+      };
+      run.unsubscribe=streamStore.subscribe(id=>{if(id===run.workspace)check();});
+      // A native run can be committing after the terminal packet. Do not
+      // spin on the old idle snapshot or resubmit a queued ticket.
+      const active=streamStore.selectStream(run.workspace,s=>s?.isStreaming);
+      const delay=active ? 1500 : Math.min(1200,80*2**Math.min(4,run.pendingChecks??0));
+      if(!active&&!justLaunched)run.pendingChecks=(run.pendingChecks??0)+1;
+      run.timer=setTimeout(wake,delay);
+      check();
+    };
     if(action==='cancel'||action==='pause'){
       run.controller.abort();
       stop(run.workspace);
@@ -66,9 +99,11 @@ function useControlWorkflow(epoch:string, stop:(workspace:string)=>void, fail:(e
         if(streamStore.selectStream(run.workspace,s=>s)?.isStreaming)throw new Error('Another turn is active.');
         if(run.controller.signal.aborted)run.controller=new AbortController();
         await run.send(ticket,run.controller.signal);
+        if(!live())return;
+        run.pendingChecks=0;
         if(live())setWorkflow({...status,state:'running'});
       }
-      schedule();
+      schedule(!!ticket);
     }catch(cause){
       if(!live())return;
       cancel(run);

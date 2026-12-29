@@ -217,3 +217,66 @@ test('collapsing the desktop phone viewer cancels its native session and queued 
   await toggle.click();
   await expect(page.getByTestId('device-screen')).toHaveCount(0);
 });
+
+test.describe('annotation touches',()=>{
+  test.use({ hasTouch:true,viewport:{width:390,height:844}});
+  for (const phone of [false,true]) {
+    test('draw locally, undo, redo and switch without sending input '+(phone?'on Android':'on desktop'), async({page})=>{
+      await open(page,phone);
+      await page.getByRole('checkbox').check();
+      await page.getByTestId('drawing-mode').tap();
+      await expect(page.getByRole('checkbox')).not.toBeChecked();
+      await expect(page.getByRole('checkbox')).toBeDisabled();
+      const layer=page.getByTestId('drawing-layer');
+      await layer.scrollIntoViewIfNeeded();
+      const box=(await layer.boundingBox())!;
+      const image=(await page.getByRole('img',{name:'Device screen'}).boundingBox())!;
+      expect(Math.abs(box.width-image.width)).toBeLessThan(2);
+      expect(Math.abs(box.height-image.height)).toBeLessThan(2);
+      const touch=await page.context().newCDPSession(page);
+      const stroke=async()=>{
+        const {x,y,width,height}=(await layer.boundingBox())!;
+        const points=(ratio:number)=>[{x:x+ratio*width,y:y+ratio*height}];
+        await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(.25)});
+        await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(.52)});
+        await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      };
+      await stroke();
+      await expect(layer.locator('polyline')).toHaveCount(1);
+      for(const [tool,shape] of [['Arrow','path'],['Rectangle','rect']]){
+        const choose=page.getByRole('button',{name:tool,exact:true});
+        await choose.tap();
+        await expect(choose).toHaveAttribute('aria-pressed','true');
+        await stroke();
+        await expect(layer.locator(shape)).toHaveCount(1);
+      }
+      await page.getByRole('button',{name:'Undo',exact:true}).tap();
+      await expect(layer.locator('rect')).toHaveCount(0);
+      await page.getByRole('button',{name:'Redo',exact:true}).tap();
+      await expect(layer.locator('rect')).toHaveCount(1);
+      await page.getByRole('button',{name:'Switch device'}).click();
+      await expect(layer).toHaveCount(0);
+      await expect(page.getByText('Screen second')).toBeVisible();
+      await page.getByTestId('drawing-mode').tap();
+      await expect(layer.locator('rect,polyline,path')).toHaveCount(0);
+      expect((await state(page)).inputs).toHaveLength(0);
+    });
+  }
+});
+
+test.describe('touch release delivery',()=>{
+  test.use({hasTouch:true,viewport:{width:390,height:844}});
+  test('one completed touch still works when the compatibility click never arrives',async({page})=>{
+    await open(page,true);
+    await page.getByRole('checkbox').check();
+    const image=page.getByRole('img',{name:'Device screen'});
+    await image.evaluate(el=>el.addEventListener('click',e=>e.stopImmediatePropagation(),{once:true,capture:true}));
+    await image.tap({position:{x:60,y:78}});
+    await expect.poll(async()=>(await state(page)).acceptedInputs,{timeout:3500}).toBe(1);
+    await expect(page.getByRole('checkbox')).toBeEnabled();
+    await image.tap({position:{x:75,y:108}});
+    await expect.poll(async()=>(await state(page)).acceptedInputs).toBe(2);
+    await expect(page.getByRole('checkbox')).toBeEnabled();
+    expect((await state(page)).inputs).toHaveLength(2);
+  });
+});
