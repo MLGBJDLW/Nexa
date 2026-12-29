@@ -48,101 +48,72 @@ use tauri::{
 };
 use tauri_plugin_window_state::StateFlags;
 
-/// One-shot migration of user data from the pre-rebrand "ask-myself" layout
-/// to the new "nexa" layout. Runs on every startup but is a no-op once the
-/// new paths exist, so it is safe to call repeatedly.
-///
-/// Migrates, in this order:
-///   1. SQLite DB:      `ask-myself.db` -> `nexa.db` (same data_dir)
-///   2. Models cache:   `<data_dir>/ask-myself/` -> `<data_dir>/nexa/`
-///   3. Legacy-identifier fallback: on OSes where `app_data_dir()` is keyed
-///      by the bundle identifier (Tauri v2 behaviour on Windows & macOS),
-///      the old `com.askmyself.desktop` directory contains the user's data,
-///      while the current `data_dir` is a freshly-created empty dir under
-///      `com.nexa.desktop`. Detect this case by looking at a sibling of
-///      `data_dir` named `com.askmyself.desktop` and migrate the DB + models
-///      from there.
-///
-/// Failure policy: log + continue. We do NOT fail startup if a rename fails
-/// (users can still use the app with fresh state; data is not destroyed).
-fn migrate_legacy_data_dir(data_dir: &Path) {
-    // Helper: rename if src exists and dst does not. Logs outcome.
-    let try_rename = |src: &Path, dst: &Path, label: &str| {
-        if !src.exists() {
-            return;
-        }
-        if src.extension().is_some_and(|ext| ext == "db")
-            && [src, dst].iter().any(|path| {
-                [".key", ".key.pending", ".key.deferred", "-wal", "-journal"]
-                    .iter()
-                    .any(|suffix| {
-                        let mut file = path.as_os_str().to_owned();
-                        file.push(suffix);
-                        Path::new(&file).exists()
-                    })
-            })
-        {
-            log::warn!(
-                "[migrate] Preserve the original database together with its key and journal files."
-            );
-            return;
-        }
-        if dst.exists() {
-            log::info!(
-                "[migrate] {label}: destination {} already exists; skipping",
-                dst.display()
-            );
-            return;
-        }
-        match std::fs::rename(src, dst) {
-            Ok(()) => log::info!("[migrate] {label}: {} -> {}", src.display(), dst.display()),
-            Err(e) => log::warn!(
-                "[migrate] {label}: failed to rename {} -> {}: {e}",
-                src.display(),
-                dst.display()
-            ),
-        }
-    };
-
-    // 1 & 2: same-directory migration (works when data_dir is identifier-agnostic,
-    //        e.g. Linux XDG path, or when user manually copied old data).
-    try_rename(
-        &data_dir.join("ask-myself.db"),
-        &data_dir.join("nexa.db"),
-        "db (same dir)",
-    );
-    try_rename(
-        &data_dir.join("ask-myself"),
-        &data_dir.join("nexa"),
-        "models dir (same dir)",
-    );
-
-    // 3: cross-identifier migration. On Windows & macOS, Tauri v2's
-    //    app_data_dir() is `<appdata-root>/<bundle-identifier>`, so the
-    //    legacy data lives in a sibling directory.
+/// Never move an SQLite file independently of its recovery journals or
+/// filename-bound device key. Existing installations keep their database in
+/// place. Only a genuinely new installation starts at the canonical path.
+fn desktop_database_path(data_dir: &Path) -> io::Result<std::path::PathBuf> {
+    let current = data_dir.join("nexa.db");
+    let mut candidates = vec![current.clone(), data_dir.join("ask-myself.db")];
     if let Some(parent) = data_dir.parent() {
-        let legacy_root = parent.join("com.askmyself.desktop");
-        if legacy_root.exists() && legacy_root != data_dir {
-            try_rename(
-                &legacy_root.join("ask-myself.db"),
-                &data_dir.join("nexa.db"),
-                "db (legacy identifier)",
-            );
-            try_rename(
-                &legacy_root.join("nexa.db"),
-                &data_dir.join("nexa.db"),
-                "db (legacy identifier, already renamed)",
-            );
-            try_rename(
-                &legacy_root.join("ask-myself"),
-                &data_dir.join("nexa"),
-                "models dir (legacy identifier)",
-            );
-            try_rename(
-                &legacy_root.join("nexa"),
-                &data_dir.join("nexa"),
-                "models dir (legacy identifier, already renamed)",
-            );
+        let legacy = parent.join("com.askmyself.desktop");
+        if legacy != data_dir {
+            candidates.extend([legacy.join("ask-myself.db"), legacy.join("nexa.db")]);
+        }
+    }
+    for path in candidates {
+        let exists = path.try_exists()?;
+        if exists && path.metadata()?.len() > 0 {
+            return Ok(path);
+        }
+        // A pending key alone can be left by an interrupted first launch.
+        // open_private verifies it before completing initialization.
+        for suffix in [
+            ".key",
+            ".key.deferred",
+            ".key.pending",
+            "-wal",
+            "-shm",
+            "-journal",
+        ] {
+            if suffix == ".key.pending" && path == current && cfg!(windows) {
+                continue;
+            }
+            let mut sidecar = path.as_os_str().to_owned();
+            sidecar.push(suffix);
+            if Path::new(&sidecar).try_exists()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("The database {} is missing or empty. Restore it together with its original key and journal files.", path.display()),
+                ));
+            }
+        }
+    }
+    Ok(current)
+}
+
+/// Model caches are independent of the database. Only migrate them after a
+/// successful open so a failed upgrade leaves the original layout available.
+fn migrate_legacy_models(data_dir: &Path) {
+    let destination = data_dir.join("nexa");
+    let mut candidates = vec![data_dir.join("ask-myself")];
+    if let Some(parent) = data_dir.parent() {
+        let legacy = parent.join("com.askmyself.desktop");
+        if legacy != data_dir {
+            candidates.extend([legacy.join("ask-myself"), legacy.join("nexa")]);
+        }
+    }
+    for source in candidates {
+        if destination.exists() {
+            break;
+        }
+        if source.is_dir() {
+            if let Err(error) = std::fs::rename(&source, &destination) {
+                log::warn!(
+                    "[migrate] Could not move the models directory {}: {error}",
+                    source.display()
+                );
+            }
+            break;
         }
     }
 }
@@ -535,8 +506,9 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
         ),
     }
 
-    // Migrate legacy user data (ask-myself -> nexa). Safe to call every start.
-    migrate_legacy_data_dir(&data_dir);
+    let db_path = desktop_database_path(&data_dir)?;
+    let db = Database::open_private(&db_path)?;
+    migrate_legacy_models(&data_dir);
 
     let user_extensions = nexa_core::user_extensions::UserExtensionLayout::discover(&data_dir)
         .expect("failed to resolve Nexa user extension home");
@@ -630,8 +602,6 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
         Err(error) => log::warn!("Failed to start Office.js live bridge: {error}"),
     }
 
-    let db_path = data_dir.join("nexa.db");
-    let db = Database::open_private(&db_path).expect("failed to initialize database");
     if let Err(error) = nexa_core::external_agent::registry::initialize(
         &data_dir.join("runtime").join("external-agents"),
     ) {
@@ -1674,6 +1644,84 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_database_reopens_the_actual_wal_or_keyed_store_without_splitting_it() {
+        for keyed in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let data = home.path().join("com.nexa.desktop");
+            let prior = if keyed {
+                home.path().join("com.askmyself.desktop")
+            } else {
+                data.clone()
+            };
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::create_dir_all(&prior).unwrap();
+            let path = prior.join("ask-myself.db");
+            let writer = if keyed {
+                Database::open_private(&path)
+            } else {
+                Database::new(&path)
+            }
+            .unwrap();
+            let chat = writer
+                .create_conversation(&nexa_core::conversation::CreateConversationInput {
+                    provider: "local".into(),
+                    model: "test".into(),
+                    system_prompt: None,
+                    collection_context: None,
+                    project_id: None,
+                    persona_id: None,
+                })
+                .unwrap();
+            if keyed {
+                drop(writer);
+                #[cfg(windows)]
+                assert!(prior.join("ask-myself.db.key").is_file());
+            } else {
+                assert!(prior.join("ask-myself.db-wal").is_file());
+            }
+            let selected = desktop_database_path(&data).unwrap();
+            assert_eq!(selected, path);
+            let db = Database::open_private(&selected).unwrap();
+            assert_eq!(db.get_conversation(&chat.id).unwrap().id, chat.id);
+            assert_eq!(desktop_database_path(&data).unwrap(), path);
+            assert!(!data.join("nexa.db").exists());
+            assert!(!data.join("nexa.db.key").exists());
+        }
+    }
+
+    #[test]
+    fn legacy_database_preserves_current_precedence_and_refuses_orphan_sidecars() {
+        let home = tempfile::tempdir().unwrap();
+        let data = home.path().join("com.nexa.desktop");
+        let legacy = home.path().join("com.askmyself.desktop");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&legacy).unwrap();
+        let canonical = data.join("nexa.db");
+        assert_eq!(desktop_database_path(&data).unwrap(), canonical);
+        for suffix in [
+            ".key",
+            ".key.deferred",
+            ".key.pending",
+            "-wal",
+            "-shm",
+            "-journal",
+        ] {
+            let sidecar = legacy.join(format!("nexa.db{suffix}"));
+            std::fs::write(&sidecar, b"existing").unwrap();
+            assert!(desktop_database_path(&data).is_err());
+            assert!(!canonical.exists());
+            std::fs::remove_file(sidecar).unwrap();
+        }
+        let prior = legacy.join("nexa.db");
+        std::fs::write(&prior, b"legacy").unwrap();
+        std::fs::write(&canonical, []).unwrap();
+        assert_eq!(desktop_database_path(&data).unwrap(), prior);
+        std::fs::write(&canonical, b"current").unwrap();
+        assert_eq!(desktop_database_path(&data).unwrap(), canonical);
+        assert_eq!(std::fs::read(prior).unwrap(), b"legacy");
+    }
 
     #[test]
     fn persisted_window_state_never_restores_native_decorations_or_visibility() {
