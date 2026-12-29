@@ -880,9 +880,10 @@ impl Grant {
                 name => !allowed.contains(&name),
             }))
             || crate::live_analysis::control_session::sensitive_action("", args)
-            || args["text"]
-                .as_str()
-                .is_some_and(|s| s.chars().any(char::is_control) || s.len() > 512)
+            // Single-line typing already has the desktop adapter's payload
+            // bound and a fresh human review. A second byte limit here
+            // rejected ordinary multi-byte drafts after they were approved.
+            || args["text"].as_str().is_some_and(|s| s.chars().any(char::is_control))
         {
             return Err(refused());
         }
@@ -1131,6 +1132,30 @@ mod tests {
                 assert_eq!(note.task.position(), 1);
             }
         }
+    }
+
+    #[test]
+    fn control_workflow_uses_the_desktop_text_budget_without_accepting_an_enter() {
+        let db = Database::open_memory().unwrap();
+        let chat = prepare(&db);
+        let draft = "项目评审记录".repeat(50);
+        let words = format!("输入{draft}；向下滚动");
+        let mut cmd = command_for(&chat, None, "approve");
+        cmd.message = Some(words.clone());
+        let first = db.control_workflow_command(cmd).unwrap();
+        let (lease, _) = start(&db, &chat, &first, &words);
+        lease
+            .access(&db, |g| {
+                g.target = Some(WINDOW);
+                g.observed = true;
+                let type_text = |text: &str| json!({"action":"type","frame":3,"text":text});
+                assert!(g.reserve_input(&type_text("line\n"), WINDOW).is_err());
+                assert!(g
+                    .reserve_input(&type_text(&"x".repeat(4097)), WINDOW)
+                    .is_err());
+                g.reserve_input(&type_text(&draft), WINDOW)
+            })
+            .unwrap();
     }
 
     #[test]
