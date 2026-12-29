@@ -9,10 +9,10 @@ because a request failed or an account-scoped list omitted it.
 
 ## December 29, 2026 review
 
-At 04:37 UTC the [public audit](../../eval/provider-review-2026-12-29.json)
+At 04:50 UTC the [public audit](../../eval/provider-review-2026-12-29.json)
 checked 2,815 records across 125 endpoints. All 14 public operation inventories
-responded. The count includes 504 retired records and 12 video models awaiting
-an adapter contract. The latter stay unavailable even when a gateway lists them.
+responded. The count includes 504 retired records. The [video review](R7_MEDIA_MODELS.md)
+covers all 37 listed OpenRouter video models and seven direct Ark routes.
 [Deepgram v1](https://api.deepgram.com/v1/models) supplies both streaming Nova
 and Aura in a single anonymous request. The audit deduplicates versions and
 languages within each operation. The [Flux API](https://developers.deepgram.com/reference/speak/v-2/audio/generate)
@@ -22,9 +22,10 @@ The follow-up covered 589 distinct publisher links outside OpenRouter. After
 retries, the only missing page was a Mistral release note. Its two references
 now point to the [1017 model card](https://docs.mistral.ai/models/deepseek-v4-flash-1017)
 and [1214 rate limits](https://docs.mistral.ai/inference/rate-limits).
-For 130 OpenRouter IDs with parameter or token-limit drift, 107 exact lookups
-returned serving backends and 23 returned empty lists. No additional parameter
-was confirmed across every backend for the same model. All five new chat IDs
+For 130 OpenRouter chat IDs with parameter or token-limit drift, 107 exact lookups
+returned serving backends and 23 returned empty lists. All 107 already have presets.
+Of these, 84 differed in parameters only, nine in limits only and 14 in both.
+Every extra parameter was absent on at least one backend. All five new chat IDs
 lacked a serving endpoint. The [lifecycle decisions](MODEL_CATALOG_EVIDENCE_2026_12_29.md)
 preserve historical selections and isolate direct, gateway and regional routes.
 

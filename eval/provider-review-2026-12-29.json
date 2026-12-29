@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-29T04:37:58.174Z",
+  "generatedAt": "2026-12-29T04:50:57.467Z",
   "hasDrift": true,
   "completedProbeCount": 14,
   "attemptedProbeCount": 14,
@@ -1049,7 +1049,7 @@
       "reason": "operation_catalog_not_supported"
     },
     {
-      "endpointId": "video:bytedance-direct-watchlist",
+      "endpointId": "video:ark-beijing",
       "status": "skipped",
       "reason": "operation_catalog_not_supported"
     },

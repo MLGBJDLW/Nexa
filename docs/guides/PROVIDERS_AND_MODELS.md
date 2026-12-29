@@ -838,11 +838,26 @@ tariff. Local fixture tests do not establish paid-generation quality or access.
 In **Settings → AI Providers → Video generation**, choose a default provider
 and model, then bind a saved connection for that provider or enter a dedicated
 API key. `generate_video` lists the selected default and the supported
-operations. Approved jobs use the exact model's OpenRouter, Runway, MiniMax H3
-or MiniMax Hailuo adapter. Status checks recover the original provider account
+operations. Approved jobs use the exact model's OpenRouter, Runway, MiniMax H3,
+MiniMax Hailuo or Volcengine Ark adapter. Status checks recover the original provider account
 and API version. Direct adapters verify public HTTPS reference media before
 submission. HEIF images, audio and video references require the media-processing build and
 a working ffprobe installation.
+
+For **Volcengine Ark (Beijing)**, bind a Doubao pay-as-you-go connection at
+`https://ark.cn-beijing.volces.com/api/v3` or enter a dedicated video key.
+The Coding and Agent plans have different endpoints. Choose a direct Seedance
+model from the account's [enabled models](https://docs.volcengine.com/docs/ark/model-list?lang=zh).
+Use 4–15 seconds with the 2.0 family and 4–30 seconds with 2.5 or 2.6.
+First-frame and first/last-frame requests on 2.5 and 2.6 use an adaptive ratio.
+The provider's [task status](https://docs.volcengine.com/docs/ark/get-video-generation-task-api?lang=zh)
+returns a video URL valid for 24 hours. Retrieve the result promptly.
+
+When a model lists `durationSource`, supply the length of the indicated input
+rounded up to whole seconds. Nexa verifies it before submitting the job.
+OpenRouter's FLUX Edit and Aleph 2 use `SOURCE` resolution. FLUX Upscale V2
+offers precise scaling through 3× and creative scaling through 5×.
+HeyGen's Avatar models use the supplied audio to determine the output length.
 
 The MiniMax v1 picker follows the three Hailuo models in the current model and
 price lists. Older `T2V-01`, `I2V-01`, Director, live and `S2V-01` identifiers

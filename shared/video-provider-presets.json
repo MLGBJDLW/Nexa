@@ -8661,58 +8661,90 @@
     ]
   },
   {
-    "id": "bytedance-direct-watchlist",
-    "name": "ByteDance Seedance Direct (Watchlist)",
+    "id": "ark-beijing",
+    "name": "Volcengine Ark (Beijing)",
     "providerId": "bytedance",
-    "apiStyle": "unverified",
+    "apiStyle": "ark_video_v3",
     "baseUrl": "https://ark.cn-beijing.volces.com/api/v3",
-    "requiresApiKey": false,
-    "apiVersion": null,
-    "description": "The official direct Seedance API is published. Direct generation is not yet connected to Nexa.",
-    "dataRegions": [],
-    "retentionPolicy": "Remote task records are queryable for seven days; output URLs expire after 24 hours.",
+    "requiresApiKey": true,
+    "apiVersion": "v3",
+    "description": "Direct Seedance jobs in Beijing use a dedicated API key or an explicitly bound pay-as-you-go account.",
+    "dataRegions": [
+      "cn-beijing"
+    ],
+    "retentionPolicy": "Task and output availability is temporary. Download generated files within 24 hours.",
     "models": [
       {
-        "providerId": "bytedance",
-        "modelId": "doubao-seedance-2-5-260628",
-        "displayName": "Seedance 2.5 Direct",
-        "apiVersion": "v3",
-        "releaseStatus": "ga",
-        "selectable": false,
-        "operationCapabilities": [],
-        "supportsNegativePrompt": false,
-        "supportsWebhook": false,
-        "supportsCancellation": false,
-        "cancellationScope": "unverified",
-        "cancellationMayDeleteTerminalRecord": false,
-        "regions": [
-          "cn-beijing"
-        ],
-        "moderationPolicy": "unverified",
-        "pricing": {
-          "currency": null,
-          "kind": "unknown",
-          "creditsPerSecond": null,
-          "microsPerSecond": null,
-          "minimumAmountMicros": null,
-          "freeReferenceImages": null,
-          "additionalReferenceImageMicros": null,
-          "tiers": [],
-          "inputVideoTiers": [],
-          "note": "Official API documented; direct video execution is not yet available in Nexa."
-        },
-        "outputUrlTtl": "24_hours",
-        "watermarkPolicy": "unverified",
-        "provenancePolicy": "unverified",
-        "lastVerifiedAt": "2026-10-08",
-        "documentationRef": "https://docs.volcengine.com/docs/ark/seedance-2-5"
+        "providerId":"bytedance","modelId":"doubao-seedance-2-5-260628","displayName":"Seedance 2.5 Direct","apiVersion":"v3","releaseStatus":"ga","selectable":true,"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unsupported","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"provider_managed","pricing":{"kind":"unavailable","currency":"CNY","note":"Billed by Ark according to model, resolution and generated tokens."},"outputUrlTtl":"24_hours","watermarkPolicy":"provider_default","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-29","documentationRef":"https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh",
+        "operationCapabilities": [
+          {"operation":"text_to_video","inputRoles":[],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"image_to_video","inputRoles":["first_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"first_last_frame","inputRoles":["first_frame","last_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"reference_to_video","inputRoles":["reference_image","reference_video","reference_audio"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"edit","inputRoles":["input_video"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false,"durationSource":"input_video"},
+          {"operation":"extend","inputRoles":["input_video"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false}
+        ]
       },
-      {"providerId":"bytedance","modelId":"doubao-seedance-2-6-261215","displayName":"Seedance 2.6 Direct","apiVersion":"v3","releaseStatus":"contract_pending","selectable":false,"operationCapabilities":[],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unverified","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"unverified","pricing":{"kind":"unknown","note":"Official API documented; direct video execution is not yet available in Nexa."},"outputUrlTtl":"unverified","watermarkPolicy":"unverified","provenancePolicy":"unverified","lastVerifiedAt":"2026-12-19","documentationRef":"https://console.volcengine.com/ark/region:cn-beijing/docs/model-list"},
-      {"providerId":"bytedance","modelId":"doubao-seedance-2-5-flash-261115","displayName":"Seedance 2.5 Flash Direct","apiVersion":"v3","releaseStatus":"contract_pending","selectable":false,"operationCapabilities":[],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unverified","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"unverified","pricing":{"kind":"unknown","note":"Official API documented; direct video execution is not yet available in Nexa."},"outputUrlTtl":"unverified","watermarkPolicy":"unverified","provenancePolicy":"unverified","lastVerifiedAt":"2026-11-19","documentationRef":"https://docs.volcengine.com/docs/ark/seedance-2-5"},
-      {"providerId":"bytedance","modelId":"doubao-seedance-2-0-260128","displayName":"Seedance 2.0 Direct","apiVersion":"v3","releaseStatus":"contract_pending","selectable":false,"operationCapabilities":[],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unverified","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"unverified","pricing":{"kind":"unknown","note":"Official API documented; direct video execution is not yet available in Nexa."},"outputUrlTtl":"unverified","watermarkPolicy":"unverified","provenancePolicy":"unverified","lastVerifiedAt":"2026-11-19","documentationRef":"https://docs.volcengine.com/docs/ark/seedance-2-5"},
-      {"providerId":"bytedance","modelId":"doubao-seedance-2-0-fast-260128","displayName":"Seedance 2.0 Fast Direct","apiVersion":"v3","releaseStatus":"contract_pending","selectable":false,"operationCapabilities":[],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unverified","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"unverified","pricing":{"kind":"unknown","note":"Official API documented; direct video execution is not yet available in Nexa."},"outputUrlTtl":"unverified","watermarkPolicy":"unverified","provenancePolicy":"unverified","lastVerifiedAt":"2026-11-19","documentationRef":"https://docs.volcengine.com/docs/ark/seedance-2-5"},
-      {"providerId":"bytedance","modelId":"doubao-seedance-2-0-mini-260615","displayName":"Seedance 2.0 Mini Direct","apiVersion":"v3","releaseStatus":"contract_pending","selectable":false,"operationCapabilities":[],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unverified","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"unverified","pricing":{"kind":"unknown","note":"Official API documented; direct video execution is not yet available in Nexa."},"outputUrlTtl":"unverified","watermarkPolicy":"unverified","provenancePolicy":"unverified","lastVerifiedAt":"2026-11-19","documentationRef":"https://docs.volcengine.com/docs/ark/seedance-2-5"},
-      {"providerId":"bytedance","modelId":"doubao-seedance-2-6-flash-261215","displayName":"Seedance 2.6 Flash Direct","apiVersion":"v3","releaseStatus":"contract_pending","selectable":false,"operationCapabilities":[],"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unverified","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"unverified","pricing":{"kind":"unknown","note":"Official API documented; direct video execution is not yet available in Nexa."},"outputUrlTtl":"unverified","watermarkPolicy":"unverified","provenancePolicy":"unverified","lastVerifiedAt":"2026-12-24","documentationRef":"https://docs.volcengine.com/docs/ark/model-list"}
+      {
+        "providerId":"bytedance","modelId":"doubao-seedance-2-6-261215","displayName":"Seedance 2.6 Direct","apiVersion":"v3","releaseStatus":"ga","selectable":true,"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unsupported","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"provider_managed","pricing":{"kind":"unavailable","currency":"CNY","note":"Billed by Ark according to model, resolution and generated tokens."},"outputUrlTtl":"24_hours","watermarkPolicy":"provider_default","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-29","documentationRef":"https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh",
+        "operationCapabilities": [
+          {"operation":"text_to_video","inputRoles":[],"durationOptions":[{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"image_to_video","inputRoles":["first_frame"],"durationOptions":[{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"first_last_frame","inputRoles":["first_frame","last_frame"],"durationOptions":[{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"reference_to_video","inputRoles":["reference_image","reference_video","reference_audio"],"durationOptions":[{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"edit","inputRoles":["input_video"],"durationOptions":[{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false,"durationSource":"input_video"},
+          {"operation":"extend","inputRoles":["input_video"],"durationOptions":[{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false}
+        ]
+      },
+      {
+        "providerId":"bytedance","modelId":"doubao-seedance-2-5-flash-261115","displayName":"Seedance 2.5 Flash Direct","apiVersion":"v3","releaseStatus":"ga","selectable":true,"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unsupported","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"provider_managed","pricing":{"kind":"unavailable","currency":"CNY","note":"Billed by Ark according to model, resolution and generated tokens."},"outputUrlTtl":"24_hours","watermarkPolicy":"provider_default","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-29","documentationRef":"https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh",
+        "operationCapabilities": [
+          {"operation":"text_to_video","inputRoles":[],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"image_to_video","inputRoles":["first_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"first_last_frame","inputRoles":["first_frame","last_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"reference_to_video","inputRoles":["reference_image","reference_video","reference_audio"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"edit","inputRoles":["input_video"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false,"durationSource":"input_video"},
+          {"operation":"extend","inputRoles":["input_video"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false}
+        ]
+      },
+      {
+        "providerId":"bytedance","modelId":"doubao-seedance-2-0-260128","displayName":"Seedance 2.0 Direct","apiVersion":"v3","releaseStatus":"ga","selectable":true,"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unsupported","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"provider_managed","pricing":{"kind":"unavailable","currency":"CNY","note":"Billed by Ark according to model, resolution and generated tokens."},"outputUrlTtl":"24_hours","watermarkPolicy":"provider_default","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-29","documentationRef":"https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh",
+        "operationCapabilities": [
+          {"operation":"text_to_video","inputRoles":[],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"image_to_video","inputRoles":["first_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"first_last_frame","inputRoles":["first_frame","last_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"reference_to_video","inputRoles":["reference_image","reference_video","reference_audio"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"4k","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false}
+        ]
+      },
+      {
+        "providerId":"bytedance","modelId":"doubao-seedance-2-0-fast-260128","displayName":"Seedance 2.0 Fast Direct","apiVersion":"v3","releaseStatus":"ga","selectable":true,"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unsupported","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"provider_managed","pricing":{"kind":"unavailable","currency":"CNY","note":"Billed by Ark according to model, resolution and generated tokens."},"outputUrlTtl":"24_hours","watermarkPolicy":"provider_default","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-29","documentationRef":"https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh",
+        "operationCapabilities": [
+          {"operation":"text_to_video","inputRoles":[],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"image_to_video","inputRoles":["first_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"first_last_frame","inputRoles":["first_frame","last_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"reference_to_video","inputRoles":["reference_image","reference_video","reference_audio"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false}
+        ]
+      },
+      {
+        "providerId":"bytedance","modelId":"doubao-seedance-2-0-mini-260615","displayName":"Seedance 2.0 Mini Direct","apiVersion":"v3","releaseStatus":"ga","selectable":true,"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unsupported","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"provider_managed","pricing":{"kind":"unavailable","currency":"CNY","note":"Billed by Ark according to model, resolution and generated tokens."},"outputUrlTtl":"24_hours","watermarkPolicy":"provider_default","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-29","documentationRef":"https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh",
+        "operationCapabilities": [
+          {"operation":"text_to_video","inputRoles":[],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"image_to_video","inputRoles":["first_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"first_last_frame","inputRoles":["first_frame","last_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"reference_to_video","inputRoles":["reference_image","reference_video","reference_audio"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":15},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":15}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false}
+        ]
+      },
+      {
+        "providerId":"bytedance","modelId":"doubao-seedance-2-6-flash-261215","displayName":"Seedance 2.6 Flash Direct","apiVersion":"v3","releaseStatus":"ga","selectable":true,"supportsNegativePrompt":false,"supportsWebhook":false,"supportsCancellation":false,"cancellationScope":"unsupported","cancellationMayDeleteTerminalRecord":false,"regions":["cn-beijing"],"moderationPolicy":"provider_managed","pricing":{"kind":"unavailable","currency":"CNY","note":"Billed by Ark according to model, resolution and generated tokens."},"outputUrlTtl":"24_hours","watermarkPolicy":"provider_default","provenancePolicy":"nexa_local_lineage_only","lastVerifiedAt":"2026-12-29","documentationRef":"https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh",
+        "operationCapabilities": [
+          {"operation":"text_to_video","inputRoles":[],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"image_to_video","inputRoles":["first_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"first_last_frame","inputRoles":["first_frame","last_frame"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"reference_to_video","inputRoles":["reference_image","reference_video","reference_audio"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],"supportsAudio":true,"supportsSeed":false},
+          {"operation":"edit","inputRoles":["input_video"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false,"durationSource":"input_video"},
+          {"operation":"extend","inputRoles":["input_video"],"durationOptions":[{"resolution":"480p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"720p","minDurationSeconds":4,"maxDurationSeconds":30},{"resolution":"1080p","minDurationSeconds":4,"maxDurationSeconds":30}],"aspectRatios":["adaptive"],"supportsAudio":true,"supportsSeed":false}
+        ]
+      }
     ]
   },
   {

@@ -46,34 +46,53 @@ test('knowledge export settings issue and revoke a selected source grant', async
 
 test('video settings bind a model to an account of the same provider', async ({ page }) => {
   await page.goto('/settings');
-  await page.evaluate(() => {
+  const catalog: Array<{
+    providerId: string;
+    models: { modelId: string; displayName: string; selectable: boolean }[];
+  }> = JSON.parse(readFileSync(new URL('../../../shared/video-provider-presets.json', import.meta.url), 'utf8'));
+  const presets = catalog.map(preset => ({
+    providerId: preset.providerId,
+    models: preset.models.filter(model => model.selectable)
+      .map(({ modelId, displayName }) => ({ modelId, displayName })),
+  }));
+  await page.evaluate((presets) => {
     const host = (window as any).__TAURI_INTERNALS__;
     const original = host.invoke;
     const view = {
       providerId: 'openrouter', models: { openrouter: 'alibaba/wan-2.6' },
       accounts: { openrouter: { connectionId: 'deleted-account', hasKey: false } },
-      connections: [{ id: 'runway-account', name: 'Runway team', providerId: 'runway' }],
-      presets: [
-        { providerId: 'openrouter', models: [{ modelId: 'google/veo-3.1', displayName: 'Veo' }] },
-        { providerId: 'runway', models: [{ modelId: 'gen4.5', displayName: 'Gen-4.5' }] },
+      connections: [
+        { id: 'runway-account', name: 'Runway team', providerId: 'runway' },
+        { id: 'ark-account', name: 'Ark Beijing', providerId: 'bytedance' },
       ],
+      presets,
     };
     host.invoke = async (command: string, args: any) => {
       if (command === 'get_video_generation_settings_cmd') return view;
       if (command === 'save_video_generation_settings_cmd') {
         (window as any).__savedVideoRoute = args.input;
-        return { ...view, providerId: 'runway', accounts: { runway: { connectionId: 'runway-account', hasKey: false } } };
+        const { providerId, connectionId } = args.input;
+        return { ...view, providerId, accounts: { [providerId]: { connectionId, hasKey: false } } };
       }
       return original(command, args);
     };
-  });
+  }, presets);
   await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
   const panel = page.locator('[data-provider-category="video-generation"]');
   await expectNexaValue(panel.getByRole('combobox').nth(1), 'alibaba/wan-2.6');
   await expectNexaValue(panel.getByRole('combobox').nth(2), 'deleted-account');
   await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await selectControl(panel.getByRole('combobox').nth(1), 'google/veo-3.1');
+  await selectControl(panel.getByRole('combobox').nth(1), 'black-forest-labs/flux-video-edit');
   await expect(panel.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await selectControl(panel.getByRole('combobox').nth(0), 'bytedance');
+  await selectControl(panel.getByRole('combobox').nth(1), 'doubao-seedance-2-6-261215');
+  await selectControl(panel.getByRole('combobox').nth(2), 'ark-account');
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(panel.getByRole('status')).toHaveText('Video settings saved');
+  expect(await page.evaluate(() => (window as any).__savedVideoRoute)).toEqual({
+    providerId: 'bytedance', modelId: 'doubao-seedance-2-6-261215', connectionId: 'ark-account', apiKey: null,
+  });
   await selectControl(panel.getByRole('combobox').nth(0), 'runway');
   await selectControl(panel.getByRole('combobox').nth(2), 'runway-account');
   await expect(panel.locator('input[type=password]')).toHaveCount(0);

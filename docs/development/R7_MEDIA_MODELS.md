@@ -29,8 +29,27 @@ Reviewed on December 29, 2026 against Nexa `75ae84c0e`. The three catalogs cover
 | MiniMax H3 | 7 | The [V2 API](https://platform.minimax.io/docs/api-reference/video-generation-v2-create) and [pricing table](https://platform.minimax.io/docs/pricing/overview) now include 1080P for Max and Max Turbo. Enabled 5–15 seconds for all four supported operations. USD per second for output and reference video are respectively 0.16 / 0.143 and 0.08 / 0.12. Other models keep their original resolution sets. |
 | MiniMax Hailuo | 8 | The [V1 generation API](https://platform.minimax.io/docs/api-reference/video-generation-t2v) remains distinct. H3 rates, reference limits and parameters do not apply. No new V1 route was verified. |
 | Runway | 37 | Compared [OpenAPI](https://docs.dev.runwayml.com/openapi.json) text, image and video inputs, with 35, 35 and 21 operation records respectively. Their union matches all 37 stored IDs. The [December 21 changes](https://docs.dev.runwayml.com/changelog/) add up to five video and five MP3/WAV references to Muse Video 2. Each video must be at least four seconds. Their total cannot exceed 30 seconds. Cost remains eight credits per output second. Updated the [contract fixture](../../crates/core/src/media_generation/adapters/fixtures/runway-video-contracts.json) with the public source digest and field constraints. |
-| ByteDance direct | 7 | [Seedance 2.6](https://www.volcengine.com/activity/seedance26) and the [Ark list](https://docs.volcengine.com/docs/ark/model-list?lang=zh) establish model availability. Direct generation remains a watchlist until endpoint, credentials, receipts and costs have a tested adapter. A Runway or OpenRouter entry confers no direct access. |
-| OpenRouter | 43 | [Video inventory](https://openrouter.ai/api/v1/videos/models) returned 37 IDs, all covered. Six retired records preserve prior settings. Disabled operation contracts remain disabled until their input roles and responses can be verified. |
+| ByteDance direct | 7 | The [Ark model list](https://docs.volcengine.com/docs/ark/model-list?lang=zh) and [creation API](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh) cover the Beijing versions of Seedance 2.6, 2.6 Flash, 2.5, 2.5 Flash, 2.0, 2.0 Fast and 2.0 Mini. Use the selected Ark key for creation and [status](https://docs.volcengine.com/docs/ark/get-video-generation-task-api?lang=zh), and download the signed MP4 without a bearer token. |
+| OpenRouter | 43 | [Video inventory](https://openrouter.ai/api/v1/videos/models) returned 37 IDs. All 37 have selectable operations. Six retired records preserve prior settings. The [request schema](https://github.com/OpenRouterTeam/python-sdk/blob/main/src/openrouter/components/videogenerationrequest.py) permits omission of duration and resolution where the input determines them. |
+
+#### Source media and request controls
+
+For [FLUX Video Edit](https://openrouter.ai/black-forest-labs/flux-video-edit),
+use one source video up to 15 seconds and 50 MiB. Only this OpenRouter edit
+route receives `task=edit`. [Aleph 2](https://openrouter.ai/runway/aleph-2)
+accepts a prompt and a source video. [FLUX Upscale V2](https://openrouter.ai/black-forest-labs/flux-video-upscale)
+uses the [upscale factor and creativity](https://docs.eu.bfl.ai/flux_tools/flux_video_upscale)
+on clips up to 60 seconds and 30 fps. [Avatar IV](https://openrouter.ai/heygen/avatar-iv)
+needs a photo and an audio track for the supported mode. [Avatar 6](https://openrouter.ai/heygen/heygen-avatar-6)
+and [Turbo](https://openrouter.ai/heygen/heygen-avatar-6-turbo) accept a photo,
+a video or both with one audio track. A motion prompt cannot replace that track.
+
+All seven Ark models accept text, a first frame, a first and last frame or
+reference media. Explicit edits and extensions use the 2.5 and 2.6 contracts.
+Edits inherit the verified clip length and set `duration=-1` on the wire.
+The [delete operation](https://docs.volcengine.com/docs/ark/cancel-or-delete-video-generation-tasks-api?lang=zh)
+can remove terminal records, so Nexa leaves it disabled. The provider bills
+tokens. Nexa leaves the monetary estimate unknown.
 
 ## Embeddings
 
@@ -66,6 +85,8 @@ npm --prefix apps/desktop run test:image-provider-catalog
 cargo test -p nexa-core --lib image_generation_tool
 cargo test -p nexa-core --lib h3_variants_use_v2
 cargo test -p nexa-core --lib muse_video_2
+cargo test -p nexa-core --lib media_generation::adapters::ark
+cargo test -p nexa-core --lib media_generation::adapters::openrouter
 ```
 
 The model lists and public schemas can change independently of a release. Repeat public-list comparisons before marking a route retired. Preserve existing credentials and prevent any fallback from sending inputs to another account.

@@ -1,5 +1,4 @@
 use super::*;
-use crate::video_provider_catalog::{video_provider_presets, VideoOperationCapability};
 use serde_json::{json, Value};
 
 const ID: &str = "openrouter";
@@ -9,19 +8,6 @@ const FLUX_31_VIDEO_REFERENCE_LIMIT: usize = 8;
 const FLUX_EDIT: &str = "black-forest-labs/flux-video-edit";
 const FLUX_UPSCALE: &str = "black-forest-labs/flux-video-upscale";
 const AVATAR_IV: &str = "heygen/avatar-iv";
-
-fn operation_for(request: &NormalizedVideoRequest) -> Option<&'static VideoOperationCapability> {
-    video_provider_presets()
-        .ok()?
-        .iter()
-        .find(|preset| preset.provider_id == ID)?
-        .models
-        .iter()
-        .find(|m| m.selectable && m.model_id == request.model_id)?
-        .operation_capabilities
-        .iter()
-        .find(|op| op.operation == request.operation)
-}
 
 pub struct OpenRouterVideoAdapter {
     client: reqwest::Client,
@@ -99,7 +85,7 @@ impl OpenRouterVideoAdapter {
 
     fn body(request: &NormalizedVideoRequest) -> Value {
         let mut body = json!({"model":request.model_id,"prompt":request.prompt});
-        if operation_for(request)
+        if operation_for(ID, request)
             .and_then(|op| op.duration_source)
             .is_none()
         {
@@ -195,11 +181,11 @@ impl VideoGenerationAdapter for OpenRouterVideoAdapter {
         find_capabilities(ID)
     }
     fn requires_input_probe(&self, request: &NormalizedVideoRequest) -> bool {
-        operation_for(request).is_some_and(|op| op.duration_source.is_some())
+        operation_for(ID, request).is_some_and(|op| op.duration_source.is_some())
     }
 
     fn validate(&self, request: &NormalizedVideoRequest) -> ValidationResult {
-        let operation = operation_for(request);
+        let operation = operation_for(ID, request);
         let source = operation.and_then(|op| op.duration_source);
         let mut issues = common_validation(request, source.is_some());
         let Some(operation) = operation else {

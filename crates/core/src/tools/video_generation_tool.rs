@@ -4,9 +4,9 @@ use serde_json::{json, Value};
 
 use crate::error::CoreError;
 use crate::media_generation::adapters::{
-    MiniMaxHailuoVideoAdapter, MiniMaxVideoAdapter, NormalizedVideoRequest, OpenRouterVideoAdapter,
-    ProviderJobState, ProviderJobStatus, RunwayVideoAdapter, VideoGenerationAdapter,
-    VideoInputAsset, VideoInputRole,
+    ArkVideoAdapter, MiniMaxHailuoVideoAdapter, MiniMaxVideoAdapter, NormalizedVideoRequest,
+    OpenRouterVideoAdapter, ProviderJobState, ProviderJobStatus, RunwayVideoAdapter,
+    VideoGenerationAdapter, VideoInputAsset, VideoInputRole,
 };
 use crate::media_generation::*;
 use crate::tools::{Tool, ToolExecutionContext, ToolResult};
@@ -81,7 +81,7 @@ impl Tool for GenerateVideoTool {
             "required": ["action"],
             "properties": {
                 "action": {"type": "string", "enum": ["models", "submit", "status"]},
-                "provider_id": {"type":"string","enum":["openrouter","runway","minimax"],"description":"Optional provider filter. For submission the official model ID identifies the provider."},
+                "provider_id": {"type":"string","enum":["openrouter","runway","minimax","bytedance"],"description":"Optional provider filter. For submission the official model ID identifies the provider."},
                 "provider_config_id": {"type": "string", "description": "Optional saved connection ID for this exact provider. Otherwise the account configured in video generation settings is used."},
                 "job_id": {"type": "string", "description": "Nexa job ID returned by submit."},
                 "request": {
@@ -124,7 +124,7 @@ impl Tool for GenerateVideoTool {
                 .and_then(|model| video_preset(model, args["provider_id"].as_str()).ok())
                 .map(|p| p.name.clone())
                 .or_else(|| args["provider_id"].as_str().and_then(|id| match id {
-                    "runway"=>Some("Runway"),"minimax"=>Some("MiniMax"),"openrouter"=>Some("OpenRouter"),_=>None
+                    "runway"=>Some("Runway"),"minimax"=>Some("MiniMax"),"openrouter"=>Some("OpenRouter"),"bytedance"=>Some("Volcengine Ark (Beijing)"),_=>None
                 }).map(str::to_owned)).unwrap_or_else(|| "the selected video provider".into());
             format!("Send the video prompt and supplied media URLs to {provider}. Nexa may read the supplied media to verify its format. Generation can incur provider charges.")
         })
@@ -610,6 +610,7 @@ fn recover_adapter(
     // or the provider subsequently retired the model from the submission catalog.
     let styles: &[&str] = match job.job.provider_id.as_str() {
         "openrouter" => &["openrouter_video_v1"],
+        "bytedance" => &["ark_video_v3"],
         "minimax" => &["minimax_video_v1", "minimax_video_v2"],
         "runway" => &["runway_tasks"],
         _ => {
@@ -634,6 +635,9 @@ fn recover_adapter(
 fn build_adapter(style: &str, key: &str) -> Result<Box<dyn VideoGenerationAdapter>, CoreError> {
     let scope = blake3::hash(key.as_bytes()).to_hex();
     Ok(match style {
+        "ark_video_v3" => {
+            Box::new(ArkVideoAdapter::new(key, scope.as_str()).map_err(provider_error)?)
+        }
         "openrouter_video_v1" => {
             Box::new(OpenRouterVideoAdapter::new(key, scope.as_str()).map_err(provider_error)?)
         }
@@ -678,6 +682,7 @@ mod tests {
             ("runway", "gen4.5", "runway_tasks"),
             ("minimax", "MiniMax-H3", "minimax_video_v2"),
             ("minimax", "MiniMax-Hailuo-2.3", "minimax_video_v1"),
+            ("bytedance", "doubao-seedance-2-6-261215", "ark_video_v3"),
             ("openrouter", "google/veo-3.1", "openrouter_video_v1"),
         ] {
             let view = db
@@ -704,6 +709,13 @@ mod tests {
             );
         }
         assert!(resolve_adapter(&db, "MiniMax-H3", Some("runway"), None).is_err());
+        for (provider, model) in [
+            ("openrouter", "doubao-seedance-2-6-261215"),
+            ("bytedance", "bytedance/seedance-2.6"),
+            ("bytedance", "seedance2_6"),
+        ] {
+            assert!(resolve_adapter(&db, model, Some(provider), None).is_err());
+        }
         let stored: String = db
             .conn()
             .query_row(
