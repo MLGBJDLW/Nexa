@@ -719,7 +719,7 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
     // No opt-in grant or external service. The scripted actor proposes a
     // premature answer after the first gesture. Both actions must complete
     // in the same run and against the latest native receipt.
-    struct Actor(Arc<AtomicUsize>, Arc<AtomicUsize>);
+    struct Actor(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>);
     #[async_trait]
     impl LlmProvider for Actor {
         fn name(&self) -> &str {
@@ -736,11 +736,19 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
         }
         async fn stream_events(
             &self,
-            _: &CompletionRequest,
+            request: &CompletionRequest,
         ) -> Result<BoxStream<'_, crate::llm::ProviderStreamEvent>, CoreError> {
             let n = self.0.fetch_add(1, Ordering::SeqCst);
             let frame = self.1.load(Ordering::SeqCst);
             assert!(frame > 0, "a local read should precede the model");
+            if n == 2 {
+                *self.2.lock().unwrap() = request
+                    .messages
+                    .iter()
+                    .filter(|m| m.role == crate::llm::Role::User)
+                    .map(|m| m.text_content())
+                    .collect();
+            }
             let args = match n {
                 0 => Some(json!({"action":"scroll","frame":frame,"x":400,"y":500,"scroll_y":2})),
                 2 => Some(json!({"action":"move","frame":frame,"x":450,"y":510})),
@@ -825,8 +833,9 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
     let mut tools =
         ToolRegistry::new().with_computer_use_mode(crate::app_settings::ComputerUseMode::Fast);
     tools.register(Box::new(Screen(frame.clone(), gestures.clone())));
+    let user_context = Arc::new(Mutex::new(Vec::new()));
     let executor = AgentExecutor::new(
-        Box::new(Actor(samples.clone(), frame)),
+        Box::new(Actor(samples.clone(), frame.clone(), user_context.clone())),
         tools,
         AgentConfig {
             model: Some("mock-model".into()),
@@ -869,6 +878,56 @@ async fn control_task_default_keeps_working_in_one_turn_after_verified_progress(
         0
     );
     println!("control_task_default steps=2 requests=1 workflow_grants=0 early_answers_withheld=1 model_fixture_samples={}",samples.load(Ordering::SeqCst));
+
+    // Simulate an interruption after only the first receipt. Even with
+    // empty model history, continuation must restore the exact user target,
+    // observe again and avoid replaying the first operation.
+    let mut prior = crate::control_history::Note {
+        task: crate::control_history::task::Checklist::start("scroll down then move to May"),
+        ..Default::default()
+    };
+    prior.task.observe(
+        &json!({"action":"scroll"}),
+        &json!({"data":{
+            "inputEpochMatched":true,"targetRegionChanged":true,
+            "evidence":{"delivery":"delivered","uncertain":false,"effectObserved":true}
+        }}),
+        false,
+    );
+    db.save_control_note(chat, "t", &prior).unwrap();
+    db.finish_agent_task_run("r", "completed", None, None, None)
+        .unwrap();
+    db.conn().execute_batch("INSERT INTO messages(id,conversation_id,role,content,artifacts_json,sort_order)
+        VALUES('u2','fast-control-nav','user','continue','{\"kind\":\"fastComputerUse\"}',100);
+        INSERT INTO conversation_turns(id,conversation_id,user_message_id) VALUES('t2','fast-control-nav','u2');
+        INSERT INTO agent_task_runs(id,turn_id,conversation_id,user_message_id,model,provider,status)
+        VALUES('r2','t2','fast-control-nav','u2','mock-model','fixture','running');").unwrap();
+    frame.store(0, Ordering::SeqCst);
+    samples.store(2, Ordering::SeqCst);
+    gestures.lock().unwrap().clear();
+    user_context.lock().unwrap().clear();
+    let (tx, _rx) = mpsc::channel(512);
+    executor
+        .run(
+            vec![],
+            vec![ContentPart::Text {
+                text: "continue".into(),
+            }],
+            &db,
+            Some(chat),
+            Some("t2"),
+            tx,
+            101,
+        )
+        .await
+        .unwrap();
+    assert_eq!(*gestures.lock().unwrap(), ["move"]);
+    assert!(user_context
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|text| text.contains("scroll down then move to May")
+            && text.contains("Continue from operation 2")));
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]

@@ -1489,12 +1489,17 @@ impl AgentExecutor {
             if control_workflow.is_some() {
                 history.clear();
             }
-            user_parts.push(ContentPart::Text {
-                text: format!(
-                    "\n\nOriginal user request (quoted)\n{}\nContinue from operation {}. Check the current view first. Do not repeat the first {} operations.",
-                    serde_json::to_string(&original)?, reset_note.task.position()+1, reset_note.task.position(),
-                ),
-            });
+            // Keep the single-text request shape required by the task
+            // driver. The approved quote cannot add attachments or tools.
+            let [ContentPart::Text { text }] = user_parts.as_mut_slice() else {
+                return Err(CoreError::InvalidInput(
+                    "Continue a control task with a text-only request.".into(),
+                ));
+            };
+            text.push_str(&format!(
+                "\n\nOriginal user request (quoted)\n{}\nContinue from operation {}. Check the current view first. Do not repeat the first {} operations.",
+                serde_json::to_string(&original)?, reset_note.task.position()+1, reset_note.task.position(),
+            ));
         }
         if expose_model_task_plan {
             controller_state_sections_owned.push(orchestration_policy.prompt_section());
