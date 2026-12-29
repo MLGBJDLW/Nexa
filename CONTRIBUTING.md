@@ -30,6 +30,18 @@ For the exact Linux CI package set, see [ci.yml](.github/workflows/ci.yml).
 The application bundle's macOS minimum is declared in
 [tauri.conf.json](apps/desktop/src-tauri/tauri.conf.json).
 
+## Run control tests on Windows
+
+From the repository root, run `pwsh -NoProfile -File scripts/test-control-windows.ps1`.
+Use `-Full` to run the complete core, desktop and remote suites in one Cargo
+invocation. The script locates an x64 Visual Studio developer environment
+or the extracted MSVC toolset under `target/vctools` and an xwin SDK.
+It checks the linker and native Perl, runs the locked MSVC build and
+requires positive test counts. Results go to `target/control-validation`.
+Use `-EnvironmentOnly` in the current PowerShell process to prepare other
+Cargo commands. Git Perl is appropriate for Android's Unix target only.
+The optional Windows overlay smoke requires an interactive desktop.
+
 ## Development
 
 From the repository root:

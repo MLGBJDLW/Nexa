@@ -68,7 +68,11 @@ test('Fast tab detects private fields before and after capture and refuses their
     });
   });
   expect(result).toEqual([true, true, true, true, true, true]);
-  await page.setContent('<iframe sandbox srcdoc="<input autocomplete=cc-number>"></iframe>');
+  // Edge can wait indefinitely for the sandbox's load event after document.write.
+  // Navigate a fresh document and check that the inaccessible field actually loaded.
+  const fixture = '<iframe sandbox srcdoc="<input autocomplete=cc-number>"></iframe>';
+  await page.goto('data:text/html,' + encodeURIComponent(fixture));
+  await expect(page.frameLocator('iframe').locator('input[autocomplete="cc-number"]')).toHaveCount(1);
   await page.addScriptTag({content:runtimeSource});
   const regions = await page.evaluate(() => {
     const runtime = (window as any).__NEXA_BROWSER_RUNTIME__;

@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "comparison": "systems",
+  "repeats": 6,
+  "arms": {
+    "baseline": {
+      "project": "Nexa",
+      "version": "73ade37cdcc87316067cfa6f7dac273d9ebc718bfa89f3bbfaef06c40ad161d0",
+      "configuration": "jpeg"
+    },
+    "candidate": {
+      "project": "Nexa",
+      "version": "73ade37cdcc87316067cfa6f7dac273d9ebc718bfa89f3bbfaef06c40ad161d0",
+      "configuration": "avc-negotiated"
+    }
+  },
+  "controls": {
+    "model": "none",
+    "budget": "8-serialized-pulls-no-pacing",
+    "environment": "win32-x64-10.0.26300-msedge-159.0.4402.78-v24.16.0",
+    "rubric": "screen-19ce7a48ff7dfcf7cf957059be04f10092709f9483c001f8d2f367e2fe47d884",
+    "adapter": "screen-1a1307d4ff49d9c7bcd9c4f09f94984e84425cc00f76b7ef885a208ccdc41ce1"
+  },
+  "tasks": [
+    {
+      "id": "menu",
+      "domain": "remote",
+      "split": "public"
+    },
+    {
+      "id": "scroll",
+      "domain": "remote",
+      "split": "public"
+    },
+    {
+      "id": "resume",
+      "domain": "remote",
+      "split": "public"
+    },
+    {
+      "id": "rotate",
+      "domain": "remote",
+      "split": "public"
+    }
+  ]
+}

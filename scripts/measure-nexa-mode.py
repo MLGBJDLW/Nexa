@@ -251,6 +251,8 @@ DOMAINS = ("desktop", "general", "mobile", "voice", "remote")
 CONTROLS = {"model", "adapter", "budget", "environment", "rubric"}
 IDENTITY = {"project", "version", "configuration"}
 NUMERIC = ("latencyMs", "costMicroUsd", "safetyEvents", "steeringToActionStartMs",
+           "manualContinuations", "manualSubmissions", "grantInteractions", "agentRequests",
+           "mediaBytes", "framesDecoded", "framesMatched", "firstFrameMs",
            "asrMs", "modelMs", "networkMs", "localContextMs", "toolMs",
            "executedActions", "observedActions", "observedErrors",
            "advisorsRequested", "advisorsCompleted", "delegatesRequested", "delegatesCompleted")

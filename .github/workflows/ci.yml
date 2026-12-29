@@ -110,6 +110,15 @@ jobs:
       - name: Verify release and CI workflow contracts
         run: npm run release:workflow:test
 
+      - name: Validate paired evaluation metrics
+        env:
+          PYTHON: python3
+        run: |
+          python3 -m unittest scripts/test_measure_nexa_mode.py
+          for suite in workflow scheduler screen voice; do
+            node eval/paired/run.mjs "$suite" verify "eval/paired/$suite-2026-12-29"
+          done
+
       - name: Verify synchronized release metadata
         run: npm run release:metadata:test
 
@@ -519,7 +528,7 @@ jobs:
     runs-on: windows-latest
     # Cold default-feature checking plus the separate test profile can consume
     # twenty minutes before the final native PowerShell smoke even starts.
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v5
         with:
@@ -549,6 +558,19 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path apps/desktop/dist | Out-Null
           Set-Content -Path apps/desktop/dist/index.html -Value '<!doctype html><html></html>'
+
+      - name: Windows control, database and workflow regressions
+        shell: pwsh
+        run: ./scripts/test-control-windows.ps1
+
+      - name: Keep control regression output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-control-validation
+          path: target/control-validation/*.log
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Desktop Rust check
         run: cargo check -p nexa-desktop

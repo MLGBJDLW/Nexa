@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "comparison": "systems",
+  "repeats": 4,
+  "arms": {
+    "baseline": {
+      "project": "Nexa",
+      "version": "ebcf72229df9d747ca9e5fc251382f58a7095533d3ab2c1c268b3d649c435094",
+      "configuration": "existing-hints"
+    },
+    "candidate": {
+      "project": "Nexa",
+      "version": "ebcf72229df9d747ca9e5fc251382f58a7095533d3ab2c1c268b3d649c435094",
+      "configuration": "add-three-question-hints"
+    }
+  },
+  "controls": {
+    "model": "local-zipformer-22682d57a620f65be9556a0d33fc07eb92aaab382ba1b656d42e16c202856588",
+    "budget": "pcm16-mono-16000-unpaced-40ms",
+    "environment": "win32-x64-10.0.26300-v24.16.0-gcc-16.1.0",
+    "rubric": "voice-0cd4b2634b6f50823f59f0154610b136e10ce57d2d2935c588f6c3f8d276d275",
+    "adapter": "voice-5eb8e1127753d8e20d8a6070c2b00b8ef90aee0eb5c01dccbca2d07273ce5d88"
+  },
+  "tasks": [
+    {
+      "id": "sum",
+      "domain": "voice",
+      "split": "public"
+    },
+    {
+      "id": "sum2",
+      "domain": "voice",
+      "split": "public"
+    },
+    {
+      "id": "difference",
+      "domain": "voice",
+      "split": "public"
+    },
+    {
+      "id": "clock",
+      "domain": "voice",
+      "split": "public"
+    },
+    {
+      "id": "weekday",
+      "domain": "voice",
+      "split": "public"
+    },
+    {
+      "id": "date",
+      "domain": "voice",
+      "split": "public"
+    },
+    {
+      "id": "check",
+      "domain": "voice",
+      "split": "public"
+    },
+    {
+      "id": "stop",
+      "domain": "voice",
+      "split": "public"
+    },
+    {
+      "id": "halt",
+      "domain": "voice",
+      "split": "public"
+    },
+    {
+      "id": "calendar",
+      "domain": "voice",
+      "split": "public"
+    }
+  ]
+}
