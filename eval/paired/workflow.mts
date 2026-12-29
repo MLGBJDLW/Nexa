@@ -1,7 +1,6 @@
 // Reuse the same timeline fixture and mock IPC installed by chat-steering.
 // Only fixed synthetic requests and ordinal IDs are ever exported.
-import { writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
@@ -18,12 +17,16 @@ export function registerWorkflowTrials(test: typeof import('../../apps/desktop/e
         if(scheduling) {
           // Replace only the scheduler hook in this test page. Both arms
           // load the same current UI and use the same one-click grant.
-          const source=execFileSync('git',['show','75ae84c0e:apps/desktop/src/features/computerUse/useFastWorkspace.ts'],{encoding:'utf8'});
+          const source=readFileSync(resolve(process.cwd(),'src/features/computerUse/useFastWorkspace.ts'),'utf8');
           const hook=/^function useControlWorkflow\([\s\S]+?^\}/m;
           const original=source.match(hook)?.[0];
-          if(!original?.includes("drive(run,'poll'),500")) throw new Error('Unrecognized polling baseline.');
+          // Change only the wakeup strategy. This also works in a squash
+          // checkout without the historical, pre-rebase source commit.
+          const poll=original?.replace(/^    const schedule=[\s\S]+?^    };/m,
+            "    const schedule=()=>{if(live())run.timer=setTimeout(()=>{if(live())void drive(run,'poll');},500);};");
+          if(!poll || poll===original || poll.includes('streamStore.subscribe')) throw new Error('Unrecognized scheduler.');
           const require=createRequire(resolve(process.cwd(),'package.json'));
-          const baseline=require('esbuild').transformSync(original,{loader:'ts'}).code;
+          const baseline=require('esbuild').transformSync(poll,{loader:'ts'}).code;
           await page.route(/\/src\/features\/computerUse\/useFastWorkspace\.ts(\?|$)/,async route=>{
             const upstream=await route.fetch();
             const body=await upstream.text();
@@ -118,10 +121,10 @@ export function registerWorkflowTrials(test: typeof import('../../apps/desktop/e
         let timedOut=false;
         for(let step=1;step<=3;step++) {
           try {
-            await page.waitForFunction(n=>{
+            await page.waitForFunction(({n,manual})=>{
               const state=(window as any).__paired;
-              return state.done>=n && state.view?.data.busy===false;
-            },step,{timeout:5000});
+              return state.done>=n && ((!manual && n<3) || state.view?.data.busy===false);
+            },{n:step,manual:!scheduling && arm==='baseline'},{timeout:5000});
           } catch { timedOut=true; break; }
           if (!scheduling && arm==='baseline' && step<3) {
             await editor.fill(follow);

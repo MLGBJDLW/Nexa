@@ -31,7 +31,7 @@ foreach ($name in 'workflow','scheduler','screen','voice') {
 
 ## 重新采集
 
-需要桌面前端依赖、Edge 和 Playwright。调度器对照需要本地 Git 中有提交 `75ae84c0e`。语音实验另需 GCC、Windows PowerShell 7、简体中文 SAPI 语音及[已构建的本地模型目录](../../apps/desktop/scripts/fast-voice/README.md)。`NEXA_SHERPA` 指向带 include 和 lib 的 sherpa_onnx 目录，`NEXA_VOICE_DIR` 指向已安装的 fast-voice-zh。两者只用于语音实验。
+需要桌面前端依赖、Edge 和 Playwright。新调度器对照只在基线页面将唤醒函数替换为 500 ms 轮询，不再依赖变基前的提交。语音实验另需 GCC、Windows PowerShell 7、简体中文 SAPI 语音及[已构建的本地模型目录](../../apps/desktop/scripts/fast-voice/README.md)。`NEXA_SHERPA` 指向带 include 和 lib 的 sherpa_onnx 目录，`NEXA_VOICE_DIR` 指向已安装的 fast-voice-zh。两者只用于语音实验。
 
 ```powershell
 $env:NEXA_PLAYWRIGHT_CHANNEL='msedge'
@@ -43,3 +43,11 @@ node eval/paired/run.mjs $name verify $out
 ```
 
 可将名称改为 `workflow`、`screen` 或 `voice`。每次使用新目录，保留此前结果。脚本核对采集前后的源码和环境摘要。当前版本重新运行首轮时会测到新的调度器，历史报告始终对应原冻结版本。每个实验的 `report.json` 另含 `repeatVariance`，按任务内重复测量的自由度合并。
+
+## 原生指针与长任务复测
+
+在空闲的交互式 Windows 桌面使用 `grid`，将 `NEXA_POINTER_BINARY` 设为当前构建的 `windows_nexa_desktop` 测试程序完整路径。用上面的三个命令登记、运行和复核。运行会向一次性测试窗口发送真实左键点击。测试从带帧号的图像识别唯一紫色目标，逐步核验窗口、进程、遮挡、输入回执和下一帧。窗口在绘制完成并等待 DWM 合成后开始计时，到收到鼠标按下为止。抬起时切换目标。一轮预热后每个格子各测两对，交替顺序。焦点丢失或来源变化会中止整批，不自动重试输入。
+
+12 月 29 日 Windows 调试构建的 24 对全部命中。重新观察的 P50 / P90 为 2115 / 2775 ms，沿用最新动作回读帧为 1169 / 1902 ms。配对均值差 −777 ms，样本方差 139602 ms²。该测量包含本地解码和输入验证，不调用模型，无法用于比较其他产品。正式采集前的抢焦点和源码变更中止没有计入成功率。跨轮保持任务状态后又跑了 8 对调度器实验，终态唤醒平均缩短 780 ms，样本方差 6456 ms²。
+
+诊断中的气泡时间从命令进入控制器起算，要求宿主已显示窗口、文字有可见区域且跨越一次渲染帧。Android 自动朗读时间取系统朗读开始回调或媒体播放位置估算，缺失时不计样本。两者都不能代替物理屏幕和扬声器测量。历史 SQL 的缓存分母仅包含有命中或未命中计数的请求，单列截断草稿、无效草稿、供应商重试与完整的美元估算。
