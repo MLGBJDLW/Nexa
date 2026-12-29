@@ -12,8 +12,9 @@ test('paired AVC decodes moving frames, resets a missing reference and falls bac
   const supported = await sender.evaluate(async () => {
     const codec = 'avc1.42E01F';
     return typeof VideoEncoder !== 'undefined' && typeof VideoDecoder !== 'undefined' &&
-      (await VideoEncoder.isConfigSupported({codec,width:320,height:180,avc:{format:'annexb'}})).supported &&
-      (await VideoDecoder.isConfigSupported({codec})).supported;
+      (await VideoEncoder.isConfigSupported({codec,width:320,height:180,framerate:2,
+        bitrate:1_600_000,latencyMode:'realtime',avc:{format:'annexb'}})).supported &&
+      (await VideoDecoder.isConfigSupported({codec,optimizeForLatency:true})).supported;
   });
   if (process.env.NEXA_REQUIRE_AVC) expect(supported).toBe(true);
   test.skip(!supported, 'AVC is optional in this browser.');
@@ -61,7 +62,10 @@ test('paired AVC decodes moving frames, resets a missing reference and falls bac
       bytes += Buffer.from(video.base64,'base64').length;
       if (sent === 13) video.base64 = 'broken';
       res.end(JSON.stringify({...frame,video}));
-    } catch { res.writeHead(500).end(); }
+    } catch (error) {
+      console.error('Synthetic screen pull failed', sent, error);
+      res.writeHead(500).end();
+    }
   });
   server.listen(0,'127.0.0.1');
   await once(server,'listening');

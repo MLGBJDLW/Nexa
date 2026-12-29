@@ -74,8 +74,11 @@ export class PickerEncoder {
         });
         this.encoder = encoder;
         this.sequence = 0;
+        // Match ordinary AVC capability negotiation. Chromium can reject
+        // prefer-hardware on a software-only host even with a working
+        // encoder. Allow the browser to choose the available implementation.
         encoder.configure({codec: SCREEN_AVC, width, height, framerate: 2, bitrate: 1_600_000,
-          latencyMode: 'realtime', hardwareAcceleration: 'prefer-hardware', avc: {format: 'annexb'}});
+          latencyMode: 'realtime', avc: {format: 'annexb'}});
       }
       const encoder = this.encoder;
       const keyFrame = !continuation || this.sequence % 8 === 0;
