@@ -1469,6 +1469,33 @@ impl AgentExecutor {
             controller_state_sections_owned.push(workflow.validate(db, &reset_note)?);
             tool_defs.retain(|t| t.name == "computer_use");
         }
+        if let Some((chat, turn)) = control_owner.filter(|_| {
+            reset_note.task.resumed
+                && reset_note.task.pending()
+                && !reset_note.task.paused()
+                && !reset_note.uncertain
+                && crate::control_history::task::resume_request(&user_query_text_for_tools)
+        }) {
+            // The five-turn panel history can be truncated or contain only
+            // "continue". Pin the verified original in the active *user*
+            // message, after routing, without replaying prior tool traffic.
+            let original = db.resume_control_objective(chat, turn, &reset_note)?;
+            if privacy_lease.policy.redact_text(&original) != original {
+                return Err(CoreError::InvalidInput(
+                    "Privacy filtering changed the control request. Specify the remaining steps."
+                        .into(),
+                ));
+            }
+            if control_workflow.is_some() {
+                history.clear();
+            }
+            user_parts.push(ContentPart::Text {
+                text: format!(
+                    "\n\nOriginal user request (quoted)\n{}\nContinue from operation {}. Check the current view first. Do not repeat the first {} operations.",
+                    serde_json::to_string(&original)?, reset_note.task.position()+1, reset_note.task.position(),
+                ),
+            });
+        }
         if expose_model_task_plan {
             controller_state_sections_owned.push(orchestration_policy.prompt_section());
         }

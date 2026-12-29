@@ -92,6 +92,8 @@ struct Grant {
     route: String,
     privacy: String,
     statement: String,
+    #[serde(default)]
+    origin_turn: Option<String>,
     policy: WorkflowAutomationApprovalPolicy,
     workspace_policy: WorkflowScheduleWorkspacePolicy,
     expires: i64,
@@ -275,15 +277,12 @@ impl Grant {
         if !ready && self.pause_reason(conn, chat)?.is_none() {
             return Ok(None);
         }
-        let Some((msg, stored)) = conn.query_row(
-            "SELECT m.id,m.content FROM agent_task_runs r JOIN messages m ON m.id=r.user_message_id
-             WHERE r.conversation_id=?1 AND r.turn_id=?2 AND m.conversation_id=?1
-             AND m.role='user' AND m.display_artifact_kind='fastComputerUse'",
-            params![chat, note.task_id.as_deref().unwrap_or(turn)],
-            |r| Ok((r.get::<_, String>(0)?,r.get::<_,String>(1)?)),
-        ).optional()? else { return Ok(None) };
-        let request = history::load(chat, &msg, "content", stored)?;
-        if digest(&request) != self.statement {
+        let Some(request) = history::task::original_request(conn, chat, turn, &note)? else {
+            return Ok(None);
+        };
+        if self.origin_turn.as_deref() != Some(note.task_id.as_deref().unwrap_or(turn))
+            || digest(&request) != self.statement
+        {
             return Ok(None);
         }
         let key = digest(&serde_json::to_string(&(
@@ -457,7 +456,9 @@ impl Database {
             return Err(refused());
         }
         match g.state {
-            State::Queued if digest(words) == g.statement => {}
+            State::Queued if digest(words) == g.statement => {
+                g.origin_turn = Some(turn.into());
+            }
             State::Resuming if matches!(words, "继续" | "continue") => {
                 let prior:Option<String>=tx.query_row("SELECT id FROM agent_task_runs WHERE conversation_id=?1 AND id<>?2 ORDER BY rowid DESC LIMIT 1",
                     params![chat,run],|r|r.get(0)).optional()?;
@@ -538,6 +539,7 @@ fn command(conn: &Connection, cmd: Command) -> Result<Status, CoreError> {
             model: cmd.model,
             privacy: privacy(conn)?,
             statement: digest(words),
+            origin_turn: None,
             task,
             expires: now(conn)? + ttl,
             state: State::Draft,
@@ -699,8 +701,11 @@ impl Lease {
         note: &history::Note,
     ) -> Result<String, CoreError> {
         self.access(db,|g|{
-            if note.uncertain || note.task!=g.task || note.task.paused() || g.in_flight || g.verified {return Err(refused())}
-            Ok(format!("This task has {} steps left in the original window. Next class: {}. Observe first, then use one fresh frame-bound gesture per tool call. Continue through the remaining requested steps in this run as the host confirms each effect. Never submit, change apps or combine gestures. Only an explicit Tab or ReverseTab step permits press with tab or shift+tab respectively, after review. Stop on ambiguity, refusal, cancellation or unconfirmed effects. Report the outcome after all steps or a blocker.",g.task.remaining(),g.task.workflow_action().ok_or_else(refused)?))
+            if note.uncertain || note.task!=g.task || note.task.paused() || g.in_flight || g.verified
+                || g.origin_turn.as_deref() != Some(note.task_id.as_deref().unwrap_or(&self.turn)) {
+                return Err(refused());
+            }
+            Ok(format!("The host matched the first {} operations. Next is step {} in the original window, class {}. There are {} steps left. Observe first, then use one fresh frame-bound gesture per tool call. Continue through the remaining requested steps in this run as the host confirms each effect. Never replay a completed step, submit, change apps or combine gestures. Only an explicit Tab or ReverseTab step permits press with tab or shift+tab respectively, after review. Stop on ambiguity, refusal, cancellation or unconfirmed effects. Report the outcome after all steps or a blocker.",g.task.position(),g.task.position()+1,g.task.workflow_action().ok_or_else(refused)?,g.task.remaining()))
         })
     }
     pub(crate) fn receipt(
@@ -778,7 +783,12 @@ impl Lease {
                     return Err(refused());
                 }
                 if args["action"] == "observe" {
-                    if args.as_object().is_none_or(|a| a.len() != 1) {
+                    if !crate::live_analysis::fast_control::valid_proposal(args)
+                        || args.as_object().is_none_or(|a| {
+                            a.keys()
+                                .any(|k| !matches!(k.as_str(), "action" | "wait_ms"))
+                        })
+                    {
                         return Err(refused());
                     }
                     g.target = Some(target);
@@ -854,6 +864,7 @@ impl Grant {
             .ok_or_else(refused)?;
         if self.state != State::Running
             || self.in_flight
+            || !crate::live_analysis::fast_control::valid_proposal(args)
             || self.last_input_frame.is_some_and(|old| frame <= old)
             || self.task.paused()
             || !self.observed
@@ -861,9 +872,13 @@ impl Grant {
             || self.task.workflow_action() != Some(action)
             || args.get("button").is_some_and(|v| v != "left")
             || args.get("click_count").is_some_and(|v| v != 1)
-            || args
-                .as_object()
-                .is_none_or(|a| a.keys().any(|k| !allowed.contains(&k.as_str())))
+            // The adapter validates bounded waits. They affect observation
+            // timing only and cannot authorize another gesture.
+            || args.as_object().is_none_or(|a| a.iter().any(|(k,v)| match k.as_str() {
+                "wait_ms" | "wait_for" => false,
+                "submit" => v != false,
+                name => !allowed.contains(&name),
+            }))
             || crate::live_analysis::control_session::sensitive_action("", args)
             || args["text"]
                 .as_str()
@@ -979,7 +994,10 @@ mod tests {
             .unwrap();
     }
     fn verified_step(db: &Database, lease: &Lease, note: &mut history::Note, action: &str) {
-        let args = json!({"action":action,"frame":7,"x":200,"y":300});
+        let mut args = json!({"action":action,"frame":7,"x":200,"y":300});
+        if action == "scroll" {
+            args["scroll_y"] = json!(1);
+        }
         lease
             .access(db, |g| {
                 assert!(!g.observed);
@@ -1160,7 +1178,11 @@ mod tests {
     fn control_workflow_one_verified_step_per_run_can_finish_the_longest_list() {
         let db = Database::open_memory().unwrap();
         let chat = prepare(&db);
-        let words = ["scroll down"; 24].join("; ");
+        let words = (1..=24)
+            .map(|n| format!("scroll down in the project list to item {n}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        assert!(words.len() > 480);
         let mut cmd = command_for(&chat, None, "approve");
         cmd.message = Some(words.clone());
         let mut grant = db.control_workflow_command(cmd).unwrap();
@@ -1174,6 +1196,19 @@ mod tests {
                 if index == 0 { &words } else { "continue" },
             );
             assert_eq!(note.task.position(), index);
+            if index > 0 {
+                assert_eq!(
+                    db.resume_control_objective(&chat, &lease.turn, &note)
+                        .unwrap(),
+                    words
+                );
+                let mut wrong = note.clone();
+                wrong.task_id = Some(lease.turn.clone());
+                assert!(lease.validate(&db, &wrong).is_err());
+                assert!(db
+                    .resume_control_objective(&chat, &lease.turn, &wrong)
+                    .is_err());
+            }
             step(&db, &lease, &mut note, "scroll");
             grant = db
                 .control_workflow_command(command_for(&chat, Some(&grant.id), "poll"))
@@ -1311,12 +1346,21 @@ mod tests {
             .enumerate()
         {
             let frame = 8 + i;
-            let args = json!({"action":action,"frame":frame,"x":200,"y":300});
+            let mut args = json!({"action":action,"frame":frame,"x":200,"y":300,"wait_ms":150});
+            if action == "scroll" {
+                args["scroll_y"] = json!(1);
+                args["wait_for"] = json!("stable");
+            } else {
+                args["submit"] = json!(false);
+            }
             lease
                 .access(&db, |g| {
                     if i == 0 {
                         g.target = Some(WINDOW);
                         g.observed = true;
+                        let mut invalid = args.clone();
+                        invalid["wait_ms"] = json!(1201);
+                        assert!(g.reserve_input(&invalid, WINDOW).is_err());
                     }
                     if i > 0 {
                         let mut stale = args.clone();

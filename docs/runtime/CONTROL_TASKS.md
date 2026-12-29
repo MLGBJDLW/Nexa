@@ -34,6 +34,12 @@ state before planning input. An unknown prior effect requires the user to
 clarify what remains. A correction cancels proposed gestures and the pending
 automatic read. It does not reset the input ledger.
 
+Each continuation resolves the original user message by its task owner,
+checks the request digest and current route, and includes the complete
+request as quoted user context alongside the next operation number.
+The active request survives trimming of the five-turn panel history.
+A missing or modified original requires a fresh instruction.
+
 ## Opt-in continuation in an interactive Windows session
 
 The [native panel](../../apps/desktop/src-tauri/src/desktop_control_status/panel.rs)

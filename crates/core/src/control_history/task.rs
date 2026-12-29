@@ -291,6 +291,8 @@ pub(crate) fn retryable_desktop_read(a: &Value) -> bool {
 #[serde(default)]
 pub(crate) struct Checklist {
     steps: Vec<Operation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_hash: Option<String>,
     verified: usize,
     pub(super) paused: bool,
     pub(crate) resumed: bool,
@@ -336,8 +338,10 @@ impl Checklist {
     }
 
     pub(crate) fn start(words: &str) -> Self {
+        let steps = requested(words);
         Self {
-            steps: requested(words),
+            request_hash: (!steps.is_empty()).then(|| request_hash(request_body(words))),
+            steps,
             ..Default::default()
         }
     }
@@ -363,6 +367,7 @@ impl Checklist {
     pub(crate) fn advances(&self, previous: &Self) -> bool {
         !self.paused
             && !previous.paused
+            && self.request_hash == previous.request_hash
             && self.steps == previous.steps
             && self.resumed == previous.resumed
             && self.verified == previous.verified + 1
@@ -607,7 +612,65 @@ pub(crate) fn resume_request(words: &str) -> bool {
     )
 }
 
+fn request_hash(words: &str) -> String {
+    blake3::hash(words.as_bytes()).to_hex().to_string()
+}
+
+/// Read the exact originating user message, never a tool record, the
+/// conversation summary or the five-turn display history. A checkpoint
+/// contains only the binding and progress, never a replayable command.
+pub(crate) fn original_request(
+    conn: &rusqlite::Connection,
+    chat: &str,
+    turn: &str,
+    note: &Note,
+) -> Result<Option<String>, CoreError> {
+    let origin = note.task_id.as_deref().unwrap_or(turn);
+    if !chat.starts_with("fast-control-")
+        || note.uncertain
+        || note.task.paused()
+        || !note.task.pending()
+        || note.task.resumed != (origin != turn)
+    {
+        return Ok(None);
+    }
+    let Some((msg,stored)) = conn.query_row(
+        "SELECT m.id,m.content FROM agent_task_runs c
+         JOIN messages u ON u.id=c.user_message_id AND u.conversation_id=c.conversation_id
+         JOIN agent_task_runs p ON p.turn_id=?3 AND p.conversation_id=c.conversation_id
+         JOIN conversation_turns t ON t.id=p.turn_id AND t.conversation_id=p.conversation_id
+         JOIN messages m ON m.id=p.user_message_id AND m.id=t.user_message_id AND m.conversation_id=p.conversation_id
+         WHERE c.conversation_id=?1 AND c.turn_id=?2 AND m.role='user' AND u.role='user'
+         AND m.display_artifact_kind='fastComputerUse' AND u.display_artifact_kind='fastComputerUse'
+         AND (p.id=c.id OR (m.sort_order<u.sort_order AND p.finished_at IS NOT NULL))
+         AND p.model IS c.model AND p.provider IS c.provider AND p.privacy_revision=c.privacy_revision
+         AND json_extract(m.artifacts_json,'$.computerUseModel','$.computerUseSurface','$.pairedTargetId','$.controlSurface')
+          IS json_extract(u.artifacts_json,'$.computerUseModel','$.computerUseSurface','$.pairedTargetId','$.controlSurface')",
+        params![chat,turn,origin],
+        |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)),
+    ).optional()? else { return Ok(None) };
+    let original = super::load(chat, &msg, "content", stored)?;
+    Ok(
+        (note.task.request_hash.as_deref() == Some(request_hash(&original).as_str()))
+            .then_some(original),
+    )
+}
+
 impl Database {
+    pub(crate) fn resume_control_objective(
+        &self,
+        chat: &str,
+        turn: &str,
+        note: &Note,
+    ) -> Result<String, CoreError> {
+        original_request(&self.conn(), chat, turn, note)?.ok_or_else(|| {
+            CoreError::InvalidInput(
+                "The original control request could not be verified. Specify the remaining steps."
+                    .into(),
+            )
+        })
+    }
+
     /// The immediately preceding control request must match the same host,
     /// account, model and target. Never skip backwards over a newer request.
     pub(crate) fn previous_control_progress(
