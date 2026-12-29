@@ -9,6 +9,34 @@ because a request failed or an account-scoped list omitted it.
 
 ## December 29, 2026 review
 
+At 04:37 UTC the [public audit](../../eval/provider-review-2026-12-29.json)
+checked 2,815 records across 125 endpoints. All 14 public operation inventories
+responded. The count includes 504 retired records and 12 video models awaiting
+an adapter contract. The latter stay unavailable even when a gateway lists them.
+[Deepgram v1](https://api.deepgram.com/v1/models) supplies both streaming Nova
+and Aura in a single anonymous request. The audit deduplicates versions and
+languages within each operation. The [Flux API](https://developers.deepgram.com/reference/speak/v-2/audio/generate)
+uses its own v2 model IDs.
+
+The follow-up covered 589 distinct publisher links outside OpenRouter. After
+retries, the only missing page was a Mistral release note. Its two references
+now point to the [1017 model card](https://docs.mistral.ai/models/deepseek-v4-flash-1017)
+and [1214 rate limits](https://docs.mistral.ai/inference/rate-limits).
+For 130 OpenRouter IDs with parameter or token-limit drift, 107 exact lookups
+returned serving backends and 23 returned empty lists. No additional parameter
+was confirmed across every backend for the same model. All five new chat IDs
+lacked a serving endpoint. The [lifecycle decisions](MODEL_CATALOG_EVIDENCE_2026_12_29.md)
+preserve historical selections and isolate direct, gateway and regional routes.
+
+The [Claude SDK](https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/types/model_param.py)
+confirmed the dated Haiku 4.5 alias. [OpenAI Responses](https://github.com/openai/openai-python/blob/main/src/openai/types/shared/responses_model.py)
+and [Vercel AI SDK](https://github.com/vercel/ai/blob/main/packages/gateway/src/gateway-provider.ts)
+separate operation-specific models from ordinary chat. All 45 pinned agents
+matched the [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json).
+Read-only subscription discovery returned nine visible Codex models and 30
+Copilot entries, one disabled by policy. Ollama, LM Studio and Strata were
+offline at their default addresses. No inference or model download ran.
+
 The [review index](R7_DUPLEX_MODELS.zh-CN.md) covers all seven model
 operations, agent presets, subscriptions and a separate duplex catalog.
 Run `npm run catalog:audit:test` after editing the shared manifests.

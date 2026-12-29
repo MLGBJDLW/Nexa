@@ -71,6 +71,7 @@ pub fn supports_read_aloud(style: &str) -> bool {
     matches!(
         style,
         "openai_speech"
+            | "deepgram_aura_speech"
             | "deepgram_flux_speech"
             | "elevenlabs_speech"
             | "mistral_speech"

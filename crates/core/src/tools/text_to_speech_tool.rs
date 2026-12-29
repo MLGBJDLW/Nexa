@@ -102,7 +102,9 @@ pub async fn synthesize_speech_audio(
             CoreError::InvalidInput(format!("Failed to build HTTP client: {error}"))
         })?;
     let generated = match config.api_style.as_str() {
-        "deepgram_flux_speech" => synthesize_flux(&client, config, text, &model, &voice).await?,
+        "deepgram_aura_speech" | "deepgram_flux_speech" => {
+            synthesize_deepgram(&client, config, text, &model, &voice).await?
+        }
         "gemini_interactions_speech" => {
             google::synthesize(&client, config, text, &model, &voice).await?
         }
@@ -134,24 +136,28 @@ pub async fn synthesize_speech_audio(
     Ok(generated)
 }
 
-// Flux TTS is a one-shot REST synthesis contract. A complete voice ID
-// goes into model, never the Flux STT model or a separate voice field.
-async fn synthesize_flux(
+// Aura v1 and Flux v2 share a REST envelope. The model selects the
+// voice and language, and must belong to the configured API version.
+async fn synthesize_deepgram(
     client: &reqwest::Client,
     config: &TextToSpeechConfig,
     text: &str,
     model: &str,
     voice: &str,
 ) -> Result<GeneratedSpeech, CoreError> {
-    let known = crate::tts_provider_catalog::cached_tts_provider_presets()?
+    let preset = crate::tts_provider_catalog::cached_tts_provider_presets()?
         .iter()
-        .find(|p| p.api_style == "deepgram_flux_speech" && p.provider == config.provider)
-        .is_some_and(|p| p.models.iter().any(|m| m.id == model));
-    if !known || !voice.is_empty() || config.output_format != "mp3" || text.chars().count() > 2000 {
-        return Err(CoreError::InvalidInput(
-            "Choose a Flux TTS voice model and MP3. Each request accepts up to 2,000 characters."
-                .into(),
-        ));
+        .find(|p| p.api_style == config.api_style && p.provider == config.provider)
+        .ok_or_else(|| CoreError::InvalidInput("Unknown Deepgram speech route.".into()))?;
+    if !preset.models.iter().any(|m| m.id == model)
+        || !voice.is_empty()
+        || config.output_format != "mp3"
+        || text.chars().count() > 2000
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "Choose a {} voice model and MP3. Each request accepts up to 2,000 characters.",
+            preset.name
+        )));
     }
     let root = base_url(config);
     let root = root.trim_end_matches('/');
@@ -165,7 +171,7 @@ async fn synthesize_flux(
         )
         .header(ACCEPT, "audio/mpeg")
         .json(&json!({"text":text}));
-    let response = speech_http::send(request, "Deepgram Flux TTS", &config.api_key).await?;
+    let response = speech_http::send(request, &preset.name, &config.api_key).await?;
     if response
         .headers()
         .get(CONTENT_TYPE)
@@ -177,11 +183,12 @@ async fn synthesize_flux(
             )
         })
     {
-        return Err(CoreError::Parse(
-            "Deepgram Flux TTS did not return MP3 audio.".into(),
-        ));
+        return Err(CoreError::Parse(format!(
+            "{} did not return MP3 audio.",
+            preset.name
+        )));
     }
-    binary_response(response, "Deepgram Flux TTS", "audio/mpeg").await
+    binary_response(response, &preset.name, "audio/mpeg").await
 }
 
 pub async fn synthesize_speech_preview(

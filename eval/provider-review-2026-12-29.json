@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-29T03:42:52.370Z",
+  "generatedAt": "2026-12-29T04:37:58.174Z",
   "hasDrift": true,
-  "completedProbeCount": 12,
-  "attemptedProbeCount": 12,
+  "completedProbeCount": 14,
+  "attemptedProbeCount": 14,
   "failedProbeCount": 0,
   "staticValidation": {
-    "endpointCount": 124,
-    "modelCount": 2711,
+    "endpointCount": 125,
+    "modelCount": 2815,
     "errors": []
   },
   "duplex": {
@@ -567,10 +567,9 @@
       "discoveredCount": 4,
       "dynamicallyDiscoveredCount": 0,
       "differences": {
-        "unavailableCandidates": 2,
+        "unavailableCandidates": 1,
         "missingIds": [
-          "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-          "zai-org/GLM-5.2"
+          "deepseek-ai/DeepSeek-V4.1-Flash-1214"
         ]
       }
     },
@@ -859,8 +858,14 @@
     },
     {
       "endpointId": "speech_to_text:deepgram-realtime",
-      "status": "skipped",
-      "reason": "operation_catalog_not_supported"
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 15,
+      "differences": {
+        "newIds": [
+          "nova-2-ea"
+        ]
+      }
     },
     {
       "endpointId": "speech_to_text:mistral-realtime",
@@ -898,6 +903,13 @@
       "endpointId": "text_to_speech:deepgram-flux-tts",
       "status": "skipped",
       "reason": "operation_catalog_not_supported"
+    },
+    {
+      "endpointId": "text_to_speech:deepgram-aura-tts",
+      "status": "ok",
+      "discoveryScope": "public_catalog",
+      "discoveredCount": 104,
+      "differences": {}
     },
     {
       "endpointId": "text_to_speech:elevenlabs",

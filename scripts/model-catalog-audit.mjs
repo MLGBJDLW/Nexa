@@ -5,6 +5,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import {
   compareCatalogInventory,
+  deepgramCatalogRows,
   driftDetected,
   fetchCatalogPages,
   googleCatalogMethod,
@@ -148,6 +149,9 @@ async function buildStaticCatalog() {
           errors.push(`${endpointId}/${model.id}: replacement ${model.replacementModelId} has been removed`);
         }
         const lifecycle = inferredLifecycle(model);
+        if (surface === 'video' && model.selectable && ['removed', 'gated'].includes(lifecycle)) {
+          errors.push(`${endpointId}/${model.id}: unavailable video model marked selectable`);
+        }
         const access = inferredAccess(model, lifecycle);
         const productReadiness = inferredReadiness(model);
         if (!lifecycleValues.has(lifecycle)) errors.push(`${endpointId}/${model.id}: invalid lifecycle ${lifecycle}`);
@@ -183,7 +187,34 @@ async function buildStaticCatalog() {
   return { endpoints, errors };
 }
 
+function catalogResult(endpoint, rows, operationSpecific, discoveryScope) {
+  const comparison = compareCatalogInventory({ ...endpoint, operationSpecific }, rows);
+  return {
+    endpointId: endpoint.endpointId,
+    status: 'ok',
+    discoveredCount: rows.length,
+    discoveryScope,
+    unavailableCandidates: comparison.missingIds,
+    ...comparison,
+  };
+}
+
 async function probeEndpoint(endpoint) {
+  // One anonymous inventory serves two distinct v1 contracts. Do not send
+  // configured service credentials to the public catalog.
+  if (livePublicCatalogs && endpoint.provider === 'deepgram' && (
+    (endpoint.endpointId === 'speech_to_text:deepgram-realtime' && endpoint.baseUrl === 'wss://api.deepgram.com/v1/listen')
+    || (endpoint.endpointId === 'text_to_speech:deepgram-aura-tts' && endpoint.baseUrl === 'https://api.deepgram.com/v1')
+  )) {
+    const inventory = await deepgramInventoryPromise;
+    const retries = inventory.attempts ? { attempts: inventory.attempts, firstAttempt: inventory.firstAttempt } : {};
+    if (inventory.status !== 'ok') {
+      return { endpointId: endpoint.endpointId, status: inventory.status, reason: inventory.reason, ...retries };
+    }
+    const operation = endpoint.endpointId.split(':')[0];
+    const rows = inventory.models.filter(row => row.operation === operation);
+    return { ...catalogResult(endpoint, rows, true, 'public_catalog'), ...retries };
+  }
   const presetId = endpoint.endpointId.split(':')[1];
   const credentialEnv = discoveryCredentials.get(endpoint.endpointId)
     ?? `NEXA_${presetId.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_CATALOG_API_KEY`;
@@ -226,18 +257,8 @@ async function probeEndpoint(endpoint) {
         : ['speech_to_text:openrouter', 'text_to_speech:openrouter'].includes(endpoint.endpointId)
           ? summarizeAudioOperationModels(rows, endpoint.endpointId.split(':')[0], speechModels)
         : normalizeGatewayChatCatalog(endpoint.endpointId, rows);
-    const comparison = compareCatalogInventory({
-      ...endpoint,
-      operationSpecific: operationSpecific && endpoint.endpointId !== 'embedding:jina',
-    }, liveModels);
-    return {
-      endpointId: endpoint.endpointId,
-      status: 'ok',
-      discoveredCount: liveModels.length,
-      discoveryScope: credential ? 'credential_catalog' : 'public_catalog',
-      unavailableCandidates: comparison.missingIds,
-      ...comparison,
-    };
+    return catalogResult(endpoint, liveModels, operationSpecific && endpoint.endpointId !== 'embedding:jina',
+      credential ? 'credential_catalog' : 'public_catalog');
   } catch (error) {
     const reason = error instanceof Error && error.name === 'TimeoutError' ? 'timeout'
       : /^http_\d+$|^invalid_pagination$|^invalid_catalog$|^incomplete_catalog$/.test(error?.message) ? error.message : 'request_failed';
@@ -245,14 +266,18 @@ async function probeEndpoint(endpoint) {
   }
 }
 
-async function probePublicOperationInventory(source, project) {
+async function probePublicOperationInventory(source, project, readPage, retryTimeout = true) {
   if (!livePublicCatalogs) return { source, status: 'skipped', reason: 'live_public_not_enabled' };
   try {
-    const rows = await fetchCatalogPages(source);
+    const rows = await fetchCatalogPages(source, { readPage });
     const models = project(rows);
     if (rows.length > 0 && models.length === 0) return { source, status: 'error', reason: 'invalid_operation_contract' };
     return { source, status: 'ok', discoveredCount: models.length, models };
   } catch (error) {
+    if (retryTimeout && error?.name === 'TimeoutError') {
+      return { ...await probePublicOperationInventory(source, project, readPage, false),
+        attempts: 2, firstAttempt: 'timeout' };
+    }
     const reason = error instanceof Error && error.name === 'TimeoutError' ? 'timeout'
       : /^http_\d+$|^invalid_pagination$|^invalid_catalog$|^incomplete_catalog$/.test(error?.message) ? error.message : 'request_failed';
     return { source, status: 'error', reason };
@@ -319,6 +344,9 @@ staticCatalog.errors.push(...duplex.errors);
 const speechInventoryPromise = probePublicOperationInventory(
   'https://openrouter.ai/api/v1/audio/speech/models',
   summarizeSpeechInventory,
+);
+const deepgramInventoryPromise = probePublicOperationInventory(
+  'https://api.deepgram.com/v1/models', rows => rows, deepgramCatalogRows,
 );
 const probes = [];
 for (const endpoint of staticCatalog.endpoints) {

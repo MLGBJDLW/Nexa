@@ -1,6 +1,6 @@
 # 语音识别与合成供应商复核
 
-本轮以 2026-12-29 的 Nexa 工作区为基线。[识别目录](../../shared/stt-provider-presets.json)含 23 个预设和 119 条模型记录，[合成目录](../../shared/tts-provider-presets.json)含 15 个预设和 461 条记录。同一供应商的文件、流式、区域和语音模型路由分别计数。识别目录保留 4 个已下线 ID，供已有配置给出明确错误。Deepgram 将音色与语言放入模型 ID，所以 356 个合成 ID 代表 356 种声音选择。
+本轮以 2026-12-29 的 Nexa 工作区为基线。[识别目录](../../shared/stt-provider-presets.json)含 23 个预设和 119 条模型记录，[合成目录](../../shared/tts-provider-presets.json)含 16 个预设和 565 条记录。同一供应商的文件、流式、区域和语音模型路由分别计数。识别目录保留 4 个已下线 ID，供已有配置给出明确错误。Deepgram 将音色与语言放入模型 ID，Flux 的 356 个选择和 Aura 的 104 个选择分别绑定各自的协议版本。
 
 表中 **A** 表示官方接口结构或官方在线模型目录与本地请求、解析或目录回归均已核对。**B** 表示检查了厂商文档或项目源码，保留现有适配范围。**C** 表示公开清单间存在差异，或可用性取决于私有部署。没有用个人密钥执行付费请求。这里的证据不能推断账户权限、时延或音质。仅返回转写的实时识别与可以生成回复音频的双工会话分开配置。
 
@@ -27,7 +27,7 @@
 | elevenlabs-scribe | 2 | A | 新增 Scribe v3 及 v2 直连。通过 `xi-api-key` 和 multipart 的 `file`、`model_id` 请求转写。v3 为额外语言逐个重复 `secondary_language_codes`。只读原始 `text`，不触发付费编辑。未把 Scribe Live 或专门的医疗流程并入普通文件转写。[接口](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) · [多语种参数](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/batch/number-and-language-options) |
 | meta-transcribe | 1 | A | 保留 `muse-voice-transcribe-1.0` 和 `request` 与 `audio` 两段式请求。[Meta Muse](https://dev.meta.ai/docs/api-reference/voice/transcribe) |
 | tencent-realtime | 3 | A | 补入 `16k_zh_en_meeting_speaker`。与 Speaker 2.0 一样启用说话人分离，未开启跨会话声纹上下文。普通 2.0 保持无分离。[腾讯云 ASR V2，12 月 24 日更新](https://cloud.tencent.com/document/product/1093/131127) |
-| deepgram-realtime | 14 | B | Nova-3、医疗和制药专用 ID 及 Nova-2 路线保持语言限制和说话人设置。[Deepgram 模型与语言](https://developers.deepgram.com/docs/models-languages-overview) |
+| deepgram-realtime | 14 | A/C | [公开目录](https://api.deepgram.com/v1/models)按流式能力与型号去重后有 15 条 Nova 2/3 记录。14 条与预设相符。2023 年版本的 `nova-2-ea` 缺少当前[型号与语言说明](https://developers.deepgram.com/docs/models-languages-overview)，保留为待核验项。 |
 | deepgram-flux | 6 | B | 识别使用 `/v2/listen`，默认明确指定 `flux-general-multi-v1.5`。无版本别名可能仍指向 v1.0。[版本公告](https://developers.deepgram.com/changelog/2026/12/17) |
 | mistral | 5 | A | 文件默认调整为 Voxtral Mini Transcribe 3.1，保留 3.0、Small 和 2602 的独立 ID 与旧别名。[Mini 3.1](https://docs.mistral.ai/models/voxtral-mini-transcribe-3-1) · [Small 3.1](https://docs.mistral.ai/models/voxtral-small-transcribe-3-1) |
 | mistral-realtime | 3 | A | 实时识别默认调整为 Mini Transcribe Realtime 3.1。3.0 仍支持原生说话人分离。[实时模型](https://docs.mistral.ai/models/voxtral-mini-transcribe-realtime-3-1) |
@@ -40,6 +40,7 @@
 | openrouter | 56 | A | 56 个模型 ID 与在线清单一致。Fish S1、MAI Voice 2 及其 Flash 版本标记 2026-12-31 到期。保留现有播放格式约束与 PCM 转 WAV 的专用处理。[合成模型接口](https://openrouter.ai/api/v1/audio/speech/models) · [生命周期目录](https://openrouter.ai/api/v1/models?output_modalities=speech) |
 | groq | 2 | B | Orpheus 英语与沙特阿拉伯语分开选声，保留 200 字符限制。[Orpheus](https://console.groq.com/docs/text-to-speech/orpheus) |
 | deepgram-flux-tts | 356 | A | 新增 `POST /v2/speak`，使用 `Token` 鉴权、完整音色模型 ID 和 MP3。每次最多 2,000 字符。厂商表中 42 个语言后缀，239 个常规 ID、117 个抢先体验 ID。中文等抢先体验语言宜用文字写出数字与日期。默认 `flux-sienna-en`，中文可试 `flux-bo-zh`。[REST 接口](https://developers.deepgram.com/reference/speak/v-2/audio/generate) · [音色表](https://developers.deepgram.com/docs/flux-tts/voices) |
+| deepgram-aura-tts | 104 | A/C | [公开目录](https://api.deepgram.com/v1/models)列出 104 个 Aura 和 Aura-2 音色。其中 102 个同时出现在[厂商音色表](https://developers.deepgram.com/docs/tts-models)和 [OpenAPI 源码](https://github.com/deepgram/deepgram-api-specs/blob/main/openapi.yml)。`aura-2-leon-es` 和 `aura-2-valentina-es` 只出现在目录，需手动选择并验证账号。与 Flux 复用 MP3 播放与分段，使用 [v1/speak](https://developers.deepgram.com/docs/text-to-speech) 和 2,000 字符上限。 |
 | elevenlabs | 9 | B | 保留 Flash v2.5 低延迟默认、v4 对话及 v4 Turbo 等专用适配，旧 Turbo v2 仅兼容已有配置。[模型生命周期](https://elevenlabs.io/docs/overview/models) · [对话接口](https://elevenlabs.io/docs/api-reference/text-to-dialogue/convert) |
 | azure-speech | 1 | B | `neural` 是服务配置，地区与具体声音由端点和账户音色列表决定。[Azure REST](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech) |
 | minimax | 8 | B | 保留 Speech 2.8 Turbo 和 HD，2.6 及更早的 ID 留作兼容。[MiniMax 同步语音](https://platform.minimax.io/docs/api-reference/speech-t2a-http) |
@@ -69,4 +70,4 @@ cargo test -p nexa-core --lib tts_provider_catalog
 2. 在双工语音模型中选择 StepAudio Realtime 或 Grok Voice。添加独立语音密钥并保存后，重新启动应用，检查所选账户和模型。删除该账户后须重新选择。普通文本会话仍使用自己的模型连接。详见[双工接口复核](R7_DUPLEX_MODELS.zh-CN.md)。
 3. 在 `apps/desktop` 下运行 `npx playwright test e2e/mobile-settings-tabs.spec.ts`。测试用临时值模拟凭据，并检查传入测试连接的参数和本地偏好均无密钥。真实应用中按下测试连接会访问所选服务。
 
-本次另在临时 Android 模拟器中安装了独立调试版，实际触屏选取上述两种服务，验证了双工账户的新增、保存、重启恢复和删除。没有连接真实付费账户，未测生产服务的音质、地区可用性和计费。
+此前的临时 Android 模拟器实测覆盖双工账户的新增、保存、重启恢复和删除。本轮在 360 像素宽的 Chromium 测试页面中从 Flux 切换至 Aura，确认地址变为 v1、显示 104 项、默认选用 `aura-2-thalia-en` 且清空旧密钥。没有连接真实付费账户，未测生产服务的音质、地区可用性和计费。

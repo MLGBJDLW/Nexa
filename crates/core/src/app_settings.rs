@@ -177,7 +177,13 @@ impl TextToSpeechConfig {
                     .is_some_and(|value| !value.trim().is_empty())
             } else {
                 let model = crate::tts_provider_catalog::tts_catalog_model(self, &self.model);
-                if self.voice.trim().is_empty() {
+                if matches!(
+                    self.api_style.as_str(),
+                    "deepgram_aura_speech" | "deepgram_flux_speech"
+                ) && (!self.voice.trim().is_empty() || self.output_format != "mp3")
+                {
+                    false
+                } else if self.voice.trim().is_empty() {
                     model.is_some_and(|model| model.voice_optional)
                 } else {
                     model.is_none_or(|model| !model.voice_removed(&self.voice))

@@ -58,8 +58,8 @@ record was read. **B** means an official reference, model card or release
 notice was checked. **C** means verification was partial because of a
 dynamic website, stale snapshot, unavailable page or runtime-only contract.
 Grades apply to the listed decision. A row never certifies every model
-on the endpoint. No paid inference, user credentials, private catalog,
-local installation or account entitlement check was used.
+on the endpoint. The public audit used no account keys. A separate read-only
+check queried the signed-in subscription runtimes without sending prompts.
 
 The direct URL audit covered 379 distinct documentation links on active
 and legacy non-OpenRouter presets, plus OpenRouter route checks, registry
@@ -86,14 +86,14 @@ eligible models that are absent from the static list.
 | [vertex](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-hydrogen) | 17 | B | Retain Google publisher routing and its [independent lifecycle](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions). |
 | [vertex-anthropic](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/opus-5-5) | 20 | B | Keep Google-managed Claude endpoints separate from native Anthropic model IDs. |
 | [bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html) | 30 | B | Checked the [lifecycle reference](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle.html). Region and inference profile are part of model identity. |
-| [google](https://aistudio.google.com/docs/models) | 26 | B | Retain AI Studio model-specific tools and [shutdown dates](https://aistudio.google.com/docs/deprecations). Argon remains retired on the direct route. |
+| [google](https://aistudio.google.com/docs/models) | 26 | B | [Argon](https://aistudio.google.com/docs/deprecations#gemini-4-deprecated-models) is unavailable to new projects. Existing projects keep the explicit ID with a warning because Google now routes it to Carbon. Vertex and OpenRouter have independent lifecycles. |
 | [deepseek](https://api-docs.deepseek.com/quick_start/pricing/) | 4 | B | Pricing lists all four direct IDs. The December 25 [update](https://api-docs.deepseek.com/updates/) covers Search API functionality. Keep the December 14 Flash snapshot. |
 | [xai](https://docs.grok.com/developers/models/grok-4.7) | 15 | B | Checked Grok 4.7 and its [model directory](https://docs.grok.com/developers/models). Realtime voice follows a separate transport. |
 | [xiaomi-mimo](https://mimo.mi.com/models/en-US/mimo-v2.6-pro) | 5 | B | Keep the MiMo 2.6 Pro and Flash routes distinct from the higher-speed variant. |
 | [meta-model-api](https://dev.meta.ai/docs/muse-spark) | 8 | B | Preserve documented Muse availability and the direct API namespace. |
 | [minimax](https://platform.minimax.io/docs/api-reference/text-openai-api) | 13 | B | Keep the global text API and listed M4 family. Reviewed [release notes](https://platform.minimax.io/docs/release-notes/models). |
 | [minimax-us](https://platform.minimax.io/docs/guides/text-models-matrix) | 2 | B | The US matrix lists M4 and M4 Highspeed. Other regional models stay out. |
-| [mistral](https://docs.mistral.ai/models/) | 20 | C | The cached [1214 card](https://docs.mistral.ai/models/deepseek-v4-flash-1214) documents 1M context and 128K output. The live page and release note returned 404 while the index showed 1017. Keep both existing records pending a dated change. |
+| [mistral](https://docs.mistral.ai/models/) | 20 | C | The 1214 card and release note returned 404. Current [rate limits](https://docs.mistral.ai/inference/rate-limits) still list 1214, and the [1017 card](https://docs.mistral.ai/models/deepseek-v4-flash-1017) remains available. Keep both IDs pending a dated change. |
 | [ollama](https://ollama.com/search?c=tools) | 35 | B | Published tool tags are candidates. The installed server determines names and usable context. |
 | [strata](https://github.com/Niko1221/Strata/blob/main/docs/AI_REFERENCE.md) | 0 | B | The runtime provides OpenAI-compatible model discovery. No local model assumed. |
 | [lmstudio](https://lmstudio.ai/docs/developer/openai-compat/models) | 0 | B | Keep runtime discovery for loaded or downloaded models. |
@@ -111,7 +111,7 @@ eligible models that are absent from the static list.
 | [baichuan](https://platform.baichuan-ai.com/docs-v2/api) | 10 | C | The web shell lists operation groups. The [medical API](https://platform.baichuan-ai.com/docs/medical) documents a specialized endpoint. No new general chat ID established. |
 | [baseten](https://www.baseten.co/resources/changelog/glm-54-available-on-baseten/) | 21 | B | The GLM 5.4 launch notice supports the existing published route. |
 | [verda](https://docs.verda.com/inference/models/glm-5-4/) | 4 | B | Keep the documented hyphenated Verda model name. |
-| [friendli](https://api.friendli.ai/serverless/v1/models) | 6 | A | Four IDs returned. Two listed records were absent. Card retries returned 429. Retain the GLM 5.2 deprecation and the exact DeepSeek 1214 record. |
+| [friendli](https://api.friendli.ai/serverless/v1/models) | 6 | A | Four IDs returned. [The December 28 deadline](MODEL_CATALOG_EVIDENCE_2026_12_29.md) passed and GLM 5.2 is now marked removed. The [DeepSeek 1214 card](https://friendli.ai/models/deepseek-ai/DeepSeek-V4.1-Flash-1214) has no such notice. |
 | [zenmux](https://zenmux.ai/api/v1/models) | 13 | A | All 13 curated IDs returned. Preserve the known Helium output ceiling for the same reason as Vercel. |
 | [tencent-tokenhub-cn](https://cloud.tencent.com/document/product/1823/130051) | 41 | C | The mainland table returned an empty body. No cross-region inference was made. |
 | [tencent-tokenhub-cn-sg](https://cloud.tencent.com/document/product/1823/130051) | 39 | C | The mainland account’s Singapore endpoint uses its own route. The shared source did not return the table. |
@@ -221,7 +221,8 @@ node scripts/model-catalog-audit.mjs --live-public --output target/r7-text/after
 node --test scripts/model-catalog-audit.test.mjs apps/desktop/scripts/provider-operations.test.mjs apps/desktop/scripts/provider-picker.test.mjs apps/desktop/scripts/provider-lifecycle.test.mjs apps/desktop/scripts/provider-routing.test.mjs apps/desktop/scripts/subscription-model-catalog.test.mjs
 ```
 
-The post-change public audit returned all twelve configured inventories.
+The [post-change public audit](../../eval/provider-review-2026-12-29.json)
+returned all fourteen configured operation inventories.
 The six text and decision inventories had no remaining lifecycle,
 expiration or capability changes. The audit still reports unverified
 candidates and variations in parameter support and output limits. All

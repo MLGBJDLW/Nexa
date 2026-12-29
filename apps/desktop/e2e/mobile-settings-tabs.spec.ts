@@ -53,6 +53,13 @@ test('phone cloud dictation and read-aloud pick the Scribe and Flux routes indep
   await expect(output.locator('input[type=url]')).toHaveValue('https://api.deepgram.com/v2');
   await expect(output.locator('input[list$="-voices"]')).toHaveCount(0);
   await expect(output.locator('datalist[id$="-models"] option')).toHaveCount(356);
+  await output.locator('input[type=password]').fill('temporary-flux-key');
+  await output.locator('select').selectOption('deepgram-aura-tts');
+  await expect(output.locator('input[type=password]')).toHaveValue('');
+  await expect(output.locator('input[list$="-models"]')).toHaveValue('aura-2-thalia-en');
+  await expect(output.locator('input[type=url]')).toHaveValue('https://api.deepgram.com/v1');
+  await expect(output.locator('input[list$="-voices"]')).toHaveCount(0);
+  await expect(output.locator('datalist[id$="-models"] option')).toHaveCount(104);
 });
 
 test('phone settings animate the selection, keep drafts and respect reduced motion', async ({page}) => {

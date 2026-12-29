@@ -49,6 +49,17 @@ test('new STT choices keep old explicit IDs selectable and separate synthesis fr
   assert.ok(isTextToSpeechConfigured(config));
   assert.equal(playback.speechPlaybackInputLimit(config),2000);
   assert.equal(isTextToSpeechConfigured({...config, model:'flux-general-en'}),false);
+  const aura = tts.TTS_PROVIDER_PRESETS.find(p => p.id === 'deepgram-aura-tts');
+  assert.equal(tts.defaultTtsItem(aura.models).id, 'aura-2-thalia-en');
+  assert.equal(aura.models.filter(model => model.descriptor.lifecycle === 'active').length, 102);
+  assert.equal(aura.models.filter(model => model.descriptor.lifecycle === 'gated').length, 2);
+  const auraConfig = {...config, ...aura, model: 'aura-asteria-en'};
+  assert.ok(isTextToSpeechConfigured(auraConfig));
+  assert.equal(tts.ttsVoiceForModel(aura, auraConfig.model, 'old-voice'), '');
+  assert.equal(playback.speechPlaybackInputLimit(auraConfig), 2000);
+  for (const invalid of [{voice: 'old'}, {outputFormat: 'wav'}, {model: config.model}, {baseUrl: flux.baseUrl}]) {
+    assert.equal(isTextToSpeechConfigured({...auraConfig, ...invalid}), false);
+  }
   for (const id of ['mistral','mistral-realtime']) {
     const row=tts.TTS_PROVIDER_PRESETS.find(p=>p.id===id);
     assert.equal(tts.defaultTtsItem(row.models).id,'voxtral-mini-tts-3-1');

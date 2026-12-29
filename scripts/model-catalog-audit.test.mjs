@@ -13,6 +13,7 @@ import videoPresets from '../shared/video-provider-presets.json' with { type: 'j
 import {
   compareEndpointModels,
   compareCatalogInventory,
+  deepgramCatalogRows,
   fetchCatalogPages,
   googleCatalogMethod,
   mistralCatalogCapability,
@@ -298,6 +299,10 @@ await assert.rejects(fetchCatalogPages('https://catalog.example/models', {
 
 assert.deepEqual(normalizeCatalogModel('video', { modelId: 'MiniMax-H3', displayName: 'MiniMax H3', releaseStatus: 'ga', selectable: true }), { modelId: 'MiniMax-H3', displayName: 'MiniMax H3', releaseStatus: 'ga', selectable: true, id: 'MiniMax-H3', name: 'MiniMax H3', status: 'active' });
 assert.equal(normalizeCatalogModel('video', { modelId: 'gated', displayName: 'Gated', releaseStatus: 'unverified' }).status, 'gated');
+for (const model of videoPresets.flatMap(preset => preset.models).filter(m => m.releaseStatus === 'contract_pending')) {
+  assert.equal(normalizeCatalogModel('video', model).status, 'gated');
+  assert.equal(model.selectable, false);
+}
 
 // A withdrawn deadline is explicit evidence, unlike missing metadata; it is
 // not by itself permission to reactivate a retired model.
@@ -310,6 +315,21 @@ for (const metadata of [{}, { expiration_date: undefined }, { expiration_date: '
 }
 assert.deepEqual(compareEndpointModels(endpoint, [{ id: 'model-a', expiration_date: null }]).expirationChanged, []);
 
+const deepgramPage = {
+  stt: [
+    { canonical_name: 'nova-3-general', streaming: true },
+    { canonical_name: 'nova-3-general', streaming: true },
+    { canonical_name: 'nova-2-batch', streaming: false },
+    { canonical_name: 'flux-general-en', streaming: true },
+  ],
+  tts: [{ canonical_name: 'aura-2-thalia-en' }, { canonical_name: 'flux-sienna-en' }],
+};
+assert.deepEqual(deepgramCatalogRows(deepgramPage), [
+  { id: 'nova-3-general', operation: 'speech_to_text' },
+  { id: 'aura-2-thalia-en', operation: 'text_to_speech' },
+]);
+assert.throws(() => deepgramCatalogRows({ ...deepgramPage, stt: [{}] }), /invalid_catalog/);
+assert.throws(() => deepgramCatalogRows({ ...deepgramPage, tts: [] }), /incomplete_catalog/);
 const speechOutput = (voices, formats) => ({
   type: 'speech',
   supported_parameters: {
@@ -581,6 +601,8 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
   assert.equal(isChatModelId('subquadratic/subq-snap-1.3'), false);
   assert.equal(model('openai', 'gpt-5').status, 'removed');
   assert.equal(model('google', 'gemini-4-argon').replacementModelId, 'gemini-4-carbon');
+  assert.equal(model('google', 'gemini-4-argon').access, 'account_enablement');
+  assert.ok(model('anthropic', 'claude-haiku-4-5').aliases.includes('claude-haiku-4-5-20251001'));
   assert.equal(model('vertex', 'gemini-4-argon').status, 'active');
   assert.equal(model('openrouter', 'google/gemini-4-argon').status, 'active');
 }

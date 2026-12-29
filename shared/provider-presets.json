@@ -27985,6 +27985,10 @@
       {
         "id": "claude-haiku-4-5",
         "name": "Claude Haiku 4.5",
+        "aliases": ["claude-haiku-4-5-20251001"],
+        "source": "official",
+        "lastVerifiedAt": "2026-12-29",
+        "documentationRef": "https://platform.claude.com/docs/en/about-claude/models/overview",
         "tagKey": "providers.tagFastest",
         "capabilities": {
           "reasoning": {
@@ -30419,8 +30423,8 @@
         "maxOutputTokens": 65536,
         "source": "official",
         "status": "deprecated",
-        "access": "public",
-        "lastVerifiedAt": "2026-12-03",
+        "access": "account_enablement",
+        "lastVerifiedAt": "2026-12-29",
         "modalities": [
           "text",
           "image",
@@ -30458,7 +30462,7 @@
             }
           }
         },
-        "documentationRef": "https://aistudio.google.com/docs/changelog#12-01-2026",
+        "documentationRef": "https://aistudio.google.com/docs/deprecations#gemini-4-deprecated-models",
         "deprecationDate": "2026-12-15",
         "replacementModelId": "gemini-4-carbon"
       },
@@ -32701,10 +32705,10 @@
             }
           }
         },
-        "documentationRef": "https://docs.mistral.ai/resources/release-notes/2026-12-22-deepseek-v4-1-flash-1214-release.md",
+        "documentationRef": "https://docs.mistral.ai/models/deepseek-v4-flash-1017",
         "replacementModelId": "deepseek-v4-1-flash-1214"
       },
-      {"id":"deepseek-v4-1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-22","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}},"documentationRef":"https://docs.mistral.ai/resources/release-notes/2026-12-22-deepseek-v4-1-flash-1214-release.md"},
+      {"id":"deepseek-v4-1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-24","releaseDate":"2026-12-22","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}},"documentationRef":"https://docs.mistral.ai/inference/rate-limits"},
       {
         "id": "mistral-medium-3-5",
         "name": "Mistral Medium 3.5",
