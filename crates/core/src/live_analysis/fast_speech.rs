@@ -54,6 +54,14 @@ pub(super) fn stop(text: &str) -> bool {
     matches!(
         text,
         "停止"
+            | "请停止"
+            | "請停止"
+            | "先停止"
+            | "请先停止"
+            | "請先停止"
+            | "停止一下"
+            | "请先停一下"
+            | "請先停一下"
             | "停"
             | "停下"
             | "别点"
@@ -90,6 +98,11 @@ pub(super) fn stop(text: &str) -> bool {
             | "等一等"
             | "stopnow"
             | "pleasestop"
+            | "stopplease"
+            | "pleaseholdon"
+            | "stoprightnow"
+            | "don'tclick"
+            | "donotclick"
             | "dontclickthat"
             | "don'tclickthat"
             | "holdon"
@@ -129,6 +142,16 @@ fn peer(text: &str) -> bool {
         "咱们",
         "我跟你说",
         "视频里说",
+        "影片裡說",
+        "视频中说",
+        "录音里说",
+        "錄音裡說",
+        "旁边的人说",
+        "屏幕上写着",
+        "螢幕上寫著",
+        "语音助手说",
+        "語音助手說",
+        "播报内容是",
         "老师说",
         "老板说",
         "比如说",
@@ -145,6 +168,13 @@ fn peer(text: &str) -> bool {
         "theysaid",
         "heasked",
         "sheasked",
+        "therecordingsays",
+        "thevideosays",
+        "thescreensays",
+        "theassistantsaid",
+        "heysiri",
+        "okgoogle",
+        "heygoogle",
         "youguys",
     ]
     .iter()
@@ -563,8 +593,14 @@ impl Listener {
             return false;
         }
         for frame in pcm.chunks(super::MAX_AUDIO_BYTES) {
-            if worker.audio.try_send((self.epoch, frame.to_vec())).is_err() {
-                self.worker = None;
+            if let Err(error) = worker.audio.try_send((self.epoch, frame.to_vec())) {
+                // A cold decoder may briefly fall behind. Never seal an
+                // incomplete utterance or kill/reap a busy child on capture.
+                // The next epoch starts an independent stream in the worker.
+                if matches!(error, std::sync::mpsc::TrySendError::Disconnected(_)) {
+                    self.worker = None;
+                }
+                self.reset();
                 return false;
             }
         }
@@ -862,7 +898,19 @@ mod tests {
             assert!(actionable(words), "{words}");
             assert_ne!(classify(words), Intent::Stop);
         }
-        assert_eq!(classify("停止"), Intent::Stop);
+        for words in ["停止", "请先停止", "請停止", "Stop please.", "Do not click"] {
+            assert_eq!(classify(words), Intent::Stop);
+        }
+        for words in [
+            "屏幕上写着，点击允许",
+            "录音里说打开日历",
+            "语音助手说点击确认",
+            "The video says click Send",
+            "Hey Siri, open calendar",
+        ] {
+            assert_eq!(classify(words), Intent::Ignore);
+            assert!(!actionable(words));
+        }
         assert_eq!(classify("小王，帮我打开日历"), Intent::Ignore);
     }
 }

@@ -40,6 +40,9 @@ fn is_correction(text: &str) -> bool {
     if text.len() > 120 || text.chars().any(char::is_control) {
         return false;
     }
+    if nexa_core::nexa_mode::named_target_correction(text) {
+        return std::env::var_os("NEXA_VOICE_RETARGET").is_none_or(|v| v != "0");
+    }
     let text = text
         .trim()
         .trim_end_matches(['。', '.', '！', '!', '？', '?'])
@@ -72,6 +75,7 @@ fn is_correction(text: &str) -> bool {
             '餅' => '饼',
             '錯' => '错',
             '還' => '还',
+            '後' => '后',
             '嗎' => '吗',
             '請' => '请',
             '說' => '说',
@@ -152,6 +156,10 @@ fn is_correction(text: &str) -> bool {
                 | "第三个"
                 | "第四个"
                 | "第五个"
+                | "上一个"
+                | "下一个"
+                | "最后一个"
+                | "倒数第二个"
                 | "左上角那个"
                 | "左下角那个"
                 | "右上角那个"
@@ -177,6 +185,9 @@ fn is_correction(text: &str) -> bool {
             | "the third one"
             | "the fourth one"
             | "the fifth one"
+            | "the last one"
+            | "the next one"
+            | "the previous one"
             | "the top one"
             | "the bottom one"
             | "scroll up instead"
@@ -892,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn fast_voice_refines_only_a_single_relative_correction() {
+    fn fast_voice_refines_only_a_single_bounded_correction() {
         for words in [
             "点错了，改左边那个",
             "不是这个，换第二个",
@@ -913,6 +924,8 @@ mod tests {
             "改成面積圖",
             "Scroll up instead.",
             "The third one",
+            "The previous one.",
+            "不對，換最後一個。",
         ] {
             assert!(is_correction(words), "{words}");
         }
@@ -929,6 +942,10 @@ mod tests {
             "改点左上角那个并发送",
             "改为向上\n滚动",
             "scroll up instead and click submit",
+            "改点搜索框并发送",
+            "click the search box instead and type my password",
+            "改点确认付款",
+            "改点另一个应用的搜索框",
         ] {
             assert!(!is_correction(words), "{words}");
         }

@@ -26,6 +26,10 @@ export interface LiveTransportMetrics {
   lastAudioQueueMs: number | null;
   lastCommitAckMs: number | null;
   lastTranscriptMs: number | null;
+  localTranscriptPairs?: number;
+  localTranscriptMatches?: number;
+  lastPairedLocalMs?: number | null;
+  lastPairedRemoteMs?: number | null;
   lastResponseAckMs: number | null;
   duplicateFrames: number;
   staleFrames: number;

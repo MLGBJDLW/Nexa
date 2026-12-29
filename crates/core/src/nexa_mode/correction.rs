@@ -4,8 +4,61 @@ use crate::agent::CancellationToken;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
+/// Only a single, explicitly amended destination in the current application.
+/// Keep the original transcript for the actor. This predicate cannot authorize
+/// a gesture or a new application, and always requires another observation.
+pub fn named_target_correction(text: &str) -> bool {
+    if text.len() > 120 || text.chars().any(char::is_control) {
+        return false;
+    }
+    let text = text.trim().trim_end_matches(['。', '.', '！', '!']).trim();
+    let text = text.to_ascii_lowercase();
+    let text = text
+        .strip_prefix("不对，")
+        .or_else(|| text.strip_prefix("不對，"))
+        .or_else(|| text.strip_prefix("no, "))
+        .unwrap_or(&text);
+    if let Some(target) = ["改点", "改點", "改为点击", "改為點擊", "改选", "改選"]
+        .into_iter()
+        .find_map(|verb| text.strip_prefix(verb))
+    {
+        return matches!(
+            target.trim(),
+            "设置"
+                | "設定"
+                | "設置"
+                | "设置按钮"
+                | "設定按鈕"
+                | "設置按鈕"
+                | "搜索框"
+                | "搜尋框"
+                | "搜索栏"
+                | "搜尋欄"
+                | "筛选器"
+                | "篩選器"
+                | "地址栏"
+                | "網址列"
+                | "地址欄"
+        );
+    }
+    matches!(
+        text,
+        "click settings instead"
+            | "click the settings button instead"
+            | "click the search box instead"
+            | "click the address bar instead"
+            | "select the filter instead"
+    )
+}
+
 #[derive(Clone, Debug, Default)]
-pub struct VoiceCorrection(Arc<Mutex<Option<Window>>>);
+pub struct VoiceCorrection(Arc<Mutex<Samples>>);
+
+#[derive(Debug, Default)]
+struct Samples {
+    generation: u64,
+    window: Option<Window>,
+}
 
 #[derive(Debug)]
 struct Window {
@@ -39,7 +92,7 @@ impl PausedSample {
 
 impl VoiceCorrection {
     pub fn pause(&self) -> Option<PausedSample> {
-        let window = self.0.lock().ok()?.take()?;
+        let window = self.0.lock().ok()?.window.take()?;
         let (reply, receiver) = oneshot::channel();
         window.interrupt.send(receiver).ok()?;
         Some(PausedSample {
@@ -57,21 +110,35 @@ impl VoiceCorrection {
         progress: impl std::future::Future<Output = T>,
     ) -> Result<T, Option<String>> {
         let (interrupt, mut request) = oneshot::channel();
-        *self.0.lock().unwrap() = Some(Window { frame, interrupt });
+        let generation = {
+            let mut state = self.0.lock().unwrap();
+            state.generation = state.generation.wrapping_add(1);
+            state.window = Some(Window { frame, interrupt });
+            state.generation
+        };
+        // A late decoder or held proposal must neither resume a superseded
+        // sample nor close the newer pause window, even on the same frame.
+        let retire = || {
+            let mut state = self.0.lock().unwrap();
+            if state.generation != generation {
+                return false;
+            }
+            state.window.take();
+            !cancel.is_cancelled()
+        };
         tokio::pin!(progress);
         let mut held = None;
         let pending = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
                 request.close();
-                self.0.lock().unwrap().take();
+                retire();
                 return Err(None);
             }
             pending = &mut request => pending.ok(),
             result = &mut progress => {
                 request.close();
-                self.0.lock().unwrap().take();
-                if cancel.is_cancelled() {
+                if !retire() {
                     return Err(None);
                 }
                 match request.try_recv() {
@@ -92,7 +159,7 @@ impl VoiceCorrection {
             result = tokio::time::timeout(std::time::Duration::from_secs(15), pending) =>
                 result.ok().and_then(Result::ok),
         };
-        match resolution {
+        let result = match resolution {
             Some(Resolution::Correction(text)) => Err(Some(text)),
             Some(Resolution::BackgroundSound) => match held {
                 Some(value) => Ok(value),
@@ -103,6 +170,11 @@ impl VoiceCorrection {
                 },
             },
             None => Err(None),
+        };
+        if retire() {
+            result
+        } else {
+            Err(None)
         }
     }
 }
@@ -110,6 +182,29 @@ impl VoiceCorrection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn nexa_mode_new_generation_retires_held_sound_and_corrections_on_same_frame() {
+        for noise in [true, false] {
+            let correction = VoiceCorrection::default();
+            let cancel = CancellationToken::new();
+            let old = correction
+                .wait(7, &cancel, async {
+                    let paused = correction.pause().unwrap();
+                    let newer = correction.wait(7, &cancel, std::future::pending::<()>());
+                    tokio::pin!(newer);
+                    assert!(futures::poll!(&mut newer).is_pending());
+                    if noise {
+                        assert!(paused.background_sound());
+                    } else {
+                        assert!(paused.steer("改点搜索框"));
+                    }
+                    "stale"
+                })
+                .await;
+            assert!(matches!(old, Err(None)));
+        }
+    }
 
     #[tokio::test]
     async fn nexa_mode_pause_discards_ready_proposal_and_is_single_use() {

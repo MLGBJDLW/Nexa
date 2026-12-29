@@ -330,6 +330,21 @@ fn input_outcome(args: &Value, receipt: &ToolDispatchSummary) -> InputOutcome {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ObservationBarrier {
+    Reconcile(u64),
+    Retarget(u64),
+}
+
+impl ObservationBarrier {
+    fn instruction(self) -> &'static str {
+        match self {
+            Self::Reconcile(_) => "Previous delivery uncertain. Only observe until that result is reconciled. Never repeat it.",
+            Self::Retarget(_) => "A different target was requested. Observe the full desktop again and locate the new target in the same application. Never reuse old coordinates or repeat an earlier action.",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::agent) struct DesktopProgress {
     pub(super) task: crate::control_history::task::Checklist,
@@ -348,7 +363,7 @@ pub(in crate::agent) struct DesktopProgress {
     recent: VecDeque<(&'static str, &'static str)>,
     verified: VecDeque<(&'static str, u64)>,
     latest_frame: Option<u64>,
-    observe_after: Option<u64>,
+    observe_after: Option<ObservationBarrier>,
     pending_check: bool,
     stale_clicks: u8,
     checks_used: u8,
@@ -459,11 +474,21 @@ impl DesktopProgress {
         self.invalid = None;
         self.invalid_count = 0;
         if self.sequence.is_some() {
-            self.publish(messages, None, None, if self.needs_observation() {
-                "Correction received. Only observe to reconcile the previous uncertain effect. Never repeat it."
-            } else {
-                "Apply the correction to the existing object or unsent draft. Keep earlier constraints and completed work. Discard earlier coordinates. Recheck the target and selection before acting."
-            });
+            if !self.input_stopped()
+                && !self.needs_observation()
+                && words
+                    .iter()
+                    .any(|text| crate::nexa_mode::named_target_correction(text))
+            {
+                self.observe_after = Some(ObservationBarrier::Retarget(
+                    self.latest_frame.unwrap_or_default(),
+                ));
+                self.pending_check = true;
+            }
+            self.publish(messages, None, None, self.observe_after.map_or(
+                "Apply the correction to the existing object or unsent draft. Keep earlier constraints and completed work. Discard earlier coordinates. Recheck the target and selection before acting.",
+                ObservationBarrier::instruction,
+            ));
         }
     }
 
@@ -714,9 +739,8 @@ impl DesktopProgress {
                     },
                     reason: if self.stopped || sequence.remaining() == 0 {
                         "Input stopped. Wait for a new user request. Do not repeat any earlier input.".into()
-                    } else if self.observe_after.is_some() {
-                        "Previous delivery uncertain. Only observe until that result is reconciled."
-                            .into()
+                    } else if let Some(barrier) = self.observe_after {
+                        barrier.instruction().into()
                     } else if let Some(frame) = sequence.stale_frame(&args) {
                         format!("No input sent. Use the latest numbered image (FRAME {frame} or newer) to replan, never the earlier point.")
                     } else {
@@ -939,11 +963,33 @@ impl DesktopProgress {
             } else if artifacts.is_some_and(|a| a["code"] == "loop_guard_blocked") {
                 "repeat withheld"
             } else if matches!(kind, "observe" | "look") {
-                if frame
-                    .zip(self.observe_after)
-                    .is_some_and(|(n, floor)| n > floor)
-                {
-                    self.observe_after = None;
+                match self.observe_after {
+                    Some(ObservationBarrier::Reconcile(floor))
+                        if frame.is_some_and(|n| n > floor) =>
+                    {
+                        self.observe_after = None;
+                    }
+                    Some(ObservationBarrier::Retarget(floor)) => {
+                        // One fresh read bound to the exact suspended view.
+                        // A second read could mistake a popup for the owner.
+                        self.observe_after = None;
+                        self.stopped |= !(kind == "observe"
+                            && !receipt.is_error
+                            && self.detail_frame.is_none()
+                            && floor > 0
+                            && frame.is_some_and(|n| n > floor)
+                            && data.is_some_and(|d| {
+                                d["status"] == "inspection"
+                                    && d["fullDesktop"] == true
+                                    && d["baselineFrame"] == floor
+                                    && d["sameReceiver"] == true
+                                    && d["sameView"] == true
+                                    && d["inputEpochMatched"] != false
+                                    && d["evidence"]["uncertain"] == false
+                                    && d["evidence"]["delivery"] == "not_sent"
+                            }));
+                    }
+                    _ => {}
                 }
                 if frame.is_some() {
                     "observed"
@@ -955,7 +1001,9 @@ impl DesktopProgress {
                 receipt.is_error,
                 artifacts,
             ) {
-                self.observe_after = Some(args["frame"].as_u64().unwrap_or_default());
+                self.observe_after = Some(ObservationBarrier::Reconcile(
+                    args["frame"].as_u64().unwrap_or_default(),
+                ));
                 "effect uncertain"
             } else if stale
                 || receipt.is_error && data.is_some_and(|d| d["status"] == "shortcut_withheld")
@@ -1036,10 +1084,23 @@ impl DesktopProgress {
                         && data["evidence"]["uncertain"] == false
                     {
                         step.more = true;
+                        if id == call.id
+                            && frame.is_some()
+                            && !self.stopped
+                            && data["sameReceiver"] == true
+                            && data["inputEpochMatched"] == true
+                            && data["evidence"]["delivery"] == "delivered"
+                            && data["evidence"]["effectObserved"] == true
+                        {
+                            sequence.verified_progress();
+                            self.checks_used = 0;
+                        }
                     }
                     let admitted =
                         if receipt.is_error && !replacement && data["status"] == "stale_no_input" {
-                            self.observe_after = Some(args["frame"].as_u64().unwrap_or_default());
+                            self.observe_after = Some(ObservationBarrier::Reconcile(
+                                args["frame"].as_u64().unwrap_or_default(),
+                            ));
                             &Value::Null
                         } else {
                             data
@@ -1047,7 +1108,9 @@ impl DesktopProgress {
                     self.stopped |= id != call.id
                         || !sequence.finish_desktop(&step, admitted, receipt.is_error);
                     if status == "effect uncertain" || data["evidence"]["uncertain"] == true {
-                        self.observe_after = Some(args["frame"].as_u64().unwrap_or_default());
+                        self.observe_after = Some(ObservationBarrier::Reconcile(
+                            args["frame"].as_u64().unwrap_or_default(),
+                        ));
                         self.stopped |= data["evidence"]["delivery"] != "requested";
                     }
                 }
@@ -1065,8 +1128,8 @@ impl DesktopProgress {
         let invalid = self.invalid.take();
         let next = if self.answer_only() {
             "No more input. Report only verified progress. If the result is unclear name the last action and what could not be confirmed."
-        } else if self.needs_observation() {
-            "Input may have occurred. Only observe the current desktop. Reconcile the effect before any further input."
+        } else if let Some(barrier) = self.observe_after {
+            barrier.instruction()
         } else if status == "observed"
             && self
                 .recent
@@ -1865,6 +1928,40 @@ mod tests {
     }
 
     #[test]
+    fn control_task_small_verified_scrolls_advance_but_unchanged_scrolls_still_stop() {
+        let words = ["scroll down"; 6].join("; ");
+        for moved in [false, true] {
+            let mut state = DesktopProgress::for_request(true, &words);
+            state.task = crate::control_history::task::Checklist::start(&words);
+            let mut messages = Vec::new();
+            for n in 1..=6 {
+                let args = json!({"action":"scroll","frame":n,"x":82,"y":210,"scroll_y":3});
+                assert!(state.before_dispatch(&[request(&args)], |_| None).is_none());
+                result(
+                    &mut state,
+                    &mut messages,
+                    args,
+                    false,
+                    json!({"data":{
+                        "frame":n+1,"baselineFrame":n,"status":"input_delivered","sameReceiver":true,
+                        "screenChanged":false,"targetRegionChanged":moved,"inputEpochMatched":true,
+                        "evidence":{"delivery":"delivered","effectObserved":true,"uncertain":false}
+                    }}),
+                );
+                if state.stopped {
+                    break;
+                }
+            }
+            assert_eq!(state.task.position(), if moved { 6 } else { 0 });
+            assert_eq!(state.stopped, !moved);
+            assert_eq!(
+                state.sequence.unwrap().remaining(),
+                LIMIT - if moved { 6 } else { 3 }
+            );
+        }
+    }
+
+    #[test]
     fn fast_computer_use_only_counts_confirmed_dispatches_and_keeps_shortcuts() {
         let mut state = DesktopProgress::default();
         let mut messages = Vec::new();
@@ -2025,6 +2122,68 @@ mod tests {
             .unwrap();
         assert!(!expired.reason.contains("FRAME 52"));
         assert!(state.latest_frame.is_none());
+    }
+
+    #[test]
+    fn fast_desktop_named_correction_requires_a_new_complete_inspection() {
+        let read = json!({"action":"observe"});
+        let click = |frame| request(&json!({"action":"click","x":70,"y":110,"frame":frame}));
+        let inspection = |frame| {
+            json!({"data":{"frame":frame,"fullDesktop":true,"sameView":true,"sameReceiver":true,"baselineFrame":12,
+            "status":"inspection","evidence":{"uncertain":false,"delivery":"not_sent"}}})
+        };
+        let prepare = |correction: &str| {
+            let mut state = DesktopProgress::for_request(true, "click the icon");
+            let mut messages = Vec::new();
+            assert!(state.before_dispatch(&[request(&read)], |_| None).is_none());
+            result(
+                &mut state,
+                &mut messages,
+                read.clone(),
+                false,
+                inspection(12),
+            );
+            assert_eq!(state.correction_frame(), Some(12));
+            state.apply_corrections(&mut messages, &[correction.into()]);
+            assert!(state.take_check());
+            assert!(!state.take_check());
+            assert!(state.correction_frame().is_none());
+            assert!(state.before_dispatch(&[click(12)], |_| None).is_some());
+            assert!(state.before_dispatch(&[request(&read)], |_| None).is_none());
+            (state, messages)
+        };
+        for bad in [
+            "frame",
+            "baselineFrame",
+            "sameReceiver",
+            "sameView",
+            "fullDesktop",
+            "evidence",
+        ] {
+            let (mut state, mut messages) = prepare("改点搜索框");
+            let mut wrong = inspection(13);
+            wrong["data"][bad] = Value::Null;
+            result(&mut state, &mut messages, read.clone(), false, wrong);
+            assert!(state.answer_only());
+            assert!(state.before_dispatch(&[click(13)], |_| None).is_some());
+        }
+        for correction in [
+            "不对，改点搜索框",
+            "改選設定按鈕",
+            "Click the search box instead.",
+        ] {
+            let (mut state, mut messages) = prepare(correction);
+            result(
+                &mut state,
+                &mut messages,
+                read.clone(),
+                false,
+                inspection(15),
+            );
+            assert!(!state.needs_observation());
+            assert!(state.before_dispatch(&[click(12)], |_| None).is_some());
+            assert!(state.before_dispatch(&[click(15)], |_| None).is_none());
+        }
     }
 
     #[test]

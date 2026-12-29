@@ -228,6 +228,18 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
         || has(&[
             "://",
             "不要看",
+            "不要查看",
+            "别查看",
+            "别读取",
+            "不要读取",
+            "不要使用屏幕",
+            "别分享",
+            "不要分享",
+            "不要拍",
+            "不要擷取",
+            "不要截圖",
+            "不要讀",
+            "別看",
             "不要截",
             "别截",
             "别看",
@@ -259,6 +271,21 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
             "只解释",
             "do not look",
             "don't look",
+            "don’t look",
+            "never look",
+            "never capture",
+            "don't read",
+            "don’t read",
+            "do not read",
+            "don't view",
+            "do not view",
+            "don't inspect",
+            "do not inspect",
+            "don't share",
+            "do not share",
+            "without capturing",
+            "without accessing",
+            "without reading",
             "do not observe",
             "don't observe",
             "no screen",
@@ -578,6 +605,46 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
     {
         return DesktopIntent::Visible;
     }
+    let command = ["请帮我", "请你", "帮我", "请", "please "]
+        .iter()
+        .find_map(|prefix| s.strip_prefix(prefix))
+        .unwrap_or(s)
+        .trim_start();
+    // Require a complete, explicit read request. In particular a tutorial
+    // about screen readers, or quoted UI text, is not a request to capture.
+    if matches!(
+        command.trim_end_matches(['。', '.', '?', '？', '!', '！']),
+        "读一下当前窗口"
+            | "读一下屏幕上的文字"
+            | "读出屏幕上的文字"
+            | "描述一下我的屏幕"
+            | "描述当前屏幕"
+            | "帮我读屏"
+            | "读屏"
+            | "看一下我的屏幕"
+            | "看看我的屏幕"
+            | "我的屏幕上有什么"
+            | "现在屏幕上有什么"
+            | "当前窗口显示了什么"
+            | "读一下当前窗口里的错误信息"
+            | "看看屏幕上的报错"
+            | "看看螢幕"
+            | "讀出螢幕上的文字"
+            | "describe my screen"
+            | "describe what's on my screen"
+            | "read my screen"
+            | "read the text on my screen"
+            | "read the error on my screen"
+            | "read the current window"
+            | "look at my current window"
+            | "what do you see on my screen"
+            | "what's on the screen"
+            | "what is on the screen"
+            | "what does the error on my screen say"
+            | "what does this dialog say"
+    ) {
+        return DesktopIntent::Visible;
+    }
     if starts(&[
         "看看整个桌面",
         "看一下整个桌面",
@@ -607,11 +674,6 @@ pub(crate) fn desktop_intent(text: &str) -> DesktopIntent {
     ]) {
         return DesktopIntent::Visible;
     }
-    let command = ["请帮我", "请你", "帮我", "请", "please "]
-        .iter()
-        .find_map(|prefix| s.strip_prefix(prefix))
-        .unwrap_or(s)
-        .trim_start();
     if [
         "切回",
         "切到",
@@ -1002,6 +1064,10 @@ mod tests {
             "看看旁边的窗口",
             "从系统托盘打开微信",
             "Switch to the previous window",
+            "请读一下屏幕上的文字。",
+            "当前窗口显示了什么？",
+            "Please read the error on my screen.",
+            "What do you see on my screen?",
         ] {
             assert_eq!(desktop_intent(words), DesktopIntent::Visible, "{words}");
         }
@@ -1031,6 +1097,12 @@ mod tests {
             "不用画箭头，告诉我上传按钮在哪？",
             "不要读屏，哪个是保存按钮",
             "Without sharing my screen, where is the button?",
+            "不要查看屏幕，上传按钮在哪？",
+            "Do not inspect my screen, where is the button?",
+            "Never capture the screen, click the menu",
+            "Describe my screen reader settings",
+            "How do I read the current window?",
+            "输入“读一下屏幕上的文字”",
         ] {
             assert_eq!(desktop_intent(s), DesktopIntent::Normal, "{s}");
         }

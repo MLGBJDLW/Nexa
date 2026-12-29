@@ -942,12 +942,19 @@ impl Sequence {
         LIMIT.saturating_sub(self.count)
     }
 
+    /// A verified checklist advance can be smaller than the whole-screen
+    /// change threshold. It breaks a stall without clearing a single input
+    /// receipt, the previous operation, the frame floor or the step budget.
+    pub(crate) fn verified_progress(&mut self) {
+        self.stalled = 0;
+        self.repeats = 0;
+    }
+
     /// A steering message belongs to the current request. Keep the receipt
     /// floor and all delivery fences, even if the new words suggest a retry.
     pub(crate) fn refine(&mut self) {
         self.field = None;
-        self.stalled = 0;
-        self.repeats = 0;
+        self.verified_progress();
     }
 
     pub(crate) fn refine_request(&mut self, words: &str) {
