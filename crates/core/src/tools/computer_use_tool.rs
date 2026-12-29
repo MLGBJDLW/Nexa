@@ -54,8 +54,8 @@ const MAX_ELEMENTS: usize = 300;
 #[cfg(any(all(windows, feature = "desktop-control"), test))]
 const SCREENSHOT_GUARD_EDGE: u32 = 256;
 
-#[derive(Clone, Default)]
-struct ControlSession {
+#[derive(Clone, Default, Debug)]
+pub(crate) struct ControlSession {
     stopped: crate::agent::CancellationToken,
     input_stopped: Arc<AtomicBool>,
     guide_stopped: Arc<AtomicBool>,
@@ -66,7 +66,10 @@ fn control_sessions() -> &'static Mutex<HashMap<(String, String), ControlSession
     SESSIONS.get_or_init(Default::default)
 }
 
-fn control_session(conversation_id: Option<&str>, turn_id: Option<&str>) -> ControlSession {
+pub(crate) fn control_session(
+    conversation_id: Option<&str>,
+    turn_id: Option<&str>,
+) -> ControlSession {
     match (conversation_id, turn_id) {
         (Some(conversation), Some(turn)) => control_sessions()
             .lock()
@@ -81,10 +84,15 @@ fn control_session(conversation_id: Option<&str>, turn_id: Option<&str>) -> Cont
 /// Stop only desktop observation/input for this turn. A cancelled session stays
 /// closed to subsequent model tool calls; a new user turn gets a fresh scope.
 pub fn stop_desktop_session(conversation_id: &str, turn_id: &str) {
-    let session = control_session(Some(conversation_id), Some(turn_id));
-    session.input_stopped.store(true, AtomicOrdering::Release);
-    session.guide_stopped.store(true, AtomicOrdering::Release);
-    session.stopped.cancel();
+    control_session(Some(conversation_id), Some(turn_id)).stop();
+}
+
+impl ControlSession {
+    pub(crate) fn stop(&self) {
+        self.input_stopped.store(true, AtomicOrdering::Release);
+        self.guide_stopped.store(true, AtomicOrdering::Release);
+        self.stopped.cancel();
+    }
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]

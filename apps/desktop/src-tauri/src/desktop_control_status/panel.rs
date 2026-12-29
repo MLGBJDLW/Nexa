@@ -487,6 +487,7 @@ struct WorkflowMount {
     workspace: Option<String>,
     pending: Option<(blake3::Hash, std::time::Instant)>,
     live: Option<Arc<AtomicBool>>,
+    attached: Option<nexa_core::task_orchestrator::control::Lease>,
 }
 impl Drop for WorkflowMount {
     fn drop(&mut self) {
@@ -498,6 +499,9 @@ impl WorkflowMount {
         self.pending = None;
         if let Some(live) = self.live.take() {
             live.store(false, Ordering::Release)
+        }
+        if let Some(lease) = self.attached.take() {
+            lease.revoke();
         }
     }
     fn mark(&mut self, action: &str, payload: &str) {
@@ -525,25 +529,35 @@ pub(crate) fn attach_workflow_panel(
     lease: nexa_core::task_orchestrator::control::Lease,
 ) -> Result<nexa_core::task_orchestrator::control::Lease, String> {
     let state = app.state::<DesktopControlStatusState>();
-    let active = state.panel.active.lock().map_err(|_| "Panel unavailable")?;
+    let mut active = state.panel.active.lock().map_err(|_| "Panel unavailable")?;
     let binding = active
-        .as_ref()
+        .as_mut()
         .filter(|b| b.workflow.workspace.as_deref() == Some(workspace))
         .ok_or("Control panel changed")?;
-    let live = binding
+    if !binding
         .workflow
         .live
-        .clone()
-        .ok_or("Control workflow stopped")?;
-    lease
+        .as_ref()
+        .is_some_and(|live| live.load(Ordering::Acquire))
+    {
+        return Err("Control workflow stopped".into());
+    }
+    // Give each automatic continuation its own Stop signal. A delayed
+    // cancellation from the previous run cannot cancel this one.
+    let live = Arc::new(AtomicBool::new(true));
+    let lease = lease
         .attach_panel(
             &binding.view.owner,
             binding.view.data["epoch"]
                 .as_str()
                 .ok_or("Missing panel revision")?,
-            live,
+            live.clone(),
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    binding.workflow.revoke();
+    binding.workflow.live = Some(live);
+    binding.workflow.attached = Some(lease.clone());
+    Ok(lease)
 }
 
 #[cfg(windows)]

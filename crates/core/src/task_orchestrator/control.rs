@@ -82,6 +82,9 @@ pub struct Lease {
     turn: String,
     owner: String,
     live: Option<Arc<AtomicBool>>,
+    // Bound before admission so Stop also reaches a gesture queued behind
+    // the camera or an OS worker. Never look up a replacement turn on Stop.
+    session: Arc<std::sync::OnceLock<crate::tools::computer_use_tool::ControlSession>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -486,6 +489,7 @@ impl Database {
             turn: turn.into(),
             owner: g.owner,
             live: None,
+            session: Arc::default(),
         })
     }
 }
@@ -647,10 +651,29 @@ impl Lease {
             .as_ref()
             .is_some_and(|v| v.load(Ordering::Acquire))
     }
-    pub(crate) fn revoke(&self) {
+    pub fn revoke(&self) {
         if let Some(live) = &self.live {
             live.store(false, Ordering::Release)
         }
+        if let Some(session) = self.session.get() {
+            session.stop();
+        }
+    }
+    #[cfg(all(windows, feature = "desktop-control"))]
+    fn bind_native_stop(&self) -> Result<(), CoreError> {
+        self.session.get_or_init(|| {
+            crate::tools::computer_use_tool::control_session(
+                Some(&self.workspace),
+                Some(&self.turn),
+            )
+        });
+        // Revoke can race the first binding. In either order, the native
+        // input fence closes before the gesture can pass admission.
+        if !self.active() {
+            self.revoke();
+            return Err(refused());
+        }
+        Ok(())
     }
     fn access<T>(
         &self,
@@ -775,6 +798,7 @@ impl Lease {
         }
         #[cfg(all(windows, feature = "desktop-control"))]
         {
+            self.bind_native_stop()?;
             let camera = tool.desktop_camera(&self.workspace).ok_or_else(refused)?;
             self.access(ctx.db, |g| {
                 let target =
@@ -1291,6 +1315,38 @@ mod tests {
             .query_row("SELECT sealed FROM control_workflows", [], |r| r.get(0))
             .unwrap();
         assert!(!raw.contains("History") && !raw.contains(first.ticket.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn control_workflow_native_stop_revokes_admitted_input_without_touching_a_replacement() {
+        use crate::tools::computer_use_tool::{
+            desktop_session_stop_token, release_desktop_session,
+        };
+        let db = Database::open_memory().unwrap();
+        let chat = prepare(&db);
+        let grant = db
+            .control_workflow_command(command_for(&chat, None, "approve"))
+            .unwrap();
+        let (lease, _) = start(&db, &chat, &grant, TASK);
+        let panel = lease.clone();
+        lease.bind_native_stop().unwrap();
+        lease
+            .access(&db, |g| {
+                g.target = Some(WINDOW);
+                g.observed = true;
+                g.reserve_input(&json!({"action":"click","frame":7,"x":200,"y":300}), WINDOW)
+            })
+            .unwrap();
+        let existing = desktop_session_stop_token(Some(&chat), Some(&lease.turn));
+        assert!(!existing.is_cancelled());
+        panel.revoke();
+        assert!(existing.is_cancelled());
+        assert!(lease.bind_native_stop().is_err());
+        release_desktop_session(&chat, &lease.turn);
+        let replacement = desktop_session_stop_token(Some(&chat), Some(&lease.turn));
+        panel.revoke();
+        assert!(!replacement.is_cancelled());
+        release_desktop_session(&chat, &lease.turn);
     }
 
     #[test]
