@@ -6894,7 +6894,12 @@ mod tests {
         assert_eq!(restored[0].content, head.content);
         assert_eq!(restored[0].artifacts, head.artifacts);
         assert!(db.conn().query_row("SELECT content LIKE 'nexa-bar:v1:%' AND instr(artifacts_json,'private rules')=0 FROM messages WHERE id='head'",[],|r|r.get::<_,bool>(0)).unwrap());
-        db.conn().execute("UPDATE messages SET content=(SELECT content FROM messages WHERE id='head') WHERE id='tail'",[]).unwrap();
+        let swapped = "UPDATE messages SET content=(SELECT content FROM messages WHERE id='head') WHERE id='tail'";
+        assert!(db.conn().execute(swapped, []).is_err());
+        // Simulate pre-existing damage and retain independent branch validation.
+        db.conn().execute_batch(&format!(
+            "UPDATE privacy_chat_state SET guard=1; {swapped}; UPDATE privacy_chat_state SET guard=0;"
+        )).unwrap();
         let count = || {
             db.conn()
                 .query_row("SELECT count(*) FROM conversations", [], |r| {
