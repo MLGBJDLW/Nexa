@@ -99,6 +99,8 @@ export function measureCommand(source: Path, timing?: SpeechTiming) {
   // React may replay the same tool projection. Keep the call identity local
   // to this command, out of the exported, bounded diagnostic history.
   const pointerIndex = new Map<string, number>();
+  let latestRun: string | undefined;
+  let priorTools = 0, priorErrors = 0;
   for (const key of ['voiceConnectMs', 'connectionOverlapMs', 'speechMs', 'recognitionMs', 'revokeMs'] as const) {
     const v = timing?.[key];
     if (typeof v === 'number' && Number.isFinite(v)) row[key] = ms(v);
@@ -137,14 +139,14 @@ export function measureCommand(source: Path, timing?: SpeechTiming) {
     painting,
     receipt(run: {isError?: boolean; providerExecuted?: boolean; artifacts?: unknown}) {
       if (run.providerExecuted || row.outcome) return;
-      const facts = record(record(record(run.artifacts)?.data)?.evidence);
       const root = record(run.artifacts);
+      const facts = record(record(root?.data)?.evidence);
       const phone = root?.kind === 'phoneObservation' ? record(root.result) : undefined;
-      if (facts?.delivery === 'delivered' ||
-          (phone?.actionAccepted === true && phone.actionPerformed === true)) mark('delivery');
+      const accepted = phone?.actionAccepted === true && phone.actionPerformed === true;
+      if (facts?.delivery === 'delivered' || accepted) mark('delivery');
       // An observation can fail after delivery. Never count it as readback.
       if (!run.isError && !uncertainInput(run.artifacts) &&
-          (facts?.effectObserved === true || (phone?.actionPerformed === true &&
+          (facts?.effectObserved === true || (accepted &&
             phone.actionOutcomeUnknown === false && (phone.verified === true ||
               phone.screenChanged === true || phone.textMatched === true)))) mark('verification');
     },
@@ -172,11 +174,18 @@ export function measureCommand(source: Path, timing?: SpeechTiming) {
         samples.push(receipt);
       }
     },
-    count(tools: number, errors: number) {
-      if (!row.outcome) {
-        row.tools = tools;
-        row.errors = errors;
+    count(tools: number, errors: number, runId?: string) {
+      if (row.outcome) return;
+      // A continuation starts a fresh stream. Calls can reuse a provider ID
+      // in a later stream. Retain just the previous totals and current ID.
+      if (runId && latestRun && latestRun !== runId) {
+        priorTools = row.tools ?? 0;
+        priorErrors = row.errors ?? 0;
+        pointerIndex.clear();
       }
+      latestRun = runId ?? latestRun;
+      row.tools = priorTools + tools;
+      row.errors = priorErrors + errors;
     },
     end(outcome: NonNullable<Row['outcome']>) {
       if (row.outcome) return;

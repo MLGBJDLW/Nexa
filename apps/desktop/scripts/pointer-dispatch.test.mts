@@ -37,4 +37,11 @@ test('native event counts and worker microseconds stay distinct from request tim
   send('private-a', { pointerDispatch: click });
   assert.deepEqual(snapshot.at(-1)?.pointer, [moved, click, wheel]);
   assert.deepEqual(fastMeasurements().at(-1)?.pointer, [click, click, wheel]);
+  timing.count(3, 1, 'private-run');
+  timing.count(3, 1, 'private-run');
+  timing.count(1, 0, 'private-next');
+  send('private-a', { pointerDispatch: wheel });
+  const continued = fastMeasurements().at(-1);
+  assert.deepEqual([continued?.tools, continued?.errors, continued?.pointer?.length], [4, 1, 4]);
+  assert.ok(!JSON.stringify(continued).includes('private'));
 });

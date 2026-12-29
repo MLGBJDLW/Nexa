@@ -275,19 +275,22 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   const interrupted=takenOver || afterClickStop || workflow?.state==='cancelled';
   const failed=present.current && !queued && !starting && !workspace.isStreaming &&
     (!!workspace.error || workflow?.state==='expired' || workflow?.state==='blocked');
+  const hostRun = workspace.activeId ? streamStore.getRunId(workspace.activeId) : undefined;
   useLayoutEffect(()=>{
     const timing=measuring.current;
     if(!timing || timing.finished || !present.current)return;
-    timing.count(workspace.toolCalls.length,workspace.toolCalls.filter(call=>call.isError).length);
-    if(last)timing.mark('firstTool');
-    for(const call of workspace.toolCalls){
-      timing.pointer(call);
-      if(call.status==='done')timing.receipt(call);
+    if(!starting && !queued && (!workflow || hostRun)){
+      timing.count(workspace.toolCalls.length,workspace.toolCalls.filter(call=>call.isError).length,hostRun);
+      if(last)timing.mark('firstTool');
+      for(const call of workspace.toolCalls){
+        timing.pointer(call);
+        if(call.status==='done')timing.receipt(call);
+      }
     }
     if(!holding && !workspace.isStreaming && !starting && !queued && !needsReview){
       timing.end(uncertain?'uncertain':interrupted?'interrupted':failed?'failed':'completed');
     }
-  },[workspace.isStreaming,workspace.toolCalls,queued,starting,failed,uncertain,interrupted,needsReview,finalAnswer,last,holding]);
+  },[workspace.isStreaming,workspace.toolCalls,queued,starting,failed,uncertain,interrupted,needsReview,finalAnswer,last,holding,workflow,hostRun]);
   const progress:ComputerPanelData['progress']=queued ? (workspace.isStreaming?'draining':'accepted')
     : voice.inputStage ?? (starting?'accepted':busy && present.current ?
       last?.status==='done'||last?.isError?'checking':last?.capabilities?.readOnly?'viewing':last?'operating':'accepted'
@@ -297,7 +300,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     annotations:canvas?.workspace===workspace.activeId ? canvas?.state : undefined,
     progress,canRecall:workspace.canRecall,recovered,
     guideVisible,answered:!!finalAnswer&&!uncertain&&!interrupted&&!failed&&!queued,
-    controlRunId:busy && workspace.isStreaming && workspace.activeId ? streamStore.getRunId(workspace.activeId) : undefined,
+    controlRunId:busy && workspace.isStreaming ? hostRun : undefined,
     epoch, workspaceId:workspace.activeId??null, runId: busy ? runId : undefined, plan:false, canSend:voice.shared || (canSend && (!voice.active || !!voice.status?.textInput)), busy, approval: needsReview && (busy || voice.active), path,
     displays: busy && present.current && !starting && !queued ? displayOverview(last) : undefined,
     operationSource: busy && present.current && !starting && !queued ? operationSource(last) : undefined,
