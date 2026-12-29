@@ -2029,9 +2029,12 @@ mod tests {
         let update = current.text_content();
         assert!(update.contains("click") && update.contains("type"));
         assert!(update.contains(r#""latestFrame":11"#));
-        assert!(
-            !update.contains("private") && !update.contains("321") && !update.contains("打开窗口")
-        );
+        assert!(!update.contains("private") && !update.contains("打开窗口"));
+        // The progress clock can contain either digit sequence. Inspect
+        // complete numbers so it cannot accidentally match a coordinate.
+        assert!(!update
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|n| matches!(n, "321" | "512")));
     }
 
     #[test]
