@@ -1,6 +1,8 @@
 //! Live observation sessions. Media is ephemeral. Only the recent text window stays in memory.
 
 mod archive;
+mod catalog;
+pub(crate) use catalog::operation_ids as duplex_operation_ids;
 mod checkpoint;
 mod delegation;
 pub use checkpoint::forward_persisted_live_events;
@@ -69,6 +71,8 @@ const LIVE_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum LiveMode {
     Incremental,
     OpenAiRealtime,
+    GrokVoice,
+    StepRealtime,
     GeminiLive,
     QwenRealtime,
     QwenAudioLive,
@@ -626,13 +630,19 @@ impl LiveSessionManager {
         let audio_only = match mode {
             LiveMode::GeminiLive => translation,
             LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime.is_voice_only(&model),
-            LiveMode::QwenAudioLive => true,
+            LiveMode::GrokVoice | LiveMode::StepRealtime | LiveMode::QwenAudioLive => true,
             LiveMode::QwenRealtime => NativeLiveProtocol::QwenRealtime.is_voice_only(&model),
             _ => false,
         };
         if audio_only
             && !translation
-            && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive)
+            && matches!(
+                mode,
+                LiveMode::OpenAiRealtime
+                    | LiveMode::GrokVoice
+                    | LiveMode::StepRealtime
+                    | LiveMode::QwenAudioLive
+            )
             && !options.voice_conversation
         {
             return Err(
@@ -678,9 +688,11 @@ impl LiveSessionManager {
                 && match mode {
                     LiveMode::OpenAiRealtime => !audio_only,
                     LiveMode::GeminiLive => !gemini_duplex && !translation,
-                    LiveMode::QwenRealtime | LiveMode::QwenAudioLive | LiveMode::Incremental => {
-                        true
-                    }
+                    LiveMode::GrokVoice
+                    | LiveMode::StepRealtime
+                    | LiveMode::QwenRealtime
+                    | LiveMode::QwenAudioLive
+                    | LiveMode::Incremental => true,
                 },
             meeting_result: None,
             meeting: options.meeting.clone(),
@@ -914,6 +926,8 @@ impl LiveSessionManager {
                 LiveMode::QwenRealtime => Some(NativeLiveProtocol::QwenRealtime),
                 LiveMode::GeminiLive => Some(NativeLiveProtocol::GeminiLive),
                 LiveMode::QwenAudioLive => Some(NativeLiveProtocol::QwenAudioLive),
+                LiveMode::GrokVoice => Some(NativeLiveProtocol::GrokVoice),
+                LiveMode::StepRealtime => Some(NativeLiveProtocol::StepRealtime),
                 LiveMode::Incremental => None,
             };
             if protocol.is_some_and(|route| !route.supports_frame_input(&state.model)) {
@@ -1079,7 +1093,10 @@ impl LiveSessionManager {
         if !voice
             || (!playback_overrun
                 && !session.gemini_duplex
-                && !matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive))
+                && !matches!(
+                    mode,
+                    LiveMode::OpenAiRealtime | LiveMode::GrokVoice | LiveMode::QwenAudioLive
+                ))
             || phase.is_terminal()
             || item_id.is_empty()
             || item_id.len() > 160

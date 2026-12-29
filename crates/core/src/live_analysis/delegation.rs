@@ -63,12 +63,18 @@ pub(super) fn tool_declarations(
                 }
                 return function;
             }
-            function["parameters"] = if protocol == NativeLiveProtocol::OpenAiRealtime {
+            function["parameters"] = if matches!(
+                protocol,
+                NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::GrokVoice
+            ) {
                 crate::llm::tool_schema::object_parameters(&definition.parameters)
             } else {
                 definition.parameters.clone()
             };
-            if protocol == NativeLiveProtocol::QwenRealtime {
+            if matches!(
+                protocol,
+                NativeLiveProtocol::QwenRealtime | NativeLiveProtocol::StepRealtime
+            ) {
                 json!({"type":"function","function":function})
             } else {
                 function["type"] = json!("function");

@@ -1,3 +1,4 @@
+import { inspectDuplexCatalog } from './duplex-catalog.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -270,6 +271,10 @@ function markdownReport(report) {
   if (report.staticValidation.errors.length) {
     lines.push('## Static validation errors', '', ...report.staticValidation.errors.map((error) => `- ${error}`), '');
   }
+  lines.push('## Live voice routes', '',
+    `Reviewed ${report.duplex.reviewedAt}. ${report.duplex.modelCount} model assignments and ${report.duplex.translatorCount} translation routes. No account inference.`, '',
+    '| Protocol | Models | New connection default | Translation |', '| --- | ---: | --- | --- |',
+    ...report.duplex.routes.map(r=>`| [${r.protocol}](${r.documentationRef}) | ${r.models.length} | ${r.defaultModel} | ${r.translator ?? '—'} |`), '');
   lines.push('## Discovery probes', '');
   for (const probe of report.probes) {
     lines.push(`### ${probe.endpointId}`, '', `Status: ${probe.status}`);
@@ -309,13 +314,26 @@ function markdownReport(report) {
 }
 
 const staticCatalog = await buildStaticCatalog();
+const duplex=inspectDuplexCatalog(await readJson('shared/duplex-provider-presets.json'),await readJson('shared/provider-presets.json'));
+staticCatalog.errors.push(...duplex.errors);
 const speechInventoryPromise = probePublicOperationInventory(
   'https://openrouter.ai/api/v1/audio/speech/models',
   summarizeSpeechInventory,
 );
 const probes = [];
 for (const endpoint of staticCatalog.endpoints) {
-  probes.push(await probeEndpoint(endpoint));
+  let probe = await probeEndpoint(endpoint);
+  // Public inventories can stall during a cold CDN handshake. Never retry
+  // credentialed discovery, HTTP errors or invalid catalog responses here.
+  if (livePublicCatalogs && probe.status === 'error' && probe.reason === 'timeout' &&
+      publicCatalogPaths.has(endpoint.endpointId)) {
+    const configured = discoveryCredentials.get(endpoint.endpointId)
+      ?? `NEXA_${endpoint.endpointId.split(':')[1].toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_CATALOG_API_KEY`;
+    if (!scopedCredentials[endpoint.endpointId] && !process.env[configured]) {
+      probe = { ...await probeEndpoint(endpoint), attempts: 2, firstAttempt: 'timeout' };
+    }
+  }
+  probes.push(probe);
 }
 const modelCount = staticCatalog.endpoints.reduce((total, endpoint) => total + endpoint.models.length, 0);
 const completedProbeCount = probes.filter((probe) => probe.status === 'ok').length;
@@ -341,6 +359,7 @@ const report = {
     unprobedEndpoints: staticCatalog.endpoints.filter(endpoint => !probes.some(probe => probe.endpointId === endpoint.endpointId && probe.status === 'ok')).map(endpoint => endpoint.endpointId),
     authenticatedInference: false,
   },
+  duplex,
   staticValidation: {
     endpointCount: staticCatalog.endpoints.length,
     modelCount,

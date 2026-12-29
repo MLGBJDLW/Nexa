@@ -882,3 +882,23 @@ test('local meeting capture works offline without opening a Live route', async (
   await expect(workspace.getByTestId('meeting-audio-library')).toBeVisible();
   expect(await state(page)).toMatchObject({audio:0,starts:0,stopped:0,tracks:['ended']});
 });
+
+for (const [protocol,model] of [['grokVoice','grok-voice-3.0'],['stepRealtime','stepaudio-3-realtime']]) {
+  test('standalone shared voice catalog launches '+protocol+' in audio mode', async ({page})=>{
+    await page.addInitScript(({protocol,model})=>{
+      sessionStorage.setItem('test.workspaceVoice',JSON.stringify({
+        id:'voice-only',name:'Dedicated voice',model,isDefault:true,duplexOnly:true,voiceConversation:true,
+        vision:'unsupported',nativeProtocols:[protocol],duplexModels:{[protocol]:[model]},
+        audioOnlyModels:[model],toolModels:[model],
+      }));
+    },{protocol,model});
+    await page.goto('/live');
+    await expect(page.getByLabel('Live model')).toHaveAttribute('data-value',model);
+    await expect(page.getByLabel('Visual input')).toBeDisabled();
+    await page.getByRole('button',{name:'Start Live',exact:true}).click();
+    await expect.poll(async()=>(await state(page)).audio).toBeGreaterThan(0);
+    const request=await page.evaluate(()=>(window as any).__liveRequest);
+    expect(request).toMatchObject({protocol,nativeModel:model,microphone:true,images:false,voiceConversation:true,chatTools:false});
+    await page.getByRole('button',{name:'Stop capture'}).click();
+  });
+}

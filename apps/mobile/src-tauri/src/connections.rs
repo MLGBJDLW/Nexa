@@ -207,19 +207,63 @@ pub async fn live_connections(app: &AppHandle) -> Result<Vec<Value>, String> {
             &record.id,
         )
     });
-    Ok(records.into_iter().filter_map(|record| {
-        let record = store.resolved(record);
-        let provider = nexa_core::provider_registry::provider_type_from_key(&record.provider)?;
-        let catalog = nexa_core::live_analysis::NativeLiveProtocol::duplex_catalog(provider, record.base_url.as_deref(), !record.api_key.trim().is_empty());
-        let audio_only: Vec<_> = catalog.iter().flat_map(|(protocol, models)| models.iter().filter(move |model| protocol.is_voice_only(model))).collect();
-        let tools: Vec<_> = catalog.iter().flat_map(|(protocol, models)| models.iter().filter(move |model| protocol.supports_function_tools(model))).collect();
-        let delegation: Vec<_> = catalog.iter().flat_map(|(protocol, models)| models.iter().filter(move |model| protocol.supports_session_delegation(model))).collect();
-        Some(json!({"id": record.id, "name": record.name, "model": record.model, "isDefault": store.active_id.as_ref() == Some(&record.id),
+    Ok(records
+        .into_iter()
+        .filter_map(|record| {
+            live_metadata(
+                &store.resolved(record),
+                store.active_id.as_ref() == Some(&record.id),
+                false,
+            )
+        })
+        .collect())
+}
+
+/// Return only account display data and the host-verified capability list.
+/// Dedicated voice secrets are never inserted in the paired model store.
+pub(crate) fn live_metadata(
+    record: &SharedModelConnection,
+    active: bool,
+    dedicated: bool,
+) -> Option<Value> {
+    let provider = nexa_core::provider_registry::provider_type_from_key(&record.provider)?;
+    let catalog = nexa_core::live_analysis::NativeLiveProtocol::duplex_catalog(
+        provider,
+        record.base_url.as_deref(),
+        !record.api_key.trim().is_empty(),
+    );
+    let audio_only: Vec<_> = catalog
+        .iter()
+        .flat_map(|(protocol, models)| {
+            models
+                .iter()
+                .filter(move |model| protocol.is_voice_only(model))
+        })
+        .collect();
+    let tools: Vec<_> = catalog
+        .iter()
+        .flat_map(|(protocol, models)| {
+            models
+                .iter()
+                .filter(move |model| protocol.supports_function_tools(model))
+        })
+        .collect();
+    let delegation: Vec<_> = catalog
+        .iter()
+        .flat_map(|(protocol, models)| {
+            models
+                .iter()
+                .filter(move |model| protocol.supports_session_delegation(model))
+        })
+        .collect();
+    Some(
+        json!({"id": record.id, "name": record.name, "model": record.model, "isDefault": active,
+            "duplexOnly":dedicated,
             "voiceConversation": !catalog.is_empty(), "nativeProtocols": catalog.keys().collect::<Vec<_>>(), "duplexModels": catalog,
-            "duplexVoices": nexa_core::live_analysis::duplex_voice_catalog(&catalog),
+            "duplexVoices": nexa_core::live_analysis::duplex_voice_catalog(&catalog, record.base_url.as_deref()),
             "audioOnlyModels": audio_only, "toolModels": tools, "sessionDelegationModels": delegation,
-            "sessionDelegationHandler": "client", "vision": "unknown"}))
-    }).collect())
+            "sessionDelegationHandler": "client", "vision": "unknown"}),
+    )
 }
 
 pub async fn resolve_speech_credentials(

@@ -424,8 +424,10 @@ pub(super) async fn handshake(
     setup: Value,
 ) -> Result<(), LinkError> {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let mut setup = Some(setup);
-        if !config.protocol.requires_microphone() {
+        let mut setup = Some(protocol::client_event(config.protocol, setup));
+        if !config.protocol.requires_microphone()
+            && config.protocol != NativeLiveProtocol::StepRealtime
+        {
             send(socket, setup.take().unwrap())
                 .await
                 .map_err(LinkError::interrupted)?;
@@ -652,6 +654,7 @@ pub(super) async fn run_socket(
     let mut pending = None;
     let setup = if let Some(state) = interaction.as_mut() {
         let setup = gemini_duplex::create(
+            &config.model,
             &instructions,
             options.voice.as_deref(),
             &options.history,
@@ -685,7 +688,7 @@ pub(super) async fn run_socket(
         handshake(&mut socket, config, &mut decoder, setup.clone()).await?;
         if voice {
             for packet in options.history.after_setup(config) {
-                send(&mut socket, packet).await?;
+                send(&mut socket, protocol::client_event(config.protocol, packet)).await?;
             }
         }
         setup
@@ -738,7 +741,10 @@ pub(super) async fn run_socket(
     let qwen_live = config.protocol == NativeLiveProtocol::QwenAudioLive;
     let response_control = matches!(
         config.protocol,
-        NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime
+        NativeLiveProtocol::OpenAiRealtime
+            | NativeLiveProtocol::GrokVoice
+            | NativeLiveProtocol::StepRealtime
+            | NativeLiveProtocol::QwenRealtime
     );
     let mut captions = ContinuousCaptions::default();
     let mut speech_revision = 0u64;
@@ -1451,7 +1457,7 @@ pub(super) async fn run_socket(
                             outbound.push(cancel_response(config.protocol, &cancel_prefix, active_response_id.as_deref()));
                         }
                     }
-                    if config.protocol == NativeLiveProtocol::OpenAiRealtime {
+                    if matches!(config.protocol,NativeLiveProtocol::OpenAiRealtime|NativeLiveProtocol::GrokVoice) {
                         let mut truncate = serde_json::json!({"type":"conversation.item.truncate","item_id":item_id,"content_index":content_index,"audio_end_ms":audio_end_ms});
                         if playback_overrun {
                             let id = format!("{truncate_prefix}{}", uuid::Uuid::new_v4().simple());
@@ -1702,6 +1708,7 @@ pub(super) async fn run_socket(
         }
         let writing = Instant::now();
         for value in outbound {
+            let value = protocol::client_event(config.protocol, value);
             if session.cancel.is_cancelled() && !closing && fast {
                 return Ok(());
             }

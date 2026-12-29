@@ -1,4 +1,6 @@
 {
+  "recommendedVoiceModel": "推奨アップグレード",
+  "voiceSunset": "{date} 提供終了",
   "typeMessage": "メッセージを入力",
   "textUnavailable": "通話を終了してチャットで入力を続けてください。",
   "rollingHint": "発言に合わせて要点をまとめ、前のメモを自動で更新します。",

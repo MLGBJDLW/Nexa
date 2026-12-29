@@ -1,4 +1,6 @@
 {
+  "recommendedVoiceModel": "Empfohlenes Upgrade",
+  "voiceSunset": "Endet am {date}",
   "typeMessage": "Nachricht eingeben",
   "textUnavailable": "Beende diesen Anruf, um im Chat weiterzuschreiben.",
   "rollingHint": "Die Notizen werden automatisch aktualisiert und ersetzen die vorherige Fassung.",

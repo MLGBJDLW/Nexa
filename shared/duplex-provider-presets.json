@@ -1,0 +1,695 @@
+{
+  "schemaVersion": 1,
+  "reviewedAt": "2026-12-29",
+  "voiceSets": {
+    "gpt_live": [
+      "aabha",
+      "alloy",
+      "ash",
+      "bailin",
+      "ballad",
+      "beacon",
+      "bossa",
+      "brise",
+      "calandria",
+      "cedar",
+      "cinder",
+      "compas",
+      "coral",
+      "delta",
+      "destello",
+      "echo",
+      "flitz",
+      "gleam",
+      "halo",
+      "harema",
+      "hornero",
+      "juni",
+      "lino",
+      "luciernaga",
+      "marin",
+      "meridian",
+      "nader",
+      "nira",
+      "noeul",
+      "nuri",
+      "orkun",
+      "pearl",
+      "quartz",
+      "ripple",
+      "sage",
+      "sandeul",
+      "senda",
+      "shida",
+      "shimmer",
+      "sillage",
+      "stone",
+      "tanyang",
+      "tempo",
+      "verse",
+      "vesper",
+      "willow",
+      "yaz",
+      "yomna"
+    ],
+    "openai_realtime": [
+      "alloy",
+      "ash",
+      "ballad",
+      "coral",
+      "echo",
+      "sage",
+      "shimmer",
+      "verse",
+      "marin",
+      "cedar"
+    ],
+    "gemini": [
+      "Zephyr",
+      "Puck",
+      "Charon",
+      "Kore",
+      "Fenrir",
+      "Leda",
+      "Orus",
+      "Aoede",
+      "Callirrhoe",
+      "Autonoe",
+      "Enceladus",
+      "Iapetus",
+      "Umbriel",
+      "Algieba",
+      "Despina",
+      "Erinome",
+      "Algenib",
+      "Rasalgethi",
+      "Laomedeia",
+      "Achernar",
+      "Alnilam",
+      "Schedar",
+      "Gacrux",
+      "Pulcherrima",
+      "Achird",
+      "Zubenelgenubi",
+      "Vindemiatrix",
+      "Sadachbia",
+      "Sadaltager",
+      "Sulafat"
+    ],
+    "audio_live": [
+      "yunshu",
+      "xiaoman",
+      "wanfeng",
+      "qingyou",
+      "poxiao",
+      "maiya",
+      "wulong",
+      "xuesong"
+    ],
+    "audio_30": [
+      "longanqian",
+      "longanlingxin",
+      "longanlingxi",
+      "longanxiaoxin",
+      "longanlufeng"
+    ],
+    "audio_31": [
+      "longanqian_v3.1",
+      "longanhuan_v3.1",
+      "longanlingxin_v3.1",
+      "longanfengyue_v3.1",
+      "xunanchuan_v3.1"
+    ],
+    "grok": [
+      "eve",
+      "ara",
+      "leo",
+      "rex",
+      "sal",
+      "carina",
+      "zagan",
+      "helix",
+      "orion",
+      "luna",
+      "iris",
+      "altair",
+      "zenith",
+      "perseus",
+      "helios",
+      "lux",
+      "kepler",
+      "rigel",
+      "cosmo",
+      "celeste",
+      "ursa",
+      "sirius",
+      "lumen",
+      "castor",
+      "naksh",
+      "atlas",
+      "aurora",
+      "liora"
+    ],
+    "gemini_duplex": [
+      "Fola",
+      "Zephyr",
+      "Puck",
+      "Charon",
+      "Kore",
+      "Fenrir",
+      "Leda",
+      "Orus",
+      "Aoede",
+      "Callirrhoe",
+      "Autonoe",
+      "Enceladus",
+      "Iapetus",
+      "Umbriel",
+      "Algieba",
+      "Despina",
+      "Erinome",
+      "Algenib",
+      "Rasalgethi",
+      "Laomedeia",
+      "Achernar",
+      "Alnilam",
+      "Schedar",
+      "Gacrux",
+      "Pulcherrima",
+      "Achird",
+      "Zubenelgenubi",
+      "Vindemiatrix",
+      "Sadachbia",
+      "Sadaltager",
+      "Sulafat"
+    ],
+    "omni_35": [
+      "Tina",
+      "Cindy",
+      "Liora Mira",
+      "Raymond",
+      "Katerina",
+      "Ryan",
+      "Mia",
+      "Theo Calm",
+      "Serena",
+      "Maia",
+      "Evan",
+      "Qiao",
+      "Momo",
+      "Wil",
+      "Angel",
+      "Li Cassian",
+      "Joyner",
+      "Gold",
+      "Jennifer",
+      "Aiden",
+      "Mione",
+      "Sunny",
+      "Dylan",
+      "Eric",
+      "Peter",
+      "Joseph Chen",
+      "Marcus",
+      "Li",
+      "Rocky",
+      "Kiki",
+      "Sohee",
+      "Eliška",
+      "Alek",
+      "Arda",
+      "Dolce",
+      "Lenn",
+      "Ono Anna",
+      "Sonrisa",
+      "Bodega",
+      "Andre",
+      "Radio Gol",
+      "Rizky",
+      "Roya",
+      "Hana",
+      "Jakub",
+      "Griet",
+      "Marina",
+      "Siiri",
+      "Ingrid",
+      "Sigga",
+      "Bea",
+      "Chloe",
+      "Emilien",
+      "Sunnybobi",
+      "Ethan",
+      "Harvey"
+    ],
+    "omni_38": [
+      "Tina",
+      "Cindy",
+      "Liora Mira",
+      "Raymond",
+      "Katerina",
+      "Ryan",
+      "Mia",
+      "Theo Calm",
+      "Serena",
+      "Maia",
+      "Evan",
+      "Qiao",
+      "Momo",
+      "Wil",
+      "Angel",
+      "Li Cassian",
+      "Joyner",
+      "Gold",
+      "Jennifer",
+      "Aiden",
+      "Mione",
+      "Sunny",
+      "Dylan",
+      "Eric",
+      "Peter",
+      "Joseph Chen",
+      "Marcus",
+      "Li",
+      "Rocky",
+      "Kiki",
+      "Sohee",
+      "Eliška",
+      "Alek",
+      "Arda",
+      "Dolce",
+      "Lenn",
+      "Ono Anna",
+      "Sonrisa",
+      "Bodega",
+      "Andre",
+      "Radio Gol",
+      "Rizky",
+      "Roya",
+      "Hana",
+      "Jakub",
+      "Griet",
+      "Marina",
+      "Siiri",
+      "Ingrid",
+      "Sigga",
+      "Bea",
+      "Chloe",
+      "Emilien",
+      "Zane",
+      "Cici",
+      "longanlingxin"
+    ],
+    "step": [
+      "linjiajiejie",
+      "wenrounansheng",
+      "cixingnansheng"
+    ],
+    "step_intl": [
+      "soft-spoken-gentleman",
+      "magnetic-voiced-male",
+      "vibrant-youth",
+      "lively-girl",
+      "livelybreezy-female",
+      "elegantgentle-female",
+      "zixinnansheng"
+    ]
+  },
+  "profiles": {
+    "realtime": {
+      "wire": "realtime",
+      "voiceSet": "openai_realtime",
+      "frames": true,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": true,
+      "transcriber": "gpt-transcribe"
+    },
+    "gptLive": {
+      "wire": "gptLive",
+      "voiceSet": "gpt_live",
+      "frames": false,
+      "functionTools": false,
+      "delegation": true,
+      "customVoice": true,
+      "continuous": true,
+      "defaultVoice": "marin"
+    },
+    "geminiLive": {
+      "wire": "geminiBidi",
+      "voiceSet": "gemini",
+      "frames": true,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": true,
+      "nonBlocking": true,
+      "scheduledResults": true,
+      "archiveInput": true
+    },
+    "geminiFour": {
+      "wire": "geminiBidi",
+      "voiceSet": "gemini",
+      "frames": true,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": true,
+      "nonBlocking": true,
+      "scheduledResults": true
+    },
+    "geminiLegacy": {
+      "wire": "geminiBidi",
+      "voiceSet": "gemini",
+      "frames": true,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": false,
+      "nonBlocking": true,
+      "scheduledResults": true,
+      "initialHistory": true
+    },
+    "geminiThinking": {
+      "wire": "geminiBidi",
+      "voiceSet": "gemini",
+      "frames": true,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": false,
+      "nonBlocking": true,
+      "initialHistory": true
+    },
+    "geminiDuplex": {
+      "wire": "geminiInteractions",
+      "voiceSet": "gemini_duplex",
+      "frames": true,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": false,
+      "continuous": true,
+      "defaultVoice": "Fola"
+    },
+    "grok": {
+      "wire": "grok",
+      "voiceSet": "grok",
+      "frames": false,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": true,
+      "defaultVoice": "eve",
+      "transcriber": "grok-transcribe"
+    },
+    "step": {
+      "wire": "step",
+      "voiceSet": "step",
+      "frames": false,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": true,
+      "voiceSetsByHost": {
+        "api.stepfun.ai": "step_intl"
+      }
+    },
+    "omniWorkspace": {
+      "wire": "omniNested",
+      "voiceSet": "omni_38",
+      "frames": true,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": true,
+      "workspaceOnly": true,
+      "transcriber": "qwen3-asr-flash-realtime"
+    },
+    "omni": {
+      "wire": "omni",
+      "voiceSet": "omni_35",
+      "frames": true,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": false,
+      "transcriber": "qwen3-asr-flash-realtime"
+    },
+    "qwenAudio31": {
+      "wire": "qwenAudio",
+      "voiceSet": "audio_31",
+      "frames": false,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": true,
+      "defaultVoice": "longanqian_v3.1"
+    },
+    "qwenAudio30": {
+      "wire": "qwenAudio",
+      "voiceSet": "audio_30",
+      "frames": false,
+      "functionTools": true,
+      "delegation": false,
+      "customVoice": true
+    },
+    "qwenDuplex": {
+      "wire": "qwenLive",
+      "voiceSet": "audio_live",
+      "frames": false,
+      "functionTools": true,
+      "delegation": true,
+      "customVoice": false,
+      "continuous": true,
+      "duplexVad": true
+    },
+    "qwenLive": {
+      "wire": "qwenLive",
+      "voiceSet": "audio_live",
+      "frames": false,
+      "functionTools": true,
+      "delegation": true,
+      "customVoice": false,
+      "continuous": true
+    }
+  },
+  "protocols": [
+    {
+      "id": "openAiRealtime",
+      "name": "OpenAI Realtime / GPT-Live",
+      "preset": "openai",
+      "provider": "open_ai",
+      "accountLabel": "OpenAI",
+      "defaultModel": "gpt-realtime-2.1",
+      "documentationRef": "https://developers.openai.com/api/docs/guides/realtime-conversations",
+      "lifecycleRef": "https://developers.openai.com/api/docs/deprecations",
+      "translator": "gpt-realtime-translate",
+      "translationTranscriber": "gpt-realtime-whisper",
+      "models": [
+        {
+          "id": "gpt-realtime-2.1",
+          "profile": "realtime"
+        },
+        {
+          "id": "gpt-realtime-2.1-mini",
+          "profile": "realtime"
+        },
+        {
+          "id": "gpt-realtime-2",
+          "profile": "realtime",
+          "status": "deprecated",
+          "expiresAt": "2027-06-01",
+          "replacement": "gpt-realtime-2.1"
+        },
+        {
+          "id": "gpt-realtime-1.5",
+          "profile": "realtime"
+        },
+        {
+          "id": "gpt-realtime",
+          "profile": "realtime",
+          "status": "deprecated",
+          "expiresAt": "2027-01-20",
+          "replacement": "gpt-realtime-2.1"
+        },
+        {
+          "id": "gpt-realtime-2025-08-28",
+          "profile": "realtime",
+          "status": "deprecated",
+          "expiresAt": "2027-01-20",
+          "replacement": "gpt-realtime-2.1"
+        },
+        {
+          "id": "gpt-realtime-mini",
+          "profile": "realtime",
+          "status": "deprecated",
+          "expiresAt": "2027-01-20",
+          "replacement": "gpt-realtime-2.1-mini"
+        },
+        {
+          "id": "gpt-realtime-mini-2025-12-15",
+          "profile": "realtime",
+          "status": "deprecated",
+          "expiresAt": "2027-01-20",
+          "replacement": "gpt-realtime-2.1-mini"
+        },
+        {
+          "id": "gpt-live-1.2",
+          "profile": "gptLive"
+        },
+        {
+          "id": "gpt-live-1.1",
+          "profile": "gptLive"
+        },
+        {
+          "id": "gpt-live-1",
+          "profile": "gptLive",
+          "status": "deprecated",
+          "expiresAt": "2027-06-01",
+          "replacement": "gpt-live-1.1"
+        }
+      ]
+    },
+    {
+      "id": "geminiLive",
+      "name": "Gemini Live",
+      "preset": "google",
+      "provider": "google",
+      "accountLabel": "Gemini",
+      "defaultModel": "gemini-live-1",
+      "documentationRef": "https://aistudio.google.com/docs/live-api",
+      "lifecycleRef": "https://aistudio.google.com/docs/deprecations",
+      "translator": "gemini-4-live-translate",
+      "models": [
+        {
+          "id": "gemini-live-1",
+          "profile": "geminiLive"
+        },
+        {
+          "id": "gemini-live-duplex-1",
+          "profile": "geminiDuplex",
+          "status": "preview"
+        },
+        {
+          "id": "gemini-4-live",
+          "profile": "geminiFour"
+        },
+        {
+          "id": "gemini-3.8-live",
+          "profile": "geminiLegacy",
+          "replacement": "gemini-live-1"
+        },
+        {
+          "id": "gemini-3.8-live-extended-thinking",
+          "profile": "geminiThinking",
+          "replacement": "gemini-live-1"
+        }
+      ]
+    },
+    {
+      "id": "qwenRealtime",
+      "name": "Qwen Omni Realtime",
+      "preset": "alibaba-model-studio",
+      "provider": "alibaba_model_studio",
+      "accountLabel": "Qwen",
+      "defaultModel": "qwen3.5-omni-flash-realtime",
+      "documentationRef": "https://help.aliyun.com/zh/model-studio/realtime-api-overview",
+      "models": [
+        {
+          "id": "qwen3.8-omni-flash-realtime",
+          "profile": "omniWorkspace"
+        },
+        {
+          "id": "qwen3.5-omni-flash-realtime",
+          "profile": "omni"
+        },
+        {
+          "id": "qwen3.5-omni-plus-realtime",
+          "profile": "omni"
+        },
+        {
+          "id": "qwen3.5-omni-plus-realtime-2026-03-15",
+          "profile": "omni"
+        },
+        {
+          "id": "qwen3.5-omni-flash-realtime-2026-03-15",
+          "profile": "omni"
+        },
+        {
+          "id": "qwen-audio-3.1-realtime-plus",
+          "profile": "qwenAudio31"
+        },
+        {
+          "id": "qwen-audio-3.1-realtime-flash",
+          "profile": "qwenAudio31"
+        },
+        {
+          "id": "qwen-audio-3.0-realtime-plus",
+          "profile": "qwenAudio30"
+        },
+        {
+          "id": "qwen-audio-3.0-realtime-flash",
+          "profile": "qwenAudio30"
+        }
+      ]
+    },
+    {
+      "id": "qwenAudioLive",
+      "name": "Qwen Audio Live",
+      "preset": "alibaba-model-studio",
+      "provider": "alibaba_model_studio",
+      "accountLabel": "Qwen",
+      "defaultModel": "qwen-audio-4.0-realtime-preview",
+      "documentationRef": "https://help.aliyun.com/zh/model-studio/qwen-audio-live-client-events",
+      "serviceModel": "qwen-audio-3.1-live",
+      "standaloneVoice": true,
+      "models": [
+        {
+          "id": "qwen-audio-4.0-realtime-preview",
+          "profile": "qwenDuplex",
+          "status": "preview"
+        },
+        {
+          "id": "qwen-audio-3.1-realtime-flash",
+          "profile": "qwenLive"
+        }
+      ]
+    },
+    {
+      "id": "grokVoice",
+      "name": "Grok Voice",
+      "preset": "xai",
+      "provider": "open_ai",
+      "accountLabel": "Grok Voice",
+      "defaultModel": "grok-voice-3.0",
+      "documentationRef": "https://docs.grok.com/developers/model-capabilities/audio/speech-to-speech",
+      "accountBases": [
+        "https://api.grok.com/v1",
+        "https://api.x.ai/v1"
+      ],
+      "standaloneVoice": true,
+      "models": [
+        {
+          "id": "grok-voice-3.0",
+          "profile": "grok"
+        },
+        {
+          "id": "grok-voice-latest",
+          "profile": "grok"
+        }
+      ]
+    },
+    {
+      "id": "stepRealtime",
+      "name": "StepAudio Realtime",
+      "preset": null,
+      "provider": "open_ai",
+      "accountLabel": "StepFun",
+      "defaultModel": "stepaudio-3-realtime",
+      "documentationRef": "https://platform.stepfun.com/docs/zh/api-reference/realtime/chat",
+      "lifecycleRef": "https://platform.stepfun.com/docs/zh/announcements/stepaudio-3-release",
+      "accountBases": [
+        "https://api.stepfun.com/v1",
+        "https://api.stepfun.ai/v1"
+      ],
+      "standaloneVoice": true,
+      "models": [
+        {
+          "id": "stepaudio-3-realtime",
+          "profile": "step"
+        }
+      ],
+      "regionalDocumentationRef": "https://platform.stepfun.ai/docs/en/api-reference/realtime/chat"
+    }
+  ]
+}

@@ -7,6 +7,8 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::Request};
 #[serde(rename_all = "camelCase")]
 pub enum NativeLiveProtocol {
     OpenAiRealtime,
+    GrokVoice,
+    StepRealtime,
     GeminiLive,
     QwenRealtime,
     QwenAudioLive,
@@ -20,45 +22,6 @@ pub struct NativeLiveConfig {
     pub base_url: Option<String>,
 }
 
-const OPENAI_LIVE_MODELS: &[&str] = &["gpt-live-1.1", "gpt-live-1", "gpt-live-1.2"];
-// These are validated image-capable routes. OpenAI accepts individual
-// input_image parts, Gemini consumes live video frames and Omni couples a
-// JPEG with an audio buffer. A compatible socket alone grants none of them.
-const OPENAI_FRAME_MODELS: &[&str] = &[
-    "gpt-realtime-2.1",
-    "gpt-realtime-2.1-mini",
-    "gpt-realtime-2",
-    "gpt-realtime-1.5",
-    "gpt-realtime",
-    "gpt-realtime-2025-08-28",
-    "gpt-realtime-mini",
-    "gpt-realtime-mini-2025-12-15",
-];
-const GEMINI_FRAME_MODELS: &[&str] = &[
-    "gemini-3.8-live",
-    "gemini-4-live",
-    "gemini-live-1",
-    "gemini-3.8-live-extended-thinking",
-    super::gemini_duplex::MODEL,
-];
-const OMNI_FRAME_MODELS: &[&str] = &[
-    "qwen3.5-omni-flash-realtime",
-    "qwen3.5-omni-plus-realtime",
-    "qwen3.5-omni-plus-realtime-2026-03-15",
-    "qwen3.5-omni-flash-realtime-2026-03-15",
-];
-const OMNI_WORKSPACE_MODEL: &str = "qwen3.8-omni-flash-realtime";
-const QWEN_AUDIO_LIVE_MODELS: &[&str] = &[
-    "qwen-audio-4.0-realtime-preview",
-    "qwen-audio-3.1-realtime-flash",
-];
-const QWEN_AUDIO_MODELS: &[&str] = &[
-    "qwen-audio-3.1-realtime-plus",
-    "qwen-audio-3.1-realtime-flash",
-    "qwen-audio-3.0-realtime-plus",
-    "qwen-audio-3.0-realtime-flash",
-];
-
 impl NativeLiveProtocol {
     pub fn duplex_catalog(
         provider: crate::llm::ProviderType,
@@ -68,82 +31,47 @@ impl NativeLiveProtocol {
         if !has_api_key {
             return Default::default();
         }
+        let workspace = base_url
+            .and_then(crate::provider_catalog::alibaba_workspace_region)
+            .is_some();
         Self::for_connection(provider, base_url)
             .into_iter()
             .map(|protocol| {
-                let models = match protocol {
-                    Self::OpenAiRealtime => {
-                        let mut models = OPENAI_FRAME_MODELS.to_vec();
-                        models.extend_from_slice(OPENAI_LIVE_MODELS);
-                        models
-                    }
-                    Self::GeminiLive => GEMINI_FRAME_MODELS.to_vec(),
-                    Self::QwenAudioLive => QWEN_AUDIO_LIVE_MODELS.to_vec(),
-                    Self::QwenRealtime => {
-                        let mut models = OMNI_FRAME_MODELS.to_vec();
-                        models.extend_from_slice(QWEN_AUDIO_MODELS);
-                        if base_url
-                            .and_then(crate::provider_catalog::alibaba_workspace_region)
-                            .is_some()
-                        {
-                            models.insert(0, OMNI_WORKSPACE_MODEL);
-                        }
-                        models
-                    }
-                };
+                let models = protocol
+                    .route()
+                    .models
+                    .iter()
+                    .filter(|m| {
+                        protocol
+                            .profile(&m.id)
+                            .is_some_and(|p| !p.workspace_only || workspace)
+                    })
+                    .map(|m| m.id.as_str())
+                    .collect();
                 (protocol, models)
             })
             .collect()
     }
-
     pub fn is_translation(self, model: &str) -> bool {
-        match self {
-            Self::GeminiLive => matches!(
-                model.trim(),
-                "gemini-4-live-translate" | "models/gemini-4-live-translate"
-            ),
-            Self::OpenAiRealtime => model.trim() == "gpt-realtime-translate",
-            _ => false,
-        }
-    }
-
-    pub fn supports_function_tools(self, model: &str) -> bool {
-        !(self.is_translation(model)
-            || self == Self::OpenAiRealtime && OPENAI_LIVE_MODELS.contains(&model))
-    }
-
-    pub fn supports_session_delegation(self, model: &str) -> bool {
-        match self {
-            Self::OpenAiRealtime => OPENAI_LIVE_MODELS.contains(&model),
-            Self::QwenAudioLive => QWEN_AUDIO_LIVE_MODELS.contains(&model),
-            _ => false,
-        }
-    }
-
-    pub fn is_voice_only(self, model: &str) -> bool {
-        match self {
-            Self::QwenAudioLive => true,
-            Self::OpenAiRealtime => {
-                self.is_translation(model) || OPENAI_LIVE_MODELS.contains(&model)
-            }
-            Self::QwenRealtime => QWEN_AUDIO_MODELS.contains(&model),
-            Self::GeminiLive => self.is_translation(model),
-        }
-    }
-
-    /// The caller must still check the saved connection and its region.
-    pub fn supports_frame_input(self, model: &str) -> bool {
         let model = model.trim();
-        match self {
-            Self::OpenAiRealtime => OPENAI_FRAME_MODELS.contains(&model),
-            Self::GeminiLive => {
-                GEMINI_FRAME_MODELS.contains(&model.strip_prefix("models/").unwrap_or(model))
-            }
-            Self::QwenRealtime => {
-                model == OMNI_WORKSPACE_MODEL || OMNI_FRAME_MODELS.contains(&model)
-            }
-            Self::QwenAudioLive => false,
-        }
+        let model = if self == Self::GeminiLive {
+            model.strip_prefix("models/").unwrap_or(model)
+        } else {
+            model
+        };
+        self.route().translator.as_deref() == Some(model)
+    }
+    pub fn supports_function_tools(self, model: &str) -> bool {
+        self.profile(model).is_some_and(|p| p.function_tools)
+    }
+    pub fn supports_session_delegation(self, model: &str) -> bool {
+        self.profile(model).is_some_and(|p| p.delegation)
+    }
+    pub fn is_voice_only(self, model: &str) -> bool {
+        self.is_translation(model) || self.profile(model).is_some_and(|p| !p.frames)
+    }
+    pub fn supports_frame_input(self, model: &str) -> bool {
+        self.profile(model).is_some_and(|p| p.frames)
     }
 
     pub fn for_connection(provider: crate::llm::ProviderType, base_url: Option<&str>) -> Vec<Self> {
@@ -151,6 +79,12 @@ impl NativeLiveProtocol {
         let mut result = Vec::new();
         if is_openai_public_endpoint(provider, base_url) {
             result.push(Self::OpenAiRealtime);
+        }
+        if is_xai_public_endpoint(provider, base_url) {
+            result.push(Self::GrokVoice);
+        }
+        if is_step_voice_endpoint(provider, base_url) {
+            result.push(Self::StepRealtime);
         }
         if is_gemini_live_endpoint(provider, base_url) {
             result.push(Self::GeminiLive);
@@ -182,6 +116,25 @@ impl NativeLiveProtocol {
         base_url: Option<&str>,
         requested: Option<&str>,
     ) -> Result<Option<String>, String> {
+        if matches!(self, Self::GrokVoice | Self::StepRealtime) {
+            let valid = match self {
+                Self::GrokVoice => crate::llm::provider_boundary::is_xai_public_endpoint(
+                    crate::llm::ProviderType::OpenAi,
+                    base_url,
+                ),
+                Self::StepRealtime => crate::llm::provider_boundary::is_step_voice_endpoint(
+                    crate::llm::ProviderType::OpenAi,
+                    base_url,
+                ),
+                _ => false,
+            };
+            if requested.is_some_and(|v| !v.trim().is_empty()) || !valid {
+                return Err(
+                    "Choose an official voice connection without an endpoint override".into(),
+                );
+            }
+            return Ok(base_url.map(str::to_owned));
+        }
         if !self.requires_microphone() {
             return Ok(base_url.map(str::to_owned));
         }
@@ -199,6 +152,8 @@ impl NativeLiveProtocol {
     pub fn mode(self) -> LiveMode {
         match self {
             Self::OpenAiRealtime => LiveMode::OpenAiRealtime,
+            Self::GrokVoice => LiveMode::GrokVoice,
+            Self::StepRealtime => LiveMode::StepRealtime,
             Self::GeminiLive => LiveMode::GeminiLive,
             Self::QwenRealtime => LiveMode::QwenRealtime,
             Self::QwenAudioLive => LiveMode::QwenAudioLive,
@@ -206,17 +161,12 @@ impl NativeLiveProtocol {
     }
     pub fn sample_rate(self) -> u32 {
         match self {
-            Self::OpenAiRealtime => 24_000,
+            Self::OpenAiRealtime | Self::GrokVoice | Self::StepRealtime => 24_000,
             Self::GeminiLive | Self::QwenRealtime | Self::QwenAudioLive => 16_000,
         }
     }
     pub fn default_model(self) -> &'static str {
-        match self {
-            Self::OpenAiRealtime => "gpt-realtime-2.1",
-            Self::GeminiLive => "gemini-3.8-live",
-            Self::QwenAudioLive => QWEN_AUDIO_LIVE_MODELS[0],
-            Self::QwenRealtime => "qwen3.5-omni-flash-realtime",
-        }
+        self.route().default_model.as_str()
     }
 }
 
@@ -233,8 +183,22 @@ impl NativeLiveConfig {
             return Err("The translation model requires its own provider connection".into());
         }
         let mut url = match self.protocol {
+            NativeLiveProtocol::GrokVoice | NativeLiveProtocol::StepRealtime => {
+                if self.protocol.profile(&self.model).is_none() || self.model.trim() != self.model {
+                    return Err("Choose a supported realtime voice model".into());
+                }
+                // Keep bearer credentials on the exact host that owns the connection.
+                let base = self
+                    .protocol
+                    .connection_endpoint(self.base_url.as_deref(), None)?
+                    .ok_or("Missing voice endpoint")?;
+                let mut url = url::Url::parse(&base).map_err(|_| "Invalid voice endpoint")?;
+                url.set_scheme("wss").map_err(|_| "Invalid voice scheme")?;
+                url.set_path("/v1/realtime");
+                url
+            }
             NativeLiveProtocol::QwenAudioLive => {
-                if !QWEN_AUDIO_LIVE_MODELS.contains(&self.model.as_str()) {
+                if self.protocol.profile(&self.model).is_none() {
                     return Err("Choose a supported Qwen Audio Live session model".into());
                 }
                 verified_qwen_endpoint(self.protocol, self.base_url.as_deref().unwrap_or_default())?
@@ -244,7 +208,10 @@ impl NativeLiveConfig {
                     self.protocol,
                     self.base_url.as_deref().unwrap_or_default(),
                 )?;
-                if self.model.starts_with("qwen3.8-omni-")
+                if self
+                    .protocol
+                    .profile(&self.model)
+                    .is_some_and(|p| p.workspace_only)
                     && matches!(
                         url.host_str(),
                         Some("dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com")
@@ -286,12 +253,21 @@ impl NativeLiveConfig {
         };
         match self.protocol {
             NativeLiveProtocol::QwenAudioLive => {
-                url.query_pairs_mut()
-                    .append_pair("model", "qwen-audio-3.1-live");
+                url.query_pairs_mut().append_pair(
+                    "model",
+                    self.protocol
+                        .route()
+                        .service_model
+                        .as_deref()
+                        .expect("Audio Live service model"),
+                );
             }
             NativeLiveProtocol::OpenAiRealtime
-                if OPENAI_LIVE_MODELS.contains(&self.model.as_str()) => {}
-            NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
+                if self.protocol.supports_session_delegation(&self.model) => {}
+            NativeLiveProtocol::OpenAiRealtime
+            | NativeLiveProtocol::GrokVoice
+            | NativeLiveProtocol::StepRealtime
+            | NativeLiveProtocol::QwenRealtime => {
                 url.query_pairs_mut()
                     .append_pair("model", self.model.trim());
             }
@@ -325,7 +301,26 @@ impl NativeLiveConfig {
     }
 
     pub(super) fn setup(&self, instructions: &str, voice: bool, chat_tools: bool) -> Value {
+        let profile = self.protocol.profile(&self.model);
+        let transcriber = profile.and_then(|p| p.transcriber.as_deref());
+        let default_voice = self.protocol.default_voice(&self.model);
         let mut setup = match self.protocol {
+            NativeLiveProtocol::StepRealtime => json!({
+                "type":"session.update","event_id":uuid::Uuid::new_v4(),
+                "session":{"instructions":instructions,"modalities":["text","audio"],
+                    "input_audio_format":"pcm16","output_audio_format":"pcm16",
+                    "turn_detection":{"type":"server_vad"}}
+            }),
+            NativeLiveProtocol::GrokVoice => json!({
+                "type":"session.update","session":{
+                    "voice":default_voice,"instructions":instructions,
+                    "turn_detection":{"type":"server_vad"},
+                    "audio":{
+                        "input":{"format":{"type":"audio/pcm","rate":24000},"transcription":{"model":transcriber}},
+                        "output":{"format":{"type":"audio/pcm","rate":24000}}
+                    }
+                }
+            }),
             NativeLiveProtocol::QwenAudioLive => {
                 super::qwen_audio_live::setup(&self.model, instructions)
             }
@@ -333,12 +328,11 @@ impl NativeLiveConfig {
                 let mut session = json!({
                     "modalities":["text"], "instructions":instructions, "turn_detection":null
                 });
-                if !self.protocol.is_voice_only(&self.model) {
-                    session["input_audio_transcription"] =
-                        json!({"model":"qwen3-asr-flash-realtime"});
+                if let Some(id) = transcriber {
+                    session["input_audio_transcription"] = json!({"model":id});
                 }
-                let omni = self.model.starts_with("qwen3.5-omni-")
-                    || self.model.starts_with("qwen3.8-omni-");
+                let omni =
+                    profile.is_some_and(|p| matches!(p.wire.as_str(), "omni" | "omniNested"));
                 if omni {
                     session["audio"] = json!({
                         "input":{"format":{"type":"pcm","sample_rate":16000}},
@@ -348,8 +342,8 @@ impl NativeLiveConfig {
                     session["input_audio_format"] = json!("pcm");
                     session["output_audio_format"] = json!("pcm");
                 }
-                if self.model.starts_with("qwen-audio-3.1-") {
-                    session["voice"] = json!("longanqian_v3.1");
+                if let Some(voice) = default_voice {
+                    session["voice"] = json!(voice);
                 }
                 if voice {
                     session["modalities"] = json!(["text", "audio"]);
@@ -364,10 +358,16 @@ impl NativeLiveConfig {
                     "instructions":instructions, "tools":[],
                     "audio":{"input":{
                         "format":{"type":"audio/pcm","rate":24000},
-                        "transcription":{"model":"gpt-4o-mini-transcribe"},
+                        "transcription":{"model":transcriber},
                         "turn_detection":{"type":"server_vad","create_response":voice,"interrupt_response":voice}
                     }}
                 });
+                if transcriber.is_none() {
+                    session["audio"]["input"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("transcription");
+                }
                 if voice {
                     session["audio"]["output"] =
                         json!({"format":{"type":"audio/pcm","rate":24000}});
@@ -394,22 +394,14 @@ impl NativeLiveConfig {
         setup
     }
     pub(super) fn non_blocking_tools(&self) -> bool {
-        self.protocol == NativeLiveProtocol::GeminiLive
-            && matches!(
-                self.model.trim_start_matches("models/"),
-                "gemini-live-1"
-                    | "gemini-4-live"
-                    | "gemini-3.8-live"
-                    | "gemini-3.8-live-extended-thinking"
-            )
+        self.protocol
+            .profile(&self.model)
+            .is_some_and(|p| p.non_blocking)
     }
     pub(super) fn schedules_tool_results(&self) -> bool {
-        // Gemini 4 and Live 1 default to fast mode when setup omits thinkingLevel.
-        self.protocol == NativeLiveProtocol::GeminiLive
-            && matches!(
-                self.model.trim_start_matches("models/"),
-                "gemini-live-1" | "gemini-4-live" | "gemini-3.8-live"
-            )
+        self.protocol
+            .profile(&self.model)
+            .is_some_and(|p| p.scheduled_results)
     }
     pub(super) fn safe_error(&self, message: &str) -> String {
         let key = self.api_key.trim();
@@ -491,6 +483,31 @@ pub(super) fn verified_qwen_endpoint(
     Ok(url)
 }
 
+/// Final wire projection for client events. The Step API uses event_id to
+/// correlate asynchronous errors, including those for audio and tool results.
+/// Preserve the ID carried by cancellation packets for the local error fence.
+pub(super) fn client_event(protocol: NativeLiveProtocol, mut packet: Value) -> Value {
+    if protocol == NativeLiveProtocol::StepRealtime && packet["type"].is_string() {
+        if packet["event_id"].as_str().is_none_or(str::is_empty) {
+            packet["event_id"] = json!(uuid::Uuid::new_v4());
+        }
+        // Step uses text for assistant history and input_text for user items.
+        if packet["type"] == "conversation.item.create"
+            && packet["item"]["type"] == "message"
+            && packet["item"]["role"] == "assistant"
+        {
+            if let Some(parts) = packet["item"]["content"].as_array_mut() {
+                for part in parts {
+                    if part["type"] == "output_text" {
+                        part["type"] = json!("text");
+                    }
+                }
+            }
+        }
+    }
+    packet
+}
+
 pub(super) fn audio(protocol: NativeLiveProtocol, data: &[u8]) -> Value {
     use base64::Engine;
     let data = base64::engine::general_purpose::STANDARD.encode(data);
@@ -498,7 +515,10 @@ pub(super) fn audio(protocol: NativeLiveProtocol, data: &[u8]) -> Value {
         NativeLiveProtocol::QwenAudioLive => {
             json!({"type":"session.input_audio.append","audio":data})
         }
-        NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
+        NativeLiveProtocol::OpenAiRealtime
+        | NativeLiveProtocol::GrokVoice
+        | NativeLiveProtocol::StepRealtime
+        | NativeLiveProtocol::QwenRealtime => {
             json!({"type":"input_audio_buffer.append","audio":data})
         }
         NativeLiveProtocol::GeminiLive => {
@@ -509,7 +529,9 @@ pub(super) fn audio(protocol: NativeLiveProtocol, data: &[u8]) -> Value {
 
 pub(super) fn frame(protocol: NativeLiveProtocol, frame: &Frame, item_id: &str) -> Option<Value> {
     Some(match protocol {
-        NativeLiveProtocol::QwenAudioLive => return None,
+        NativeLiveProtocol::QwenAudioLive
+        | NativeLiveProtocol::GrokVoice
+        | NativeLiveProtocol::StepRealtime => return None,
         NativeLiveProtocol::QwenRealtime => {
             json!({"type":"input_image_buffer.append","image":frame.data})
         }
@@ -534,6 +556,8 @@ pub(super) fn frame(protocol: NativeLiveProtocol, frame: &Frame, item_id: &str) 
 pub(super) fn text(protocol: NativeLiveProtocol, text: &str) -> Value {
     match protocol {
         NativeLiveProtocol::OpenAiRealtime
+        | NativeLiveProtocol::GrokVoice
+        | NativeLiveProtocol::StepRealtime
         | NativeLiveProtocol::QwenRealtime
         | NativeLiveProtocol::QwenAudioLive => {
             let event = if protocol == NativeLiveProtocol::QwenAudioLive {
@@ -550,7 +574,9 @@ pub(super) fn text(protocol: NativeLiveProtocol, text: &str) -> Value {
 pub(super) fn respond(protocol: NativeLiveProtocol, meeting: bool) -> Option<Value> {
     Some(match protocol {
         NativeLiveProtocol::QwenAudioLive => return None,
-        NativeLiveProtocol::QwenRealtime => {
+        NativeLiveProtocol::QwenRealtime
+        | NativeLiveProtocol::GrokVoice
+        | NativeLiveProtocol::StepRealtime => {
             json!({"type":"response.create"})
         }
         NativeLiveProtocol::OpenAiRealtime => {
@@ -688,7 +714,10 @@ impl Decoder {
                     &mut self.qwen_audio_end_ms,
                 )
             }
-            NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
+            NativeLiveProtocol::OpenAiRealtime
+            | NativeLiveProtocol::GrokVoice
+            | NativeLiveProtocol::StepRealtime
+            | NativeLiveProtocol::QwenRealtime => {
                 // A delayed duplicate of the cancelled turn must not finish
                 // its successor or issue calls under the new user's request.
                 let response_id = value["response_id"]
@@ -747,7 +776,12 @@ impl Decoder {
                     | "response.audio_transcript.delta"
                     | "response.output_text.delta"
                     | "response.output_audio_transcript.delta" => events.push(NativeEvent::Entry {
-                        id: format!("output:{}", field("response_id")),
+                        id: format!(
+                            "output:{}",
+                            response_id
+                                .or(self.active_response.as_deref())
+                                .unwrap_or_else(|| field("item_id"))
+                        ),
                         role: "assistant",
                         text: field("delta").into(),
                         append: true,
@@ -757,7 +791,12 @@ impl Decoder {
                     | "response.audio_transcript.done"
                     | "response.output_text.done"
                     | "response.output_audio_transcript.done" => events.push(NativeEvent::Entry {
-                        id: format!("output:{}", field("response_id")),
+                        id: format!(
+                            "output:{}",
+                            response_id
+                                .or(self.active_response.as_deref())
+                                .unwrap_or_else(|| field("item_id"))
+                        ),
                         role: "assistant",
                         text: value
                             .get("text")
@@ -768,6 +807,25 @@ impl Decoder {
                         append: false,
                         complete: true,
                     }),
+                    "conversation.item.input_audio_transcription.updated"
+                        if protocol == NativeLiveProtocol::GrokVoice =>
+                    {
+                        // Grok sends the entire revised hypothesis, including
+                        // corrections. Appending it duplicates every prefix.
+                        let text = value["transcript"]
+                            .as_str()
+                            .or_else(|| value["text"].as_str())
+                            .unwrap_or_default();
+                        if !text.is_empty() && !field("item_id").is_empty() {
+                            events.push(NativeEvent::Entry {
+                                id: format!("input:{}", field("item_id")),
+                                role: "user",
+                                text: text.into(),
+                                append: false,
+                                complete: false,
+                            });
+                        }
+                    }
                     "conversation.item.input_audio_transcription.delta" => {
                         let qwen = protocol == NativeLiveProtocol::QwenRealtime;
                         events.push(NativeEvent::Entry {
@@ -792,6 +850,31 @@ impl Decoder {
                         })
                     }
                     "input_audio_buffer.committed" => events.push(NativeEvent::AudioCommitted),
+                    "response.cancelled" if protocol == NativeLiveProtocol::StepRealtime => {
+                        // Step may acknowledge response.cancel separately.
+                        // Never release buffered calls or end a successor turn.
+                        if self
+                            .active_response
+                            .as_deref()
+                            .is_some_and(|active| response_id.is_some_and(|id| id != active))
+                            || (self.active_response.is_none() && !self.interrupted)
+                        {
+                            return events;
+                        }
+                        let active = self.active_response.take();
+                        if let Some(id) = response_id
+                            .or(active.as_deref())
+                            .filter(|s| !s.is_empty() && s.len() <= 256)
+                        {
+                            if self.completed_responses.len() == 32 {
+                                self.completed_responses.pop_front();
+                            }
+                            self.completed_responses.push_back(id.to_owned());
+                        }
+                        self.interrupted = true;
+                        self.pending_calls.clear();
+                        events.push(NativeEvent::TurnComplete);
+                    }
                     "response.done" => {
                         let status = value.pointer("/response/status").and_then(Value::as_str);
                         if self

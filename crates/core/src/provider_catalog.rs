@@ -68,6 +68,7 @@ pub(crate) fn is_dedicated_model_id(id: &str) -> bool {
                         .map(|model| model.model_id.to_ascii_lowercase()),
                 );
             }
+            ids.extend(crate::live_analysis::duplex_operation_ids().map(str::to_ascii_lowercase));
             for preset in crate::system_one::presets() {
                 ids.extend(
                     preset

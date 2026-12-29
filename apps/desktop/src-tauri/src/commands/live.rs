@@ -354,7 +354,7 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
                     .filter(move |model| protocol.is_voice_only(model))
             })
             .collect(),
-        duplex_voices: duplex_voice_catalog(&duplex_models),
+        duplex_voices: duplex_voice_catalog(&duplex_models, config.base_url.as_deref()),
         duplex_models,
         vision,
     }

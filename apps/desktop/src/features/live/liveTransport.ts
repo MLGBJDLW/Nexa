@@ -1,6 +1,6 @@
 import type { ModelChoicesLoader, TurnModelSelection } from '../models/modelChoices';
 import type { DuplexSelection } from './duplexPreference';
-export type LiveProtocol = 'openAiRealtime' | 'geminiLive' | 'qwenRealtime' | 'qwenAudioLive';
+export type LiveProtocol = 'openAiRealtime' | 'geminiLive' | 'qwenRealtime' | 'qwenAudioLive' | 'grokVoice' | 'stepRealtime';
 export type LivePhase = 'connecting' | 'listening' | 'analyzing' | 'stopping' | 'stopped' | 'error';
 import type { Locale } from '../../i18n/types';
 export type MeetingSkill = 'minutes' | 'translate' | 'actions' | 'questions';

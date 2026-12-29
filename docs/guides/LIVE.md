@@ -58,8 +58,19 @@ Qwen, choose the region or enter the HTTPS compatible-mode URL from the
 official workspace. **Test Connection** performs the provider handshake with
 the selected model and tool schema. It sends no recorded audio or video. A
 paired phone uses connections stored on the desktop. Local Android chat uses
-connections stored on the phone. Both prefer the saved voice choice and can
-automatically match a compatible account when that choice is unavailable.
+connections stored on the phone. Removing or losing a dedicated voice key
+requires a new selection before calling. Ordinary chat accounts can match
+another compatible route when the old chat connection disappears.
+
+The desktop and Android settings use the same [duplex catalog](../../shared/duplex-provider-presets.json).
+Choose **Grok Voice** or **StepAudio Realtime** for an audio-only call.
+For a dedicated key, select the API host that issued it before entering
+the key. The Step voice list follows that region. A custom voice ID must
+belong to that account. Test the connection, then save the choice.
+The upgrade suggestion changes the form until you save it. Existing
+model choices remain available while the host advertises them.
+See the [provider review](../development/R7_DUPLEX_MODELS.zh-CN.md) for
+model IDs, visual input, tools and retirement notices.
 
 For **Qwen Audio 3.1 Live**, choose Beijing or Singapore, enter your Alibaba
 Model Studio workspace ID and use an API key from that workspace. Select
@@ -414,7 +425,7 @@ its audio on the current device. Delete copies on other devices separately.
 
 | Mode | Execution and requirements |
 | --- | --- |
-| Native realtime | OpenAI Live and Realtime, Gemini Live, Qwen Omni and Qwen Audio Realtime, and Qwen Audio 3.1 Live on a supported provider endpoint |
+| Native realtime | OpenAI Live and Realtime, Gemini Live, Qwen Omni and Qwen Audio Realtime, Qwen Audio Live, Grok Voice and StepAudio Realtime on a supported provider endpoint |
 | Vision plus transcription | A configured API vision model observes selected frames and streaming transcription supplies speech text |
 | Summary/handoff | The observation and final summary models can be selected separately; a subscription agent can receive the record through Continue in Chat |
 
@@ -436,7 +447,7 @@ correct a failed call or ask for the missing information. A model-only turn keep
 the original spoken request available. An interruption clears it, and tools that require approval
 continue to use the chat's approval flow. [Gemini Live tool calling](https://aistudio.google.com/docs/live-api/tools)
 
-GPT-Live-1.1 and GPT-Live-1 listen while speaking over an audio-only primary
+GPT-Live-1.2, GPT-Live-1.1 and GPT-Live-1 listen while speaking over an audio-only primary
 WebSocket. When a chat is attached, a spoken request can start a task in that
 chat through the service's session delegation. The desktop host runs the task
 even when you start it in the Live workspace. Local Android chat and older

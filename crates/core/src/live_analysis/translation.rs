@@ -27,7 +27,7 @@ fn setup(protocol: NativeLiveProtocol, options: &LiveOptions) -> Result<Value, S
         // Translation has no prompt, voice or tool parameters. The dedicated
         // source transcription model is required for bilingual subtitles.
         return Ok(json!({"type":"session.update","session":{"audio":{
-            "input":{"transcription":{"model":"gpt-realtime-whisper"}},
+            "input":{"transcription":{"model":protocol.route().translation_transcriber}},
             "output":{"language":target}
         }}}));
     }
@@ -38,7 +38,7 @@ fn setup(protocol: NativeLiveProtocol, options: &LiveOptions) -> Result<Value, S
         language => language,
     };
     let mut packet = json!({"setup":{
-        "model":"models/gemini-4-live-translate",
+        "model":format!("models/{}",protocol.route().translator.as_deref().ok_or("Missing translation model")?),
         "inputAudioTranscription":{}, "outputAudioTranscription":{},
         "generationConfig":{
             "responseModalities":["AUDIO"],

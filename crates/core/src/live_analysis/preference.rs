@@ -39,13 +39,7 @@ struct VoiceAccount {
 }
 
 fn voice_provider(protocol: NativeLiveProtocol) -> &'static str {
-    match protocol {
-        NativeLiveProtocol::OpenAiRealtime => "open_ai",
-        NativeLiveProtocol::GeminiLive => "google",
-        NativeLiveProtocol::QwenRealtime | NativeLiveProtocol::QwenAudioLive => {
-            "alibaba_model_studio"
-        }
-    }
+    protocol.route().provider.as_str()
 }
 
 fn voice_account_config(
@@ -54,11 +48,7 @@ fn voice_account_config(
 ) -> Result<crate::conversation::AgentConfig, CoreError> {
     let provider = voice_provider(account.protocol);
     let key = crate::crypto::decrypt_api_key(&account.encrypted_key)?;
-    let label = match account.protocol {
-        NativeLiveProtocol::OpenAiRealtime => "OpenAI",
-        NativeLiveProtocol::GeminiLive => "Gemini",
-        NativeLiveProtocol::QwenRealtime | NativeLiveProtocol::QwenAudioLive => "Qwen",
-    };
+    let label = &account.protocol.route().account_label;
     let authority = account
         .base_url
         .as_deref()

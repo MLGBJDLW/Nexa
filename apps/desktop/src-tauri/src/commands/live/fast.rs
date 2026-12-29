@@ -379,7 +379,8 @@ impl Host {
 
     async fn watch(self: &Arc<Self>, manager: &LiveSessionManager, id: &str) -> Result<(), String> {
         let start = Instant::now();
-        let repeat = manager.snapshot(OWNER, id)?.model == "gemini-live-duplex-1";
+        let repeat = NativeLiveProtocol::GeminiLive
+            .uses_live_interactions(&manager.snapshot(OWNER, id)?.model);
         let mut last_image: Option<Instant> = None;
         let mut dirty = false;
         let mut quiet_samples = 0u8;

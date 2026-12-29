@@ -35,7 +35,7 @@ fn start_packet(config: &NativeLiveConfig, instructions: &str, voice: Option<&st
         "session":{
             "model":config.model,
             "instructions":instructions,
-            "audio":{"format":{"type":"audio/pcm","rate":24000},"output":{"voice":"marin"}},
+            "audio":{"format":{"type":"audio/pcm","rate":24000},"output":{"voice":config.protocol.default_voice(&config.model)}},
             "delegation":{"type":"client"}
         }
     });

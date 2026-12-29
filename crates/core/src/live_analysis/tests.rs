@@ -856,7 +856,7 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         model: "gemini-3.8-live".into(),
         base_url: None,
     };
-    assert_eq!(google.protocol.default_model(), "gemini-3.8-live");
+    assert_eq!(google.protocol.default_model(), "gemini-live-1");
     assert!(
         google.setup("Observe", false, false)["setup"]["generationConfig"]
             .get("thinkingConfig")
@@ -2857,6 +2857,8 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
     use tokio_tungstenite::tungstenite::Message;
     for protocol in [
         NativeLiveProtocol::OpenAiRealtime,
+        NativeLiveProtocol::GrokVoice,
+        NativeLiveProtocol::StepRealtime,
         NativeLiveProtocol::QwenRealtime,
         NativeLiveProtocol::GeminiLive,
     ] {
@@ -2877,17 +2879,22 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
             let packet = |v: Value| Message::Text(v.to_string().into());
             let mut rx =
                 rx.map(|v| serde_json::from_str::<Value>(v.unwrap().to_text().unwrap()).unwrap());
-            if protocol == NativeLiveProtocol::QwenRealtime {
+            if matches!(
+                protocol,
+                NativeLiveProtocol::QwenRealtime | NativeLiveProtocol::StepRealtime
+            ) {
                 tx.send(packet(json!({"type":"session.created"})))
                     .await
                     .unwrap();
             }
             let setup = rx.next().await.unwrap();
             let declaration = match protocol {
-                NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenAudioLive => {
-                    &setup["session"]["tools"][0]
+                NativeLiveProtocol::OpenAiRealtime
+                | NativeLiveProtocol::GrokVoice
+                | NativeLiveProtocol::QwenAudioLive => &setup["session"]["tools"][0],
+                NativeLiveProtocol::QwenRealtime | NativeLiveProtocol::StepRealtime => {
+                    &setup["session"]["tools"][0]["function"]
                 }
-                NativeLiveProtocol::QwenRealtime => &setup["session"]["tools"][0]["function"],
                 NativeLiveProtocol::GeminiLive => {
                     assert_eq!(setup["setup"]["model"], "models/gemini-4-live");
                     assert_eq!(
@@ -2932,7 +2939,16 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
                 .await
                 .unwrap();
             }
-            assert_eq!(rx.next().await.unwrap(), protocol::audio(protocol, &[0, 0]));
+            let mut audio = rx.next().await.unwrap();
+            let mut event_ids = std::collections::HashSet::new();
+            if protocol == NativeLiveProtocol::StepRealtime {
+                for event in [&setup, &audio] {
+                    let id = event["event_id"].as_str().unwrap();
+                    assert!(event_ids.insert(uuid::Uuid::parse_str(id).unwrap()));
+                }
+                audio.as_object_mut().unwrap().remove("event_id");
+            }
+            assert_eq!(audio, protocol::audio(protocol, &[0, 0]));
             let result = rx.next().await.unwrap();
             if gemini {
                 let reply = &result["toolResponse"]["functionResponses"][0];
@@ -2944,8 +2960,16 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
                     result["item"],
                     json!({"type":"function_call_output","call_id":"call-1","output":json!({"result":"The job started."}).to_string()})
                 );
-                assert_eq!(rx.next().await.unwrap()["item"]["call_id"], "call-2");
-                assert_eq!(rx.next().await.unwrap()["type"], "response.create");
+                let second = rx.next().await.unwrap();
+                let create = rx.next().await.unwrap();
+                assert_eq!(second["item"]["call_id"], "call-2");
+                assert_eq!(create["type"], "response.create");
+                if protocol == NativeLiveProtocol::StepRealtime {
+                    for event in [&result, &second, &create] {
+                        let id = event["event_id"].as_str().unwrap();
+                        assert!(event_ids.insert(uuid::Uuid::parse_str(id).unwrap()));
+                    }
+                }
             }
         });
         let manager = LiveSessionManager::default();
@@ -4507,4 +4531,122 @@ fn duplex_transcript_survives_disconnect_and_repeated_stop_in_the_bound_chat() {
     record.snapshot.voice_conversation = false;
     assert!(db.save_live_record("desktop", &record).is_err());
     assert!(db.get_messages(&other).unwrap().is_empty());
+}
+
+#[test]
+fn step_realtime_wire_events_are_correlated_and_preserve_their_owners() {
+    use super::protocol::{client_event, Decoder, NativeEvent};
+    let step = NativeLiveProtocol::StepRealtime;
+    let user = client_event(step, protocol::text(step, "hello"));
+    assert!(uuid::Uuid::parse_str(user["event_id"].as_str().unwrap()).is_ok());
+    assert_eq!(user["item"]["content"][0]["type"], "input_text");
+    let history = json!({"type":"conversation.item.create","item":{"type":"message","role":"assistant",
+        "content":[{"type":"output_text","text":"previous answer"}]}});
+    let prior = client_event(step, history.clone());
+    assert_ne!(prior["event_id"], user["event_id"]);
+    assert_eq!(
+        prior["item"]["content"][0],
+        json!({"type":"text","text":"previous answer"})
+    );
+    assert_eq!(
+        client_event(NativeLiveProtocol::OpenAiRealtime, history.clone()),
+        history
+    );
+    let cancel = json!({"type":"response.cancel","event_id":"cancel_run_19"});
+    assert_eq!(client_event(step, cancel.clone()), cancel);
+
+    let mut decoder = Decoder::new(true);
+    decoder.parse(
+        step,
+        &json!({"type":"response.created","response":{"id":"r1"}}),
+    );
+    decoder.parse(
+        step,
+        &json!({"type":"response.function_call_arguments.done",
+        "response_id":"r1","call_id":"never_issue","name":"ask_nexa","arguments":"{}"}),
+    );
+    let cancelled = json!({"type":"response.cancelled","response_id":"r1"});
+    assert!(matches!(
+        decoder.parse(step, &cancelled).as_slice(),
+        [NativeEvent::TurnComplete]
+    ));
+    assert!(decoder
+        .parse(
+            step,
+            &json!({"type":"response.done","response":{"id":"r1","status":"completed"}})
+        )
+        .is_empty());
+    decoder.parse(
+        step,
+        &json!({"type":"response.created","response":{"id":"r2"}}),
+    );
+    assert!(decoder.parse(step, &cancelled).is_empty());
+    assert!(decoder
+        .parse(
+            step,
+            &json!({"type":"response.cancelled","response_id":"wrong"})
+        )
+        .is_empty());
+    assert!(
+        matches!(decoder.parse(step,&json!({"type":"response.audio.delta","response_id":"r2","item_id":"audio2","delta":"AAAA"})).as_slice(),
+        [NativeEvent::OutputAudio{item_id,..}] if item_id=="audio2")
+    );
+}
+
+#[test]
+fn grok_voice_protocol_is_host_bound_and_revises_partial_transcripts() {
+    use super::protocol::{Decoder, NativeEvent};
+    use crate::llm::ProviderType;
+    let provider = NativeLiveProtocol::GrokVoice;
+    for host in ["api.x.ai", "api.grok.com"] {
+        let base = format!("https://{host}/v1");
+        let models = NativeLiveProtocol::duplex_catalog(ProviderType::OpenAi, Some(&base), true);
+        assert_eq!(models.len(), 1);
+        assert_eq!(
+            models[&provider],
+            vec!["grok-voice-3.0", "grok-voice-latest"]
+        );
+        let config = NativeLiveConfig {
+            protocol: provider,
+            model: provider.default_model().into(),
+            base_url: Some(base),
+            api_key: "test-live-secret".into(),
+        };
+        let req = config.request().unwrap();
+        assert_eq!(
+            req.uri().to_string(),
+            format!("wss://{host}/v1/realtime?model=grok-voice-3.0")
+        );
+        assert_eq!(req.headers()["Authorization"], "Bearer test-live-secret");
+        let mut setup = config.setup("test", true, true);
+        provider.apply_voice(&config.model, &mut setup, Some("ara"));
+        assert_eq!(setup["session"]["voice"], "ara");
+        assert_eq!(setup["session"]["audio"]["input"]["format"]["rate"], 24000);
+        assert_eq!(
+            setup["session"]["audio"]["input"]["transcription"]["model"],
+            "grok-transcribe"
+        );
+        assert_eq!(setup["session"]["tools"][0]["type"], "function");
+        assert!(!provider.supports_frame_input(&config.model));
+        assert!(provider
+            .connection_endpoint(config.base_url.as_deref(), Some("wss://untrusted.invalid"))
+            .is_err());
+    }
+    for base in [
+        None,
+        Some("https://api.openai.com/v1"),
+        Some("https://api.grok.com/v1?tenant=x"),
+        Some("https://api.x.ai.attacker.invalid/v1"),
+    ] {
+        assert!(
+            !NativeLiveProtocol::duplex_catalog(ProviderType::OpenAi, base, true)
+                .contains_key(&provider)
+        );
+    }
+    let mut decoder = Decoder::new(true);
+    for text in ["old", "revised"] {
+        let event = json!({"type":"conversation.item.input_audio_transcription.updated","item_id":"i1","transcript":text});
+        assert!(matches!(decoder.parse(provider,&event).as_slice(),
+            [NativeEvent::Entry{role:"user",text:value,append:false,complete:false,..}] if value==text));
+    }
 }

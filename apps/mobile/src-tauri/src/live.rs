@@ -65,9 +65,26 @@ fn completion(saved: &SharedModelConnection) -> CompletionRequest {
 
 async fn selected(
     app: &AppHandle,
+    runtime: &super::LocalRuntime,
     id: &str,
     selection: Option<TurnModelSelection>,
+    native: bool,
 ) -> Result<SharedModelConnection, String> {
+    if id.starts_with(VOICE_ACCOUNT_PREFIX) {
+        if !native || selection.is_some() {
+            return Err("A dedicated voice account requires its native voice route.".into());
+        }
+        let id = id.to_owned();
+        return runtime
+            .db_executor
+            .read(move |db| {
+                let account = db.get_live_connection(&id)?;
+                Ok(SharedModelConnection::from_config(id, &account))
+            })
+            .await
+            .map(|row| row.value)
+            .map_err(|_| "Reopen voice settings and choose an available account.".to_owned());
+    }
     let mut saved = connections::get(app, Some(id)).await?;
     if let Some(selection) = selection {
         selection.apply_to_shared(&mut saved).map_err(message)?;
@@ -98,8 +115,14 @@ pub(crate) async fn start(
     if !input.images && !input.microphone {
         return Err("Enable a capture source first.".into());
     }
-    let standalone_voice = input.protocol == Some(NativeLiveProtocol::QwenAudioLive)
-        && input.conversation_id.is_none()
+    let standalone_voice = matches!(
+        input.protocol,
+        Some(
+            NativeLiveProtocol::QwenAudioLive
+                | NativeLiveProtocol::GrokVoice
+                | NativeLiveProtocol::StepRealtime
+        )
+    ) && input.conversation_id.is_none()
         && !input.chat_tools;
     if (!standalone_voice && input.voice_conversation != input.conversation_id.is_some())
         || (input.chat_tools && !input.voice_conversation)
@@ -116,7 +139,14 @@ pub(crate) async fn start(
     } else {
         DuplexHistory::default()
     };
-    let saved = selected(app, &input.connection_id, input.model_selection).await?;
+    let saved = selected(
+        app,
+        runtime,
+        &input.connection_id,
+        input.model_selection,
+        input.protocol.is_some(),
+    )
+    .await?;
     let config = connections::provider_config(&saved)?;
     let route = if let Some(protocol) = input.protocol {
         let model = input
@@ -256,13 +286,14 @@ impl LiveToolBridge for ControlMicrophone {
 #[tauri::command]
 pub(crate) async fn mobile_control_listen(
     app: AppHandle,
+    runtime: State<'_, RuntimeSlot>,
     manager: State<'_, LiveSessionManager>,
     connection_id: String,
     protocol: NativeLiveProtocol,
     model: String,
     updates: tauri::ipc::Channel<Value>,
 ) -> Result<Value, String> {
-    let saved = selected(&app, &connection_id, None).await?;
+    let saved = selected(&app, runtime.get(&app).await?, &connection_id, None, true).await?;
     let cfg = connections::provider_config(&saved)?;
     if !voice_input::supported(protocol, &model)
         || !NativeLiveProtocol::duplex_catalog(
@@ -316,6 +347,94 @@ pub(crate) fn mobile_live_audio(
     manager.audio(OWNER, &session_id, bytes)
 }
 
+fn dedicated_metadata(
+    account: nexa_core::conversation::AgentConfig,
+) -> Result<Value, nexa_core::error::CoreError> {
+    let record = SharedModelConnection::from_config(account.id.clone(), &account);
+    connections::live_metadata(&record, false, true).ok_or_else(|| {
+        nexa_core::error::CoreError::InvalidInput("Unsupported native voice account.".into())
+    })
+}
+
+fn handshake_config(
+    saved: SharedModelConnection,
+    choice: &DuplexPreference,
+) -> Result<NativeLiveConfig, String> {
+    let cfg = connections::provider_config(&saved)?;
+    let catalog = NativeLiveProtocol::duplex_catalog(
+        cfg.provider_type,
+        saved.base_url.as_deref(),
+        !saved.api_key.trim().is_empty(),
+    );
+    if !catalog
+        .get(&choice.protocol)
+        .is_some_and(|models| models.contains(&choice.model.as_str()))
+    {
+        return Err("Choose an available voice model for this connection.".into());
+    }
+    choice
+        .protocol
+        .validate_voice(&choice.model, choice.voice.as_deref())?;
+    Ok(NativeLiveConfig {
+        protocol: choice.protocol,
+        model: choice.model.clone(),
+        base_url: choice
+            .protocol
+            .connection_endpoint(saved.base_url.as_deref(), None)?,
+        api_key: saved.api_key,
+    })
+}
+
+#[test]
+fn dedicated_phone_voice_accounts_stay_out_of_chat_and_hide_secrets() {
+    let db = nexa_core::db::Database::open_memory().unwrap();
+    let initial = db.list_agent_configs().unwrap().len();
+    for (protocol, endpoint, model, wire) in [
+        (
+            NativeLiveProtocol::StepRealtime,
+            "https://api.stepfun.com/v1",
+            "stepaudio-3-realtime",
+            "stepRealtime",
+        ),
+        (
+            NativeLiveProtocol::GrokVoice,
+            "https://api.grok.com/v1",
+            "grok-voice-3.0",
+            "grokVoice",
+        ),
+    ] {
+        let key = "fixture-not-a-real-credential";
+        assert!(db
+            .save_voice_account(protocol, Some("https://wrong.invalid/v1".into()), key)
+            .is_err());
+        let id = db
+            .save_voice_account(protocol, Some(endpoint.into()), key)
+            .unwrap();
+        let view = dedicated_metadata(db.get_live_connection(&id).unwrap()).unwrap();
+        assert_eq!(view["duplexOnly"], true);
+        assert_eq!(view["isDefault"], false);
+        assert_eq!(view["model"], model);
+        assert_eq!(view["nativeProtocols"], json!([wire]));
+        assert!(!view.to_string().contains(key));
+        assert!(view.get("apiKey").is_none());
+        let saved =
+            SharedModelConnection::from_config(id.clone(), &db.get_live_connection(&id).unwrap());
+        let mut selection = DuplexPreference {
+            connection_id: id.clone(),
+            protocol,
+            model: model.to_owned(),
+            voice: None,
+        };
+        assert!(handshake_config(saved.clone(), &selection).is_ok());
+        selection.model = "not-a-voice-model".into();
+        assert!(handshake_config(saved, &selection).is_err());
+        assert_eq!(db.list_agent_configs().unwrap().len(), initial);
+        assert_eq!(db.dedicated_voice_connections().unwrap().len(), 1);
+        db.remove_voice_account(&id).unwrap();
+        assert!(db.get_live_connection(&id).is_err());
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn mobile_live(
     app: AppHandle,
@@ -342,10 +461,62 @@ pub(crate) async fn mobile_live(
         "connections" => {
             let mode = state.db.load_computer_use_mode().map_err(message)?;
             let mut items = connections::live_connections(&app).await?;
+            let dedicated = state
+                .db_executor
+                .read(|db| {
+                    db.dedicated_voice_connections()?
+                        .into_iter()
+                        .map(dedicated_metadata)
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .await
+                .map_err(|_| "Could not read the dedicated voice accounts.".to_owned())?;
+            items.extend(dedicated.value);
             for item in &mut items {
                 item["computerUseMode"] = json!(mode);
             }
             Ok(Value::Array(items))
+        }
+        "saveVoiceAccount" => {
+            let protocol: NativeLiveProtocol = serde_json::from_value(input["protocol"].clone())
+                .map_err(|_| "Choose a supported voice protocol.")?;
+            let base = match &input["baseUrl"] {
+                Value::String(s) => Some(s.trim().to_string()),
+                Value::Null => None,
+                _ => return Err("Choose an official voice endpoint.".into()),
+            };
+            let key = text("key")?.to_owned();
+            state
+                .db_executor
+                .write(move |db| {
+                    let id = db.save_voice_account(protocol, base, &key)?;
+                    dedicated_metadata(db.get_live_connection(&id)?)
+                })
+                .await
+                .map(|r| r.value)
+                .map_err(|_| {
+                    "Could not save the voice account. Check the endpoint and API key.".into()
+                })
+        }
+        "removeVoiceAccount" => {
+            let id = text("id")?.to_owned();
+            state
+                .db_executor
+                .write(move |db| db.remove_voice_account(&id))
+                .await
+                .map(|_| Value::Null)
+                .map_err(|_| "Could not remove this dedicated voice account.".into())
+        }
+        "testHandshake" => {
+            let choice: DuplexPreference =
+                serde_json::from_value(input).map_err(|_| "Choose an available voice model.")?;
+            let saved = selected(&app, state, &choice.connection_id, None, true).await?;
+            let config = handshake_config(saved, &choice)?;
+            // Only an explicit test opens the socket. No capture or chat history.
+            let definitions =
+                LocalLiveTools::new(Arc::new(state.db.clone()), String::new()).definitions();
+            Box::pin(config.test_handshake(&definitions, choice.voice.as_deref())).await?;
+            Ok(Value::Null)
         }
         "start" => start(
             &app,
@@ -460,8 +631,10 @@ pub(crate) async fn mobile_live(
                 .value;
             let saved = selected(
                 &app,
+                state,
                 text("connectionId")?,
                 serde_json::from_value(input["modelSelection"].clone()).map_err(message)?,
+                false,
             )
             .await?;
             let provider =

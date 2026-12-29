@@ -1,11 +1,26 @@
 import type { LiveConnection, LiveProtocol, LiveTransport } from './liveTransport';
 
-export const duplexProviders = {
-  openAiRealtime: { name: 'OpenAI Realtime', preset: 'openai', model: 'gpt-realtime-2.1' },
-  geminiLive: { name: 'Gemini Live', preset: 'google', model: 'gemini-3.8-live' },
-  qwenRealtime: { name: 'Qwen Omni Realtime', preset: 'alibaba-model-studio', model: 'qwen3.5-omni-flash-realtime' },
-  qwenAudioLive: { name: 'Qwen Audio 3.1 Live', preset: 'alibaba-model-studio', model: 'qwen-audio-4.0-realtime-preview' },
-} satisfies Record<LiveProtocol, { name: string; preset: string; model: string }>;
+import catalog from '../../../../../shared/duplex-models.mjs';
+
+interface LiveModel { id:string; profile:string; status?:string; expiresAt?:string; replacement?:string }
+interface LiveRoute {
+  id:string;
+  name:string;
+  preset:string|null;
+  model:string;
+  translator?:string;
+  standaloneVoice?:boolean;
+  accountBases?:string[];
+  models:LiveModel[];
+}
+const profiles:Record<string,{wire:string; continuous?:boolean; delegation:boolean; frames:boolean}> = catalog.profiles;
+export const duplexProviders = Object.fromEntries<LiveRoute>(catalog.protocols.map(route=>
+  [route.id,{...route,model:route.defaultModel}])) as Record<LiveProtocol,LiveRoute>;
+export function liveModelInfo(protocol:LiveProtocol, model:string) {
+  const id=protocol==='geminiLive'? model.trim().replace(/^models\//,'') : model.trim();
+  const entry=duplexProviders[protocol]?.models.find(row=>row.id===id);
+  return entry ? {...entry, capabilities:profiles[entry.profile]} : undefined;
+}
 
 export interface DuplexSelection {
   connectionId: string;
@@ -23,10 +38,10 @@ export function supportsDuplex(connection: LiveConnection, protocol: LiveProtoco
 }
 
 export function sessionDelegationHandler(connection: LiveConnection, protocol: LiveProtocol | '', model: string) {
-  if (protocol !== 'openAiRealtime' && protocol !== 'qwenAudioLive') return undefined;
+  if (!protocol || !liveModelInfo(protocol,model)?.capabilities?.delegation) return undefined;
   // Older desktops expose the GPT-Live models without the separate capability list.
   const supported = connection.sessionDelegationModels?.includes(model)
-    ?? (protocol === 'openAiRealtime' && ['gpt-live-1', 'gpt-live-1.1', 'gpt-live-1.2'].includes(model));
+    ?? (protocol === 'openAiRealtime');
   return supported ? connection.sessionDelegationHandler ?? 'client' : undefined;
 }
 
@@ -88,7 +103,9 @@ export async function resolveDuplexPreference(transport: LiveTransport, connecti
       if (!saved.voice || (voices && (voices.custom || voices.presets.includes(saved.voice)))) return saved;
       return { connectionId: saved.connectionId, protocol: saved.protocol, model: saved.model };
     }
-    if (chatConnectionId === undefined) return null;
+    // A deleted or unsupported voice-only credential must never silently
+    // move a call to a different provider or the active text account.
+    if (chatConnectionId === undefined || saved.connectionId.startsWith('voice-account:')) return null;
     const account = connections.find(connection => connection.id === saved.connectionId);
     if (account && isLiveProtocol(saved.protocol) && supportsDuplex(account, saved.protocol)) {
       const model = duplexModels(account, saved.protocol)[0];

@@ -17,6 +17,15 @@ Pair with Desktop 0.18 or later to share saved cloud model connections and API
 keys in both directions. Phone settings can also add independent connections.
 Each device keeps its own selected model, tools, history and workspace.
 
+In **Phone settings → Duplex voice models**, select a provider and choose
+**Dedicated voice key**. Select the official endpoint, enter your key and tap
+**Add**. Choose the model and voice, then tap **Save**. **Test Connection**
+opens a provider session only when you request it, without recording audio or
+including your chat history. These credentials stay in the phone's encrypted
+voice account store and do not appear among model connections shared with a
+computer. After removing a selected voice account, save a new selection before
+using duplex voice again.
+
 Tap the model beside the message box to change the next turn. Tap **Default
 Model** to restore the device's default connection and reasoning settings. In
 **This phone**, **Set as Default** also saves the selection for new phone chats.

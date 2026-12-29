@@ -891,7 +891,11 @@ pub(super) fn configure(protocol: NativeLiveProtocol, setup: &mut Value) {
                 "activityHandling":"NO_INTERRUPTION"
             });
         }
-        NativeLiveProtocol::QwenAudioLive => unreachable!("audio only"),
+        NativeLiveProtocol::GrokVoice
+        | NativeLiveProtocol::StepRealtime
+        | NativeLiveProtocol::QwenAudioLive => {
+            unreachable!("audio only")
+        }
     }
 }
 

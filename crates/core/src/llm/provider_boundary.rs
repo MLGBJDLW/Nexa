@@ -98,7 +98,17 @@ pub(crate) fn is_openai_public_endpoint(provider: ProviderType, base_url: Option
     endpoint_matches(provider, base_url, &["api.openai.com"], &["/v1"])
 }
 
-pub(super) fn is_xai_public_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
+pub(crate) fn is_step_voice_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
+    matches!(provider, ProviderType::OpenAi | ProviderType::Custom)
+        && endpoint_matches(
+            provider,
+            base_url,
+            &["api.stepfun.com", "api.stepfun.ai"],
+            &["/v1"],
+        )
+}
+
+pub(crate) fn is_xai_public_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
     provider == ProviderType::OpenAi
         && endpoint_matches(provider, base_url, &["api.x.ai", "api.grok.com"], &["/v1"])
 }

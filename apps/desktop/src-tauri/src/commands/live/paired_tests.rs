@@ -280,7 +280,7 @@ async fn paired_phone_reads_source_model_choices_without_transferring_credential
     let source = rows.iter().find(|row| row["id"] == "source").unwrap();
     assert_eq!(
         source["sessionDelegationModels"],
-        json!(["gpt-live-1.1", "gpt-live-1", "gpt-live-1.2"])
+        json!(["gpt-live-1.2", "gpt-live-1.1", "gpt-live-1"])
     );
     assert_eq!(source["sessionDelegationHandler"], "host");
     assert!(source["toolModels"]
