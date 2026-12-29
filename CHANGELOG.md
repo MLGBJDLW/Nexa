@@ -19,6 +19,17 @@
 
 * **nexa-mode:** verify continuous control, voice corrections and model routes ([#721](https://github.com/MLGBJDLW/Nexa/issues/721)) ([c3fb4d6](https://github.com/MLGBJDLW/Nexa/commit/c3fb4d6c9f4677b6ec18d3079c5e1f15eb779ab2))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at c3fb4d6c9f4677b6ec18d3079c5e1f15eb779ab2 -->
+
+### What's Changed
+* chore(catalog): reconcile expired routes and refresh ACP pins by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/720
+* feat(nexa-mode): verify continuous control, voice corrections and model routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/721
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.30...nexa-monorepo-v0.22.31
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.30](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.29...nexa-monorepo-v0.22.30) (2026-12-28)
 
 ### Highlights
