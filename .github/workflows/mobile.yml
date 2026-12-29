@@ -131,7 +131,17 @@ jobs:
       - name: Install build inputs
         run: |
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          # Vendored OpenSSL indexes SQLCipher's static dependencies during
+          # install_dev. NDK r27 ships LLVM tools without a target prefix.
+          ranlib="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ranlib"
+          test -x "$ranlib"
+          echo "RANLIB_aarch64_linux_android=$ranlib" >> "$GITHUB_ENV"
+          # Tauri may filter target environment variables in nested builds.
+          tools=$(mktemp -d "$RUNNER_TEMP/ndk-tools.XXXXXX")
+          ln -s "$ranlib" "$tools/aarch64-linux-android-ranlib"
+          echo "$tools" >> "$GITHUB_PATH"
           npm ci --prefix apps/desktop
           npm ci --prefix apps/mobile
       - name: Validate independent version and release tag
