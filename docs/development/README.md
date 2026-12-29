@@ -8,6 +8,7 @@
 | [Internationalization](I18N_GUIDELINES.md) | Namespace JSON, generated files, and locale review |
 | [Agent task evaluation](AGENT_TASK_EVALUATION.md) | Contract, replay, scripted and opt-in live task evidence |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
+| [Model catalog check, December 29](MODEL_CATALOG_EVIDENCE_2026_12_29.md) | Five expired routes, dated Ling warning and three ACP pins |
 | [Model catalog check, December 28](MODEL_CATALOG_EVIDENCE_2026_12_28.md) | Scoped expiration review, public inventory coverage and three ACP pins |
 | [Model catalog check, December 27](MODEL_CATALOG_EVIDENCE_2026_12_27.md) | Seven TEE routes, six regional retirement advisories and three ACP pins |
 | [Model catalog check, December 26](MODEL_CATALOG_EVIDENCE_2026_12_26.md) | Kimi K3.2 Flash, Hy4.1 Flash, parallel tools, speech limits, retirements and ACP versions |

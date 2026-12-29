@@ -532,7 +532,9 @@ for (const [id, deadline] of [
   assert.equal(orText(id), undefined);
 }
 const deciderFlash = openRouterDecision.models.find(model => model.id === '~perplexity/pplx-decider-flash-latest');
-assert.equal(deciderFlash.status, 'deprecated');
+assert.equal(deciderFlash.status, 'removed');
+assert.equal(deciderFlash.recommended, false);
+assert.equal(deciderFlash.replacementModelId, undefined);
 assert.equal(deciderFlash.deprecationDate, '2026-12-28');
 assert.ok(!openRouterDecision.models.some(model => model.recommended));
 
@@ -541,8 +543,7 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
   const openRouterDates = {
     'google/gemini-3.7-flash': '2027-01-28',
     'google/gemini-3.6-flash': '2027-01-28',
-    'google/gemini-3.1-flash-lite-preview': '2026-12-28',
-    'google/gemini-2.5-pro-preview': '2026-12-28',
+    'inclusionai/ling-3.2-flash': '2027-01-04',
     'openai/gpt-audio': '2027-01-20',
     'openai/gpt-audio-mini': '2027-01-20',
     'openai/gpt-5': '2027-02-09',
@@ -556,6 +557,9 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
   for (const [id, date] of Object.entries(openRouterDates)) {
     assert.equal(model('openrouter', id).status, 'deprecated', id);
     assert.equal(model('openrouter', id).deprecationDate, date, id);
+  }
+  for (const id of ['google/gemini-3.1-flash-lite-preview', 'google/gemini-2.5-pro-preview']) {
+    assert.deepEqual([model('openrouter', id).status, model('openrouter', id).deprecationDate, model('openrouter', id).recommended, model('openrouter', id).replacementModelId], ['removed', '2026-12-28', false, undefined]);
   }
   assert.equal(model('vercel-ai-gateway', 'subquadratic/subq-savant-1.5').maxOutputTokens, 4_194_304);
   assert.equal(orText('subquadratic/subq-savant-1.5').maxOutputTokens, 32_768);
@@ -638,7 +642,8 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
     assert.deepEqual([row.recommended, row.outputModalities], [false, ['decisions']]);
     assert.ok(!orText(id));
   }
-  assert.equal(openRouterDecision.models.find(row => row.id === 'perplexity/pplx-decider-flash-v1.2').deprecationDate, '2026-12-28');
+  const retiredFlash = openRouterDecision.models.find(row => row.id === 'perplexity/pplx-decider-flash-v1.2');
+  assert.deepEqual([retiredFlash.status, retiredFlash.deprecationDate, retiredFlash.recommended, retiredFlash.replacementModelId], ['removed', '2026-12-28', false, undefined]);
 }
 {
   for (const [id, version, command, pack] of [
@@ -646,13 +651,16 @@ assert.ok(!openRouterDecision.models.some(model => model.recommended));
     ['codebuddy-code', '2.192.0', 'npx', '@tencent-ai/codebuddy-code'],
     ['codex-acp', '2.18.0', 'codex-acp', '@agentclientprotocol/codex-acp'],
     ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
-    ['qwen-code', '0.33.1', 'qwen', '@qwen-code/qwen-code'],
+    ['qwen-code', '0.34.0', 'qwen', '@qwen-code/qwen-code'],
+    ['qoder', '1.2.7', 'npx', '@qoder-ai/qodercli'],
   ]) {
     const row = agents.find(item => item.registryId === id);
     const pin = pack + '@' + version;
     assert.deepEqual([row.registryVersion, row.command, row.distribution.npx.package], [version, command, pin]);
     if (command === 'npx') assert.deepEqual(row.args, ['--yes', pin, '--acp']);
   }
+  const minimax = agents.find(row => row.registryId === 'minimax-code');
+  assert.deepEqual([minimax.registryVersion, minimax.command, minimax.args, minimax.distribution.npx], ['0.9.3', 'npx', ['--yes', '@minimax-ai/code-acp@0.9.3', 'acp'], {package: '@minimax-ai/code-acp@0.9.3', args: ['acp']}]);
   assert.ok(!agents.some(row => ['agoragentic-acp', 'kimi'].includes(row.registryId)));
 }
 

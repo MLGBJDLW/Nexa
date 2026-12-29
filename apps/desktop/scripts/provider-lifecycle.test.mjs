@@ -9,7 +9,9 @@ const chat = provider('openrouter');
 
 test('gateway retirements stay independent of the publisher and regional routes', () => {
   const friendli = model('friendli', 'zai-org/GLM-5.2');
-  assert.equal(friendli.status, 'deprecated');
+  assert.equal(friendli.status, 'removed');
+  assert.equal(friendli.recommended, false);
+  assert.equal(friendli.replacementModelId, undefined);
   assert.equal(friendli.deprecationDate, '2026-12-28');
   assert.equal(model('friendli', 'zai-org/GLM-5.3').status, 'active');
   const oldGlm = model('mistral', 'zai-glm-5-2');
