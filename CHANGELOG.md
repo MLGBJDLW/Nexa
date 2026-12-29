@@ -12,6 +12,13 @@
 - Use Deepgram Aura for speech, source media with six more OpenRouter video models, or a Beijing pay-as-you-go account for seven direct Seedance models. Retired routes remain identifiable in saved settings.
 - Updated bundled SQLCipher. Windows keeps existing databases with their original keys and recovery journals. Privacy filters now apply to the contents of protected control records.
 
+## [0.22.31](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.30...nexa-monorepo-v0.22.31) (2026-12-29)
+
+
+### Features
+
+* **nexa-mode:** verify continuous control, voice corrections and model routes ([#721](https://github.com/MLGBJDLW/Nexa/issues/721)) ([c3fb4d6](https://github.com/MLGBJDLW/Nexa/commit/c3fb4d6c9f4677b6ec18d3079c5e1f15eb779ab2))
+
 ## [0.22.30](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.29...nexa-monorepo-v0.22.30) (2026-12-28)
 
 ### Highlights
