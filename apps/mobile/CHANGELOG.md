@@ -12,6 +12,13 @@
 - Nexa checks the last page of control receipts before reporting completion. Confirmed phone actions no longer appear as uncertain after a successful tap or scroll.
 - Updated the shared model catalogs and bundled SQLCipher.
 
+## [0.6.28](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.27...nexa-mobile-v0.6.28) (2026-12-29)
+
+
+### Features
+
+* **nexa-mode:** verify continuous control, voice corrections and model routes ([#721](https://github.com/MLGBJDLW/Nexa/issues/721)) ([c3fb4d6](https://github.com/MLGBJDLW/Nexa/commit/c3fb4d6c9f4677b6ec18d3079c5e1f15eb779ab2))
+
 ## [0.6.27](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.26...nexa-mobile-v0.6.27) (2026-12-28)
 
 ### Highlights
