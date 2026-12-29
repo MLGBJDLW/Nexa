@@ -35,6 +35,17 @@ requests require its correlated final transcript. The worker never selects
 a target, authorizes input or modifies a model coordinate. No wake word is
 required. Older workers that only announce `ready` remain preview-only.
 
+The input session compares a sealed local result with a correlated provider
+final only when the local result arrives first. Neither side waits for a
+comparison. The host exports counts and elapsed times and never sends the
+digest or transcript as a metric. The next utterance starts a new stream
+even if local decoding fell behind on the previous one.
+
+The [sherpa-onnx streaming example](https://github.com/k2-fsa/sherpa-onnx/blob/master/c-api-examples/streaming-zipformer-c-api.c)
+shows the end-of-stream flush. The [realtime session implementation](https://github.com/openai/openai-agents-js/blob/main/packages/agents-realtime/src/realtimeSession.ts)
+illustrates how to invalidate stale responses on interruption. Nexa also
+checks the active model sample and the foreground before resuming.
+
 The build verifies the `ready\tfinal-v1` handshake at both supported sample
 rates using two synthetic silent turns and repeated, stale end markers.
 For a Windows speech check, see the [local trial guide](../../../../docs/guides/NEXA_MODE_EVALUATION.zh-CN.md).

@@ -73,6 +73,24 @@ class ModeMeasurements(unittest.TestCase):
         self.assertNotIn(SECRET, json.dumps(result))
         return result["all"]["autonomy"]
 
+    def test_cache_coverage_requires_a_denominator_and_counts_drafts_without_dispatch(self):
+        self.turn("unknown", ["success"])
+        self.turn("metered", ["success", "success", "success"])
+        self.db.execute("UPDATE ai_usage_records SET cache_read_tokens=75, cache_miss_tokens=25 WHERE id='metered-0'")
+        self.db.execute("UPDATE ai_usage_records SET cache_miss_tokens=50 WHERE id='metered-1'")
+        self.stage("tool_calls_truncated_by_output_limit")
+        self.stage("incomplete_tool_calls_rejected")
+        report = MEASURE["history"](self.path, "all", None, None)
+        self.assertEqual(report["all"]["cache"], {"covered": 1, "tokenHitFraction": 0.5})
+        self.db.row_factory = sqlite3.Row
+        sql = (HERE / "fast-mode-latency.sql").read_text(encoding="utf-8")
+        self.db.execute("CREATE VIEW control_task_progress AS SELECT NULL run_id,0 resumed,NULL state WHERE 0")
+        rows = self.db.execute(sql, dict(surface="all", since=None, until=None)).fetchall()
+        row = next(r for r in rows if r["cache_samples"])
+        self.assertEqual([row[k] for k in ("cache_samples", "cache_hits", "truncated_tool_drafts",
+                                           "invalid_tool_drafts", "tools", "estimated_cost_micro_usd")],
+                         [2, 1, 1, 1, 0, None])
+
     def test_trigger_is_a_proposal_and_only_confirmed_inputs_count(self):
         self.turn("a", ["success", "success", "error"])
         self.start("look", "observe")

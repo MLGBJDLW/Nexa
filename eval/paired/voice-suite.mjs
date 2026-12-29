@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { tmpdir, release } from 'node:os';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -13,42 +14,47 @@ const headers=(epoch,count)=>{
   bytes.writeUInt32LE(count,4);
   return bytes;
 };
-export async function suite(root) {
+export async function suite(root,stress) {
   const lib=process.env.NEXA_SHERPA, assets=process.env.NEXA_VOICE_DIR;
   assert.ok(lib && assets,'Set NEXA_SHERPA and NEXA_VOICE_DIR as described in README.md');
   const source='apps/desktop/scripts/fast-voice/recognizer.c';
   const worker=readFileSync(resolve(root,source),'utf8');
-  const ablated=worker.replace('等于几\\n等于多少\\n星期几\\n','');
-  assert.notEqual(worker,ablated);
+  const baseline=stress ? worker : worker.replace('等于几\\n等于多少\\n星期几\\n','');
+  const candidate=stress ? stress.transform(worker) : worker;
+  assert.notEqual(baseline,candidate);
   const models=['encoder.onnx','decoder.onnx','joiner.onnx','tokens.txt'];
   const runtime=['sherpa-onnx-c-api.dll','onnxruntime.dll'];
   const digest=hash([...models,...runtime].map(file=>hash(readFileSync(resolve(assets,file)))).join('-'));
   const compiler=execFileSync('gcc',['-dumpfullversion'],{encoding:'utf8',windowsHide:true}).trim();
   const tasks=['sum','sum2','difference','clock','weekday','date','check','stop','halt','calendar'];
+  if(stress) tasks.push(...stress.tasks);
   const repeats=4;
   return {
     domain:'voice',tasks,repeats,model:'local-zipformer-'+digest,
     environment:[process.platform,process.arch,release(),process.version,'gcc',compiler].join('-'),
-    arms:['existing-hints','add-three-question-hints'],budget:'pcm16-mono-16000-unpaced-40ms',
-    sources:[source],adapter:['eval/paired/speech.ps1'],
+    arms:stress?.arms??['existing-hints','add-three-question-hints'],budget:'pcm16-mono-16000-unpaced-40ms',
+    sources:[source],adapter:['eval/paired/speech.ps1',...(stress?['eval/paired/voice-suite.mjs']:[])],
     collect:async()=>{
-      const out=mkdtempSync(resolve(tmpdir(),'nexa-paired-voice-'));
+      using temp=mkdtempDisposableSync(resolve(tmpdir(),'nexa-paired-voice-'));
+      const out=temp.path;
       for(const file of runtime) copyFileSync(resolve(assets,file),resolve(out,file));
       for(const arm of ['baseline','candidate']) {
         const c=resolve(out,arm+'.c');
-        writeFileSync(c,arm==='baseline'?ablated:worker);
+        writeFileSync(c,arm==='baseline'?baseline:candidate);
         execFileSync('gcc',['-O2','-Wall','-I',resolve(lib,'include'),c,
           resolve(lib,'lib/sherpa-onnx-c-api.lib'),'-o',resolve(out,arm+'.exe')],{windowsHide:true});
       }
       // Exactly the same PCM bytes go to both systems in all repetitions.
-      const fixtures=JSON.parse(execFileSync('pwsh.exe',['-NoProfile','-File',resolve(root,'eval/paired/speech.ps1')],
+      const fixtures=JSON.parse(execFileSync('pwsh.exe',['-NoProfile','-File',resolve(root,'eval/paired/speech.ps1'),...(stress?['-Stress']:[])],
         {encoding:'utf8',windowsHide:true,maxBuffer:4*1024*1024}));
+      stress?.mix(fixtures);
       const rows=[];
       for(let repeat=1;repeat<=repeats;repeat++) {
         const order=['baseline','candidate'];
         if(repeat%2===0) order.reverse();
         for(const arm of order) {
           const child=spawn(resolve(out,arm+'.exe'),['16000'],{cwd:assets,windowsHide:true,timeout:30000});
+          const closed=once(child,'close');
           const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
           try {
             assert.equal((await lines.next()).value,'ready\tfinal-v1');
@@ -76,7 +82,7 @@ export async function suite(root) {
                 break;
               }
             }
-          } finally {child.stdin.end();child.kill();}
+          } finally {child.stdin.end();child.kill();await closed;}
         }
       }
       return rows;

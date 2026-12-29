@@ -35,8 +35,18 @@ WITH turns AS MATERIALIZED (
            count(u.latency_ms) AS timed_calls, sum(u.latency_ms) AS model_ms,
            sum(u.time_to_first_token_ms) AS first_token_sum_ms,
            round(avg(u.time_to_first_token_ms), 1) AS mean_ttft_ms,
-           sum(u.cache_read_tokens) FILTER (WHERE u.usage_source = 'provider') AS cache_read_tokens,
-           sum(u.cache_miss_tokens) FILTER (WHERE u.usage_source = 'provider') AS cache_miss_tokens,
+           -- Unreported counters are persisted as two zeroes. Such records
+           -- have no measurable denominator, even on a provider-billed call.
+           count(*) FILTER (WHERE u.usage_source = 'provider' AND
+               u.cache_read_tokens + u.cache_miss_tokens > 0) AS cache_samples,
+           sum(u.cache_read_tokens) FILTER (WHERE u.usage_source = 'provider' AND
+               u.cache_read_tokens + u.cache_miss_tokens > 0) AS cache_read_tokens,
+           sum(u.cache_miss_tokens) FILTER (WHERE u.usage_source = 'provider' AND
+               u.cache_read_tokens + u.cache_miss_tokens > 0) AS cache_miss_tokens,
+           count(*) FILTER (WHERE u.usage_source = 'provider' AND u.cache_read_tokens > 0) AS cache_hits,
+           CASE WHEN count(*) = count(u.estimated_cost_micros)
+                     AND min(u.currency) = 'USD' AND max(u.currency) = 'USD' AND count(u.currency) = count(*)
+                THEN sum(u.estimated_cost_micros) END AS estimated_cost_micro_usd,
            sum(u.completion_tokens) FILTER (WHERE u.usage_source = 'provider') AS output_tokens,
            sum(u.thinking_tokens) FILTER (WHERE u.request_status = 'success') AS thinking_tokens
     FROM ai_usage_records u JOIN turns t ON t.turn_id = u.turn_id
@@ -63,7 +73,7 @@ WITH turns AS MATERIALIZED (
            CASE WHEN typeof(e.payload_json) = 'text' AND json_valid(e.payload_json)
                 THEN e.payload_json END AS payload_json
     FROM turns t CROSS JOIN agent_run_events e
-    WHERE e.run_id = t.id AND (e.kind IN ('outputDelta', 'outputSnapshot', 'toolStarted', 'toolCompleted',
+    WHERE e.run_id = t.id AND (e.kind IN ('outputDelta', 'outputSnapshot', 'streamReset', 'toolStarted', 'toolCompleted',
         'approvalRequested', 'approvalResolved', 'done', 'error') OR e.display_kind = 'steering'
         OR e.phase = 'awaiting_user_input' OR e.status = 'awaiting_user_input'
         OR (e.kind = 'status' AND e.visibility = 'developer'))
@@ -71,6 +81,7 @@ WITH turns AS MATERIALIZED (
     SELECT e.run_id, e.event_seq, e.kind, e.elapsed_s,
            CASE WHEN e.kind='status' AND e.visibility='developer'
                 THEN json_extract(e.payload_json,'$.code') END AS host_stage,
+           CASE WHEN e.kind='streamReset' THEN json_extract(e.payload_json,'$.reason') END AS reset_reason,
            e.display_kind = 'steering' AS steering,
            e.kind IN ('approvalRequested', 'approvalResolved') OR e.display_kind = 'steering'
                OR e.phase = 'awaiting_user_input' OR e.status = 'awaiting_user_input' AS prompted,
@@ -200,6 +211,9 @@ WITH turns AS MATERIALIZED (
            max(host_stage IS 'verified_form_proposed') AS form_triggered,
            max(host_stage IS 'verified_chain_proposed') AS chain_triggered,
            max(host_stage IS 'control_checkpoint_restored') AS checkpoint_restored,
+           count(*) FILTER (WHERE host_stage='tool_calls_truncated_by_output_limit') AS truncated_tool_drafts,
+           count(*) FILTER (WHERE host_stage IN ('malformed_tool_calls_rejected','incomplete_tool_calls_rejected')) AS invalid_tool_drafts,
+           count(*) FILTER (WHERE reset_reason IN ('provider_draft_retry','provider_stream_retry')) AS provider_retries,
            count(*) FILTER (WHERE steering) AS corrections,
            count(*) FILTER (WHERE prompted OR (kind = 'toolCompleted' AND failed = 0
                                                AND tool_name = 'request_user_input')) AS prompt_events,
@@ -244,6 +258,9 @@ SELECT row_number() OVER (ORDER BY t.started_at, t.id) AS sample, t.origin, t.st
        coalesce(a.uncertain_receipts,0) AS uncertain_receipts, a.tool_ms, a.first_proposal_s,
        a.first_delivery_s, a.first_readback_s, a.first_text_event_s,
        c.model_group, c.mean_ttft_ms, c.cache_read_tokens, c.cache_miss_tokens,
+       c.cache_samples, c.cache_hits, c.estimated_cost_micro_usd,
+       round(1.0 * c.cache_read_tokens / nullif(c.cache_read_tokens + c.cache_miss_tokens, 0), 4) AS cache_token_hit_rate,
+       a.truncated_tool_drafts, a.invalid_tool_drafts, a.provider_retries,
        c.output_tokens, s.tool_samples, s.tool_sample_output_tokens, a.first_success_s,
        a.capture_ms, a.control_probe_ms, a.control_hints, a.reused_encodings,
        a.activation_ms, a.taskbar_uses, a.tray_uses, a.unavailable_views, a.protected_views, a.capture_retries, a.recovered_views,

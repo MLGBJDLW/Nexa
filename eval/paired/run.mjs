@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 const dir=dirname(fileURLToPath(import.meta.url));
 const root=resolve(dir,'../..');
 const [name,action,destination]=process.argv.slice(2);
-assert.ok(['workflow','scheduler','screen','voice'].includes(name) && ['freeze','run','verify'].includes(action) &&
-  destination, 'Usage: node eval/paired/run.mjs workflow|scheduler|screen|voice freeze|run|verify DIRECTORY');
+assert.ok(['workflow','scheduler','screen','voice','voice-stress','grid'].includes(name) && ['freeze','run','verify'].includes(action) &&
+  destination, 'Usage: node eval/paired/run.mjs workflow|scheduler|screen|voice|voice-stress|grid freeze|run|verify DIRECTORY');
 const out=resolve(destination);
 const planPath=resolve(out,'plan.json');
 const rowsPath=resolve(out,'runs.jsonl');
@@ -29,6 +29,7 @@ const measure=(...args)=>execFileSync(process.env.PYTHON||'python',[
 const judgePath='eval/paired/'+name+'-judge.mjs';
 const {judge}=await import('./'+name+'-judge.mjs');
 const rubric=name+'-'+hash([judgePath,'scripts/measure-nexa-mode.py',
+  ...(name==='voice-stress'?['eval/paired/voice-judge.mjs']:[]),
   ...(name==='scheduler'?['eval/paired/workflow-judge.mjs']:[])]);
 const loadPlan=async()=>{
   const {suite}=await import('./'+name+'-suite.mjs');
