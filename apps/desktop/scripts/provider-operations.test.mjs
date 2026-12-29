@@ -90,13 +90,15 @@ test('free Decider routes stay unique and opt-in on the Decisions provider', () 
     assert.equal(isChat(id), false);
     assert.equal(decisionPresets.some(row => row.id !== 'openrouter' && row.models?.some(model => model.id === id || model.aliases?.includes(id))), false);
   }
+  const paidAlias = decisionModel('~perplexity/pplx-decider-flash-latest');
+  assert.deepEqual([paidAlias.status, paidAlias.deprecationDate, paidAlias.recommended, paidAlias.replacementModelId], ['removed', '2026-12-28', false, undefined]);
   for (const id of ['perplexity/pplx-decider-v1.2', 'perplexity/pplx-decider-flash-v1.2']) {
     const matches = decision.models.filter(row => row.id === id);
-    assert.equal(matches.length, 1, `${id} must remain a unique selectable route`);
+    assert.equal(matches.length, 1, `${id} must remain a unique historical or selectable route`);
     const [item] = matches;
-    const announcedRetirement = id === 'perplexity/pplx-decider-flash-v1.2';
-    assert.equal(item.status, announcedRetirement ? 'deprecated' : 'active');
-    assert.equal(item.deprecationDate, announcedRetirement ? '2026-12-28' : undefined);
+    const confirmedRetirement = id === 'perplexity/pplx-decider-flash-v1.2';
+    assert.equal(item.status, confirmedRetirement ? 'removed' : 'active');
+    assert.equal(item.deprecationDate, confirmedRetirement ? '2026-12-28' : undefined);
     assert.equal(item.resolvedModel, undefined);
     assert.equal(item.replacementModelId, undefined);
   }

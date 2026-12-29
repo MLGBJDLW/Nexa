@@ -1588,17 +1588,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@minimax-ai/code-acp@0.9.2",
+      "@minimax-ai/code-acp@0.9.3",
       "acp"
     ],
     "env": {},
     "docsUrl": "https://agent.minimax.io",
     "registryId": "minimax-code",
-    "registryVersion": "0.9.2",
+    "registryVersion": "0.9.3",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@minimax-ai/code-acp@0.9.2",
+        "package": "@minimax-ai/code-acp@0.9.3",
         "args": [
           "acp"
         ]
@@ -2101,17 +2101,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@qoder-ai/qodercli@1.2.6",
+      "@qoder-ai/qodercli@1.2.7",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://qoder.com",
     "registryId": "qoder",
-    "registryVersion": "1.2.6",
+    "registryVersion": "1.2.7",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qoder-ai/qodercli@1.2.6",
+        "package": "@qoder-ai/qodercli@1.2.7",
         "args": [
           "--acp"
         ]
@@ -2135,11 +2135,11 @@
     "env": {},
     "docsUrl": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
     "registryId": "qwen-code",
-    "registryVersion": "0.33.1",
+    "registryVersion": "0.34.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qwen-code/qwen-code@0.33.1",
+        "package": "@qwen-code/qwen-code@0.34.0",
         "args": [
           "--acp"
         ]
