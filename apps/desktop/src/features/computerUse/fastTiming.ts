@@ -31,11 +31,19 @@ function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-export function uncertainInput(artifacts: unknown) {
+export function uncertainInput(artifacts: unknown, isError = false) {
   const root = record(artifacts);
-  return root?.code === 'computer_action_uncertain' || root?.sideEffect === 'may_have_occurred' ||
-    record(record(root?.data)?.evidence)?.uncertain === true ||
-    record(root?.result)?.actionOutcomeUnknown === true;
+  const result = record(root?.result);
+  if (root?.code === 'computer_action_uncertain' || root?.actionOutcomeUnknown === true ||
+      record(record(root?.data)?.evidence)?.uncertain === true ||
+      result?.actionOutcomeUnknown === true) return true;
+  if (typeof root?.controlUncertain === 'boolean') return root.controlUncertain;
+  if (root?.sideEffect !== 'may_have_occurred') return false;
+  // Older Android hosts mark even confirmed mutations as side effects.
+  // The transport flag alone cannot distinguish a tap from a lost receipt.
+  return isError || root.kind !== 'phoneObservation' || result?.actionAccepted !== true ||
+    result.actionPerformed !== true || result.actionOutcomeUnknown !== false ||
+    !(result.verified === true || result.textMatched === true || result.screenChanged === true);
 }
 
 // Only the host can attest to accepted SendInput events. Never derive a
@@ -130,9 +138,15 @@ export function measureCommand(source: Path, timing?: SpeechTiming) {
     receipt(run: {isError?: boolean; providerExecuted?: boolean; artifacts?: unknown}) {
       if (run.providerExecuted || row.outcome) return;
       const facts = record(record(record(run.artifacts)?.data)?.evidence);
-      if (facts?.delivery === 'delivered') mark('delivery');
+      const root = record(run.artifacts);
+      const phone = root?.kind === 'phoneObservation' ? record(root.result) : undefined;
+      if (facts?.delivery === 'delivered' ||
+          (phone?.actionAccepted === true && phone.actionPerformed === true)) mark('delivery');
       // An observation can fail after delivery. Never count it as readback.
-      if (!run.isError && facts?.effectObserved === true && !uncertainInput(run.artifacts)) mark('verification');
+      if (!run.isError && !uncertainInput(run.artifacts) &&
+          (facts?.effectObserved === true || (phone?.actionPerformed === true &&
+            phone.actionOutcomeUnknown === false && (phone.verified === true ||
+              phone.screenChanged === true || phone.textMatched === true)))) mark('verification');
     },
     playback() {
       const requested = performance.now();

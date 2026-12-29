@@ -363,6 +363,36 @@ impl BatchProgress {
         Some(progress)
     }
 }
+/// Both the terminal UI and the durable checkpoint must agree on whether
+/// a delivered input needs reconciliation. This is never permission to retry.
+pub(crate) fn input_uncertain(a: &Value, error: bool) -> bool {
+    // A phone receipt also sets may_have_occurred for a *confirmed*
+    // write. A verified prefix followed by a withheld step is known,
+    // while an unverified step always requires reconciliation.
+    let accounted = a
+        .get("sequence")
+        .and_then(BatchProgress::read)
+        .is_some_and(|b| {
+            b.verified > 0
+                && b.unverified == 0
+                && (b.withheld == 1 || (!error && b.not_started == 0))
+        });
+    let phone = &a["result"];
+    let confirmed_phone = !error
+        && a["kind"] == "phoneObservation"
+        && phone["actionAccepted"] == true
+        && phone["actionPerformed"] == true
+        && phone["actionOutcomeUnknown"] == false
+        && (phone["textMatched"] == true
+            || phone["screenChanged"] == true
+            || task::verified_phone_event(phone)
+            || (phone["verified"] == true && phone["inputMethod"] == "package_intent"));
+    a["data"]["evidence"]["uncertain"] == true
+        || a["actionOutcomeUnknown"] == true
+        || phone["actionOutcomeUnknown"] == true
+        || (a["sideEffect"] == "may_have_occurred" && !accounted && !confirmed_phone)
+}
+
 impl Note {
     pub fn record(&mut self, name: &str, error: bool, artifacts: Option<&Value>) {
         let action = match name {
@@ -377,33 +407,7 @@ impl Note {
                 self.uncertain |= self.last_batch.as_ref().is_none_or(|b| b.unverified > 0);
             }
         }
-        let uncertain = artifacts.is_some_and(|a| {
-            // A phone receipt also sets may_have_occurred for a *confirmed*
-            // write. A verified prefix followed by a withheld step is known,
-            // while an unverified step always requires reconciliation.
-            let accounted = a
-                .get("sequence")
-                .and_then(BatchProgress::read)
-                .is_some_and(|b| {
-                    b.verified > 0
-                        && b.unverified == 0
-                        && (b.withheld == 1 || (!error && b.not_started == 0))
-                });
-            let phone = &a["result"];
-            let confirmed_phone = !error
-                && a["kind"] == "phoneObservation"
-                && phone["actionAccepted"] == true
-                && phone["actionPerformed"] == true
-                && phone["actionOutcomeUnknown"] == false
-                && (phone["textMatched"] == true
-                    || phone["screenChanged"] == true
-                    || task::verified_phone_event(phone)
-                    || (phone["verified"] == true && phone["inputMethod"] == "package_intent"));
-            a["data"]["evidence"]["uncertain"] == true
-                || a["actionOutcomeUnknown"] == true
-                || phone["actionOutcomeUnknown"] == true
-                || (a["sideEffect"] == "may_have_occurred" && !accounted && !confirmed_phone)
-        });
+        let uncertain = artifacts.is_some_and(|a| input_uncertain(a, error));
         self.uncertain |= uncertain;
         let state = if uncertain {
             "unconfirmed"

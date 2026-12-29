@@ -457,6 +457,11 @@ test('Nexa Mode pauses dictation for playback and only resumes if still open', a
   });
   await expect(panel.locator('.mf-request')).toHaveText('Say hello');
   await expect.poll(recording).toBe(true);
+  await page.evaluate(() => (window as any).phoneDuplex.controlEvent('toolCompleted', {run: {
+    toolName:'phone_control',isError:false,artifacts:{kind:'phoneObservation',sideEffect:'may_have_occurred',
+      result:{actionAccepted:true,actionPerformed:true,actionOutcomeUnknown:false,verified:true,
+        inputMethod:'accessibility_scroll',nativeEffect:'target_scrolled'}},
+  }}));
   await page.evaluate(() => (window as any).phoneDuplex.changeFast('completed'));
   await expect
     .poll(() => page.evaluate(() => (window as any).phoneDuplex.spoken))

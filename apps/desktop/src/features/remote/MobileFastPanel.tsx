@@ -431,7 +431,7 @@ export function MobileFastPanel({
       if (payload?.run) {
         a.command.timing.pointer(payload.run);
         a.command.timing.receipt(payload.run);
-        a.uncertain ||= uncertainInput(payload.run.artifacts);
+        a.uncertain ||= uncertainInput(payload.run.artifacts, payload.run.isError);
       }
     }
   }

@@ -1373,6 +1373,9 @@ for (const outcome of ['manual','direct','complete','cancel','nativeClose','rota
           return {id,state:'done',remaining:2};
         }
         if(cmd==='agent_chat_cmd'){
+          if (state.requests.length && args.request.userArtifacts?.computerUseWorkflowTicket === 'second') {
+            w.__continuedFrom = {busy:state.view.data.busy,id:state.view.data.runId};
+          }
           state.requests.push(args.request);
           if(['cancel','nativeClose','rotate'].includes(ending))return {sessionId:'fast-control-test',runId:'workflow-first',turnId:'turn-first',state:'running'};
         }
@@ -1463,7 +1466,10 @@ for (const outcome of ['manual','direct','complete','cancel','nativeClose','rota
       }
       await expect.poll(async()=>(await read()).state).toBe('done');
       expect((await read()).requests).toEqual([['click History; scroll down','first'],['continue','second']]);
-      if(outcome==='complete')console.log('workflow fixture approved, two requests, one automatic continuation');
+      if(outcome==='complete'){
+        expect(await page.evaluate(()=>(window as any).__continuedFrom)).toEqual({busy:true,id:'host-grant'});
+        console.log('workflow fixture approved, two requests, one automatic continuation');
+      }
     }
   });
 }

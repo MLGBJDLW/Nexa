@@ -69,14 +69,19 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   useLayoutEffect(()=>{canvasRevision.current++;setCanvas(undefined);},[epoch,workspace.activeId]);
   // A tool round can contain an abandoned plan or a failed attempt. Keep it
   // private until the text turn has a final answer. Approval has its own UI.
-  const finalAnswer = !present.current || starting || workspace.isStreaming || workspace.error || needsReview ? '' : workspace.streamText;
+  const workflow = workspace.workflow;
+  const following = workflow && ['queued','ready','running'].includes(workflow.state);
+  const holding = following || workflow?.state === 'paused';
+  const uncertain=workspace.toolCalls.some(call=>uncertainInput(call.artifacts,call.isError));
+  const finalAnswer = !present.current || starting || workspace.isStreaming || workspace.error || needsReview ||
+    (workflow && workflow.state !== 'done') ? '' : workspace.streamText;
   const completedInput = !!finalAnswer && workspace.toolCalls.some(call =>
     call.toolName === 'computer_use' && call.status === 'done' && !call.isError && !call.capabilities?.readOnly);
   const exact=localReply && localReply.key===measuring.current && localReply.scope===epoch &&
     present.current && !needsReview && (starting || (!workspace.error && !workspace.toolCalls.length && workspace.isStreaming))
     ? localReply.text : undefined;
-  const pointer=usePointerReply(owner,epoch,collapsed,finalAnswer,completedInput,measuring.current,
-    exact || (!starting && !workspace.error && present.current && !needsReview ? workspace.preview : undefined));
+  const pointer=usePointerReply(owner,epoch,collapsed,finalAnswer,completedInput || uncertain,measuring.current,
+    !workflow && !uncertain ? exact || (!starting && !workspace.error && present.current && !needsReview ? workspace.preview : undefined) : undefined);
   function beginReply(text:string,signal:AbortSignal,steering=false){
     pointer.begin();
     setLocalReply(undefined);
@@ -98,12 +103,15 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   const stream = workspace.activeId ? streamStore.selectStream(workspace.activeId, state => state) : undefined;
   // Pending launches do not always have a run ID yet. Use the exact stream
   // instance so a late Stop can never target a replacement in this workspace.
-  const runId = useMemo(() => workspace.isStreaming && stream ? crypto.randomUUID() : undefined, [workspace.isStreaming, stream]);
+  const streamId = useMemo(() => workspace.isStreaming && stream ? crypto.randomUUID() : undefined, [workspace.isStreaming, stream]);
+  // A verified task owns all its constituent streams, including the gap
+  // between a terminal packet and the next single-use continuation.
+  const runId = following ? workflow.id : streamId;
   const activeCommand = useRef(false);
-  const busy = workspace.isStreaming && activeCommand.current;
+  const busy = !!following || (workspace.isStreaming && activeCommand.current);
   useLayoutEffect(() => {
-    if (!workspace.isStreaming && !launch.current) activeCommand.current = false;
-  }, [workspace.isStreaming]);
+    if (!workspace.isStreaming && !launch.current && !holding) activeCommand.current = false;
+  }, [workspace.isStreaming,holding]);
   const canSend = !!agent && !workspace.loading && !needsReview && (!workspace.isStreaming || busy);
   // Audio and execution are separate lifetimes. Leave the microphone open
   // while an agent works or waits for review. Keep only the newest handoff.
@@ -264,9 +272,9 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   const afterClickStop = present.current && !queued && !starting && workspace.toolCalls.some(
     call => (call.artifacts as {data?: {afterClickReview?:string}} | undefined)?.data?.afterClickReview === 'taken_over',
   );
-  const uncertain=workspace.toolCalls.some(call=>uncertainInput(call.artifacts));
-  const interrupted=takenOver || afterClickStop;
-  const failed=present.current && !queued && !starting && !workspace.isStreaming && !!workspace.error;
+  const interrupted=takenOver || afterClickStop || workflow?.state==='cancelled';
+  const failed=present.current && !queued && !starting && !workspace.isStreaming &&
+    (!!workspace.error || workflow?.state==='expired' || workflow?.state==='blocked');
   useLayoutEffect(()=>{
     const timing=measuring.current;
     if(!timing || timing.finished || !present.current)return;
@@ -276,10 +284,10 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       timing.pointer(call);
       if(call.status==='done')timing.receipt(call);
     }
-    if(!workspace.isStreaming && !starting && !queued && !needsReview){
+    if(!holding && !workspace.isStreaming && !starting && !queued && !needsReview){
       timing.end(uncertain?'uncertain':interrupted?'interrupted':failed?'failed':'completed');
     }
-  },[workspace.isStreaming,workspace.toolCalls,queued,starting,failed,uncertain,interrupted,needsReview,finalAnswer,last]);
+  },[workspace.isStreaming,workspace.toolCalls,queued,starting,failed,uncertain,interrupted,needsReview,finalAnswer,last,holding]);
   const progress:ComputerPanelData['progress']=queued ? (workspace.isStreaming?'draining':'accepted')
     : voice.inputStage ?? (starting?'accepted':busy && present.current ?
       last?.status==='done'||last?.isError?'checking':last?.capabilities?.readOnly?'viewing':last?'operating':'accepted'
@@ -289,7 +297,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     annotations:canvas?.workspace===workspace.activeId ? canvas?.state : undefined,
     progress,canRecall:workspace.canRecall,recovered,
     guideVisible,answered:!!finalAnswer&&!uncertain&&!interrupted&&!failed&&!queued,
-    controlRunId:busy && workspace.activeId ? streamStore.getRunId(workspace.activeId) : undefined,
+    controlRunId:busy && workspace.isStreaming && workspace.activeId ? streamStore.getRunId(workspace.activeId) : undefined,
     epoch, workspaceId:workspace.activeId??null, runId: busy ? runId : undefined, plan:false, canSend:voice.shared || (canSend && (!voice.active || !!voice.status?.textInput)), busy, approval: needsReview && (busy || voice.active), path,
     displays: busy && present.current && !starting && !queued ? displayOverview(last) : undefined,
     operationSource: busy && present.current && !starting && !queued ? operationSource(last) : undefined,
@@ -299,7 +307,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       afterClickStop ? t(uncertain ? 'settings.fastCheckPrevious' : 'settings.controlStoppedAfter') :
       takenOver ? t(uncertain ? 'settings.fastCheckPrevious' : 'settings.fastTakenOver') :
       uncertain && present.current && !busy && !starting && !queued ? t('settings.fastCheckPrevious') :
-      failed ? t(panelErrorKey(workspace.error)) : ''),
+      failed && workspace.error ? t(panelErrorKey(workspace.error)) : ''),
     response, micBlocked, pet:preferences.pet, continuous: !realtime && !!preferences.continuous, handsFree, realtime:voice.status,
     transcript, dictation: voice.meter ?? (dictation.id ? {id:dictation.id, recording:dictation.recording,
       processing:dictation.processing, levels:dictation.levels} : undefined),
@@ -506,7 +514,8 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
         // The desktop Stop button uses its own run-scoped command. This one
         // must only address the command represented by the clicked view.
         const actual = workspace.activeId ? streamStore.selectStream(workspace.activeId, state => state) : undefined;
-        const stopRun = busy && actual === stream && (pending || (action.runId && action.runId === runId));
+        const stopRun = following ? action.runId === workflow.id || pending :
+          busy && actual === stream && (pending || (action.runId && action.runId === runId));
         if (stopRun) {retire();workspace.stop();}
         break;
       }

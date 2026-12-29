@@ -258,6 +258,14 @@ fn retain_screen_receipt(tool_name: &str, result: &mut crate::tools::ToolResult)
     let Some(root) = result.artifacts.as_mut() else {
         return;
     };
+    if matches!(tool_name, "nexa_desktop" | "phone_control" | "computer_use")
+        && root["sideEffect"] == "may_have_occurred"
+    {
+        root["controlUncertain"] = Value::Bool(crate::control_history::input_uncertain(
+            root,
+            result.is_error,
+        ));
+    }
     match tool_name {
         "browser_session" if root["artifacts"]["kind"] == "browserObservation" => {
             // Both the native and headless adapters have compatibility
@@ -3815,18 +3823,25 @@ mod visual_attachment_tests {
         );
         assert_eq!(stored["artifacts"]["data"]["semanticElementCount"], 1);
         let phone_view = serde_json::json!({"packageName":"app","observationId":"next","verified":true,
+            "actionAccepted":true,"actionPerformed":true,"actionOutcomeUnknown":false,
+            "inputMethod":"accessibility_scroll","nativeEffect":"target_scrolled",
             "actionReceiptId":"ack","nodes":[{"text":"private"}]});
         let mut phone = ToolResult {
             call_id: "phone".into(),
             is_error: false,
             content: phone_view.to_string(),
-            artifacts: Some(serde_json::json!({"kind":"phoneObservation","result":phone_view})),
+            artifacts: Some(
+                serde_json::json!({"kind":"phoneObservation","result":phone_view,"sideEffect":"may_have_occurred"}),
+            ),
         };
         let step = phone.llm_context_content();
         retain_screen_receipt("phone_control", &mut phone);
         assert!(step.contains("private"));
         assert!(!serde_json::to_string(&phone).unwrap().contains("private"));
-        assert_eq!(phone.artifacts.unwrap()["result"]["actionReceiptId"], "ack");
+        let receipt = phone.artifacts.unwrap();
+        assert_eq!(receipt["result"]["actionReceiptId"], "ack");
+        assert_eq!(receipt["controlUncertain"], false);
+        assert!(crate::control_history::input_uncertain(&receipt, true));
         let page = serde_json::json!({"deviceId":"local","apps":[{"label":"private"}],
             "hasMore":true,"nextOffset":1});
         let mut list = ToolResult {
