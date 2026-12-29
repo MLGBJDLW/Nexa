@@ -52,8 +52,10 @@ uses the shared task orchestrator transitions. A
 binds the request digest, account configuration, privacy revision, model,
 ordered operation classes, receiver identity and remaining allowance.
 The host assigns a lifetime of 75 seconds per requested step, bounded
-between five and thirty minutes. The continuation count is half the
-number of steps rounded up, plus one, bounded between three and twelve.
+between five and thirty minutes. The continuation allowance is the step
+count with a minimum of three and a maximum of 24. This accommodates a
+provider that ends each run after one verified operation. Already issued
+grants keep their remaining allowance and original deadline.
 A fresh ticket costs one continuation even if the client disappears
 before dispatch. Individual actions within a run spend no continuations.
 The scheduler consumes a ticket under an immediate SQLite transaction.
@@ -66,8 +68,10 @@ observation in each turn. The first observation binds a non-shell window
 handle, process ID and process start time. The next gesture must match
 that receiver and the next operation class, using a later frame than the
 previous gesture. Only one input can be in flight. The task approval
-covers ordinary clicks, moves and scrolls. Drag and text input
-require fresh review even with Allow All. Recognized submission targets,
+covers ordinary clicks, moves and scrolls. Drag, text input and an
+explicit request to press Tab or Shift+Tab require fresh review even with
+Allow All. A focus step must match the exact requested chord and produce
+a verified focus change in the same foreground receiver. Recognized submission targets,
 combined actions, extra tools and app switches are rejected. Deny All,
 archival, attachment to a project and changes in privacy revision or account
 prevent dispatch. These checks also apply when Allow All is selected.
@@ -79,8 +83,20 @@ or stale target can trigger at most two recovery reads per position if the
 host confirms that no input was sent. A completed run with no progress pauses until
 an explicit retry. Unverified effects block the workflow. A late receipt
 cannot reopen a paused lease. An expired grant or a new owner requires
-another user decision. Closing and reopening the database preserves
-progress, while a process restart loses the native mount.
+another user decision.
+
+A network interruption parks the workflow and exposes Retry. A process
+restart drops the native mount. Use **Continue previous task** to inspect
+the original request and remaining step count, then **Authorize and run**
+to resume a verified prefix. A history read cannot grant control.
+The host checks the current owner, route, sealed task, latest run,
+recipient, deadline and remaining allowance again. A fresh single-use
+confirmation binds the new mount to this checkpoint. It invalidates
+any lost ticket and charges one continuation. A parked run closes in
+the same transaction so its old checkpoint cannot resume separately.
+The next run requests a new view and may act only in the original
+window. User takeover, unresolved actions or an in-flight gesture block
+recovery. The panel never resends the original task as a continuation.
 
 ## Batches and task pages
 
@@ -112,7 +128,8 @@ Run `cargo test -p nexa-core --lib control_workflow -- --nocapture`
 for permission checks and the paired dispatch fixture. Both arms use the
 same scripted native receipt and intentionally end the first run after
 one step. This isolates cross-request handoff. Separate tests cover six
-steps in one authorized run and a normal ungranted request with a scripted
+steps in one authorized run, a database reopen with a real durable pause
+and a normal ungranted request with a scripted
 early answer (`control_task_default`). They measure dispatch behavior only.
 In `apps/desktop`, run
 `npx playwright test e2e/chat-steering.spec.ts -g "Fast interactive workflow"`

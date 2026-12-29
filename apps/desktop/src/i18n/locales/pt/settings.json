@@ -3,7 +3,7 @@
   "protectDbDeferred": "Banco não criptografado. Verifique o espaço e feche as outras instâncias antes de tentar novamente.",
   "fastTaskTools": "Tarefa e anotações",
   "fastTaskFollow": "Continuar esta tarefa automaticamente",
-  "fastTaskScope": "Só nesta janela, até 12 retomadas em 30 minutos. Sem trocar de app ou enviar. Pare quando quiser.",
+  "fastTaskScope": "Só nesta janela, até 24 retomadas em 30 minutos. Sem trocar de app ou enviar. Pare quando quiser.",
   "fastTaskStart": "Autorizar e iniciar",
   "fastTaskReady": "Pronto",
   "fastTaskPaused": "Em pausa",

@@ -1823,6 +1823,11 @@ impl Database {
             return Ok(None);
         }
         let db = self.conn();
+        if let Some(preview) =
+            crate::task_orchestrator::control::recovery_preview(&db, workspace, connection, model)?
+        {
+            return Ok(Some(preview));
+        }
         let mut stmt=db.prepare(
             "SELECT r.id,r.status,m.content,r.error_message IS NOT NULL,m.id,r.turn_id
              FROM agent_task_runs r

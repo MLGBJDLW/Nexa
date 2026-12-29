@@ -81,11 +81,14 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   const [allowFollowup,setAllowFollowup]=useState(false);
   const workflow=data.workflow;
   const hasTask=workflow && !['done','cancelled','expired','blocked'].includes(workflow.state);
+  const showOutcome=workflow && !hasTask && !data.busy && !draft.trim() && !data.handsFree;
+  const rebindKey=data.canRecall && data.workflowAvailable && data.recovered?.text===draft
+    ? data.recovered.recoveryKey : undefined;
   const taskTools=!!(data.workflowAvailable || data.annotationAvailable || hasTask);
-  const offer = !showTask && !collapsed && !hasTask && !!data.workflowAvailable && data.canSend &&
+  const offer = (!showTask || !!rebindKey) && !collapsed && !hasTask && !!data.workflowAvailable && data.canSend &&
     !data.busy && !data.handsFree && !data.dictation && !data.approval && !data.review &&
-    !data.recovered && suggestLongTask(draft);
-  const displayTools=!collapsed && !data.approval && !data.review && !data.dictation && !!(offer || showTask || hasTask);
+    (!!rebindKey || (!data.recovered && suggestLongTask(draft)));
+  const displayTools=!collapsed && !data.approval && !data.review && !data.dictation && !!(offer || showTask || hasTask || showOutcome);
   useLayoutEffect(()=>{
     setConsent(undefined);setAllowFollowup(false);setShowTask(false);
   },[data.epoch,collapsed,data.workspaceId]);
@@ -167,6 +170,9 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
   }, [startingMic,dictation?.id,data.transcript?.id,data.micBlocked,data.notice,data.epoch]);
   const send = useCallback(async (text:string, recordingId?:string, approval?:'reviewed'|'direct') => {
     if (!text.trim() || !ready || submission.current) return;
+    // Do not send recovery text as a new instruction. Only a fresh
+    // authorization can transfer a verified prefix to the new panel.
+    if (rebindKey && text===draft && approval!=='direct') return;
     const scoped = allowFollowup && data.workflowAvailable && !hasTask && !active && !recordingId && !liveCapture;
     if (approval==='direct' && (!offer || active || recordingId || liveCapture || draft!==text)) return;
     if (approval==='reviewed' && (!scoped || text!==draft || consent?.text!==text || consent.epoch!==data.epoch)) return;
@@ -180,14 +186,15 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
     setPending(true); setError('');
     try {
       await dispatch(liveCapture ? {kind:'liveText',id,text,captureId:liveCapture,epoch:data.epoch}
-        : {kind:'submit',id,text,recordingId,epoch:data.epoch,...(approval && {workflowApproved:true})});
+        : {kind:'submit',id,text,recordingId,epoch:data.epoch,...(approval && {workflowApproved:true}),
+          ...(approval==='direct' && rebindKey && {recoveryKey:rebindKey})});
     }
     catch (cause) {
       if (submission.current?.id !== id) return;
       if (recordingId) act({kind:'cancelDictation',id:recordingId});
       setError(t(panelErrorKey(cause))); setPending(false); submission.current = null;
     }
-  }, [ready, liveCapture, data.epoch, data.workflowAvailable, dispatch, act, t, allowFollowup,active,hasTask,consent,draft,offer]);
+  }, [ready, liveCapture, data.epoch, data.workflowAvailable, dispatch, act, t, allowFollowup,active,hasTask,consent,draft,offer,rebindKey]);
   useLayoutEffect(() => {
     // Changing route or project revokes outstanding launches. A late receipt
     // from the old scope must not clear or lock the next editable draft.
@@ -513,7 +520,7 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
               }}><Workflow size={16}/></button>}
           {data.canRecall && !draft && !active && button(t('settings.fastContinue'),<History size={16}/>,()=>act({kind:'recall'}),!ready,'cu-recall')}
           {(!pet.enabled || !compact) && mic}
-          {draft.trim() && button(t('chat.send'), pending ? <Loader2 size={17} className="animate-spin"/> : <ArrowUp size={18} strokeWidth={2.4}/>,
+          {draft.trim() && !rebindKey && button(t('chat.send'), pending ? <Loader2 size={17} className="animate-spin"/> : <ArrowUp size={18} strokeWidth={2.4}/>,
             () => void send(draft), !ready, 'cu-send')}
         </>}
         {canClear && !collapsed && clear}
@@ -526,10 +533,10 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
       {displayTools && <div className="cu-task" data-testid="fast-task-controls">
         {offer && !active && <div className="cu-task-offer">
           <span>{t('settings.fastTaskScope')}</span>
-          <button type="button" data-testid="fast-task-direct" disabled={!ready}
+          <button type="button" data-testid={rebindKey?'fast-task-rebind':'fast-task-direct'} disabled={!ready}
             onClick={()=>void send(draft,undefined,'direct')}>{t('settings.fastTaskStart')}</button>
         </div>}
-        {showTask && data.workflowAvailable && !active && !hasTask && <>
+        {showTask && !rebindKey && data.workflowAvailable && !active && !hasTask && <>
           <label className="cu-task-row">
             <input type="checkbox" checked={allowFollowup} data-testid="fast-task-opt-in"
               onChange={e=>{setAllowFollowup(e.target.checked);setConsent(undefined);}}/>
@@ -542,17 +549,18 @@ export function ComputerUsePanel({view, dispatch, nativeControl, inline}: Props)
               onClick={()=>void send(draft,undefined,'reviewed')}>{t('settings.fastTaskStart')}</button>
           </div>}
         </>}
-        {workflow && (hasTask || showTask) && <div className="cu-task-row" role="status" data-testid="fast-task-status">
+        {workflow && (hasTask || showTask || showOutcome) && <div className="cu-task-row" role="status" data-testid="fast-task-status">
           <span>{t(({
             queued:'chat.taskRunQueued',running:'chat.taskRunRunning',ready:'settings.fastTaskReady',
             paused:'settings.fastTaskPaused',blocked:'settings.fastTaskBlocked',done:'chat.taskRunCompleted',
             cancelled:'chat.taskRunCancelled',expired:'settings.fastTaskExpired',
           } as const)[workflow.state])} {hasTask && t('settings.fastTaskLeft',{count:workflow.remaining})}
+            {workflow.reason==='connection_interrupted' && <> {t('settings.fastConnectionLost')}</>}
             {hasTask && workflow.expiresAt && <time className="ml-2 font-mono tabular-nums" dateTime={new Date(workflow.expiresAt*1000).toISOString()}>
               {t('settings.fastTaskUntil',{time:new Date(workflow.expiresAt*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})})}
             </time>}</span>
           {hasTask && <>
-            {workflow.state==='paused' && workflow.reason==='no_progress' ?
+            {workflow.state==='paused' && (workflow.reason==='no_progress'||workflow.reason==='connection_interrupted') ?
               <button type="button" onClick={()=>act({kind:'workflow',action:'retry',id:workflow.id})}>{t('common.retry')}</button> :
               workflow.state==='paused' ?
                 <button type="button" onClick={()=>act({kind:'workflow',action:'resume',id:workflow.id})}>{t('taskCenter.resume')}</button> :

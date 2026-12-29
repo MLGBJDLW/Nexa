@@ -676,6 +676,51 @@ fn latest_resumable_boundary(
         .map_err(CoreError::Database)
 }
 
+/// A stopped private panel run has no active producer. Retire its durable
+/// pause in the same immediate transaction as the new, user-confirmed grant.
+/// A resumed run, a competing event or an open question wins over transfer.
+pub(crate) fn retire_paused_control_run(
+    conn: &rusqlite::Connection,
+    chat: &str,
+    run_id: &str,
+    turn_id: &str,
+) -> Result<(), CoreError> {
+    let (head, closed) = Database::agent_run_event_head_on_connection(conn, run_id)?;
+    if closed
+        || conn.is_autocommit()
+        || !chat.starts_with("fast-control-")
+        || Database::agent_run_has_unresolved_interactions_on_connection(conn, run_id)?
+        || !latest_resumable_boundary(conn, run_id)?
+            .is_some_and(|b| b.event_seq == head && b.phase == "paused")
+        || !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_task_runs r JOIN conversation_turns t ON t.id=r.turn_id
+             WHERE r.id=?1 AND t.id=?2 AND r.conversation_id=?3 AND t.conversation_id=?3
+             AND r.status='paused' AND t.status='paused' AND r.finished_at IS NULL)",
+            rusqlite::params![run_id, turn_id, chat], |r| r.get::<_, bool>(0)
+        )?
+    {
+        return Err(CoreError::Conflict("The previous panel run has changed.".into()));
+    }
+    let event = AgentRunEvent::terminal_status(
+        run_id,
+        Some(turn_id),
+        head + 1,
+        "Control continued in a new turn",
+        "cancelled",
+        None,
+    );
+    crate::db::insert_agent_run_events(conn, &[event])?;
+    let run = InterruptedRun {
+        conversation_id: chat.into(),
+        run_id: run_id.into(),
+        turn_id: turn_id.into(),
+    };
+    let boundary = first_true_terminal(conn, run_id)?
+        .ok_or_else(|| CoreError::Conflict("Could not close the previous panel run.".into()))?;
+    materialize_terminal_boundary(conn, &run, &boundary)?;
+    Ok(())
+}
+
 fn durable_boundary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DurableRunBoundary> {
     let event_seq = row.get::<_, i64>(0)?;
     let event_seq = u64::try_from(event_seq)

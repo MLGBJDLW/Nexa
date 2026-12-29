@@ -1323,9 +1323,12 @@ test('Fast control access fences voice tickets and project IDs across surface ch
 
 if (process.env.NEXA_PAIRED_WORKFLOW === '1') registerWorkflowTrials(test);
 
-for (const outcome of ['manual','direct','complete','cancel','nativeClose','rotate','resume','retry'] as const) {
+for (const outcome of ['manual','direct','complete','cancel','nativeClose','rotate','resume','retry','rebind'] as const) {
   test('Fast interactive workflow requires approval and follows the native scheduler to '+outcome, async ({page})=>{
     await page.addInitScript(()=>localStorage.setItem('e2e-title-once','1'));
+    if(outcome==='rebind')await page.addInitScript(()=>{
+      localStorage.setItem(JSON.stringify(['nexa.control.previous','cfg-steering','gpt-4.1']),'fast-control-test');
+    });
     await page.goto('/chat/conv-steering');
     await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
     await page.evaluate(async ending=>{
@@ -1346,6 +1349,9 @@ for (const outcome of ['manual','direct','complete','cancel','nativeClose','rota
           return true;
         }
         if(cmd==='fit_computer_use_panel_cmd')return;
+        if(ending==='rebind' && cmd==='fast_bar_checkpoint_cmd')
+          return {request:'click History; scroll down',delivered:1,remaining:1,uncertain:false,workflowId:id,recoveryKey:'from-checkpoint'};
+        if(ending==='rebind' && cmd==='create_fast_workspace_cmd')throw new Error('must reuse original workspace');
         if(cmd==='fast_control_workflow_cmd'){
           const c=args.command;
           state.commands.push(c);
@@ -1353,6 +1359,11 @@ for (const outcome of ['manual','direct','complete','cancel','nativeClose','rota
             throw new Error('workflow binding lost');
           if(c.action==='approve'&&c.approved)return {id,state:'queued',remaining:3,ticket:'first'};
           if(c.id!==id)throw new Error('wrong grant');
+          if(ending==='rebind'){
+            if(c.action==='rebind'&&c.approved&&c.message==='from-checkpoint')return {id,state:'ready',remaining:1,ticket:'fresh'};
+            if(c.action==='poll')return {id,state:'done',remaining:1};
+            throw new Error('unexpected recovery action');
+          }
           if(c.action==='pause')return {id,state:'paused',remaining:3,reason:'paused'};
           if(c.action==='cancel')return {id,state:'cancelled',remaining:3};
           if(c.action==='poll'&&state.requests.length===1&&['resume','retry'].includes(ending))
@@ -1371,7 +1382,19 @@ for (const outcome of ['manual','direct','complete','cancel','nativeClose','rota
     await page.getByTestId('open-computer-use-panel').click();
     const bar=page.getByTestId('computer-use-panel');
     const editor=bar.getByRole('textbox');
-    if(outcome==='direct'){
+    if(outcome==='rebind'){
+      await bar.getByRole('button',{name:'Continue previous task'}).click();
+      await expect(editor).toHaveValue(/scroll down/);
+      await editor.press('Enter');
+      expect(await page.evaluate(()=>(window as any).__controlTask.commands)).toEqual([]);
+      await bar.getByTestId('fast-task-rebind').click();
+      await expect(bar.getByTestId('fast-task-status')).toContainText(/completed/i);
+      const requests=await page.evaluate(()=>(window as any).__controlTask.requests);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({conversationId:'fast-control-test',message:'continue',userArtifacts:{computerUseWorkflowTicket:'fresh'}});
+      expect(JSON.stringify(requests)).not.toContain('from-checkpoint');
+      return;
+    }else if(outcome==='direct'){
       await editor.fill('click History; click Send');
       await expect(bar.getByTestId('fast-task-direct')).toHaveCount(0);
       await editor.fill('click History; scroll down');

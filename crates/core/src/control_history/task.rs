@@ -62,6 +62,8 @@ enum Operation {
     Drag,
     Move,
     Field,
+    Tab,
+    ReverseTab,
 }
 
 /// These are progress hints for an explicit sequence, never a command parser.
@@ -120,7 +122,6 @@ fn requested(words: &str) -> Vec<Operation> {
             "confirm ",
             "until ",
             "stop ",
-            "press ",
             "except ",
             "cancel ",
             "not ",
@@ -155,6 +156,15 @@ fn requested(words: &str) -> Vec<Operation> {
                 .trim_start_matches("first ")
                 .trim_start_matches("再")
                 .trim_start();
+            match part {
+                "press tab" | "按tab" | "按 tab" | "按下tab" | "按下 tab" => {
+                    return Some(Operation::Tab)
+                }
+                "press shift+tab" | "按shift+tab" | "按 shift+tab" | "按下shift+tab"
+                | "按下 shift+tab" => return Some(Operation::ReverseTab),
+                _ if part.contains("press ") || part.contains("按下") => return None,
+                _ => {}
+            }
             [
                 ("打开", Operation::Open),
                 ("open ", Operation::Open),
@@ -299,6 +309,8 @@ impl Checklist {
                         | Operation::Scroll
                         | Operation::Drag
                         | Operation::Type
+                        | Operation::Tab
+                        | Operation::ReverseTab
                 )
             })
     }
@@ -310,6 +322,15 @@ impl Checklist {
             Operation::Scroll => Some("scroll"),
             Operation::Drag => Some("drag"),
             Operation::Type => Some("type"),
+            Operation::Tab | Operation::ReverseTab => Some("press"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn workflow_key(&self) -> Option<&'static str> {
+        match self.steps.get(self.verified)? {
+            Operation::Tab => Some("tab"),
+            Operation::ReverseTab => Some("shift+tab"),
             _ => None,
         }
     }
@@ -547,6 +568,16 @@ impl Checklist {
                 }
             }
             Some("type") if verified => self.accept(Operation::Type),
+            Some("press")
+                if self.workflow_key().is_some()
+                    && args["key_sequence"].as_str() == self.workflow_key()
+                    && data["sameReceiver"] == true
+                    && data["foregroundChanged"] == false
+                    && data["focusChanged"] == true
+                    && evidence["effectObserved"] == true =>
+            {
+                self.verified += 1;
+            }
             Some("scroll") if changed_target => self.accept(Operation::Scroll),
             Some("drag") if verified || changed_target => self.accept(Operation::Drag),
             Some("move") if verified => self.accept(Operation::Move),

@@ -1595,7 +1595,7 @@ impl ToolDispatchRuntime<'_> {
                             // The panel's explicit task approval already covers
                             // ordinary left clicks. Sensitive actions still go
                             // through the host classifier below.
-                            let workflow_review = bounded && matches!(parsed_args["action"].as_str(),Some("drag"|"type"));
+                            let workflow_review = bounded && matches!(parsed_args["action"].as_str(),Some("drag"|"type"|"press"));
                             if let Some(reason)=super::desktop_review::classify(
                                 &execution_call.name,if phone{phone_prompt}else{desktop_prompt},parsed_args,host_sensitive
                             ).or(workflow_review.then_some("sensitive")) {

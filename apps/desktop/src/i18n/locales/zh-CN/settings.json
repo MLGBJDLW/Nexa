@@ -3,7 +3,7 @@
   "protectDbDeferred": "加密未完成，原数据库仍为明文。请检查剩余空间并关闭其他实例后重试。",
   "fastTaskTools": "任务与屏幕标注",
   "fastTaskFollow": "自动续行本次任务",
-  "fastTaskScope": "同一窗口内按需续行，最多 12 次、30 分钟。不切换应用或提交，随时可停止。",
+  "fastTaskScope": "同一窗口内按需续行，最多 24 次、30 分钟。不切换应用或提交，随时可停止。",
   "fastTaskStart": "授权并连续执行",
   "fastTaskReady": "等待续行",
   "fastTaskPaused": "已暂停",

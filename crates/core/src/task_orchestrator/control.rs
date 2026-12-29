@@ -20,17 +20,16 @@ use std::sync::{
 };
 use uuid::Uuid;
 type Receiver = (u64, u32, u64);
-const MAX_RENEWALS: u8 = 12;
+const MAX_RENEWALS: u8 = 24;
 const MAX_RECOVERY_READS: u8 = 2;
 
 /// Ordinary progress does not spend renewals. They cover interrupted
 /// turns, exhausted model budgets and explicit retries of unstarted work.
 fn budget(steps: usize) -> (u8, i64) {
-    let count = steps.min(24) as u8;
-    (
-        (count.div_ceil(2) + 1).clamp(3, MAX_RENEWALS),
-        (i64::from(count) * 75).clamp(300, 1800),
-    )
+    // Even a provider ending each turn after a single verified gesture
+    // can complete the checklist. No-progress retries still cost tickets.
+    let count = steps.min(usize::from(MAX_RENEWALS)) as u8;
+    (count.max(3), (i64::from(count) * 75).clamp(300, 1800))
 }
 
 fn eligible_workspace(conn: &Connection, chat: &str) -> Result<bool, CoreError> {
@@ -171,6 +170,32 @@ fn busy(conn: &Connection, chat: &str) -> Result<bool, CoreError> {
     Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM agent_task_runs WHERE conversation_id=?1 AND finished_at IS NULL)",[chat],|r|r.get(0))?)
 }
 
+/// Read-only history lookup. Return the original user request even when
+/// the most recent turn merely said "continue". Never expose a ticket or
+/// an observation. The same checks run again under the writer transaction.
+pub(crate) fn recovery_preview(
+    conn: &Connection,
+    chat: &str,
+    actor: &str,
+    model: &str,
+) -> Result<Option<Value>, CoreError> {
+    if !enabled()
+        || !chat.starts_with("fast-control-")
+        || !crate::app_settings::control_workflow_allowed(conn)?
+    {
+        return Ok(None);
+    }
+    let Some(id) = conn.query_row(
+        "SELECT workflow_id FROM control_workflows WHERE workspace=?1 AND expires_at>unixepoch()",
+        [chat], |r| r.get::<_,String>(0),
+    ).optional()? else { return Ok(None) };
+    let g = load(conn, chat, &id)?;
+    if g.actor != actor || g.model != model || g.valid(conn, chat).is_err() {
+        return Ok(None);
+    }
+    g.preview(conn, chat, &id)
+}
+
 impl Grant {
     fn transition(&mut self, to: State) -> Result<(), CoreError> {
         validate_task_transition(self.state, to).map_err(|_| refused())?;
@@ -223,16 +248,100 @@ impl Grant {
             reason: self.reason.clone(),
         }
     }
+    fn preview(&self, conn: &Connection, chat: &str, id: &str) -> Result<Option<Value>, CoreError> {
+        let (Some(previous), Some(turn)) = (self.run.as_deref(), self.turn.as_deref()) else {
+            return Ok(None);
+        };
+        if !matches!(self.state, State::Running | State::Paused | State::Resuming)
+            || self.in_flight
+            || self.target.is_none()
+            || !self.task.can_continue()
+            || self.remaining == 0
+            || newest(conn, chat)?.as_deref() != Some(previous)
+        {
+            return Ok(None);
+        }
+        let Some(note) =
+            history::read_note(conn, chat, turn)?.filter(|n| !n.uncertain && n.task == self.task)
+        else {
+            return Ok(None);
+        };
+        let ready: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_task_runs WHERE id=?1 AND turn_id=?2
+                AND conversation_id=?3 AND status='completed' AND finished_at IS NOT NULL)",
+            params![previous, turn, chat],
+            |r| r.get(0),
+        )?;
+        if !ready && self.pause_reason(conn, chat)?.is_none() {
+            return Ok(None);
+        }
+        let Some((msg, stored)) = conn.query_row(
+            "SELECT m.id,m.content FROM agent_task_runs r JOIN messages m ON m.id=r.user_message_id
+             WHERE r.conversation_id=?1 AND r.turn_id=?2 AND m.conversation_id=?1
+             AND m.role='user' AND m.display_artifact_kind='fastComputerUse'",
+            params![chat, note.task_id.as_deref().unwrap_or(turn)],
+            |r| Ok((r.get::<_, String>(0)?,r.get::<_,String>(1)?)),
+        ).optional()? else { return Ok(None) };
+        let request = history::load(chat, &msg, "content", stored)?;
+        if digest(&request) != self.statement {
+            return Ok(None);
+        }
+        let key = digest(&serde_json::to_string(&(
+            id,
+            previous,
+            &self.owner,
+            self.remaining,
+            self.task.position(),
+            &self.statement,
+            &self.ticket,
+        ))?);
+        Ok(Some(serde_json::json!({
+            "request":request,"workflowId":id,"recoveryKey":key,"remaining":self.task.remaining(),
+            "delivered":self.task.position(),"uncertain":false
+        })))
+    }
+
+    /// Only a durable provider interruption, application restart, or the
+    /// panel's own Pause decision can transfer a parked run. A user Stop
+    /// or any per-action reconciliation requirement stays fenced.
+    fn pause_reason(
+        &self,
+        conn: &Connection,
+        chat: &str,
+    ) -> Result<Option<&'static str>, CoreError> {
+        let reason = conn.query_row(
+            "SELECT c.reason FROM agent_task_runs r JOIN task_resume_checkpoints c ON c.run_id=r.id
+             WHERE r.id=?1 AND r.turn_id=?2 AND r.conversation_id=?3 AND r.status='paused'
+             AND r.finished_at IS NULL AND c.response_message_id IS NULL
+             AND c.rowid=(SELECT max(rowid) FROM task_resume_checkpoints WHERE run_id=r.id)",
+            params![self.run, self.turn, chat], |r| r.get::<_,String>(0)
+        ).optional()?;
+        Ok(match reason.as_deref() {
+            Some("provider_connection_interrupted") => Some("connection_interrupted"),
+            Some("user_stop_requires_action_reconciliation:app_restart_interrupted") => {
+                Some("restarted")
+            }
+            Some("user_stop")
+                if self.state == State::Paused && self.reason.as_deref() == Some("paused") =>
+            {
+                Some("paused")
+            }
+            _ => None,
+        })
+    }
+
     fn settle(&mut self, conn: &Connection, chat: &str, manual: bool) -> Result<(), CoreError> {
         let previous = self.run.as_deref().ok_or_else(refused)?;
         if newest(conn, chat)?.as_deref() != Some(previous) {
             self.stop("superseded");
             return Ok(());
         }
-        if busy(conn, chat)? {
+        let (status,finished):(String,bool)=conn.query_row(
+            "SELECT status,finished_at IS NOT NULL FROM agent_task_runs WHERE id=?1 AND conversation_id=?2 AND turn_id=?3",
+            params![previous,chat,self.turn],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        if !finished && status != "paused" {
             return Ok(());
         }
-        let status:String=conn.query_row("SELECT status FROM agent_task_runs WHERE id=?1 AND conversation_id=?2 AND finished_at IS NOT NULL",params![previous,chat],|r|r.get(0))?;
         let Some(note) = history::read_note(conn, chat, self.turn.as_deref().ok_or_else(refused)?)?
         else {
             self.stop("missing_checkpoint");
@@ -254,13 +363,33 @@ impl Grant {
             self.stop("budget");
             return Ok(());
         }
-        if !manual && status == "cancelled" {
+        if status == "cancelled" {
             self.transition(State::Cancelled)?;
             return Ok(());
         }
+        if status == "paused" {
+            let Some(reason) = self.pause_reason(conn, chat)? else {
+                self.stop("unverified");
+                return Ok(());
+            };
+            if !manual {
+                self.transition(State::Paused)?;
+                self.reason = Some(reason.into());
+                return Ok(());
+            }
+            crate::run_event_outbox::retire_paused_control_run(
+                conn,
+                chat,
+                previous,
+                self.turn.as_deref().ok_or_else(refused)?,
+            )?;
+        }
+        if busy(conn, chat)? {
+            return Err(refused());
+        }
         if self.state == State::Running {
             self.transition(State::Paused)?;
-            if !self.verified || status != "completed" {
+            if !manual && (!self.verified || status != "completed") {
                 self.reason = Some("no_progress".into());
                 return Ok(());
             }
@@ -279,16 +408,13 @@ impl Database {
     /// claim, cancellation and continuation consumes the same row under an
     /// immediate transaction. Concurrent polls cannot obtain two tickets.
     pub fn control_workflow_command(&self, cmd: Command) -> Result<Status, CoreError> {
+        let mut db = self.conn();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if cmd.action != "cancel"
-            && (!enabled()
-                || !self.load_computer_use_mode()?.is_fast()
-                || self.load_app_config()?.tool_approval_mode
-                    == crate::approval::ToolApprovalMode::DenyAll)
+            && (!enabled() || !crate::app_settings::control_workflow_allowed(&tx)?)
         {
             return Err(refused());
         }
-        let mut db = self.conn();
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let status = command(&tx, cmd)?;
         tx.commit()?;
         Ok(status)
@@ -310,6 +436,9 @@ impl Database {
         let id = ticket.split_once('.').ok_or_else(refused)?.0;
         let mut db = self.conn();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !enabled() || !crate::app_settings::control_workflow_allowed(&tx)? {
+            return Err(refused());
+        }
         let mut g = load(&tx, chat, id)?;
         g.valid(&tx, chat)?;
         let latest:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_task_runs r JOIN messages m ON m.id=r.user_message_id
@@ -436,10 +565,33 @@ fn command(conn: &Connection, cmd: Command) -> Result<Status, CoreError> {
     } else {
         let id = cmd.id.ok_or_else(refused)?;
         let mut g = load(conn, chat, &id)?;
-        if g.owner != owner || g.actor != cmd.connection_id || g.model != cmd.model {
+        if g.actor != cmd.connection_id || g.model != cmd.model {
             return Err(refused());
         }
-        if !g.state.is_terminal() {
+        if cmd.action == "rebind" {
+            g.valid(conn, chat)?;
+            let preview = g.preview(conn, chat, &id)?.ok_or_else(refused)?;
+            if !cmd.approved
+                || owner == g.owner
+                || cmd.message.as_deref() != preview["recoveryKey"].as_str()
+            {
+                return Err(refused());
+            }
+            if g.state == State::Resuming {
+                // A lost, unconsumed ticket is invalidated, never replayed.
+                g.remaining -= 1;
+            } else {
+                g.settle(conn, chat, true)?;
+            }
+            if g.state != State::Resuming {
+                return Err(refused());
+            }
+            g.owner = owner;
+            g.ticket = None;
+            g.observed = false;
+        } else if g.owner != owner {
+            return Err(refused());
+        } else if !g.state.is_terminal() {
             if cmd.action == "cancel" {
                 g.transition(State::Cancelled)?;
                 g.ticket = None
@@ -503,17 +655,16 @@ impl Lease {
         db: &Database,
         edit: impl FnOnce(&mut Grant) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        if !self.active()
-            || !enabled()
-            || !db.load_computer_use_mode()?.is_fast()
-            || db.load_app_config()?.tool_approval_mode
-                == crate::approval::ToolApprovalMode::DenyAll
-        {
+        if !self.active() || !enabled() {
             self.revoke();
             return Err(refused());
         }
         let mut db = db.conn();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !crate::app_settings::control_workflow_allowed(&tx)? {
+            self.revoke();
+            return Err(refused());
+        }
         let mut g = load(&tx, &self.workspace, &self.id)?;
         if g.valid(&tx, &self.workspace).is_err() {
             self.revoke();
@@ -529,7 +680,7 @@ impl Lease {
             }
             return Err(refused());
         }
-        if g.state!=State::Running || g.run.as_ref()!=Some(&self.run) || g.turn.as_ref()!=Some(&self.turn)
+        if g.state!=State::Running || g.owner != self.owner || g.run.as_ref()!=Some(&self.run) || g.turn.as_ref()!=Some(&self.turn)
             || newest(&tx,&self.workspace)?.as_ref()!=Some(&self.run)
             || !tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_task_runs WHERE id=?1 AND finished_at IS NULL AND status='running')",[&self.run],|r|r.get::<_,bool>(0))?
         {return Err(refused())}
@@ -549,7 +700,7 @@ impl Lease {
     ) -> Result<String, CoreError> {
         self.access(db,|g|{
             if note.uncertain || note.task!=g.task || note.task.paused() || g.in_flight || g.verified {return Err(refused())}
-            Ok(format!("This task has {} steps left in the original window. Next class: {}. Observe first, then use one fresh frame-bound gesture per tool call. Continue through the remaining requested steps in this run as the host confirms each effect. Never submit, change apps, press keys or combine gestures. Stop on ambiguity, refusal, cancellation or unconfirmed effects. Report the outcome after all steps or a blocker.",g.task.remaining(),g.task.workflow_action().ok_or_else(refused)?))
+            Ok(format!("This task has {} steps left in the original window. Next class: {}. Observe first, then use one fresh frame-bound gesture per tool call. Continue through the remaining requested steps in this run as the host confirms each effect. Never submit, change apps or combine gestures. Only an explicit Tab or ReverseTab step permits press with tab or shift+tab respectively, after review. Stop on ambiguity, refusal, cancellation or unconfirmed effects. Report the outcome after all steps or a blocker.",g.task.remaining(),g.task.workflow_action().ok_or_else(refused)?))
         })
     }
     pub(crate) fn receipt(
@@ -687,6 +838,12 @@ impl Grant {
             "click" => &["action", "frame", "x", "y", "button", "click_count"] as &[&str],
             "move" => &["action", "frame", "x", "y"],
             "type" => &["action", "frame", "text"],
+            "press"
+                if self.task.workflow_key().is_some()
+                    && self.task.workflow_key() == args["key_sequence"].as_str() =>
+            {
+                &["action", "frame", "key_sequence"]
+            }
             "drag" => &["action", "frame", "x", "y", "to_x", "to_y"],
             "scroll" => &["action", "frame", "x", "y", "scroll_x", "scroll_y"],
             _ => return Err(refused()),
@@ -747,6 +904,15 @@ mod tests {
         }
     }
     fn start(db: &Database, chat: &str, status: &Status, words: &str) -> (Lease, history::Note) {
+        start_on(db, chat, status, words, "epoch")
+    }
+    fn start_on(
+        db: &Database,
+        chat: &str,
+        status: &Status,
+        words: &str,
+        epoch: &str,
+    ) -> (Lease, history::Note) {
         let msg = ConversationMessage {
             id: Uuid::new_v4().to_string(),
             conversation_id: chat.into(),
@@ -781,7 +947,7 @@ mod tests {
         assert!(bind("a", "test", &format!("{}.forged", status.id)).is_err());
         let lease = bind("a", "test", ticket)
             .unwrap()
-            .attach_panel("panel", "epoch", Arc::new(AtomicBool::new(true)))
+            .attach_panel("panel", epoch, Arc::new(AtomicBool::new(true)))
             .unwrap();
         assert!(bind("a", "test", ticket).is_err(), "ticket replay");
         db.update_agent_task_run_progress(
@@ -808,6 +974,11 @@ mod tests {
     // Simulate only native observation and input. Keep the durable turn,
     // sealed grant, controller, verification receipt and scheduler real.
     fn step(db: &Database, lease: &Lease, note: &mut history::Note, action: &str) {
+        verified_step(db, lease, note, action);
+        db.finish_agent_task_run(&lease.run, "completed", None, None, None)
+            .unwrap();
+    }
+    fn verified_step(db: &Database, lease: &Lease, note: &mut history::Note, action: &str) {
         let args = json!({"action":action,"frame":7,"x":200,"y":300});
         lease
             .access(db, |g| {
@@ -842,8 +1013,176 @@ mod tests {
         db.save_control_note(&lease.workspace, &lease.turn, note)
             .unwrap();
         lease.receipt(db, note, true).unwrap();
-        db.finish_agent_task_run(&lease.run, "completed", None, None, None)
+    }
+
+    #[test]
+    fn control_workflow_rebind_after_restart_requires_new_consent_and_a_verified_idle_prefix() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("rebind.db");
+        let db = Database::new(&path).unwrap();
+        let chat = prepare(&db);
+        let first = db
+            .control_workflow_command(command_for(&chat, None, "approve"))
             .unwrap();
+        let poll = || command_for(&chat, Some(&first.id), "poll");
+        let (lease, mut note) = start(&db, &chat, &first, TASK);
+        step(&db, &lease, &mut note, "click");
+        let second = db.control_workflow_command(poll()).unwrap();
+        let (lease, mut note) = start(&db, &chat, &second, "continue");
+        verified_step(&db, &lease, &mut note, "scroll");
+        crate::task_run::AgentTaskRuntime::new(&db)
+            .commit_pause_checkpoint(
+                &lease.run,
+                &lease.turn,
+                1,
+                0,
+                "user_stop_requires_action_reconciliation:app_restart_interrupted",
+            )
+            .unwrap();
+        drop(db);
+        let db = Database::new(&path).unwrap();
+        let preview = || db.fast_bar_checkpoint(&chat, "a", "test").unwrap().unwrap();
+        let info = preview();
+        assert_eq!(info["workflowId"], first.id);
+        assert_eq!(info["request"], TASK);
+        assert_eq!(info["remaining"], 1);
+        assert!(info.get("ticket").is_none());
+        let rebind = || {
+            let mut cmd = command_for(&chat, Some(&first.id), "rebind");
+            cmd.approved = true;
+            cmd.epoch = "fresh".into();
+            cmd.message = info["recoveryKey"].as_str().map(str::to_owned);
+            cmd
+        };
+        let mut missing = rebind();
+        missing.approved = false;
+        assert!(db.control_workflow_command(missing).is_err());
+        let mut forged = rebind();
+        forged.message = Some("continue".into());
+        assert!(db.control_workflow_command(forged).is_err());
+        note.uncertain = true;
+        db.save_control_note(&chat, &lease.turn, &note).unwrap();
+        assert!(preview().get("workflowId").is_none());
+        assert!(db.control_workflow_command(rebind()).is_err());
+        note.uncertain = false;
+        db.save_control_note(&chat, &lease.turn, &note).unwrap();
+        let rebound = db.control_workflow_command(rebind()).unwrap();
+        assert_eq!(rebound.remaining, second.remaining - 1);
+        assert_eq!(rebound.expires_at, first.expires_at);
+        assert_eq!(db.agent_task_run_status(&lease.run).unwrap(), "cancelled");
+        assert!(db.control_workflow_command(rebind()).is_err());
+        assert!(db.control_workflow_command(poll()).is_err());
+        let (third, mut note) = start_on(&db, &chat, &rebound, "continue", "fresh");
+        assert_eq!(note.task.position(), 2);
+        assert!(lease.validate(&db, &note).is_err());
+        step(&db, &third, &mut note, "move");
+    }
+
+    #[test]
+    fn control_workflow_connection_pause_requires_a_user_retry_and_never_transfers_unknown_actions()
+    {
+        for (reason, safe) in [
+            ("provider_connection_interrupted", true),
+            (
+                "connection_interrupted_requires_action_reconciliation:provider_hosted_action",
+                false,
+            ),
+            ("user_stop", false),
+        ] {
+            let db = Database::open_memory().unwrap();
+            let chat = prepare(&db);
+            let first = db
+                .control_workflow_command(command_for(&chat, None, "approve"))
+                .unwrap();
+            let (lease, mut note) = start(&db, &chat, &first, TASK);
+            verified_step(&db, &lease, &mut note, "click");
+            crate::task_run::AgentTaskRuntime::new(&db)
+                .commit_pause_checkpoint(&lease.run, &lease.turn, 1, 0, reason)
+                .unwrap();
+            let call = |verb| {
+                db.control_workflow_command(command_for(&chat, Some(&first.id), verb))
+                    .unwrap()
+            };
+            let paused = call("poll");
+            assert_eq!(paused.state, if safe { "paused" } else { "blocked" });
+            assert!(call("poll").ticket.is_none());
+            let retry = call("retry");
+            assert_eq!(retry.ticket.is_some(), safe);
+            if safe {
+                let (_, note) = start(&db, &chat, &retry, "continue");
+                assert_eq!(note.task.position(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn control_workflow_focus_step_is_exact_and_pinned_to_verified_focus_change() {
+        let db = Database::open_memory().unwrap();
+        let chat = prepare(&db);
+        let words = "press Tab; press Shift+Tab; click History";
+        let mut cmd = command_for(&chat, None, "approve");
+        cmd.message = Some(words.into());
+        let first = db.control_workflow_command(cmd).unwrap();
+        let (lease, mut note) = start(&db, &chat, &first, words);
+        let key = |s: &str| json!({"action":"press","frame":2,"key_sequence":s});
+        let tab = key("tab");
+        lease
+            .access(&db, |g| {
+                g.target = Some(WINDOW);
+                g.observed = true;
+                for chord in [
+                    "shift+tab",
+                    "alt+tab",
+                    "ctrl+tab",
+                    "enter",
+                    "tab+enter",
+                    "win",
+                    "ctrl+v",
+                ] {
+                    assert!(g.reserve_input(&key(chord), WINDOW).is_err());
+                }
+                g.reserve_input(&tab, WINDOW)
+            })
+            .unwrap();
+        let mut receipt = json!({"data":{"inputEpochMatched":true,"sameReceiver":true,"foregroundChanged":false,
+            "focusChanged":false,"evidence":{"delivery":"delivered","effectObserved":true,"uncertain":false}}});
+        note.task.observe(&tab, &receipt, false);
+        assert_eq!(note.task.position(), 0);
+        receipt["data"]["focusChanged"] = json!(true);
+        note.task.observe(&tab, &receipt, false);
+        lease.receipt(&db, &note, true).unwrap();
+        assert_eq!(note.task.workflow_key(), Some("shift+tab"));
+        assert!(!Checklist::start("press alt+tab; click History").workflow_navigation());
+        assert!(!Checklist::start("press tab and enter; click History").workflow_navigation());
+    }
+
+    #[test]
+    fn control_workflow_one_verified_step_per_run_can_finish_the_longest_list() {
+        let db = Database::open_memory().unwrap();
+        let chat = prepare(&db);
+        let words = ["scroll down"; 24].join("; ");
+        let mut cmd = command_for(&chat, None, "approve");
+        cmd.message = Some(words.clone());
+        let mut grant = db.control_workflow_command(cmd).unwrap();
+        let expires = grant.expires_at;
+        assert_eq!(grant.limit, 24);
+        for index in 0..24 {
+            let (lease, mut note) = start(
+                &db,
+                &chat,
+                &grant,
+                if index == 0 { &words } else { "continue" },
+            );
+            assert_eq!(note.task.position(), index);
+            step(&db, &lease, &mut note, "scroll");
+            grant = db
+                .control_workflow_command(command_for(&chat, Some(&grant.id), "poll"))
+                .unwrap();
+            assert_eq!(grant.expires_at, expires);
+        }
+        assert_eq!(grant.state, "done");
+        assert_eq!(grant.remaining, 1);
+        assert!(grant.ticket.is_none());
     }
     #[test]
     fn control_workflow_cross_request_uses_one_ticket_per_verified_step_and_restores_the_same_task()
@@ -964,7 +1303,7 @@ mod tests {
         let mut grant = command_for(&chat, None, "approve");
         grant.message = Some(words.into());
         let status = db.control_workflow_command(grant).unwrap();
-        assert_eq!(status.limit, 4);
+        assert_eq!(status.limit, 6);
         assert!(status.expires_at - now(&db.conn()).unwrap() > 300);
         let (lease, mut note) = start(&db, &chat, &status, words);
         for (i, action) in ["click", "scroll", "click", "move", "click", "scroll"]

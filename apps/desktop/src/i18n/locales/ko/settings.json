@@ -3,7 +3,7 @@
   "protectDbDeferred": "데이터베이스가 암호화되지 않았습니다. 공간을 확보하고 다른 인스턴스를 닫은 후 다시 시도하세요.",
   "fastTaskTools": "작업과 화면 주석",
   "fastTaskFollow": "현재 작업 자동 계속",
-  "fastTaskScope": "같은 창에서 30분간 최대 12회 계속합니다. 앱 전환이나 제출 없이 언제든 중지할 수 있습니다.",
+  "fastTaskScope": "같은 창에서 30분간 최대 24회 계속합니다. 앱 전환이나 제출 없이 언제든 중지할 수 있습니다.",
   "fastTaskStart": "승인하고 실행",
   "fastTaskReady": "준비됨",
   "fastTaskPaused": "일시 중지",

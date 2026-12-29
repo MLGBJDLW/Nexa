@@ -371,7 +371,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       // The history button only fills an editable draft. Keep the previous
       // request quoted, without a tool call, ticket or execution grant.
       const note=[
-        t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)}),
+        ...(prior.views===undefined?[]:[t('settings.fastCheckpointSummary',{views:String(prior.views),actions:String(prior.delivered)})]),
         ...(prior.remaining ? [t('settings.fastCheckpointRemaining',{count:String(prior.remaining)})] : []),
         ...(prior.lastBatch ? [t('settings.fastCheckpointBatch',{
           verified:String(prior.lastBatch.verified),unverified:String(prior.lastBatch.unverified),
@@ -380,7 +380,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
         ...(prior.uncertain ? [t('settings.fastCheckPrevious')] : []),
         JSON.stringify(prior.request),
       ].join('\n');
-      setRecovered({id:crypto.randomUUID(),text:note});return;
+      setRecovered({id:crypto.randomUUID(),text:note,workflowId:prior.workflowId,recoveryKey:prior.recoveryKey});return;
     }
     if (action.kind==='liveText') {
       let accepted=false;
@@ -396,7 +396,11 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       const dictated = action.recordingId !== undefined;
       const staleSpeech = dictated && (micBlocked || !ticket || ticket.epoch !== epoch || ticket.runId !== runId ||
         ticket.id !== action.recordingId || ticket.text !== action.text);
+      const rebind=action.workflowApproved && action.recoveryKey && recovered?.workflowId &&
+        recovered.text===action.text && recovered.recoveryKey===action.recoveryKey && workspace.canRecall
+        ? {id:recovered.workflowId,key:action.recoveryKey} : undefined;
       if ((action.workflowApproved && (busy || dictated || !workflowAvailable)) ||
+          (action.recoveryKey!==undefined&&!rebind) ||
           !canSend || collapsed || launch.current || action.epoch !== epoch || voice.running() || dictation.active || staleSpeech ||
           "voiceId" in action || "screenshotId" in action || !action.text.trim()) {
         setResponse({ id: action.id, accepted: false });
@@ -427,7 +431,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       try {
         const accepted = await submit(action.text, busy ? '' : preferences.instructions,
           {signal:controller.signal,useModelReasoning:preferences.useModelReasoning,adaptive:preferences.adaptive,
-            ...(action.workflowApproved === true && {workflowApproved:true}),fastModel:preferences.fastModel});
+            ...(action.workflowApproved === true && {workflowApproved:true,rebind}),fastModel:preferences.fastModel});
         if (!accepted) throw new Error(t('common.retry'));
         if(!busy && !controller.signal.aborted)measuring.current?.mark('launch');
         if (alive.current && !controller.signal.aborted) {

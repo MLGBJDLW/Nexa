@@ -3,7 +3,7 @@
   "protectDbDeferred": "Datenbank weiterhin unverschlüsselt. Vor dem erneuten Versuch Speicherplatz prüfen und andere Instanzen schließen.",
   "fastTaskTools": "Aufgabe und Zeichnungen",
   "fastTaskFollow": "Aufgabe automatisch fortsetzen",
-  "fastTaskScope": "Nur dieses Fenster, höchstens 12 Fortsetzungen in 30 Minuten. Kein App-Wechsel oder Absenden. Jederzeit stoppbar.",
+  "fastTaskScope": "Nur dieses Fenster, höchstens 24 Fortsetzungen in 30 Minuten. Kein App-Wechsel oder Absenden. Jederzeit stoppbar.",
   "fastTaskStart": "Freigeben und starten",
   "fastTaskReady": "Bereit",
   "fastTaskPaused": "Pausiert",

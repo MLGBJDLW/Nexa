@@ -3,7 +3,7 @@
   "protectDbDeferred": "Base toujours non chiffrée. Vérifiez l’espace libre et fermez les autres instances avant de réessayer.",
   "fastTaskTools": "Tâche et annotations",
   "fastTaskFollow": "Poursuivre cette tâche automatiquement",
-  "fastTaskScope": "Même fenêtre, 12 reprises maximum en 30 minutes. Aucun changement d’application ni envoi. Arrêt à tout moment.",
+  "fastTaskScope": "Même fenêtre, 24 reprises maximum en 30 minutes. Aucun changement d’application ni envoi. Arrêt à tout moment.",
   "fastTaskStart": "Autoriser et lancer",
   "fastTaskReady": "Prêt",
   "fastTaskPaused": "En pause",

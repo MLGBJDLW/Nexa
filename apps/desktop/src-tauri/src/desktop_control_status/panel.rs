@@ -131,6 +131,9 @@ pub fn create_fast_workspace_cmd(
         .as_mut()
         .filter(|b| b.view.owner == owner && b.view.data["epoch"] == epoch)
     {
+        if binding.workflow.workspace.is_some() && binding.workflow.live.is_some() {
+            binding.workflow.revoke();
+        }
         binding.workflow.workspace = Some(workspace.clone());
         if binding.voice.claimed {
             binding.voice = VoiceBinding::default();
@@ -166,11 +169,15 @@ pub async fn fast_control_workflow_cmd(
             .filter(|b| {
                 b.view.owner == command.owner
                     && b.view.data["epoch"] == command.epoch
-                    && b.workflow.workspace.as_ref() == Some(&command.workspace)
+                    && (b.workflow.workspace.as_ref() == Some(&command.workspace)
+                        || (command.action == "rebind" && b.workflow.workspace.is_none()))
             })
             .ok_or("The originating control panel is no longer active.")?;
-        if matches!(command.action.as_str(), "approve" | "resume" | "retry") {
-            let payload = if command.action == "approve" {
+        if matches!(
+            command.action.as_str(),
+            "approve" | "resume" | "retry" | "rebind"
+        ) {
+            let payload = if matches!(command.action.as_str(), "approve" | "rebind") {
                 command.message.as_deref()
             } else {
                 command.id.as_deref()
@@ -183,21 +190,14 @@ pub async fn fast_control_workflow_cmd(
             {
                 return Err("Confirm this task from the native control panel.".into());
             }
+            if command.action == "rebind" {
+                binding.workflow.workspace = Some(command.workspace.clone());
+            }
         }
     }
     app.state::<crate::commands::AppState>()
         .db_executor
-        .write(move |db| {
-            if command.action != "cancel"
-                && db.load_app_config()?.tool_approval_mode
-                    == nexa_core::approval::ToolApprovalMode::DenyAll
-            {
-                return Err(nexa_core::error::CoreError::InvalidInput(
-                    "Interactive input is denied.".into(),
-                ));
-            }
-            db.control_workflow_command(command)
-        })
+        .write(move |db| db.control_workflow_command(command))
         .await
         .map(|r| r.value)
         .map_err(|e| e.to_string())
@@ -1057,7 +1057,18 @@ pub fn computer_use_panel_action_cmd(
                 {
                     return None;
                 }
-                binding.workflow.mark("approve", action["text"].as_str()?);
+                if let Some(key) = action["recoveryKey"].as_str() {
+                    let prior = &binding.view.data["recovered"];
+                    if prior["recoveryKey"] != key
+                        || prior["text"] != action["text"]
+                        || binding.view.data["workspaceId"].is_string()
+                    {
+                        return None;
+                    }
+                    binding.workflow.mark("rebind", key);
+                } else {
+                    binding.workflow.mark("approve", action["text"].as_str()?);
+                }
             } else if action["kind"] == "workflow" {
                 let id = action["id"].as_str()?;
                 if binding.view.data["workflow"]["id"] != id {
@@ -1070,7 +1081,11 @@ pub fn computer_use_panel_action_cmd(
                     "cancel" | "pause" => binding.workflow.revoke(),
                     _ => return None,
                 }
-            } else if action["kind"] == "close" {
+            } else if action["kind"] == "close"
+                || (action["kind"] == "stop"
+                    && action["runId"].is_string()
+                    && binding.view.data["runId"] == action["runId"])
+            {
                 binding.workflow.revoke();
             }
             if action["kind"] == "startDictation"
@@ -1194,8 +1209,15 @@ mod tests {
         mount.mark("resume", "original");
         assert!(mount.consume("resume", "original"));
         let resumed = mount.live.clone().unwrap();
-        drop(mount);
+        mount.mark("rebind", "checkpoint");
+        assert!(!mount.consume("rebind", "other"));
+        mount.mark("rebind", "checkpoint");
+        assert!(mount.consume("rebind", "checkpoint"));
         assert!(!resumed.load(std::sync::atomic::Ordering::Acquire));
+        let rebound = mount.live.clone().unwrap();
+        assert!(!mount.consume("rebind", "checkpoint"));
+        drop(mount);
+        assert!(!rebound.load(std::sync::atomic::Ordering::Acquire));
     }
     use super::*;
 

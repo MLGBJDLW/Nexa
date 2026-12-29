@@ -123,7 +123,7 @@ function useControlWorkflow(epoch:string, stop:(workspace:string)=>void, fail:(e
     if((action==='resume'||action==='retry')&&!run.paused)return;
     await drive(run,action);
   }
-  return {workflow,start,workflowAction,current};
+  return {workflow,start,workflowAction,current,clearOutcome:()=>{if(!current.current)setWorkflow(undefined);}};
 }
 
 // A panel owns a private run stream. Opening it does not write anything,
@@ -158,12 +158,13 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
   const canRecall=!!previous && !activeId && !!actor && !!model;
   const recall=async()=>{
     if(!canRecall || session.current || !previous || !actor || !model)return null;
-    return invoke<{request:string;views:number;delivered:number;uncertain:boolean;remaining?:number;
+    return invoke<{request:string;views?:number;delivered:number;uncertain:boolean;remaining?:number;
+      workflowId?:string;recoveryKey?:string;
       lastBatch?:{verified:number;unverified:number;withheld:number;notStarted:number}|null}|null>(
       'fast_bar_checkpoint_cmd',{workspace:previous,connectionId:actor,model});
   };
   const epoch=useMemo(()=>crypto.randomUUID(),[scope]);
-  const {workflow,start:startWorkflow,workflowAction,current:currentWorkflow}=
+  const {workflow,start:startWorkflow,workflowAction,current:currentWorkflow,clearOutcome}=
     useControlWorkflow(epoch,stream.stop,setError);
   const currentEpoch=useRef(epoch);
   useLayoutEffect(()=>{
@@ -227,8 +228,12 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
 
   const submit:PanelSubmit=async (message,instructions,launch)=>{
     if(!launch || !agentConfig || launch.signal.aborted || approval)return false;
+    clearOutcome();
     setError('');
-    const id=await ensure(launch.signal);
+    const rebind=launch.rebind;
+    if(rebind&&(!launch.workflowApproved||!canRecall||creating.current||session.current))return false;
+    const id=rebind?previous:await ensure(launch.signal);
+    if(!id)return false;
     launch.signal.throwIfAborted();
     if (!mounted.current || currentEpoch.current !== epoch || (launch.voiceTicket && !voice.choice)) return false;
     if(currentWorkflow.current){
@@ -240,7 +245,7 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
     if(active?.isStreaming){
       // A spoken correction owns a fresh, revocable native handoff. It
       // cannot become steering for an older command that is winding down.
-      if(launch.voiceTicket)return false;
+      if(launch.voiceTicket||launch.workflowApproved)return false;
       await agentSteer(id,message);
       return !launch.signal.aborted;
     }
@@ -263,14 +268,21 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
       if(!actor||!model||surface||launch.voiceTicket)return false;
       const scope={workspace:id,connectionId:actor,model,owner,epoch};
       const grant=await invoke<WorkflowReply>('fast_control_workflow_cmd',{
-        command:{...scope,action:'approve',approved:true,message},
+        command:rebind?{...scope,id:rebind.id,action:'rebind',approved:true,message:rebind.key}
+          :{...scope,action:'approve',approved:true,message},
       });
       const command=(action:WorkflowCommand|'poll')=>invoke<WorkflowReply>('fast_control_workflow_cmd',{
         command:{...scope,id:grant.id,action,approved:action==='resume'||action==='retry'},
       });
-      if(!grant.ticket||!mounted.current||currentEpoch.current!==epoch||launch.signal.aborted){
+      if(!grant.ticket||!mounted.current||currentEpoch.current!==epoch||launch.signal.aborted||
+          (rebind&&(grant.id!==rebind.id||creating.current||session.current))){
         await command('cancel').catch(()=>{});
         return false;
+      }
+      if(rebind){
+        session.current=id;
+        voiceBound.current=false;
+        setId(id);
       }
       const controller=new AbortController();
       const onAbort=()=>{controller.abort();void workflowAction('cancel',grant.id);};
@@ -278,7 +290,7 @@ export function useFastWorkspace(owner:string, preferences:ComputerPreferences) 
       try{
         const first=grant.ticket;
         await startWorkflow({id:grant.id,workspace:id,generation:0,paused:false,controller,command,
-          send:(ticket,signal)=>send(ticket===first?message:message.match(/[\u3400-\u9fff]/)?'继续':'continue',signal,ticket)},grant);
+          send:(ticket,signal)=>send(!rebind&&ticket===first?message:message.match(/[\u3400-\u9fff]/)?'继续':'continue',signal,ticket)},grant);
       }finally{
         launch.signal.removeEventListener('abort',onAbort);
       }

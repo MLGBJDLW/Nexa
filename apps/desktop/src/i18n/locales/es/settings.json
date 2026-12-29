@@ -3,7 +3,7 @@
   "protectDbDeferred": "La base sigue sin cifrar. Comprueba el espacio y cierra las demás instancias antes de volver a intentarlo.",
   "fastTaskTools": "Tarea y anotaciones",
   "fastTaskFollow": "Continuar esta tarea automáticamente",
-  "fastTaskScope": "Solo esta ventana, hasta 12 continuaciones en 30 minutos. Sin cambiar de app ni enviar. Puedes detenerlo cuando quieras.",
+  "fastTaskScope": "Solo esta ventana, hasta 24 continuaciones en 30 minutos. Sin cambiar de app ni enviar. Puedes detenerlo cuando quieras.",
   "fastTaskStart": "Autorizar y ejecutar",
   "fastTaskReady": "Listo",
   "fastTaskPaused": "En pausa",

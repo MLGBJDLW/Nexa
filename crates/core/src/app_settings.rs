@@ -1372,6 +1372,24 @@ fn read_computer_use_mode(conn: &rusqlite::Connection) -> Result<ComputerUseMode
     })
 }
 
+/// Read both gates in the caller's transaction. A workflow poll or input
+/// must never decrypt service credentials or migrate unrelated settings.
+pub(crate) fn control_workflow_allowed(conn: &rusqlite::Connection) -> Result<bool, CoreError> {
+    if !conn.table_exists(None, "app_config")? {
+        return Ok(false);
+    }
+    // A legacy row without toolApprovalMode uses the default Ask policy.
+    // Reject explicit nulls and unrecognized values.
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_config WHERE key=?1
+            AND json_extract(value,'$.computerUseMode')='fast'
+            AND (json_type(value,'$.toolApprovalMode') IS NULL
+              OR json_extract(value,'$.toolApprovalMode') IN ('ask','allow_all')))",
+        [APP_CONFIG_KEY],
+        |r| r.get(0),
+    )?)
+}
+
 impl Database {
     /// Reading live routing must not decrypt provider keys or migrate settings.
     pub fn load_computer_use_mode(&self) -> Result<ComputerUseMode, CoreError> {
