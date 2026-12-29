@@ -12,6 +12,49 @@ async function open(page: Page, phone = false) {
   await expect(page.getByRole('img', { name: 'Device screen' })).toBeVisible();
 }
 
+test.describe('direct touch', () => {
+  test.use({ hasTouch: true, viewport: { width: 360, height: 760 } });
+  test('lifting a finger over a new frame cannot redirect the original tap', async ({page}) => {
+    await open(page, true);
+    await page.getByRole('checkbox').check();
+    const image = page.getByRole('img', {name:'Device screen'});
+    const box = (await image.boundingBox())!;
+    const touch = await page.context().newCDPSession(page);
+    await page.evaluate(() => { (window as any).__screenFixture.hold = true; });
+    await expect.poll(async () => (await state(page)).pending).toBe(1);
+    await touch.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[{x:box.x+30,y:box.y+60}]});
+    await page.evaluate(() => {
+      (window as any).__screenFixture.phoneRevision++;
+      (window as any).__releaseScreen();
+    });
+    await expect.poll(async () => (await state(page)).pending).toBe(0);
+    await touch.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
+    await expect(page.getByRole('alert')).toBeVisible();
+    expect((await state(page)).inputs).toHaveLength(0);
+    await image.tap({position:{x:30,y:60}});
+    await expect.poll(async () => (await state(page)).acceptedInputs).toBe(1);
+    expect((await state(page)).inputs[0]).toMatchObject({action:'tap',observationId:'first:screen:1'});
+  });
+
+  test('pausing with a pending touch unlocks navigation after resume without replay', async ({page}) => {
+    await open(page, true);
+    await page.getByRole('checkbox').check();
+    await page.evaluate(() => { (window as any).__screenFixture.hold = true; });
+    await expect.poll(async () => (await state(page)).pending).toBe(1);
+    await page.getByRole('img', {name:'Device screen'}).tap({position:{x:20,y:35}});
+    await page.getByRole('button', {name:'Pause viewing'}).tap();
+    await page.evaluate(() => (window as any).__releaseScreen());
+    await expect.poll(async () => (await state(page)).pending).toBe(0);
+    await page.getByRole('button', {name:'Resume viewing'}).tap();
+    await expect(page.getByRole('checkbox')).toBeEnabled();
+    const back = page.getByRole('button', {name:'Back',exact:true});
+    await expect(back).toBeEnabled();
+    await back.tap();
+    await expect.poll(async () => (await state(page)).acceptedInputs).toBe(1);
+    expect((await state(page)).inputs.map((input:{action:string})=>input.action)).toEqual(['back']);
+  });
+});
+
 test('scaled desktop input preserves the clicked observation and waits for one pending frame', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page);

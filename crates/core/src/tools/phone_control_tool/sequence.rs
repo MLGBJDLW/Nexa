@@ -5,7 +5,7 @@ use crate::tools::verified_sequence::{self as plan, Ledger};
 use std::time::{Duration, Instant};
 
 pub(super) fn invalid() -> CoreError {
-    CoreError::InvalidInput("Use 2–3 actions for one local app. Scroll the same native node in one direction, optionally ending with screenshot. Or fill distinct blank fields using the exact user-supplied Field=Value assignments. No tap, keyboard or submit.".into())
+    CoreError::InvalidInput("Use 2–3 navigation steps for one local app. Scroll the same native node in one direction, optionally ending with screenshot. Or fill 2–6 distinct blank fields using the exact user-supplied Field=Value assignments. No tap, keyboard or submit.".into())
 }
 
 pub(super) fn extend_schema(fields: &mut Value) {
@@ -13,8 +13,8 @@ pub(super) fn extend_schema(fields: &mut Value) {
         .as_array_mut()
         .unwrap()
         .push(json!(plan::ACTION));
-    fields["commands"] = json!({"type":"array","minItems":2,"maxItems":3,
-    "description":"Prefer verified_sequence for 2–3 known steps in one package and observation. Scroll the same node in one direction, optionally ending with screenshot. For explicit Field=Value assignments, group set_text on distinct blank native fields in user order. Match field to fieldLabel. No submit. Stop on uncertainty and inspect the receipt before continuing.",
+    fields["commands"] = json!({"type":"array","minItems":2,"maxItems":plan::MAX_NAMED_STEPS,
+    "description":"Prefer verified_sequence for 2–3 navigation steps in one package and observation. Scroll the same node in one direction, optionally ending with screenshot. For 2–6 explicit Field=Value assignments, group set_text on distinct blank native fields in user order. Match field to fieldLabel. No submit. Stop on uncertainty and inspect the receipt before continuing.",
     "items":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"type":"string","enum":["scroll_forward","scroll_backward","screenshot","set_text"]},
         "nodeId":{"type":"integer","minimum":0,"maximum":511},

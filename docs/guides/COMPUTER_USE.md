@@ -131,6 +131,48 @@ The cursor reply follows the compositor, avoids nearby floating windows and
 types text progressively unless reduced motion is enabled. A red cross marks
 the last pointer destination on the provider image only.
 
+### Draw on the Windows desktop
+
+In the Windows Nexa Mode text bar, try “Draw a box around the search field,
+label it Search, and draw an arrow to the filters.” For a temporary pointer,
+ask for a highlight. For a diagram, ask to move, copy or erase an item by
+name, or use the drawing controls to undo, redo, clear a display or dismiss
+all drawings. Clearing a display can be undone. Dismissing the drawings
+also discards their local history.
+
+The local `computer_use` tool offers `annotate` alongside `highlight` when
+desktop observation and control are both available. Use the latest published
+full frame, with `display_index` on a multi-monitor desktop. Alternatively,
+first request `look` with `view=display` and the desired monitor index. The
+following example uses normalized 0–1000 coordinates in the resulting frame.
+
+```json
+{
+  "action": "annotate",
+  "frame": 412,
+  "edits": [
+    {"op":"put","id":"search","kind":"rect","points":[[180,300],[480,390]],"fill":true},
+    {"op":"put","id":"note","kind":"label","points":[[740,210]],"text":"Search","font_size":18},
+    {"op":"put","id":"link","kind":"polyline","source":{"id":"note","port":"bottom"},"points":[[740,345]],"target":{"id":"search","port":"right"},"arrow":true}
+  ]
+}
+```
+
+Each batch contains up to 16 edits. Each display holds up to 64 shapes
+and 32 changes. Use `put` with the same ID to replace a shape, `move` with
+an absolute `to` point, or `copy` with a `new_id` and `to`. A connected
+line follows its anchors. Erasing an anchor removes its connectors.
+Use `undo` or `redo` alone. Keep captions public and short, up to 40
+characters. The Ask setting requests approval for new captions.
+
+The click-through layer leaves the pointer and keyboard focus alone.
+Drawing operations never create an input grant. Nexa checks the entire
+stroke and caption against the frame's masks and excludes the overlay
+from capture. Drawings live in memory for up to ten minutes after the
+last edit. Changing the monitor layout invalidates them. To disable the
+layer and keep temporary highlights, set `NEXA_DESKTOP_ANNOTATIONS=0`
+before starting Nexa.
+
 ### Reading a control receipt
 
 The bar and direct voice routes enforce a per-request sequence of up to
@@ -251,6 +293,52 @@ that override. On Windows the expanded bar and active native control temporarily
 replace standard arrow, link, text and busy cursors. A helper restores the
 saved system cursors when control ends or the host exits. Custom cursors in
 some applications, precision and resize cursors can still look different.
+
+## Complete several steps
+
+Give actions in order, for example “Open Calendar then click Week then scroll
+down.” Nexa uses confirmed results to track the remaining work. If an action
+is uncertain, check the screen and specify the next unfinished step. To resume
+a paused task, use “continue” in the same control conversation with the same
+model and device. Changing targets or starting another request ends that
+continuation path.
+
+For a form with two to six visible blank fields, use
+`Fill: Title=April; City=Venice; Country=Italy; Year=2027`. On Windows,
+`click "Drafts"; click "Search"; type "April"` can also use a single verified
+batch when the named controls have unambiguous native bindings. On the local
+Android device, “scroll down twice” or “scroll up three times” can run in a
+single visible scroll pane. Nexa checks each effect before moving on. These
+batches cannot submit the form or switch apps.
+
+See the [control task decision](../runtime/CONTROL_TASKS.md) for the
+verification boundary, protected pages and recovery behavior.
+
+### Let the Windows bar continue one task
+
+In the native Windows bar, use **Auto** without a project. Open **Task and
+drawing controls** and check **Continue this task automatically** for the
+current typed request. Describe two to four actions in one foreground
+window, for example “click History then scroll down”. Send the text, read
+the scope and select **Approve and start**. Editing the draft invalidates
+that confirmation. The option starts unchecked for the next request.
+
+Nexa checks each step and obtains a fresh view before the next one. The
+limit is three continuations within five minutes, including retries.
+Clicking follows your review setting. Dragging or typing requires another
+review. A key shortcut, app switch, form submission or direct file
+operation needs a separate request. Use the normal bar for those tasks.
+
+- **Pause** stops scheduling. **Resume** requests a fresh view when the
+  previous step has settled safely.
+- **Retry** is for a stopped turn with no confirmed progress. If input
+  may have been sent, inspect the current state before giving another
+  instruction. Nexa withholds automatic retries for uncertain effects.
+- **Stop** revokes the current task. Closing the native panel or changing
+  the model or surface also retires the active permission. Automatic
+  continuation needs the original panel and the same direct model
+  connection with screen input. A saved task cannot run unattended after
+  restarting Nexa.
 
 ## Choose a model and source
 

@@ -356,9 +356,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
             if (foregroundOnly) { foregroundOnly = false; invoke.resolve(JSObject()); return@runOnUiThread }
             TaskService.stopAndWait(activity, invoke); return@runOnUiThread
         }
-        guarded(invoke) {
-        val intent = Intent(activity,TaskService::class.java)
-        if(invoke.getArgs().getBoolean("active")) {
+        try {
             check(TaskService.remoteHost == null) { "Turn off computer phone control before starting a local phone task." }
             if (TaskService.guideLease != null) {
                 PhoneAccessibilityService.instance?.dismissCompletedGuide()
@@ -374,13 +372,11 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
                 TaskService.stopRequested.set(false)
                 foregroundOnly = true
                 if (!foreground) { foregroundOnly = false; error("Open Nexa to run a task without notifications.") }
-                return@guarded JSObject()
+                invoke.resolve(JSObject())
+                return@runOnUiThread
             }
-            TaskService.stopRequested.set(false); TaskService.localTaskActive = true
-            try { ContextCompat.startForegroundService(activity,intent) } catch (error: Exception) { TaskService.localTaskActive = false; throw error }
-        }
-        JSObject()
-        }
+            TaskService.startLocalAndWait(activity, invoke)
+        } catch (error: Exception) { invoke.reject(error.message ?: "Task startup failed.") }
     }
     @Command fun releasePhoneControl(invoke: Invoke) = activity.runOnUiThread {
         guarded(invoke) {

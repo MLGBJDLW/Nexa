@@ -5,6 +5,15 @@ use serde_json::Value;
 pub const MODEL_CONNECTION_SYNC_CAPABILITY: &str = "model-connection-sync-v1";
 pub const WORKSPACE_CAPABILITY: &str = "portable-workspace-v1";
 pub const SCREEN_VIEW_CAPABILITY: &str = "screen-view-v2";
+/// Optional AVC Annex B access units on the existing authenticated pull.
+/// An offer never grants a capture source or input permission.
+pub const SCREEN_AVC_CAPABILITY: &str = "screen-avc-pull-v1";
+
+#[derive(Clone, Copy, Deserialize)]
+pub enum ScreenCodec {
+    #[serde(rename = "avc1.42E01F")]
+    Avc,
+}
 
 #[derive(Deserialize)]
 #[serde(
@@ -21,7 +30,10 @@ pub enum RemoteCommand {
     #[serde(rename = "screen.frame")]
     ScreenFrame,
     #[serde(rename = "screen.pull")]
-    ScreenPull { known_frame_id: Option<String> },
+    ScreenPull {
+        known_frame_id: Option<String>,
+        accept_video: Option<ScreenCodec>,
+    },
     #[serde(rename = "screen.input")]
     ScreenInput {
         input: Value,

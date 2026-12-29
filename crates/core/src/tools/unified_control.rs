@@ -197,6 +197,63 @@ pub fn route_call(name: &str, args: &Value) -> Result<Option<RoutedControlCall>,
     route_call_impl(name, args, true)
 }
 
+/// The phone returns a tapPoint pair, while the shared tool asks for x/y.
+/// Accept an exact copy of that pair or the browser-style point object only
+/// for an explicit phone target. Keep the original pixel units and never
+/// manufacture a device, package, observation, or second input.
+pub(super) fn normalize_phone_coordinates(args: &mut Value) -> Result<(), &'static str> {
+    if args.pointer("/target/kind").and_then(Value::as_str) != Some("phone") {
+        return Ok(());
+    }
+    let body = args
+        .as_object_mut()
+        .expect("phone target requires an object");
+    for name in ["tapPoint", "tap_point", "point"] {
+        let Some(point) = body.remove(name) else {
+            continue;
+        };
+        if body.contains_key("x")
+            || body.contains_key("y")
+            || body.contains_key("node_id")
+            || body.contains_key("nodeId")
+        {
+            return Err("Choose one phone node or one screenshot point. Do not combine targets.");
+        }
+        let (x, y) = match point {
+            Value::Array(pair) if pair.len() == 2 => (pair[0].clone(), pair[1].clone()),
+            Value::Object(pair)
+                if pair.len() == 2 && pair.contains_key("x") && pair.contains_key("y") =>
+            {
+                (pair["x"].clone(), pair["y"].clone())
+            }
+            _ => {
+                return Err(
+                    "Use the exact screenshot tapPoint pair or x and y in screenshot pixels.",
+                )
+            }
+        };
+        if [&x, &y]
+            .iter()
+            .any(|n| n.as_f64().is_none_or(|v| !v.is_finite() || v < 0.))
+        {
+            return Err("Phone screenshot coordinates must be nonnegative numbers.");
+        }
+        body.insert("x".into(), x);
+        body.insert("y".into(), y);
+    }
+    // Some providers use click for both nodes and screenshot points.
+    // Route the latter through the stricter native screenshot recheck.
+    if body.get("action").and_then(Value::as_str) == Some("click")
+        && body.contains_key("x")
+        && body.contains_key("y")
+        && !body.contains_key("node_id")
+        && !body.contains_key("nodeId")
+    {
+        body.insert("action".into(), json!("tap"));
+    }
+    Ok(())
+}
+
 /// Strip only inert companion fields from a desktop launch, before either
 /// schema validation or approval. Never turn a mixed input into a launch.
 pub(crate) fn normalize_desktop_launch(args: &mut Value) -> Result<(), &'static str> {
@@ -249,7 +306,8 @@ fn route_call_impl(
     if name != TOOL_NAME {
         return Ok(None);
     }
-    let canonical = canonical_public_value(args)?;
+    let mut canonical = canonical_public_value(args)?;
+    normalize_phone_coordinates(&mut canonical)?;
     let mut body = canonical
         .as_object()
         .cloned()
@@ -432,8 +490,12 @@ fn route_call_impl(
             body.extend(target);
             body.insert("action".into(), Value::String(action));
             let arguments = camel_case_arguments(Value::Object(body));
-            super::phone_control_tool::validate_phone_gesture(&arguments)
-                .map_err(|e| e.to_string())?;
+            // The audit-only identity projection deliberately discards
+            // coordinates and node IDs. It cannot be used for dispatch.
+            if prepare_observation {
+                super::phone_control_tool::validate_phone_gesture(&arguments)
+                    .map_err(|e| e.to_string())?;
+            }
             return Ok(Some(RoutedControlCall {
                 target_kind: kind,
                 tool_name: "phone_control",
@@ -1580,6 +1642,52 @@ mod tests {
         println!(
             "unified_control_schema_bytes={} estimated_tokens={tokens}",
             serialized.len()
+        );
+    }
+
+    #[test]
+    fn phone_point_pairs_are_validated_before_approval_and_dispatch() {
+        let registry = registry().0.filtered(&["phone_control".into()]);
+        let target = json!({"kind":"phone","device_id":"local","package_name":"app.test"});
+        let base = json!({"action":"tap","target":target,"observation_id":"current","x":5,"y":10});
+        for args in [
+            json!({"action":"tap","target":target,"observation_id":"current","tapPoint":[5,10]}),
+            json!({"action":"click","target":target,"observation_id":"current","point":{"x":5,"y":10}}),
+            json!({"action":"click","target":target,"observation_id":"current","x":5,"y":10}),
+        ] {
+            let routed = route_call(TOOL_NAME, &args).unwrap().unwrap();
+            assert_eq!(routed, route_call(TOOL_NAME, &base).unwrap().unwrap());
+            let prepared = registry
+                .prepare_execution(TOOL_NAME, "tap", &args.to_string())
+                .unwrap();
+            assert_eq!(prepared.arguments, routed.arguments);
+            assert!(registry.requires_confirmation(TOOL_NAME, &args));
+        }
+        for extra in [
+            json!({"tapPoint":[5,10]}),
+            json!({"node_id":1}),
+            json!({"point":[5]}),
+            json!({"observation_id":""}),
+            json!({"target":{"kind":"phone","device_id":"local"}}),
+            json!({"tap_count":3}),
+        ] {
+            let mut invalid = base.clone();
+            invalid
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert!(registry
+                .prepare_execution(TOOL_NAME, "bad", &invalid.to_string())
+                .is_err());
+        }
+        // Audit-safe history resolves the target even though it dropped the
+        // actual contact. That projection still cannot dispatch a tap.
+        let audit = crate::tool_argument_projection::audit_safe_arguments(TOOL_NAME, &base);
+        let receipt = route_receipt_str(TOOL_NAME, Some(&audit.to_string())).unwrap();
+        assert_eq!(receipt.arguments["packageName"], "app.test");
+        assert!(receipt.arguments.get("x").is_none());
+        assert!(
+            super::super::phone_control_tool::validate_phone_gesture(&receipt.arguments).is_err()
         );
     }
 

@@ -1,5 +1,10 @@
 # Third-party notices
 
+## Local database protection
+
+Windows and Android builds include SQLCipher Community Edition and OpenSSL.
+Their upstream notices are collected in [licenses/database.txt](licenses/database.txt).
+
 ## Bundled command-line utilities
 
 Nexa ships [ripgrep 15.2.0](https://github.com/BurntSushi/ripgrep/releases/tag/15.2.0)

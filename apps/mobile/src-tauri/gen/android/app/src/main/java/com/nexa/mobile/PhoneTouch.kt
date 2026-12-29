@@ -72,7 +72,7 @@ internal class PhonePixelGrid(val width: Int, val height: Int, private val hashe
 
 internal fun PhoneScreenEvidence.contactRegion(stroke: PhoneStroke, density: Float): TouchBox? {
     if (displayWidth <= 0 || displayHeight <= 0 || !density.isFinite() || density <= 0) return null
-    val padding = ceil(44f * density).toInt()
+    val padding = ceil((if (stroke.y == stroke.endY) 12f else 44f) * density).toInt()
     val area = TouchBox(
         floor(stroke.x).toInt()-padding, floor(minOf(stroke.y,stroke.endY)).toInt()-padding,
         ceil(stroke.x).toInt()+padding+1, ceil(maxOf(stroke.y,stroke.endY)).toInt()+padding+1
@@ -85,24 +85,6 @@ internal fun phoneTaps(x: Float, y: Float, count: Int): List<PhoneStroke> {
     // Independent down/up strokes, in a single OS gesture. Never infer a
     // second tap from a delayed acknowledgement or a lack of screen change.
     return List(count) { PhoneStroke(x, y, y, it * 120L, 50L) }
-}
-
-/** An animated background must not veto a stable game control. Reuse only
- * the tap's contact tiles and a 44dp margin, never the old screenshot ID. */
-internal fun PhoneScreenEvidence.gameContact(
-    tap: PhoneStroke, density: Float, ageMillis: Long, gameCanvas: Boolean,
-): TouchBox? {
-    if (!gameCanvas || ageMillis !in 0..6000 || editorSignature != null || tap.y != tap.endY) return null
-    val region = contactRegion(tap, density) ?: return null
-    val sx = imageWidth.toDouble()/displayWidth
-    val sy = imageHeight.toDouble()/displayHeight
-    val viewport = TouchBox.from(appBounds)?.scale(sx,sy) ?: return null
-    if (region.intersect(viewport) != region) return null
-    for (mask in maskedBounds) {
-        val rect = TouchBox.from(mask)?.scale(sx,sy,mask = true) ?: return null
-        if (region.intersect(rect) != null) return null
-    }
-    return region
 }
 
 internal fun phoneSwipe(area: TouchBox, forward: Boolean, density: Float,

@@ -150,6 +150,41 @@ class PhoneControlInstrumentedTest {
         }
     }
 
+    @Test fun sixFieldSequenceChecksEveryTargetBeforeContinuing() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30)
+        val activity = requireNotNull(PhoneControlFixtureActivity.current)
+        val labels = (1..6).map { "Field $it" }
+        instrumentation.runOnMainSync {
+            val panel = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(30,60,30,30)
+                isFocusableInTouchMode = true
+            }
+            for (label in labels) panel.addView(android.widget.EditText(activity).apply {
+                hint = label
+                inputType = android.text.InputType.TYPE_CLASS_TEXT
+                showSoftInputOnFocus = false
+            })
+            activity.setContentView(panel)
+            panel.requestFocus()
+        }
+        instrumentation.waitForIdleSync()
+        var state = call(JSONObject().put("action","observe"))
+        val nodes = state.getJSONArray("nodes")
+        var ids = org.json.JSONArray(labels.map { label ->
+            (0 until nodes.length()).map { nodes.getJSONObject(it) }
+                .single { it.optString("fieldLabel")==label }.getInt("nodeId")
+        })
+        for (i in labels.indices) {
+            val marker = JSONObject().put("index",i).put("nodeIds",ids).put("labels",org.json.JSONArray(labels))
+            state = call(args(state,"set_text").put("text","Value $i").put("nodeId",ids.getInt(i))
+                .put("nexaFastFeedback",true).put("nexaSequence",marker))
+            assertTrue(summary(state), state.optBoolean("textMatched") && state.has("nativeSequence"))
+            ids = state.getJSONObject("nativeSequence").getJSONArray("nodeIds")
+            assertEquals(6, ids.length())
+        }
+    }
+
     @Test fun verifiedSequenceRebindsTwoBlankFieldsAndBlocksAChangedPurpose() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30)
         val activity = requireNotNull(PhoneControlFixtureActivity.current)
@@ -554,6 +589,89 @@ class PhoneControlInstrumentedTest {
         }
     }
 
+    @Test fun coldTaskStartCanImmediatelyObserveThroughThePlugin() {
+        val automation = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
+                "pm grant com.nexa.mobile android.permission.POST_NOTIFICATIONS")).use { it.readBytes() }
+        }
+        val activity = requireNotNull(PhoneControlFixtureActivity.current)
+        val done = CountDownLatch(1)
+        var result = JSONObject()
+        try {
+            instrumentation.runOnMainSync {
+                val plugin = PhonePlugin(activity)
+                // Send the next command synchronously when the bridge reports
+                // readiness. A model round trip must not be required for this.
+                val read = Invoke(1, "phoneControl", 1, 2, { _, data ->
+                    result = JSONObject(data)
+                    done.countDown()
+                }, """{"action":"observe","nexaControlSession":"cold"}""", ObjectMapper())
+                val start = Invoke(2, "taskService", 1, 2, { code, data ->
+                    if (code == 1L) plugin.phoneControl(read)
+                    else { result = JSONObject(data); done.countDown() }
+                }, """{"active":true}""", ObjectMapper())
+                plugin.taskService(start)
+            }
+            assertTrue(done.await(10,TimeUnit.SECONDS))
+            assertTrue(summary(result),result.has("observationId"))
+            assertEquals(activity.packageName, result.getString("packageName"))
+        } finally {
+            activity.stopService(Intent(activity, TaskService::class.java))
+            instrumentation.waitForIdleSync()
+        }
+    }
+
+    @Test fun buttonTapSurvivesUnrelatedRepaintAndTintButNotAnOverlay() {
+        val activity = requireNotNull(PhoneControlFixtureActivity.current)
+        val paint = android.graphics.Paint().apply { color = android.graphics.Color.BLUE }
+        lateinit var decoration: android.view.View
+        instrumentation.runOnMainSync {
+            val form = activity.findViewById<android.widget.TextView>(1003).parent as android.widget.LinearLayout
+            decoration = object : android.view.View(activity) {
+                override fun onDraw(canvas: android.graphics.Canvas) { canvas.drawPaint(paint) }
+            }.apply { importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+            form.addView(decoration, -1, 50)
+            (decoration.layoutParams as android.widget.LinearLayout.LayoutParams).topMargin = 100
+        }
+        instrumentation.waitForIdleSync()
+        val screen = call(JSONObject().put("action","screenshot"))
+        val point = node(screen, "Apply message").getJSONArray("tapPoint")
+        instrumentation.runOnMainSync { paint.color = android.graphics.Color.GREEN; decoration.invalidate() }
+        instrumentation.waitForIdleSync()
+        val result = call(args(screen, "tap").put("x", point.getInt(0)).put("y", point.getInt(1))
+            .put("nexaFastFeedback", true))
+        assertEquals(summary(result),"accessibility_click",result.optString("inputMethod"))
+        assertEquals("Applied 1",node(result,"Applied 1").getString("text"))
+        // Repaint the actual button without changing its label or node identity.
+        val after = call(JSONObject().put("action","screenshot"))
+        val target = node(after, "Apply message").getJSONArray("tapPoint")
+        instrumentation.runOnMainSync {
+            val parent = activity.findViewById<android.widget.TextView>(1003).parent as android.widget.LinearLayout
+            val button = parent.getChildAt(parent.indexOfChild(activity.findViewById(1003)) - 1)
+            button.background.setTint(android.graphics.Color.RED)
+            button.invalidate()
+        }
+        instrumentation.waitForIdleSync()
+        val changed = call(args(after, "tap").put("x",target.getInt(0)).put("y",target.getInt(1))
+            .put("nexaFastFeedback",true))
+        assertEquals(summary(changed),"accessibility_click",changed.optString("inputMethod"))
+        assertEquals("Applied 2",node(changed,"Applied 2").getString("text"))
+        val blocked = java.util.concurrent.atomic.AtomicBoolean()
+        instrumentation.runOnMainSync {
+            activity.addContentView(android.widget.Button(activity).apply {
+                text = "Different action"
+                setOnClickListener { blocked.set(true) }
+            }, android.view.ViewGroup.LayoutParams(-1,-1))
+        }
+        instrumentation.waitForIdleSync()
+        val covered = call(args(changed, "tap").put("x",target.getInt(0)).put("y",target.getInt(1))
+            .put("nexaFastFeedback",true))
+        assertEquals(summary(covered), "stale_observation", covered.optString("code"))
+        assertFalse(covered.getBoolean("actionPerformed"))
+        assertFalse(blocked.get())
+    }
+
     @Test fun delayedScreenshotTapRevalidatesPixelsAndReturnsNextObservation() {
         val screen = call(JSONObject().put("action", "screenshot"))
         assertFalse(summary(screen), screen.optBoolean("nativeError"))
@@ -570,6 +688,38 @@ class PhoneControlInstrumentedTest {
         assertTrue(summary(tapped), tapped.optBoolean("actionAccepted"))
         assertNotEquals(screen.getString("observationId"), tapped.optString("observationId"))
         assertEquals("Applied 1", node(tapped, "Applied 1").getString("text"))
+    }
+
+    @Test fun physicalSingleTapsWithOverlayReachTheRequestedPointOncePerFrame() {
+        val contacts = java.util.concurrent.CopyOnWriteArrayList<Pair<Float, Float>>()
+        val prior = service.getSharedPreferences("phone-assistant", android.content.Context.MODE_PRIVATE)
+            .getBoolean("overlay",false)
+        try {
+            instrumentation.runOnMainSync {
+                val activity = requireNotNull(PhoneControlFixtureActivity.current)
+                val label = activity.findViewById<android.widget.TextView>(1003)
+                val parent = label.parent as android.widget.LinearLayout
+                parent.getChildAt(parent.indexOfChild(label)-1).setOnTouchListener { _, event ->
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) contacts.add(event.rawX to event.rawY)
+                    false
+                }
+                service.setOverlay(true)
+            }
+            instrumentation.waitForIdleSync()
+            var frame = call(JSONObject().put("action","screenshot"))
+            for (step in 1..3) {
+                val point = node(frame,"Apply message").getJSONArray("tapPoint")
+                val x = point.getInt(0)+step*2
+                val y = point.getInt(1)
+                val image = frame.getJSONObject("image")
+                frame = call(args(frame,"tap").put("x",x).put("y",y).put("nexaFastFeedback",true))
+                assertEquals(summary(frame),"tap",frame.optString("inputMethod"))
+                assertEquals(step,contacts.size)
+                assertEquals(x*image.getInt("displayWidth").toFloat()/image.getInt("width"), contacts.last().first, 1f)
+                assertEquals(y*image.getInt("displayHeight").toFloat()/image.getInt("height"), contacts.last().second, 1f)
+                assertEquals("Applied $step",node(frame,"Applied $step").getString("text"))
+            }
+        } finally { instrumentation.runOnMainSync { service.setOverlay(prior) } }
     }
 
     @Test fun explicitDoubleTapUsesTheProjectedPointOfOneScreenshot() {
@@ -882,6 +1032,56 @@ class PhoneControlInstrumentedTest {
         assertEquals("Applied 0", node(response, "Applied 0").getString("text"))
     }
 
+    @Test fun webEditorReadbackAcceptsOneVisibleLeafAndRejectsAnAmbiguousSuffix() {
+        val activity = requireNotNull(PhoneControlFixtureActivity.current)
+        lateinit var editable: android.widget.LinearLayout
+        instrumentation.runOnMainSync {
+            val root = object : android.widget.LinearLayout(activity) {
+                override fun getAccessibilityClassName(): CharSequence = "android.webkit.WebView"
+            }.apply {
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                setPadding(20,100,20,20)
+            }
+            val leaf = android.widget.TextView(activity).apply { text="N" }
+            editable = object : android.widget.LinearLayout(activity) {
+                override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(info)
+                    info.className="android.widget.EditText"
+                    info.isEditable=true
+                    info.text="N"
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+                }
+                override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean {
+                    if (action!=AccessibilityNodeInfo.ACTION_SET_TEXT) return super.performAccessibilityAction(action,arguments)
+                    leaf.text=arguments?.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE)
+                    return true
+                }
+            }.apply {
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                isFocusableInTouchMode=true
+                orientation=android.widget.LinearLayout.VERTICAL
+                addView(leaf)
+            }
+            root.addView(editable, -1, 300)
+            activity.setContentView(root)
+            editable.requestFocus()
+        }
+        instrumentation.waitForIdleSync()
+        fun write(expected: String): JSONObject {
+            val frame=call(JSONObject().put("action","observe"))
+            val nodes=frame.getJSONArray("nodes")
+            val editor=(0 until nodes.length()).map { nodes.getJSONObject(it) }.single { it.optBoolean("editable") }
+            return call(args(frame,"set_text").put("text",expected).put("nodeId",editor.getInt("nodeId")))
+        }
+        val first=write("NexaTapCheck")
+        assertTrue(summary(first),first.optBoolean("textMatched"))
+        instrumentation.runOnMainSync { editable.addView(android.widget.TextView(activity).apply { text="suffix" }) }
+        instrumentation.waitForIdleSync()
+        val ambiguous=write("NexaOther")
+        assertEquals(summary(ambiguous),"text_not_verified",ambiguous.optString("code"))
+        assertFalse(ambiguous.getBoolean("retryable"))
+    }
+
     @Test fun fastInputCannotReportAnEarlyValueAfterTheFormRejectsIt() {
         val initial = call(JSONObject().put("action", "observe"))
         instrumentation.runOnMainSync {
@@ -961,14 +1161,18 @@ class PhoneControlInstrumentedTest {
         assertFalse(unchanged.has("image"))
         assertEquals(known, unchanged.getString("frameId"))
         assertTrue(unchanged.getString("observationId").isNotBlank())
-        instrumentation.runOnMainSync { PhoneControlFixtureActivity.current!!.findViewById<android.widget.TextView>(1003).text = "Changed before tap" }
+        instrumentation.runOnMainSync {
+            val label = requireNotNull(PhoneControlFixtureActivity.current).findViewById<android.widget.TextView>(1003)
+            val parent = label.parent as android.widget.LinearLayout
+            (parent.getChildAt(parent.indexOfChild(label)-1) as android.widget.Button).text = "Changed before tap"
+        }
         val result = call(args(unchanged, "tap")
             .put("x", (target.getDouble(0) + target.getDouble(2)) / 2 * image.getInt("width") / image.getInt("displayWidth"))
             .put("y", (target.getDouble(1) + target.getDouble(3)) / 2 * image.getInt("height") / image.getInt("displayHeight")))
         assertEquals("stale_observation", result.optString("code"))
         assertFalse(result.optBoolean("actionPerformed"))
         assertNotEquals(screen.getString("observationId"), result.getString("observationId"))
-        assertEquals("Changed before tap", node(result, "Changed before tap").getString("text"))
+        assertTrue(node(result, "Changed before tap").getString("text").equals("Changed before tap", ignoreCase = true))
         val changed = call(JSONObject().put("action", "screenshot").put("knownFrameId", known))
         assertNotEquals(known, changed.getString("frameId"))
         assertTrue(changed.getJSONObject("image").getString("base64").isNotEmpty())

@@ -76,6 +76,10 @@ tar = "0.4"
 walkdir = "2.5"
 similar = { version = "3.2.0", default-features = false, features = ["text", "std"] }
 
+[target.'cfg(any(windows, target_os = "android"))'.dependencies]
+# Use the same authenticated page codec for messages, journals and FTS.
+rusqlite = { version = "0.41", features = ["bundled-sqlcipher-vendored-openssl"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 junction = { version = "2.1.0", default-features = false }
 reqwest = { version = "0.12", features = ["native-tls"], default-features = false }

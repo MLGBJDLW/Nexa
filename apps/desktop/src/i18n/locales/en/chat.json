@@ -1,4 +1,12 @@
 {
+  "savedTeams": "Saved teams",
+  "teamName": "Team name",
+  "teamHint": "Save the assigned models, briefs and quality settings on this device for use in other chats.",
+  "customAdvisor": "Custom advisor",
+  "advisorName": "Unique name",
+  "advisorBrief": "What should this advisor check?",
+  "advisorDefault": "Presets use the main connection. Assign roles to involve other models. Extra calls use tokens.",
+  "advisorSkipped": "Skipped",
   "architecture": "Architecture",
   "roleAssignment": "Model roles",
   "actorRole": "Execution and reply",

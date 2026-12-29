@@ -86,14 +86,7 @@ pub fn preview(text: &str) -> Preview {
     {
         return Preview::Cleared;
     }
-    if let Some(n) = crate::nexa_mode::quick_reply(&s).filter(|v| {
-        v.len() <= 16
-            && v.bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'/' | b'.'))
-            && s.contains([
-                '+', '*', '/', '÷', '×', '＋', '加', '减', '減', '乘', '除', '-',
-            ])
-    }) {
+    if let Some(n) = calculation(&s) {
         return Preview::Calculation(n);
     }
     if !fast_speech::actionable(&s) && !fast_speech::question(&s) {
@@ -126,6 +119,17 @@ pub fn preview(text: &str) -> Preview {
         return Preview::Selection;
     }
     Preview::Cleared
+}
+
+fn calculation(text: &str) -> Option<String> {
+    crate::nexa_mode::quick_reply(text).filter(|v| {
+        v.len() <= 16
+            && v.bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'/' | b'.'))
+            && text.contains([
+                '+', '*', '/', '÷', '×', '＋', '加', '减', '減', '乘', '除', '-',
+            ])
+    })
 }
 
 /// Some(true) restricts this request to answers or visual guidance. Do
@@ -269,6 +273,7 @@ impl Capture {
             }
             return true;
         }
+        let complete = local.take_final();
         if let Some(text) = local.take_preview() {
             let next = preview(&text);
             if g.hint.as_ref() != Some(&next) && (next != Preview::Cleared || g.hint.is_some()) {
@@ -278,7 +283,31 @@ impl Capture {
                 g.hint = Some(next);
             }
         }
-        false
+        complete.is_some_and(|text| self.local_answer(g, &text))
+    }
+
+    fn local_answer(&self, g: &mut Gate, text: &str) -> bool {
+        // No local transcript may create an action offer, initiate a model
+        // request or supply a correction. Race the remote recognizer only
+        // for a complete, deterministic request in this exact turn. The
+        // host receives a generated answer, never the recognized words.
+        if g.turn <= g.retired || !matches!(fast_speech::classify(text), Intent::Other) {
+            return false;
+        }
+        let Some(answer) = crate::nexa_mode::quick_reply(text) else {
+            return false;
+        };
+        if !self
+            .bridge
+            .upgrade()
+            .is_some_and(|host| host.voice_local_answer(g.turn, &answer))
+        {
+            return false;
+        }
+        g.retired = g.turn;
+        g.hint = None;
+        g.last_request = None;
+        true
     }
 
     // Run on capture, not the websocket task. Even a stalled write cannot
@@ -316,6 +345,11 @@ impl Capture {
         // microphone, screenshot, action offer, or extra provider call.
         if self.local_update(&mut g, Some((&pcm, begin))) {
             return None;
+        }
+        if end {
+            if let Some(local) = &mut g.local {
+                local.finish();
+            }
         }
         Some(Chunk {
             captured,
@@ -653,6 +687,67 @@ mod tests {
         fn voice_input(&self, event: Event) {
             self.0.send(event).unwrap();
         }
+    }
+
+    #[test]
+    fn local_answer_seals_only_one_complete_request_and_never_forwards_words() {
+        struct Display(mpsc::UnboundedSender<String>);
+        #[async_trait::async_trait]
+        impl LiveToolBridge for Display {
+            fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+                vec![]
+            }
+            async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+                panic!("a local answer has no tools")
+            }
+            fn voice_local_answer(&self, turn: u64, answer: &str) -> bool {
+                assert!((1..=4).contains(&turn));
+                self.0.send(answer.to_owned()).unwrap();
+                true
+            }
+            fn voice_input(&self, _: Event) {
+                panic!("late remote transcript caused a second handoff")
+            }
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let opts = options(Arc::new(Display(tx)));
+        let cap = capture(&opts, LiveMode::OpenAiRealtime, "fixture")
+            .unwrap()
+            .unwrap();
+        {
+            let mut gate = cap.gate.lock().unwrap();
+            gate.turn = 1;
+            for words in [
+                "",
+                "打开日历",
+                "一加一然后点击",
+                "三加四并发送",
+                "把1+1填进去",
+            ] {
+                assert!(!cap.local_answer(&mut gate, words));
+            }
+            assert!(cap.local_answer(&mut gate, "一加一等于几"));
+            assert!(!cap.local_answer(&mut gate, "一加二等于几"));
+        }
+        cap.notify(1, "打开日历", true);
+        assert_eq!(rx.try_recv().unwrap(), "2");
+        for (turn, text) in [
+            (2, "1.5小时等于多少分钟"),
+            (3, "今天星期几"),
+            (4, "能听到我说话吗"),
+        ] {
+            let mut gate = cap.gate.lock().unwrap();
+            gate.turn = turn;
+            assert!(!cap.local_answer(&mut gate, &format!("{text}，然后发送")));
+            assert!(cap.local_answer(&mut gate, text));
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                crate::nexa_mode::quick_reply(text).unwrap()
+            );
+            drop(gate);
+            cap.notify(turn, "打开日历", true);
+        }
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

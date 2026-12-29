@@ -1,4 +1,12 @@
 {
+  "savedTeams": "Equipes salvas",
+  "teamName": "Nome da equipe",
+  "teamHint": "Salve modelos, funções e configurações de qualidade neste dispositivo para usar em outras conversas.",
+  "customAdvisor": "Consultor personalizado",
+  "advisorName": "Nome exclusivo",
+  "advisorBrief": "Função e pontos a verificar",
+  "advisorDefault": "As predefinições usam a conexão principal. Atribua funções para incluir outros modelos. Chamadas adicionais consomem tokens.",
+  "advisorSkipped": "Ignorado",
   "architecture": "Arquitetura",
   "roleAssignment": "Funções dos modelos",
   "actorRole": "Execução e resposta",

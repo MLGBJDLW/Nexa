@@ -1,6 +1,7 @@
 //! The native stop indicator and monitor edges for Computer Use.
 
 use super::computer_use_tool::HighlightStyle;
+pub(super) mod annotations;
 mod arrow;
 pub(super) mod fast_guides;
 mod guide_note;
@@ -1050,6 +1051,15 @@ impl FrameSurface {
         point: (i32, i32),
         pixels: &[u8],
     ) -> windows::core::Result<Self> {
+        Self::layer(width, height, point, pixels, false)
+    }
+    fn layer(
+        width: i32,
+        height: i32,
+        point: (i32, i32),
+        pixels: &[u8],
+        require_exclusion: bool,
+    ) -> windows::core::Result<Self> {
         let handle = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED
@@ -1079,7 +1089,10 @@ impl FrameSurface {
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
         };
-        let _ = unsafe { SetWindowDisplayAffinity(handle, WDA_EXCLUDEFROMCAPTURE) };
+        let excluded = unsafe { SetWindowDisplayAffinity(handle, WDA_EXCLUDEFROMCAPTURE) };
+        if require_exclusion {
+            excluded?;
+        }
         window.paint(point, pixels)?;
         Ok(window)
     }

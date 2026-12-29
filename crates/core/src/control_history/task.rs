@@ -2,6 +2,50 @@
 //! belong to one request only. Never reconstruct input from this checklist.
 use super::*;
 
+/// The controller owns observation scheduling and termination, but can
+/// never produce a gesture, carry a grant or silently activate another turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Drive {
+    Observe,
+    Replan,
+    Pause,
+    Report,
+}
+
+impl Drive {
+    pub(crate) fn stage(self) -> &'static str {
+        match self {
+            Self::Observe => "control_task_observe",
+            Self::Replan => "control_task_advanced",
+            Self::Pause => "control_task_paused",
+            Self::Report => "control_task_matched",
+        }
+    }
+}
+
+impl Note {
+    /// The controller schedules at most one read per newly matched prefix.
+    /// Calling this with an unchanged checkpoint must never schedule work.
+    pub(crate) fn advance(&self, previous: &Self, fresh_view: bool) -> Option<Drive> {
+        if previous.uncertain || previous.task.paused || !previous.task.pending() {
+            return None;
+        }
+        if self.uncertain || self.task.paused {
+            return Some(Drive::Pause);
+        }
+        if self.task.position() <= previous.task.position() {
+            return None;
+        }
+        Some(if !self.task.pending() {
+            Drive::Report
+        } else if fresh_view {
+            Drive::Replan
+        } else {
+            Drive::Observe
+        })
+    }
+}
+
 pub(crate) fn request_body(words: &str) -> &str {
     words
         .split_once("\n\nComputer Use preferences from the user\n")
@@ -31,6 +75,9 @@ fn requested(words: &str) -> Vec<Operation> {
         return Vec::new();
     }
     let words = request_body(words);
+    if let Some((_, count)) = explicit_scroll(words) {
+        return vec![Operation::Scroll; count];
+    }
     if let Some(fields) = explicit_assignments(words) {
         return vec![Operation::Field; fields.len()];
     }
@@ -44,16 +91,37 @@ fn requested(words: &str) -> Vec<Operation> {
             .collect();
     }
     let text = words.to_lowercase();
-    if text.contains(['"', '「', '」', '\n', '\r', '?', '？', '`'])
+    if text.contains(['"', '「', '」', '“', '”', '\n', '\r', '?', '？', '`'])
+        || crate::live_analysis::control_session::sensitive_words(words)
         || [
-            "不要", "如果", "取消", "禁止", "除非", "请勿", "don't", "do not", "if ", "unless ",
+            "不要",
+            "如果",
+            "取消",
+            "禁止",
+            "除非",
+            "请勿",
+            "别",
+            "等我",
+            "关闭",
+            "确认",
+            "don't",
+            "do not",
+            "if ",
+            "unless ",
+            "without ",
+            "wait for ",
+            "close ",
+            "confirm ",
         ]
         .iter()
         .any(|s| text.contains(s))
     {
         return Vec::new();
     }
-    let text = text.replace("然后", ";").replace(" then ", ";");
+    let text = text
+        .replace("然后", ";")
+        .replace(" and then ", ";")
+        .replace(" then ", ";");
     let steps: Option<Vec<_>> = text
         .split([';', '；'])
         .map(|part| {
@@ -61,6 +129,8 @@ fn requested(words: &str) -> Vec<Operation> {
                 .trim()
                 .trim_matches(['，', ','])
                 .trim()
+                .trim_start_matches("请帮我")
+                .trim_start_matches("帮我")
                 .trim_start_matches('请')
                 .trim_start_matches("please ")
                 .trim_start();
@@ -70,8 +140,12 @@ fn requested(words: &str) -> Vec<Operation> {
                 ("切换到", Operation::Open),
                 ("switch to ", Operation::Open),
                 ("点击", Operation::Click),
+                ("点按", Operation::Click),
                 ("click ", Operation::Click),
+                ("tap ", Operation::Click),
                 ("滚动", Operation::Scroll),
+                ("向下滚", Operation::Scroll),
+                ("向上滚", Operation::Scroll),
                 ("scroll ", Operation::Scroll),
                 ("拖动", Operation::Drag),
                 ("drag ", Operation::Drag),
@@ -88,7 +162,40 @@ fn requested(words: &str) -> Vec<Operation> {
             })
         })
         .collect();
-    steps.filter(|s| s.len() > 1).unwrap_or_default()
+    steps
+        .filter(|s| (2..=24).contains(&s.len()))
+        .unwrap_or_default()
+}
+
+/// Exact literals only. A scroll count in a title, an embedded instruction
+/// or an instruction to scroll *until* a condition never grants a batch.
+pub(crate) fn explicit_scroll(words: &str) -> Option<(&'static str, usize)> {
+    if words.len() > 100 || words.contains(['\n', '\r']) {
+        return None;
+    }
+    let text = words
+        .trim()
+        .trim_end_matches(['。', '.'])
+        .to_ascii_lowercase();
+    let body = ["请帮我", "帮我", "请", "please "]
+        .iter()
+        .find_map(|p| text.strip_prefix(p))
+        .unwrap_or(&text)
+        .trim();
+    let (direction, tail) = [
+        ("向下滚动", "scroll_forward"),
+        ("向上滚动", "scroll_backward"),
+        ("scroll down ", "scroll_forward"),
+        ("scroll up ", "scroll_backward"),
+    ]
+    .iter()
+    .find_map(|(prefix, action)| Some((*action, body.strip_prefix(prefix)?)))?;
+    let count = match tail.trim() {
+        "两次" | "二次" | "2次" | "twice" | "two times" | "2 times" => 2,
+        "三次" | "3次" | "three times" | "3 times" => 3,
+        _ => return None,
+    };
+    Some((direction, count))
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
@@ -101,6 +208,33 @@ pub(crate) struct Checklist {
 }
 
 impl Checklist {
+    /// The typed workflow accepts only navigation within a pinned receiver.
+    /// A model cannot change the class of the next authorized operation.
+    pub(crate) fn workflow_navigation(&self) -> bool {
+        (2..=4).contains(&self.steps.len())
+            && self.steps.iter().all(|op| {
+                matches!(
+                    op,
+                    Operation::Click
+                        | Operation::Move
+                        | Operation::Scroll
+                        | Operation::Drag
+                        | Operation::Type
+                )
+            })
+    }
+
+    pub(crate) fn workflow_action(&self) -> Option<&'static str> {
+        match self.steps.get(self.verified)? {
+            Operation::Click => Some("click"),
+            Operation::Move => Some("move"),
+            Operation::Scroll => Some("scroll"),
+            Operation::Drag => Some("drag"),
+            Operation::Type => Some("type"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn start(words: &str) -> Self {
         Self {
             steps: requested(words),
@@ -123,6 +257,16 @@ impl Checklist {
         self.steps.len().saturating_sub(self.verified)
     }
 
+    pub(crate) fn paused(&self) -> bool {
+        self.paused
+    }
+
+    pub(crate) fn pause(&mut self) {
+        if self.pending() {
+            self.paused = true;
+        }
+    }
+
     fn accept(&mut self, operation: Operation) {
         if self.steps.get(self.verified) == Some(&operation) {
             self.verified += 1;
@@ -131,6 +275,25 @@ impl Checklist {
 
     pub(crate) fn observe(&mut self, args: &Value, artifacts: &Value, error: bool) {
         if !self.pending() || self.paused {
+            return;
+        }
+        // A stale preflight can be corrected against the fresh replacement
+        // view. Never convert a rejected proposal into a completed gesture.
+        if error
+            && artifacts["sideEffect"] == "not_started"
+            && artifacts.get("sequence").is_none()
+            && artifacts["result"]["actionOutcomeUnknown"] != true
+            && artifacts["data"]["evidence"]["uncertain"] != true
+            && matches!(
+                artifacts["code"].as_str(),
+                Some(
+                    "computer_observation_stale"
+                        | "stale_observation"
+                        | "invalid_tool_request"
+                        | "computer_target_occluded"
+                )
+            )
+        {
             return;
         }
         if let Some(batch) = artifacts.get("sequence") {
@@ -144,17 +307,24 @@ impl Checklist {
                 .iter()
                 .take(summary.verified as usize)
             {
-                match row["action"].as_str() {
-                    Some("set_text") => self.accept(Operation::Field),
-                    Some("click") => self.accept(Operation::Click),
-                    Some("type") => self.accept(Operation::Type),
-                    Some("move") => self.accept(Operation::Move),
-                    // Android verifies a direction-specific accessibility
-                    // action. Its optional final screenshot is a read only.
-                    Some("scroll" | "scroll_forward" | "scroll_backward") => {
+                match (row["action"].as_str(), row["check"].as_str()) {
+                    (Some("set_text"), Some("field_value_matched")) => {
+                        self.accept(Operation::Field)
+                    }
+                    (Some("click"), Some("editor_focus_matched" | "selection_matched")) => {
+                        self.accept(Operation::Click)
+                    }
+                    (Some("type"), Some("field_value_matched")) => self.accept(Operation::Type),
+                    (Some("move"), Some("cursor_at_target")) => self.accept(Operation::Move),
+                    (Some("scroll"), Some("scroll_region_changed"))
+                    | (Some("scroll_forward" | "scroll_backward"), Some("same_pane_scrolled")) => {
                         self.accept(Operation::Scroll)
                     }
-                    _ => {}
+                    (Some("screenshot"), Some("fresh_screenshot")) => {}
+                    _ => {
+                        self.paused = true;
+                        return;
+                    }
                 }
             }
             self.paused = error || summary.unverified > 0 || summary.withheld > 0;
@@ -162,24 +332,61 @@ impl Checklist {
         }
         if artifacts["kind"] == "phoneObservation" {
             let result = &artifacts["result"];
-            if error || result["actionOutcomeUnknown"] == true {
+            if error || result["code"].is_string() || result["actionOutcomeUnknown"] == true {
                 self.paused = true;
                 return;
             }
-            if result["actionAccepted"] == true
-                && result["actionPerformed"] == true
-                && result["actionOutcomeUnknown"] == false
-                && result["screenChanged"] == true
-                && result["inputMethod"] == "accessibility_scroll"
-                && result["observationId"]
+            if result["actionPerformed"] != true {
+                return;
+            }
+            // A fresh, same-app native receipt is required even if Android
+            // accepted dispatch. A transport acknowledgement alone is not
+            // evidence that this action changed its intended receiver.
+            if result["actionAccepted"] != true
+                || result["actionOutcomeUnknown"] != false
+                || result["deviceId"] != args["deviceId"]
+                || result["deviceId"].as_str().is_none_or(str::is_empty)
+                || result["containsSensitiveFields"] == true
+                || result["observationPending"] == true
+                || result["packageName"] != args["packageName"]
+                || !result["packageName"]
                     .as_str()
-                    .is_some_and(|v| !v.is_empty() && args["observationId"] != v)
-                && matches!(
-                    args["action"].as_str(),
-                    Some("scroll_forward" | "scroll_backward")
-                )
+                    .is_some_and(|s| !s.is_empty())
+                || !result["observationId"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && args["observationId"] != s)
+                || (args["action"] != "open_app"
+                    && !args["observationId"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty()))
             {
-                self.accept(Operation::Scroll);
+                self.paused = true;
+                return;
+            }
+            let changed = result["screenChanged"] == true;
+            match (args["action"].as_str(), result["inputMethod"].as_str()) {
+                (Some("open_app"), Some("package_intent")) if result["verified"] == true => {
+                    self.accept(Operation::Open)
+                }
+                (
+                    Some("scroll_forward" | "scroll_backward"),
+                    Some("accessibility_scroll" | "swipe"),
+                ) if changed => self.accept(Operation::Scroll),
+                (Some("click" | "tap"), Some("accessibility_click" | "tap"))
+                    if changed && args["tapCount"].as_u64().unwrap_or(1) == 1 =>
+                {
+                    self.accept(Operation::Click)
+                }
+                (Some("set_text"), Some("accessibility_set_text" | "native_input_connection"))
+                    if result["textMatched"] == true && result["verified"] == true =>
+                {
+                    if self.steps.get(self.verified) == Some(&Operation::Field) {
+                        self.accept(Operation::Field)
+                    } else {
+                        self.accept(Operation::Type)
+                    }
+                }
+                _ => self.paused = true,
             }
             return;
         }
@@ -244,6 +451,22 @@ impl Checklist {
     }
 }
 
+pub(crate) fn resume_request(words: &str) -> bool {
+    matches!(
+        request_body(words).trim().to_lowercase().as_str(),
+        "继续"
+            | "继续上次任务"
+            | "继续之前的任务"
+            | "继续未完成的步骤"
+            | "繼續"
+            | "繼續上次任務"
+            | "continue"
+            | "continue the previous task"
+            | "resume the previous task"
+            | "resume"
+    )
+}
+
 impl Database {
     /// The immediately preceding control request must match the same host,
     /// account, model and target. Never skip backwards over a newer request.
@@ -253,21 +476,7 @@ impl Database {
         turn: &str,
         words: &str,
     ) -> Result<Option<Note>, CoreError> {
-        if !chat.starts_with("fast-control-")
-            || !matches!(
-                request_body(words).trim().to_lowercase().as_str(),
-                "继续"
-                    | "继续上次任务"
-                    | "继续之前的任务"
-                    | "继续未完成的步骤"
-                    | "繼續"
-                    | "繼續上次任務"
-                    | "continue"
-                    | "continue the previous task"
-                    | "resume the previous task"
-                    | "resume"
-            )
-        {
+        if !chat.starts_with("fast-control-") || !resume_request(words) {
             return Ok(None);
         }
         let db = self.conn();
@@ -290,6 +499,7 @@ impl Database {
         else {
             return Ok(None);
         };
+        note.task_id.get_or_insert(prior);
         note.task.resumed = true;
         // An uncertain action remains fenced until the user clarifies it.
         note.task.paused = note.uncertain;
@@ -316,6 +526,77 @@ mod tests {
             steps.push(json!({"action":"screenshot","status":"not_started"}));
         }
         json!({"sequence":{"kind":"navigation","steps":steps,"total":3,"completed":if complete {3} else {1},"replay":false}})
+    }
+
+    #[test]
+    fn control_task_driver_schedules_only_verified_fresh_local_steps() {
+        let note = Note {
+            task: Checklist::start("open Calendar then tap More then type June"),
+            ..Default::default()
+        };
+        assert_eq!(note.task.remaining(), 3);
+        let update = |previous: &Note, action: &str, method: &str, id: &str| {
+            let mut after = previous.clone();
+            let args = json!({"action":action,"deviceId":"local","packageName":"example.app","observationId":"before"});
+            let receipt = json!({"kind":"phoneObservation","sideEffect":"may_have_occurred","result":{
+                "actionAccepted":true,"actionPerformed":true,"actionOutcomeUnknown":false,
+                "deviceId":"local","packageName":"example.app","observationId":id,
+                "verified":true,"textMatched":action=="set_text","screenChanged":true,"inputMethod":method
+            }});
+            after.record("computer_use", false, Some(&receipt));
+            after.task.observe(&args, &receipt, false);
+            after
+        };
+        let opened = update(&note, "open_app", "package_intent", "open");
+        assert_eq!(opened.advance(&note, true), Some(Drive::Replan));
+        assert_eq!(opened.advance(&note, false), Some(Drive::Observe));
+        assert_eq!(opened.advance(&opened, false), None);
+        let stale = update(&opened, "tap", "tap", "before");
+        assert_eq!(stale.advance(&opened, true), Some(Drive::Pause));
+        let late = update(&stale, "tap", "tap", "late");
+        assert_eq!(late.advance(&stale, true), None);
+        assert_eq!(late.task.position(), 1);
+        let tapped = update(&opened, "tap", "accessibility_click", "fresh");
+        assert_eq!(tapped.advance(&opened, true), Some(Drive::Replan));
+        let typed = update(&tapped, "set_text", "native_input_connection", "typed");
+        assert_eq!(typed.advance(&tapped, true), Some(Drive::Report));
+        assert!(!typed.task.pending());
+        assert!(!typed.prompt().contains("example.app"));
+        let mut pending = tapped.clone();
+        pending.uncertain = true;
+        assert_eq!(pending.advance(&tapped, true), Some(Drive::Pause));
+        assert_eq!(typed.advance(&pending, true), None);
+    }
+
+    #[test]
+    fn control_task_driver_excludes_sensitive_and_ambiguous_requests() {
+        for words in [
+            "open Mail then click Send",
+            "点击新建；点击支付",
+            "tap next then tap Delete",
+            "click A then wait for B",
+            "tap A then tap B if available",
+        ] {
+            assert!(!Checklist::start(words).pending(), "{words}");
+        }
+        for words in ["向下滚动两次", "please scroll up twice."] {
+            assert_eq!(Checklist::start(words).remaining(), 2);
+        }
+        for words in [
+            "不要向下滚动两次",
+            "scroll down twice then click",
+            "scroll up 4 times",
+            "scroll up twice?",
+            "scroll up twice\n",
+        ] {
+            assert!(explicit_scroll(words).is_none());
+        }
+        let mut task = Checklist::start("scroll down; scroll down");
+        let mut receipt = phone_batch("scroll_forward", "verified");
+        receipt["sequence"]["steps"][1]["check"] = json!("field_value_matched");
+        task.observe(&Value::Null, &receipt, false);
+        assert_eq!(task.position(), 1);
+        assert!(task.paused());
     }
 
     #[test]
@@ -367,6 +648,100 @@ mod tests {
             ('r1','t1','fast-control-progress','m1','model','p','running'),
             ('r2','t2','fast-control-progress','m2','model','p','queued');").unwrap();
         (db, chat)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn control_task_notebook_follows_only_a_verified_live_continuation() {
+        use crate::agent::scratchpad::{control_notes_prompt, prune_task_notes, TaskNotes};
+        let (db, chat) = control_fixture();
+        let mut note = Note {
+            task: Checklist::start("open calculator; click History"),
+            ..Default::default()
+        };
+        note.task.accept(Operation::Open);
+        db.save_control_note(chat, "t1", &note).unwrap();
+        let handle = |turn| {
+            TaskNotes::admitted(chat, Some(turn))
+                .unwrap()
+                .bind_control(&db)
+        };
+        let original = handle("t1").unwrap();
+        let path = Some("checks/private.md");
+        original
+            .execute(&db, "replace", path, Some("first"), 0, None)
+            .unwrap();
+        assert!(handle("t2").is_err());
+        let prompt = control_notes_prompt(&db, chat, "t1").unwrap();
+        assert!(prompt.contains("Saved pages"));
+        assert!(!prompt.contains("private") && !prompt.contains("first"));
+        db.finish_agent_task_run("r1", "completed", None, None, None)
+            .unwrap();
+        db.conn()
+            .execute_batch(
+                "UPDATE conversation_turns SET finished_at=datetime('now') WHERE id='t1';
+            UPDATE agent_task_runs SET status='running' WHERE id='r2';",
+            )
+            .unwrap();
+        assert!(original.execute(&db, "read", path, None, 0, None).is_err());
+        let mut next = db
+            .previous_control_progress(chat, "t2", "continue")
+            .unwrap()
+            .unwrap();
+        db.save_control_note(chat, "t2", &next).unwrap();
+        let resumed = handle("t2").unwrap();
+        resumed
+            .execute(&db, "append", path, Some(" second"), 0, None)
+            .unwrap();
+        db.conn()
+            .execute("UPDATE agent_task_notes SET touched=0", [])
+            .unwrap();
+        prune_task_notes(&db.conn()).unwrap();
+        assert_eq!(
+            resumed.execute(&db, "read", path, None, 0, None).unwrap()["untrustedNote"],
+            "first second"
+        );
+        let stored: String = db
+            .conn()
+            .query_row(
+                "SELECT sealed_path||sealed_body FROM agent_task_notes",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!stored.contains("private.md") && !stored.contains("first second"));
+        db.conn()
+            .execute(
+                "UPDATE control_resume_notes SET task_id='t2' WHERE turn_id='t2'",
+                [],
+            )
+            .unwrap();
+        assert!(handle("t2").is_err());
+        assert!(resumed.execute(&db, "read", path, None, 0, None).is_err());
+        next.uncertain = true;
+        db.save_control_note(chat, "t2", &next).unwrap();
+        assert!(resumed.execute(&db, "clear", path, None, 0, None).is_err());
+        assert!(handle("t2").is_err());
+        assert_eq!(
+            db.conn()
+                .query_row(
+                    "SELECT state FROM control_task_progress WHERE run_id='r2'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "paused"
+        );
+        db.finish_agent_task_run("r2", "completed", None, None, None)
+            .unwrap();
+        prune_task_notes(&db.conn()).unwrap();
+        assert_eq!(
+            db.conn()
+                .query_row("SELECT count(*) FROM agent_task_notes", [], |r| r
+                    .get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -446,6 +821,37 @@ mod tests {
             .unwrap();
         assert!(resumed.task.resumed);
         assert_eq!(resumed.task.remaining(), 1);
+        for key in [
+            "computerUseModel",
+            "computerUseSurface",
+            "pairedTargetId",
+            "controlSurface",
+        ] {
+            let mut changed = json!({"kind":"fastComputerUse"});
+            changed[key] = json!("other");
+            db.conn()
+                .execute(
+                    "UPDATE messages SET artifacts_json=?1 WHERE id='m2'",
+                    [changed.to_string()],
+                )
+                .unwrap();
+            assert!(
+                db.previous_control_progress(chat, "t2", "continue")
+                    .unwrap()
+                    .is_none(),
+                "{key}"
+            );
+        }
+        db.conn()
+            .execute(
+                "UPDATE messages SET artifacts_json=?1 WHERE id='m2'",
+                [json!({"kind":"fastComputerUse"}).to_string()],
+            )
+            .unwrap();
+        assert!(db
+            .previous_control_progress(chat, "t2", "continue")
+            .unwrap()
+            .is_some());
         db.conn()
             .execute(
                 "UPDATE agent_task_runs SET provider='other' WHERE id='r2'",
@@ -481,6 +887,12 @@ mod tests {
         stale["data"]["evidence"]["viewCheck"] = json!("no_visible_change");
         task.observe(&json!({"action":"click"}), &stale, false);
         assert_eq!(task.position(), 1);
+        task.observe(
+            &json!({"action":"click"}),
+            &json!({"sideEffect":"not_started","code":"computer_observation_stale"}),
+            true,
+        );
+        assert!(task.can_continue());
         task.observe(&json!({"action":"click"}), &receipt, false);
         assert_eq!(task.position(), 2);
         let mut uncertain = receipt.clone();

@@ -175,6 +175,25 @@ Frontend state is never a second authority: controls project saved/runtime
 contracts, worker cards project lifecycle artifacts and canonical parent state,
 and Workbench projects occurrence decisions returned by the backend seam.
 
+## Advisor teams and execution policy
+
+The [team guide](../guides/ADVISOR_TEAMS.zh-CN.md) covers setup and the
+reference designs. API actors can use one selection to set both cadence and
+execution policy. Templates carry explicit model bindings and optional
+custom limits across chats without carrying the actor, workspace, tool grants
+or Nexus setting. Selecting a preset without a roster now uses the effective
+acting connection for every role. Cross-account consultation is explicit.
+
+The three stable slots and ordered custom slots share an eight-advisor limit.
+Each custom slot has a name, a brief and an endpoint-bound model selection.
+Only the selected advisor receives its filtered brief. The actor receives
+bounded JSON suggestions keyed by slot. Runtime metadata omits briefs.
+An advisor round writes a separate advisorReview timeline fact with slot
+IDs, outcomes and reported tokens. The fleet reopens the latest receipt for
+the selected run. Worker completion, verification and advisor outcomes are
+different facts. A timed-out advisor started work. A skipped advisor never
+entered the provider. A cancelled round may have no terminal receipt.
+
 ## MoA execution boundary
 
 `MoaProvider` wraps the acting provider without changing the provider contract.

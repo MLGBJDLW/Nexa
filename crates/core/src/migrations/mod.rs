@@ -2965,6 +2965,9 @@ Every answer that uses knowledge base search results.
     ("v194_task_notes", include_str!("v194_task_notes.sql")),
     ("v195_image_chunks", include_str!("v195_image_chunks.sql")),
     ("v196_local_history", include_str!("v196_local_history.sql")),
+    ("v197_control_task_owner", include_str!("v197_control_task_owner.sql")),
+    ("v198_control_history_privacy", include_str!("v198_control_history_privacy.sql")),
+    ("v199_control_workflows", include_str!("v199_control_workflows.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.

@@ -958,12 +958,13 @@ impl AgentExecutor {
                     ),
                     ..Default::default()
                 });
-            if reset_note.task.pending() {
+            if reset_note.task.pending() || reset_note.uncertain {
                 db.save_control_note(chat, turn, &reset_note)?;
             }
         }
         let mut restore_note = history_was_compacted || !reset_note.recent.is_empty();
         let panel = self.config.panel_plan.as_ref().filter(|_| fast_control);
+        let control_workflow = panel.and_then(|p| p.workflow.as_ref());
         // Explicitly text-only requests can mention desktop operations without
         // asking to perform them. They must not inherit discovery or input.
         let answer_only_bar = self.config.request_kind == AgentRequestKind::FastAnswer
@@ -1044,6 +1045,12 @@ impl AgentExecutor {
             requires_workspace_isolation,
         )
         .map_err(CoreError::InvalidInput)?;
+        if control_workflow.is_some() && workflow_ir.is_none() {
+            workflow_ir = Some(
+                crate::workflow_ir::compile_workflow_ir(&task_plan, &orchestration_policy, false)
+                    .map_err(CoreError::InvalidInput)?,
+            );
+        }
         let is_execution_resume = resumed_execution.is_some();
         if let Some(mut saved) = resumed_execution.take() {
             if let Some(plan) = saved.plan.take() {
@@ -1345,6 +1352,18 @@ impl AgentExecutor {
                 }
             }
         }
+        let task_notes_prompt =
+            if fast_control && tool_defs.iter().any(|t| t.name == "update_scratchpad") {
+                let prompt = control_owner.and_then(|(chat, turn)| {
+                    crate::agent::scratchpad::control_notes_prompt(db, chat, turn)
+                });
+                if prompt.is_none() {
+                    tool_defs.retain(|t| t.name != "update_scratchpad");
+                }
+                prompt
+            } else {
+                None
+            };
         if tools_allowed_initially && self.config.power_mode.is_nexus() {
             // Nexus orchestration must be available on the first model step.
             // Leaving delegation behind dynamic discovery made the high-power
@@ -1445,6 +1464,11 @@ impl AgentExecutor {
             )
         };
         controller_state_sections_owned.push(self.config.tool_approval_guidance().into());
+        controller_state_sections_owned.extend(task_notes_prompt);
+        if let Some(workflow) = control_workflow {
+            controller_state_sections_owned.push(workflow.validate(db, &reset_note)?);
+            tool_defs.retain(|t| t.name == "computer_use");
+        }
         if expose_model_task_plan {
             controller_state_sections_owned.push(orchestration_policy.prompt_section());
         }
@@ -1478,32 +1502,37 @@ impl AgentExecutor {
         let desktop_bar = fast_entry && self.tools.contains("nexa_desktop");
         if desktop_intent == crate::nexa_mode::DesktopIntent::Guide {
             controller_state_sections_owned.push(
-                "Guidance only for this turn. Never send input or change an app. If highlight is offered, locate the requested visible target and use highlight with highlight_style=arrow (ring to circle, box to outline). Point once, then explain briefly. Do not invent a location or claim to have pointed without a successful receipt.".to_owned()
+                "Guidance only for this turn. Never send input or change an app. For requested drawings, public captions or connected shapes use annotate if offered. For a brief pointer use highlight with highlight_style=arrow (ring to circle, box to outline). Explain briefly. Do not invent a location or claim to have pointed without a successful receipt.".to_owned()
             );
         } else if desktop_bar {
             controller_state_sections_owned.push(crate::nexa_mode::OPEN_ACTIONS.to_owned());
         }
         // Only an explicit, fresh request can start a local key sequence.
-        let fresh_fast_request = matches!(
+        let fresh_control_request = matches!(
             self.config.request_kind,
-            AgentRequestKind::FastComputerUse {
-                minimum_reasoning: true
-            }
+            AgentRequestKind::FastComputerUse { .. }
         ) && goal_run.is_none()
             && !is_execution_resume
             && !action_reconciliation.blocks_interactive_input()
             && workspace_isolation.is_none()
             && turn_budget.tool_rounds_used() == 0
             && matches!(user_parts.as_slice(), [ContentPart::Text { .. }]);
+        let fresh_fast_request = fresh_control_request
+            && matches!(
+                self.config.request_kind,
+                AgentRequestKind::FastComputerUse {
+                    minimum_reasoning: true
+                }
+            );
         let base = self.config.system_prompt.trim();
         let default_control_prompt = base == crate::nexa_mode::TEXT.trim();
-        let visual_bar = fast_entry
-            && fresh_fast_request
+        let local_desktop_task = desktop_bar
+            && fresh_control_request
             && default_control_prompt
             && !answer_only_bar
             && self.config.native_vision == Some(true)
-            && self.tools.contains("nexa_desktop")
             && conversation_id.is_some_and(|id| id.starts_with("fast-control-"));
+        let visual_bar = local_desktop_task && fresh_fast_request;
         let mut start_menu = (cfg!(all(windows, feature = "desktop-control"))
             && !panel.is_some_and(|p| p.visual_only)
             && desktop_bar
@@ -1573,17 +1602,49 @@ impl AgentExecutor {
             local_navigation::Navigation::parse(&user_query_text_for_tools).or(return_then_inspect)
         })
         .flatten();
-        let phone_entry = fast_entry
-            && fresh_fast_request
+        let phone_request = fast_entry
+            && fresh_control_request
             && !answer_only_bar
             && base == super::FAST_PHONE_PROMPT
             && !self.tools.contains("nexa_desktop");
+        let phone_entry = phone_request && fresh_fast_request;
         let phone_guide = phone_entry
             && crate::nexa_mode::guidance_only(&user_query_text_for_tools)
             && local_guide::local_phone(&self.tools);
         let phone_form = phone_entry
             && !self.config.fast_instruction_only
             && local_guide::explicit_form(&user_query_text_for_tools, &self.tools);
+        let local_phone_task = phone_request
+            && !self.config.fast_instruction_only
+            && local_guide::phone_batches(&self.tools);
+        // Never carry a gesture, tool lease or prior proposal into a
+        // continuation. The first action of a resumed driver is a fresh read.
+        let task_driver_enabled = fast_control
+            && std::env::var("NEXA_CONTROL_TASK_DRIVER")
+                .map_or(true, |v| !matches!(v.trim(), "0" | "off" | "false"));
+        let phone_scroll = task_driver_enabled
+            && phone_entry
+            && local_phone_task
+            && crate::control_history::task::explicit_scroll(&user_query_text_for_tools).is_some();
+        // The driver can schedule a recovery read at either reasoning level.
+        // A local batch still requires the minimum-effort route.
+        let mut drive_task = task_driver_enabled
+            && control_owner.is_some()
+            && (local_desktop_task || local_phone_task)
+            && !self.config.fast_instruction_only
+            && !panel.is_some_and(|p| p.web || p.files)
+            && !reset_note.uncertain
+            && reset_note.task.pending();
+        let mut drive_observation = drive_task && reset_note.task.resumed;
+        let mut drive_stop = drive_task && reset_note.task.paused();
+        if control_workflow.is_some() {
+            if !drive_task || !local_desktop_task {
+                return Err(CoreError::InvalidInput(
+                    "The control workflow needs a fresh local desktop turn with vision.".into(),
+                ));
+            }
+            drive_observation = true;
+        }
         let desktop_form = allow_local_action
             && fresh_fast_request
             && default_control_prompt
@@ -1613,6 +1674,7 @@ impl AgentExecutor {
         let mut pending_form = None;
         let phone_view = phone_guide
             || phone_form
+            || phone_scroll
             || (phone_entry
                 && crate::nexa_mode::desktop_intent(&user_query_text_for_tools).requests_view()
                 && self.tools.get("phone_control").is_some_and(|tool| {
@@ -1666,6 +1728,18 @@ impl AgentExecutor {
                 "The last input is unconfirmed. Check the current state and specify which step still needs work.".into()
             } else {
                 "上次输入的结果还未确认。请先核对当前状态，再指定需要继续的步骤。".into()
+            });
+        } else if fast_entry
+            && control_owner.is_some_and(|(chat, _)| chat.starts_with("fast-control-"))
+            && crate::control_history::task::resume_request(&user_query_text_for_tools)
+            && !reset_note.task.resumed
+        {
+            // A rejected continuation must not fall through to an ordinary
+            // model turn that could infer a target from stale history.
+            pending_controller_reply = Some(if user_query_text_for_tools.is_ascii() {
+                "No unfinished task matches this model and device. Specify the next action.".into()
+            } else {
+                "当前模型和设备没有可续接的未完成任务。请指定下一步操作。".into()
             });
         }
         let controller_state_sections = controller_state_sections_owned
@@ -2361,6 +2435,7 @@ impl AgentExecutor {
                     run.invalidate_proposal();
                 }
                 desktop_progress.apply_corrections(&mut messages, &steering_texts);
+                drive_task = false;
                 reviewed_position = None;
                 revise_control(&mut reset_note, &mut desktop_progress, &steering_texts)?;
                 final_answer_hygiene_scope.observe_user_texts(&steering_texts);
@@ -2427,6 +2502,10 @@ impl AgentExecutor {
             // Restriction only. Never infer authority from a transcript.
             let suppress_tools_for_step = pending_controller_reply.is_some()
                 || desktop_progress.answer_only()
+                || (drive_task
+                    && drive_stop
+                    && !desktop_progress.needs_observation()
+                    && !action_reconciliation.blocks_interactive_input())
                 || answer_only_bar
                 || clean_final_retry_active
                 || goal_run.as_ref().is_some_and(|run| run.blocked)
@@ -2642,11 +2721,18 @@ impl AgentExecutor {
                                 .any(|op| op == crate::tools::nexa_desktop::native::ACTION)
                         })
                 });
-            let followup_view = desktop_progress.take_check()
+            let task_view = drive_task
+                && std::mem::take(&mut drive_observation)
+                && can_continue
+                && !drive_stop
+                && pending_marker.is_none()
+                && !action_reconciliation.blocks_interactive_input();
+            let followup_view = (desktop_progress.take_check()
                 && can_continue
                 && visual_bar
                 && pending_marker.is_none()
-                && !phone_view;
+                && !phone_view)
+                || task_view;
             let controller_view = read.is_none()
                 && ((std::mem::take(&mut requested_view) && can_propose)
                     || (std::mem::take(&mut after_read)
@@ -2731,7 +2817,7 @@ impl AgentExecutor {
             } else if controller_view {
                 Ok(model_step::fast_controller_step(
                     model_step::ControllerStep::Observe {
-                        local_phone: phone_view,
+                        local_phone: phone_view || (task_view && local_phone_task),
                     },
                     model,
                     prepared_context,
@@ -2860,6 +2946,7 @@ impl AgentExecutor {
                             run.invalidate_proposal();
                         }
                         desktop_progress.apply_corrections(&mut messages, &corrections);
+                        drive_task = false;
                         reviewed_position = None;
                         revise_control(&mut reset_note, &mut desktop_progress, &corrections)?;
                     }
@@ -3856,6 +3943,7 @@ impl AgentExecutor {
                         run.invalidate_proposal();
                     }
                     desktop_progress.apply_corrections(&mut messages, &steering_texts);
+                    drive_task = false;
                     reviewed_position = None;
                     revise_control(&mut reset_note, &mut desktop_progress, &steering_texts)?;
                     final_answer_hygiene_scope.observe_user_texts(&steering_texts);
@@ -4354,6 +4442,7 @@ impl AgentExecutor {
                                         | "list_windows"
                                         | "screenshot"
                                         | "highlight"
+                                        | "annotate"
                                 )
                             )
                         })
@@ -4481,7 +4570,7 @@ impl AgentExecutor {
             };
             next_controls = dispatch_outcome.controls;
             let dispatch_summaries = dispatch_outcome.summaries;
-            if (phone_form || desktop_form)
+            if (phone_form || phone_scroll || desktop_form)
                 && controller_view
                 && iteration == 0
                 && pending_marker.is_none()
@@ -4490,7 +4579,7 @@ impl AgentExecutor {
                 && !self.cancel_token.is_cancelled()
             {
                 privacy_lease.ensure_current()?;
-                if phone_form {
+                if phone_form || phone_scroll {
                     pending_marker = local_guide::local_form(
                         &user_query_text_for_tools,
                         &tool_calls,
@@ -4602,7 +4691,14 @@ impl AgentExecutor {
                     }
                 }
             } else if let Some(args) = marker.as_ref() {
-                pending_controller_reply = if (phone_form || desktop_form)
+                pending_controller_reply = if phone_scroll {
+                    local_guide::scroll_receipt(
+                        &user_query_text_for_tools,
+                        args,
+                        &tool_calls,
+                        &dispatch_summaries,
+                    )
+                } else if (phone_form || desktop_form)
                     && args["action"] == crate::tools::verified_sequence::ACTION
                 {
                     local_guide::form_receipt(
@@ -4681,6 +4777,7 @@ impl AgentExecutor {
             if dispatch_consumes_tool_round {
                 turn_budget.record_verified_tool_round();
             }
+            let previous_control = drive_task.then(|| reset_note.clone());
             if control_owner.is_some() {
                 for receipt in &dispatch_summaries {
                     if let Some(call) = tool_calls.iter().find(|c| c.id == receipt.call_id) {
@@ -4741,11 +4838,73 @@ impl AgentExecutor {
                         }
                     }
                 }
-                reset_note.task = desktop_progress.task.clone();
                 if dispatch_summaries.len() < tool_calls.len() {
                     reset_note.uncertain = true;
                 }
+                if reset_note.uncertain {
+                    desktop_progress.task.pause();
+                }
+                reset_note.task = desktop_progress.task.clone();
                 db.save_control_note(chat, turn, &reset_note)?;
+                if let Some(previous) = &previous_control {
+                    use crate::control_history::task::Drive;
+                    let fresh_view = dispatch_summaries.last().is_some_and(|receipt| {
+                        messages
+                            .iter()
+                            .rev()
+                            .find(|m| m.role == Role::Tool)
+                            .is_some_and(|m| {
+                                m.name.as_deref() == Some(receipt.call_id.as_str())
+                                    && m.historical_screen().is_some()
+                            })
+                    });
+                    if let Some(next) = reset_note.advance(previous, fresh_view) {
+                        // A generic class match can describe an intermediate
+                        // navigation click. Only an exact end-to-end local
+                        // receipt can replace the model's final review.
+                        drive_stop = control_workflow.is_some()
+                            || next == Drive::Pause
+                            || (next == Drive::Report && pending_controller_reply.is_some());
+                        drive_observation = next == Drive::Observe
+                            || (next == Drive::Report && !drive_stop && !fresh_view);
+                        if drive_stop {
+                            pending_marker = None;
+                        }
+                        let directive = if control_workflow.is_some() {
+                            "End this iteration. Describe only the verified step or the blocker. The host owns the next workflow step.".into()
+                        } else {
+                            match next {
+                            Drive::Pause => "The task paused. Report only the verified prefix and the blocker. Do not repeat or continue input.".into(),
+                            Drive::Report => "All requested operation classes were matched. Verify the actual destination and result before answering. Never replay an effect. Explain any unresolved result.".into(),
+                            Drive::Observe | Drive::Replan => reset_note.task.prompt(),
+                        }
+                        };
+                        if let Some(message) = prompt_ir::controller_state_message(directive) {
+                            messages.push(message);
+                        }
+                        let position = reset_note.task.position();
+                        let total = position + reset_note.task.remaining();
+                        let content = match (user_query_text_for_tools.is_ascii(), next) {
+                            (false, Drive::Pause) => {
+                                format!("已暂停，已匹配 {position}/{total} 步。")
+                            }
+                            (false, _) => format!("已匹配 {position}/{total} 步，正在复核结果。"),
+                            (true, Drive::Pause) => {
+                                format!("Paused after matching {position} of {total} steps.")
+                            }
+                            (true, _) => {
+                                format!("Matched {position} of {total} steps. Checking the result.")
+                            }
+                        };
+                        let _ = tx
+                            .send(AgentEvent::ControllerStatus {
+                                code: next.stage().into(),
+                                content,
+                                tone: Some("muted".into()),
+                            })
+                            .await;
+                    }
+                }
             }
             if let Some(reason) = dispatch_outcome.terminal_loop_guard_reason {
                 let trace_message = format!("agent_loop_stopped_after_tool_errors: {reason}");
@@ -4887,6 +5046,17 @@ impl AgentExecutor {
                 if let Some(ref mut agent_trace) = trace {
                     agent_trace.workflow_ir = serde_json::to_value(&*workflow).ok();
                 }
+            }
+            if let Some(workflow) = control_workflow {
+                let gate = workflow_ir.as_ref().is_some_and(|ir| {
+                    !ir.local_evidence_pending() && !ir.has_pending_local_targets()
+                }) && !action_reconciliation.blocks_interactive_input()
+                    && !self.cancel_token.is_cancelled()
+                    && dispatch_summaries.len() == 1
+                    && !dispatch_summaries[0].is_error
+                    && steering_texts.is_empty()
+                    && drive_task;
+                workflow.receipt(db, &reset_note, gate)?;
             }
             let awaiting_interaction_id = awaiting_user_input_interaction_id(&dispatch_summaries);
             if let Some(tid) = turn_id {

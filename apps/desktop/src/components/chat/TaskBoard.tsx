@@ -1,5 +1,7 @@
 import type { WorkflowAutomation } from "../../types/workflows";
-import { memo, useMemo } from 'react';
+import { getAgentTaskRunEvents } from '../../lib/api';
+import { useFleetRead } from '../../features/fleet/fleetData';
+import { memo, useMemo, useCallback } from 'react';
 import type {
   AgentTaskRun,
   AgentTaskRunEvent,
@@ -13,6 +15,8 @@ import {
   type SubtaskRunArtifact,
 } from '../../lib/taskArtifacts';
 import { PlanPanel, PlanProgressPanel, SubtaskRow } from './TaskPanels';
+import { latestAdvisorReview } from '../../lib/streaming/taskTimeline';
+import { readMoaRoles } from '../../lib/agentChatRequest';
 import { SubagentDock } from './SubagentDock';
 import { ChatWorkspaceDock } from '../../features/fleet/ChatWorkspaceDock';
 import { useGitWorkspace } from '../../lib/gitWorkspace';
@@ -74,6 +78,17 @@ export const TaskBoard = memo(function TaskBoard({
     [taskMessages, taskEvents, taskRun?.artifacts, toolCalls, isStreaming],
   );
 
+  const launch = taskMessages.find(row=>row.id===taskRun?.userMessageId)?.artifacts;
+  const pinned = launch && !Array.isArray(launch) ? readMoaRoles(launch.moaRoles) : undefined;
+  const runId = taskRun?.conversationId===conversationId ? taskRun?.id : undefined;
+  const consulting = !!pinned || (launch && !Array.isArray(launch)
+    && (launch.collaborationMode as {mode?:string} | undefined)?.mode==='mixtureOfAgents');
+  // The stream can be detached after a reply. Read the durable per-run
+  // snapshot only for the open fleet and ignore results from prior owners.
+  const readReview = useCallback(async()=>runId ? latestAdvisorReview(runId,await getAgentTaskRunEvents(runId)) : [],[runId]);
+  const durable = useFleetRead(fleet?.open && runId && consulting ? readReview : null,
+    taskRun?.status,false,isStreaming ? 4000 : 60000);
+  const review = durable.value ?? latestAdvisorReview(runId,taskEvents);
   const hasGitContext = git.checkedSources > 0 || git.issues.length > 0 || !!git.error;
   const workers = subtasks.map((task): SubtaskRunArtifact => {
     const live = subagentStatuses?.[task.rowId || task.lifecycleId || task.id];
@@ -92,10 +107,27 @@ export const TaskBoard = memo(function TaskBoard({
   if (!fleet || !conversationId) return renderCapsule();
   const liveWorkers = workers.filter(worker => worker.runtimeState === 'live' && ['running', 'queued', 'cancelling'].includes(worker.status))
     .map(worker => worker.rowId || worker.lifecycleId || worker.id);
-  return <><ChatFleet context={fleet} conversationId={conversationId} renderCapsule={renderCapsule}
+  return <><ChatFleet consulting={!!consulting} context={fleet} conversationId={conversationId} renderCapsule={renderCapsule}
     isolated={workers.some(worker => worker.runtimeState === 'live' && ['git_worktree', 'artifact_staging'].includes(worker.isolation ?? ''))}
     revision={JSON.stringify([taskRun?.id, taskRun?.status, isStreaming, liveWorkers])}
     streaming={isStreaming} liveWorkers={liveWorkers}>
+    {review.length > 0 && <section data-testid="team-review" className="space-y-2">
+      <h2 className="text-sm font-semibold">{t('chat.moaMode')} · {review.filter(r=>r.status==='completed').length}/{review.length}</h2>
+      <ul className="divide-y divide-border rounded-lg border border-border px-3">
+        {review.map(({slot,status,tokens})=>{
+          const name = slot === 'architect' ? t('chat.architectRole') : slot === 'analyst' ? t('chat.analystRole') :
+            slot === 'reviewer' ? t('chat.reviewerRole') : slot.startsWith('custom-') ?
+              pinned?.advisors?.[Number(slot.slice(7))-1]?.name : undefined;
+          const label = {completed:'chat.taskRunCompleted', failed:'chat.taskRunFailed',
+            skipped:'chat.advisorSkipped', timedOut:'chat.taskRunTimedOut'} as const;
+          return <li key={slot} className="flex items-center gap-2 py-2 text-xs">
+            <span className="min-w-0 flex-1 truncate font-medium">{name || slot}</span>
+            {tokens>0 && <span className="text-text-tertiary">{tokens.toLocaleString()} tokens</span>}
+            <span className={status==='completed' ? 'text-accent' : 'text-text-secondary'}>{t(label[status])}</span>
+          </li>;
+        })}
+      </ul>
+    </section>}
     {workers.length > 0 && <section className="space-y-2"><h2 className="text-sm font-semibold">{t('chat.subtasksLabel')}</h2>
       <ul className="space-y-3">{workers.map(worker => <SubtaskRow key={worker.id} subtask={worker} onOpen={onOpenSubagent}/>)}</ul></section>}
     {goal && <p className="break-words text-sm font-semibold">{goal.objective}</p>}

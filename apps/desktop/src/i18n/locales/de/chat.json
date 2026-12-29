@@ -1,4 +1,12 @@
 {
+  "savedTeams": "Gespeicherte Teams",
+  "teamName": "Teamname",
+  "teamHint": "Modelle, Aufgaben und Qualitätseinstellungen auf diesem Gerät für andere Chats speichern.",
+  "customAdvisor": "Eigener Berater",
+  "advisorName": "Eindeutiger Name",
+  "advisorBrief": "Aufgabe und Prüfschwerpunkte",
+  "advisorDefault": "Vorlagen nutzen die Hauptverbindung. Weisen Sie Rollen für andere Modelle zu. Zusätzliche Aufrufe verbrauchen Tokens.",
+  "advisorSkipped": "Übersprungen",
   "architecture": "Architektur",
   "roleAssignment": "Modellrollen",
   "actorRole": "Ausführung und Antwort",

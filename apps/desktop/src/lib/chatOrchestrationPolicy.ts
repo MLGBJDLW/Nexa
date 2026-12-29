@@ -122,3 +122,54 @@ export function architectureForSend(runtime: 'api' | 'subscription' | 'acp', pol
     customOrchestration: policy.orchestrationProfile === 'custom' ? policy.customOrchestration : null,
   };
 }
+
+// A template contains only explicit advisor connections, cadence and host
+// limits. It cannot change the actor, workspace, Nexus or approval settings.
+export interface AdvisorTeam {
+  name: string;
+  preset: MoaPresetId;
+  profile: OrchestrationProfile;
+  roles: MoaRoleModels;
+  custom?: CustomOrchestrationOptions;
+}
+
+const TEAMS = 'chat-advisor-teams-v1';
+function projectTeam(value: unknown): AdvisorTeam | undefined {
+  const team = value as AdvisorTeam;
+  if (typeof team?.name !== 'string' || !team.name.trim() || team.name.length > 60
+    || !['fastReview','milestone','deepResearch','crossModelCodeReview','custom'].includes(team.preset)
+    || !['balanced','deep','codeUltra','researchUltra','custom'].includes(team.profile)) return;
+  const roles = readMoaRoles(team.roles);
+  if (!roles) return;
+  const result: AdvisorTeam = {name:team.name.trim(), preset:team.preset, profile:team.profile, roles};
+  if (team.profile === 'custom') {
+    const parsed = readTurnArchitecture({
+      orchestrationProfile: {kind:'orchestrationProfile',version:1,profile:'custom'},
+      customOrchestration: team.custom,
+    });
+    result.custom = parsed.customOrchestration ?? {};
+  }
+  return result;
+}
+
+export function advisorTeams(): AdvisorTeam[] {
+  try {
+    const parsed = JSON.parse(read(TEAMS) ?? '[]');
+    return Array.isArray(parsed) ? parsed.flatMap(item => projectTeam(item) ?? []) : [];
+  } catch { return []; }
+}
+
+export function saveAdvisorTeam(team: AdvisorTeam) {
+  const entry = projectTeam(team);
+  const current = advisorTeams();
+  if (!entry || current.some(previous=>previous.name===entry.name)) return current;
+  const next = [entry,...current];
+  write(TEAMS, JSON.stringify(next));
+  return next;
+}
+
+export function removeAdvisorTeam(name: string) {
+  const next = advisorTeams().filter(team=>team.name!==name);
+  write(TEAMS, next.length ? JSON.stringify(next) : null);
+  return next;
+}

@@ -3092,7 +3092,7 @@ impl Database {
                 crate::control_history::artifacts(&message.conversation_id,&message.id,artifacts_json,true)?,
                 message.token_count,
                 next,
-                &message.thinking,
+                message.thinking.as_deref().map(|text|crate::control_history::store(&message.conversation_id,&message.id,"thinking",text)).transpose()?.as_deref(),
                 images.store(&tx)?,
             ],
         )?;
@@ -3811,7 +3811,7 @@ impl Database {
             "SELECT id, run_id, event_type, label, status, payload_json, created_at
              FROM agent_task_run_events
              WHERE run_id = ?1
-             ORDER BY created_at ASC",
+             ORDER BY created_at ASC, rowid ASC",
         )?;
         let rows = stmt.query_map(rusqlite::params![run_id], |row| {
             Ok(AgentTaskRunEvent {

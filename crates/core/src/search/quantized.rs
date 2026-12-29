@@ -65,6 +65,7 @@ pub(crate) fn run_backfill(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    crate::private_database::unlock(&conn, path)?;
     conn.busy_timeout(Duration::from_millis(75))?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")?;
     register(&conn)?;

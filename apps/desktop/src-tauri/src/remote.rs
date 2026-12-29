@@ -655,6 +655,7 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         WORKSPACE_CAPABILITY.into(),
         PHONE_CONTROL_CAPABILITY.into(),
         SCREEN_VIEW_CAPABILITY.into(),
+        SCREEN_AVC_CAPABILITY.into(),
         #[cfg(windows)]
         "screen-control-v1".into(),
         "chat-schedules-v1".into(),
@@ -838,8 +839,8 @@ impl RemoteHost for DesktopHost {
             FastTarget => Err("No active computer target.".into()),
             Workspace { request } => crate::remote_workspace::execute(app, owner, request).await,
             ScreenStatus => Ok(app.state::<crate::remote_screen::RemoteScreenState>().status(owner)),
-            ScreenFrame => crate::remote_screen::frame(app, owner, false, None).await,
-            ScreenPull { known_frame_id } => crate::remote_screen::frame(app, owner, true, known_frame_id.as_deref()).await,
+            ScreenFrame => crate::remote_screen::frame(app, owner, false, None, None).await,
+            ScreenPull { known_frame_id, accept_video } => crate::remote_screen::frame(app, owner, true, known_frame_id.as_deref(), accept_video).await,
             ScreenInput { input, session_id } => crate::remote_screen::input(app, owner, input, session_id.as_deref()).await,
             ScreenStop => Ok(crate::remote_screen::release(app, owner, None)),
             ScreenRelease { session_id } => Ok(crate::remote_screen::release(app, owner, Some(&session_id))),

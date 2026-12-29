@@ -22,6 +22,7 @@ data class PhoneCapture(
 ) {
     internal var grid: PhonePixelGrid? = null
     internal var sameNativeTarget = false
+    internal var sameTouchTarget = false
 }
 class PhoneCaptureChanged(message: String) : IllegalStateException(message)
 

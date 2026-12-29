@@ -17,22 +17,58 @@ export interface MoaRoleModel {
   provider: string;
   providerEndpointId: string | null;
 }
-export type MoaRoleModels = Partial<Record<MoaRole, MoaRoleModel>>;
+export interface CustomAdvisor {
+  name: string;
+  brief: string;
+  route: MoaRoleModel;
+}
+export type MoaRoleModels = Partial<Record<MoaRole, MoaRoleModel>> & { advisors?: CustomAdvisor[] };
+export const MAX_ADVISORS = 8;
+const fixedRoles = ['architect', 'analyst', 'reviewer'] as const;
 
-// Project only model identities, never a complete connection or its key.
+export function advisorRoutes(roles: MoaRoleModels) {
+  return [
+    ...fixedRoles.flatMap(id => roles[id] ? [roles[id]] : []),
+    ...(roles.advisors ?? []).map(advisor => advisor.route),
+  ];
+}
+
+function readRoute(raw: unknown): MoaRoleModel | undefined {
+  const entry = raw as MoaRoleModel;
+  if (!entry || typeof entry.connectionId !== 'string' || !entry.connectionId.trim()
+    || typeof entry.provider !== 'string' || !entry.provider.trim()
+    || typeof entry.model !== 'string' || !entry.model.trim()
+    || (entry.providerEndpointId != null && typeof entry.providerEndpointId !== 'string')) return;
+  return {connectionId:entry.connectionId, provider:entry.provider,
+    providerEndpointId:entry.providerEndpointId ?? null, model:entry.model};
+}
+
+// Never recover a partial lineup or project credentials from a saved connection.
 export function readMoaRoles(raw: unknown): MoaRoleModels | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const roles = raw as MoaRoleModels;
   const result: MoaRoleModels = {};
-  for (const role of ['architect', 'analyst', 'reviewer'] as const) {
-    const entry = (raw as MoaRoleModels)[role];
-    if (entry && typeof entry.connectionId === 'string' && typeof entry.provider === 'string'
-      && typeof entry.model === 'string' && entry.model.trim()
-      && (entry.providerEndpointId == null || typeof entry.providerEndpointId === 'string')) {
-      result[role] = {connectionId:entry.connectionId, provider:entry.provider,
-        providerEndpointId:entry.providerEndpointId ?? null, model:entry.model};
+  for (const role of fixedRoles) {
+    if (roles[role] == null) continue;
+    const route = readRoute(roles[role]);
+    if (!route) return;
+    result[role] = route;
+  }
+  if (roles.advisors !== undefined) {
+    if (!Array.isArray(roles.advisors) || roles.advisors.length + advisorRoutes(result).length > MAX_ADVISORS) return;
+    const names = new Set<string>();
+    for (const entry of roles.advisors) {
+      const route = readRoute(entry?.route);
+      if (!route || typeof entry.name !== 'string' || typeof entry.brief !== 'string'
+        || [...entry.name].length > 48 || [...entry.brief].length > 1200
+        || /\p{Cc}/u.test(entry.name) || /\p{Cc}/u.test(entry.brief.replace(/[\r\n\t]/g, ''))) return;
+      const name = entry.name.trim(), brief = entry.brief.trim();
+      if (!name || !brief || names.has(name.toLowerCase())) return;
+      names.add(name.toLowerCase());
+      (result.advisors ??= []).push({name, brief, route});
     }
   }
-  return Object.keys(result).length ? result : undefined;
+  return advisorRoutes(result).length ? result : undefined;
 }
 
 export interface CustomOrchestrationOptions {
@@ -59,7 +95,7 @@ export function readTurnArchitecture(artifacts: ArtifactPayload | null | undefin
   const quality = marker('orchestrationProfile','orchestrationProfile')?.profile as OrchestrationProfile;
   const policy: Partial<Pick<AgentChatRequest,'powerMode'|'collaborationMode'|'moaPreset'|'moaRoles'|'orchestrationProfile'|'customOrchestration'>> = {};
   if (marker('powerMode','agentPowerMode')?.mode === 'nexus') policy.powerMode = 'nexus';
-  if (saved?.mode === 'mixtureOfAgents' || roles) {
+  if (roles || (saved?.mode === 'mixtureOfAgents' && !artifacts.moaRoles && preset !== 'custom')) {
     policy.collaborationMode = 'mixtureOfAgents';
     policy.moaPreset = ['fastReview','milestone','deepResearch','crossModelCodeReview','custom'].includes(preset)
       ? preset : 'custom';
@@ -143,6 +179,10 @@ export function buildAgentChatRequest(
   input: AgentChatRequestInput,
   createId: () => string = () => crypto.randomUUID(),
 ): AgentChatRequest {
+  const roles = input.collaborationMode === 'mixtureOfAgents' ? readMoaRoles(input.moaRoles) : undefined;
+  if (input.collaborationMode === 'mixtureOfAgents' && (input.moaRoles || input.moaPreset === 'custom') && !roles) {
+    throw new Error('Invalid advisor assignments. Select the models again in Architecture.');
+  }
   const interactionId = interactionIdFromArtifacts(input.userArtifacts);
   const resumeCheckpointId = input.resumeCheckpointId?.trim() || '';
   const retryFromMessageId = input.retryFromMessageId?.trim() || '';
@@ -168,8 +208,7 @@ export function buildAgentChatRequest(
     powerMode: input.powerMode ?? 'standard',
     collaborationMode: input.collaborationMode ?? 'direct',
     moaPreset: input.moaPreset ?? 'fastReview',
-    ...(input.collaborationMode === 'mixtureOfAgents' && input.moaRoles
-      ? {moaRoles: readMoaRoles(input.moaRoles)} : {}),
+    ...(roles ? {moaRoles: roles} : {}),
     orchestrationProfile: input.orchestrationProfile ?? 'balanced',
     customOrchestration: input.customOrchestration ?? null,
     visionTurnOverride: input.visionTurnOverride ?? null,

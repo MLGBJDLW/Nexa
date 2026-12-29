@@ -49,6 +49,7 @@ pub struct ControlFence {
     observation: Option<String>,
     submissions: Vec<u64>,
     submission_bounds: Vec<[i32; 4]>,
+    editor_targets: Vec<(u64, Option<[u64; 2]>)>,
     tap_grid: Option<[f64; 4]>,
     navigation_pending: bool,
     committed: bool,
@@ -149,13 +150,26 @@ impl ControlFence {
             }
             _ => false,
         };
+        // Tapping a native editor to focus it is common in a "draft, don't
+        // send" request. Match only this observation's editor or its exact
+        // projected center. Never exempt a send icon or an ambiguous tap.
+        let editor_focus = current
+            && self.editor_targets.iter().any(|(node, point)| {
+                (args["action"] == "click" && args["nodeId"] == *node)
+                    || (args["action"] == "tap"
+                        && args["tapCount"] != 2
+                        && point.is_some_and(|[x, y]| {
+                            args["x"].as_f64() == Some(x as f64)
+                                && args["y"].as_f64() == Some(y as f64)
+                        }))
+            });
         let commit = matches!(args["action"].as_str(), Some("click" | "tap"))
             && ((current
                 && (submission_point
                     || args["nodeId"]
                         .as_u64()
                         .is_some_and(|id| self.submissions.contains(&id))))
-                || (self.sensitive && (self.edited || args["action"] == "tap")));
+                || (self.sensitive && !editor_focus && (self.edited || args["action"] == "tap")));
         if commit && (self.draft_only || args["tapCount"] == 2) {
             return Err(CoreError::InvalidInput(
                 "This action could submit a draft or send twice. No phone input sent.".into(),
@@ -210,6 +224,7 @@ impl ControlFence {
                 .collect::<std::collections::HashSet<_>>();
             self.submissions.clear();
             self.submission_bounds.clear();
+            self.editor_targets.clear();
             self.tap_grid = receipt
                 .get("image")
                 .or_else(|| receipt.get("tapGrid"))
@@ -224,6 +239,23 @@ impl ControlFence {
                         .all(|n| n.is_finite() && *n > 0.)
                         .then_some(grid)
                 });
+            if receipt["truncated"] == false && receipt["containsSensitiveFields"] == false {
+                for node in nodes {
+                    if let Some(id) = node["nodeId"].as_u64().filter(|id| *id < 512) {
+                        if node["class"] == "android.widget.EditText"
+                            && node["editable"] == true
+                            && node["enabled"] == true
+                            && node["clickNodeId"] == id
+                            && !buttons.contains(&id)
+                        {
+                            let center = self.tap_grid.and_then(|_| {
+                                serde_json::from_value(node["tapPoint"].clone()).ok()
+                            });
+                            self.editor_targets.push((id, center));
+                        }
+                    }
+                }
+            }
             for node in nodes
                 .iter()
                 .filter(|node| owner(node).is_some_and(|id| buttons.contains(&id)))
@@ -245,6 +277,34 @@ impl ControlFence {
             }
         }
     }
+}
+
+#[test]
+fn phone_draft_can_focus_the_observed_editor_without_consuming_submission() {
+    let mut fence = ControlFence::new("起草消息，不要发送");
+    let mut frame = json!({"observationId":"one", "truncated":false,"containsSensitiveFields":false,
+        "image":{"width":320,"height":640,"displayWidth":640,"displayHeight":1280},
+        "nodes":[{"nodeId":3,"clickNodeId":3,"class":"android.widget.EditText",
+            "editable":true,"enabled":true,"tapPoint":[100,150],"bounds":[20,220,380,380]},
+            {"nodeId":4,"clickNodeId":4,"text":"发送","bounds":[320,240,380,360]}]});
+    fence.finish("screenshot", false, &frame);
+    let tap = |x| json!({"action":"tap","observationId":"one","x":x,"y":150});
+    assert!(!fence.reserve(&tap(100)).unwrap());
+    assert!(fence.reserve(&tap(170)).is_err());
+    fence.finish("set_text", false, &frame);
+    assert!(!fence
+        .reserve(&json!({"action":"click","observationId":"one","nodeId":3}))
+        .unwrap());
+    assert!(fence
+        .reserve(&json!({"action":"click","observationId":"one","nodeId":4}))
+        .is_err());
+    frame["nodes"][1]["bounds"] = json!([180, 250, 220, 350]);
+    fence.finish("screenshot", false, &frame);
+    assert!(fence.reserve(&tap(100)).is_err());
+    frame["nodes"][1]["bounds"] = json!([320, 240, 380, 360]);
+    frame["truncated"] = json!(true);
+    fence.finish("screenshot", false, &frame);
+    assert!(fence.reserve(&tap(100)).is_err());
 }
 
 #[test]

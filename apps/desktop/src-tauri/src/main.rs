@@ -71,6 +71,22 @@ fn migrate_legacy_data_dir(data_dir: &Path) {
         if !src.exists() {
             return;
         }
+        if src.extension().is_some_and(|ext| ext == "db")
+            && [src, dst].iter().any(|path| {
+                [".key", ".key.pending", ".key.deferred", "-wal", "-journal"]
+                    .iter()
+                    .any(|suffix| {
+                        let mut file = path.as_os_str().to_owned();
+                        file.push(suffix);
+                        Path::new(&file).exists()
+                    })
+            })
+        {
+            log::warn!(
+                "[migrate] Preserve the original database together with its key and journal files."
+            );
+            return;
+        }
         if dst.exists() {
             log::info!(
                 "[migrate] {label}: destination {} already exists; skipping",
@@ -615,7 +631,7 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
     }
 
     let db_path = data_dir.join("nexa.db");
-    let db = Database::new(&db_path).expect("failed to initialize database");
+    let db = Database::open_private(&db_path).expect("failed to initialize database");
     if let Err(error) = nexa_core::external_agent::registry::initialize(
         &data_dir.join("runtime").join("external-agents"),
     ) {
@@ -979,6 +995,7 @@ fn main() {
             async commands::get_storage_usage_cmd(state),
             async commands::optimize_local_storage_cmd(state, live),
             commands::set_storage_report_access_cmd,
+            commands::schedule_database_protection_cmd,
             async commands::get_conversation_storage_page_cmd(state, scope, cursor),
             async commands::archive_conversations_batch_cmd(state, ids),
             async commands::rebuild_index(state, app_handle),
@@ -1434,7 +1451,9 @@ fn main() {
             desktop_control_status::panel::computer_use_action_pace_cmd,
             desktop_control_status::panel::computer_use_click_review_cmd,
             desktop_control_status::panel::create_fast_workspace_cmd,
+            desktop_control_status::panel::fast_control_workflow_cmd,
             desktop_control_status::panel::fast_bar_checkpoint_cmd,
+            desktop_control_status::panel::annotation_panel_cmd,
             desktop_control_status::panel::fast_local_answer_cmd,
             desktop_control_status::panel::sync_computer_use_panel_cmd,
             async desktop_control_status::panel::computer_use_playback_active_cmd(webview),

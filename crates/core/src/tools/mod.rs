@@ -118,6 +118,8 @@ pub mod context_history_tool;
 pub mod conversation_goal_tool;
 pub mod create_file_tool;
 pub mod date_search_tool;
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(crate) mod desktop_annotations;
 pub(crate) mod desktop_app_catalog;
 pub mod desktop_automation_tool;
 pub mod diff_stats;
@@ -1765,6 +1767,9 @@ impl ToolRegistry {
         let name = tool.name();
         if let Some(boundary) = &self.panel_boundary {
             boundary.admit(ctx.db, name, &parsed_arguments)?;
+            if let Some(workflow) = boundary.workflow() {
+                workflow.admit(&ctx, tool, &parsed_arguments)?;
+            }
         }
         if self.read_only_worker
             && !plan_mode_allows_tool(name, &tool.access_profile(&parsed_arguments))
@@ -1944,6 +1949,12 @@ impl ToolRegistry {
             result = self.public_control_error_contract(result, false);
         }
         if let Some(boundary) = &self.panel_boundary {
+            if let Some(workflow) = boundary
+                .workflow()
+                .filter(|_| !result.is_error && parsed_arguments["action"] == "observe")
+            {
+                workflow.observed(ctx.db, tool, result.artifacts.as_ref())?;
+            }
             boundary.finish(
                 ctx.db,
                 name,
@@ -2718,6 +2729,10 @@ fn normalize_tool_arguments(
     }
     if tool_name == unified_control::TOOL_NAME && value.get("control").is_some() {
         return Err(("unbound_control", unified_control::UNBOUND_CONTROL.into()));
+    }
+    if tool_name == unified_control::TOOL_NAME {
+        unified_control::normalize_phone_coordinates(&mut value)
+            .map_err(|message| ("invalid_phone_coordinates", message.into()))?;
     }
     if tool_name == "browser_session"
         || (tool_name == unified_control::TOOL_NAME

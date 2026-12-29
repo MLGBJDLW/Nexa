@@ -245,11 +245,29 @@ test.beforeEach(async ({ page }) => {
         case 'list_conversations_cmd':
           return [clone(conversation)];
         case 'get_conversation_cmd': {
+          if (location.search.includes('advisorRun')) return [clone(conversation),[{
+            id:'team-user',conversationId:conversation.id,role:'user',content:'Study the task',
+            artifacts:{collaborationMode:{kind:'agentCollaborationMode',version:1,mode:'mixtureOfAgents',preset:'custom'},
+              moaRoles:{advisors:[{name:'Interaction specialist',brief:'Check controls',route:{
+                model:'analysis-model',provider:'open_ai',connectionId:'cfg-slash'}}]}},
+            toolCallId:null,toolCalls:[],thinking:null,sortOrder:0,tokenCount:0,createdAt:nowIso,
+          }]];
           const content = '# A long request\n\n**Keep this text**\n\n' + Array.from({ length: 18 }, (_, index) => '- Task ' + index + ': 这是原始需求。').join('\n') + '\n\n![remote](https://example.invalid/track.png)\n<script>window.__unsafe = true</script>';
           return [clone(conversation), new URLSearchParams(location.search).has('longMessage') ? [{ id: 'long-user', conversationId: conversation.id, role: 'user', content, toolCallId: null, toolCalls: [], artifacts: null, thinking: null, sortOrder: 0, tokenCount: 0, createdAt: nowIso }] : []];
         }
-        case 'get_conversation_turns_cmd':
+        case 'get_agent_task_run_events_cmd':
+          return location.search.includes('advisorRun') ? [{
+            id:'receipt',runId:'team-run',eventType:'advisorReview',label:'Advisor review',createdAt:nowIso,
+            payload:{taskTimeline:{kind:'advisorReview',version:1,visibility:'user',payload:{
+              receipts:[{slot:'custom-1',status:'completed',tokens:37},{slot:'reviewer',status:'timedOut',tokens:0}]
+            }}}
+          }] : [];
         case 'get_agent_task_runs_cmd':
+          return location.search.includes('advisorRun') ? [{
+            id:'team-run',userMessageId:'team-user',conversationId:conversation.id,turnId:'team-turn',title:'Review',
+            status:'completed',phase:'completed',createdAt:nowIso,updatedAt:nowIso,
+          }] : [];
+        case 'get_conversation_turns_cmd':
         case 'list_sources':
         case 'get_conversation_sources_cmd':
         case 'list_checkpoints_cmd':
@@ -927,4 +945,54 @@ test('Architecture assigns roles in the existing MoA contract and restores them 
   expect(JSON.stringify(sent.moaRoles)).not.toContain('apiKey');
   expect(sent.moaRoles.reviewer).toBeUndefined();
   expect(sent.modelSelection?.model).toBe('gpt-4.1');
+});
+
+test('Architecture edits custom advisors and applies a unified review and execution policy',async({page})=>{
+  await page.goto('/chat/conv-slash');
+  const trigger=page.getByTestId('chat-architecture');
+  await trigger.click();
+  const menu=page.getByTestId('architecture-menu');
+  await menu.getByTestId('team-deep').click();
+  await menu.getByTestId('add-advisor').click();
+  await menu.getByTestId('advisor-name').fill('Accessibility');
+  await menu.getByTestId('advisor-brief').fill('Check touch targets');
+  await expect(menu.getByTestId('advisor-save')).toBeDisabled();
+  await menu.getByTestId('advisor-route').click();
+  await menu.locator('[data-model="analysis-model"]').click();
+  await menu.getByTestId('advisor-save').click();
+  await menu.getByTestId('advisor-0').click();
+  await menu.getByTestId('advisor-brief').fill('Check touch targets and focus');
+  await menu.getByTestId('advisor-save').click();
+  await menu.getByTestId('architecture-apply').click();
+  await page.reload();
+  await trigger.click();
+  await expect(menu.getByTestId('advisor-0')).toContainText('Accessibility');
+  await expect(menu.getByTestId('team-deep')).toHaveAttribute('aria-pressed','true');
+  await menu.getByTestId('team-library').locator('summary').click();
+  await menu.getByTestId('team-name').fill('UI review');
+  await menu.getByTestId('team-save').click();
+  await menu.getByTestId('architecture-direct').click();
+  await expect(menu).toHaveCount(0);
+  await page.reload();
+  await trigger.click();
+  await menu.getByTestId('team-library').locator('summary').click();
+  await menu.getByTestId('team-load').click();
+  await expect(menu.getByTestId('advisor-0')).toContainText('Accessibility');
+  await page.keyboard.press('Escape');
+  await page.getByTestId('chat-input-textarea').fill('Check the controls');
+  await page.getByTestId('chat-send').click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__slashAgentChatCalls__[0])).toMatchObject({
+    collaborationMode:'mixtureOfAgents',moaPreset:'milestone',orchestrationProfile:'deep',
+    moaRoles:{advisors:[{name:'Accessibility',brief:'Check touch targets and focus',
+      route:{connectionId:'cfg-slash',provider:'open_ai',model:'analysis-model'}}]}});
+});
+
+test('Architecture reopens the latest advisor receipts in the fleet alongside worker activity',async({page})=>{
+  await page.goto('/chat/conv-slash?advisorRun=1');
+  await page.getByTestId('fleet-pill').click();
+  const panel=page.getByTestId('team-review');
+  await expect(panel).toContainText('Interaction specialist');
+  await expect(panel).toContainText('37 tokens');
+  await expect(panel).toContainText('Timed out');
+  await expect(panel).not.toContainText('Check controls');
 });

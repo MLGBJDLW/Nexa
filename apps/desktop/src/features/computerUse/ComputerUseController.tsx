@@ -61,6 +61,12 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   };
   const agent = workspace.agentConfig;
   const epoch=workspace.epoch;
+  const [nativeUnavailable,setNativeUnavailable]=useState(false);
+  const windows = isTauri() && !nativeUnavailable && navigator.platform.startsWith('Win');
+  const workflowAvailable = windows && (preferences.surfaceMode ?? 'auto')==='auto' && !preferences.surfaceProjectId;
+  const [canvas,setCanvas]=useState<{workspace:string; state:NonNullable<ComputerPanelData['annotations']>}>();
+  const canvasRevision=useRef(0);
+  useLayoutEffect(()=>{canvasRevision.current++;setCanvas(undefined);},[epoch,workspace.activeId]);
   // A tool round can contain an abandoned plan or a failed attempt. Keep it
   // private until the text turn has a final answer. Approval has its own UI.
   const finalAnswer = !present.current || starting || workspace.isStreaming || workspace.error || needsReview ? '' : workspace.streamText;
@@ -87,7 +93,6 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
   }
   // A failed native panel cannot issue a real microphone gesture. Offer
   // the ordinary dictation button instead, with a fresh explicit click.
-  const [nativeUnavailable,setNativeUnavailable]=useState(false);
   const realtime=nativeUnavailable?undefined:workspace.voice.choice;
   const choosing=!nativeUnavailable && workspace.voice.pending;
   const stream = workspace.activeId ? streamStore.selectStream(workspace.activeId, state => state) : undefined;
@@ -283,7 +288,10 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
     : voice.inputStage ?? (starting?'accepted':busy && present.current ?
       last?.status==='done'||last?.isError?'checking':last?.capabilities?.readOnly?'viewing':last?'operating':'accepted'
       :undefined);
-  const data: ComputerPanelData = {progress,canRecall:workspace.canRecall,recovered,
+  const data: ComputerPanelData = {
+    workflowAvailable, workflow:workspace.workflow, annotationAvailable: windows && !!workspace.activeId,
+    annotations:canvas?.workspace===workspace.activeId ? canvas?.state : undefined,
+    progress,canRecall:workspace.canRecall,recovered,
     guideVisible,answered:!!finalAnswer&&!uncertain&&!failed&&!queued,
     controlRunId:busy && workspace.activeId ? streamStore.getRunId(workspace.activeId) : undefined,
     epoch, workspaceId:workspace.activeId??null, runId: busy ? runId : undefined, plan:false, canSend:voice.shared || (canSend && (!voice.active || !!voice.status?.textInput)), busy, approval: needsReview && (busy || voice.active), path,
@@ -319,10 +327,12 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       disarm();
       voice.stop();
       dictation.cancel();
+      if (workspace.workflow) void workspace.workflowAction('cancel',workspace.workflow.id);
       setTranscript(undefined);
       return;
     }
     if (action.kind === 'nativeClose') {
+      if (workspace.workflow) void workspace.workflowAction('cancel',workspace.workflow.id);
       disarm();
       voice.stop();
       dictation.cancel();
@@ -332,6 +342,20 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       return;
     }
     if (!('epoch' in action)) return;
+    if(action.kind==='workflow'){
+      if(action.epoch!==epoch || !action.id || workspace.workflow?.id!==action.id) return;
+      await workspace.workflowAction(action.action,action.id);
+      return;
+    }
+    if(action.kind==='annotation'){
+      if(action.epoch!==epoch || !windows || !workspace.activeId || workspace.activeId!==action.workspace) return;
+      const ticket=++canvasRevision.current;
+      const state=await invoke<NonNullable<ComputerPanelData['annotations']>>('annotation_panel_cmd',{
+        owner,epoch,workspace:action.workspace,displayIndex:action.displayIndex,action:action.action,
+      });
+      if(alive.current && ticket===canvasRevision.current) setCanvas({workspace:action.workspace,state});
+      return;
+    }
     if(action.kind==='clear' && action.recoveryId){
       if(action.epoch===epoch && action.recoveryId===recovered?.id){
         setRecovered(undefined);
@@ -372,7 +396,8 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       const dictated = action.recordingId !== undefined;
       const staleSpeech = dictated && (micBlocked || !ticket || ticket.epoch !== epoch || ticket.runId !== runId ||
         ticket.id !== action.recordingId || ticket.text !== action.text);
-      if (!canSend || collapsed || launch.current || action.epoch !== epoch || voice.running() || dictation.active || staleSpeech ||
+      if ((action.workflowApproved && (busy || dictated || !workflowAvailable)) ||
+          !canSend || collapsed || launch.current || action.epoch !== epoch || voice.running() || dictation.active || staleSpeech ||
           "voiceId" in action || "screenshotId" in action || !action.text.trim()) {
         setResponse({ id: action.id, accepted: false });
         if (action.recordingId && (continuation.current === action.recordingId || ticket?.id === action.recordingId)) disarm();
@@ -402,7 +427,7 @@ export function ComputerUseController({owner, collapsed, onCollapse, onClose, co
       try {
         const accepted = await submit(action.text, busy ? '' : preferences.instructions,
           {signal:controller.signal,useModelReasoning:preferences.useModelReasoning,adaptive:preferences.adaptive,
-            fastModel:preferences.fastModel});
+            ...(action.workflowApproved === true && {workflowApproved:true}),fastModel:preferences.fastModel});
         if (!accepted) throw new Error(t('common.retry'));
         if(!busy && !controller.signal.aborted)measuring.current?.mark('launch');
         if (alive.current && !controller.signal.aborted) {

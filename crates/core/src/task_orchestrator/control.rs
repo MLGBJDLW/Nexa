@@ -1,0 +1,1010 @@
+//! Interactive control workflows have no unattended scheduler entry point.
+//! The open panel requests a ticket, then drives the ordinary agent launch.
+//! Each ticket authorizes one fresh inspection and at most one class-matched
+//! input. Click follows the user's review policy. Drag and typing always
+//! require a fresh review. Submissions and app changes are out of scope.
+use super::{validate_task_transition, TaskOrchestratorState as State};
+use crate::{
+    control_history::{self as history, task::Checklist},
+    db::Database,
+    error::CoreError,
+    workflow_automation::WorkflowAutomationApprovalPolicy,
+    workflow_scheduler::WorkflowScheduleWorkspacePolicy,
+};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use uuid::Uuid;
+type Receiver = (u64, u32, u64);
+const TTL: i64 = 300;
+const LIMIT: u8 = 3;
+
+pub fn enabled() -> bool {
+    cfg!(all(windows, feature = "desktop-control"))
+        && ["NEXA_CONTROL_WORKFLOWS", "NEXA_CONTROL_TASK_DRIVER"]
+            .iter()
+            .all(|key| {
+                std::env::var(key).map_or(true, |s| !matches!(s.trim(), "0" | "off" | "false"))
+            })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Command {
+    pub workspace: String,
+    pub owner: String,
+    pub epoch: String,
+    pub action: String,
+    pub connection_id: String,
+    pub model: String,
+    pub id: Option<String>,
+    pub message: Option<String>,
+    #[serde(default)]
+    pub approved: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    id: String,
+    state: &'static str,
+    remaining: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ticket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Lease {
+    workspace: String,
+    id: String,
+    run: String,
+    turn: String,
+    owner: String,
+    live: Option<Arc<AtomicBool>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Grant {
+    owner: String,
+    actor: String,
+    model: String,
+    route: String,
+    privacy: String,
+    statement: String,
+    policy: WorkflowAutomationApprovalPolicy,
+    workspace_policy: WorkflowScheduleWorkspacePolicy,
+    expires: i64,
+    state: State,
+    remaining: u8,
+    ticket: Option<String>,
+    run: Option<String>,
+    turn: Option<String>,
+    target: Option<Receiver>,
+    observed: bool,
+    in_flight: bool,
+    verified: bool,
+    task: Checklist,
+    reason: Option<String>,
+}
+
+fn refused() -> CoreError {
+    CoreError::InvalidInput("The interactive control workflow is unavailable, expired or no longer matches this task. No further input is authorized.".into())
+}
+fn digest(text: &str) -> String {
+    blake3::hash(text.as_bytes()).to_hex().to_string()
+}
+fn now(conn: &Connection) -> Result<i64, CoreError> {
+    Ok(conn.query_row("SELECT unixepoch()", [], |r| r.get(0))?)
+}
+fn route(conn: &Connection, actor: &str) -> Result<String, CoreError> {
+    let raw:String=conn.query_row("SELECT json_array(id,provider,base_url,provider_endpoint_id,model,updated_at,hex(api_key))
+        FROM agent_configs WHERE id=?1",[actor],|r|r.get(0)).optional()?.ok_or_else(refused)?;
+    Ok(digest(&raw))
+}
+fn privacy(conn: &Connection) -> Result<String, CoreError> {
+    Ok(conn.query_row(
+        "SELECT revision FROM privacy_chat_state WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+fn load(conn: &Connection, chat: &str, id: &str) -> Result<Grant, CoreError> {
+    let blob: String = conn
+        .query_row(
+            "SELECT sealed FROM control_workflows WHERE workspace=?1 AND workflow_id=?2",
+            params![chat, id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(refused)?;
+    Ok(serde_json::from_str(&history::open(
+        chat,
+        id,
+        "control_workflow",
+        &blob,
+    )?)?)
+}
+fn store(conn: &Connection, chat: &str, id: &str, g: &Grant) -> Result<(), CoreError> {
+    let blob = history::seal(chat, id, "control_workflow", &serde_json::to_string(g)?)?;
+    conn.execute("INSERT INTO control_workflows(workspace,workflow_id,sealed,expires_at) VALUES(?1,?2,?3,?4)
+        ON CONFLICT(workspace) DO UPDATE SET workflow_id=excluded.workflow_id,sealed=excluded.sealed,expires_at=excluded.expires_at",
+        params![chat,id,blob,g.expires])?;
+    Ok(())
+}
+fn newest(conn: &Connection, chat: &str) -> Result<Option<String>, CoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM agent_task_runs WHERE conversation_id=?1 ORDER BY rowid DESC LIMIT 1",
+            [chat],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+fn busy(conn: &Connection, chat: &str) -> Result<bool, CoreError> {
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM agent_task_runs WHERE conversation_id=?1 AND finished_at IS NULL)",[chat],|r|r.get(0))?)
+}
+
+impl Grant {
+    fn transition(&mut self, to: State) -> Result<(), CoreError> {
+        validate_task_transition(self.state, to).map_err(|_| refused())?;
+        self.state = to;
+        Ok(())
+    }
+    fn valid(&self, conn: &Connection) -> Result<(), CoreError> {
+        if now(conn)? >= self.expires
+            || route(conn, &self.actor)? != self.route
+            || privacy(conn)? != self.privacy
+            || !self.policy.require_before_run
+            || self.policy.allowed_tools != ["computer_use"]
+            || self.workspace_policy != WorkflowScheduleWorkspacePolicy::DenyWrites
+            || self.remaining > LIMIT
+        {
+            return Err(refused());
+        }
+        Ok(())
+    }
+    fn issue(&mut self, id: &str) -> String {
+        let token = format!("{id}.{}", Uuid::new_v4());
+        self.ticket = Some(digest(&token));
+        token
+    }
+    fn stop(&mut self, reason: &str) {
+        self.state = State::Failed;
+        self.reason = Some(reason.into());
+        self.ticket = None;
+    }
+    fn status(&self, id: String, ticket: Option<String>) -> Status {
+        let state = match self.state {
+            State::Queued => "queued",
+            State::Running => "running",
+            State::Resuming => "ready",
+            State::Completed => "done",
+            State::Cancelled => "cancelled",
+            State::Paused => "paused",
+            State::TimedOut => "expired",
+            _ => "blocked",
+        };
+        Status {
+            id,
+            state,
+            remaining: self.remaining,
+            ticket,
+            reason: self.reason.clone(),
+        }
+    }
+    fn settle(&mut self, conn: &Connection, chat: &str, manual: bool) -> Result<(), CoreError> {
+        let previous = self.run.as_deref().ok_or_else(refused)?;
+        if newest(conn, chat)?.as_deref() != Some(previous) {
+            self.stop("superseded");
+            return Ok(());
+        }
+        if busy(conn, chat)? {
+            return Ok(());
+        }
+        let status:String=conn.query_row("SELECT status FROM agent_task_runs WHERE id=?1 AND conversation_id=?2 AND finished_at IS NOT NULL",params![previous,chat],|r|r.get(0))?;
+        let Some(note) = history::read_note(conn, chat, self.turn.as_deref().ok_or_else(refused)?)?
+        else {
+            self.stop("missing_checkpoint");
+            return Ok(());
+        };
+        if self.in_flight || note.uncertain || note.task.paused() || note.task != self.task {
+            self.stop("unverified");
+            return Ok(());
+        }
+        if !self.task.pending() {
+            if self.state == State::Running && self.verified && status == "completed" {
+                self.transition(State::Completed)?
+            } else {
+                self.stop("unverified")
+            }
+            return Ok(());
+        }
+        if self.remaining == 0 {
+            self.stop("budget");
+            return Ok(());
+        }
+        if !manual && status == "cancelled" {
+            self.transition(State::Cancelled)?;
+            return Ok(());
+        }
+        if self.state == State::Running {
+            self.transition(State::Paused)?;
+            if !self.verified || status != "completed" {
+                self.reason = Some("no_progress".into());
+                return Ok(());
+            }
+        }
+        if self.state == State::Paused && (manual || self.verified) {
+            self.transition(State::Resuming)?;
+            self.reason = None;
+            self.remaining -= 1;
+        }
+        Ok(())
+    }
+}
+
+impl Database {
+    /// Called exclusively by the main-window control-panel command. Each
+    /// claim, cancellation and continuation consumes the same row under an
+    /// immediate transaction. Concurrent polls cannot obtain two tickets.
+    pub fn control_workflow_command(&self, cmd: Command) -> Result<Status, CoreError> {
+        let mut db = self.conn();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status = command(&tx, cmd)?;
+        tx.commit()?;
+        Ok(status)
+    }
+
+    /// Consume an opaque ticket before the executor gets any tools. A
+    /// resume message alone cannot grant workflow authority.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_control_workflow(
+        &self,
+        chat: &str,
+        run: &str,
+        turn: &str,
+        actor: &str,
+        model: &str,
+        words: &str,
+        ticket: &str,
+    ) -> Result<Lease, CoreError> {
+        let id = ticket.split_once('.').ok_or_else(refused)?.0;
+        let mut db = self.conn();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut g = load(&tx, chat, id)?;
+        g.valid(&tx)?;
+        let latest:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_task_runs r JOIN messages m ON m.id=r.user_message_id
+             JOIN agent_configs a ON a.id=?4
+             WHERE r.conversation_id=?1 AND r.id=?2 AND r.turn_id=?3 AND r.finished_at IS NULL
+             AND m.conversation_id=?1 AND m.display_artifact_kind='fastComputerUse'
+             AND r.provider=a.provider AND r.model=?5 AND r.privacy_revision=?6
+             AND NOT EXISTS(SELECT 1 FROM agent_task_runs other WHERE other.conversation_id=?1 AND other.id<>?2 AND other.finished_at IS NULL))",
+             params![chat,run,turn,actor,model,g.privacy],|r|r.get(0))?;
+        if !latest
+            || newest(&tx, chat)?.as_deref() != Some(run)
+            || g.actor != actor
+            || g.model != model
+            || g.ticket.as_deref() != Some(digest(ticket).as_str())
+        {
+            return Err(refused());
+        }
+        match g.state {
+            State::Queued if digest(words) == g.statement => {}
+            State::Resuming if matches!(words, "继续" | "continue") => {
+                let prior:Option<String>=tx.query_row("SELECT id FROM agent_task_runs WHERE conversation_id=?1 AND id<>?2 ORDER BY rowid DESC LIMIT 1",
+                    params![chat,run],|r|r.get(0)).optional()?;
+                if prior != g.run {
+                    return Err(refused());
+                }
+                g.task.resumed = true;
+            }
+            _ => return Err(refused()),
+        }
+        g.transition(State::Running)?;
+        g.ticket = None;
+        g.run = Some(run.into());
+        g.turn = Some(turn.into());
+        g.verified = false;
+        g.observed = false;
+        g.in_flight = false;
+        store(&tx, chat, id, &g)?;
+        tx.commit()?;
+        Ok(Lease {
+            workspace: chat.into(),
+            id: id.into(),
+            run: run.into(),
+            turn: turn.into(),
+            owner: g.owner,
+            live: None,
+        })
+    }
+}
+
+fn command(conn: &Connection, cmd: Command) -> Result<Status, CoreError> {
+    let chat = &cmd.workspace;
+    if !chat.starts_with("fast-control-")
+        || chat.len() > 128
+        || cmd.owner.is_empty()
+        || cmd.epoch.is_empty()
+        || cmd.model.is_empty()
+    {
+        return Err(refused());
+    }
+    let owner = digest(&serde_json::to_string(&(&cmd.owner, &cmd.epoch))?);
+    let mut ticket = None;
+    let (id, mut g) = if cmd.action == "approve" {
+        let words = cmd.message.as_deref().ok_or_else(refused)?;
+        let task = Checklist::start(words);
+        if !cmd.approved || !task.workflow_navigation() || busy(conn,chat)? || words.contains('\n')
+            || crate::live_analysis::control_session::sensitive_words(words)
+            || !conn.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND archived_at IS NULL AND project_id IS NULL)",[chat],|r|r.get::<_,bool>(0))?
+        {return Err(refused())}
+        conn.execute(
+            "DELETE FROM control_workflows WHERE expires_at<=unixepoch()",
+            [],
+        )?;
+        if let Some(old) = conn
+            .query_row(
+                "SELECT workflow_id FROM control_workflows WHERE workspace=?1",
+                [chat],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            if !load(conn, chat, &old)?.state.is_terminal() {
+                return Err(refused());
+            }
+        }
+        let id = Uuid::new_v4().to_string();
+        let mut grant = Grant {
+            owner,
+            route: route(conn, &cmd.connection_id)?,
+            actor: cmd.connection_id,
+            model: cmd.model,
+            privacy: privacy(conn)?,
+            statement: digest(words),
+            task,
+            expires: now(conn)? + TTL,
+            state: State::Draft,
+            remaining: LIMIT,
+            target: None,
+            ticket: None,
+            run: None,
+            turn: None,
+            in_flight: false,
+            verified: false,
+            observed: false,
+            reason: None,
+            workspace_policy: WorkflowScheduleWorkspacePolicy::DenyWrites,
+            policy: WorkflowAutomationApprovalPolicy {
+                require_before_run: true,
+                allowed_tools: vec!["computer_use".into()],
+                risk_level: "high".into(),
+            },
+        };
+        grant.transition(State::Queued)?;
+        ticket = Some(grant.issue(&id));
+        (id, grant)
+    } else {
+        let id = cmd.id.ok_or_else(refused)?;
+        let mut g = load(conn, chat, &id)?;
+        if g.owner != owner || g.actor != cmd.connection_id || g.model != cmd.model {
+            return Err(refused());
+        }
+        if !g.state.is_terminal() {
+            if cmd.action == "cancel" {
+                g.transition(State::Cancelled)?;
+                g.ticket = None
+            } else if now(conn)? >= g.expires {
+                g.state = State::TimedOut;
+                g.ticket = None
+            } else if g.valid(conn).is_err() {
+                g.stop("route_changed")
+            } else {
+                match cmd.action.as_str() {
+                    "pause" if g.state == State::Running => {
+                        g.transition(State::Paused)?;
+                        g.reason = Some("paused".into());
+                    }
+                    "poll" if g.state == State::Running => g.settle(conn, chat, false)?,
+                    "poll" => {}
+                    "resume" | "retry" if g.state == State::Paused && cmd.approved => {
+                        g.settle(conn, chat, true)?
+                    }
+                    _ => return Err(refused()),
+                }
+            }
+        }
+        (id, g)
+    };
+    if g.state == State::Resuming && g.ticket.is_none() {
+        ticket = Some(g.issue(&id))
+    }
+    store(conn, chat, &id, &g)?;
+    Ok(g.status(id, ticket))
+}
+
+impl Lease {
+    /// A durable ticket alone cannot survive a closed panel or renderer.
+    pub fn attach_panel(
+        mut self,
+        owner: &str,
+        epoch: &str,
+        live: Arc<AtomicBool>,
+    ) -> Result<Self, CoreError> {
+        if !live.load(Ordering::Acquire)
+            || digest(&serde_json::to_string(&(owner, epoch))?) != self.owner
+        {
+            return Err(refused());
+        }
+        self.live = Some(live);
+        Ok(self)
+    }
+    fn active(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|v| v.load(Ordering::Acquire))
+    }
+    fn access<T>(
+        &self,
+        db: &Database,
+        edit: impl FnOnce(&mut Grant) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        if !self.active()
+            || !enabled()
+            || !db.load_computer_use_mode()?.is_fast()
+            || db.load_app_config()?.tool_approval_mode
+                == crate::approval::ToolApprovalMode::DenyAll
+        {
+            return Err(refused());
+        }
+        let mut db = db.conn();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut g = load(&tx, &self.workspace, &self.id)?;
+        g.valid(&tx)?;
+        if g.state!=State::Running || g.run.as_ref()!=Some(&self.run) || g.turn.as_ref()!=Some(&self.turn)
+            || newest(&tx,&self.workspace)?.as_ref()!=Some(&self.run)
+            || !tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_task_runs WHERE id=?1 AND finished_at IS NULL AND status='running')",[&self.run],|r|r.get::<_,bool>(0))?
+        {return Err(refused())}
+        let result = edit(&mut g)?;
+        if !self.active() {
+            return Err(refused());
+        }
+        store(&tx, &self.workspace, &self.id, &g)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(crate) fn validate(
+        &self,
+        db: &Database,
+        note: &history::Note,
+    ) -> Result<String, CoreError> {
+        self.access(db,|g|{
+            if note.uncertain || note.task!=g.task || note.task.paused() || g.in_flight || g.verified {return Err(refused())}
+            Ok(format!("Interactive workflow approved for exactly one next operation of class {} in the original window. Observe first, then use a single fresh frame-bound gesture. Never submit, change apps, press keys or combine operations. If the exact original target is unclear, stop. Report the verified step only. The host schedules any remaining work.",g.task.workflow_action().ok_or_else(refused)?))
+        })
+    }
+    pub(crate) fn receipt(
+        &self,
+        db: &Database,
+        note: &history::Note,
+        verified_ir: bool,
+    ) -> Result<(), CoreError> {
+        self.access(db, |g| {
+            if g.in_flight {
+                if verified_ir
+                    && !note.uncertain
+                    && !note.task.paused()
+                    && note.task.position() == g.task.position() + 1
+                {
+                    g.task = note.task.clone();
+                    g.in_flight = false;
+                    g.verified = true;
+                } else {
+                    g.stop("unverified");
+                }
+            } else if note.uncertain || note.task.paused() {
+                g.stop("unverified");
+            }
+            Ok(())
+        })
+    }
+    pub(crate) fn admit(
+        &self,
+        ctx: &crate::tools::ToolExecutionContext<'_>,
+        tool: &dyn crate::tools::Tool,
+        args: &Value,
+    ) -> Result<(), CoreError> {
+        if ctx.conversation_id != Some(self.workspace.as_str())
+            || ctx.turn_id != Some(self.turn.as_str())
+            || ctx.cancel_token.is_some_and(|c| c.is_cancelled())
+            || tool.name() != "nexa_desktop"
+        {
+            return Err(refused());
+        }
+        #[cfg(all(windows, feature = "desktop-control"))]
+        {
+            let camera = tool.desktop_camera(&self.workspace).ok_or_else(refused)?;
+            self.access(ctx.db, |g| {
+                let target =
+                    crate::tools::computer_use_tool::workflow_foreground().ok_or_else(refused)?;
+                if g.in_flight || g.verified || g.target.is_some_and(|old| old != target) {
+                    return Err(refused());
+                }
+                if args["action"] == "observe" {
+                    if args.as_object().is_none_or(|a| a.len() != 1) {
+                        return Err(refused());
+                    }
+                    g.target = Some(target);
+                    g.observed = false;
+                    return Ok(());
+                }
+                let frame = args["frame"].as_u64().ok_or_else(refused)?;
+                if !camera.non_shell_foreground(frame) || camera.receiver(args) != Some(target) {
+                    return Err(refused());
+                }
+                g.reserve_input(args, target)
+            })
+        }
+        #[cfg(not(all(windows, feature = "desktop-control")))]
+        {
+            let _ = args;
+            Err(refused())
+        }
+    }
+
+    pub(crate) fn observed(
+        &self,
+        db: &Database,
+        tool: &dyn crate::tools::Tool,
+        meta: Option<&Value>,
+    ) -> Result<(), CoreError> {
+        #[cfg(all(windows, feature = "desktop-control"))]
+        {
+            let camera = tool.desktop_camera(&self.workspace).ok_or_else(refused)?;
+            let frame = meta
+                .and_then(|v| v["data"]["frame"].as_u64())
+                .ok_or_else(refused)?;
+            self.access(db, |g| {
+                if !camera.non_shell_foreground(frame)
+                    || camera.inventory_foreground(frame) != g.target
+                    || g.target.is_none()
+                {
+                    return Err(refused());
+                }
+                g.observed = true;
+                Ok(())
+            })
+        }
+        #[cfg(not(all(windows, feature = "desktop-control")))]
+        {
+            let _ = (tool, meta, db);
+            Err(refused())
+        }
+    }
+}
+
+impl Grant {
+    #[cfg(any(test, all(windows, feature = "desktop-control")))]
+    fn reserve_input(&mut self, args: &Value, target: Receiver) -> Result<(), CoreError> {
+        let action = args["action"].as_str().ok_or_else(refused)?;
+        let allowed = match action {
+            "click" => &["action", "frame", "x", "y", "button", "click_count"] as &[&str],
+            "move" => &["action", "frame", "x", "y"],
+            "type" => &["action", "frame", "text"],
+            "drag" => &["action", "frame", "x", "y", "to_x", "to_y"],
+            "scroll" => &["action", "frame", "x", "y", "scroll_x", "scroll_y"],
+            _ => return Err(refused()),
+        };
+        if self.state != State::Running
+            || self.in_flight
+            || self.verified
+            || !self.observed
+            || self.target != Some(target)
+            || self.task.workflow_action() != Some(action)
+            || args.get("button").is_some_and(|v| v != "left")
+            || args.get("click_count").is_some_and(|v| v != 1)
+            || args
+                .as_object()
+                .is_none_or(|a| a.keys().any(|k| !allowed.contains(&k.as_str())))
+            || crate::live_analysis::control_session::sensitive_action("", args)
+            || args["text"]
+                .as_str()
+                .is_some_and(|s| s.chars().any(char::is_control) || s.len() > 512)
+        {
+            return Err(refused());
+        }
+        self.in_flight = true;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows, feature = "desktop-control"))]
+mod tests {
+    use super::*;
+    use crate::{app_settings::ComputerUseMode, conversation::ConversationMessage, llm::Role};
+    use serde_json::json;
+    const TASK: &str = "click History; scroll down; move to May";
+    const WINDOW: Receiver = (222, 44, 52);
+
+    fn prepare(db: &Database) -> String {
+        db.conn().execute("INSERT INTO agent_configs(id,name,provider,model,api_key) VALUES('a','A','open_ai','test','')",[]).unwrap();
+        db.save_computer_use_mode(ComputerUseMode::Fast).unwrap();
+        db.create_fast_workspace("a").unwrap()
+    }
+    fn command_for(chat: &str, id: Option<&str>, action: &str) -> Command {
+        Command {
+            workspace: chat.into(),
+            owner: "panel".into(),
+            epoch: "epoch".into(),
+            action: action.into(),
+            connection_id: "a".into(),
+            model: "test".into(),
+            id: id.map(str::to_owned),
+            message: (action == "approve").then(|| TASK.into()),
+            approved: matches!(action, "approve" | "resume" | "retry"),
+        }
+    }
+    fn start(db: &Database, chat: &str, status: &Status, words: &str) -> (Lease, history::Note) {
+        let msg = ConversationMessage {
+            id: Uuid::new_v4().to_string(),
+            conversation_id: chat.into(),
+            role: Role::User,
+            content: words.into(),
+            tool_call_id: None,
+            tool_calls: vec![],
+            artifacts: Some(json!({"kind":"fastComputerUse","computerUseFast":true})),
+            token_count: 3,
+            created_at: String::new(),
+            sort_order: 0,
+            thinking: None,
+            image_attachments: None,
+        };
+        let launch = db
+            .create_agent_turn_and_run(&msg, "Fixture", Some("open_ai"), Some("test"), &msg.id)
+            .unwrap();
+        let bind = |actor: &str, model: &str, token: &str| {
+            db.bind_control_workflow(
+                chat,
+                &launch.run_id,
+                &launch.turn_id,
+                actor,
+                model,
+                words,
+                token,
+            )
+        };
+        let ticket = status.ticket.as_deref().unwrap();
+        assert!(bind("other", "test", ticket).is_err());
+        assert!(bind("a", "other", ticket).is_err());
+        assert!(bind("a", "test", &format!("{}.forged", status.id)).is_err());
+        let lease = bind("a", "test", ticket)
+            .unwrap()
+            .attach_panel("panel", "epoch", Arc::new(AtomicBool::new(true)))
+            .unwrap();
+        assert!(bind("a", "test", ticket).is_err(), "ticket replay");
+        db.update_agent_task_run_progress(
+            &lease.run,
+            Some("running"),
+            Some("planning"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let note = db
+            .previous_control_progress(chat, &lease.turn, words)
+            .unwrap()
+            .unwrap_or_else(|| history::Note {
+                task: Checklist::start(words),
+                ..Default::default()
+            });
+        db.save_control_note(chat, &lease.turn, &note).unwrap();
+        lease.validate(db, &note).unwrap();
+        (lease, note)
+    }
+    // Simulate only native observation and input. Keep the durable turn,
+    // sealed grant, controller, verification receipt and scheduler real.
+    fn step(db: &Database, lease: &Lease, note: &mut history::Note, action: &str) {
+        let args = json!({"action":action,"frame":7,"x":200,"y":300});
+        lease
+            .access(db, |g| {
+                assert!(!g.observed);
+                assert!(g.reserve_input(&args, WINDOW).is_err());
+                g.target.get_or_insert(WINDOW);
+                g.observed = true;
+                assert!(g.reserve_input(&args, (222, 44, 53)).is_err(), "PID reuse");
+                for forbidden in [
+                    json!({"action":"press","frame":7,"key_sequence":"enter"}),
+                    json!({"action":"click","frame":7,"submit":true}),
+                    json!({"action":"click","frame":7,"click_count":2}),
+                    json!({"action":"click","frame":7,"text":"unrequested"}),
+                    json!({"action":"switch_app","frame":7}),
+                    json!({"action":"verified_sequence","frame":7}),
+                ] {
+                    assert!(g.reserve_input(&forbidden, WINDOW).is_err())
+                }
+                g.reserve_input(&args, WINDOW)?;
+                assert!(g.reserve_input(&args, WINDOW).is_err());
+                Ok(())
+            })
+            .unwrap();
+        let mut fence = note.clone();
+        fence.uncertain = true;
+        db.save_control_note(&lease.workspace, &lease.turn, &fence)
+            .unwrap();
+        let result = json!({"data":{"inputEpochMatched":true,"targetRegionChanged":true,
+            "evidence":{"delivery":"delivered","effectObserved":true,"effectVerified":true,"uncertain":false}}});
+        note.record("computer_use", false, Some(&result));
+        note.task.observe(&args, &result, false);
+        db.save_control_note(&lease.workspace, &lease.turn, note)
+            .unwrap();
+        lease.receipt(db, note, true).unwrap();
+        db.finish_agent_task_run(&lease.run, "completed", None, None, None)
+            .unwrap();
+    }
+    #[test]
+    fn control_workflow_cross_request_uses_one_ticket_per_verified_step_and_restores_the_same_task()
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("control.db");
+        let db = Database::new(&path).unwrap();
+        let chat = prepare(&db);
+        let first = db
+            .control_workflow_command(command_for(&chat, None, "approve"))
+            .unwrap();
+        assert!(db
+            .control_workflow_command(command_for(&chat, None, "approve"))
+            .is_err());
+        let poll = || command_for(&chat, Some(&first.id), "poll");
+        let (lease, mut note) = start(&db, &chat, &first, TASK);
+        assert_eq!(
+            db.control_workflow_command(poll()).unwrap().state,
+            "running"
+        );
+        step(&db, &lease, &mut note, "click");
+        drop(db);
+        let db = Database::new(&path).unwrap();
+        let next = db.control_workflow_command(poll()).unwrap();
+        assert_eq!(next.state, "ready");
+        assert_eq!(next.remaining, 2);
+        assert!(db
+            .control_workflow_command(poll())
+            .unwrap()
+            .ticket
+            .is_none());
+        let (second, mut note) = start(&db, &chat, &next, "continue");
+        assert_eq!(note.task.position(), 1);
+        assert_eq!(note.task_id.as_deref(), Some(lease.turn.as_str()));
+        assert!(lease.validate(&db, &note).is_err());
+        step(&db, &second, &mut note, "scroll");
+        let next = db.control_workflow_command(poll()).unwrap();
+        let (third, mut note) = start(&db, &chat, &next, "continue");
+        assert_eq!(note.task.position(), 2);
+        step(&db, &third, &mut note, "move");
+        let done = db.control_workflow_command(poll()).unwrap();
+        assert_eq!(done.state, "done");
+        assert!(done.ticket.is_none());
+        let raw: String = db
+            .conn()
+            .query_row("SELECT sealed FROM control_workflows", [], |r| r.get(0))
+            .unwrap();
+        assert!(!raw.contains("History") && !raw.contains(first.ticket.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn control_workflow_never_reopens_paused_cancelled_or_unconfirmed_input() {
+        for action in [
+            "pause",
+            "cancel",
+            "uncertain",
+            "ir_pending",
+            "changed_account",
+            "denied",
+        ] {
+            let db = Database::open_memory().unwrap();
+            let chat = prepare(&db);
+            let first = db
+                .control_workflow_command(command_for(&chat, None, "approve"))
+                .unwrap();
+            let (lease, mut note) = start(&db, &chat, &first, TASK);
+            let call = |op| db.control_workflow_command(command_for(&chat, Some(&first.id), op));
+            let mut forged = command_for(&chat, Some(&first.id), "poll");
+            forged.epoch = "other".into();
+            assert!(db.control_workflow_command(forged).is_err());
+            if action == "changed_account" {
+                db.conn()
+                    .execute(
+                        "UPDATE agent_configs SET base_url='changed' WHERE id='a'",
+                        [],
+                    )
+                    .unwrap();
+            } else if action == "denied" {
+                let mut config = db.load_app_config().unwrap();
+                config.tool_approval_mode = crate::approval::ToolApprovalMode::DenyAll;
+                db.save_app_config(&config).unwrap();
+            } else if matches!(action, "pause" | "cancel") {
+                call(action).unwrap();
+            } else {
+                lease
+                    .access(&db, |g| {
+                        g.in_flight = true;
+                        Ok(())
+                    })
+                    .unwrap();
+                note.uncertain = action == "uncertain";
+                lease.receipt(&db, &note, action != "ir_pending").unwrap();
+            }
+            assert!(lease.receipt(&db, &note, true).is_err(), "{action}");
+            db.finish_agent_task_run(&lease.run, "completed", None, None, None)
+                .unwrap();
+            let paused = call("poll").unwrap();
+            assert!(paused.ticket.is_none(), "{action}");
+            if action == "pause" {
+                assert_eq!(paused.state, "paused");
+                let resumed = call("resume").unwrap();
+                assert_eq!(resumed.state, "ready");
+                assert!(resumed.ticket.is_some());
+            }
+        }
+    }
+    #[test]
+    fn control_workflow_ablation_dispatches_only_for_the_granted_verified_prefix() {
+        // Same recorded local tool receipt and task in both arms. The
+        // independent variable is an explicit task grant. No model or OS
+        // gesture runs in this dispatch test.
+        const PAIRS: usize = 6;
+        let mut issued = [0; 2];
+        let mut completed = [0; 2];
+        for _ in 0..PAIRS {
+            for arm in 0..2 {
+                let db = Database::open_memory().unwrap();
+                let chat = prepare(&db);
+                let status = if arm == 1 {
+                    Some(
+                        db.control_workflow_command(command_for(&chat, None, "approve"))
+                            .unwrap(),
+                    )
+                } else {
+                    None
+                };
+                if let Some(grant) = &status {
+                    let (lease, mut note) = start(&db, &chat, grant, TASK);
+                    step(&db, &lease, &mut note, "click");
+                } else {
+                    let msg = ConversationMessage {
+                        id: Uuid::new_v4().to_string(),
+                        conversation_id: chat.clone(),
+                        role: Role::User,
+                        content: TASK.into(),
+                        tool_call_id: None,
+                        tool_calls: vec![],
+                        artifacts: Some(json!({"kind":"fastComputerUse","computerUseFast":true})),
+                        token_count: 3,
+                        created_at: String::new(),
+                        sort_order: 0,
+                        thinking: None,
+                        image_attachments: None,
+                    };
+                    let launch = db
+                        .create_agent_turn_and_run(
+                            &msg,
+                            "Fixture",
+                            Some("open_ai"),
+                            Some("test"),
+                            &msg.id,
+                        )
+                        .unwrap();
+                    let mut note = history::Note {
+                        task: Checklist::start(TASK),
+                        ..Default::default()
+                    };
+                    let result = json!({"data":{"inputEpochMatched":true,"targetRegionChanged":true,
+                        "evidence":{"delivery":"delivered","effectObserved":true,"effectVerified":true,"uncertain":false}}});
+                    note.record("computer_use", false, Some(&result));
+                    note.task.observe(
+                        &json!({"action":"click","frame":7,"x":200,"y":300}),
+                        &result,
+                        false,
+                    );
+                    db.save_control_note(&chat, &launch.turn_id, &note).unwrap();
+                    db.finish_agent_task_run(&launch.run_id, "completed", None, None, None)
+                        .unwrap();
+                    assert_eq!(note.task.position(), 1);
+                }
+                let poll = || {
+                    db.control_workflow_command(command_for(
+                        &chat,
+                        status.as_ref().map(|s| s.id.as_str()),
+                        "poll",
+                    ))
+                };
+                let next = poll().ok().filter(|s| s.ticket.is_some());
+                if let Some(next) = next {
+                    issued[arm] += 1;
+                    let (lease, mut note) = start(&db, &chat, &next, "continue");
+                    step(&db, &lease, &mut note, "scroll");
+                    let (lease, mut note) = start(&db, &chat, &poll().unwrap(), "continue");
+                    step(&db, &lease, &mut note, "move");
+                    completed[arm] += usize::from(poll().unwrap().state == "done");
+                }
+            }
+        }
+        println!("control_workflow_ablation pairs={PAIRS} task_steps=3 first_receipt=verified next_ticket_without_grant={} next_ticket_with_grant={} completed_without_manual_resume={completed:?} provider_calls=0 physical_inputs=0",issued[0],issued[1]);
+        assert_eq!(issued, [0, PAIRS]);
+        assert_eq!(completed, [0, PAIRS]);
+    }
+    #[test]
+    fn control_workflow_revoked_mount_and_expired_grant_block_delivery() {
+        let db = Database::open_memory().unwrap();
+        let chat = prepare(&db);
+        let first = db
+            .control_workflow_command(command_for(&chat, None, "approve"))
+            .unwrap();
+        let (lease, note) = start(&db, &chat, &first, TASK);
+        assert!(lease
+            .clone()
+            .attach_panel("panel", "new-epoch", Arc::new(AtomicBool::new(true)))
+            .is_err());
+        lease.live.as_ref().unwrap().store(false, Ordering::Release);
+        assert!(lease.validate(&db, &note).is_err());
+        let mut grant = load(&db.conn(), &chat, &first.id).unwrap();
+        grant.expires = 0;
+        store(&db.conn(), &chat, &first.id, &grant).unwrap();
+        let expired = db
+            .control_workflow_command(command_for(&chat, Some(&first.id), "poll"))
+            .unwrap();
+        assert!(expired.ticket.is_none());
+        assert_eq!(expired.state, "expired");
+    }
+    #[test]
+    fn control_workflow_requires_approval_and_bounds_manual_retries() {
+        let db = Database::open_memory().unwrap();
+        let chat = prepare(&db);
+        let mut unapproved = command_for(&chat, None, "approve");
+        unapproved.approved = false;
+        assert!(db.control_workflow_command(unapproved).is_err());
+        for words in [
+            "open Mail; click Send",
+            "点击支付；点击确认",
+            "click A",
+            "scroll down; open calculator",
+            "执行命令",
+        ] {
+            let mut cmd = command_for(&chat, None, "approve");
+            cmd.message = Some(words.into());
+            assert!(db.control_workflow_command(cmd).is_err(), "{words}");
+        }
+        let mut ticket = db
+            .control_workflow_command(command_for(&chat, None, "approve"))
+            .unwrap();
+        for i in 0..=3 {
+            let (lease, _note) = start(&db, &chat, &ticket, if i == 0 { TASK } else { "continue" });
+            db.finish_agent_task_run(&lease.run, "completed", None, None, None)
+                .unwrap();
+            let status = db
+                .control_workflow_command(command_for(&chat, Some(&ticket.id), "poll"))
+                .unwrap();
+            if i == 3 {
+                assert_eq!(status.reason.as_deref(), Some("budget"));
+                assert!(status.ticket.is_none());
+                break;
+            }
+            assert_eq!(status.state, "paused");
+            assert!(status.ticket.is_none());
+            ticket = db
+                .control_workflow_command(command_for(&chat, Some(&ticket.id), "retry"))
+                .unwrap();
+            assert_eq!(ticket.remaining, 2 - i);
+        }
+    }
+}

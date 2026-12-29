@@ -1,7 +1,8 @@
-# Local capability probe only. No capture, microphone, provider or network.
-# A hardware transform plus a device does not prove an encoder session or SDP.
+# The default only probes capabilities. -EncodeFrames 24 also builds a
+# synthetic NV12 test using MinGW-w64 and the hardware-only MFT list.
+# Neither mode uses capture, microphone, a provider or network.
 [CmdletBinding()]
-param()
+param([ValidateRange(0, 120)][int]$EncodeFrames = 0)
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'This probe requires Windows Media Foundation.'
@@ -16,6 +17,14 @@ namespace Nexa {
         struct MediaType { public Guid major, subtype; }
         [DllImport("mfplat.dll")] static extern int MFStartup(uint version, uint flags);
         [DllImport("mfplat.dll")] static extern int MFShutdown();
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
+
+        public static int DesktopMonitorCount() { return GetSystemMetrics(80); } // SM_CMONITORS
+        public static int? ActiveDisplayPaths() {
+            uint paths, modes;
+            return GetDisplayConfigBufferSizes(2, out paths, out modes) == 0 ? (int?)paths : null;
+        }
         [DllImport("mfplat.dll")] static extern int MFTEnumEx(Guid category, uint flags,
             ref MediaType input, ref MediaType output, out IntPtr entries, out uint count);
         [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(IntPtr adapter, uint driver, IntPtr software,
@@ -88,10 +97,34 @@ namespace Nexa {
 '@
 }
 $counts = [Nexa.LiveEncoderProbe]::Run()
+$attempts = @()
+$encoded = 0
+if ($EncodeFrames -gt 0) {
+    $compiler = (Get-Command -CommandType Application 'g++.exe' -ErrorAction Stop).Source
+    $binary = Join-Path ([IO.Path]::GetTempPath()) ("nexa-encoder-" + [guid]::NewGuid().ToString('N') + ".exe")
+    try {
+        & $compiler '-D_WIN32_WINNT=0x0A00' '-std=c++17' '-O2' '-Wall' '-Wextra' '-static' `
+            (Join-Path $PSScriptRoot 'measure-live-encoder.cpp') '-o' $binary `
+            '-lmfplat' '-lmfuuid' '-lole32' '-luuid'
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot build the Media Foundation diagnostic.' }
+        $output = & $binary $EncodeFrames
+        if ($LASTEXITCODE -ne 0) { throw 'The Media Foundation diagnostic failed to initialize.' }
+        $attempts = @(($output | ConvertFrom-Json) | Where-Object { $null -ne $_ })
+        $success = $attempts | Where-Object { $_.errorLine -eq 0 } | Select-Object -First 1
+        if ($success) { $encoded = $success.encodedFrames }
+    } finally {
+        if (Test-Path -LiteralPath $binary) { Remove-Item -LiteralPath $binary -Force }
+    }
+}
 [ordered]@{
+    desktopMonitors = [Nexa.LiveEncoderProbe]::DesktopMonitorCount()
+    activeDisplayPaths = [Nexa.LiveEncoderProbe]::ActiveDisplayPaths()
     d3d11VideoDevice = [bool]$counts[0]
     nv12H264HardwareTransforms = $counts[1]
     activated = $counts[2]
     d3d11Aware = $counts[3]
-    encodedFrames = 0
-} | ConvertTo-Json -Compress
+    syntheticFramesRequested = $EncodeFrames
+    encodedFrames = $encoded
+    attempts = $attempts
+    videoTrackNegotiated = $false
+} | ConvertTo-Json -Depth 4 -Compress

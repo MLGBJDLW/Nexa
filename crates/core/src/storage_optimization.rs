@@ -116,6 +116,8 @@ pub enum OptimizationStatus {
 #[serde(rename_all = "camelCase")]
 pub struct StorageOptimization {
     pub packed_entries: u64,
+    /// Fields sealed and verified by this maintenance job. No user data.
+    pub protected_fields: u64,
     pub packed_bytes: u64,
     /// Change in actual file lengths (including WAL), not logical payload savings.
     pub reclaimed_bytes: u64,
@@ -130,7 +132,7 @@ fn on_disk(stats: &DatabaseStorageStats) -> u64 {
 }
 
 #[cfg(windows)]
-fn available_bytes(directory: &Path) -> std::io::Result<u64> {
+pub(crate) fn available_bytes(directory: &Path) -> std::io::Result<u64> {
     use windows::{core::HSTRING, Win32::Storage::FileSystem::GetDiskFreeSpaceExW};
     let mut available = 0;
     // SAFETY: The path is a NUL-terminated Windows string. The sole writable
@@ -148,7 +150,7 @@ fn available_bytes(directory: &Path) -> std::io::Result<u64> {
 }
 
 #[cfg(unix)]
-fn available_bytes(directory: &Path) -> std::io::Result<u64> {
+pub(crate) fn available_bytes(directory: &Path) -> std::io::Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(directory.as_os_str().as_bytes())?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -227,13 +229,14 @@ impl Database {
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        crate::private_database::unlock(&conn, path)?;
         crate::lexical::register(&conn)?;
         crate::privacy::chat::register(&conn)?;
         snapshot_store::register(&conn)?;
         crate::control_history::register(&conn)?;
         conn.busy_timeout(Duration::from_millis(150))?;
         conn.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE; PRAGMA cache_size=-8192;",
+            "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8192;",
         )?;
         let before = self.storage_stats_on(&conn)?;
         // VACUUM may need two extra copies. Do not begin even the packing
@@ -244,7 +247,13 @@ impl Database {
             return Ok(result);
         }
         if cfg!(any(windows, target_os = "android")) {
-            result.status = protect_legacy_history(self, &conn, &idle, directory)?;
+            result.status = protect_legacy_history(
+                self,
+                &conn,
+                &idle,
+                directory,
+                &mut result.protected_fields,
+            )?;
             if result.status != OptimizationStatus::Complete {
                 return Ok(result);
             }
@@ -566,9 +575,38 @@ fn protect_legacy_history(
     conn: &Connection,
     idle: &impl Fn() -> bool,
     directory: &Path,
+    protected_fields: &mut u64,
 ) -> Result<OptimizationStatus, CoreError> {
-    use crate::control_history::{open, seal};
+    use crate::control_history::{open, seal, LEGACY_SEAL};
     for (table, owner, key, column, kind) in [
+        (
+            "messages",
+            "conversation_id",
+            "id",
+            "content",
+            "legacy.content",
+        ),
+        (
+            "messages",
+            "conversation_id",
+            "id",
+            "thinking",
+            "legacy.thinking",
+        ),
+        (
+            "messages",
+            "conversation_id",
+            "id",
+            "artifacts_json",
+            "legacy.content",
+        ),
+        (
+            "messages",
+            "conversation_id",
+            "id",
+            "artifacts_json",
+            "legacy.instructions",
+        ),
         (
             "agent_traces",
             "conversation_id",
@@ -624,14 +662,37 @@ fn protect_legacy_history(
             [],
             |r| r.get(0),
         )?;
+        let live = table == "messages";
+        // Migrate only the two private strings, preserving unrelated
+        // metadata and any concurrent edits to other JSON members.
+        let (value, replacement) = if column == "artifacts_json" {
+            let field = if kind == "legacy.content" {
+                "llmContextContent"
+            } else {
+                "computerUseInstructions"
+            };
+            (
+                format!("CASE WHEN json_valid(artifacts_json) THEN CASE WHEN json_type(artifacts_json, '$.{field}')='text' THEN json_extract(artifacts_json, '$.{field}') END END"),
+                format!("json_set(artifacts_json, '$.{field}', ?1)"),
+            )
+        } else {
+            (column.to_owned(), "?1".to_owned())
+        };
+        let eligibility = if live {
+            format!(" AND conversation_id GLOB 'fast-control-*' AND ({value}) NOT GLOB 'nexa-bar:v1:*'
+                AND ({value}) NOT GLOB '{LEGACY_SEAL}*'
+                AND NOT EXISTS(SELECT 1 FROM agent_task_runs t WHERE t.conversation_id=messages.conversation_id AND t.finished_at IS NULL)")
+        } else {
+            String::new()
+        };
         let mut select = conn.prepare(&format!(
-            "SELECT rowid,{owner},{key},{column} FROM {table}
-            WHERE rowid>?1 AND rowid<=?2 AND typeof({column})='text' AND {column}!=''
-            AND octet_length({column})<=?3
+            "SELECT rowid,{owner},{key},{value} FROM {table}
+            WHERE rowid>?1 AND rowid<=?2 AND typeof({column})='text' AND octet_length({column})<=?3
+            AND ({value})!='' {eligibility}
             ORDER BY rowid LIMIT 32"
         ))?;
-        let replace=format!("UPDATE {table} SET {column}=?1 WHERE rowid=?2 AND {owner}=?3 AND {key}=?4 AND {column}=?5");
-        let verify=format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE rowid=?2 AND {owner}=?3 AND {key}=?4 AND {column}=?1)");
+        let replace=format!("UPDATE {table} SET {column}={replacement} WHERE rowid=?2 AND {owner}=?3 AND {key}=?4 AND ({value})=?5 {eligibility}");
+        let verify=format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE rowid=?2 AND {owner}=?3 AND {key}=?4 AND ({value})=?1)");
         let mut cursor = i64::MIN;
         while cursor < end {
             if !idle() {
@@ -663,7 +724,12 @@ fn protect_legacy_history(
                         ));
                     }
                     bytes += (raw.len() + encoded.len()) as u64;
-                    batch.push((cursor, chat, id, raw, encoded));
+                    let stored = if live {
+                        rusqlite::types::Value::Text(format!("{LEGACY_SEAL}{encoded}"))
+                    } else {
+                        rusqlite::types::Value::Blob(encoded.into_bytes())
+                    };
+                    batch.push((cursor, chat, id, raw, stored));
                     if bytes >= 2 * 1024 * 1024 {
                         break;
                     }
@@ -678,35 +744,32 @@ fn protect_legacy_history(
                 return Ok(OptimizationStatus::LowSpace);
             }
             let mut stale = false;
+            let mut verified = 0;
             if !commit_if_idle(database, idle, |tx| {
                 let mut update = tx.prepare_cached(&replace)?;
                 let mut readback = tx.prepare_cached(&verify)?;
                 for (rowid, chat, id, raw, encoded) in batch {
-                    if update.execute(rusqlite::params![
-                        encoded.as_bytes(),
-                        rowid,
-                        chat,
-                        id,
-                        raw
-                    ])? == 0
-                    {
+                    if update.execute(rusqlite::params![encoded, rowid, chat, id, raw])? == 0 {
                         // Another writer may have edited or removed the row
                         // after the read snapshot. Retry during the next idle pass.
                         stale = true;
                         break;
                     }
-                    if !readback.query_row(
-                        rusqlite::params![encoded.as_bytes(), rowid, chat, id],
-                        |r| r.get::<_, bool>(0),
-                    )? {
+                    if !readback.query_row(rusqlite::params![encoded, rowid, chat, id], |r| {
+                        r.get::<_, bool>(0)
+                    })? {
                         return Err(CoreError::Internal(
                             "History changed during protected storage verification.".into(),
                         ));
                     }
+                    verified += 1;
                 }
                 Ok(())
-            })? || stale
-            {
+            })? {
+                return Ok(OptimizationStatus::InUse);
+            }
+            *protected_fields += verified;
+            if stale {
                 return Ok(OptimizationStatus::InUse);
             }
         }
@@ -717,6 +780,57 @@ fn protect_legacy_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn legacy_control_rows_are_sealed_without_retroactive_expiry_or_search_leaks() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("controls.db");
+        let db = Database::new(&path).unwrap();
+        db.conn().execute_batch("INSERT INTO conversations(id,provider,model) VALUES
+          ('fast-control-legacy','p','m'),('ordinary','p','m');
+          INSERT INTO messages(id,conversation_id,role,content,thinking,created_at) VALUES
+          ('legacy','fast-control-legacy','assistant','legacy body','legacy thought',datetime('now','-40 days')),
+          ('normal','ordinary','user','ordinary message',NULL,datetime('now'));
+          UPDATE messages SET artifacts_json=json_object('llmContextContent','old context','computerUseInstructions','old instructions','untouched',1) WHERE id='legacy';").unwrap();
+        let reader = Connection::open(&path).unwrap();
+        let migrate = |idle: bool| {
+            let mut count = 0;
+            let status =
+                protect_legacy_history(&db, &reader, &|| idle, directory.path(), &mut count)
+                    .unwrap();
+            (status, count)
+        };
+        assert_eq!(migrate(false), (OptimizationStatus::InUse, 0));
+        assert_eq!(migrate(true), (OptimizationStatus::Complete, 4));
+        assert_eq!(migrate(true), (OptimizationStatus::Complete, 0));
+        crate::control_history::prune(&db.conn()).unwrap();
+        let stored: String = reader
+            .query_row("SELECT content FROM messages WHERE id='legacy'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(!stored.contains("legacy body"));
+        assert!(
+            crate::control_history::load("fast-control-legacy", "other", "content", stored)
+                .is_err()
+        );
+        let messages = db.get_messages("fast-control-legacy").unwrap();
+        assert_eq!(messages[0].content, "legacy body");
+        let metadata = messages[0].artifacts.as_ref().unwrap();
+        assert_eq!(metadata["llmContextContent"], "old context");
+        assert_eq!(metadata["computerUseInstructions"], "old instructions");
+        assert_eq!(metadata["untouched"], 1);
+        assert_eq!(messages[0].thinking.as_deref(), Some("legacy thought"));
+        let indexed: String = reader
+            .query_row(
+                "SELECT group_concat(message_id) FROM fts_messages",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed, "normal");
+    }
+
     #[cfg(windows)]
     #[test]
     fn legacy_audit_sealing_is_idle_only_owner_bound_and_idempotent() {
@@ -732,7 +846,7 @@ mod tests {
         let reader = Connection::open(&path).unwrap();
         db.conn().execute_batch("CREATE TEMP TRIGGER corrupt_history AFTER UPDATE OF trace_json ON agent_traces BEGIN
             UPDATE agent_traces SET trace_json='damaged' WHERE id=NEW.id; END;").unwrap();
-        assert!(protect_legacy_history(&db, &reader, &|| true, directory.path()).is_err());
+        assert!(protect_legacy_history(&db, &reader, &|| true, directory.path(), &mut 0).is_err());
         let intact: bool = db
             .conn()
             .query_row(
@@ -747,12 +861,12 @@ mod tests {
             .execute_batch("DROP TRIGGER corrupt_history;")
             .unwrap();
         assert_eq!(
-            protect_legacy_history(&db, &reader, &|| false, directory.path()).unwrap(),
+            protect_legacy_history(&db, &reader, &|| false, directory.path(), &mut 0).unwrap(),
             OptimizationStatus::InUse
         );
         let seal = || {
             assert_eq!(
-                protect_legacy_history(&db, &reader, &|| true, directory.path()).unwrap(),
+                protect_legacy_history(&db, &reader, &|| true, directory.path(), &mut 0).unwrap(),
                 OptimizationStatus::Complete
             );
             db.conn()

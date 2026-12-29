@@ -459,6 +459,20 @@ pub fn desktop_shortcut_allowed(key: &str) -> bool {
 /// Provider-side mistakes can be corrected before the utterance is consumed.
 /// The windows adapter still checks the actual target, pixels and permissions.
 pub(crate) fn valid_proposal(args: &Value) -> bool {
+    #[cfg(all(windows, feature = "desktop-control"))]
+    if args["action"] == "annotate" {
+        return crate::tools::computer_use_tool::fast_live::annotations_enabled()
+            && args["frame"].as_u64().is_some_and(|n| n > 0)
+            && args
+                .get("display_index")
+                .is_none_or(|i| i.as_u64().is_some_and(|n| n < 32))
+            && args.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "action" | "frame" | "display_index" | "edits"))
+            })
+            && crate::tools::desktop_annotations::valid(&args["edits"]);
+    }
     if args["action"] == crate::tools::verified_sequence::ACTION {
         return crate::tools::verified_sequence::desktop(args).is_some();
     }

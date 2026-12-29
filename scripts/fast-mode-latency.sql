@@ -141,7 +141,7 @@ WITH turns AS MATERIALIZED (
 ), batches AS (
     SELECT run_id, category,
            CASE WHEN failed=0 AND error_code IS NULL AND batch_replay=0
-                 AND batch_planned IN (2,3) AND batch_completed=batch_planned
+                 AND batch_planned IN (2,3,4,5,6) AND batch_completed=batch_planned
                  AND json_array_length(batch_steps)=batch_planned
                  AND NOT EXISTS (
                      SELECT 1 FROM json_each(batch_steps) s

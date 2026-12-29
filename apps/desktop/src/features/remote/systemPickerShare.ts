@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { openScreenCapture } from '../../lib/screenCapture';
 import { encodeScreenCaptureFrame } from '../../lib/screenCaptureFrame';
+import { PickerEncoder } from './screenVideo';
 
 /** The OS owns source selection. Encode only in response to a paired viewer's pull. */
 export async function shareFromSystemPicker(deviceId: string, signal: AbortSignal) {
@@ -8,24 +9,36 @@ export async function shareFromSystemPicker(deviceId: string, signal: AbortSigna
   const capture = await openScreenCapture();
   const video = document.createElement('video');
   const canvas = document.createElement('canvas');
+  const encoder = new PickerEncoder();
+  let disposed = false;
   const track = capture.stream.getVideoTracks()[0];
   const reply = (requestId: string | null, image: {base64: string; width: number; height: number} | null) =>
     invoke('remote_screen_picker_reply_cmd', {deviceId, source, requestId, image});
   const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    encoder.reset();
     track?.removeEventListener('ended', ended);
     capture.stop();
     video.pause();
     video.srcObject = null;
   };
   const ended = () => { dispose(); void reply(null, null).catch(() => {}); };
-  const onmessage = (requestId: string | null) => {
-    if (requestId === null) { dispose(); return; }
+  const onmessage = async (event: string | {requestId:string; continueStream:boolean} | null) => {
+    if (event === null) { dispose(); return; }
+    if (disposed) return;
+    const requestId = typeof event === 'string' ? event : event.requestId;
     let image = null;
     try {
-      const frame = encodeScreenCaptureFrame(video, video.videoWidth, video.videoHeight, canvas);
-      if (frame) image = {base64: frame.base64, width: canvas.width, height: canvas.height};
+      if (typeof event !== 'string') image = await encoder.encode(video, event.continueStream);
+      else encoder.reset();
+      if (disposed || track?.readyState !== 'live') return;
+      if (!image) {
+        const frame = encodeScreenCaptureFrame(video, video.videoWidth, video.videoHeight, canvas);
+        if (frame) image = {base64: frame.base64, width: canvas.width, height: canvas.height};
+      }
     } catch { /* The OS can end capture between a pull and the canvas draw. */ }
-    void reply(requestId, image).catch(dispose);
+    if (!disposed) void reply(requestId, image ?? null).catch(dispose);
   };
   signal.addEventListener('abort', ended, {once: true});
   try {

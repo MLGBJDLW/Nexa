@@ -1,4 +1,12 @@
 {
+  "savedTeams": "保存済みチーム",
+  "teamName": "チーム名",
+  "teamHint": "モデル・役割・品質設定をこの端末に保存し、他のチャットで利用できます。",
+  "customAdvisor": "カスタムアドバイザー",
+  "advisorName": "固有の名前",
+  "advisorBrief": "担当範囲と確認事項",
+  "advisorDefault": "プリセットはメイン接続を使用します。他のモデルを使うには役割を割り当ててください。追加の呼び出しはトークンを消費します。",
+  "advisorSkipped": "スキップ",
   "architecture": "構成",
   "roleAssignment": "モデルの役割",
   "actorRole": "実行と回答",

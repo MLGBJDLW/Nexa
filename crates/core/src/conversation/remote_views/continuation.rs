@@ -5,6 +5,8 @@ use crate::{
     },
     db::Database,
     error::CoreError,
+    mixture_of_agents::{MoaPresetId, MoaRoleModels},
+    quality_profile::OrchestrationProfile,
     runtime::StartTurnRequest,
 };
 use serde_json::{json, Value};
@@ -332,6 +334,74 @@ impl Database {
             "orchestrationProfile":mode("orchestrationProfile", "/orchestrationProfile/profile", "balanced"),
             "customOrchestration":runtime.and_then(|r|r.get("customOrchestration"))
         });
-        Ok(Some(serde_json::from_value(request)?))
+        let mut request: StartTurnRequest = serde_json::from_value(request)?;
+        // The desktop launch path strips caller-provided markers and writes
+        // these fields from the typed selection on the original user row.
+        // Never recover an advisor from a phone payload, an interaction
+        // answer, a trace, a newer conversation default or a partial roster.
+        if request.collaboration_mode.is_moa() {
+            if let Some(stored) = user.get("moaRoles") {
+                let marker = &user["collaborationMode"];
+                if marker["kind"] != "agentCollaborationMode"
+                    || marker["version"] != 1
+                    || marker["mode"] != request.collaboration_mode.as_str()
+                    || marker["preset"] != request.moa_preset.as_str()
+                {
+                    return Ok(None);
+                }
+                let Ok(roles) = serde_json::from_value::<MoaRoleModels>(stored.clone()) else {
+                    return Ok(None);
+                };
+                if roles.validate().is_err() {
+                    return Ok(None);
+                }
+                // Preflight reads no advisor credentials. Normal launch
+                // rechecks the bindings and applies the current host policy.
+                {
+                    let conn = self.conn();
+                    let mut same = conn.prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM agent_configs WHERE id=?1
+                         AND provider=?2 AND provider_endpoint_id IS ?3)",
+                    )?;
+                    for (_, _, pick) in roles.assignments() {
+                        if !same.query_row(
+                            rusqlite::params![
+                                pick.connection_id,
+                                pick.provider,
+                                pick.provider_endpoint_id
+                            ],
+                            |row| row.get::<_, bool>(0),
+                        )? {
+                            return Ok(None);
+                        }
+                    }
+                }
+                request.moa_roles = Some(roles);
+            } else if request.moa_preset == MoaPresetId::Custom {
+                return Ok(None);
+            }
+        }
+        // A retry before runtime initialization has only the launch record.
+        // An explicit runtime value (including null) always takes precedence.
+        if request.orchestration_profile == OrchestrationProfile::Custom
+            && runtime
+                .and_then(|config| config.get("customOrchestration"))
+                .is_none()
+        {
+            if let Some(stored) = user.get("customOrchestration") {
+                let marker = &user["orchestrationProfile"];
+                if marker["kind"] != "orchestrationProfile"
+                    || marker["version"] != 1
+                    || marker["profile"] != "custom"
+                {
+                    return Ok(None);
+                }
+                let Ok(options) = serde_json::from_value(stored.clone()) else {
+                    return Ok(None);
+                };
+                request.custom_orchestration = Some(options);
+            }
+        }
+        Ok(Some(request))
     }
 }

@@ -35,14 +35,13 @@ class PhoneScreenEvidenceTest {
         assertEquals("clicked-frame", refreshed(original.copy(controls = original.controls.toList())))
     }
 
-    @Test fun animatedGamesNeedFreshUnmaskedAndUnchangedContactTiles() {
+    @Test fun unrelatedAnimationOutsideTheTapNeighborhoodDoesNotInvalidateAStablePoint() {
         val game = original.copy(editorSignature = null)
         val tap = phoneTaps(512f, 768f, 1).single()
-        val area = requireNotNull(game.gameContact(tap,2f,2000,true))
-        assertNull(game.gameContact(tap,2f,6001,true))
-        assertNull(game.gameContact(tap,2f,100,false))
-        assertNull(original.gameContact(tap,2f,100,true))
-        assertNull(game.gameContact(tap.copy(y=1530f,endY=1530f),2f,100,true))
+        val area = requireNotNull(game.contactRegion(tap,2f))
+        assertEquals(TouchBox(244,372,269,397),area)
+        assertNull(game.contactRegion(tap,Float.NaN))
+        assertNull(game.tapPoint(256.0,800.0)) // keyboard stays masked
         val stride = (game.imageWidth+31)/32
         fun grid(changed: Int) = PhonePixelGrid(game.imageWidth,game.imageHeight,
             List(stride*((game.imageHeight+31)/32)){ byteArrayOf(if(it == changed) 1 else 0) })

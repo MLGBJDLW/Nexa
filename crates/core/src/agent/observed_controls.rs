@@ -18,6 +18,7 @@ pub(super) struct ObservedControls {
     pub(super) units: super::fast_window_action::PointUnits,
     image_control: Option<String>,
     references: BTreeMap<String, Value>,
+    phone_points: BTreeMap<String, [u64; 2]>,
 }
 
 /// A temporary provider declaration belongs to the exact message revision
@@ -71,6 +72,7 @@ struct Choice {
     text: Option<String>,
     highlight_style: Option<String>,
     guide_label: Option<String>,
+    tap_count: Option<u8>,
 }
 
 // Some local chat templates repeat the tab or full surface even with a short
@@ -271,10 +273,22 @@ impl ObservedControls {
         };
         let mut json = serde_json::Deserializer::from_str(&content[start..]).into_iter::<Value>();
         let mut view = json.next()?.ok()?;
+        // The phone always records effectMayHaveOccurred for dispatched
+        // input, including verified launches and text readbacks. Rebind only
+        // a corroborated fresh result, never an uncertain acknowledgement.
+        let verified_phone_result = field == "node_id"
+            && [source, &view].into_iter().all(|result| {
+                result["verified"] == true
+                    && result["actionAccepted"] == true
+                    && result["actionPerformed"] == true
+                    && result["actionOutcomeUnknown"] == false
+                    && result["code"].is_null()
+                    && result["observationPending"] != true
+            });
         if view["observationId"] != observation
             || view["actionOutcomeUnknown"] == true
             || view["observationPending"] == true
-            || view["effectMayHaveOccurred"] == true
+            || (view["effectMayHaveOccurred"] == true && !verified_phone_result)
             || source["deliveryStatus"] == "uncertain"
         {
             return None;
@@ -303,6 +317,17 @@ impl ObservedControls {
         // short name is a reference, never an approval or an access token.
         let nonce = offer_short_ids.then(|| uuid::Uuid::new_v4().simple().to_string());
         let mut references = BTreeMap::new();
+        let mut phone_points = BTreeMap::new();
+        let phone_grid = (field == "node_id"
+            && identity(&source["frameId"]).is_some()
+            && source["frameId"] == view["frameId"]
+            && source["image"] == view["image"])
+            .then(|| {
+                source["image"]["width"]
+                    .as_u64()
+                    .zip(source["image"]["height"].as_u64())
+            })
+            .flatten();
         let mut named = false;
         for (i, item) in view[list].as_array_mut()?.iter_mut().enumerate() {
             if item["disabled"] == true
@@ -337,6 +362,18 @@ impl ObservedControls {
                 continue;
             };
             let alias = format!("{prefix}{}-{}", &nonce[..8], i + 1);
+            if let Some((width, height)) = phone_grid {
+                // Never synthesize a point from display bounds, a guessed
+                // ancestor, an old frame or a provider-supplied coordinate.
+                if item["clickNodeId"] == *id {
+                    if let Ok([x, y]) = serde_json::from_value::<[u64; 2]>(item["tapPoint"].clone())
+                    {
+                        if x < width && y < height {
+                            phone_points.insert(alias.clone(), [x, y]);
+                        }
+                    }
+                }
+            }
             references.insert(alias.clone(), id.clone());
             item["control"] = Value::String(alias);
         }
@@ -372,6 +409,7 @@ impl ObservedControls {
             } else {
                 // Keep the original complete controls over aliases on large pages.
                 references.clear();
+                phone_points.clear();
                 image_control = None;
             }
         }
@@ -385,6 +423,7 @@ impl ObservedControls {
             units: Default::default(),
             image_control,
             references,
+            phone_points,
         })
     }
 
@@ -416,6 +455,13 @@ impl ObservedControls {
             });
         }
         tool.description = r#"Use a visible control from the latest observation. Match the entire name. Example: {"action":"click","control":"<control>"}. Even for links or page changes, click the requested control. Never guess a URL. For other operations use the full target form. Verify results."#.into();
+        if self.field == "node_id" {
+            tool.description = if properties["action"]["enum"].as_array()?.iter().any(|v| v == "click") {
+                "Use a current Android control for click, set_text, scroll_forward or scroll_backward. Add text only with set_text. Tap on a clickable control requires its current screenshot tapPoint. For other actions use the full phone target and observation_id. Verify the new result before continuing."
+            } else {
+                "For a guide use highlight with the current Android control. Do not send input."
+            }.into();
+        }
         let actions = tool.parameters["properties"]["action"]["enum"].as_array_mut();
         if let Some(actions) = actions {
             actions.sort_by_key(|action| match action.as_str() {
@@ -496,10 +542,21 @@ impl ObservedControls {
                 | ("element_id", "set_value")
                 | ("node_id", "set_text")
         );
-        let pointing =
-            choice.action == "click" || (choice.action == "highlight" && self.field != "node_id");
+        let phone = self.field == "node_id";
+        let tap = phone && choice.action == "tap";
+        let pointing = choice.action == "click"
+            || (choice.action == "highlight" && (!phone || self.target["device_id"] == "local"))
+            || (phone
+                && matches!(
+                    choice.action.as_str(),
+                    "tap" | "scroll_forward" | "scroll_backward"
+                ));
         if writing != choice.text.is_some()
             || (!writing && !pointing)
+            || (phone && choice.guide_label.is_some())
+            || choice
+                .tap_count
+                .is_some_and(|count| !tap || !matches!(count, 1 | 2))
             || (choice.action != "highlight"
                 && (choice.highlight_style.is_some() || choice.guide_label.is_some()))
         {
@@ -507,7 +564,16 @@ impl ObservedControls {
         }
         let mut args =
             json!({"action":choice.action,"target":self.target,"observation_id":self.observation});
-        args[self.field] = self.references.get(&choice.control)?.clone();
+        if tap {
+            let [x, y] = self.phone_points.get(&choice.control)?;
+            args["x"] = json!(x);
+            args["y"] = json!(y);
+            if let Some(count) = choice.tap_count {
+                args["tap_count"] = json!(count);
+            }
+        } else {
+            args[self.field] = self.references.get(&choice.control)?.clone();
+        }
         if let Some(text) = choice.text {
             args["text"] = Value::String(text);
         }
@@ -679,6 +745,7 @@ mod tests {
             units: Default::default(),
             image_control: None,
             references: BTreeMap::from([("B1".into(), json!("e_1"))]),
+            phone_points: BTreeMap::new(),
         };
         let parameters = json!({"type":"object","required":["action","target"],"properties":{"action":{},"target":{},"target_ref":{},"observation_id":{}}});
         let mut defs = vec![ToolDefinition {
@@ -753,6 +820,70 @@ mod tests {
             invalid[field] = value;
             assert!(bindings.resolve(&[call(invalid)]).is_none(), "{field}");
         }
+    }
+
+    #[test]
+    fn phone_control_handles_bind_to_one_current_frame_and_reject_mixed_input() {
+        let view = json!({"observationId":"fresh","deviceId":"local","packageName":"app.test",
+            "frameId":"shot","image":{"width":320,"height":640},
+            "nodes":[{"nodeId":3,"clickNodeId":3,"scrollNodeId":3,"tapPoint":[80,91]},
+                     {"nodeId":4,"clickNodeId":3,"tapPoint":[12,99]}]});
+        let receipt = json!({"kind":"phoneObservation","result":{
+            "observationId":"fresh","deviceId":"local","packageName":"app.test",
+            "frameId":"shot","image":{"width":320,"height":640}}});
+        let inspect = |view: &Value, receipt: &Value| {
+            ObservedControls::inspect("phone_control", &mut view.to_string(), receipt, true, false)
+        };
+        let controls = inspect(&view, &receipt).unwrap();
+        let mut keys = controls.references.keys();
+        let button = keys.next().unwrap();
+        let label = keys.next().unwrap();
+        for action in [
+            "click",
+            "scroll_forward",
+            "scroll_backward",
+            "highlight",
+            "tap",
+        ] {
+            let bound = controls
+                .resolve(&[call(json!({"control":button,"action":action}))])
+                .unwrap();
+            let args: Value = serde_json::from_str(&bound.args).unwrap();
+            assert_eq!(args["target"]["package_name"], "app.test");
+            assert_eq!(args["observation_id"], "fresh");
+            if action == "tap" {
+                assert_eq!(args["x"], 80);
+                assert_eq!(args["y"], 91);
+                assert!(args.get("node_id").is_none());
+            } else {
+                assert_eq!(args["node_id"], 3);
+            }
+        }
+        for invalid in [
+            json!({"action":"tap","control":label}),
+            json!({"action":"tap","control":button,"x":9,"y":9}),
+            json!({"action":"tap","control":button,"observation_id":"old"}),
+            json!({"action":"tap","control":button,"tap_count":3}),
+            json!({"action":"scroll_forward","control":button,"tap_count":1}),
+            json!({"action":"highlight","control":button,"guide_label":"unsupported"}),
+        ] {
+            assert!(controls.resolve(&[call(invalid)]).is_none());
+        }
+        let mut action = view.clone();
+        for (key, value) in [
+            ("actionAccepted", true),
+            ("actionPerformed", true),
+            ("verified", true),
+            ("actionOutcomeUnknown", false),
+            ("effectMayHaveOccurred", true),
+        ] {
+            action[key] = json!(value);
+        }
+        assert!(inspect(&action, &receipt).is_none());
+        let verified = json!({"kind":"phoneObservation","result":action});
+        assert!(inspect(&action, &verified).is_some());
+        action["actionOutcomeUnknown"] = json!(true);
+        assert!(inspect(&action, &verified).is_none());
     }
 
     #[test]

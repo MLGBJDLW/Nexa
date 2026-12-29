@@ -243,6 +243,18 @@ fn approval_context_failure(
 /// event, checkpoint and future replay of this conversation.
 fn retain_screen_receipt(tool_name: &str, result: &mut crate::tools::ToolResult) {
     use serde_json::Value;
+    // A named-page read is current context only. Replaying a cleartext
+    // directory or page through durable tool logs would bypass page seals.
+    if tool_name == "update_scratchpad" && !result.is_error {
+        if let Ok(payload) = serde_json::from_str::<Value>(&result.content) {
+            if let Some(notes) = payload["notes"].as_array() {
+                result.content = serde_json::json!({"listed":notes.len()}).to_string();
+            } else if payload.get("untrustedNote").is_some() {
+                result.content = serde_json::json!({"read":true}).to_string();
+            }
+        }
+        return;
+    }
     let Some(root) = result.artifacts.as_mut() else {
         return;
     };
@@ -794,7 +806,7 @@ fn action_reconciliation_blocks(tool_name: &str, args: &serde_json::Value) -> bo
     match tool_name {
         "nexa_desktop" => !matches!(
             args["action"].as_str(),
-            Some("observe" | "look" | "list_windows" | "highlight")
+            Some("observe" | "look" | "list_windows" | "highlight" | "annotate")
         ),
         "computer_control" | "desktop_automation" => true,
         "phone_control" => crate::tools::phone_control_tool::is_phone_mutation(args),
@@ -1511,7 +1523,10 @@ impl ToolDispatchRuntime<'_> {
                                 elapsed: Duration::ZERO,
                             };
                         }
-                        let delegated = nexa_mode_action(self.config, &execution_call.name);
+                        // A request to operate the desktop is not an approval
+                        // to display a public text label on top of other apps.
+                        let delegated = nexa_mode_action(self.config, &execution_call.name)
+                            && !(execution_call.name == "nexa_desktop" && parsed_args["action"] == "annotate");
                         let approval_mode = if delegated {
                             ToolApprovalMode::AllowAll
                         } else {
@@ -1564,13 +1579,24 @@ impl ToolDispatchRuntime<'_> {
                         #[cfg(not(all(windows, feature = "desktop-control")))]
                         let submission_review = false;
                         let submission_review = submission_review || (execution_call.name=="nexa_desktop" && parsed_args.get("confirm_ms").is_some());
-                        if delegated && self.config.tool_approval_mode == ToolApprovalMode::Ask {
+                        let bounded = self.config.panel_plan.as_ref().is_some_and(|p|p.workflow.is_some());
+                        if bounded && (submission_review || !delegated || self.config.tool_approval_mode==ToolApprovalMode::DenyAll
+                            || execution_call.name!="nexa_desktop" || tool_calls.len()!=1 || self.live_voice || workspace_isolation) {
+                            let result=crate::tools::structured_tool_error_result_with_side_effect(
+                                &tc.id,"control_workflow_denied","The workflow cannot authorize this operation. No input was sent.",
+                                serde_json::json!({"recovery":"Stop and request a separate user action."}),false,crate::tools::ToolSideEffect::NotStarted,None);
+                            return FinishedToolExecution{index,call:tc,timeout:tool_timeout,
+                                outcome:ToolExecutionOutcome::Result(result,ToolRunStatus::Declined),elapsed:Duration::ZERO};
+                        }
+                        if delegated && (self.config.tool_approval_mode == ToolApprovalMode::Ask || bounded) {
                             let phone = execution_call.name=="phone_control";
                             let host_sensitive = submission_review || (phone && self.tools.get("phone_control")
                                 .is_some_and(|tool|tool.sensitive_control_target(parsed_args)));
+                            let workflow_review = bounded && (matches!(parsed_args["action"].as_str(),Some("drag"|"type"))
+                                || (parsed_args["action"]=="click" && self.config.tool_approval_mode==ToolApprovalMode::Ask));
                             if let Some(reason)=super::desktop_review::classify(
                                 &execution_call.name,if phone{phone_prompt}else{desktop_prompt},parsed_args,host_sensitive
-                            ) {
+                            ).or(workflow_review.then_some("sensitive")) {
                                 #[cfg(all(windows,feature="desktop-control"))]
                                 let reservation=if !phone {
                                     self.tools.get("nexa_desktop").and_then(|tool|tool.desktop_camera(execution_conversation_id?))
@@ -3705,6 +3731,31 @@ mod visual_attachment_tests {
             }],
         )
         .is_none());
+    }
+
+    #[test]
+    fn scratchpad_pages_are_not_mirrored_in_durable_tool_receipts() {
+        use crate::tool_argument_projection::audit_safe_arguments_string;
+        use crate::tools::ToolResult;
+        let raw = r#"{"action":"replace","path":"private/path","content":"private value"}"#;
+        for text in [raw, &raw[..raw.len() - 2]] {
+            assert!(!audit_safe_arguments_string("update_scratchpad", text).contains("private"));
+        }
+        for content in [
+            r#"{"untrustedNote":"private value"}"#,
+            r#"{"notes":[{"path":"private/path"}]}"#,
+        ] {
+            let mut result = ToolResult {
+                call_id: "id".into(),
+                is_error: false,
+                content: content.into(),
+                artifacts: None,
+            };
+            let model = result.llm_context_content();
+            retain_screen_receipt("update_scratchpad", &mut result);
+            assert!(model.contains("private"));
+            assert!(!result.content.contains("private"));
+        }
     }
 
     #[test]

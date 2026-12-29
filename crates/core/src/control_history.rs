@@ -8,6 +8,9 @@ use std::borrow::Cow;
 pub(crate) mod task;
 
 const PREFIX: &str = "nexa-bar:v1:";
+// Mark old rows separately so sealing them does not retroactively put
+// user history under the 30-day expiry of new private bar messages.
+pub(crate) const LEGACY_SEAL: &str = "nexa-migrated:v1:";
 const TTL: i64 = 30 * 86400;
 
 /// Archived text and audit records use SQLite BLOBs so user text cannot
@@ -196,11 +199,15 @@ pub(crate) fn store<'a>(
 }
 
 pub(crate) fn load(chat: &str, id: &str, field: &str, value: String) -> Result<String, CoreError> {
-    if chat.starts_with("fast-control-") && value.starts_with(PREFIX) {
-        open(chat, id, field, &value)
-    } else {
-        Ok(value)
+    if chat.starts_with("fast-control-") {
+        if let Some(sealed) = value.strip_prefix(LEGACY_SEAL) {
+            return open(chat, id, &format!("legacy.{field}"), sealed);
+        }
+        if value.starts_with(PREFIX) {
+            return open(chat, id, field, &value);
+        }
     }
+    Ok(value)
 }
 
 pub(crate) fn project_artifacts(
@@ -274,6 +281,10 @@ pub(crate) fn prune(conn: &rusqlite::Connection) -> Result<(), CoreError> {
 pub(crate) struct Note {
     #[serde(default)]
     pub task: task::Checklist,
+    /// Only an admitted continuation can share an earlier notebook.
+    /// For a new or legacy task the owner is the current turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) task_id: Option<String>,
     pub completed: u32,
     pub failed: u32,
     pub uncertain: bool,
@@ -296,7 +307,9 @@ pub(crate) struct BatchProgress {
 impl BatchProgress {
     fn read(sequence: &Value) -> Option<Self> {
         let steps = sequence["steps"].as_array()?;
-        if !(2..=3).contains(&steps.len()) || sequence["total"].as_u64()? != steps.len() as u64 {
+        if !(2..=crate::tools::verified_sequence::MAX_NAMED_STEPS).contains(&steps.len())
+            || sequence["total"].as_u64()? != steps.len() as u64
+        {
             return None;
         }
         let verified = sequence["completed"].as_u64()?;
@@ -353,7 +366,9 @@ impl Note {
                 && phone["actionAccepted"] == true
                 && phone["actionPerformed"] == true
                 && phone["actionOutcomeUnknown"] == false
-                && (phone["textMatched"] == true || phone["screenChanged"] == true);
+                && (phone["textMatched"] == true
+                    || phone["screenChanged"] == true
+                    || (phone["verified"] == true && phone["inputMethod"] == "package_intent"));
             a["data"]["evidence"]["uncertain"] == true
                 || a["actionOutcomeUnknown"] == true
                 || phone["actionOutcomeUnknown"] == true
@@ -400,10 +415,12 @@ impl Database {
         let sealed = seal(chat, turn, "note", &serde_json::to_string(note)?)?;
         let db = self.conn();
         prune_notes(&db)?;
-        db.execute("INSERT INTO control_resume_notes(conversation_id,turn_id,sealed_note,expires_at,pending,resumed)
-            SELECT ?1,?2,?3,unixepoch()+?4,?5,?6 FROM conversation_turns WHERE id=?2 AND conversation_id=?1
-            ON CONFLICT(conversation_id,turn_id) DO UPDATE SET sealed_note=excluded.sealed_note, expires_at=excluded.expires_at, pending=excluded.pending,resumed=excluded.resumed",
-            params![chat,turn,sealed,TTL,note.task.pending() || note.uncertain,note.task.resumed])?;
+        db.execute("INSERT INTO control_resume_notes(conversation_id,turn_id,sealed_note,expires_at,pending,resumed,task_id,paused)
+            SELECT ?1,?2,?3,unixepoch()+?4,?5,?6,?7,?8 FROM conversation_turns WHERE id=?2 AND conversation_id=?1
+            ON CONFLICT(conversation_id,turn_id) DO UPDATE SET sealed_note=excluded.sealed_note, expires_at=excluded.expires_at,
+                pending=excluded.pending,resumed=excluded.resumed,task_id=excluded.task_id,paused=excluded.paused",
+            params![chat,turn,sealed,TTL,note.task.pending() || note.uncertain,note.task.resumed,
+                note.task_id.as_deref().unwrap_or(turn), note.uncertain || note.task.paused])?;
         Ok(())
     }
     pub(crate) fn control_note(&self, chat: &str, turn: &str) -> Result<Option<Note>, CoreError> {
@@ -416,10 +433,16 @@ pub(crate) fn read_note(
     chat: &str,
     turn: &str,
 ) -> Result<Option<Note>, CoreError> {
-    let enc:Option<String>=db.query_row("SELECT sealed_note FROM control_resume_notes WHERE conversation_id=?1 AND turn_id=?2
-            AND (expires_at>unixepoch() OR EXISTS (SELECT 1 FROM agent_task_runs WHERE conversation_id=?1 AND turn_id=?2 AND finished_at IS NULL))",params![chat,turn],|r|r.get(0)).optional()?;
-    enc.map(|blob| Ok(serde_json::from_str(&open(chat, turn, "note", &blob)?)?))
-        .transpose()
+    let enc:Option<(String,String)>=db.query_row("SELECT sealed_note,task_id FROM control_resume_notes WHERE conversation_id=?1 AND turn_id=?2
+            AND (expires_at>unixepoch() OR EXISTS (SELECT 1 FROM agent_task_runs WHERE conversation_id=?1 AND turn_id=?2 AND finished_at IS NULL))",params![chat,turn],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    enc.map(|(blob, owner)| {
+        let note: Note = serde_json::from_str(&open(chat, turn, "note", &blob)?)?;
+        if note.task_id.as_deref().unwrap_or(turn) != owner {
+            return Err(failed());
+        }
+        Ok(note)
+    })
+    .transpose()
 }
 
 #[cfg(test)]

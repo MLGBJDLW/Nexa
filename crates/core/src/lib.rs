@@ -116,6 +116,7 @@ pub mod policy_engine;
 pub mod portable_workspace;
 pub mod preview;
 pub mod privacy;
+mod private_database;
 pub mod project;
 pub mod project_hooks;
 pub mod project_memory;

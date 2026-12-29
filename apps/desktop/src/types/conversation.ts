@@ -313,7 +313,7 @@ export interface AgentTurnHandle {
   state: AgentTurnState;
 }
 
-export type TaskTimelineEventKind = 'subtask' | 'verification';
+export type TaskTimelineEventKind = 'subtask' | 'verification' | 'advisorReview';
 
 export interface TaskTimelineEvent {
   version: number;

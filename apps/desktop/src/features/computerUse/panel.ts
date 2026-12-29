@@ -15,7 +15,18 @@ export interface FastModelChoice {
   model: string;
 }
 
+export type WorkflowCommand = 'pause'|'resume'|'retry'|'cancel';
+export type AnnotationCommand = 'list'|'undo'|'redo'|'clear'|'dismiss';
+export interface AnnotationState { enabled:boolean; displays:{index:number;count:number;ids:string[]}[] }
+export interface ControlWorkflow {
+  id: string;
+  state: 'queued'|'running'|'ready'|'paused'|'done'|'cancelled'|'expired'|'blocked';
+  remaining: number;
+  reason?: string;
+}
+
 export interface PanelLaunch {
+  workflowApproved?: boolean;
   voiceTicket?: string;
   fastModel?: FastModelChoice;
   useModelReasoning?: boolean;
@@ -26,7 +37,9 @@ export type PanelSubmit = (text: string, instructions?: string, launch?: PanelLa
 
 export type ComputerPanelCommand =
   | {kind:'liveText'; id:string; captureId:string; text:string}
-  | { kind: 'submit'; id: string; text: string; recordingId?: string }
+  | { kind: 'submit'; id: string; text: string; recordingId?: string; workflowApproved?: boolean }
+  | { kind: 'workflow'; action: WorkflowCommand; id: string }
+  | { kind: 'annotation'; action: AnnotationCommand; displayIndex: number; workspace: string }
   | { kind: 'stop'; launchId?: string; runId?: string; dictationId?: string }
   | { kind: 'startDictation'; id:string; liveView?:boolean; continuous?:boolean; after?:string }
   | { kind: 'finishDictation' | 'cancelDictation'; id: string }
@@ -40,6 +53,10 @@ export type ComputerPanelAction =
 export type SpeechStatus = 'understanding' | 'noAction' | 'targetChanged' | 'screenDelayed' | 'invalidAction' | 'noTranscript';
 
 export interface ComputerPanelData {
+  workflowAvailable?: boolean;
+  workflow?: ControlWorkflow;
+  annotationAvailable?: boolean;
+  annotations?: AnnotationState;
   epoch: string;
   workspaceId?:string|null;
   runId?: string;

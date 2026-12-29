@@ -234,6 +234,29 @@ class ModeMeasurements(unittest.TestCase):
             "observeAndBatchMs":320,"batchMs":140,"stepMs":[60,60]}])
         self.assertIsNone(report["autonomy"]["verifiedBatches"]["form"]["triggerFraction"]["value"])
 
+    def test_six_named_steps_require_all_six_checks_in_both_reports(self):
+        path = self.path.with_suffix(".log")
+        focus = {"action":"click", "status":"verified", "check":"editor_focus_matched"}
+        text = {"action":"type", "status":"verified", "check":"field_value_matched"}
+        receipt = {"kind":"control_chain","total":6,"completed":6,"replay":False,
+                   "steps":[focus,text]*3}
+        lines = []
+        for name in ("good", "wrong-check", "over-limit"):
+            self.turn(name)
+            if name == "wrong-check":
+                receipt["steps"][4] = dict(focus, check="selection_matched")
+            if name == "over-limit":
+                receipt.update(total=8,completed=8,steps=[focus,text]*4)
+            lines.append("case=control_chain elapsed_ms=500 code=null receipt=" + json.dumps(receipt))
+            self.start(name,"verified_sequence")
+            self.finish(name, sequence=receipt)
+            self.event("done")
+        path.write_text("\n".join(lines), encoding="utf-8")
+        samples = MEASURE["sample"](path)["nativeBatches"]
+        self.assertEqual([r["receiptVerified"] for r in samples], [True,False])
+        self.assertEqual(self.report()["verifiedBatches"]["controlChain"]["verifiedReceiptFraction"],
+                         {"numerator":1, "denominator":3, "value":.3333})
+
     def test_legacy_batch_without_per_step_proof_has_unknown_input_count(self):
         self.turn("legacy", ["success"])
         self.start("batch", "verified_sequence")
@@ -266,6 +289,104 @@ class ModeMeasurements(unittest.TestCase):
         self.assertEqual(stats["batchProposalFraction"]["value"], 0.5)
         self.assertEqual(stats["steeringToActionStartMs"]["p50"], 117)
         self.assertEqual(stats["completedWithoutFurtherInputFraction"]["denominator"], 1)
+
+
+class PairedEvaluation(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.plan = Path(temp.name) / "plan.json"
+        self.runs = Path(temp.name) / "results.jsonl"
+        self.spec = {
+            "schema": 1, "comparison":"orchestration", "repeats":2,
+            "arms": {arm:{"project":"synthetic","version":"fixture", "configuration":arm}
+                     for arm in ("baseline","candidate")},
+            "controls":{"model":SECRET,"adapter":"test","budget":"1","environment":"fixture","rubric":"v1"},
+            "tasks":[{"id":SECRET, "domain":"desktop","split":"hidden"},
+                     {"id":"general", "domain":"general","split":"public"}]}
+        self.freeze()
+
+    def freeze(self):
+        self.plan.write_text(json.dumps(self.spec), encoding="utf-8")
+        self.digest = MEASURE["read_plan"](self.plan)[1]
+
+    def row(self, arm, repeat, outcome="completed", **fields):
+        return {"planId": self.digest, "arm":arm, "identity":self.spec["arms"][arm],
+                "controls":self.spec["controls"], "task":SECRET, "repeat":repeat,
+                "outcome":outcome, "attempted":True, "transcript":SECRET, **fields}
+
+    def compare(self, *records):
+        self.runs.write_text("\n".join(map(json.dumps,records)), encoding="utf-8")
+        before = self.runs.read_bytes()
+        report = MEASURE["paired"]([self.plan,self.runs])
+        self.assertEqual(before, self.runs.read_bytes())
+        self.assertNotIn(SECRET, json.dumps(report,allow_nan=False))
+        return report
+
+    def test_paired_differences_keep_denominators_domains_and_repeat_variance(self):
+        report = self.compare(
+            self.row("baseline",1,"failed",latencyMs=10, costMicroUsd=500,
+                     safetyEvents=1,executedActions=10,observedActions=3,observedErrors=1),
+            self.row("candidate",2,"partial",latencyMs=26, safetyEvents=0),
+            self.row("candidate",1,latencyMs=12, costMicroUsd=450, safetyEvents=0,
+                     advisorsRequested=4,advisorsCompleted=3,executedActions=10,observedActions=10,observedErrors=2),
+            self.row("baseline",2,"refused",attempted=False,latencyMs=20),
+            self.row("baseline",1,"takeover",task="general",latencyMs=5000))
+        all_rows = report["all"]
+        self.assertEqual(all_rows["pairCoverage"], {"numerator":2, "denominator":4, "value":.5})
+        self.assertEqual(all_rows["baseline"]["attemptRate"]["value"],.6667)
+        self.assertEqual(all_rows["baseline"]["outcomes"]["takeover"]["numerator"],1)
+        self.assertEqual(all_rows["baseline"]["actionCoverage"]["value"],.3)
+        self.assertEqual(all_rows["candidate"]["errorsPerObservedAction"]["value"],.2)
+        self.assertEqual(all_rows["candidate"]["metrics"]["advisorsCompleted"]["mean"],3)
+        delta = all_rows["pairedDelta"]
+        self.assertEqual(delta["latencyMs"]["mean"],4)
+        self.assertEqual(delta["latencyMs"]["sampleVariance"],8)
+        self.assertEqual(delta["latencyMs"]["repeatVariance"],8)
+        self.assertEqual(delta["costMicroUsd"]["mean"],-50)
+        self.assertEqual(delta["completed"]["mean"],.5)
+        self.assertEqual(delta["anySafetyEvent"]["mean"],-1)
+        self.assertEqual(delta["anySafetyEvent"]["coverage"]["value"],.25)
+        self.assertIsNone(delta["anySafetyEvent"]["sampleVariance"])
+        hidden, public = report["strata"]
+        self.assertEqual((hidden["domain"],hidden["split"]), ("desktop","hidden"))
+        self.assertEqual(hidden["pairCoverage"]["value"],1)
+        self.assertEqual(public["pairCoverage"]["value"],0)
+        self.assertIsNone(public["pairedDelta"]["completed"]["mean"])
+        self.assertIsNone(public["baseline"]["safetyEventRate"]["value"])
+
+    def test_invalid_rows_are_not_silently_dropped_or_echoed(self):
+        good = self.row("candidate",1)
+        for change in [
+            {"planId":SECRET}, {"identity":dict(good["identity"],version="v3")},
+            {"identity":self.spec["arms"]["baseline"]}, {"task":"unexpected"}, {"repeat":3},
+            {"attempted":False}, {"outcome":"unknown"}, {"repeat":True},
+            {"safetyEvents":True}, {"safetyEvents":.25}, {"costMicroUsd":-1},
+            {"latencyMs":float("nan")}, {"latencyMs":float("inf")},
+            {"advisorsRequested":2,"advisorsCompleted":3},
+            {"observedErrors":1}, {"executedActions":0,"observedActions":1},
+            *({"controls":dict(good["controls"],**{k:"changed"})} for k in good["controls"])
+        ]:
+            with self.assertRaises(ValueError) as ctx:
+                self.compare({**good,**change})
+            self.assertNotIn(SECRET,str(ctx.exception))
+        with self.assertRaisesRegex(ValueError,"duplicate"):
+            self.compare(good,good)
+
+    def test_systems_pin_each_version_and_plan_revisions_cannot_mix(self):
+        old = self.digest
+        self.spec["arms"]["candidate"]["version"] = "v2"
+        with self.assertRaisesRegex(ValueError,"one project version"):
+            self.freeze()
+        self.spec["comparison"] = "systems"
+        self.spec["arms"]["candidate"]["project"] = "second"
+        self.freeze()
+        self.assertNotEqual(old,self.digest)
+        report = self.compare(self.row("candidate",1),self.row("baseline",1))
+        self.assertEqual(report["all"]["pairCoverage"]["numerator"],1)
+        self.spec["tasks"].append(self.spec["tasks"][0])
+        with self.assertRaisesRegex(ValueError,"duplicate task"):
+            self.freeze()
 
 
 if __name__ == "__main__":

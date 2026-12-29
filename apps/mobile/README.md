@@ -87,3 +87,16 @@ Use JDK 21, Android SDK 36, NDK `27.2.12479018`, and the Rust Android targets.
 Set `ANDROID_HOME` and `NDK_HOME`. Windows native Android builds require Developer
 Mode for Tauri's library symlinks; release CI runs on Linux. The mobile Cargo
 workspace and lockfile keep desktop-only feature dependencies out of the APK.
+
+To compile the native debug library separately on Windows, use an x64 MSVC
+developer PowerShell session with Git for Windows and the Android NDK. The
+[ARM64 build helper](../../scripts/build-android-arm64.ps1) uses the NDK
+compiler and make, plus Git's Unix Perl for the Android OpenSSL build. If
+Git omits Perl modules, supply a full Perl distribution's library directory.
+The helper stages the missing modules in the Cargo target directory. It
+does not package an APK, install the app or change global settings.
+
+```powershell
+# From the repository root, after the mobile frontend build
+./scripts/build-android-arm64.ps1 -PerlLibrary C:/Strawberry/perl/lib
+```

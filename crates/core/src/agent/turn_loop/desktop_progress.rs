@@ -598,6 +598,7 @@ impl DesktopProgress {
                         | "move"
                         | "drag"
                         | "highlight"
+                        | "annotate"
                         | "scroll"
                         | "type"
                         | "press"
@@ -614,7 +615,10 @@ impl DesktopProgress {
                 args["action"].as_str(),
                 Some("look" | "observe" | "list_windows")
             );
-            if self.guide_only && !inspect && args["action"] != "highlight" {
+            if self.guide_only
+                && !inspect
+                && !matches!(args["action"].as_str(), Some("highlight" | "annotate"))
+            {
                 return Some(LoopGuardIntervention {
                     action: LoopGuardAction::StopLoop,
                     reason: "Guidance only. No input was sent. Use a new instruction for actions."

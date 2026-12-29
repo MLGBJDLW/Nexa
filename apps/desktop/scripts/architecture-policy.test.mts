@@ -69,3 +69,59 @@ test('previous durable launch repairs missing preferences but never overrides ex
   assert.equal(readChatArchitecture('chat',previous,true).powerMode,'nexus');
   discardChatArchitecture('chat');
 });
+
+import { advisorRoutes, readMoaRoles } from '../src/lib/agentChatRequest.ts';
+import { latestAdvisorReview } from '../src/lib/streaming/taskTimeline.ts';
+
+test('custom lineup preserves order and briefs, strips keys and rejects partial recovery',()=>{
+  const route = {connectionId:'one',provider:'mock',model:'model-a',apiKey:'omit-me'};
+  const advisors = Array.from({length:8},(_,i)=>({name:'Expert '+i,brief:'  Check requirement '+i+'  ',route}));
+  const safe = readMoaRoles({advisors})!;
+  assert.equal(advisorRoutes(safe).length,8);
+  assert.equal(safe.advisors![7].brief,'Check requirement 7');
+  assert.equal(JSON.stringify(safe).includes('omit-me'),false);
+  const request = { conversationId:'one',message:'check',collaborationMode:'mixtureOfAgents' as const,
+    moaPreset:'milestone' as const,moaRoles:safe };
+  assert.deepEqual(buildAgentChatRequest(request,()=> 'id').moaRoles,safe);
+  const saved = {...readChatArchitecture('lineup'),...request};
+  saveChatArchitecture('lineup', saved);
+  assert.deepEqual(readChatArchitecture('lineup').moaRoles,safe);
+  discardChatArchitecture('lineup');
+  for (const invalid of [{advisors,architect:route},{advisors:[advisors[0],{...advisors[0],name:' expert 0 '}]},
+    {advisors:[{...advisors[0],brief:'x'.repeat(1201)}]},{advisors:[null],analyst:route},
+    {advisors:[{...advisors[0],route:{...route,model:''}}]}]) {
+    assert.equal(readMoaRoles(invalid),undefined);
+    assert.throws(()=>buildAgentChatRequest({...request,moaRoles:invalid as any},()=> 'id'));
+    const restored = readTurnArchitecture({moaRoles:invalid,collaborationMode:{
+      kind:'agentCollaborationMode',version:1,mode:'mixtureOfAgents',preset:'milestone'}});
+    assert.notEqual(restored.collaborationMode,'mixtureOfAgents');
+  }
+});
+
+test('advisor review replay uses only bounded, public receipts from the selected run',()=>{
+  const receipt = {slot:'custom-1',status:'completed',tokens:13};
+  const row = (id:string, status:string, visibility='user')=>({runId:id,
+    payload:{taskTimeline:{kind:'advisorReview',version:1,visibility,payload:{receipts:[{...receipt,status,brief:'private'}]}}}} as any);
+  const history = [row('a','failed'),row('a','completed'),row('a','failed','developer'),row('b','skipped')];
+  assert.deepEqual(latestAdvisorReview('a',history),[receipt]);
+  assert.equal(latestAdvisorReview('b',history)[0].status,'skipped');
+  assert.deepEqual(latestAdvisorReview('c',history),[]);
+  assert.deepEqual(latestAdvisorReview('a',[...history,row('a','forged')]),[]);
+});
+
+import { advisorTeams, saveAdvisorTeam, removeAdvisorTeam } from '../src/lib/chatOrchestrationPolicy.ts';
+test('named teams are opt-in, reusable and cannot smuggle a different actor or secret',()=>{
+  const route = {connectionId:'account',provider:'api',model:'a',providerEndpointId:null,apiKey:'private'};
+  const team = {name:'Review',roles:{advisors:[{name:'UX',brief:'Inspect forms',route}]},
+    preset:'milestone' as const,profile:'custom' as const,custom:{maxParallel:3,unknown:'private'},powerMode:'nexus'};
+  saveAdvisorTeam(team);
+  saveAdvisorTeam({...team,profile:'deep'});
+  const entries = advisorTeams();
+  assert.equal(entries.length,1);
+  assert.deepEqual(entries[0].custom,{maxParallel:3});
+  assert.equal(JSON.stringify(entries).includes('private'),false);
+  assert.equal(JSON.stringify(entries).includes('nexus'),false);
+  assert.equal(readChatArchitecture('other-chat').collaborationMode,'direct');
+  removeAdvisorTeam(team.name);
+  assert.deepEqual(advisorTeams(),[]);
+});

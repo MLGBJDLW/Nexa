@@ -87,6 +87,11 @@ pub fn stop_desktop_session(conversation_id: &str, turn_id: &str) {
     session.stopped.cancel();
 }
 
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(in crate::tools) fn drawing_stop(conversation_id: &str, turn_id: &str) -> Arc<AtomicBool> {
+    control_session(Some(conversation_id), Some(turn_id)).guide_stopped
+}
+
 /// Shared stop signal used by approval admission as well as execution.
 pub fn desktop_session_stop_token(
     conversation_id: Option<&str>,
@@ -4181,6 +4186,11 @@ impl WindowInventory {
             "nextOffset": (next < self.total_matches).then_some(next),
         })
     }
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+pub(crate) fn workflow_foreground() -> Option<(u64, u32, u64)> {
+    platform::foreground_receiver()
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]

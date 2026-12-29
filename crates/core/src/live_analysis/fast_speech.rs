@@ -1,5 +1,6 @@
-//! Optional, session-scoped Mandarin partial recognition. The worker reads
-//! PCM on stdin and returns hypotheses only. Never blocks the websocket,
+//! Optional, session-scoped Mandarin recognition. The worker reads
+//! PCM on stdin and returns hypotheses and explicit end-of-turn results.
+//! It never blocks the websocket,
 //! controls a window or sees a provider credential.
 
 #[derive(Debug, PartialEq)]
@@ -506,6 +507,8 @@ pub(super) struct Listener {
     epoch: u32,
     stopped: bool,
     preview: Option<String>,
+    sealed: bool,
+    final_text: Option<String>,
 }
 
 impl Listener {
@@ -519,11 +522,25 @@ impl Listener {
         self.epoch = 0;
         self.stopped = false;
         self.preview = None;
+        self.sealed = false;
+        self.final_text = None;
     }
     // Preview text is transient inside the capture worker. Only a sanitized
     // category or exact small calculation may cross to the control bar.
     pub(super) fn take_preview(&mut self) -> Option<String> {
         self.preview.take()
+    }
+    pub(super) fn take_final(&mut self) -> Option<String> {
+        self.final_text.take()
+    }
+    pub(super) fn finish(&mut self) {
+        if self.epoch == 0 || self.sealed || self.stopped {
+            return;
+        }
+        self.sealed = self.worker.as_ref().is_some_and(|worker| {
+            worker.finals.load(std::sync::atomic::Ordering::Acquire)
+                && worker.audio.try_send((self.epoch, vec![])).is_ok()
+        });
     }
     // Stop is the only local hypothesis allowed to interrupt a task.
     // A hypothesis never authorizes input, observation or a new command.
@@ -537,6 +554,8 @@ impl Listener {
             worker.serial = worker.serial.wrapping_add(1).max(1);
             self.epoch = worker.serial;
             self.stopped = false;
+            self.sealed = false;
+            self.final_text = None;
         }
         // Floor supplies the same pre-roll as the remote recognizer. A
         // separate prefix could replay the previous request's last word.
@@ -553,18 +572,35 @@ impl Listener {
     }
 
     pub(super) fn poll(&mut self) -> bool {
-        let Some(worker) = self.worker.as_mut() else {
-            return false;
-        };
-        while let Ok((epoch, words)) = worker.words.try_recv() {
-            if epoch != self.epoch || self.stopped {
-                continue;
-            }
-            if classify(&words) == Intent::Stop {
-                self.stopped = true;
-                self.preview = None;
+        while let Some((epoch, words)) = self.worker.as_ref().and_then(|w| w.words.try_recv().ok())
+        {
+            if self.receive(epoch, words) {
                 return true;
             }
+        }
+        false
+    }
+
+    fn receive(&mut self, epoch: u32, words: String) -> bool {
+        if self.epoch == 0 || epoch != self.epoch || self.stopped {
+            return false;
+        }
+        let complete = words.strip_prefix("final\t");
+        if complete.is_some() && !self.sealed {
+            return false;
+        }
+        if classify(complete.unwrap_or(&words)) == Intent::Stop {
+            self.stopped = true;
+            self.preview = None;
+            self.final_text = None;
+            return true;
+        }
+        if let Some(text) = complete {
+            // Never promote a preview, even when the terminal text is empty.
+            self.epoch = 0;
+            self.preview = None;
+            self.final_text = Some(text.to_owned());
+        } else {
             self.preview = Some(words);
         }
         false
@@ -575,6 +611,7 @@ struct Worker {
     serial: u32,
     audio: std::sync::mpsc::SyncSender<(u32, Vec<u8>)>,
     words: std::sync::mpsc::Receiver<(u32, String)>,
+    finals: std::sync::Arc<std::sync::atomic::AtomicBool>,
     child: std::process::Child,
 }
 impl Drop for Worker {
@@ -625,10 +662,12 @@ impl Worker {
         let output = child.stdout.take()?;
         let (audio, rx) = mpsc::sync_channel::<(u32, Vec<u8>)>(12);
         let (tx, words) = mpsc::sync_channel(12);
+        let finals = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker = Self {
             serial: 0,
             audio,
             words,
+            finals: finals.clone(),
             child,
         };
         std::thread::Builder::new()
@@ -650,6 +689,12 @@ impl Worker {
             .name("fast-hypotheses".into())
             .spawn(move || {
                 for line in BufReader::new(output).lines().map_while(Result::ok) {
+                    // Old helpers only write "ready". Never send them a
+                    // zero-length packet, which used to terminate the worker.
+                    if line == "ready\tfinal-v1" {
+                        finals.store(true, std::sync::atomic::Ordering::Release);
+                        continue;
+                    }
                     let Some((id, words)) = line.split_once('\t') else {
                         continue;
                     };
@@ -663,6 +708,27 @@ impl Worker {
             .ok()?;
         Some(worker)
     }
+}
+
+#[test]
+fn local_final_must_match_a_sealed_epoch_exactly_once() {
+    let mut listener = Listener {
+        epoch: 7,
+        ..Default::default()
+    };
+    listener.receive(7, "一加一".into());
+    assert_eq!(listener.take_preview().as_deref(), Some("一加一"));
+    listener.receive(7, "final\t一加一".into());
+    assert!(listener.take_final().is_none());
+    listener.sealed = true;
+    assert!(!listener.receive(6, "final\t停止".into()));
+    listener.receive(7, "final\t".into());
+    assert_eq!(listener.take_final().as_deref(), Some(""));
+    listener.receive(7, "final\t一加一".into());
+    assert!(listener.take_final().is_none());
+    listener.epoch = 8;
+    assert!(listener.receive(8, "final\t停止".into()));
+    assert!(listener.take_final().is_none());
 }
 
 #[cfg(test)]

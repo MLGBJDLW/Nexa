@@ -185,17 +185,37 @@ impl CaptureClock {
     }
 }
 
-/// Observations can overlap generation only where a picture is an
-/// independent packet. Never synthesize PCM, open an extra audio commit
-/// or start a second concurrent response. Control readbacks use their own
-/// stricter ordering in the voice loop.
+/// The caller must separately check model capability and the tool policy.
+/// Omni can stage a picture only after actual microphone data. The regular
+/// manual commit must still wait for the previous response to finish.
 pub(super) fn can_prefetch(
     protocol: super::NativeLiveProtocol,
     voice: bool,
     meeting: bool,
 ) -> bool {
-    use super::NativeLiveProtocol::{GeminiLive, OpenAiRealtime};
-    !voice && !meeting && matches!(protocol, GeminiLive | OpenAiRealtime)
+    use super::NativeLiveProtocol::{GeminiLive, OpenAiRealtime, QwenRealtime};
+    !voice && !meeting && matches!(protocol, GeminiLive | OpenAiRealtime | QwenRealtime)
+}
+
+/// The acknowledgement for the previous manual commit can be duplicated
+/// even while the next one is outstanding. Never let it unlock response N+1.
+#[derive(Default)]
+pub(super) struct ManualCommits(VecDeque<String>);
+
+impl ManualCommits {
+    pub fn accept(&mut self, waiting: bool, id: Option<&str>) -> bool {
+        let Some(id) = id.filter(|id| !id.trim().is_empty() && id.len() <= 256) else {
+            return false;
+        };
+        if !waiting || self.0.iter().any(|seen| seen == id) {
+            return false;
+        }
+        if self.0.len() >= 64 {
+            self.0.pop_front();
+        }
+        self.0.push_back(id.to_owned());
+        true
+    }
 }
 
 /// A bounded record of what was actually written. A newer sample in the

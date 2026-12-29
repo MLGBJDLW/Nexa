@@ -13,10 +13,46 @@ use std::{
 use tauri::{ipc::Channel, AppHandle, Manager};
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PickerImage {
     base64: String,
     width: u32,
     height: u32,
+    codec: Option<nexa_remote::ScreenCodec>,
+    key_frame: Option<bool>,
+}
+
+impl PickerImage {
+    fn frame(self, id: uuid::Uuid, offered: bool, continuation: bool) -> Result<Value, String> {
+        if self.base64.is_empty()
+            || self.base64.len() > 1_400_000
+            || self.width == 0
+            || self.height == 0
+        {
+            return Err("Invalid screen frame.".into());
+        }
+        if self.codec.is_none() {
+            return Ok(
+                json!({"controlAvailable":false, "image":{"mimeType":"image/jpeg",
+                "width":self.width,"height":self.height,"base64":self.base64}}),
+            );
+        }
+        // Video only exists on the OS picker's view-only grant. No window,
+        // observation, model input, or client-supplied metadata is forwarded.
+        if !offered
+            || self.key_frame.is_none()
+            || (!continuation && self.key_frame != Some(true))
+            || self.width.max(self.height) > 1280
+            || self.width.min(self.height) > 720
+            || !self.width.is_multiple_of(2)
+            || !self.height.is_multiple_of(2)
+        {
+            return Err("Unexpected video frame for this screen pull.".into());
+        }
+        Ok(json!({"controlAvailable":false,"frameId":id,
+            "video":{"codec":"avc1.42E01F","keyFrame":self.key_frame,
+            "width":self.width,"height":self.height,"base64":self.base64}}))
+    }
 }
 
 struct PickerRequest {
@@ -25,8 +61,11 @@ struct PickerRequest {
 }
 
 struct SystemPicker {
-    events: Channel<Option<uuid::Uuid>>,
+    events: Channel<Option<Value>>,
     pending: Mutex<Option<PickerRequest>>,
+    // Only a viewer which echoed the last sent access unit can consume
+    // a delta. Losing a pull or replacing the grant forces a fresh IDR.
+    video_frame: Mutex<Option<uuid::Uuid>>,
 }
 
 impl Drop for SystemPicker {
@@ -36,21 +75,33 @@ impl Drop for SystemPicker {
 }
 
 impl SystemPicker {
-    async fn capture(&self) -> Result<Value, String> {
+    async fn capture(&self, offered: bool, known: Option<&str>) -> Result<Value, String> {
         let id = uuid::Uuid::new_v4();
+        let continuation = self
+            .video_frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .is_some_and(|previous| known.is_some_and(|value| value == previous.to_string()));
         let (reply, receiver) = tokio::sync::oneshot::channel();
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(PickerRequest { id, reply });
-        self.events.send(Some(id)).map_err(|e| e.to_string())?;
+        let event = if offered {
+            json!({"requestId":id,"continueStream":continuation})
+        } else {
+            json!(id)
+        };
+        self.events.send(Some(event)).map_err(|e| e.to_string())?;
         let image = tokio::time::timeout(std::time::Duration::from_secs(10), receiver)
             .await
             .map_err(|_| "The system screen picker did not supply a frame in time.")?
             .ok()
             .flatten()
             .ok_or("The selected screen is unavailable.")?;
-        Ok(
-            json!({"controlAvailable":false, "image":{"mimeType":"image/jpeg",
-            "width":image.width,"height":image.height,"base64":image.base64}}),
-        )
+        let output = image.frame(id, offered, continuation)?;
+        if output.get("video").is_some() {
+            *self.video_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+        }
+        Ok(output)
     }
 }
 
@@ -64,9 +115,15 @@ struct Share {
     ready: AtomicBool,
 }
 impl Share {
-    async fn capture(&self) -> Result<Value, String> {
+    async fn capture(
+        &self,
+        video: Option<nexa_remote::ScreenCodec>,
+        known: Option<&str>,
+    ) -> Result<Value, String> {
         if let Some(picker) = &self.picker {
-            return picker.capture().await;
+            return picker
+                .capture(video.is_some() && !self.control, known)
+                .await;
         }
         if let Some(monitor) = self.source.strip_prefix("monitor:") {
             #[cfg(windows)]
@@ -247,6 +304,7 @@ pub async fn remote_screen_share_cmd(
     let picker = picker_events.map(|id| SystemPicker {
         events: id.channel_on(webview),
         pending: Mutex::new(None),
+        video_frame: Mutex::new(None),
     });
     let screens = app.state::<RemoteScreenState>();
     if let Some(source) = source {
@@ -274,7 +332,7 @@ pub async fn remote_screen_share_cmd(
         notify_share(&app, &device_id);
         let validated = tokio::select! {
             _ = share.stopped.cancelled() => Err("Screen sharing was stopped before it started.".into()),
-            result = share.capture() => result.map(|_| ()),
+            result = share.capture(None, None) => result.map(|_| ()),
         };
         if server.shutdown.is_cancelled() || !server.connected_device_ids().contains(&device_id) {
             share.stopped.cancel();
@@ -375,6 +433,51 @@ mod tests {
         assert!(screens.share("phone").is_err());
     }
     #[test]
+    fn paired_video_requires_manifest_offer_and_a_key_after_loss() {
+        use nexa_remote::{RemoteCommand, ScreenCodec};
+        let pull = |offer: Value| {
+            serde_json::from_value::<RemoteCommand>(
+                json!({"method":"screen.pull","params":{"acceptVideo":offer}}),
+            )
+        };
+        assert!(matches!(
+            pull(json!("avc1.42E01F")),
+            Ok(RemoteCommand::ScreenPull {
+                accept_video: Some(ScreenCodec::Avc),
+                ..
+            })
+        ));
+        assert!(pull(json!("av1")).is_err());
+        assert!(matches!(
+            serde_json::from_value::<RemoteCommand>(json!({"method":"screen.pull","params":{}})),
+            Ok(RemoteCommand::ScreenPull {
+                accept_video: None,
+                ..
+            })
+        ));
+        let id = uuid::Uuid::new_v4();
+        let sample = |key, width| PickerImage {
+            base64: "AAAAAWWA".into(),
+            codec: Some(ScreenCodec::Avc),
+            key_frame: Some(key),
+            width,
+            height: 720,
+        };
+        assert!(sample(true, 1280).frame(id, false, false).is_err());
+        assert!(sample(false, 1280).frame(id, true, false).is_err());
+        assert!(sample(true, 1281).frame(id, true, false).is_err());
+        for (key, continuation) in [(true, false), (true, true), (false, true)] {
+            let mut response = sample(key, 1280).frame(id, true, continuation).unwrap();
+            project_frame(&mut response, "share", None);
+            assert_eq!(response["frameId"], id.to_string());
+            assert_eq!(response["sessionId"], "share");
+            assert_eq!(response["controlAvailable"], false);
+            assert_eq!(response["video"]["keyFrame"], key);
+            assert!(response.get("image").is_none() && response.get("observationId").is_none());
+        }
+    }
+
+    #[test]
     fn conditional_frames_reuse_pixels_only_within_the_observed_grant() {
         let original = json!({"image":{"base64":"cGl4ZWxz","width":2,"height":1,"mimeType":"image/jpeg"},"observationId":"first"});
         let mut initial = original.clone();
@@ -404,7 +507,7 @@ mod tests {
         let id = monitors[0]["id"].as_str().expect("a connected display");
         let mut share = pending();
         Arc::get_mut(&mut share).unwrap().source = format!("monitor:{id}");
-        let frame = share.capture().await.unwrap();
+        let frame = share.capture(None, None).await.unwrap();
         assert_eq!(frame["controlAvailable"], false);
         assert!(frame.get("observationId").is_none());
         let image = &frame["image"];
@@ -452,6 +555,7 @@ pub async fn frame(
     owner: &str,
     conditional: bool,
     known: Option<&str>,
+    video: Option<nexa_remote::ScreenCodec>,
 ) -> Result<Value, String> {
     let share = match app.state::<RemoteScreenState>().share(owner) {
         Ok(share) => share,
@@ -465,8 +569,11 @@ pub async fn frame(
     let mut result = tokio::select! {
         biased;
         _ = share.stopped.cancelled() => return Err("Screen sharing stopped.".into()),
-        result = share.capture() => result?,
+        result = share.capture(video, known) => result?,
     };
+    if share.stopped.is_cancelled() {
+        return Err("Screen sharing stopped.".into());
+    }
     result["controlAvailable"] = json!(share.control && result["controlAvailable"] == true);
     if conditional {
         project_frame(&mut result, &share.id, known);

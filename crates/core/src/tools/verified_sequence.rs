@@ -6,8 +6,12 @@ use serde_json::{json, Value};
 use std::time::Instant;
 
 pub(crate) const ACTION: &str = "verified_sequence";
+/// Longer batches require exact caller names and a host witness for each
+/// target. Unbound move/scroll proposals keep their original limit.
+pub(crate) const MAX_NAMED_STEPS: usize = 6;
+const MAX_NAVIGATION_STEPS: usize = 3;
 #[cfg(all(windows, feature = "desktop-control"))]
-pub(crate) const INVALID: &str = "Use 2 or 3 moves and scrolls in one foreground window. Clicks and typing require caller-named controls bound by the host. No key, submit, app switch or nested sequence. No input was sent.";
+pub(crate) const INVALID: &str = "Use 2 or 3 moves and scrolls in one foreground window. Up to 6 clicks and typing actions require caller-named controls bound by the host. No key, submit, app switch or nested sequence. No input was sent.";
 
 fn only(value: &Value, allowed: &[&str]) -> bool {
     value
@@ -17,7 +21,11 @@ fn only(value: &Value, allowed: &[&str]) -> bool {
 
 fn commands(args: &Value) -> Option<&[Value]> {
     let items = args["commands"].as_array()?;
-    (args["action"] == ACTION && (2..=3).contains(&items.len())).then_some(items.as_slice())
+    let limit = match items.first()?["action"].as_str()? {
+        "click" | "set_text" => MAX_NAMED_STEPS,
+        _ => MAX_NAVIGATION_STEPS,
+    };
+    (args["action"] == ACTION && (2..=limit).contains(&items.len())).then_some(items.as_slice())
 }
 
 pub(crate) fn desktop(args: &Value) -> Option<Vec<Value>> {
@@ -148,7 +156,7 @@ pub(crate) fn explicit_chain(words: &str) -> Option<Vec<ChainAction<'_>>> {
         let arg = [('「', '」'), ('“', '”'), ('"', '"')]
             .into_iter()
             .find_map(|(a, b)| arg.strip_prefix(a)?.strip_suffix(b))?;
-        if arg.contains(['「', '」', '“', '”', '"']) || actions.len() == 3 {
+        if arg.contains(['「', '」', '“', '”', '"']) || actions.len() == MAX_NAMED_STEPS {
             return None;
         }
         if click {
@@ -168,7 +176,9 @@ pub(crate) fn explicit_chain(words: &str) -> Option<Vec<ChainAction<'_>>> {
             actions.push(Type(arg));
         }
     }
-    (2..=3).contains(&actions.len()).then_some(actions)
+    (2..=MAX_NAMED_STEPS)
+        .contains(&actions.len())
+        .then_some(actions)
 }
 
 pub(crate) fn matches_named_steps(words: &str, steps: &[Value]) -> bool {
@@ -240,7 +250,7 @@ impl FormIntent {
         .find_map(|prefix| words.strip_prefix(prefix))?
         .trim();
         let parts = body.split([';', '；', '\n']).collect::<Vec<_>>();
-        if !(2..=3).contains(&parts.len()) {
+        if !(2..=MAX_NAMED_STEPS).contains(&parts.len()) {
             return None;
         }
         let pairs = parts
@@ -476,6 +486,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verified_sequence_long_batches_require_named_bindings_and_redact_values() {
+        let mut chain = json!({"action":ACTION, "frame":12, "commands":[
+            {"action":"click","label":"Notes","x":100,"y":100},
+            {"action":"click","label":"Title","x":100,"y":200},
+            {"action":"type","text":"April"},
+            {"action":"click","label":"City","x":100,"y":300},
+            {"action":"type","text":"Venice"},
+            {"action":"click","label":"Details","x":100,"y":400}
+        ]});
+        let words = r#"click "Notes"; click "Title"; type "April"; click "City"; type "Venice"; click "Details""#;
+        let steps = chain["commands"].as_array().unwrap();
+        assert!(matches_named_steps(words, steps));
+        assert!(!matches_named_steps(
+            &words.replace("Venice", "Rome"),
+            steps
+        ));
+        assert_eq!(desktop(&chain).unwrap().len(), 6);
+        let audit = crate::tool_argument_projection::audit_safe_arguments("computer_use", &chain);
+        assert_eq!(audit["stepCount"], 6);
+        assert!(!audit.to_string().contains("Venice"));
+        chain["commands"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"action":"click","label":"Other","x":10,"y":500}));
+        assert!(desktop(&chain).is_none());
+        let commands = (0..6)
+            .map(|i| json!({"action":"set_text","field":format!("A{i}"),"text":"abc","nodeId":i}))
+            .collect::<Vec<_>>();
+        let mut args = json!({"action":ACTION,"deviceId":"local","packageName":"demo","observationId":"frame","commands":commands});
+        let fields = "Fill: A0=abc; A1=abc; A2=abc; A3=abc; A4=abc; A5=abc";
+        assert!(matches_named_steps(fields, phone(&args).unwrap()));
+        assert!(explicit_assignments(&format!("{fields}; A6=abc")).is_none());
+        args["commands"][5]["nodeId"] = json!(0);
+        assert!(phone(&args).is_none());
+        args["commands"] = json!(vec![json!({"action":"scroll_forward","nodeId":1}); 4]);
+        assert!(phone(&args).is_none());
+        chain["commands"] = json!(vec![
+            json!({"action":"scroll","x":100,"y":500,"scroll_y":3});
+            4
+        ]);
+        assert!(desktop(&chain).is_none());
+    }
+
+    #[test]
     fn verified_sequence_chain_requires_literal_order_and_exact_named_controls() {
         use ChainAction::{Click, Type};
         let words = "点击「草稿」；点击「搜索」；输入「杭州」";
@@ -516,7 +570,7 @@ mod tests {
             "点击「搜索」；输入「示例」；提交",
             "点击「搜索」；输入「示例」并发送",
             "点击「搜索」；点击「搜索」",
-            "点击「搜索」；输入「示例」；点击「列表」；点击「单选」",
+            "点击「搜索」；输入「示例」；点击「列表」；点击「单选」；点击「档案」；点击「文档」；点击「音频」",
             "点击「搜索」；输入「https://example.org」",
             "点击「搜索」；输入「杭州\n」",
             "Click \"search\"; type \"x\"; press Enter",

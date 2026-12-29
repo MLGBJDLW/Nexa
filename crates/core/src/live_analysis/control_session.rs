@@ -805,6 +805,7 @@ pub(crate) fn operation(args: &Value) -> &'static str {
         Some("scroll") => "scroll",
         Some("look") => "look",
         Some("highlight") => "highlight",
+        Some("annotate") => "annotate",
         Some("observe") => "observe",
         Some("open_app") => "open_app",
         Some("switch_app") => "switch_app",
@@ -1016,8 +1017,10 @@ impl Sequence {
         }
         let Some(number) = data["frame"].as_u64() else {
             self.pending = None;
-            return matches!(step.gesture.as_str(), "highlight" | "list_windows")
-                && self.remaining() > 0;
+            return matches!(
+                step.gesture.as_str(),
+                "highlight" | "annotate" | "list_windows"
+            ) && self.remaining() > 0;
         };
         let outcome = match data["status"].as_str() {
             Some("inspection") => INSPECTED,
@@ -1131,7 +1134,7 @@ impl Sequence {
         if self.submitted
             && !matches!(
                 args["action"].as_str(),
-                Some("observe" | "look" | "list_windows" | "highlight" | "scroll")
+                Some("observe" | "look" | "list_windows" | "highlight" | "annotate" | "scroll")
             )
         {
             return false;
@@ -1209,9 +1212,11 @@ impl Sequence {
         };
         self.previous = Some(shape);
         let cost = if args["action"] == crate::tools::verified_sequence::ACTION {
-            args["commands"]
-                .as_array()
-                .map_or(1, |steps| steps.len().min(3) as u8)
+            args["commands"].as_array().map_or(1, |steps| {
+                steps
+                    .len()
+                    .min(crate::tools::verified_sequence::MAX_NAMED_STEPS) as u8
+            })
         } else {
             1
         };
@@ -1993,6 +1998,16 @@ mod tests {
                 allowed
             );
         }
+    }
+
+    #[test]
+    fn verified_sequence_charges_every_named_step_before_dispatch() {
+        let mut seq = Sequence::default();
+        let mut args = json!({"action":"verified_sequence","frame":1,"commands":
+            (0..6).map(|i| json!({"action":"set_text","field":format!("City{i}"),"text":"Rome","x":100,"y":100+i*50})).collect::<Vec<_>>()});
+        assert!(seq.accepts("computer_use", &args));
+        seq.begin("computer_use", &mut args, &mut None);
+        assert_eq!(seq.remaining(), LIMIT - 6);
     }
 
     #[test]

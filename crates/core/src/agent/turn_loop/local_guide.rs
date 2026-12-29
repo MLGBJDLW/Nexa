@@ -430,9 +430,10 @@ pub(super) async fn desktop_form(
 }
 
 pub(super) fn explicit_form(words: &str, tools: &ToolRegistry) -> bool {
-    if crate::tools::verified_sequence::explicit_assignments(words).is_none() {
-        return false;
-    }
+    crate::tools::verified_sequence::explicit_assignments(words).is_some() && phone_batches(tools)
+}
+
+pub(super) fn phone_batches(tools: &ToolRegistry) -> bool {
     tools.get("phone_control").is_some_and(|adapter| {
         let schema = adapter.parameters_schema();
         let props = &schema["properties"];
@@ -462,7 +463,95 @@ pub(super) fn local_form(
         return None;
     }
     let view = current_phone_view(&call.id, &meta["result"], messages)?;
+    if let Some(scroll) = crate::control_history::task::explicit_scroll(words) {
+        return scroll_proposal(scroll, &view);
+    }
     crate::tools::phone_control_tool::FormIntent::proposal(words, &view)
+}
+
+fn scroll_proposal((action, count): (&str, usize), view: &Value) -> Option<Value> {
+    if view["deviceId"] != "local"
+        || view["containsSensitiveFields"] != false
+        || view["truncated"] != false
+        || !view["code"].is_null()
+        || view["actionOutcomeUnknown"] == true
+    {
+        return None;
+    }
+    let package = view["packageName"].as_str().filter(|s| !s.is_empty())?;
+    let observation = view["observationId"].as_str().filter(|s| !s.is_empty())?;
+    let mut nodes = view["nodes"]
+        .as_array()?
+        .iter()
+        .filter(|n| n["scrollable"] == true);
+    let pane = nodes.next()?;
+    let id = pane["nodeId"].as_u64().filter(|id| *id < 512)?;
+    if nodes.next().is_some()
+        || pane["scrollNodeId"] != id
+        || pane["enabled"] != true
+        || pane["editable"] != false
+        || pane["visibleBounds"].as_array()?.len() != 4
+    {
+        return None;
+    }
+    Some(json!({"action":crate::tools::verified_sequence::ACTION,
+        "target":{"kind":"phone","device_id":"local","package_name":package},
+        "observation_id":observation,"commands":vec![json!({"action":action,"node_id":id});count]}))
+}
+
+pub(super) fn scroll_receipt(
+    words: &str,
+    proposal: &Value,
+    calls: &[ToolCallRequest],
+    results: &[ToolDispatchSummary],
+) -> Option<String> {
+    let (action, count) = crate::control_history::task::explicit_scroll(words)?;
+    let ([call], [result]) = (calls, results) else {
+        return None;
+    };
+    let meta = result.artifacts.as_ref()?;
+    let seq = &meta["sequence"];
+    let last = &meta["result"];
+    if call.name != "computer_use"
+        || call.id != result.call_id
+        || result.is_error
+        || serde_json::from_str::<Value>(&call.arguments).ok()? != *proposal
+        || proposal["action"] != crate::tools::verified_sequence::ACTION
+        || proposal["target"]["device_id"] != "local"
+        || proposal["commands"].as_array()?.len() != count
+        || !proposal["commands"]
+            .as_array()?
+            .iter()
+            .all(|cmd| cmd["action"] == action)
+        || meta["kind"] != "phoneObservation"
+        || !meta["code"].is_null()
+        || last["deviceId"] != "local"
+        || last["packageName"] != proposal["target"]["package_name"]
+        || last["observationId"].as_str()?.is_empty()
+        || last["observationId"] == proposal["observation_id"]
+        || last["actionAccepted"] != true
+        || last["actionPerformed"] != true
+        || last["actionOutcomeUnknown"] != false
+        || last["screenChanged"] != true
+        || last["inputMethod"] != "accessibility_scroll"
+        || seq["kind"] != "navigation"
+        || seq["replay"] != false
+        || seq["completed"] != count
+        || seq["total"] != count
+        || seq["steps"].as_array()?.len() != count
+        || !seq["steps"].as_array()?.iter().all(|row| {
+            row["action"] == action
+                && row["check"] == "same_pane_scrolled"
+                && row["status"] == "verified"
+        })
+    {
+        return None;
+    }
+    Some(if words.is_ascii() {
+        format!("Scrolled and verified {count} times.")
+    } else {
+        format!("已滚动 {count} 次，每次均已核验。")
+    })
 }
 
 /// A successful mutation can still have sideEffect=may_have_occurred.
@@ -489,7 +578,8 @@ pub(super) fn form_receipt(
     let steps = proposal["commands"].as_array()?;
     let n = steps.len();
     let chain = crate::tools::verified_sequence::desktop_chain(proposal);
-    if !(2..=3).contains(&n) || !crate::tools::verified_sequence::matches_named_steps(words, steps)
+    if !(2..=crate::tools::verified_sequence::MAX_NAMED_STEPS).contains(&n)
+        || !crate::tools::verified_sequence::matches_named_steps(words, steps)
     {
         return None;
     }
@@ -706,6 +796,49 @@ pub(super) fn receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_task_scroll_rejects_ambiguous_panes_and_an_incomplete_receipt() {
+        let pane = json!({"nodeId":1,"scrollable":true,"scrollNodeId":1,"enabled":true,"editable":false,
+            "visibleBounds":[0,0,200,400]});
+        let mut view = json!({"deviceId":"local","packageName":"demo.reader","observationId":"first",
+            "nodes":[pane],"containsSensitiveFields":false,"truncated":false});
+        let choice = ("scroll_backward", 2);
+        let args = scroll_proposal(choice, &view).unwrap();
+        view["nodes"].as_array_mut().unwrap().push(pane);
+        assert!(scroll_proposal(choice, &view).is_none());
+        view["nodes"].as_array_mut().unwrap().pop();
+        for (key, value) in [
+            ("deviceId", json!("paired")),
+            ("truncated", json!(true)),
+            ("containsSensitiveFields", json!(true)),
+        ] {
+            let mut invalid = view.clone();
+            invalid[key] = value;
+            assert!(scroll_proposal(choice, &invalid).is_none());
+        }
+        let call = ToolCallRequest {
+            id: "test".into(),
+            name: "computer_use".into(),
+            arguments: args.to_string(),
+            thought_signature: None,
+        };
+        let result = ToolDispatchSummary {
+            call_id: "test".into(),
+            is_error: false,
+            content: String::new(),
+            artifacts: Some(
+                json!({"kind":"phoneObservation","result":{"actionAccepted":true,
+                "actionPerformed":true,"actionOutcomeUnknown":false,"screenChanged":true,
+                "inputMethod":"accessibility_scroll","deviceId":"local","packageName":"demo.reader",
+                "observationId":"second"},"sequence":{"kind":"navigation","total":2,"completed":1,"replay":false,
+                "steps":[{"action":"scroll_backward","status":"verified","check":"same_pane_scrolled"},
+                {"action":"scroll_backward","status":"unverified"}]}}),
+            ),
+        };
+        assert!(scroll_receipt("向上滚动两次", &args, &[call], &[result]).is_none());
+    }
+
     #[test]
     fn fast_navigation_button_only_accepts_a_single_explicit_safe_target() {
         for (words, expected) in [

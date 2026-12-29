@@ -28,6 +28,7 @@ import { ComputerUseGlyph } from '../../desktop/src/components/ComputerUseGlyph'
 import type { StorageService } from '../../desktop/src/lib/api';
 
 const phoneStorage: StorageService = {
+  protect: allowed => invoke('mobile_storage', {action:'protect',allowed}),
   optimize: () => invoke('mobile_storage', { action: 'optimize' }),
   setReportAccess: allowed => invoke('mobile_storage', { action: 'access', allowed }),
   usage: () => invoke('mobile_storage', { action: 'usage' }),

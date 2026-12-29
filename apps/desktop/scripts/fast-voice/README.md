@@ -25,6 +25,16 @@ require a native packaging and runtime check. macOS application signing
 must follow staging. If the helper is absent, the desktop continues with
 the selected realtime provider and its own transcript.
 
-The decoder returns partial words for each speech turn. It can revoke a
-pending action on a stop request. It never selects a target, authorizes an
-input or modifies a model coordinate. No wake word is required.
+The decoder returns partial words and a separate final result after the
+host closes each speech turn. A stop request can revoke a pending action.
+The desktop bar can answer a complete arithmetic expression, unit conversion,
+date, time, weekday or audio check locally if no decision is suspended.
+Only the deterministic answer crosses this local boundary.
+The selected realtime service still receives microphone audio. All control
+requests require its correlated final transcript. The worker never selects
+a target, authorizes input or modifies a model coordinate. No wake word is
+required. Older workers that only announce `ready` remain preview-only.
+
+The build verifies the `ready\tfinal-v1` handshake at both supported sample
+rates using two synthetic silent turns and repeated, stale end markers.
+For a Windows speech check, see the [local trial guide](../../../../docs/guides/NEXA_MODE_EVALUATION.zh-CN.md).
