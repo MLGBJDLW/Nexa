@@ -2968,6 +2968,7 @@ Every answer that uses knowledge base search results.
     ("v197_control_task_owner", include_str!("v197_control_task_owner.sql")),
     ("v198_control_history_privacy", include_str!("v198_control_history_privacy.sql")),
     ("v199_control_workflows", include_str!("v199_control_workflows.sql")),
+    ("v200_control_privacy", "-- Refresh the privacy triggers for sealed control fields."),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3454,6 +3455,9 @@ fn apply_migrations(
             }
             if *name == "v196_local_history" {
                 crate::privacy::chat_store::install_local_history(&transaction)?;
+            }
+            if *name == "v200_control_privacy" {
+                crate::privacy::chat_store::install_control_privacy(&transaction)?;
             }
             if *name == "v185_cold_journal_frames" {
                 crate::privacy::chat_store::install_journal_projections(&transaction)?;

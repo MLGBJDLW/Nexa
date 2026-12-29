@@ -82,6 +82,12 @@ fn assignments(
                 format!("nexa_read_history({keys},{row}{column})")
             } else if packed { format!("nexa_snapshot_json_v1({row}{column})") } else { format!("{row}{column}") };
             let mut safe = format!("nexa_chat_privacy_v1({POLICY},'{kind}',{raw},{extra})");
+            if local_history && matches!((projection.name, *column),
+                ("message_text", "content" | "thinking") | ("message_artifacts" | "archive_artifacts", "artifacts_json")) {
+                safe = format!("CASE WHEN {row}conversation_id GLOB 'fast-control-*'
+                    THEN nexa_control_privacy_v1({POLICY},{row}conversation_id,{row}id,'{column}',{raw})
+                    ELSE {safe} END");
+            }
             if let Some(keys) = owner {
                 if matches!(projection.name,"archive_text"|"context_item") {
                     // Another AFTER trigger can have replaced a row in the
@@ -290,6 +296,13 @@ pub(crate) fn install_local_history(conn: &Connection) -> Result<(), CoreError> 
             "context_item",
             "context_notes",
         ],
+    )
+}
+
+pub(crate) fn install_control_privacy(conn: &Connection) -> Result<(), CoreError> {
+    refresh_projections(
+        conn,
+        &["message_text", "message_artifacts", "archive_artifacts"],
     )
 }
 

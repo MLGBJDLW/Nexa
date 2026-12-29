@@ -829,6 +829,58 @@ mod tests {
             )
             .unwrap();
         assert_eq!(indexed, "normal");
+
+        // A user token filter also matches the serialized device envelope.
+        // Both policy changes and live writes must apply it to cleartext.
+        let mut policy = crate::privacy::PrivacyConfig::default();
+        policy.redact_patterns.push(crate::privacy::RedactRule {
+            name: "tokens".into(),
+            pattern: "legacy|old|[A-Za-z0-9+/]{24,}".into(),
+            replacement: "[private]".into(),
+        });
+        db.save_privacy_config(&policy).unwrap();
+        crate::control_history::prune(&db.conn()).unwrap();
+        let legacy = db.get_messages("fast-control-legacy").unwrap().remove(0);
+        assert_eq!(legacy.content, "[private] body");
+        assert_eq!(legacy.thinking.as_deref(), Some("[private] thought"));
+        let metadata = legacy.artifacts.as_ref().unwrap();
+        assert_eq!(metadata["llmContextContent"], "[private] context");
+        assert_eq!(
+            metadata["computerUseInstructions"],
+            "[private] instructions"
+        );
+        assert_eq!(metadata["untouched"], 1);
+        let mut current = legacy;
+        current.id = "new".into();
+        current.content = "old text".into();
+        current.thinking = Some("old reasoning".into());
+        current.artifacts = Some(serde_json::json!({"llmContextContent":"old value",
+            "computerUseInstructions":"old rules","nested":{"llmContextContent":"old unsealed"}}));
+        db.add_message(&current).unwrap();
+        let current = db
+            .get_messages("fast-control-legacy")
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == "new")
+            .unwrap();
+        assert_eq!(current.content, "[private] text");
+        assert_eq!(current.thinking.as_deref(), Some("[private] reasoning"));
+        let metadata = current.artifacts.unwrap();
+        assert_eq!(metadata["computerUseInstructions"], "[private] rules");
+        assert_eq!(metadata["llmContextContent"], "[private] value");
+        assert_eq!(
+            metadata["nested"]["llmContextContent"],
+            "[private] unsealed"
+        );
+        assert!(reader
+            .query_row(
+                "SELECT content GLOB 'nexa-bar:v1:*' AND thinking GLOB 'nexa-bar:v1:*'
+            AND json_extract(artifacts_json,'$.llmContextContent') GLOB 'nexa-bar:v1:*'
+            FROM messages WHERE id='new'",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
     }
 
     #[cfg(windows)]

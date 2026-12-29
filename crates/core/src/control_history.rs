@@ -210,6 +210,41 @@ pub(crate) fn load(chat: &str, id: &str, field: &str, value: String) -> Result<S
     Ok(value)
 }
 
+pub(crate) const ARTIFACT_TEXT: [(&str, &str); 2] = [
+    (
+        crate::conversation::LLM_CONTEXT_CONTENT_ARTIFACT_KEY,
+        "content",
+    ),
+    ("computerUseInstructions", "instructions"),
+];
+
+/// Storage privacy operates on the value inside a validated envelope. Keep
+/// migrated records outside the 30-day expiry even when a policy changes.
+pub(crate) fn project_text(
+    chat: &str,
+    id: &str,
+    field: &str,
+    stored: String,
+    project: impl FnOnce(&str) -> String,
+) -> Result<String, CoreError> {
+    if !chat.starts_with("fast-control-")
+        || !(stored.starts_with(PREFIX) || stored.starts_with(LEGACY_SEAL))
+    {
+        return Ok(project(&stored));
+    }
+    let clear = load(chat, id, field, stored.clone())?;
+    let safe = project(&clear);
+    if safe == clear {
+        return Ok(stored);
+    }
+    if stored.starts_with(LEGACY_SEAL) {
+        let encoded = seal(chat, id, &format!("legacy.{field}"), &safe)?;
+        Ok(format!("{LEGACY_SEAL}{encoded}"))
+    } else {
+        seal(chat, id, field, &safe)
+    }
+}
+
 pub(crate) fn project_artifacts(
     chat: &str,
     id: &str,
@@ -221,13 +256,7 @@ pub(crate) fn project_artifacts(
     }
     // The context reader may select the projected text as the content column.
     // User instructions have their own binding and cannot be substituted for it.
-    for (key, field) in [
-        (
-            crate::conversation::LLM_CONTEXT_CONTENT_ARTIFACT_KEY,
-            "content",
-        ),
-        ("computerUseInstructions", "instructions"),
-    ] {
+    for (key, field) in ARTIFACT_TEXT {
         if let Some(Value::String(text)) = artifacts.get_mut(key) {
             *text = if write {
                 store(chat, id, field, text)?.into_owned()
