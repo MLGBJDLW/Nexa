@@ -125,7 +125,7 @@ export async function renderMobileDuplex() {
         if(status==='failed') fastEvents.push({runId:fastRun.id,eventSeq:fastEvents.length+1,kind:'error',
           visibility:'user',payload:{error:content}});
         else if(content!==undefined)fastEvents.push({runId:fastRun.id,eventSeq:fastEvents.length+1,kind:'done',
-          payload:{message:{id:fastRun.finalMessageId,content}}});
+          payload:{messageTruncated:location.search.includes('paged-answer'),message:{id:fastRun.finalMessageId,content}}});
       }
       await resync();
     },
@@ -148,6 +148,15 @@ export async function renderMobileDuplex() {
             return {run:fastRun,events:events.slice(after,after+1),hasMore:after===0,nextSequence:after+1};
           }
           return {run:fastRun,events:fastEvents,hasMore:false,nextSequence:fastEvents.length};
+        }
+        if(location.search.includes('paged-answer') && (method==='chat.read' || method==='chat.message')){
+          const head='Done. '+'A test. '.repeat(999)+'📌.';
+          const tail=' Cannot confirm delivery.';
+          const totalChars=8000+tail.length;
+          if(method==='chat.read')return {messages:[{role:'assistant',id:fastRun?.finalMessageId,content:head,totalChars}]};
+          actions.push({method,input});
+          if(input.offset!==8000 || input.messageId!==fastRun?.finalMessageId)throw Error('Bad message page request');
+          return {offset:8000,content:tail,totalChars};
         }
         if(method==='chat.read')return {messages:[{role:'assistant',id:fastRun?.finalMessageId,content:'The fixture is ready.'}]};
         if(method==='chat.fastStart'||method==='chat.start'){
@@ -201,7 +210,7 @@ export async function renderMobileDuplex() {
     }
   }
   const localMethods:Record<string,string> = { connections:'connections.list',create:'chat.create',list:'chat.list',messages:'chat.read',events:'chat.resume',currentRun:'currentRun',start:'chat.start',retry:'chat.retry',stop:'chat.stop',
-    interactions:'interactions.list',respondInteraction:'interactions.respond' };
+    message:'chat.message',interactions:'interactions.list',respondInteraction:'interactions.respond' };
   mockIPC(async (command, raw) => {
     if (command === 'mobile_voice_call') {
       const {action,id,muted,sessionId,hostId,connectionId,updates}=raw as any;

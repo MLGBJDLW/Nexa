@@ -46,6 +46,35 @@ test('mobile reply accepts only the completed run and the exact terminal assista
   ]) assert.equal(await finalMobileControlReply(run,[],async()=>({messages:[item]})),'');
 });
 
+test('completed mobile replies read every Unicode page before filtering private markup', async () => {
+  const run = {id:'r',status:'completed',finalMessageId:'m'};
+  const done = {runId:'r',kind:'done',payload:{messageTruncated:true,message:{id:'m',content:'Cut'}}} as AgentRunEvent;
+  const head = '📌'.repeat(7994) + '<think';
+  const rest = ['>private text</think>\n','Verified.'];
+  const totalChars = Array.from(head + rest.join('')).length;
+  const history = async () => ({messages:[{role:'assistant',id:'m',content:head,totalChars}]});
+  const offsets: number[] = [];
+  const answer = await finalMobileControlReply(run,[done],history,async (id,offset) => {
+    assert.equal(id,'m');
+    offsets.push(offset);
+    return {content:rest[offsets.length-1],offset,totalChars};
+  });
+  assert.deepEqual(offsets,[8000,8000+rest[0].length]);
+  assert.equal(answer,visibleControlReply(head + rest.join('')));
+  assert.ok(answer.endsWith('Verified.') && !answer.includes('private text'));
+});
+
+test('mobile replies fail closed on missing, stale, oversized or interrupted pages', async () => {
+  const run = {id:'r',status:'completed',finalMessageId:'m'};
+  const history = async () => ({messages:[{role:'assistant',id:'m',content:'a',totalChars:2}]});
+  for (const page of [undefined,{offset:0,totalChars:2,content:'b'},{offset:1,totalChars:3,content:'b'},
+    {offset:1,totalChars:2,content:'bc'},{offset:1,totalChars:2,content:''}]) {
+    assert.equal(await finalMobileControlReply(run,[],history,async () => page),'');
+  }
+  const draft = async () => ({messages:[{role:'assistant',id:'m',content:'a',totalChars:2,intermediate:true}]});
+  assert.equal(await finalMobileControlReply(run,[],draft,async () => {throw Error('must not read draft');}),'');
+});
+
 test('plans and tool payloads never become captions or voice previews', () => {
   const plan = '<proposed_plan>\n# 计划\n' + '检查桌面。'.repeat(110) + '</proposed_plan>';
   for (const raw of [plan, '<proposed_pla', '<proposed_plan>不完整的计划', '<think>去检查', '<tool_use name="click">private',

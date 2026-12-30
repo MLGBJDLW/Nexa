@@ -483,8 +483,14 @@ export function MobileFastPanel({
         }
         let reply = '';
         if (!a.uncertain && run.status === 'completed') {
-          reply = await finalMobileControlReply(run, events, () =>
-            client.rpc('chat.read', { conversationId: a.chat }));
+          const conversationId = a.chat;
+          reply = await finalMobileControlReply(run, events,
+            () => client.rpc('chat.read', { conversationId }),
+            async (messageId, offset) => {
+              if (!valid(a) || a.revoked || a.uncertain || a.run !== run.id || a.chat !== conversationId) return;
+              return client.rpc<{content: string; totalChars: number; offset: number}>(
+                'chat.message', { conversationId, messageId, offset });
+            });
           if (!valid(a)) return;
           if (a.revoked) {
             retire(a);

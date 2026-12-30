@@ -134,23 +134,44 @@ export async function finalMobileControlReply(
   run: { id: string; status: string; finalMessageId?: string | null },
   events: readonly AgentRunEvent[],
   readHistory: () => Promise<{ messages: MobileFinalMessage[] }>,
+  readPage?: (messageId: string, offset: number) => Promise<{
+    offset: number; content: string; totalChars: number;
+  } | undefined>,
 ): Promise<string> {
   const id = run.finalMessageId;
   if (run.status !== 'completed' || !run.id?.trim() || typeof id !== 'string' || !id.trim()) return '';
   const confirmed = (message: MobileFinalMessage | undefined, terminal: boolean) =>
     message?.id === id && (message.role === 'assistant' || (terminal && message.role === undefined))
     && !message.intermediate && !message.toolCalls?.length && typeof message.content === 'string'
-    && (message.totalChars === undefined || message.totalChars === Array.from(message.content).length)
-      ? visibleControlReply(message.content) : undefined;
+      ? message.content : undefined;
   const done = events.find(event => event.runId === run.id && event.kind === 'done'
     && (event.status == null || event.status === 'completed')
     && (event.visibility == null || event.visibility === 'user'));
   const payload = done?.payload as { message?: MobileFinalMessage; messageTruncated?: boolean } | undefined;
   const direct = payload?.messageTruncated === true ? undefined : confirmed(payload?.message, true);
   // A deliberately silent final answer must not revive an earlier draft.
-  if (direct !== undefined) return direct;
+  if (direct !== undefined && (payload?.message?.totalChars === undefined
+      || payload.message.totalChars === Array.from(direct).length)) return visibleControlReply(direct);
   const { messages } = await readHistory();
-  return confirmed(messages.find(message => message.id === id), false) ?? '';
+  const message = messages.find(item => item.id === id);
+  const first = confirmed(message, false);
+  if (first === undefined) return '';
+  const total = message?.totalChars;
+  if (total === undefined) return visibleControlReply(first);
+  // chat.read returns at most 8,000 Unicode code points. Validate each
+  // continuation and filter only the complete reply, including split markup.
+  let offset = Array.from(first).length;
+  if (!Number.isSafeInteger(total) || total < offset) return '';
+  const parts = [first];
+  while (offset < total) {
+    const page = await readPage?.(id, offset);
+    if (!page || page.offset !== offset || page.totalChars !== total || typeof page.content !== 'string') return '';
+    const count = Array.from(page.content).length;
+    if (!count || count > total - offset) return '';
+    parts.push(page.content);
+    offset += count;
+  }
+  return visibleControlReply(parts.join(''));
 }
 
 // The mobile transport can replay a page of events after reconnect. Only

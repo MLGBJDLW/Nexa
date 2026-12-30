@@ -463,6 +463,24 @@ test('Nexa Mode keeps long answers expandable and never reads tool or plan recor
   await expect(answer).not.toContainText(/Private plan|computer_use|tool use|attachment/i);
 });
 
+test('Nexa Mode checks the last Unicode page before displaying and speaking a long reply', async ({page}) => {
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone&paged-answer');
+  await page.getByTestId('mobile-fast-open').tap({timeout:90000});
+  const panel=page.getByTestId('mobile-fast-panel');
+  await panel.getByRole('checkbox',{name:'Read replies automatically'}).check();
+  await panel.locator('.mf-mic').tap();
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.listening())).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.say('Check delivery'));
+  await expect(panel.locator('.mf-request')).toHaveText('Check delivery');
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.actions.some(
+    (a:any)=>a.method==='chat.fastStart' || a.method==='chat.start'))).toBe(true);
+  await page.evaluate(()=>(window as any).phoneDuplex.changeFast('completed','Truncated'));
+  await expect(panel.locator('.mf-answer p')).toContainText('Cannot confirm delivery.');
+  await expect.poll(()=>page.evaluate(()=>(window as any).phoneDuplex.spoken)).toEqual(['Done. Cannot confirm delivery.']);
+  await panel.getByRole('button',{name:'Show more'}).tap();
+  await expect(panel.locator('.mf-answer p')).toHaveText('Done. '+'A test. '.repeat(999)+'📌. Cannot confirm delivery.');
+});
+
 test('Nexa Mode pauses dictation for playback and only resumes if still open', async ({ page }) => {
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&fast&target=phone');
   await page.getByTestId('mobile-fast-open').tap({ timeout: 90000 });
