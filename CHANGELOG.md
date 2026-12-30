@@ -2,12 +2,22 @@
 
 ## [0.22.32](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.31...nexa-monorepo-v0.22.32) (2026-12-30)
 
+### Highlights
+
+- Nexa Mode keeps working when a menu opens but the requested result is still missing. It checks the latest screen, respects task limits and reports the verified steps if it has to pause.
+- The control bar shows the final answer without replaying narration from tool calls. Pausing, cancelling or timing out a task no longer turns an unfinished reply into a caption.
+- Supported single clicks can finish as soon as Nexa verifies the result. Browser buttons still get an independent check. Uncertain input stays blocked to prevent duplicate actions.
+- Continuous dictation handles consecutive keyboard, chime and fan captions more reliably. Short stop and takeover commands remain available in multiple languages.
+- Short chat answers appear sooner once the first text arrives. Long requests reuse more of the work needed to prepare context and select skills.
+- Choose compatible OpenRouter Realtime models for duplex calls and opt into voice tools for an individual call. Alibaba Model Studio Token Plan connections now use a supported reasoning setting instead of treating the context size as the thinking budget.
+- Assign separate models to research, execution and review, then save those choices with a team. Windows users can configure and check isolated ACP workers in WSL.
+- Mark the desktop with a pen, arrow or highlighter. Keep the marks visible while using the underlying app, then clear them from the toolbar.
+- Added Qianfan embedding options, updated model lifecycle notices and refreshed external agent versions.
+- Fixed a Windows crash when delegated workers retried a failed model route, and prevented the context popover from covering the chat when the composer moves in narrow windows.
 
 ### Features
 
-* **nexa-mode:** improve task continuity, voice, chat and worker controls ([#726](https://github.com/MLGBJDLW/Nexa/issues/726)) ([2c7440b](https://github.com/MLGBJDLW/Nexa/commit/2c7440b2c773bbc0eadd765b19fa04bcfcd7ed1c))
-* **nexa-mode:** verify long tasks, stream replies sooner and improve voice and worker controls ([285599c](https://github.com/MLGBJDLW/Nexa/commit/285599c4bbe3e919e99671bd86a368e97a2edce9))
-
+* **nexa-mode:** improve task continuity, voice, chat and worker controls ([#726](https://github.com/MLGBJDLW/Nexa/pull/726)) ([2c7440b](https://github.com/MLGBJDLW/Nexa/commit/2c7440b2c773bbc0eadd765b19fa04bcfcd7ed1c))
 
 ### Bug Fixes
 
@@ -22,7 +32,6 @@
 ### What's Changed
 * feat(nexa-mode): keep long tasks moving and improve voice, chat and worker controls by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/726
 * chore(catalog): reconcile R7 model coverage and advisory lifecycle by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/725
-
 
 **Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.31...nexa-monorepo-v0.22.32
 <!-- nexa:merged-prs:end -->
