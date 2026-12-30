@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.29](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.28...nexa-mobile-v0.6.29) (2026-12-30)
+
+
+### Features
+
+* **nexa-mode:** improve task continuity, voice, chat and worker controls ([#726](https://github.com/MLGBJDLW/Nexa/issues/726)) ([2c7440b](https://github.com/MLGBJDLW/Nexa/commit/2c7440b2c773bbc0eadd765b19fa04bcfcd7ed1c))
+* **nexa-mode:** verify long tasks, stream replies sooner and improve voice and worker controls ([285599c](https://github.com/MLGBJDLW/Nexa/commit/285599c4bbe3e919e99671bd86a368e97a2edce9))
+
 ## [0.6.28](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.27...nexa-mobile-v0.6.28) (2026-12-29)
 
 ### Highlights
