@@ -356,7 +356,7 @@ pub(super) async fn run_subagent_once(
         )
         .await
         .ok();
-    let (final_message, capture) = execute_subagent_worker(
+    let (final_message, capture) = Box::pin(execute_subagent_worker(
         SubagentExecutionInput {
             runtime: &runtime,
             db: &db,
@@ -383,7 +383,7 @@ pub(super) async fn run_subagent_once(
             lifecycle_events,
         },
         &mut reservation,
-    )
+    ))
     .await?;
     let source_after = if source_before.is_some() {
         verification_capture

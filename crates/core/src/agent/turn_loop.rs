@@ -734,7 +734,10 @@ impl AgentExecutor {
                     config.resolved_output_budget(model),
                 ),
             };
-            let run = self.run_with_privacy_lease(
+            // Pin the large turn before nesting it in two task-local scopes.
+            // Direct workers and judges can run on a default-size caller
+            // stack, independently of the isolated worker thread pool.
+            let run = Box::pin(self.run_with_privacy_lease(
                 history,
                 user_parts,
                 db,
@@ -745,7 +748,7 @@ impl AgentExecutor {
                 next_sort_order,
                 &privacy_lease,
                 goal_run.as_mut(),
-            );
+            ));
             crate::llm::fallback::TURN_CONTEXT_FALLBACK
                 .scope(fallback, TURN_MODEL_BUDGET.scope(budget, run))
                 .await
@@ -3457,7 +3460,7 @@ impl AgentExecutor {
                     self.config.request_kind,
                     AgentRequestKind::SubagentWorker | AgentRequestKind::ScheduledIsolatedPatch
                 );
-                let step = self.run_model_step(model_step::ModelStepContext {
+                let step = Box::pin(self.run_model_step(model_step::ModelStepContext {
                     correction_frame: desktop_progress.correction_frame().filter(|_| {
                         can_continue && !action_reconciliation.blocks_interactive_input()
                     }),
@@ -3500,7 +3503,7 @@ impl AgentExecutor {
                     context_window,
                     last_prompt_tokens: &mut last_prompt_tokens,
                     last_context_breakdown: &mut last_context_breakdown,
-                });
+                }));
                 crate::llm::transport::inference_lane(background, step).await
             };
             let controls = control_offer.map(|offer| offer.restore(&mut tool_defs));
