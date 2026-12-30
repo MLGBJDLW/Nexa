@@ -16,6 +16,17 @@
 * **runtime:** pin nested execution futures before entering worker and model scopes ([34e52a0](https://github.com/MLGBJDLW/Nexa/commit/34e52a0d367a93c5f941b7bec5ab2172b95279b3))
 * **workers:** reserve stack space for isolated model retries on Windows ([57f3198](https://github.com/MLGBJDLW/Nexa/commit/57f31989e53ff2f29506ddf8ee5b669ca0c58a0d))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 2c7440b2c773bbc0eadd765b19fa04bcfcd7ed1c -->
+
+### What's Changed
+* feat(nexa-mode): keep long tasks moving and improve voice, chat and worker controls by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/726
+* chore(catalog): reconcile R7 model coverage and advisory lifecycle by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/725
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.31...nexa-monorepo-v0.22.32
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.31](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.30...nexa-monorepo-v0.22.31) (2026-12-29)
 
 ### Highlights
